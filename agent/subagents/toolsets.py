@@ -135,11 +135,9 @@ def route_cap_error(parent_agent, cap: list[str]) -> Optional[str]:
     """Why a route's toolset cap leaves a child of ``parent_agent`` no tool (None when it keeps one): the same
     narrowing and deny subtraction the child gets, so a cap naming only toolsets the parent lacks or disables
     is refused before any child is built."""
-    from tools.toolsets import resolve_toolset
+    from tools.toolsets import _select_tool_names
     enabled, disabled = _resolve_child_toolsets(parent_agent, cap, "leaf")
-    tools = {name for ts in enabled for name in resolve_toolset(ts)}
-    tools -= {name for ts in disabled for name in resolve_toolset(ts)}
-    if tools:
+    if _select_tool_names(enabled, disabled, quiet_mode=True):  # the selector the child's tool list is built by
         return None
     return (f"none of this route's toolsets ({', '.join(cap)}) gives the subagent a tool in this session "
             "(the parent lacks or disables them). Fix the route's toolsets or pick another route.")

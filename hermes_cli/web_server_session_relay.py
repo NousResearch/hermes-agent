@@ -3,9 +3,10 @@
 A standalone backend (no composed session authority, not a Desktop-owned backend) runs every chat turn
 in its own process, beside the gateway that owns the same home. With the switch on, the socket the
 upgrade gate accepted is relayed instead to that gateway's ticketed ``/api/ws``: the gateway admits and
-runs every turn, and nothing is dispatched here. There is no fallback to a local turn: a gateway that
-cannot be reached refuses the socket with a named reason: in the log and the close frame, and on
-``/api/status`` for the launch home only (a named profile's refusal is not shown on status).
+runs every turn. The one local turn left: where no gateway may be started for the dialed home and none
+runs (``attach_only_reason``), the socket keeps the in-process path. Any other unreachable gateway refuses
+the socket with a named reason: in the log and the close frame, and on ``/api/status`` for the launch
+home only (a named profile's refusal is logged and sent to that client, not shown on status).
 
 Switch: env ``HERMES_SERVE_SESSIONS`` (``gateway`` | ``legacy``) wins when non-empty, else config
 ``dashboard.sessions`` (a runtime-read key, ``config_runtime_keys``; unset = ``legacy``). ``legacy`` keeps the
@@ -76,9 +77,11 @@ def start_session_relay(app: Any) -> SessionRelay | None:
 class GatewayUnavailable(RuntimeError):
     """No gateway socket for this home. ``reason`` is a bounded code; ``detail`` a repair hint."""
 
-    def __init__(self, reason: str, detail: str | None = None):
+    def __init__(self, reason: str, detail: str | None = None, *, local: bool = False):
         super().__init__(f"{reason}: {detail}" if detail else reason)
         self.reason, self.detail = reason, detail
+        #: The only obstacle is an attach-only rule and no gateway runs: this process may keep the turn.
+        self.local = local
 
 
 def ticket_subject(identity: dict | None) -> str | None:
@@ -127,7 +130,7 @@ def attach_only_reason(home: Path | None = None) -> str | None:
 _SETTLE_S = 60.0
 
 
-def _resolve_gateway(home: Path, settle_s: float = _SETTLE_S):
+def _resolve_gateway(home: Path, settle_s: float | None = None):
     """The gateway serving ``home``: ensured (started if absent, as a client's own start: it ends
     itself once idle), or only discovered where a start here would be wrong (``attach_only_reason``).
     A gateway that is going away or coming up (a restart under a connected client) is waited out, so the
@@ -139,7 +142,7 @@ def _resolve_gateway(home: Path, settle_s: float = _SETTLE_S):
         return refused
     owner_home = gateway_profile_home(home)
     why = attach_only_reason(owner_home)
-    deadline = time.monotonic() + settle_s
+    deadline = time.monotonic() + (_SETTLE_S if settle_s is None else settle_s)
     while True:
         left = max(deadline - time.monotonic(), 0.5)
         found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True) if why is None
@@ -154,6 +157,12 @@ def _resolve_gateway(home: Path, settle_s: float = _SETTLE_S):
                                    "host the usual way, this process never starts one here")
 
 
+def _local_owner(found) -> bool:
+    """No gateway runs (``absent``) and the only reason none is started is an attach-only rule: this process
+    is the home's one session owner right now, exactly as on main, so a socket keeps the in-process path."""
+    return found.state == "absent" and str(found.reason_code or "").startswith("attach_only_")
+
+
 async def dial_gateway(home: Path, subject: str | None):
     """Ensure, mint a host-scoped ticket for ``subject`` and open the gateway's ``/api/ws``."""
     from websockets.asyncio.client import connect
@@ -164,7 +173,8 @@ async def dial_gateway(home: Path, subject: str | None):
 
     found = await asyncio.to_thread(_resolve_gateway, home)
     if not attachable(found):
-        raise GatewayUnavailable(f"gateway_{found.state}:{found.reason_code or 'not_ready'}", found.detail)
+        raise GatewayUnavailable(f"gateway_{found.state}:{found.reason_code or 'not_ready'}", found.detail,
+                                 local=_local_owner(found))
     try:
         ticket = await asyncio.to_thread(_session_ticket, gateway_profile_home(home), found.endpoint,
                                          scope="host", subject=subject)
@@ -253,16 +263,21 @@ class SessionRelay:
         self._state: dict[str, Any] = {"mode": GATEWAY, "state": "starting", "reason": None, "detail": None,
                                        "since": time.time()}
         self._keeper: asyncio.Task | None = None
+        self._local_sockets = 0
 
     def snapshot(self) -> dict[str, Any]:
         """For ``/api/status``: bounded codes only; the detail (paths, remedies) stays in the log."""
-        return {key: value for key, value in self._state.items() if key != "detail"}
+        return {**{key: value for key, value in self._state.items() if key != "detail"},
+                "local_sockets": self._local_sockets}
 
-    def _note(self, reason: str | None, detail: str | None = None) -> None:
-        state = "ready" if reason is None else "unavailable"
+    def _note(self, reason: str | None, detail: str | None = None, state: str | None = None) -> None:
+        state = state or ("ready" if reason is None else "unavailable")
         if (state, reason) != (self._state["state"], self._state["reason"]):
             if reason is None:
                 _log.info("session relay: gateway reachable for %s", self.home)
+            elif state == "local":
+                _log.warning("session relay: no gateway may be started here and none is running (%s); chats run "
+                             "in this process until one is up", reason)
             else:
                 _log.warning("session relay: gateway unavailable for %s: %s%s", self.home, reason,
                              f" ({detail})" if detail else "")
@@ -287,7 +302,7 @@ class SessionRelay:
             try:
                 gateway = await dial_gateway(self.home, None)
             except GatewayUnavailable as exc:
-                self._note(exc.reason, exc.detail)
+                self._note(exc.reason, exc.detail, "local" if exc.local else None)
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, _KEEPER_MAX_DELAY)
                 continue
@@ -321,9 +336,24 @@ class SessionRelay:
         except HTTPException as exc:  # an unknown or invalid name
             raise GatewayUnavailable("profile_unknown", str(exc.detail)) from exc
 
-    async def relay(self, ws: Any, identity: dict | None, subprotocol: str | None) -> None:
+    async def relay(self, ws: Any, identity: dict | None, subprotocol: str | None, local=None) -> None:
         """Accept the client, dial the gateway for its profile and pipe frames both ways until either
-        end closes; the closing end's code is passed to the other."""
+        end closes; the closing end's code is passed to the other. ``local``: the in-process path (an
+        awaitable factory), taken instead when no gateway runs and none may be started here."""
+        if local is not None:
+            # Decided before the upgrade answer, since the in-process path accepts the socket itself; read
+            # for the dialed home (a profile-launched serve may dial a managed root).
+            try:
+                home = self._home_for(ws)
+            except GatewayUnavailable:
+                home = None  # an unknown profile: refused below, as everywhere
+            from hermes_cli.gateway_runtime import gateway_profile_home
+            found = (await asyncio.to_thread(_resolve_gateway, home, 0.0)
+                     if home is not None and attach_only_reason(gateway_profile_home(home)) is not None else None)
+            if found is not None and _local_owner(found):
+                self._note(f"gateway_{found.state}:{found.reason_code}", found.detail, "local")
+                self._local_sockets += 1
+                return await local()
         await (ws.accept(subprotocol=subprotocol) if subprotocol else ws.accept())
         try:
             gateway = await dial_gateway(self._home_for(ws), ticket_subject(identity))
@@ -336,7 +366,6 @@ class SessionRelay:
             return
         if not ws.query_params.get("profile"):
             self._note(None)
-
         try:
             await self._pipe(ws, gateway)
         finally:

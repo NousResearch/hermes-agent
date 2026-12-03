@@ -806,29 +806,6 @@ function rowOnConnection(row: Pick<SessionInfo, 'connection_id'>, connectionId: 
   return !tag || tag === connectionId || (tag === 'local' && !connectionId)
 }
 
-// Open the active gateway for the connection and profile selected now. Refuses if the window
-// switched machine or profile while the gateway opened, so no request pairs one owner's gateway
-// with another owner's id.
-async function openGatewayForCurrentOwner(): Promise<{
-  activeProfile: string
-  connectionId: null | string
-  gateway: HermesGateway
-}> {
-  const connectionId = activeGatewayConnectionId()
-  const activeProfile = $activeGatewayProfile.get()
-  const gateway = await openActiveGateway()
-
-  if (
-    activeGateway() !== gateway ||
-    activeGatewayConnectionId() !== connectionId ||
-    $activeGatewayProfile.get() !== activeProfile
-  ) {
-    throw new Error('Active Hermes connection changed while connecting')
-  }
-
-  return { activeProfile, connectionId, gateway }
-}
-
 interface WorkspaceMovePayload {
   branch?: null | string
   cwd?: string
@@ -851,9 +828,10 @@ export async function moveSessionToProject(
     throw new Error(translateNow('sidebar.projects.moveNoFolder'))
   }
 
-  // The move, the membership write and the cache patch all follow the owner captured here.
-  const { activeProfile, connectionId, gateway } = await openGatewayForCurrentOwner()
-  const ownerProfile = (profile || activeProfile || 'default').trim() || 'default'
+  // The move, the membership write and the cache patch all follow the owner captured here; the
+  // context refuses if the window switched machine or profile while the gateway opened.
+  const { connectionId, gateway, profile: activeProfile } = await activeProjectsContext(writableProjectProfile())
+  const ownerProfile = profile?.trim() || activeProfile
   const owner = { connectionId, profile: ownerProfile }
   const isOwnerRow = (s: SessionInfo) => (s.profile || 'default').toLowerCase() === ownerProfile.toLowerCase()
   const ownerRows = $sessions.get().filter(isOwnerRow)

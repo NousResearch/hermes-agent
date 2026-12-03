@@ -840,10 +840,20 @@ def _unset_nested(config, dotted_key: str) -> bool:
 
     Same escape-aware, greedy-literal navigation as ``_set_nested`` / ``_get_nested`` (#84064): unsetting an
     unescaped dotted key removes the real literal entry rather than a phantom sibling.
+
+    A list is addressable by item value as well as by index (``_locate_list_item``), so
+    ``config unset platform_toolsets.cli.messaging`` drops that entry instead of reporting the key
+    unset: an index is not something the user of a toolset list ever knows or should need.
     """
-    loc = _locate_nested(config, _split_key_path(dotted_key))
+    parts = _split_key_path(dotted_key)
+    loc = _locate_nested(config, parts)
     if loc is None:
-        return False
+        loc = _locate_list_item(config, parts)
+        if loc is None:
+            return False
+        _, container, key = loc
+        container.pop(key)
+        return True
     parents, current, key = loc
     del current[key]
     # ``parent[part] is current`` for every hop, so each now-empty dict container is dropped.
@@ -853,6 +863,29 @@ def _unset_nested(config, dotted_key: str) -> bool:
         del parent[part]
         current = parent
     return True
+
+
+def _locate_list_item(config, parts: list):
+    """``(parents, list, index)`` for a path whose leaf names a *value* of a string list, else None.
+
+    Only string lists: an int leaf is already an index (``_locate_nested``), and matching by value
+    in a list of mappings would be a guess about which field the caller meant.
+    """
+    if len(parts) < 2:
+        return None
+    parent_loc = _locate_nested(config, parts[:-1])
+    if parent_loc is None:
+        return None
+    parents, container, key = parent_loc
+    items = container[key]
+    leaf = parts[-1]
+    if not isinstance(items, list) or not isinstance(leaf, str):
+        return None
+    try:
+        index = items.index(leaf)
+    except ValueError:
+        return None
+    return parents + [(container, key)], items, index
 
 
 _ENV_CONFIG_KEYS = frozenset({
@@ -866,6 +899,25 @@ _ENV_CONFIG_KEYS = frozenset({
     'TERMINAL_SSH_HOST', 'TERMINAL_SSH_USER', 'TERMINAL_SSH_KEY',
     'SUDO_PASSWORD', 'SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN',
     'GITHUB_TOKEN'})
+
+
+def _drop_empty_platform_toolset_override(config: Dict[str, Any], platform: str) -> bool:
+    """Remove a ``platform_toolsets.<platform>`` override left as an empty list, so the platform
+    default applies again.
+
+    An empty list is not the same as an absent key: readers treat ``[]`` as "this platform gets no
+    tools", which is what unsetting the last entry of a toolset list used to leave behind.
+    """
+    platform_toolsets = config.get("platform_toolsets")
+    if not isinstance(platform_toolsets, dict) or platform_toolsets.get(platform) != []:
+        return False
+    cleaned = dict(platform_toolsets)
+    cleaned.pop(platform, None)
+    if cleaned:
+        config["platform_toolsets"] = cleaned
+    else:
+        config.pop("platform_toolsets", None)
+    return True
 
 
 def _is_env_config_key(key: str) -> bool:
@@ -3347,6 +3399,10 @@ def unset_config_value(key: str):
 
     if not removed:
         _exit_invalid(f"Config key not set: {key}")
+
+    _key_parts = _split_key_path(key)
+    if len(_key_parts) >= 3 and _key_parts[0] == "platform_toolsets":
+        _drop_empty_platform_toolset_override(user_config, _key_parts[1])
 
     _write_user_config(config_path, user_config)
     print(f"✓ Unset {key} from {config_destination(config_path)}")

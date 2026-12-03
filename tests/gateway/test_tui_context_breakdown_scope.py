@@ -215,11 +215,14 @@ async def test_an_idle_meter_reads_the_window_of_the_endpoint_the_session_switch
     assert payload['context_max'] == 8192, payload
 
 
-def test_the_idle_window_is_the_resolvers_own_answer_for_every_route(tmp_path, monkeypatch):
-    """Over a corpus of routes and configs, an idle read never resolves: before any resolution it knows only
-    the route's pin and the window the resolver persisted. After the resolver ran for the route (a turn, or
-    the gateway's startup warm-up), it reads exactly that answer, or 0 where the resolver guessed."""
+def test_the_idle_window_is_the_resolver_offline_for_every_route(tmp_path, monkeypatch):
+    """Over a corpus of routes and configs, a cold idle read (no turn since the gateway started, e.g. a
+    reopened chat on a non-default model) is the resolver itself with the network off: it attempts no
+    request, and where the network has nothing to add it gives exactly the answer a turn would get, or 0
+    where that answer is the resolver's guess. After a turn resolved the route, it reads that answer."""
     import itertools
+    import os
+    import httpx
     import requests
     from agent.context_pin import is_fallback_context_length
     from agent.model_metadata import get_model_context_length, save_context_length
@@ -228,14 +231,17 @@ def test_the_idle_window_is_the_resolvers_own_answer_for_every_route(tmp_path, m
     from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
     from hermes_constants import OPENROUTER_BASE_URL
 
-    def offline(*args, **kwargs):
-        raise requests.ConnectionError('offline corpus')
-    monkeypatch.setattr(requests.Session, 'request', offline)
-    monkeypatch.setattr(requests, 'get', offline)
-    monkeypatch.setattr(requests, 'post', offline)
+    attempts = []
+
+    def unreachable(*args, **kwargs):
+        attempts.append(args[:2])
+        raise requests.ConnectionError('no network in this corpus')
+    monkeypatch.setattr(requests.Session, 'request', unreachable)
+    monkeypatch.setattr(httpx.Client, 'send', unreachable)
     loop = 'http://127.0.0.1:9/v1'
     routes = {'': '', 'openrouter': OPENROUTER_BASE_URL, 'anthropic': 'https://api.anthropic.com',
               'deepseek': 'https://api.deepseek.com/v1', 'minimax': 'https://api.minimax.io/anthropic',
+              'nous': 'https://inference-api.nousresearch.com/v1', 'novita': 'https://api.novita.ai/openai/v1',
               'custom': loop, 'loopalt': loop}
     models = ['claude-opus-4-6', 'deepseek-chat', 'MiniMax-M3', 'cached-model-y', 'or-only-model', 'unlisted-model-x']
     configs = [
@@ -244,10 +250,11 @@ def test_the_idle_window_is_the_resolvers_own_answer_for_every_route(tmp_path, m
         {'custom_providers': [{'name': 'loopalt', 'base_url': loop,
                                'models': {'unlisted-model-x': {'context_length': 8192}}}]},
     ]
-    # Every local source holds something, so an answer the idle read re-derived would differ somewhere.
+    # Every local source holds something, so an answer from the wrong source differs somewhere.
     catalog = json.dumps({
         'deepseek': {'id': 'deepseek', 'models': {'deepseek-chat': {'id': 'deepseek-chat', 'limit': {'context': 128000}}}},
         'minimax': {'id': 'minimax', 'models': {'MiniMax-M3': {'id': 'MiniMax-M3', 'limit': {'context': 512000}}}}})
+    known = 0
     for index, (extra, model, provider) in enumerate(itertools.product(configs, models, routes)):
         if provider == 'loopalt' and 'custom_providers' not in extra:
             continue  # a named endpoint exists only where config declares it
@@ -257,20 +264,24 @@ def test_the_idle_window_is_the_resolvers_own_answer_for_every_route(tmp_path, m
         (home / 'config.yaml').write_text(json.dumps({'model': {
             'default': model, 'provider': provider, **({'base_url': loop} if provider == 'custom' else {})}, **extra}))
         (home / 'models_dev_cache.json').write_text(catalog)
-        (home / 'cache' / 'openrouter_model_metadata.json').write_text(json.dumps(
-            {'or-only-model': {'context_length': 444444}, 'deepseek-chat': {'context_length': 99999}}))
+        or_cache = home / 'cache' / 'openrouter_model_metadata.json'
+        or_cache.write_text(json.dumps({'or-only-model': {'context_length': 444444}, 'deepseek-chat': {'context_length': 99999}}))
+        os.utime(or_cache, (0, 0))  # stale: a turn would refetch it, an idle read must not
         for url, length in ((OPENROUTER_BASE_URL, 333333), ('https://api.deepseek.com/v1', 222222)):
             save_context_length('cached-model-y', url, length)
         config = load_config_readonly()
         base_url = routes[provider]  # the endpoint the runtime calls: the resolver's input
-        custom = get_compatible_custom_providers(config)
-        pin = _configured_context_length(config, model, provider, base_url, custom)
         assert _idle_route(config)[1].rstrip('/') == base_url.rstrip('/'), (provider, _idle_route(config))
+        attempts.clear()
         cold = _idle_lookup(config, model)
+        assert attempts == [], (model, provider, attempts)
+        custom = get_compatible_custom_providers(config)
         full = get_model_context_length(model, base_url=base_url, provider=provider, custom_providers=custom,
-                                        config_context_length=pin)
-        guessed = is_fallback_context_length(full, model=model, base_url=base_url)
-        warm = _idle_lookup(config, model)
-        case = (model, provider, extra, full, cold, warm)
-        assert cold in {0, full} and (cold == full if pin else True), case
-        assert warm == (0 if guessed else full), case
+                                        config_context_length=_configured_context_length(
+                                            config, model, provider, base_url, custom))
+        expected = 0 if is_fallback_context_length(full, model=model, base_url=base_url) else full
+        case = (model, provider, extra, full, cold)
+        assert cold == expected, case
+        assert _idle_lookup(config, model) == expected, case
+        known += bool(cold)
+    assert known >= 20, known  # most of the corpus is known locally: the meter is a bar there

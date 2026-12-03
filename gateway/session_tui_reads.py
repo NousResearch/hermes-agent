@@ -225,11 +225,10 @@ def _idle_gauge(payload: dict, window: int) -> dict:
 
 
 def _idle_window(authority, live) -> int:
-    """The window the session's next turn would get, without resolving it: the route's configured pin, else
-    the resolver's own answer for this model on this endpoint (its in-process record, then the window it
-    persisted). The status bar reads this on every open, so it never asks a provider (a cold resolver probes
-    endpoints, and Bedrock's probe is a model call), never reads a credential, and never re-derives the
-    resolver's order. An unknown window is 0 (the token total), never a guess."""
+    """The window the session's next turn would get, from the resolver itself with the network off. The
+    status bar reads this on every open, so it never asks a provider (a cold resolver probes endpoints, and
+    Bedrock's probe is a model call) and never reads a credential. An unknown window is 0 (the token
+    total), never the resolver's guess."""
     from gateway.session_policy import policy_for_source
     try:
         policy = policy_for_source(authority.runner, live.source)
@@ -241,19 +240,26 @@ def _idle_window(authority, live) -> int:
 
 
 def _idle_lookup(config: dict, model) -> int:
-    """``_idle_window`` for the route *config* and *model* name."""
-    from agent.context_default_record import known_context_length
-    from agent.model_metadata import _skip_persistent_context_cache, get_cached_context_length
+    """``_idle_window`` for the route *config* and *model* name: the route's configured pin, else the
+    resolver's own last answer for this model on this endpoint in this process, else the resolver run
+    offline (every network step skipped, never failed). 0 when that answer is the resolver's guess."""
+    from agent.context_default_record import known_context_length, last_defaulted_context_length
+    from agent.model_metadata import get_model_context_length
+    from agent.model_metadata_http import offline
     from gateway.session_mutation_compress import _configured_context_length
     from hermes_cli.config import get_compatible_custom_providers
     provider, base_url = _idle_route(config)
     model = str(model or '')
     if not model:
         return 0
-    pinned = _configured_context_length(config, model, provider, base_url, get_compatible_custom_providers(config))
-    persisted = (get_cached_context_length(model, base_url)
-                 if base_url and not _skip_persistent_context_cache(base_url, provider) else None)
-    return int(pinned or known_context_length(model, base_url) or persisted or 0)
+    custom = get_compatible_custom_providers(config)
+    pinned = _configured_context_length(config, model, provider, base_url, custom)
+    if window := pinned or known_context_length(model, base_url):
+        return int(window)
+    with offline():
+        window = get_model_context_length(model, base_url=base_url, provider=provider, custom_providers=custom)
+        guessed = last_defaulted_context_length() is not None
+    return 0 if guessed else int(window or 0)
 
 
 def _idle_route(config: dict) -> tuple[str, str]:

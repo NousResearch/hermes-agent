@@ -18,7 +18,7 @@ from urllib.parse import urlparse
 import hermes_yaml as yaml
 
 from agent import model_metadata_http
-from agent.model_metadata_cache import _write_context_cache, locked_context_cache
+from agent.model_metadata_cache import _write_context_cache, locked_context_cache, validate_cached_context_length
 from agent.context_default_record import mark_context_defaulted, records_context_defaults
 from agent.model_metadata_llamacpp import llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
@@ -267,6 +267,7 @@ DEFAULT_FALLBACK_CONTEXT = CONTEXT_PROBE_TIERS[0]
 _FALLBACK_WARNED: set = set()  # the fallback is never cached, so dedupe its warning per (model, base_url)
 
 
+@model_metadata_http.offline_skip(lambda *_args: mark_context_defaulted())
 def _warn_context_length_fallback(model: str, base_url: str) -> None:
     """Warn once per model+endpoint that detection failed and the hard default is used,
     so small-context models (8K, 32K) don't silently get 256K and fail at the API."""
@@ -653,6 +654,7 @@ def _maybe_cache_local_context_length(model: str, base_url: str, length: int) ->
         save_context_length(model, base_url, length)
 
 
+@model_metadata_http.offline_skip()
 def _probe_local_context_length(model: str, base_url: str, api_key: str, provider: str) -> Optional[int]:
     """Live local probe; persists a positive result unless the provider opts out of the disk cache."""
     local_ctx = _query_local_context_length(model, base_url, api_key=api_key)
@@ -663,6 +665,7 @@ def _probe_local_context_length(model: str, base_url: str, api_key: str, provide
     return local_ctx
 
 
+@model_metadata_http.offline_skip(lambda model, base_url, cached, **_kw: cached)
 def _reconcile_local_cached_context_length(model: str, base_url: str, cached: int, api_key: str = "") -> int:
     """*cached* unless a live local probe reports a different limit (operators restart
     vLLM/Ollama with a new --max-model-len / num_ctx under the same id). A failed
@@ -898,6 +901,7 @@ def _add_model_aliases(cache: dict[str, dict[str, Any]], model_id: str, entry: d
         cache.setdefault(model_id.split("/", 1)[1], entry)
 
 
+@model_metadata_http.offline_skip(lambda *_a, **_k: _model_metadata_cache or _load_model_metadata_disk_cache())
 def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any]]:
     """Fetch model metadata from OpenRouter (cached for 1 hour)."""
     global _model_metadata_cache, _model_metadata_cache_time
@@ -1080,6 +1084,7 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: str = "", force_refres
     return _remember_endpoint_models(memo_key, {})
 
 
+@model_metadata_http.offline_skip()
 def _resolve_endpoint_context_length(model: str, base_url: str, api_key: str = "") -> Optional[int]:
     """Resolve context length from an endpoint's live ``/models`` metadata."""
     endpoint_metadata = fetch_endpoint_model_metadata(base_url, api_key=api_key)
@@ -1473,6 +1478,7 @@ def _memo_local_probe(cache_key: tuple, probe: Callable[[], Optional[int]]) -> O
     return result
 
 
+@model_metadata_http.offline_skip()
 def _query_ollama_api_show(model: str, base_url: str, api_key: str = "") -> Optional[int]:
     """Provider-agnostic Ollama ``/api/show`` probe (any hostname; non-Ollama servers 404 fast).
     GGUF-first (hosted users can't set num_ctx) — the reverse of query_ollama_num_ctx(), hence the namespaced memo key."""
@@ -1628,6 +1634,7 @@ def _normalize_model_version(model: str) -> str:
     return model.replace(".", "-")
 
 
+@model_metadata_http.offline_skip()
 def _query_anthropic_context_length(model: str, base_url: str, api_key: Any) -> Optional[int]:
     """Anthropic /v1/models max_input_tokens, asked with ``x-api-key``. An OAuth-shaped credential
     (``_is_oauth_token``; the Messages client sends it to Anthropic as a bearer token) 401s there and
@@ -1832,6 +1839,7 @@ def _remember_no_codex_catalog(cache_key: str) -> None:
         _codex_oauth_context_cache[cache_key] = ({}, now - _CODEX_OAUTH_CONTEXT_CACHE_TTL + _CODEX_OAUTH_CONTEXT_NEGATIVE_TTL)
 
 
+@model_metadata_http.offline_skip(lambda *_a, **_k: ({}, False))
 def _fetch_codex_oauth_context_lengths_with_source(access_token: str, base_url: str = "") -> tuple[dict[str, int], bool]:
     """Account-scoped catalogue context lengths and HTTP freshness; also retain max-context and
     speed metadata. In-process hits report False and must not drive persistent writes."""
@@ -1959,40 +1967,6 @@ def _resolve_nous_context_length(model: str, base_url: str = "", api_key: str = 
     return None, ""
 
 
-def _validate_cached_context_length(model: str, base_url: str, cached: int, *, api_key: str = "") -> Optional[int]:
-    """Step 1: reject invalid or stale cached windows before provider-specific handling;
-    return a validated persisted value, or None to re-resolve."""
-    # Drop invalid rows, known 32K underreports, pre-catalog leftovers, and xAI's old 2M Grok 4.20.
-    drop_rules = (
-        (cached <= 0, logger.warning, "Dropping non-positive cache entry %s@%s -> %s; re-resolving", cached),
-        (cached <= 32768 and _model_name_suggests_stale_32k_underreport(model), logger.info,
-         "Dropping stale cached context entry %s@%s -> %s (known 32K underreport); re-resolving via hardcoded defaults", f"{cached:,}"),
-        (_stale_pre_catalog_cache_entry(model, cached), logger.info,
-         "Dropping stale pre-catalog cache entry %s@%s -> %s; re-resolving via hardcoded defaults", f"{cached:,}"),
-        (cached == 2_000_000 and base_url_host_matches(base_url, "api.x.ai")
-         and _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower()) == ("grok-4.20", 1_000_000),
-         logger.info, "Dropping stale native xAI Grok 4.20 cache entry %s@%s -> %s", f"{cached:,}"),
-    )
-    for hit, log, msg, shown in drop_rules:
-        if hit:
-            log(msg, model, base_url, shown)
-            _invalidate_cached_context_length(model, base_url)
-            return None
-    # Nous Portal: /v1/models is authoritative. Bypass (don't drop) the cache so step
-    # 5b reconciles OR-seeded entries without touching disk when the portal is down.
-    if _infer_provider_from_url(base_url) == "nous":
-        logger.debug("Bypassing persistent cache for %s@%s (Nous portal authoritative)", model, base_url)
-        return None
-
-    # For local endpoints, run the probe that respects configured Modelfile context values first.
-    # _query_local_context_length prefers num_ctx from Modelfile, while _query_ollama_api_show returns the
-    # GGUF training max first which can be larger and would create a false-safe window for compression
-    # (#63122). Non-local endpoints preserve the existing GGUF-first behavior.
-    if is_local_endpoint(base_url):
-        return _reconcile_local_cached_context_length(model, base_url, cached, api_key=api_key)
-    return cached
-
-
 def _bedrock_probe_failed_recently(key: tuple) -> bool:
     """Prune expired failures and check this home/endpoint/model/region's cooldown."""
     now = time.monotonic()
@@ -2033,7 +2007,7 @@ def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
             region = resolve_bedrock_region()
     from hermes_constants import hermes_home_key
     memo_key = (hermes_home_key(), cache_key_url.rstrip('/'), model, region)
-    if region and not _bedrock_probe_failed_recently(memo_key):
+    if region and not model_metadata_http.is_offline() and not _bedrock_probe_failed_recently(memo_key):
         probed = probe_bedrock_context_length(model, region)
         if probed:
             # The probe is the only authoritative source, so it is the only thing worth persisting:
@@ -2046,6 +2020,7 @@ def _resolve_bedrock_context_length(model: str, base_url: str) -> Optional[int]:
     return get_bedrock_context_length(model, probe=False)  # static table / default: answers this call only
 
 
+@model_metadata_http.offline_skip(lambda model, base_url, *_a: _catalog_or_fallback(model, base_url))
 def _resolve_custom_endpoint_context_length(model: str, base_url: str, api_key: str, provider: str) -> int:
     """Steps 2-3 for a truly custom endpoint: /models, local probes, Ollama /api/show, catalog, default."""
     context_length = _resolve_endpoint_context_length(model, base_url, api_key=api_key)
@@ -2067,14 +2042,18 @@ def _resolve_custom_endpoint_context_length(model: str, base_url: str, api_key: 
         "Set model.context_length in config.yaml to override.",
         model, base_url, f"{DEFAULT_FALLBACK_CONTEXT:,}",
     )
-    # 3b. Hardcoded catalog as a last resort: a proxied Anthropic gateway fails the probes above
-    # but its model name still matches DEFAULT_CONTEXT_LENGTHS.
+    return _catalog_or_fallback(model, base_url)
+
+
+def _catalog_or_fallback(model: str, base_url: str) -> int:
+    """Step 3b: the hardcoded catalog as a last resort (a proxied Anthropic gateway fails the probes but
+    its model name still matches DEFAULT_CONTEXT_LENGTHS), else the warned 256K default."""
     hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower())
     if hit:
-        logger.info("Using hardcoded context length %s for model %r (custom endpoint, catalog match on %r)", f"{hit[1]:,}", model, hit[0])
+        (logger.debug if model_metadata_http.is_offline() else logger.info)(
+            "Using hardcoded context length %s for model %r (custom endpoint, catalog match on %r)", f"{hit[1]:,}", model, hit[0])
         return hit[1]
-    # Same silent-256K bug class as the step-9 fallback — warn here too.
-    _warn_context_length_fallback(model, base_url)
+    _warn_context_length_fallback(model, base_url)  # same silent-256K bug class as the step-9 fallback
     return DEFAULT_FALLBACK_CONTEXT
 
 
@@ -2156,7 +2135,7 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
     from providers import get_provider_profile
     profile = get_provider_profile(effective_provider) if effective_provider else None
     with contextlib.suppress(Exception):  # fall through to models.dev
-        if profile is not None and (ctx := profile.live_context_length(model, api_key=api_key or "", base_url=base_url or "")):
+        if profile is not None and (ctx := model_metadata_http.offline_skip()(profile.live_context_length)(model, api_key=api_key or "", base_url=base_url or "")):
             return ctx
     # 5b/5c. Nous portal and Codex OAuth (lower limits than the direct API for the same slug; its
     # own /models is authoritative). Persist ONLY the authoritative source ("portal" / "live"): an
@@ -2266,7 +2245,7 @@ def get_model_context_length(
     codex_route = _is_codex_route(provider, base_url, custom_providers)
     # 1. Persistent cache (LM Studio / Codex routes excluded — see _skip_persistent_context_cache).
     cached = get_cached_context_length(model, base_url) if base_url and not is_bedrock_context and not codex_route and not _skip_persistent_context_cache(base_url, provider) else None
-    validated = _validate_cached_context_length(model, base_url, cached, api_key=api_key) if cached is not None else None
+    validated = validate_cached_context_length(model, base_url, cached, api_key=api_key) if cached is not None else None
     if validated is not None:
         return validated
     # 1b. AWS Bedrock. Must run BEFORE the custom-endpoint step: bedrock-runtime.* is not in

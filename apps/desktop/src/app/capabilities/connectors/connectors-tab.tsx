@@ -8,9 +8,7 @@ import type { HermesGateway, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $freeTierStatus } from '@/store/free-tier'
 import { $freeTierSignIn, $openAppWindows } from '@/store/free-tier-sign-in'
-import { notifyError } from '@/store/notifications'
 
-import { installBundledEntry } from '../mcp/install-catalog-entry'
 import { useMcpServers } from '../mcp/use-mcp-servers'
 import { AgentCapabilityBanner } from '../ui/agent-capability'
 import { useAgentCapabilityCopy } from '../ui/agent-capability-copy'
@@ -21,7 +19,7 @@ import { ConnectorsDirectory } from './connectors-directory'
 import { $abandonedConnects } from './data/account-operations'
 import { claimRouteLink } from './data/deep-link'
 import { useHostedActions } from './data/hosted-actions'
-import { accountsFor, joinBundledEntries, joinLocalServers } from './data/join'
+import { accountsFor, joinLocalServers } from './data/join'
 import { invalidateConnectors } from './data/keys'
 import { useRenameAccount, type WriteOutcome } from './data/mutations'
 import { seedLocalServers, startConnectorPersistence, storeLocalServers } from './data/persist'
@@ -95,21 +93,17 @@ export function ConnectorsTab({
   const [disconnecting, setDisconnecting] = useState<Disconnecting | null>(null)
   const [pendingRename, setPendingRename] = useState<null | PendingRename>(null)
   const renameOpened = useCallback(() => setPendingRename(null), [])
-  const [installing, setInstalling] = useState<null | string>(null)
 
   const local = useMemo(
     () =>
       joinLocalServers({
-        catalog: mcp.catalog,
         servers: mcp.servers,
         status: mcp.statuses,
         toolCounts: mcp.toolCounts,
         usage: mcp.usageByServer
       }),
-    [mcp.catalog, mcp.servers, mcp.statuses, mcp.toolCounts, mcp.usageByServer]
+    [mcp.servers, mcp.statuses, mcp.toolCounts, mcp.usageByServer]
   )
-
-  const bundled = useMemo(() => joinBundledEntries(mcp.availableCatalog), [mcp.availableCatalog])
 
   const lastKnownServers = useMemo(() => seedLocalServers(profile), [profile])
 
@@ -127,12 +121,11 @@ export function ConnectorsTab({
   const cards = useMemo(
     () =>
       deriveCards({
-        bundled,
         hosted: forgetAbandoned(hosted.rows, new Set(abandoned)),
         local: servers,
         titles: hosted.titles
       }),
-    [abandoned, bundled, hosted.rows, hosted.titles, servers]
+    [abandoned, hosted.rows, hosted.titles, servers]
   )
 
   useEffect(startConnectorPersistence, [])
@@ -150,29 +143,6 @@ export function ConnectorsTab({
 
   useOpenFromRoute(cards, profile, setOpenKey, setPendingRename)
 
-  const bundledEntry = (card: ConnectorCardModel) =>
-    mcp.availableCatalog.find(candidate => candidate.name === card.ways.local?.entryName) ?? null
-
-  const startInstall = async (card: ConnectorCardModel, env: Record<string, string>) => {
-    const entry = bundledEntry(card)
-
-    if (!entry) {
-      return
-    }
-
-    setInstalling(cardKey(card))
-
-    try {
-      await installBundledEntry(entry, env, profile)
-      await mcp.onCatalogInstalled()
-      setOpenKey(cardKey(card))
-    } catch (error) {
-      notifyError(error, t.settings.mcp.catalogInstallFailed(card.name))
-    } finally {
-      setInstalling(null)
-    }
-  }
-
   const runVerb = (card: ConnectorCardModel) => {
     if (!agentControls && card.verb === 'turnBackOn') {
       setOpenKey(cardKey(card))
@@ -184,32 +154,19 @@ export function ConnectorsTab({
       return
     }
 
-    switch (card.verb) {
-      case 'authenticate':
-        void mcp.authenticate(localServerName(card))
+    if (card.verb === 'authenticate') {
+      void mcp.authenticate(localServerName(card))
 
-        return
-
-      case 'install':
-        if (card.ways.local?.entryName && card.ways.local.needsEnv !== true) {
-          void startInstall(card, {})
-
-          return
-        }
-
-        break
-
-      default:
-        break
+      return
     }
 
     setOpenKey(cardKey(card))
   }
 
   const busySlug = hostedActions.busySlug
-  const busyKey = installing ?? (busySlug === null ? null : hostedCardKey(busySlug))
+  const busyKey = busySlug === null ? null : hostedCardKey(busySlug)
 
-  const loading = (hosted.phase === 'loading' || mcp.configLoading || mcp.catalogLoading) && cards.length === 0
+  const loading = (hosted.phase === 'loading' || mcp.configLoading) && cards.length === 0
   const notices = <HostedNotice hasGuest={freeTier?.has_guest === true} phase={hosted.phase} />
 
   const onServerToggle = agentControls
@@ -311,8 +268,6 @@ export function ConnectorsTab({
           controller={mcp}
           hosted={hosted}
           hostedFailed={hosted.phase === 'failed'}
-          installFieldsFor={card => bundledEntry(card)?.required_env}
-          installingKey={installing}
           loading={loading}
           notices={notices}
           onAddServer={() => setAddOpen(true)}
@@ -322,7 +277,6 @@ export function ConnectorsTab({
           }
           onDisconnectApp={disconnectApp}
           onGiveUp={opId => void write(connector.giveUp(opId))}
-          onInstall={(card, env) => void startInstall(card, env)}
           onOpenCard={card => setOpenKey(cardKey(card))}
           onOpenPlugins={openPluginSettings}
           onPrefetch={card => prefetchConnectorTools(profile, card)}
@@ -372,12 +326,7 @@ export function ConnectorsTab({
           agentControls={agentControls}
           card={openCard}
           controller={mcp}
-          installFields={bundledEntry(openCard)?.required_env}
-          installing={installing === cardKey(openCard)}
           onClose={() => setOpenKey(null)}
-          onConnect={() => void startConnect(openCard, false)}
-          onInstall={env => void startInstall(openCard, env)}
-          onReconnect={() => void startConnect(openCard, true)}
           onRemoveServer={() => setRemoveServer(openCard)}
           profile={profile}
         />
@@ -401,20 +350,14 @@ export function ConnectorsTab({
           }}
           agentControls={agentControls}
           card={openCard}
-          controller={mcp}
           hosted={hosted}
-          installFields={bundledEntry(openCard)?.required_env}
-          installing={installing === cardKey(openCard)}
           onClose={() => {
             setOpenKey(null)
             setPendingRename(null)
           }}
-          onConnect={() => void startConnect(openCard, false)}
           onDisconnect={() => setDisconnecting({ card: openCard })}
           onGiveUp={opId => void write(connector.giveUp(opId))}
-          onInstall={env => void startInstall(openCard, env)}
           onReconnect={() => void startConnect(openCard, true)}
-          onRemoveServer={() => setRemoveServer(openCard)}
           onToggleForMe={agentControls ? next => void write(switcher.setEnabled(openCard.slug, next)) : undefined}
           onVerb={() => runVerb(openCard)}
           profile={profile}

@@ -3760,6 +3760,8 @@
     "settings.gateway.webAccess.modeLanDetail",
     "settings.gateway.webAccess.modePublic",
     "settings.gateway.webAccess.modePublicDetail",
+    "settings.gateway.webAccess.multiAccount",
+    "settings.gateway.webAccess.multiAccountDocs",
     "settings.gateway.webAccess.needsNous",
     "settings.gateway.webAccess.noLan",
     "settings.gateway.webAccess.notRunningDetail",

@@ -584,6 +584,21 @@ describe('an older chat moved outside the loaded window', () => {
     expect(sidebarPortalCarriedRows($portalCarriedSessions.get(), 'remote-b')).toEqual([])
   })
 
+  it('keeps one carried entry when a list gives a compressed chat its new tip', async () => {
+    await moveOlder('s-root', 'detached')
+    const tip = { ...older('s-tip'), _lineage_root_id: 's-root', project_id: 'p_backend', title: 'Tip' }
+    requestGatewayForAgent.mockImplementation(async (...args: [unknown, unknown, string]) =>
+      listBackendProject([tip])(...args)
+    )
+    await fetchPortalProjectSessions(owner, 'p_backend', { force: true })
+    setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: '', revision: 3 })
+
+    expect(await persistPortalSessionMembership(owner, 's-tip', { state: 'detached' })).toBe(true)
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
+      expect.objectContaining({ id: 's-tip', project_id: '' })
+    ])
+  })
+
   it('keeps its move over a project list requested before the move', async () => {
     seedProjects()
     setPortalProjectSessionsLoaded(owner, 'p_backend', [older('s-early')], ['s-early'], 1)

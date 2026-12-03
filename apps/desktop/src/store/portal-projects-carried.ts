@@ -65,6 +65,27 @@ function carriedKey(owner: AgentSidebarOwner, sessionId: string): string {
   return `${agentSidebarKey(owner)}\0${sessionId}`
 }
 
+/** The chat's entry: under its own id, or under an earlier id of its lineage after a list replaced the
+ *  row with a compressed chat's new tip. */
+function findCarriedKey(
+  current: Readonly<Record<string, CarriedPortalSession>>,
+  owner: AgentSidebarOwner,
+  sessionId: string
+): string {
+  const key = carriedKey(owner, sessionId)
+  const agent = agentSidebarKey(owner)
+
+  if (current[key]) {
+    return key
+  }
+
+  return (
+    Object.entries(current).find(
+      ([, entry]) => entry.agent === agent && sessionMatchesStoredId(entry.row, sessionId)
+    )?.[0] ?? key
+  )
+}
+
 /** Record a confirmed membership for one chat. With no loaded row, the chat's carried copy (or else
  *  `hydrated`, this owner's hydrated copy) takes `projectId`; a loaded row drops the carried copy.
  *  `tombstones` is the write's own baseline, taken before it was sent. */
@@ -74,8 +95,8 @@ export function carryPortalSession(
   projectId: null | string,
   source: { hydrated?: SessionInfo; loaded: boolean; tombstones?: SessionTombstoneGenerationSnapshot }
 ): void {
-  const key = carriedKey(owner, sessionId)
   const current = $portalCarriedSessions.get()
+  const key = findCarriedKey(current, owner, sessionId)
   const entry = current[key]
 
   if (source.loaded) {

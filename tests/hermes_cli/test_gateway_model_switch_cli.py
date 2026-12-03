@@ -99,7 +99,7 @@ def test_model_before_the_first_turn_commits_on_the_session_that_turn_runs(gatew
     conn.state(SID).info.update(model="old-model", provider="openrouter")
     cli = _cli()
 
-    def init_agent():  # main's _init_agent: the stand-in on this CLI's gateway session
+    def init_agent(**_kwargs):  # main's _init_agent: the stand-in on this CLI's gateway session
         cli.agent = GatewayAgent(connection=conn, session_id=SID, model=cli.model, provider=cli.provider)
         return True
     cli._init_agent = init_agent
@@ -111,6 +111,29 @@ def test_model_before_the_first_turn_commits_on_the_session_that_turn_runs(gatew
     assert (mutation["session_id"], mutation["payload"]["model"]) == (SID, "new-model")
     first_turn = GatewayAgent(connection=conn, session_id=SID, model="old-model", provider="openrouter")
     assert first_turn.model == "new-model"
+
+
+def test_first_turn_init_runs_on_the_switched_route(gateway, monkeypatch):
+    """Initialization sees the selected route; a failed initialization restores the previous route."""
+    from cli import HermesCLI
+    cli = _cli()
+    seen = {}
+
+    def init_agent(**kwargs):
+        assert kwargs == {"allow_fallback": False}
+        seen.update(model=cli.model, provider=cli.provider,
+                    requested=cli.requested_provider, base_url=cli.base_url)
+        return False
+    cli._init_agent = init_agent
+    monkeypatch.setattr("cli._cprint", lambda *_a, **_k: None)
+    picked = ModelSwitchResult(success=True, new_model="deepseek-flash", target_provider="deepseek",
+                               api_key="dk", base_url="https://api.deepseek.com/v1",
+                               api_mode="chat_completions")
+    assert HermesCLI._stage_and_swap_model(cli, picked, "gpt-6.1-sol") is False
+    assert seen == {"model": "deepseek-flash", "provider": "deepseek",
+                    "requested": "deepseek", "base_url": "https://api.deepseek.com/v1"}
+    assert (cli.model, cli.provider, cli.requested_provider, cli.base_url) == (
+        "old-model", "openrouter", "openrouter", "")
 
 
 def test_the_owners_refusal_is_asked_in_the_clis_model_guard_prompt():
@@ -142,18 +165,20 @@ def test_a_declined_owner_warning_switches_nothing(gateway, monkeypatch):
     assert any("Model switch cancelled." in line for line in printed)
 
 
-def test_a_once_restore_nobody_can_confirm_is_not_committed(gateway, monkeypatch):
-    """``/model big --once`` then the restore to the smaller model: the owner can refuse it (large
-    context). Without a prompt (-q) the token is never sent: the session stays on the one-turn model,
-    the CLI says so and follows it instead of claiming the restore."""
+def test_one_turn_restore_does_not_rewrite_the_session(gateway, monkeypatch):
+    """``/model --once`` never commits, so restoring the previous route is local. An owner guard
+    cannot pin the shared session to the one-turn model, and the next turn is not an override."""
     from cli import HermesCLI
     conn, client = gateway
-    printed = []
-    monkeypatch.setattr("cli._cprint", lambda text, *_a, **_k: printed.append(str(text)))
-    cli = _cli(model="big-model")
-    cli.agent = GatewayAgent(connection=conn, session_id=SID, model="big-model", provider="openrouter")
+    monkeypatch.setattr("cli._cprint", lambda *_a, **_k: None)
+    conn.state(SID).info.update(model="small-model", provider="openrouter")
+    cli = _cli(model="big-model", provider="openrouter")
+    cli.agent = GatewayAgent(connection=conn, session_id=SID, model="small-model", provider="openrouter")
+    assert cli.agent.switch_model(new_model="big-model", new_provider="openrouter", once=True) is True
+    client.calls.clear()
     client.mutate_replies = [REFUSAL]
-    HermesCLI._restore_model_runtime_snapshot(cli, {"model": "small-model", "provider": "openrouter"})
-    assert [m["payload"] for m in _mutations(client)] == [{"model": "small-model", "provider": "openrouter"}]
-    assert (cli.model, cli.agent.model) == ("big-model", "big-model")
-    assert any("Model not switched" in line and "small-model" in line for line in printed)
+    HermesCLI._restore_model_runtime_snapshot(cli, {
+        "model": "small-model", "provider": "openrouter", "api_key": "k", "base_url": "", "api_mode": ""})
+    assert _mutations(client) == []
+    assert (cli.model, cli.agent.model) == ("small-model", "small-model")
+    assert cli.agent._turn_route is None

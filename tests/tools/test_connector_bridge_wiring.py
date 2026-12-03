@@ -13,7 +13,7 @@ import pytest
 from agent.tool_dispatch_helpers import _peel_bridge_call
 from tools.connectors.gateway.bridge import ConnectorLeg, connector_describe
 from tools.connectors.gateway.errors import GatewayAuthError
-from tools.tool_search import (
+from tools.deferral import (
     CONNECTOR_BATCH_SENTINEL,
     ToolSearchConfig,
     assemble_tool_defs,
@@ -21,7 +21,7 @@ from tools.tool_search import (
     dispatch_tool_search,
     resolve_underlying_call,
 )
-from tools.tool_search_validation import normalize_tool_call_entries
+from tools.deferral import normalize_tool_call_entries
 
 
 def _tool_search_description(tool_defs):
@@ -343,9 +343,9 @@ def test_search_limit_caps_the_group_across_both_legs_and_counts_total():
     matches = out["results"][0]["matches"]
     assert len(matches) == 3  # limit is the per-query cap across BOTH legs
     assert all(m.startswith("connectors__") for m in matches)
-    # total_available counts returned remote tools on top of the local catalog
-    # (empty here: the fake def is not registry-backed in this test env).
-    assert out["total_available"] == 3
+    # total_available counts returned remote tools on top of the local catalog, which holds
+    # manage_connections (deferred by default); the fake MCP def is not registry-backed here.
+    assert out["total_available"] == len(matches) + 1
 
 
 def test_search_drops_remote_group_with_mismatched_use_case_echo():
@@ -518,9 +518,9 @@ def _connectors_on(monkeypatch, client_factory):
 
 
 def _tool_call(calls):
-    import model_tools
+    from tools import calls as call_path
 
-    return json.loads(model_tools.handle_function_call(
+    return json.loads(call_path.handle_function_call(
         "tool_call", {"calls": calls}, enabled_toolsets=["connections"], session_id="bridge-session",
         skip_pre_tool_call_hook=True, skip_tool_request_middleware=True,
         skip_tool_execution_middleware=True))

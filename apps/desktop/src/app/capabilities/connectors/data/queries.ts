@@ -7,7 +7,9 @@ import type { ProfileScope } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { isMissingRpcMethod, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { queryClient } from '@/lib/query-client'
+import { $freeTierTurnCompleted, noteFreeTierAppConnected } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
+import { $gatewayState } from '@/store/session'
 
 import { hostedPhase } from '../derive'
 import { toolReadStatus } from '../derive-tools'
@@ -74,20 +76,27 @@ export interface HostedConnectorsView {
   titles: Record<string, string>
 }
 
-export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
+/** The hosted connector list read, shared by the Connectors page and every count of it, so a count
+ *  never fetches what the page already has (and paints from the persisted seed when there is one). */
+export function useConnectorsListQuery(scope: ProfileScope, enabled = true) {
   const listSeed = useMemo(() => seedOptions<Awaited<ReturnType<typeof listConnectors>>>(scope, 'list'), [scope])
 
+  return useQuery({
+    ...read('list'),
+    ...listSeed,
+    enabled,
+    queryFn: () => listConnectors(scope).catch(reportVersionSkew),
+    queryKey: connectorsListQueryKey(scope)
+  })
+}
+
+export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
   const catalogSeed = useMemo(
     () => seedOptions<Awaited<ReturnType<typeof connectorCatalog>>>(scope, 'catalog'),
     [scope]
   )
 
-  const list = useQuery({
-    ...read('list'),
-    ...listSeed,
-    queryFn: () => listConnectors(scope).catch(reportVersionSkew),
-    queryKey: connectorsListQueryKey(scope)
-  })
+  const list = useConnectorsListQuery(scope)
 
   const catalog = useQuery({
     ...read('catalog'),
@@ -102,8 +111,35 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
     queryKey: connectorsAccountsQueryKey(scope)
   })
 
+  // Rules exist only for an identity. The page list is empty until one does (no token, no gateway
+  // read), so rules are asked for once it has rows.
+  const listed = (list.data?.connectors.length ?? 0) > 0
+
+  // The identity can appear outside this page (an agent connect in a chat). Until the list has rows,
+  // every finished turn or connect re-reads the list, catalog and accounts, which then move to the signed-in routes.
+  useEffect(
+    () =>
+      listed
+        ? undefined
+        : $freeTierTurnCompleted.listen(() => invalidateConnectors(scope, 'list', 'catalog', 'accounts')),
+    [listed, scope]
+  )
+
+  // A list read is where the backend first sees an app this page never watched connect (an
+  // authorization past the watch, a connect by link) and arms the sign-in offer; re-read when it is due.
+  // Only after a read from the backend: saved or cached rows arrive before the read that arms it.
+  const anyConnected = list.data?.connectors.some(connector => connector.connected) ?? false
+  const readFromBackend = list.isFetchedAfterMount && !list.isFetching
+
+  useEffect(() => {
+    if (anyConnected && readFromBackend) {
+      noteFreeTierAppConnected()
+    }
+  }, [anyConnected, readFromBackend, list.dataUpdatedAt])
+
   const policy = useQuery({
     ...read('policy'),
+    enabled: listed,
     queryFn: () => connectorPolicy(scope),
     queryKey: connectorsPolicyQueryKey(scope)
   })
@@ -167,8 +203,9 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
 
 const NO_PLUGIN_SERVERS: LocalServerInput[] = []
 
-export function usePluginServers(scope: ProfileScope): LocalServerInput[] {
+export function usePluginServers(scope: ProfileScope, enabled = true): LocalServerInput[] {
   const plugins = useQuery({
+    enabled,
     gcTime: CONNECTOR_GC_TIME,
     queryFn: async () => {
       const [list, runtime] = await Promise.all([listMcpServers(scope), mcpServerStatus(scope)])
@@ -176,9 +213,25 @@ export function usePluginServers(scope: ProfileScope): LocalServerInput[] {
       return pluginServerRows({ runtime: runtime.servers, servers: list.servers })
     },
     queryKey: pluginServersQueryKey(scope),
-    retry: false,
+    retry: (count, error) =>
+      count < 3 && error instanceof Error && error.message.includes(GATEWAY_NOT_CONNECTED_MESSAGE),
+    retryDelay: 800,
     staleTime: PLUGIN_SERVERS_STALE_TIME
   })
+
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
+    const queryKey = pluginServersQueryKey(scope)
+
+    return $gatewayState.listen((next, prev) => {
+      if (prev !== 'open' && next === 'open' && queryClient.getQueryState(queryKey)?.status === 'error') {
+        void queryClient.invalidateQueries({ queryKey })
+      }
+    })
+  }, [enabled, scope])
 
   return plugins.data ?? NO_PLUGIN_SERVERS
 }

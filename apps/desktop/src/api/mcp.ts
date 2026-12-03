@@ -2,12 +2,19 @@ import type { McpCatalogResponse, McpServerSummary } from '@/types/hermes'
 
 import { capabilityScoped, hermesApi, type ProfileScope, profileScoped } from './client'
 
+export interface McpToolAnnotations {
+  destructiveHint?: boolean
+  idempotentHint?: boolean
+  openWorldHint?: boolean
+  readOnlyHint?: boolean
+}
+
 export interface McpTestResult {
   ok: boolean
   error?: string
   /** `schema_chars` (converted registry-schema size, chars) is additive —
    *  older backends omit it and the cost overlay shows no token estimate. */
-  tools: { name: string; description: string; schema_chars?: number }[]
+  tools: { annotations?: McpToolAnnotations; description: string; name: string; schema_chars?: number }[]
   /** Capability counts (absent on older backends / failed probes). */
   prompts?: number
   resources?: number
@@ -22,14 +29,38 @@ export interface McpOAuthFlow {
   tools?: { name: string; description: string }[]
 }
 
-/** Connect to the server, list its tools, disconnect. Slow (spawns/handshakes
- *  for real) — well past the 15s default fetch timeout. */
-export function testMcpServer(name: string, profile?: ProfileScope): Promise<McpTestResult> {
+/** Return cached live tools when connected (unless `refresh: true`), else connect, list tools, disconnect. */
+export function testMcpServer(
+  name: string,
+  profile?: ProfileScope,
+  options?: { refresh?: boolean }
+): Promise<McpTestResult> {
+  const query = options?.refresh ? '?refresh=true' : ''
+
   return window.hermesDesktop.api<McpTestResult>({
     ...capabilityScoped(profile),
-    path: `/api/mcp/servers/${encodeURIComponent(name)}/test`,
+    path: `/api/mcp/servers/${encodeURIComponent(name)}/test${query}`,
     method: 'POST',
     timeoutMs: 60_000
+  })
+}
+
+export interface McpServerToolsFilterPayload {
+  exclude?: string[]
+  include?: string[]
+}
+
+/** Persist per-server include/exclude tool filters for both config and plugin MCP servers. */
+export function saveMcpServerTools(
+  name: string,
+  filter: McpServerToolsFilterPayload,
+  profile?: ProfileScope
+): Promise<{ name: string; ok: boolean; tools: McpServerToolsFilterPayload | null }> {
+  return window.hermesDesktop.api<{ name: string; ok: boolean; tools: McpServerToolsFilterPayload | null }>({
+    ...capabilityScoped(profile),
+    path: `/api/mcp/servers/${encodeURIComponent(name)}/tools`,
+    method: 'PUT',
+    body: filter
   })
 }
 
@@ -71,37 +102,6 @@ export function listMcpServers(): Promise<{ servers: McpServerSummary[] }> {
   return hermesApi<{ servers: McpServerSummary[] }>({
     ...profileScoped(),
     path: '/api/mcp/servers'
-  })
-}
-
-/** Add one server to `mcp_servers` (validated + name-collision-checked
- *  server-side — the same endpoint the dashboard's add form uses). */
-export function addMcpServer(
-  body: {
-    name: string
-    url?: string
-    command?: string
-    args?: string[]
-    env?: Record<string, string>
-    auth?: string
-  },
-  profile?: ProfileScope
-): Promise<McpServerSummary> {
-  return window.hermesDesktop.api<McpServerSummary>({
-    ...capabilityScoped(profile),
-    path: '/api/mcp/servers',
-    method: 'POST',
-    body
-  })
-}
-
-/** Remove one server from `mcp_servers` (the inline setup card's rollback
- *  when a directory install is cancelled after the config write). */
-export function removeMcpServer(name: string, profile?: ProfileScope): Promise<{ ok: boolean }> {
-  return window.hermesDesktop.api<{ ok: boolean }>({
-    ...capabilityScoped(profile),
-    path: `/api/mcp/servers/${encodeURIComponent(name)}`,
-    method: 'DELETE'
   })
 }
 

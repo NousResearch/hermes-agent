@@ -185,6 +185,34 @@ def test_served_profile_projects_db_move_broadcasts_projects_changed(watcher_hom
     assert ("projects.changed", {}) in events
 
 
+def test_reader_empty_projects_wal_does_not_broadcast_projects_changed(watcher_home):
+    """A WAL-mode reader creates an empty projects.db-wal and deletes it on close. That carries no
+    commit, but counting it fired projects.changed; every client then re-read projects.tree, which
+    opened projects.db again, so the long-RPC pool never drained."""
+    home, events = watcher_home
+    (home / "projects.db").write_text("x", encoding="utf-8")
+    server._broadcast_watched_changes(now=0.0)
+
+    (home / "projects.db-wal").write_bytes(b"")
+    server._broadcast_watched_changes(now=10.0)
+    (home / "projects.db-wal").unlink()
+    server._broadcast_watched_changes(now=20.0)
+
+    assert ("projects.changed", {}) not in events
+
+
+def test_committed_projects_wal_frames_broadcast_projects_changed(watcher_home):
+    """A writer's commit lands as WAL frames before any checkpoint, so a non-empty WAL still moves."""
+    home, events = watcher_home
+    (home / "projects.db").write_text("x", encoding="utf-8")
+    server._broadcast_watched_changes(now=0.0)
+
+    (home / "projects.db-wal").write_bytes(b"frame")
+    server._broadcast_watched_changes(now=10.0)
+
+    assert ("projects.changed", {}) in events
+
+
 def test_projects_sig_does_not_track_state_db_writes(watcher_home):
     """A state.db move must not fire projects.changed — the two stores are
     independent and their consumers refetch different surfaces."""
@@ -482,3 +510,64 @@ def test_broken_probe_never_kills_the_pass(watcher_home, monkeypatch):
 
     # The broken cron probe is skipped; sessions still broadcasts.
     assert ("sessions.changed", {}) in events
+
+
+def test_skill_installed_from_another_terminal_broadcasts_skills_changed(watcher_home, monkeypatch):
+    """CFG-8: the gateway notices a new skill dir and tells attached clients to refetch
+    ``commands.catalog``; clients never rescan disk themselves."""
+    home, events = watcher_home
+    import tools.skills_tool as st
+    skills = home / "skills"
+    skills.mkdir()
+    monkeypatch.setattr(st, "SKILLS_DIR", skills)
+    server._broadcast_watched_changes(now=0.0)
+    assert not [e for e in events if e[0] == "skills.changed"]
+
+    skill = skills / "new-skill"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: new-skill\ndescription: d\n---\nbody\n")
+    os.utime(skills, (time.time() + 5, time.time() + 5))
+    server._broadcast_watched_changes(now=10.0)
+
+    assert ("skills.changed", {}) in events
+
+
+def test_a_skill_installed_in_another_sessions_repo_broadcasts_skills_changed(watcher_home, monkeypatch, tmp_path):
+    """The gateway runs in repo A; a session's catalog resolved under repo B (its workspace, via the
+    session cwd). Installing a skill in B's ``.hermes/skills`` must still notify viewers: the watcher
+    signs every scope a session resolved commands in, not only the launch repo."""
+    import json
+    import agent.skill_commands as sc
+    import tools.skills_tool as st
+    from agent.runtime_cwd import reset_session_cwd, set_session_cwd
+    home, events = watcher_home
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "skills").mkdir()
+    monkeypatch.setattr(st, "SKILLS_DIR", home / "skills")
+    monkeypatch.setattr(sc, "_skill_commands_by_key", {})
+    monkeypatch.setattr(sc, "_skill_commands_sig_by_key", {})
+    repo_a, repo_b = tmp_path / "repo-a", tmp_path / "repo-b"
+    for repo in (repo_a, repo_b):
+        (repo / ".git").mkdir(parents=True)
+        (repo / ".hermes" / "skills").mkdir(parents=True)
+    (home / "config.yaml").write_text(json.dumps({"skills": {"trusted_project_dirs": [str(repo_a), str(repo_b)]}}))
+    monkeypatch.chdir(repo_a)
+    st.clear_skills_cache()
+    token = set_session_cwd(str(repo_b))
+    try:
+        assert "/workspace-only" not in sc.get_skill_commands()  # B's session catalog: publishes B's scope
+    finally:
+        reset_session_cwd(token)
+    server._broadcast_watched_changes(now=0.0)
+    assert not [e for e in events if e[0] == "skills.changed"]
+
+    skill = repo_b / ".hermes" / "skills" / "workspace-only"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: workspace-only\ndescription: d\n---\nbody\n")
+    server._broadcast_watched_changes(now=10.0)
+    assert ("skills.changed", {}) in events
+    token = set_session_cwd(str(repo_b))
+    try:
+        assert "/workspace-only" in sc.get_skill_commands()
+    finally:
+        reset_session_cwd(token)

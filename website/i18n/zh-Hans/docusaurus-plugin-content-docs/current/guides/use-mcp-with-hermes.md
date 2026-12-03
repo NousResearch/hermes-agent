@@ -84,7 +84,7 @@ Inspect this project and summarize the repo layout.
 
 - 配置后 Hermes 横幅/状态应显示 MCP 集成
 - 询问 Hermes 当前有哪些可用工具
-- 配置更改后使用 `/reload-mcp`
+- 配置更改后使用 `/reload mcp`
 - 如果服务器连接失败，检查日志
 
 一个实用的测试 prompt（提示词）：
@@ -158,7 +158,7 @@ hermes mcp test chrome-devtools-win
 然后启动一个新的 Hermes 会话或运行：
 
 ```text
-/reload-mcp
+/reload mcp
 ```
 
 ### 典型 prompt
@@ -374,7 +374,7 @@ tools:
 然后重新加载：
 
 ```text
-/reload-mcp
+/reload mcp
 ```
 
 ### 阶段 3：添加具有不同策略的第二个服务器
@@ -432,7 +432,7 @@ tools:
 ### 配置更改后重新加载
 
 ```text
-/reload-mcp
+/reload mcp
 ```
 
 在更改以下内容后执行此操作：

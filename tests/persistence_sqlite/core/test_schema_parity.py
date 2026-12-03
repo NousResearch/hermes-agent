@@ -21,6 +21,6 @@ def test_imports_no_legacy_store_or_mixin_module():
         " 'hermes_state_titles', 'hermes_state_gateway', 'hermes_state_sessions', 'hermes_state_messages')\n"
         "print(sorted(m for m in mixins if m in sys.modules))\n"
     )
-    root = Path(_schema.__file__).resolve().parents[2]
+    root = Path(_schema_ddl.__file__).resolve().parents[2]
     result = subprocess.run([sys.executable, "-c", probe], cwd=root, capture_output=True, text=True, check=True)
     assert result.stdout.strip() == "[]"

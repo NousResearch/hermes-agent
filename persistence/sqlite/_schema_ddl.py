@@ -16,6 +16,11 @@ def _sql_literal(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
+def _q(ident: str) -> str:
+    """Double-quote an SQL identifier."""
+    return '"' + ident.replace('"', '""') + '"'
+
+
 # ``display_metadata = <this>`` merges a JSON object parameter into the column (its keys win, a null value
 # removes a key): a row-addressed rewrite must not wipe a key another writer added meanwhile (a reaction).
 _MERGE_DISPLAY_META = "json_patch(CASE WHEN json_valid(display_metadata) THEN display_metadata ELSE '{}' END, COALESCE(?, '{}'))"

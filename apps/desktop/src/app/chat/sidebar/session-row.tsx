@@ -4,7 +4,7 @@ import { memo } from 'react'
 import type * as React from 'react'
 
 import { PrTag } from '@/app/chat/pr-tag'
-import { ProfileTag } from '@/app/chat/profile-tag'
+import { ProfileIdentity } from '@/app/chat/profile-tag'
 import { startSessionDrag } from '@/app/chat/session-drag'
 import { PlatformAvatar } from '@/app/messaging/platform-icon'
 import { openSession } from '@/app/open-session'
@@ -77,7 +77,8 @@ interface SidebarSessionRowProps extends React.ComponentProps<'div'> {
   reorderable?: boolean
   dragging?: boolean
   dragHandleProps?: React.HTMLAttributes<HTMLElement>
-  /** Tag the row with its owning profile (initial chip + tooltip). Used by
+  /** Mark the row with its owning profile (leading identity rail + tag,
+   *  tooltip). Used by
    *  flat cross-profile lists — Pinned and search results in the All-profiles
    *  view — where no group header communicates ownership (#66003). */
   showProfile?: boolean
@@ -175,6 +176,12 @@ function SidebarSessionRowImpl({
   // every row that says "the normal one" is noise. Named profiles only.
   const hasProfileTag = normalizeProfileKey(session.profile) !== 'default'
   const pinnedProfile = hasProfileTag && rowMeta.includes('profile')
+
+  // Identity mark (leading rail + tag column) replaces the old trailing chip:
+  // the 'profile' row-meta option and the flat cross-profile lists both own
+  // the row's identity, and it reads best as columns before the title.
+  const identityProfile = showProfile || pinnedProfile ? session.profile : null
+  const identityNode = identityProfile ? <ProfileIdentity profile={identityProfile} /> : null
   // The branch's PR, if the row was asked to show one. A selector, not a plain
   // useStore: a repo's PRs land as a single map write, and only the rows on
   // those branches should repaint.
@@ -197,17 +204,13 @@ function SidebarSessionRowImpl({
   ].filter(Boolean) as string[]
 
   // Everything the Show menu puts after the title shares ONE right-aligned
-  // slot, in reading order: identity chips, then the figures. The kebab covers
+  // slot, in reading order: PR tags, then the figures. The kebab covers
   // the END of that slot on hover, so only the last thing in it steps aside —
   // with tokens and age both on you lose the age and keep the number you
   // switched on, and a PR keeps its place (and its click) unless it IS the last
   // thing. Chips used to render in the body instead, which left them stranded
   // to the left of the kebab's own column: never flush right, never swapping.
   const trailing: { key: string; node: React.ReactNode }[] = []
-
-  if ((showProfile || pinnedProfile) && hasProfileTag) {
-    trailing.push({ key: 'profile', node: <ProfileTag profile={session.profile} /> })
-  }
 
   if (pr) {
     trailing.push({ key: 'pr', node: <PrTag pr={pr} /> })
@@ -539,6 +542,7 @@ function SidebarSessionRowImpl({
                 <>
                   {leadNode}
                   <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(session)} />
+                  {identityNode}
                   {handoffBadge}
                   <span className="min-w-0 flex-1 self-center">
                     {/* The row's primary action (#38072 finding 3): the title
@@ -599,6 +603,7 @@ function SidebarSessionRowImpl({
                 <div className="flex min-w-0 items-center gap-1.5">
                   {leadNode}
                   <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(session)} />
+                  {identityNode}
                   <span
                     className={cn(
                       'min-w-0 flex-1 truncate text-[0.6875rem] text-(--ui-text-tertiary)',

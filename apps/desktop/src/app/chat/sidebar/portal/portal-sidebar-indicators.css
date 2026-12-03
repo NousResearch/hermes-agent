@@ -137,10 +137,16 @@
 }
 
 /* The outgoing label erases at its own width, past a box sized by the incoming one: the boxes that
-   clip their content (a row's meta, a collapsed project's roll-up) let it paint while it plays. */
+   clip their content (a row's meta, a collapsed project's roll-up) let it paint toward their start
+   while it plays, and keep clipping a longer incoming label at their end. */
 .portal-session-meta:has(.portal-type-slot.is-transitioning),
 .portal-collapsed-rollup--project:has(.portal-type-slot.is-transitioning) {
   overflow: visible;
+  clip-path: inset(-0.5rem 0 -0.5rem -100vw);
+}
+
+[dir='rtl'] :is(.portal-session-meta, .portal-collapsed-rollup--project):has(.portal-type-slot.is-transitioning) {
+  clip-path: inset(-0.5rem -100vw -0.5rem 0);
 }
 
 .portal-type-seg {

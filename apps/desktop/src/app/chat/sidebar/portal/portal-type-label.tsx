@@ -272,6 +272,11 @@ export function PortalTypeLabel({
     '--tw': `${active!.tw}ms`
   } as CSSProperties
 
+  // Keyed by the transition, not just its position: a change that lands while one is still running
+  // gets fresh nodes, because reused ones keep their CSS animations' first start times whatever
+  // `--d` says. Ordinary re-renders keep the key, and so the running animation.
+  const transitionKey = active!.startedAt
+
   return (
     <span
       aria-hidden="true"
@@ -281,10 +286,10 @@ export function PortalTypeLabel({
       ref={slotRef}
       style={style}
     >
-      <span aria-hidden="true" className="portal-type-old">
+      <span aria-hidden="true" className="portal-type-old" key={`old-${transitionKey}`}>
         {renderLetterSegments(active!.prevSegments, 'out')}
       </span>
-      <span aria-hidden="true" className="portal-type-new">
+      <span aria-hidden="true" className="portal-type-new" key={`new-${transitionKey}`}>
         {renderLetterSegments(segments, 'in')}
       </span>
     </span>

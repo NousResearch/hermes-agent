@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useEffect, useId, useRef, useState } from 
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { useI18n } from '@/i18n'
 import {
   $firstTimeSplashPlace,
   clearFirstTimeSplashPlace,
@@ -12,6 +13,7 @@ import {
   type FirstTimeSplashPlace,
   noteFirstTimeSplashRow
 } from '@/store/first-time-splash'
+import { PORTAL_SHELL_RELEASE_ENABLED, setPortalPreferred } from '@/store/shell-variant'
 import { $signUpRequired, startSignUp } from '@/store/visitor-access'
 
 import { requestComposerFocus } from '../chat/composer/focus'
@@ -72,6 +74,7 @@ interface PlacesProps extends StepProps {
  * (18924:28898). Each row's name stays its place; the line and example are its description.
  */
 function Places({ nextRef, onNext, subtitleId, titleId }: PlacesProps) {
+  const { t } = useI18n()
   const copy = useFirstTimeCopy().splash
   const names = useRenamedNames()
   const place = useStore($firstTimeSplashPlace)
@@ -163,6 +166,18 @@ function Places({ nextRef, onNext, subtitleId, titleId }: PlacesProps) {
         <Button className="discovery-welcome-action" onClick={onNext} ref={nextRef}>
           {copy.style.action}
         </Button>
+        {PORTAL_SHELL_RELEASE_ENABLED && (
+          <Button
+            className="discovery-welcome-action"
+            onClick={() => {
+              closeFirstTimeSplash('close')
+              setPortalPreferred(false)
+            }}
+            variant="ghost"
+          >
+            {t.simplifiedAgents.switchBackToClassic}
+          </Button>
+        )}
       </div>
       {place && (
         <NavSpotlight
@@ -187,6 +202,7 @@ interface StyleProps extends StepProps {
 /** Step 2 (Figma 18695:18059): colour, light or dark, and the artwork, then the way in. Back returns
  *  to the places for keyboard and touch (Figma draws none: there a nav click closes). */
 function Style({ onBack, reopened, subtitleId, titleId, titleRef }: StyleProps) {
+  const { t } = useI18n()
   const copy = useFirstTimeCopy().splash
   const signUpRequired = useStore($signUpRequired)
 
@@ -225,6 +241,18 @@ function Style({ onBack, reopened, subtitleId, titleId, titleRef }: StyleProps) 
         ) : (
           <Button className="discovery-welcome-action" onClick={() => leave('close', reopened)}>
             {copy.start}
+          </Button>
+        )}
+        {PORTAL_SHELL_RELEASE_ENABLED && (
+          <Button
+            className="discovery-welcome-action"
+            onClick={() => {
+              closeFirstTimeSplash('close')
+              setPortalPreferred(false)
+            }}
+            variant="ghost"
+          >
+            {t.simplifiedAgents.switchBackToClassic}
           </Button>
         )}
       </div>

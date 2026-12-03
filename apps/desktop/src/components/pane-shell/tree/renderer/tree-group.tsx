@@ -456,6 +456,53 @@ function ClassicTitlebarTrailing({
     </>
   )
 }
+function orderPinnedFirst(shown: string[], pinFirstPaneId?: string): string[] {
+  return pinFirstPaneId && shown.includes(pinFirstPaneId)
+    ? [pinFirstPaneId, ...shown.filter(id => id !== pinFirstPaneId)]
+    : shown
+}
+
+function portalTabTooltip(portal: boolean, conversationBar: boolean, title: string): string | undefined {
+  return portal && conversationBar ? title : undefined
+}
+
+function tabCursorStyle(pinned: boolean): CSSProperties {
+  return { cursor: pinned ? 'pointer' : 'grab' }
+}
+
+function tabCloseableFlag(pinned: boolean, closeable: boolean): boolean {
+  return !pinned && closeable
+}
+
+function tabPinnedFlag(pinned: boolean): true | undefined {
+  return pinned ? true : undefined
+}
+
+function canShowNewTab(newTab: unknown, hideNewTab?: boolean): boolean {
+  return Boolean(newTab) && !hideNewTab
+}
+function beginOrTapTabDrag(params: {
+  chrome: ReturnType<typeof paneChrome>
+  e: ReactPointerEvent<HTMLDivElement>
+  groupId: string
+  onTap: () => void
+  paneId: string
+  pinned: boolean
+  strip: HTMLDivElement | null
+  title: string
+}) {
+  const { chrome, e, groupId, onTap, paneId, pinned, strip, title } = params
+
+  if (pinned) {
+    onTap()
+
+    return
+  }
+
+  if (!chrome.tabDrag?.(e, onTap)) {
+    startPaneDrag(paneId, e, onTap, strip ? { groupId, strip } : undefined, title)
+  }
+}
 
 export function TreeGroup({
   node,
@@ -619,15 +666,14 @@ export function TreeGroup({
 
   // Portal replaces chat-only tabs with conversation chrome. Other zones
   // retain the shared strip resolver and their persisted visibility choices.
-  const { conversationBar, stripVisible, conversationHeader } = useZoneHeader(node, {
-    active: activeId,
-    isCollapsePane,
-    paneFor,
-    shown
-  })
-
-  // A group collapses ALONG its parent split's axis. In a row that means the
-  // WIDTH collapses — a full-width horizontal header would strand a tall
+  const { conversationBar, conversationHeader, hideNewTab, pinFirstPaneId, stripTrailing, stripVisible } =
+    useZoneHeader(node, {
+      active: activeId,
+      isCollapsePane,
+      paneFor,
+      shown
+    })
+  const orderedShown = orderPinnedFirst(shown, pinFirstPaneId)
   // empty column, so the minimized form is a narrow vertical rail instead
   // (tabs reading top-to-bottom). In a column (stacked zones) the horizontal
   // header IS the collapsed form, exactly as before.
@@ -641,10 +687,7 @@ export function TreeGroup({
   const headerVisible =
     !isEmpty && !verticalCollapse && (Boolean(node.minimized) || conversationBar || stripVisible || Boolean(pageHeader))
   const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
-  const showNewTab = Boolean(newTab)
-
-  // Keep the activated tab — and, on the last one, the trailing "+" — inside
-  // the strip's scroll window. Opening a tab past the right edge otherwise
+  const showNewTab = canShowNewTab(newTab, hideNewTab)
   // left both the new tab and the button that made it out of view.
   useActiveTabVisible(tabsRef, activeId, {
     enabled: headerVisible && !compactTabs,
@@ -842,6 +885,7 @@ export function TreeGroup({
                 titlebar={tabsInTitlebar}
                 trailing={
                   <>
+                    {stripTrailing}
                     {minimizable && (
                       <button
                         aria-label={node.minimized ? t.zones.restore : minimizeLabel}
@@ -858,10 +902,11 @@ export function TreeGroup({
                   </>
                 }
               >
-                {shown.map((paneId, index) => {
+                {orderedShown.map((paneId, index) => {
                   const isActive = paneId === activeId && !node.minimized
                   const chrome = paneChrome(paneFor(paneId))
-                  const closeable = closeableTab(paneId)
+                  const isPinnedFirst = paneId === pinFirstPaneId
+                  const closeable = tabCloseableFlag(isPinnedFirst, closeableTab(paneId))
                   const title = tabText(paneId)
                   const isSelected = tabSelection?.groupId === node.id && tabSelection.ids.has(paneId)
 
@@ -871,13 +916,13 @@ export function TreeGroup({
                       active={isActive}
                       aria-label={title}
                       aria-selected={paneId === activeId}
+                      data-pinned-tab={tabPinnedFlag(isPinnedFirst)}
                       data-tree-tab={paneId}
                       key={paneId}
                       onActivate={() => activateTab(paneId)}
                       onClose={closeable ? () => closeTab(paneId) : undefined}
                       onPointerDown={e => {
                         // Chrome's tab-selection grammar, ahead of activate/drag:
-                        // Shift-click ranges from the anchor, ⌥-click (Ctrl-click
                         // off-Mac) toggles. Neither activates nor starts a drag —
                         // the press IS the selection edit. ⌘-click stays close
                         // (PaneTab claims it first) and ⌃-click stays the macOS
@@ -937,19 +982,21 @@ export function TreeGroup({
                         // session drop language — link/stack/split); `false` defers
                         // to the generic pane move (the workspace tab on a fresh
                         // draft has no session to link).
-                        if (!chrome.tabDrag?.(e, onTap)) {
-                          startPaneDrag(
-                            paneId,
-                            e,
-                            onTap,
-                            stripRef.current ? { groupId: node.id, strip: stripRef.current } : undefined,
-                            title
-                          )
-                        }
+                        beginOrTapTabDrag({
+                          chrome,
+                          e,
+                          groupId: node.id,
+                          onTap,
+                          paneId,
+                          pinned: isPinnedFirst,
+                          strip: stripRef.current,
+                          title
+                        })
                       }}
                       role="tab"
                       selected={isSelected}
-                      style={{ cursor: 'grab' }}
+                      style={tabCursorStyle(isPinnedFirst)}
+                      title={portalTabTooltip(portal, conversationBar, title)}
                     >
                       {chrome.tabLead ? (
                         <span className="ml-2 -mr-1 flex shrink-0 items-center">

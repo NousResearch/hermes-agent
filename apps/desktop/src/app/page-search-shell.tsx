@@ -1,10 +1,11 @@
 import './page-search-shell.css'
 
-import { createContext, type ReactNode, useContext, useState } from 'react'
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { SearchField } from '@/components/ui/search-field'
 import { ResponsiveTabs } from '@/components/ui/tab-dropdown'
+import { isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -236,10 +237,26 @@ export function PageSearchShell({
     />
   )
 
+  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
+  const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
+  const titleCollapsed = usePageStickyTitle(scrollNode, sentinelNode)
+
+  // Foundations 03.1: switching tabs while pinned keeps the bar pinned and starts the new tab at its top.
+  const handleTabChange = useCallback(
+    (id: string) => {
+      onTabChange?.(id)
+
+      if (titleCollapsed && scrollNode && sentinelNode) {
+        scrollNode.scrollTo({ top: sentinelNode.offsetTop })
+      }
+    },
+    [onTabChange, scrollNode, sentinelNode, titleCollapsed]
+  )
+
   const tabStrip = tabs?.length ? (
     <ShellTabStrip
       activeTab={activeTab}
-      onTabChange={onTabChange}
+      onTabChange={handleTabChange}
       pageTitle={pageTitle}
       redesigned={redesigned}
       tabs={tabs}
@@ -251,15 +268,40 @@ export function PageSearchShell({
   const showStickyBar =
     singleScroll && !hideHeader && [tabs?.length, search, searchTrailingAction, filters].some(Boolean)
 
-  // The single scroller's sentinel: once it leaves the top, the sticky bar carries the page name.
-  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
-  const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
-  const titleCollapsed = usePageStickyTitle(scrollNode, sentinelNode)
-
   // A page's own search/filters (Connections, the catalog tabs) render into the bar only when there
   // is one; classic, embedded and headerless surfaces keep them in the page body, unchanged.
   const [stickySlot, setStickySlot] = useState<HTMLElement | null>(null)
 
+  // `/` focuses the sticky bar's search field unless typing in an input or a modal/menu is open.
+  useEffect(() => {
+    if (!showStickyBar || !scrollNode) {
+      return
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey) {
+        return
+      }
+      if (
+        isEditableTarget(event.target) ||
+        document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]') !== null
+      ) {
+        return
+      }
+      const input = scrollNode.querySelector<HTMLInputElement>(
+        '[data-slot="page-sticky-bar"] input[type="search"], [data-slot="page-sticky-bar"] [data-slot="search-field"] input'
+      )
+
+      if (input) {
+        event.preventDefault()
+        input.focus()
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [scrollNode, showStickyBar])
   return (
     <section
       {...props}

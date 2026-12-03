@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
-import { useId } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
+import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { recordIaAction } from '@/store/ia-metrics'
@@ -8,11 +9,18 @@ import { $portalAccent, pickPortalAccent, PORTAL_ACCENTS } from '@/store/portal-
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
 import { useTheme } from '@/themes/context'
 
-import { $artworkChoice, $paintedArtwork, artworksFor, chooseArtwork, NO_ARTWORK, setArtworkShown } from '../redesign/artwork'
+import {
+  $artworkChoice,
+  $paintedArtwork,
+  type Artwork,
+  artworksFor,
+  chooseArtwork,
+  NO_ARTWORK,
+  setArtworkShown
+} from '../redesign/artwork'
 import { appearanceAdvancedCopy } from '../settings/appearance-advanced-copy'
 
 import { useFirstTimeCopy } from './first-time-copy'
-
 const MODES = ['light', 'dark'] as const
 
 /**
@@ -28,14 +36,91 @@ export function MakeItYours() {
     comfortable: t.settings.appearance.sessionDensityComfortable,
     compact: t.settings.appearance.sessionDensityCompact
   }
-  const { renderedMode, setMode } = useTheme()
+  const { defaultThemeName, renderedMode, setMode, themeName } = useTheme()
+  const ownsArtwork = themeName === defaultThemeName
   const accent = useStore($portalAccent)
   const density = useStore($portalDensity)
   const choice = useStore($artworkChoice)
   const painted = useStore($paintedArtwork)
   const group = useId()
   const noArtworkSelected = choice === NO_ARTWORK
+  const trackRef = useRef<HTMLDivElement>(null)
+  const [scrollEdges, setScrollEdges] = useState({ left: false, right: false })
 
+  const modeArtworks = useMemo(() => artworksFor(renderedMode), [renderedMode])
+  const activeArtwork = !noArtworkSelected && painted ? painted[renderedMode] : null
+  const selectedArtwork: Artwork | null =
+    activeArtwork && activeArtwork !== NO_ARTWORK && modeArtworks.includes(activeArtwork) ? activeArtwork : null
+
+  // Stable order: "No background" always leads, followed by the mode's artworks without jumping on selection.
+  const orderedItems = useMemo<Array<Artwork | typeof NO_ARTWORK>>(
+    () => [NO_ARTWORK, ...modeArtworks],
+    [modeArtworks]
+  )
+
+  const syncScrollEdges = useCallback(() => {
+    const el = trackRef.current
+
+    if (!el) {
+      return
+    }
+
+    const left = el.scrollLeft > 4
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4
+
+    setScrollEdges(prev => (prev.left === left && prev.right === right ? prev : { left, right }))
+  }, [])
+
+  useEffect(() => {
+    const el = trackRef.current
+
+    if (!el) {
+      return
+    }
+
+    syncScrollEdges()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncScrollEdges)
+    observer?.observe(el)
+
+    // Native non-passive wheel listener forwards vertical wheel movement horizontally across the
+    // artwork track while it has room, then lets vertical page scrolling resume at either edge.
+    const onWheel = (event: WheelEvent) => {
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
+        return
+      }
+
+      const maxScroll = el.scrollWidth - el.clientWidth
+
+      if (maxScroll <= 1) {
+        return
+      }
+
+      const next = Math.min(maxScroll, Math.max(0, el.scrollLeft + event.deltaY))
+
+      if (next !== el.scrollLeft) {
+        event.preventDefault()
+        el.scrollLeft = next
+        syncScrollEdges()
+      }
+    }
+
+    el.addEventListener('wheel', onWheel, { passive: false })
+
+    return () => {
+      observer?.disconnect()
+      el.removeEventListener('wheel', onWheel)
+    }
+  }, [orderedItems, ownsArtwork, syncScrollEdges])
+
+  const scrollTrack = (direction: -1 | 1) => {
+    const el = trackRef.current
+
+    if (!el) {
+      return
+    }
+
+    el.scrollBy({ behavior: 'smooth', left: direction * 280 })
+  }
   return (
     <>
       <div className="discovery-welcome-card discovery-theme-controls">
@@ -104,58 +189,89 @@ export function MakeItYours() {
           </fieldset>
         </div>
       </div>
-      <fieldset className="discovery-artworks">
-        <legend className="discovery-welcome-lead-title">{copy.artwork.title}</legend>
-        <div className="discovery-artworks-track">
-          {artworksFor(renderedMode).map(artwork => {
-            const selected = !noArtworkSelected && painted?.[renderedMode] === artwork
+      {ownsArtwork && (
+        <fieldset className="discovery-artworks">
+          <legend className="discovery-welcome-lead-title">{copy.artwork.title}</legend>
+          <div className="discovery-artworks-shell">
+            <div className="discovery-artworks-track" onScroll={syncScrollEdges} ref={trackRef}>
+              {orderedItems.map(entry => {
+                if (entry === NO_ARTWORK) {
+                  return (
+                    <label className="discovery-artwork" data-artwork="none" key={NO_ARTWORK}>
+                      <input
+                        aria-label="No background"
+                        checked={noArtworkSelected}
+                        className="sr-only"
+                        name={`${group}-artwork`}
+                        onChange={() => {
+                          triggerHaptic('crisp')
+                          setArtworkShown(false)
+                        }}
+                        type="radio"
+                        value={NO_ARTWORK}
+                      />
+                      {noArtworkSelected && (
+                        <span aria-hidden className="discovery-artwork-tag">
+                          {copy.artwork.selected}
+                        </span>
+                      )}
+                      <span aria-hidden className="discovery-artwork-none-label">
+                        No background
+                      </span>
+                    </label>
+                  )
+                }
 
-            return (
-              <label className="discovery-artwork" data-artwork={artwork} key={artwork}>
-                <input
-                  aria-label={copy.artwork.names[artwork]}
-                  checked={selected}
-                  className="sr-only"
-                  name={`${group}-artwork`}
-                  onChange={() => {
-                    triggerHaptic('crisp')
-                    chooseArtwork(artwork)
-                  }}
-                  type="radio"
-                  value={artwork}
-                />
-                {selected && (
-                  <span aria-hidden className="discovery-artwork-tag">
-                    {copy.artwork.selected}
-                  </span>
-                )}
-              </label>
-            )
-          })}
-          <label className="discovery-artwork" data-artwork="none">
-            <input
-              aria-label="No background"
-              checked={noArtworkSelected}
-              className="sr-only"
-              name={`${group}-artwork`}
-              onChange={() => {
-                triggerHaptic('crisp')
-                setArtworkShown(false)
-              }}
-              type="radio"
-              value={NO_ARTWORK}
-            />
-            {noArtworkSelected && (
-              <span aria-hidden className="discovery-artwork-tag">
-                {copy.artwork.selected}
-              </span>
+                const selected = selectedArtwork === entry
+
+                return (
+                  <label className="discovery-artwork" data-artwork={entry} key={entry}>
+                    <input
+                      aria-label={copy.artwork.names[entry]}
+                      checked={selected}
+                      className="sr-only"
+                      name={`${group}-artwork`}
+                      onChange={() => {
+                        triggerHaptic('crisp')
+                        chooseArtwork(entry)
+                      }}
+                      type="radio"
+                      value={entry}
+                    />
+                    {selected && (
+                      <span aria-hidden className="discovery-artwork-tag">
+                        {copy.artwork.selected}
+                      </span>
+                    )}
+                  </label>
+                )
+              })}
+            </div>
+            {scrollEdges.left && (
+              <button
+                aria-label="Scroll backgrounds left"
+                className="discovery-artworks-nav"
+                data-dir="prev"
+                onClick={() => scrollTrack(-1)}
+                type="button"
+              >
+                <Codicon aria-hidden name="chevron-left" />
+              </button>
             )}
-            <span aria-hidden className="discovery-artwork-none-label">
-              No background
-            </span>
-          </label>
-        </div>
-      </fieldset>
+            {scrollEdges.right && (
+              <button
+                aria-label="Scroll backgrounds right"
+                className="discovery-artworks-nav"
+                data-dir="next"
+                onClick={() => scrollTrack(1)}
+                type="button"
+              >
+                <Codicon aria-hidden name="chevron-right" />
+              </button>
+            )}
+          </div>
+        </fieldset>
+      )}
     </>
   )
 }

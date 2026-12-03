@@ -495,6 +495,8 @@ def _error_dict(
                        ("connection_id", failure.connection_id), ("hint", failure.hint)):
         if value:
             error[key] = value
+    if isinstance(failure, wire.ConnectorExecuteFailure) and failure.details is not None:
+        error["details"] = failure.details.model_dump()
     if status is not None:
         error["status"] = status
     request_id = getattr(failure, "request_id", None) or request_id

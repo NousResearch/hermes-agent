@@ -1,3 +1,4 @@
+import type { McpServer, McpServerCreate, McpServerEdit } from "./mcp-server-types";
 import {
   buildHermesWebSocketUrl,
   type ModelOptionProvider,
@@ -1184,6 +1185,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+  editMcpServer: (name: string, body: McpServerEdit) =>
+    fetchJSON<McpServer>(`/api/mcp/servers/${encodeURIComponent(name)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   authMcpServer: (name: string) =>
     fetchJSON<McpOAuthFlow>(
       `/api/mcp/servers/${encodeURIComponent(name)}/auth`,
@@ -1620,18 +1627,6 @@ export interface SkillHubScan {
 
 // ── Admin types ───────────────────────────────────────────────────────
 
-export interface McpServer {
-  name: string;
-  transport: "http" | "stdio" | "unknown";
-  url: string | null;
-  command: string | null;
-  args: string[];
-  env: Record<string, string>;
-  auth: "header" | "oauth" | null;
-  enabled: boolean;
-  tools: string[] | null;
-}
-
 export interface McpCatalogEntry {
   name: string;
   description: string;
@@ -1661,18 +1656,6 @@ export interface McpCatalogDiagnostic {
   message: string;
 }
 
-
-export type McpHttpAuth = "none" | "header" | "oauth";
-
-export interface McpServerCreate {
-  name: string;
-  url?: string;
-  command?: string;
-  args?: string[];
-  env?: Record<string, string>;
-  auth?: McpHttpAuth;
-  bearer_token?: string;
-}
 
 export interface McpTestResult {
   ok: boolean;

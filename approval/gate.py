@@ -745,6 +745,10 @@ class _Unattended:
     clause: str     # "why nobody can approve" (lower-case sentence fragment)
     scope: str      # "in cron jobs" — completes "To allow ... {scope}"
     trust: str      # execute_code: "approve only if {trust}"
+    # A person typed this turn's request and only cannot answer a prompt (-q). Hermes itself started
+    # every other context's turn (cron, an unattended platform, a wake), so only those refuse a remote
+    # repository write the person never asked for.
+    person_asked: bool = False
 
     def mode(self) -> str:
         # Looked up on the defining module at call time so tests patching the getters keep working.
@@ -763,7 +767,7 @@ class _Unattended:
 _SINGLE_QUERY_CTX = _Unattended(
     "single_query", "single_query_mode",
     "single-query mode (-q) runs without a user present to approve it",
-    "in single-query mode", "this single-query run is intentionally trusted",
+    "in single-query mode", "this single-query run is intentionally trusted", person_asked=True,
 )
 _CRON_CTX = _Unattended(
     "cron", "cron_mode", "cron jobs run without a user present to approve it",
@@ -864,17 +868,16 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
         if ctx.name == "single_query":
             result.update(pattern_key=keys[0], description=description)
         return result
-    # Attended sessions run these unprompted; with nobody present only a person may merge or publish.
+    # A person's own turn (attended, or -q) runs these unprompted; a turn Hermes started may not.
+    if ctx.person_asked:
+        return None
     writes = [key for key in detect_remote_writes(command) if not _is_permanently_approved(key)]
     if not writes:
         return None
     description = "; ".join(writes)
-    result = block(f"Command writes to a remote repository ({description})", noun="remote repository writes",
-                   advice="Do not retry it by another route; leave the merge or push for the user and report "
-                          "that it is waiting for them.")
-    if ctx.name == "single_query":
-        result.update(pattern_key=writes[0], description=description)
-    return result
+    return block(f"Command writes to a remote repository ({description})", noun="remote repository writes",
+                 advice="Do not retry it by another route; leave the merge or push for the user and report "
+                        "that it is waiting for them.")
 
 
 # --- Human-decision engine shared by the three gates ----------------------------------------------------------------

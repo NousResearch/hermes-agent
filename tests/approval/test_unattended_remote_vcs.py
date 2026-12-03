@@ -2,9 +2,9 @@
 
 A Kanban card's completion wakes its subscriber's chat session. Nobody typed that turn (nor a
 background process's or delegation's result turn), so it resolves from ``approvals.unattended_mode``
-like a webhook turn, and in every unattended context
-in deny mode a merge, release, GitHub API write or default-branch push is refused. A person's own
-turn is unchanged: it runs the same commands with no prompt, as before.
+like a webhook turn, and in every context Hermes started itself (cron, unattended platforms, these
+turns) in deny mode a merge, release, GitHub API write or default-branch push is refused. A turn a
+person asked for (attended, or their own ``hermes chat -q``) runs the same commands as before.
 """
 import pytest
 
@@ -163,3 +163,18 @@ def test_an_allowlisted_rule_key_lets_the_unattended_turn_run_it(chat_turn, monk
     assert check_all_command_guards("gh pr merge 3", "local")["approved"] is False
     # The push's key does not carry a merge chained to it.
     assert check_all_command_guards("git push origin main && gh pr merge 3", "local")["approved"] is False
+
+
+def test_a_persons_own_single_query_run_merges_and_pushes_as_before(monkeypatch):
+    """`hermes chat -q` is a request a person typed: only a turn Hermes started refuses remote writes."""
+    for name in ("HERMES_CRON_SESSION", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_SESSION_PLATFORM",
+                 "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    monkeypatch.setattr(approval_context, "_get_single_query_approval_mode", lambda: "deny")
+    for command in ("gh pr merge 60 --squash --delete-branch", "git push origin main"):
+        assert check_all_command_guards(command, "local")["approved"] is True, command
+    # Its dangerous-command handling is unchanged: still the single_query_mode deny.
+    assert check_all_command_guards("rm -rf /tmp/some-dir", "local")["approved"] is False

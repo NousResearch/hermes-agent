@@ -6,7 +6,7 @@ import hmac
 import json
 import time
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread as ServerThread
@@ -20,6 +20,28 @@ from tests.waiting import async_wait_until
 
 SECRET_SENTINEL = "sk-proj-AbCdEf1234567890GhIjKl"
 DIRECTIVE_SENTINEL = "MEDIA:/fixture/never-read.pdf"
+
+
+@pytest.mark.parametrize(("route", "zone", "seconds", "expected"), [
+    ("fixture", "Asia/Kathmandu", 1767225601, "fixture · 01/01 05:45:01 +0545"),
+    ("fixture", "Asia/Kathmandu", 1767225602, "fixture · 01/01 05:45:02 +0545"),
+    ("fixture", "", 1, "fixture · 01/01 00:00:01 UTC"),
+    ("x" * 64, "Invalid/Zone", 1, "x" * 64 + " · 01/01 00:00:01 UTC"),
+    ("x" * 65, "", 1, "Webhook run · 01/01 00:00:01 UTC"),
+    ("@unsafe", "", 1, "Webhook run · 01/01 00:00:01 UTC"),
+    (SECRET_SENTINEL, "", 1, "Webhook run · 01/01 00:00:01 UTC"),
+    ("fixture", "", None, "fixture"),
+    ("fixture", "", "1", "fixture"),
+    ("fixture", "", 10**30, "fixture"),
+    ("@unsafe", "", True, "Webhook run"),
+])
+def test_webhook_handoff_title(route, zone, seconds, expected, monkeypatch):
+    from gateway.webhook_handoff import _display_route_name, _thread_title
+
+    monkeypatch.setenv("HERMES_TIMEZONE", zone)
+    title = _thread_title(_display_route_name(f"webhook:{route}:delivery"), seconds)
+    assert title == expected
+    assert len(title) <= 100
 
 
 class Model(ModelPeer):
@@ -60,9 +82,7 @@ class Model(ModelPeer):
 
 class DiscordThread:
     id = 789
-    name = "Hermes webhook handoff"
-    type = NS(value=12)
-    invitable = False
+    type = NS(value=11)
 
     def __init__(self, parent):
         self.parent = parent
@@ -70,6 +90,12 @@ class DiscordThread:
         self.guild = parent.guild
         self.owner_id = parent.guild.me.id
         self.sent = []
+        if parent.mode == "private_thread":
+            self.type = NS(value=12)
+        if parent.mode == "wrong_thread_parent":
+            self.parent_id = 999
+        if parent.mode == "wrong_thread_guild":
+            self.guild = NS(id=999)
 
     async def send(self, *, content, **kwargs):
         self.sent.append(content)
@@ -82,26 +108,21 @@ class DiscordThread:
 class DiscordParent:
     id = 456
     name = "fixture-home"
+    type = NS(value=0)
 
-    def __init__(self, guild, *, ambiguous):
+    def __init__(self, guild):
         self.guild = guild
-        self.ambiguous = ambiguous
-        self.attempts = []
+        self.writes = []
         self.thread = None
 
     def permissions_for(self, member):
         assert member.id in {42, 88}
-        return NS(view_channel=self.mode != "invalid_parent", create_private_threads=True,
-                  send_messages_in_threads=member.id == 42 or self.mode != "no_reply",
-                  read_message_history=member.id == 42 or self.mode != "no_history", manage_threads=True)
-
-    async def create_thread(self, **kwargs):
-        self.attempts.append(kwargs)
-        assert kwargs["type"] == 12 and kwargs["invitable"] is False
-        self.thread = DiscordThread(self)
-        if self.ambiguous:
-            raise TimeoutError("fixture lost creation response")
-        return self.thread
+        return NS(view_channel=self.mode != "invalid_parent",
+                  send_messages=self.mode != "no_parent_send",
+                  create_public_threads=member.id == 42 and self.mode != "no_public_create",
+                  create_private_threads=self.mode == "no_public_create", manage_threads=False,
+                  send_messages_in_threads=self.mode != ("no_bot_send" if member.id == 42 else "no_reply"),
+                  read_message_history=member.id == 42 or self.mode != "no_history")
 
 
 @pytest.fixture
@@ -129,7 +150,7 @@ def model(monkeypatch):
         worker.join()
 
 
-def discord_transport(module, monkeypatch, *, mode, during_create):
+def discord_transport(module, monkeypatch, *, mode, during_write):
     bot = NS(id=42, bot=True)
     owner = NS(id=88, bot=False)
     cold = mode in {"cold_cache", "no_reply", "no_history", "member_unavailable", "member_revoked"}
@@ -154,18 +175,23 @@ def discord_transport(module, monkeypatch, *, mode, during_create):
     guild = NS(id=123, me=bot, name="fixture-guild", fetch_member=fetch_member,
                get_member=lambda user_id: owner if not cold and user_id == owner.id else None)
     owner.guild = guild
-    parent = DiscordParent(guild, ambiguous=mode == "ambiguous")
+    parent = DiscordParent(guild)
     parent.mode, parent.fetched = mode, fetched
-    denied_parent = DiscordParent(guild, ambiguous=False)
+    if mode == "wrong_home_channel":
+        parent.id = 999
+    if mode == "announcement_home":
+        parent.type = NS(value=5)
+    denied_parent = DiscordParent(guild)
     denied_parent.mode = "invalid_parent"
 
     def get_channel(channel_id):
-        if channel_id != parent.id:
+        if channel_id != 456:
             return parent.thread
         return denied_parent if mode == "parent_revoked" and parent.thread else parent
 
     sdk = NS(TextChannel=DiscordParent, Thread=DiscordThread, DMChannel=type("DMChannel", (), {}),
-             ChannelType=NS(private_thread=DiscordThread.type), MessageType=NS(default="default", reply="reply"),
+             ChannelType=NS(text=DiscordParent.type, public_thread=DiscordThread.type, private_thread=NS(value=12)),
+             MessageType=NS(default="default", reply="reply"),
              AllowedMentions=NS(none=lambda: None), HTTPException=MemberUnavailable, NotFound=MemberNotFound)
     monkeypatch.setattr(module, "discord", sdk)
     monkeypatch.setattr(module, "DISCORD_AVAILABLE", True)
@@ -173,26 +199,47 @@ def discord_transport(module, monkeypatch, *, mode, during_create):
                 get_channel=get_channel)
     async def post_once(live_client, path, body, *, proxy_options):
         assert live_client is client
-        if path == f"channels/{parent.id}/threads":
-            thread = await parent.create_thread(**body)
-            await during_create()
-            return {"id": str(thread.id)}
-        assert path == f"channels/{parent.thread.id}/messages"
+        parent.writes.append((path, body))
+        if path == "channels/456/messages":
+            assert body["allowed_mentions"] == {"parse": []}
+            await during_write("starter")
+            if mode == "starter_refused":
+                raise module.PostRefused("Discord handoff POST returned HTTP 403")
+            if mode == "starter_unknown":
+                raise TimeoutError("fixture lost starter response")
+            return {"id": "789", "channel_id": "456",
+                    "author": {"id": "43" if mode == "wrong_starter_author" else "42"}}
+        if path == "channels/456/messages/789/threads":
+            assert "type" not in body and "invitable" not in body
+            if mode == "thread_creation_refused":
+                raise module.PostRefused("Discord handoff POST returned HTTP 403")
+            parent.thread = DiscordThread(parent)
+            parent.thread.name = body["name"]
+            if mode == "ambiguous":
+                raise TimeoutError("fixture lost creation response")
+            await during_write("create")
+            return {"id": "790" if mode == "starter_mismatch" else str(parent.thread.id),
+                    "parent_id": str(parent.thread.parent_id), "guild_id": str(parent.thread.guild.id),
+                    "owner_id": str(parent.thread.owner_id), "type": parent.thread.type.value}
+        assert path == "channels/789/messages"
         assert body["allowed_mentions"] == {"parse": []}
+        if mode == "publish_refused":
+            raise module.PostRefused("Discord handoff POST returned HTTP 403")
         message = await parent.thread.send(content=body["content"])
+        await during_write("publish")
         if mode == "publish_unknown":
             raise TimeoutError("fixture lost publication response")
-        return {"id": str(message.id)}
+        return {"id": str(message.id), "channel_id": "789", "author": {"id": "42"}}
 
     monkeypatch.setattr(module, "_post_once", post_once)
     return parent, client
 
 
-def discord_message(thread, *, sender, message_id):
+def discord_message(channel, *, sender, message_id):
     return NS(
-        id=message_id, channel=thread, guild=thread.guild, type="default",
+        id=message_id, channel=channel, guild=channel.guild, type="default",
         author=NS(id=sender, name="fixture", display_name="fixture", bot=False),
-        content="<@42> WEBHOOK_FOLLOWUP", mentions=[thread.guild.me], attachments=[],
+        content="WEBHOOK_FOLLOWUP", mentions=[], attachments=[],
         reference=None, created_at=datetime.now(UTC), webhook_id=None,
     )
 
@@ -211,18 +258,37 @@ def check_handoff_outcome(mode, parent, settled, expected_state, caplog):
     if expected_state:
         assert settled["webhook_thread_attempt"] == "456"
         expected_progress = {"state": expected_state}
-        if expected_state != "creation_unknown":
+        if expected_state not in {"starter_unknown", "starter_refused"}:
+            expected_progress["starter_message_id"] = "789"
+        if expected_state in {"created", "bound", "published", "publish_unknown", "publish_refused"}:
             expected_progress["thread_id"] = "789"
         assert settled["webhook_handoff"] == expected_progress
     else:
         assert "webhook_thread_attempt" not in settled
-    expected_fetches = {"cold_cache": 3, "no_reply": 1, "no_history": 1,
+    expected_fetches = {"cold_cache": 4, "no_reply": 1, "no_history": 1,
                         "member_unavailable": 1, "member_revoked": 2}
     assert parent.fetched == [88] * expected_fetches.get(mode, 0)
     if mode in {"no_reply", "no_history"}:
         assert "Home owner permission denied" in caplog.text
     if mode == "member_unavailable":
         assert "Home owner lookup unavailable" in caplog.text
+    if parent.writes:
+        path, notice = parent.writes[0]
+        assert path == "channels/456/messages"
+        content = notice["content"]
+        assert "`fixture`" in content
+        assert f"<t:{settled['webhook_settled_at']}:F>" in content
+        assert abs(time.time() - settled["webhook_settled_at"]) < 60
+        assert all(item not in content for item in (
+            "@", SECRET_SENTINEL, "fixture-signature-key", "WEBHOOK_ORIGINAL",
+            "LOCAL_ACK_MESSAGING_WARM", "Fixture answer", DIRECTIVE_SENTINEL,
+        ))
+    if len(parent.writes) >= 2:
+        completed = datetime.fromtimestamp(settled["webhook_settled_at"], timezone(timedelta(hours=5, minutes=45)))
+        assert parent.writes[1] == (
+            "channels/456/messages/789/threads",
+            {"name": f"fixture · {completed:%m/%d %H:%M:%S} +0545", "auto_archive_duration": 1440},
+        )
     if mode == "egress":
         assert SECRET_SENTINEL in settled["result"]["final_response"]
         assert len(parent.thread.sent) == 1
@@ -280,9 +346,9 @@ async def settle_fixture(mode, model, runner, webhook, subscriptions, gates, mon
     entered, release, tasks = gates
     stale_snapshot = None
     with monkeypatch.context() as fault:
-        if mode in {"revoked", "cancelled_create", "unreadable_before_bind"}:
+        if mode in {"revoked", "revoked_after_starter", "cancelled_starter", "cancelled_create", "cancelled_publish", "unreadable_before_bind"}:
             await asyncio.wait_for(entered.wait(), 20)
-            if mode == "revoked":
+            if mode in {"revoked", "revoked_after_starter"}:
                 subscriptions.unlink()
             elif mode == "unreadable_before_bind":
                 deny_snapshot_access(fault, "read_text", subscriptions)
@@ -318,7 +384,7 @@ async def check_restart(mode, runner, authority, receipt):
     session = authority.persistence.sessions.get(receipt.target_session_id)
     if mode == "wrong_guild":
         assert session.end_reason == "webhook_handoff_refused"
-    elif mode in {"ambiguous", "cancelled_create"}:
+    elif mode in {"ambiguous", "cancelled_create", "starter_unknown", "cancelled_starter"}:
         assert session.ended_at is None and session.source == "webhook"
     else:
         assert session.ended_at is None and session.source == "discord"
@@ -337,10 +403,10 @@ async def post_fixture(client, url, mode, body, headers, expected_id, parent, au
         async with client.post(url, data=alternate_body,
                                headers=fixture_signature(alternate, alternate_body)) as refused:
             assert refused.status == 404
-        assert not parent.attempts and not authority.sessions
+        assert not parent.writes and not authority.sessions
     if mode == "standard":
         await reject_malformed_metadata(client, url, body)
-        assert not parent.attempts and not authority.sessions
+        assert not parent.writes and not authority.sessions
     async with client.post(url, data=body, headers=headers) as accepted:
         assert accepted.status == 202, await accepted.text()
         assert (await accepted.json())["delivery_id"] == expected_id
@@ -353,6 +419,10 @@ async def post_fixture(client, url, mode, body, headers, expected_id, parent, au
     "cancelled_create", "publish_unknown", "member_revoked", "parent_revoked", "svix", "linear", "generic_v2",
     "silent_marker", "silent_blank", "invalid_before_create", "stat_error_before_create",
     "unreadable_before_bind", "invalid_before_publish", "repinned_before_publish",
+    "wrong_home_channel", "no_public_create", "no_bot_send",
+    "private_thread", "wrong_thread_parent", "wrong_thread_guild", "no_parent_send", "announcement_home",
+    "starter_unknown", "cancelled_starter", "starter_mismatch", "wrong_starter_author", "revoked_after_starter",
+    "cancelled_publish", "starter_refused", "thread_creation_refused", "publish_refused",
 ])
 async def test_webhook_discord_handoff(mode, model, monkeypatch, caplog):
     from gateway.config import HomeChannel, Platform, PlatformConfig
@@ -362,6 +432,7 @@ async def test_webhook_discord_handoff(mode, model, monkeypatch, caplog):
     from gateway.session_authority import initialize_session_authority
     from plugins.platforms.discord import adapter as discord_module
 
+    monkeypatch.setenv("HERMES_TIMEZONE", "Asia/Kathmandu")
     model.reject = mode == "failed"
     model.egress_fixture = mode == "egress"
     model.silence_marker = mode == "silent_marker"
@@ -380,7 +451,7 @@ async def test_webhook_discord_handoff(mode, model, monkeypatch, caplog):
     subscriptions = get_hermes_home() / "webhook_subscriptions.json"
     routes = {"fixture": route}
     dynamic = mode in {
-        "revoked", "invalid_before_create", "stat_error_before_create", "unreadable_before_bind",
+        "revoked", "revoked_after_starter", "invalid_before_create", "stat_error_before_create", "unreadable_before_bind",
         "invalid_before_publish", "repinned_before_publish",
     }
     if dynamic:
@@ -392,14 +463,18 @@ async def test_webhook_discord_handoff(mode, model, monkeypatch, caplog):
     discord = discord_module.DiscordAdapter(PlatformConfig(enabled=True, extra={
         "allowed_channels": "456", "history_backfill": False, "text_batch_delay_seconds": 0,
     }))
-    async def during_create():
-        if mode in {"revoked", "cancelled_create", "unreadable_before_bind"}:
+    async def during_write(stage):
+        gated_stage = {
+            "revoked": "create", "unreadable_before_bind": "create", "cancelled_create": "create",
+            "revoked_after_starter": "starter", "cancelled_starter": "starter", "cancelled_publish": "publish",
+        }.get(mode)
+        if stage == gated_stage:
             creation_tasks.append(asyncio.current_task())
             creation_entered.set()
             await creation_release.wait()
 
     parent, discord._client = discord_transport(discord_module, monkeypatch, mode=mode,
-                                                during_create=during_create)
+                                                during_write=during_write)
     discord._rederive_live_gates()
     discord._ready_event.set()
     discord._text_batch_delay_seconds = 0
@@ -467,13 +542,22 @@ async def test_webhook_discord_handoff(mode, model, monkeypatch, caplog):
             expected_state = {
                 "success": "published", "standard": "published", "svix": "published", "egress": "published",
                 "cold_cache": "published", "linear": "published", "generic_v2": "published",
-                "ambiguous": "creation_unknown",
-                "cancelled_create": "creation_unknown", "revoked": "created",
+                "ambiguous": "thread_creation_unknown", "cancelled_create": "thread_creation_unknown",
+                "starter_mismatch": "thread_creation_unknown", "revoked": "created",
+                "revoked_after_starter": "starter_sent", "member_revoked": "starter_sent",
+                "starter_unknown": "starter_unknown", "cancelled_starter": "starter_unknown",
+                "wrong_starter_author": "starter_unknown",
+                "starter_refused": "starter_refused", "thread_creation_refused": "thread_creation_refused",
+                "publish_refused": "publish_refused", "cancelled_publish": "publish_unknown",
                 "revoked_after_bind": "bound", "invalid_before_publish": "bound", "repinned_before_publish": "bound",
                 "publish_unknown": "publish_unknown",
-                "member_revoked": "created", "parent_revoked": "created", "unreadable_before_bind": "created",
+                "parent_revoked": "created", "unreadable_before_bind": "created",
+                "private_thread": "thread_creation_unknown", "wrong_thread_parent": "thread_creation_unknown",
+                "wrong_thread_guild": "thread_creation_unknown",
             }.get(mode)
             check_handoff_outcome(mode, parent, settled, expected_state, caplog)
+            if mode not in {"default", "failed"}:
+                fallback.assert_not_awaited()
             if mode in {"default", "failed"}:
                 assert authority.persistence.sessions.get(receipt.target_session_id).end_reason == "webhook_complete"
             if mode == "success":
@@ -485,10 +569,10 @@ async def test_webhook_discord_handoff(mode, model, monkeypatch, caplog):
                 assert origin_key not in routes
                 assert origin_key not in json.loads((store.sessions_dir / "sessions.json").read_text())
                 store._save_entries()
-            if mode in {"success", "ambiguous", "wrong_guild", "cancelled_create", "publish_unknown"}:
+            if mode in {"success", "ambiguous", "wrong_guild", "cancelled_create", "publish_unknown",
+                        "starter_unknown", "cancelled_starter", "cancelled_publish"}:
                 authority = await check_restart(mode, runner, authority, receipt)
             if mode in {"silent_marker", "silent_blank"}:
-                fallback.assert_not_awaited()
                 assert settled["result"]["final_response"] == ("[SILENT]" if mode == "silent_marker" else "")
                 assert authority.persistence.sessions.get(receipt.target_session_id).end_reason == "webhook_handoff_silent"
             if mode in {"invalid_before_create", "stat_error_before_create"}:
@@ -503,15 +587,39 @@ async def test_webhook_discord_handoff(mode, model, monkeypatch, caplog):
             }
             async with client.post(url, data=body, headers=replay_headers) as replay:
                 assert replay.status == 200 and (await replay.json())["status"] == "duplicate"
-            assert len(parent.attempts) == int(expected_state is not None)
+            expected_paths = ["channels/456/messages", "channels/456/messages/789/threads",
+                              "channels/789/messages"]
+            expected_attempts = {
+                None: 0, "starter_unknown": 1, "starter_refused": 1, "starter_sent": 1,
+                "thread_creation_unknown": 2, "thread_creation_refused": 2, "created": 2, "bound": 2,
+                "publish_unknown": 3, "publish_refused": 3, "published": 3,
+            }[expected_state]
+            assert [path for path, _ in parent.writes] == expected_paths[:expected_attempts]
             if mode != "success":
                 expected_sends = int(expected_state in {"published", "publish_unknown"})
                 assert len(parent.thread.sent if parent.thread else []) == expected_sends
+                if expected_state in {"publish_unknown", "publish_refused"}:
+                    assert not await discord._dispatch_discord_message(
+                        discord_message(parent.thread, sender=88, message_id=2001))
                 return
 
             thread = parent.thread
             assert thread.sent == ["LOCAL_ACK_MESSAGING_WARM"]
+            # A fresh adapter must load the participation record from disk.
+            restarted = discord_module.DiscordAdapter(discord.config)
+            restarted._client = discord._client
+            restarted._rederive_live_gates()
+            restarted._ready_event.set()
+            restarted._text_batch_delay_seconds = 0
+            discord = restarted
+            discord.gateway_runner = runner
+            runner.adapters[Platform.DISCORD] = discord
+            runner._wire_adapter_handlers(discord)
             assert not await discord._dispatch_discord_message(discord_message(thread, sender=89, message_id=2000))
+            assert not await discord._dispatch_discord_message(discord_message(parent, sender=88, message_id=2002))
+            discord.config.extra["thread_require_mention"] = True
+            assert not await discord._dispatch_discord_message(discord_message(thread, sender=88, message_id=2003))
+            del discord.config.extra["thread_require_mention"]
             assert await discord._dispatch_discord_message(discord_message(thread, sender=88, message_id=2001))
             await async_wait_until(lambda: len(model.requests) == 2 and not discord._active_sessions,
                                    timeout=20, what="authorized Discord follow-up")
@@ -527,7 +635,7 @@ async def test_webhook_discord_handoff(mode, model, monkeypatch, caplog):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [307, 503])
+@pytest.mark.parametrize("status", [307, 403, 429, 503])
 async def test_discord_handoff_post_does_not_repeat_uncertain_write(status, monkeypatch):
     from aiohttp import web
     from aiohttp.test_utils import TestServer
@@ -544,6 +652,9 @@ async def test_discord_handoff_post_does_not_repeat_uncertain_write(status, monk
     async with TestServer(app) as server:
         monkeypatch.setattr(standalone_rest, "api_url", lambda path: str(server.make_url("/" + path)))
         client = NS(http=NS(token="local-fixture", user_agent="local-fixture"))
-        with pytest.raises(RuntimeError, match=f"HTTP {status}"):
-            await standalone_rest.post_once(client, "channels/456/threads", {})
-    assert attempts == ["/channels/456/threads"]
+        error = standalone_rest.PostRefused if status in {403, 429} else RuntimeError
+        path = "channels/456/messages/789/threads"
+        with pytest.raises(error, match=f"HTTP {status}") as failed:
+            await standalone_rest.post_once(client, path, {})
+        assert type(failed.value) is error
+    assert attempts == [f"/{path}"]

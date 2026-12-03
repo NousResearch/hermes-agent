@@ -92,7 +92,7 @@ Routes define how different webhook sources are handled. Each route is a named e
 | `deliver_only` | No | If `true`, skip the agent entirely — the rendered `prompt` template becomes the literal message that gets delivered. Zero LLM cost, sub-second delivery. See [Direct Delivery Mode](#direct-delivery-mode) for use cases. Requires `deliver` to be a real target (not `log`). |
 | `cron_job` | No | Fire an existing cron job (by ID or name) on each event instead of starting a fresh webhook agent session. The rendered `prompt` becomes transient per-run context; the job's own prompt, skills, model, and delivery settings apply. Mutually exclusive with `deliver_only`. See [Event-Triggered Cron Jobs](#event-triggered-cron-jobs). |
 | `coalesce` | No | Debounce rapid distinct events on the same logical entity into one agent run. Block with a required `key` (payload field or template identifying the entity, e.g. `pull_request.number`), optional `window_seconds` (quiet window, default 30) and `max_wait_seconds` (dispatch cap, default 300). See [Event Coalescing](#event-coalescing). Mutually exclusive with `deliver_only` and `cron_job`. |
-| `handoff_to` | No | Set to `discord` on a signed, immediate agent route to publish a successful turn in a private Discord Home thread and continue the same session there. See [Continuing a webhook session in Discord](#continuing-a-webhook-session-in-discord). |
+| `handoff_to` | No | Set to `discord` on a signed, immediate agent route to post a completion notice in Discord Home and continue the same session in the attached public thread. See [Continuing a webhook session in Discord](#continuing-a-webhook-session-in-discord). |
 | `mirror_to_session` | No | Default `false`. When `true`, after a successful delivery to a chat platform the delivered message is also written into that chat's session transcript (as a labelled user turn, the same way continuable cron briefs are), so when you reply in that chat the agent knows what it just sent you. See [Replying to a delivery](#replying-to-a-delivery). |
 
 ### Full example
@@ -409,33 +409,51 @@ writes the legacy `DISCORD_HOME_CHANNEL` setting. After running it, remove that
 override from the profile's `.env` and launch environment before restarting so
 the gateway loads the saved Home metadata from `config.yaml`.
 
-The native Discord bot creates a private, non-invitable thread in the receiving
-profile's configured Home text channel. Choose a Home whose Discord administrators
-and thread moderators you trust with the turn output. Discord controls who can
-read the thread, including users with View Channel and Manage Threads. A Hermes
-allowlist controls bot interactions and does not restrict who can read Discord
-messages. The bot adds no members and changes no permissions. If Home records a
-specific user, that user must be an authorized member of the Home's guild with
-View Channel, Manage Threads, Read Message History, and Send Messages in Threads.
+The native Discord bot posts a short completion notice in the receiving profile's
+configured Home guild text channel and starts a public thread from that exact
+message. The notice uses the configured route name when safe to display and
+shows the completion time in the reader's Discord locale when available.
+Thread titles use `<route name> · MM/DD HH:MM:SS TZ` from that same recorded
+completion time. Hermes shows the configured profile timezone as a numeric UTC
+offset (for example, `+0545`) and uses `UTC` when no valid timezone is
+configured. An unsafe route name becomes `Webhook run`, and a missing or
+invalid completion time leaves only the route label. Runs on the same route
+that complete in the same second may share a title. No
+mentions, webhook data, or model output are included. Anyone with access to the
+parent channel can read the thread, including the initial reply and follow-up
+output that may draw on the original webhook session. A private parent channel keeps its existing
+readership. Hermes separately authorizes bot interactions, including follow-ups.
+The bot adds no members and changes no permissions. It needs View Channel,
+Send Messages, Create Public Threads, and Send Messages in Threads in Home. If
+Home records a specific user, that user must be an authorized guild member with
+View Channel, Read Message History, and Send Messages in Threads.
 
-The gateway sends one text message with mentions disabled. It forces outbound
-secret masking even when the stored reply is unmasked, strips local delivery
+After the first message is confirmed, Hermes tracks the thread like any other
+thread the bot has joined. Authorized users can continue the same session
+without an @mention by default, including after a gateway restart. Set
+`discord.thread_require_mention: true` in `config.yaml` to keep the normal
+channel mention policy in these threads.
+
+The gateway sends the initial result only to the attached thread, in one text
+message with mentions disabled. It forces outbound secret masking even when the
+stored reply is unmasked, strips local delivery
 directives, and truncates the formatted reply to Discord's message limit with
 an ellipsis. Initial attachments are outside this mode. Failed or interrupted
 turns retain ordinary result delivery. Successful blank replies and silence
-markers close the webhook session without creating a thread. A revoked handoff never falls back to
-another destination.
+markers close the webhook session without posting a notice or creating a
+thread. A revoked handoff never falls back to another destination.
 
 This option requires a shared thread session key and the launch profile's
 routing index and session ledger in the same store. Homes pointing to existing
 threads, cross-profile Discord routing, compressed or branched webhook sessions,
-and relay-only Discord delivery are unsupported. A definitive refusal before
-creation closes the settled webhook without a Discord write.
+and relay-only Discord delivery are unsupported. A refusal before the starter
+is reserved closes the settled webhook without a Discord write.
 
-Creation and initial publication each get at most one HTTP attempt. A restart
-never retries an uncertain write. Discord may have created a thread before a
-creation response was lost or before binding completed. A bound thread still
-accepts authorized follow-ups if initial publication is skipped or uncertain.
+The notice, attached thread, and initial publication each get at most one
+HTTP attempt per delivery. A lost response or revocation may leave a notice
+or an empty thread in Home. A restart never repeats a reserved write. A bound
+thread still accepts authorized follow-ups under the normal mention policy
+if initial publication is skipped or uncertain.
 See the [storage and recovery contract](../../developer-guide/gateway-internals.md#webhook-route-move-storage-contract)
 for reconciliation states.
 

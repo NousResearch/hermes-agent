@@ -237,17 +237,17 @@ def resume_route(
 class WebhookHandoffRouting(Protocol):
     """Optional routing capability for atomic handoff in a shared session and routing store."""
 
-    def reserve_webhook_thread(
+    def reserve_webhook_starter(
         self, *, epoch: int, admission_id: str, generation: int, session_id: str,
         routing_scope: str, origin_key: str, home_id: str,
     ) -> bool:
-        """Reserve the only external creation attempt while the exact webhook route can move."""
+        """Reserve the only Home starter attempt while the exact webhook route can move."""
         ...
 
     def advance_webhook_handoff(
-        self, *, epoch: int, admission_id: str, state: str, thread_id: str | None = None,
+        self, *, epoch: int, admission_id: str, state: str, message_id: str | None = None,
     ) -> bool:
-        """Record a confirmed creation or advance the one-shot initial publication."""
+        """Advance a one-shot Discord write or record its confirmed message or thread ID."""
         ...
 
     def move_settled_webhook_route(

@@ -340,7 +340,10 @@ async def test_room_baseline_survives_compaction_of_every_saved_snapshot(tmp_pat
     summary.choices[0].message.content = "## Active Task\nroom chat"
     with patch("agent.context_compressor.call_llm", return_value=summary):
         compacted = compressor.compress(store.load_transcript(session_id), current_tokens=100_000, force=True)
-    store._db.archive_and_compact(session_id, compacted)
+    from persistence.conversation.messages import NewMessage
+    db = store._scoped_persistence()
+    db.messages.compact(session_id, [NewMessage.from_live(message) for message in compacted],
+                        watermark=db.messages.active_watermark(session_id))
 
     after_compaction, _ = await _prepare_room_turn(runner, source, "$after-compaction")
 

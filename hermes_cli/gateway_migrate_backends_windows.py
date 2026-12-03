@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import logging
 import os
 import re
 import subprocess
@@ -34,6 +35,8 @@ import time
 from pathlib import Path
 from typing import Optional
 from xml.etree import ElementTree
+
+logger = logging.getLogger(__name__)
 
 _TASK_NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
 _TASK_HEADER = re.compile(r"<!--\s*(\\[^>]*?)\s*-->")
@@ -400,6 +403,9 @@ def drive_kind(item, host) -> tuple[str, Optional[str]]:
     if sup == "startup-folder" and not item.unit_path:
         return "windows", ("More than one Startup-folder entry starts exactly this command, so the move cannot "
                            "tell which one starts this backend.")
+    store = host.windows_store_autostart()
+    if store:
+        return "windows", store
     caller = host.windows_caller()
     if caller.get("elevated"):
         return "windows", ("This command runs as administrator: the gateway it started would run elevated, and "
@@ -430,6 +436,58 @@ def drive_kind(item, host) -> tuple[str, Optional[str]]:
             return "windows", (f"The task {item.unit} cannot be changed by this user ({why}). Disable it from an "
                                f"administrator window, with the steps below.")
     return sup, None
+
+
+STORE_BLOCKER = (
+    "This is a Microsoft Store (MSIX) install of Hermes. Windows lets only Hermes itself run the Python inside "
+    "its package folder ({interpreter}), so a sign-in launcher (Task Scheduler or Startup folder) cannot start "
+    "the gateway (#154335): after the next sign-in the old address would answer nothing until Hermes Desktop is "
+    "opened. Keep the old backend for now, or move it with the steps below and start the gateway from Hermes "
+    "Desktop.")
+
+
+def in_package_folder(path: str) -> bool:
+    """True for a file inside an MSIX package's install folder (``<volume>\\...\\WindowsApps\\<package>\\...``),
+    which only a process with that package's identity may run. False for the app execution alias folder
+    ``%LOCALAPPDATA%\\Microsoft\\WindowsApps``, whose aliases any process of the user may run."""
+    import ntpath
+    parts = [p.casefold() for p in ntpath.normpath(path).split("\\") if p]
+    for i, part in enumerate(parts):
+        if part == "windowsapps" and not (i and parts[i - 1] == "microsoft"):
+            return i + 2 < len(parts)  # a package folder below it and a file inside that
+    return False
+
+
+def _launcher_interpreter(home: Path) -> Optional[str]:
+    """The interpreter this home's gateway sign-in launcher runs: the installed ``.vbs`` launcher's, else the
+    one ``hermes gateway install`` (and this move) would write into it."""
+    from hermes_cli import gateway_windows as w
+    from hermes_cli.gateway_runtime_service_identity import Unverified, _vbs_identity, launcher_text, read_definition
+    vbs = Path(home) / "gateway-service" / f"{w._sanitize_filename(w.get_task_name())}.vbs"
+    with contextlib.suppress(OSError, ValueError, Unverified):
+        _configured, argv = _vbs_identity(launcher_text(read_definition(vbs)))
+        if argv:
+            return argv[0]
+    with contextlib.suppress(Exception):
+        return w._resolve_detached_python(w._launcher_settings(Path(home))[0])[0]
+    return None
+
+
+def store_autostart_blocker(home: Path) -> Optional[str]:
+    """Why the gateway cannot start at sign-in on this install, else None: a sealed Windows payload (the
+    Store/MSIX layout, ``pm.user_facing.applies``) whose gateway launcher runs an interpreter inside the
+    package folder. Any other install, or one whose layout cannot be read, is unchanged (None)."""
+    try:
+        from pm.user_facing import applies
+        if not applies():
+            return None
+    except Exception:  # a layout that cannot be read is not a Store install: unchanged
+        logger.debug("sealed-payload check failed", exc_info=True)
+        return None
+    interpreter = _launcher_interpreter(home)
+    if interpreter is None or in_package_folder(interpreter):
+        return STORE_BLOCKER.format(interpreter=interpreter or "the bundled Python")
+    return None
 
 
 def caller_facts() -> dict:

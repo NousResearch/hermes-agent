@@ -396,6 +396,11 @@ def _discard_scratch_dir(
         if _has_pending_deferred_cleanup(conn, task_id):
             _record_workspace_event(conn, task_id, _FINISHED_WORKER_CLEANUP)
         return
+    # Containment guard: a board's ``default_workdir`` can pair
+    # ``workspace_kind='scratch'`` with a user path pointing at a real
+    # source tree; without this, completion would rmtree the user's data.
+    # See #28818. Containment runs first so an unmanaged dir that is
+    # never removed does not pay for (or log) the shared-use scan.
     if not _is_managed_scratch_path(wp):
         _kb._log.warning(
             "Refusing to remove out-of-scratch workspace for task %s: %s "

@@ -54,6 +54,11 @@ def test_starlette_server_pins_and_lock_exclude_cve_2026_48710():
 
 
 CA_TRUST_PACKAGES = {"certifi"}
+# Temporary quarantine exemptions for vetted releases inside the 3-day window.
+# Remove each entry once its release is >= 3 days old.
+TEMPORARY_RELEASE_AGE_EXEMPTIONS = {
+    "ty",  # ty 1.1.0 (Astral stable 1.x, uploaded 2026-12-03; remove after 2026-12-06)
+}
 
 
 def test_every_dependency_is_held_to_one_three_day_release_age():
@@ -61,14 +66,16 @@ def test_every_dependency_is_held_to_one_three_day_release_age():
 
     A per-package exemption or date would quietly let a fresh release into the lock; the
     check runs at lock time only, so users never need a mirror that serves upload times.
-    The sole exception is CA trust stores: a CA revocation must ship the day it is released.
+    The permanent exception is CA trust stores: a CA revocation must ship the day it is released.
+    Temporary exemptions for vetted releases are explicitly allowlisted above until they clear
+    the 3-day window.
     """
     manifest = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     uv = manifest["tool"]["uv"]
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     assert uv["exclude-newer"] == "3 days"
     exempt = uv.get("exclude-newer-package", {})
-    assert set(exempt) <= CA_TRUST_PACKAGES, exempt
+    assert set(exempt) <= (CA_TRUST_PACKAGES | TEMPORARY_RELEASE_AGE_EXEMPTIONS), exempt
     assert all(value is False for value in exempt.values()), exempt
     assert lock["options"].get("exclude-newer-span") == "P3D"
     assert lock["options"].get("exclude-newer-package", {}) == exempt

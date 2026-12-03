@@ -223,3 +223,42 @@ def test_base_checks_symlink_replaced_with_regular_file(tmp_path, monkeypatch, c
     monkeypatch.setattr(mod, "_BASELINE", {})
     assert mod.main(["--base", link_base]) == 1
     assert "tools/link.py:1" in capsys.readouterr().out
+
+
+@pytest.mark.platforms("posix")
+def test_base_checks_changed_file_whose_name_contains_carriage_return(tmp_path, monkeypatch, capsys):
+    # git -z output is raw bytes; universal-newline decoding would turn the CR into LF and the
+    # scoped scan would silently miss a file the full scan rejects.
+    mod = _load()
+    repo, git = _init_git_repo(tmp_path)
+    (repo / "tools").mkdir()
+    (repo / "tools" / "clean.py").write_text("X = 1\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    base = git("rev-parse", "HEAD")
+
+    (repo / "tools" / "odd\rname.py").write_text('X = "/tmp/bad"\n', encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "PR adds a CR-named file")
+
+    monkeypatch.setattr(mod, "ROOT", repo)
+    monkeypatch.setattr(mod, "_BASELINE", {})
+    assert mod.main([]) == 1
+    capsys.readouterr()
+    assert mod.main(["--base", base]) == 1
+    assert "odd\rname.py:1" in capsys.readouterr().out
+
+
+@pytest.mark.platforms("posix")
+def test_full_scan_skips_ignored_file_whose_name_contains_carriage_return(tmp_path, monkeypatch):
+    mod = _load()
+    repo, git = _init_git_repo(tmp_path)
+    (repo / ".gitignore").write_text("artifacts/\n", encoding="utf-8")
+    (repo / "artifacts").mkdir()
+    (repo / "artifacts" / "run\rlog.md").write_text("wrote /tmp/out\n", encoding="utf-8")
+    git("add", ".gitignore")
+    git("commit", "-q", "-m", "base")
+
+    monkeypatch.setattr(mod, "ROOT", repo)
+    monkeypatch.setattr(mod, "_BASELINE", {})
+    assert mod.main([]) == 0

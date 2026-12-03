@@ -164,18 +164,27 @@ def _skip_file(path: Path) -> bool:
     return any(p.search(path.name) for p in SKIP_FILE_PATTERNS)
 
 
+def _git_z_paths(root: Path, *args: str) -> list[str] | None:
+    """Paths from a NUL-delimited git listing, or None when git fails. Read as bytes: text mode
+    applies universal newlines even to ``-z`` output, rewriting a CR inside a filename."""
+    proc = subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    return [r.decode("utf-8", errors="surrogateescape") for r in proc.stdout.split(b"\0") if r]
+
+
 def _git_ignored(root: Path) -> set[Path]:
     """Ignored/untracked-by-.gitignore paths (runner artifacts such as ``test_durations.json``)
     are build products, not sources; a scan that reads them fails on whatever the last test
     run wrote. Empty when *root* is not a git checkout."""
     try:
-        out = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
-            capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL,
-        ).stdout
-    except (OSError, subprocess.CalledProcessError):
+        rels = _git_z_paths(root, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+    except OSError:
         return set()
-    return {root / rel for rel in out.split("\0") if rel}
+    return {root / rel for rel in rels or ()}
 
 
 def iter_files(root: Path | None = None):
@@ -210,14 +219,9 @@ def _is_excluded_rel(rel: Path) -> bool:
 
 def _changed_files(root: Path, base: str) -> list[Path] | None:
     """Added/modified/renamed/type-changed files relative to *base*, or None to fail open."""
-    proc = subprocess.run(
-        ["git", "-C", str(root), "diff", "--name-only", "--diff-filter=ACMRT", "-z", base, "HEAD"],
-        capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
-        stdin=subprocess.DEVNULL, timeout=120, check=False,
-    )
-    if proc.returncode != 0:
+    rels = _git_z_paths(root, "diff", "--name-only", "--diff-filter=ACMRT", "-z", base, "HEAD")
+    if rels is None:
         return None
-    rels = [r for r in proc.stdout.split("\0") if r]
     if "scripts/check_no_tmp_literals.py" in rels:
         return None
     selected: list[Path] = []

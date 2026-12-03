@@ -252,11 +252,12 @@ const tileTranscribeAudio = async (audio: Blob, owner?: ResolvedOwner) => {
 export function toggleTilePin(storedSessionId: string): void {
   const stored = tileStoredRow(storedSessionId)
   const pinId = stored ? sessionPinId(stored) : storedSessionId
+  const profile = stored?.profile
 
   if ($pinnedSessionIds.get().includes(pinId)) {
-    unpinSession(pinId)
+    unpinSession(pinId, profile)
   } else {
-    pinSession(pinId)
+    pinSession(pinId, undefined, profile)
   }
 }
 

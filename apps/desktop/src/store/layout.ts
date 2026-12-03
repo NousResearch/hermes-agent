@@ -27,7 +27,7 @@ import { modeBound, modeLayout } from '@/store/interface-mode'
 
 import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
-import { $showAllProfiles, setShowAllProfiles } from './profile'
+import { $showAllProfiles, normalizeProfileKey, setShowAllProfiles } from './profile'
 import type { PullRequestBucket } from './pull-requests'
 import type { SessionStatusBucket } from './session-dot-state'
 
@@ -123,12 +123,202 @@ export const $sidebarWidth: ReadableAtom<number> = computed($paneStates, states 
 // into another window's sidebar (#77318). The local connection keeps the
 // bare legacy key; remote connections get their own namespaced keys.
 //
-// Pins omit the profile from that key: `sessions.pinned` is gateway-wide,
-// and a per-profile localStorage copy is how an unpin in profile A comes
-// back when the window rescopes to B (stale ids flush as pinned=true).
+// The ID LIST stays gateway-wide (one union of every profile's pins), but each
+// id now carries its OWNING profile alongside it: `sessions.pinned` lives in
+// the owning profile's state.db, so a pin is a (profile, id) pair and the
+// local list has to say which profile a pin belongs to. Without that, a pin
+// made in profile A is still in the set while profile B is active, and the
+// same-id row in B renders as pinned — and the unpin PATCH, routed to
+// whatever profile resolves the id (or to the AMBIENT profile when no row
+// resolves it), lands in the wrong db and the pin comes back.
+//
+// The owner map is NOT a per-profile localStorage copy (that is what made an
+// unpin in A come back when the window rescopes to B): it is ONE map per
+// gateway whose VALUES name a profile, so a profile switch reads the same
+// authoritative record instead of a stale per-profile fragment.
 export const $pinnedSessionIds = connectionScopedAtom(SIDEBAR_PINNED_STORAGE_KEY, [] as string[], Codecs.stringArray, {
   includeProfile: false
 })
+
+const SIDEBAR_PINNED_OWNERS_STORAGE_KEY = 'hermes.desktop.pinnedSessionOwners'
+const SIDEBAR_UNPINNED_OWNERS_STORAGE_KEY = 'hermes.desktop.unpinnedSessionOwners'
+
+const profileRecord = (raw: unknown): Record<string, string> => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {}
+  }
+
+  return Object.fromEntries(
+    Object.entries(raw).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+  )
+}
+
+const profileRecordList = (raw: unknown): Record<string, string[]> => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {}
+  }
+
+  return Object.fromEntries(
+    Object.entries(raw)
+      .filter((entry): entry is [string, unknown[]] => Array.isArray(entry[1]))
+      .map(([id, profiles]) => [
+        id,
+        profiles.filter((profile): profile is string => typeof profile === 'string')
+      ])
+      .filter(([, profiles]) => profiles.length > 0)
+  )
+}
+
+/**
+ * Record the profile that owns a pinned id.
+ *
+ * The owner is stored NORMALIZED (`default` for a row that carries no
+ * profile), so a comparison never has to know whether the row said
+ * `'default'`, `''` or nothing. It is also what routes the durable write:
+ * the unpin PATCH has to name the profile whose state.db holds the flag.
+ */
+export const $pinnedSessionOwners = connectionScopedAtom<Record<string, string>>(
+  SIDEBAR_PINNED_OWNERS_STORAGE_KEY,
+  {},
+  Codecs.json<Record<string, string>>(profileRecord),
+  { includeProfile: false }
+)
+
+/**
+ * Profiles in which the user explicitly unpinned an id.
+ *
+ * A tombstone, so the pull pass cannot re-adopt a pin the user removed while
+ * the durable write is still in flight (or never landed): the local set drops
+ * the id and the pull refuses to put it back until the server reports the row
+ * unpinned. Keyed by profile because the same id in another profile is a
+ * different conversation.
+ */
+export const $unpinnedSessionProfiles = connectionScopedAtom<Record<string, string[]>>(
+  SIDEBAR_UNPINNED_OWNERS_STORAGE_KEY,
+  {},
+  Codecs.json<Record<string, string[]>>(profileRecordList),
+  { includeProfile: false }
+)
+
+/** The profile that owns a pinned id, or null when it is not known yet. */
+export function pinOwnerProfile(sessionId: string): string | null {
+  return $pinnedSessionOwners.get()[sessionId] ?? null
+}
+
+/**
+ * Record the profile that owns a pinned id.
+ *
+ * The RAW profile string is stored (empty when the row carried none) so the
+ * durable write keeps its current shape: a row with no profile still PATCHes
+ * against the ambient request profile, exactly as before. Comparisons
+ * normalize before they compare.
+ */
+export function setPinOwner(sessionId: string, profile: null | string | undefined): void {
+  const key = (profile ?? '').trim()
+  const owners = $pinnedSessionOwners.get()
+
+  if (owners[sessionId] === key) {
+    return
+  }
+
+  $pinnedSessionOwners.set({ ...owners, [sessionId]: key })
+}
+
+/**
+ * Forget every pin's owner and every unpin tombstone.
+ *
+ * The maps are per-connection and PERSISTED, so a window that switches
+ * profiles keeps them (that is the point). A test that starts from a clean
+ * slate — or a user who wants the local pin bookkeeping rebuilt from the
+ * server — clears them here; the next pull re-derives the owners from the
+ * rows it reads.
+ */
+export function clearPinOwnership(): void {
+  $pinnedSessionOwners.set({})
+  $unpinnedSessionProfiles.set({})
+  explicitPinOwners.clear()
+}
+
+/**
+ * Ids whose owner the USER set (a pin action in that profile).
+ *
+ * The pull pass also learns an owner — from the row it adopted — and that
+ * one may move as the window rescopes (the tie between two profiles sharing
+ * an id breaks towards the active gateway). A user-set owner is not up for
+ * renegotiation: the pin belongs to the profile the user pinned it in, and
+ * that is what keeps it invisible everywhere else.
+ */
+const explicitPinOwners = new Set<string>()
+
+/** Record the owner the user chose for a pin. */
+export function setExplicitPinOwner(sessionId: string, profile: null | string | undefined): void {
+  setPinOwner(sessionId, profile)
+  explicitPinOwners.add(sessionId)
+}
+
+/** Whether the owner of this pin was set by the user (not learned by the pull). */
+export function isExplicitPinOwner(sessionId: string): boolean {
+  return explicitPinOwners.has(sessionId)
+}
+
+/** Forget a pin's owner (the conversation is gone, or it was never owned). */
+export function clearPinOwner(sessionId: string): void {
+  explicitPinOwners.delete(sessionId)
+
+  const owners = $pinnedSessionOwners.get()
+
+  if (!(sessionId in owners)) {
+    return
+  }
+
+  const next = { ...owners }
+
+  delete next[sessionId]
+  $pinnedSessionOwners.set(next)
+}
+
+/** The profiles in which this id was explicitly unpinned. */
+export function unpinnedProfiles(sessionId: string): string[] {
+  return $unpinnedSessionProfiles.get()[sessionId] ?? []
+}
+
+/** Record that the user unpinned this id in this profile. */
+export function markSessionUnpinned(sessionId: string, profile: null | string | undefined): void {
+  const key = (profile ?? '').trim()
+  const records = $unpinnedSessionProfiles.get()
+  const existing = records[sessionId] ?? []
+
+  if (existing.includes(key)) {
+    return
+  }
+
+  $unpinnedSessionProfiles.set({ ...records, [sessionId]: [...existing, key] })
+}
+
+/** Clear the tombstone for a profile (the server confirmed it, or the user re-pinned). */
+export function clearSessionUnpinned(sessionId: string, profile: null | string | undefined): void {
+  const key = (profile ?? '').trim()
+  const records = $unpinnedSessionProfiles.get()
+  const existing = records[sessionId]
+
+  if (!existing || !existing.includes(key)) {
+    return
+  }
+
+  const next = existing.filter(entry => entry !== key)
+
+  if (next.length === 0) {
+    const without = { ...records }
+
+    delete without[sessionId]
+    $unpinnedSessionProfiles.set(without)
+
+    return
+  }
+
+  $unpinnedSessionProfiles.set({ ...records, [sessionId]: next })
+}
+
 export const $sidebarSessionOrderIds = connectionScopedAtom(
   SIDEBAR_SESSION_ORDER_STORAGE_KEY,
   [] as string[],
@@ -999,17 +1189,127 @@ export function setSidebarResizing(resizing: boolean) {
   $isSidebarResizing.set(resizing)
 }
 
-export function pinSession(sessionId: string, index?: number) {
+/**
+ * Pin a session for the profile that OWNS it.
+ *
+ * `profile` is the owning profile of the conversation (the row's own
+ * `profile`), not the profile the window happens to show. The pin's durable
+ * record is `sessions.pinned` in that profile's state.db, so the owner is
+ * what both scopes the pin (it is invisible in any other profile's sidebar)
+ * and routes the write to the db that actually holds the flag.
+ */
+export function pinSession(sessionId: string, index?: number, profile?: null | string) {
   const prev = $pinnedSessionIds.get()
 
   setOrderIds($pinnedSessionIds, insertUniqueId(prev, sessionId, index ?? prev.filter(id => id !== sessionId).length))
+
+  const owner = (profile ?? '').trim()
+
+  if (owner) {
+    setExplicitPinOwner(sessionId, owner)
+    // Re-pinning clears the tombstone: the user wants this pin back.
+    clearSessionUnpinned(sessionId, owner)
+  }
 }
 
-export function unpinSession(sessionId: string) {
+/**
+ * Unpin a session in the profile that owns it.
+ *
+ * The tombstone is what makes the unpin STICK: the local set drops the id and
+ * the pull pass refuses to re-adopt it (the server row still says
+ * `pinned: true` until the write lands), so the chat cannot come back pinned
+ * after a refresh or a profile rescope. The tombstone is per profile — the
+ * same id in another profile is a different conversation.
+ */
+export function unpinSession(sessionId: string, profile?: null | string) {
   setOrderIds(
     $pinnedSessionIds,
     $pinnedSessionIds.get().filter(id => id !== sessionId)
   )
+
+  const owner = (profile ?? '').trim() || pinOwnerProfile(sessionId) || ''
+
+  if (owner) {
+    markSessionUnpinned(sessionId, owner)
+  }
+}
+
+/**
+ * Adopt a pin the SERVER reports, on a row this pull read.
+ *
+ * Unlike `pinSession` (the user's action), the owner here is LEARNED, not
+ * chosen: it follows the row the pull adopted, so a tie between two
+ * profiles sharing an id breaks the same way it always did (towards the
+ * active gateway). It also never clears a tombstone — the pull refuses to
+ * adopt a tombstoned pin at all.
+ */
+export function adoptPinnedSession(sessionId: string, profile: null | string | undefined): void {
+  const prev = $pinnedSessionIds.get()
+
+  if (!prev.includes(sessionId)) {
+    setOrderIds($pinnedSessionIds, [...prev, sessionId])
+  }
+
+  setPinOwner(sessionId, profile)
+}
+
+/**
+ * Drop a pin the SERVER reports as unpinned.
+ *
+ * The server is authoritative here, so this leaves no tombstone: the user
+ * did not unpin it, the server did. The owner goes with it — there is no pin
+ * left to own.
+ */
+export function forgetPinnedSession(sessionId: string): void {
+  setOrderIds(
+    $pinnedSessionIds,
+    $pinnedSessionIds.get().filter(id => id !== sessionId)
+  )
+  clearPinOwner(sessionId)
+}
+
+/**
+ * Whether a pinned id belongs to `profile` — i.e. whether it may show in that
+ * profile's Pinned section.
+ *
+ * An id with no recorded owner is claimed by every profile: it predates the
+ * owner map (or was set directly by a caller that knows no profile), and
+ * hiding it would lose a pin the user can still see on the server.
+ */
+export function pinBelongsToProfile(sessionId: string, profile: null | string | undefined): boolean {
+  const owner = pinOwnerProfile(sessionId)
+
+  if (owner === null) {
+    return true
+  }
+
+  return normalizeProfileKey(owner) === normalizeProfileKey(profile)
+}
+
+/** Whether the user explicitly unpinned this id in this profile. */
+export function isUnpinnedInProfile(sessionId: string, profile: null | string | undefined): boolean {
+  const key = normalizeProfileKey(profile)
+
+  return unpinnedProfiles(sessionId).some(entry => normalizeProfileKey(entry) === key)
+}
+
+/**
+ * The pinned ids that belong to `profile`.
+ *
+ * The stored list is the union of every profile's pins (one gateway, one
+ * order), so a profile's own list is the subset whose OWNER is that profile.
+ * An id with no recorded owner is left out here: it belongs to no profile
+ * yet, and the row it resolves to decides (see `pinBelongsToProfile`).
+ */
+export function pinnedSessionIdsForProfile(profile: null | string | undefined): string[] {
+  const key = normalizeProfileKey(profile)
+  const owners = $pinnedSessionOwners.get()
+
+  return $pinnedSessionIds.get().filter(id => {
+    const owner = owners[id]
+
+    return owner !== undefined && normalizeProfileKey(owner) === key
+  })
 }
 
 // Apply a new pinned order from a drag. The dragged list only holds the pins

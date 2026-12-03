@@ -11,7 +11,9 @@ import {
   $pinnedSessionIds,
   $sidebarOrdering,
   $sidebarShowArchived,
-  $sidebarStatusFilter
+  $sidebarStatusFilter,
+  isUnpinnedInProfile,
+  pinBelongsToProfile
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { $sessionListProfileScope, messagingTotalsKey, sidebarProfileForScope } from '@/store/profile'
@@ -41,6 +43,7 @@ import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
 import type { ChatSidebar } from './index'
+
 /** Session ownership and writes for the normal agent sidebar. */
 export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const { t } = useI18n()
@@ -72,6 +75,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       void loadArchivedSessions()
     }
   }, [showArchived])
+
   const pageableMessaging = useMemo(
     () =>
       MESSAGING_SESSION_SOURCE_IDS.filter(platform => {
@@ -137,6 +141,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const search = useSimplifiedSessionSearch(trimmedQuery)
   const restingPool = showArchived ? archivedCandidates : all
+
   const searchRows = useMemo(
     () =>
       isSearching
@@ -169,6 +174,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     return filterPortalSessions(visible, statusFilter, dotStates)
   }, [dotStates, isSearching, removed, searchRows, showArchived, statusFilter])
+
   useIaSearchMetrics(trimmedQuery, search.pending, search.failed, rows.length)
   const agents = useSimplifiedAgents(rows)
 
@@ -178,7 +184,11 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     () =>
       showArchived
         ? []
-        : filterPortalSessions(simplifiedPins(all, pinIds, unconfirmed, pinWrites.value), statusFilter, dotStates),
+        : filterPortalSessions(
+            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, pinBelongsToProfile, isUnpinnedInProfile),
+            statusFilter,
+            dotStates
+          ),
     [all, dotStates, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
   )
   const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])

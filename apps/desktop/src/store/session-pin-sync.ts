@@ -27,7 +27,16 @@ import { ambientOwnerConnectionId } from '@/api/client'
 import { setSessionPinnedRemote } from '@/hermes'
 import { onConnectionScopeChange } from '@/lib/connection-scoped'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
+import {
+  $pinnedSessionIds,
+  adoptPinnedSession,
+  clearSessionUnpinned,
+  forgetPinnedSession,
+  isExplicitPinOwner,
+  isUnpinnedInProfile,
+  pinOwnerProfile,
+  setPinOwner
+} from '@/store/layout'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import {
   $connection,
@@ -111,6 +120,28 @@ function profileFor(pinId: string): null | string | undefined {
 }
 
 /**
+ * The profile whose state.db holds a pin's durable flag.
+ *
+ * The recorded OWNER wins over whatever row happens to resolve the id right
+ * now: the pin belongs to the conversation it was made on, and that
+ * conversation lives in one profile's db. Resolving the id against the
+ * CURRENT rows instead routes the write to whichever profile is on screen —
+ * an unpin in profile A then PATCHes profile B's db, leaves A's flag set,
+ * and the chat comes back pinned.
+ */
+function ownerProfileFor(pinId: string): null | string | undefined {
+  const owner = pinOwnerProfile(pinId)
+
+  if (owner !== null) {
+    // An empty owner is a row that carried no profile: the write keeps its
+    // legacy shape (the ambient request profile), exactly as before.
+    return owner === '' ? undefined : owner
+  }
+
+  return loadedRowFor(pinId)?.profile
+}
+
+/**
  * Whether `row` lives on the gateway the pin set is scoped to.
  *
  * `$pinnedSessionIds` follows `$connection` (setConnection rescopes it), but
@@ -149,6 +180,31 @@ function loadedSessionRows(): SessionInfo[] {
  */
 function loadedRowFor(pinId: string): SessionInfo | undefined {
   const rows = loadedSessionRows().filter(row => sessionMatchesStoredId(row, pinId))
+  const gateway = normalizeProfileKey($activeGatewayProfile.get())
+
+  return rows.find(row => normalizeProfileKey(row.profile) === gateway) ?? rows[0]
+}
+
+/**
+ * The row a stored pin id resolves to INSIDE the profile that owns the pin.
+ *
+ * A pin belongs to the conversation it was made on, and that conversation
+ * lives in one profile's state.db. Without this the reconciler resolves the
+ * id against whatever rows are on screen — so a pin owned by profile A is
+ * written into profile B's db, and profile B's copy of the flag is what the
+ * sidebar then reads.
+ */
+function loadedRowForOwner(pinId: string): SessionInfo | undefined {
+  const rows = loadedSessionRows().filter(row => sessionMatchesStoredId(row, pinId))
+  const owner = pinOwnerProfile(pinId)
+
+  if (owner !== null) {
+    // The owner is known: ONLY its own row is a valid target. Falling back to
+    // another profile's same-id row would write this pin into the wrong
+    // state.db — the very leak this map exists to prevent.
+    return rows.find(row => normalizeProfileKey(row.profile) === normalizeProfileKey(owner))
+  }
+
   const gateway = normalizeProfileKey($activeGatewayProfile.get())
 
   return rows.find(row => normalizeProfileKey(row.profile) === gateway) ?? rows[0]
@@ -271,6 +327,12 @@ function writePin(id: string, pinned: boolean, profile?: null | string): Promise
  * PATCH hasn't landed yet must win over the stale row, not be reverted by it
  * (#74570). Remote pins adopted here are marked mirrored before the local set
  * changes, so the re-entrant reconcile doesn't echo them back as a PATCH.
+ *
+ * PROFILE SCOPING: a pin lives in the profile that owns the conversation, so
+ * the pull only ever touches rows whose profile the pin belongs to. A row that
+ * belongs to another profile is not this window's business — adopting its
+ * `pinned: true` is what put profile A's pinned chats into every other
+ * profile's sidebar.
  */
 function pullRemotePins(): void {
   const local = new Set($pinnedSessionIds.get())
@@ -284,6 +346,23 @@ function pullRemotePins(): void {
     // Pins are keyed on the durable lineage root so they survive compression
     // tip rotation; the row may surface under either identity.
     const pinId = sessionPinId(row)
+    const rowProfile = normalizeProfileKey(row.profile)
+
+    // The pin follows the row the pull adopted. `rowsByPinId` already broke
+    // the tie (two profiles can share an id — copied/imported profile DBs) in
+    // favour of the active gateway's profile, so recording that row's profile
+    // keeps the durable write aimed at the same db the pull read. A pin the
+    // USER made keeps its owner: it belongs to the profile it was pinned in.
+    if (!isExplicitPinOwner(pinId)) {
+      setPinOwner(pinId, row.profile)
+    }
+
+    const owner = pinOwnerProfile(pinId)
+
+    if (owner !== null && normalizeProfileKey(owner) !== rowProfile) {
+      continue
+    }
+
     const heldLocally = local.has(pinId) || local.has(row.id)
 
     // A write of ours this page may predate. Confirmed (page agrees) → release
@@ -318,17 +397,36 @@ function pullRemotePins(): void {
       continue
     }
 
+    // The user unpinned this conversation in THIS profile and the write may
+    // not have landed yet (the row still says pinned). Re-adopting it here is
+    // exactly the "the chat comes back pinned" bug: the tombstone holds until
+    // the server confirms the row is unpinned.
+    if (isUnpinnedInProfile(pinId, rowProfile)) {
+      if (!row.pinned) {
+        clearSessionUnpinned(pinId, rowProfile)
+      }
+
+      if (row.pinned && !heldLocally) {
+        continue
+      }
+    }
+
     if (row.pinned && !heldLocally) {
       // Mark mirrored first: pinSession fires the pin listener synchronously,
       // and the nested reconcile must not see this as a new pin to PATCH.
       mirrored.add(pinId)
-      pinSession(pinId)
+      // The owner is LEARNED here (not chosen): it follows the row the pull
+      // adopted. The durable write lands in that profile's state.db.
+      adoptPinnedSession(pinId, row.profile)
     } else if (!row.pinned && heldLocally) {
       // Same discipline on the way down: forget the mirror before the nested
       // reconcile runs, or it re-PATCHes pinned=false the server already has.
       mirrored.delete(pinId)
       mirrored.delete(row.id)
-      unpinSession(local.has(pinId) ? pinId : row.id)
+      // The SERVER says it is unpinned — no tombstone, the user did not do
+      // this. A tombstone would keep the pin hidden even after the user
+      // re-pins it elsewhere.
+      forgetPinnedSession(local.has(pinId) ? pinId : row.id)
     }
   }
 }
@@ -382,7 +480,11 @@ function reconcileInner(): void {
       // Removal owns the durable write; a separate unpin would race its
       // revision snapshot. Archive clears the pin in the same PATCH.
       if (!isSessionRemovalPending(id)) {
-        void writePin(id, false, profileFor(id)).catch(() => {})
+        // Route the write to the profile that OWNS the pin, not to whichever
+        // profile happens to be on screen: the flag lives in the owner's
+        // state.db, so an unpin aimed at the wrong db leaves the pin set and
+        // the chat comes back pinned on the next page.
+        void writePin(id, false, ownerProfileFor(id)).catch(() => {})
       }
     }
   }
@@ -397,7 +499,7 @@ function reconcileInner(): void {
   // Flush whatever we can resolve now; unresolved ids (row not loaded yet)
   // retry on the next loaded-session slice change.
   for (const id of [...pending]) {
-    const row = loadedRowFor(id)
+    const row = loadedRowForOwner(id)
 
     if (!row) {
       continue
@@ -405,6 +507,10 @@ function reconcileInner(): void {
 
     pending.delete(id)
     mirrored.add(id)
+    // The row resolved here IS the conversation the pin belongs to, so this
+    // is where the owner is learned: from now on the pin is scoped to that
+    // profile and its writes go to that profile's state.db.
+    setPinOwner(id, row.profile)
     void writePin(id, true, row.profile).catch(() => {
       // Let a later reconcile retry the mirror.
       mirrored.delete(id)

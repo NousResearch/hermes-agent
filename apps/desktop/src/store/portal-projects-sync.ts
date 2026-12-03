@@ -49,13 +49,16 @@ const TREE_SYNC_TIMEOUT_MS = 15_000
 const inFlightSync = new Map<string, Promise<void>>()
 const inFlightProjectSessions = new Map<string, Promise<void>>()
 // Membership writes to one chat can overlap (different targets are different mutation keys) and
-// their replies can land out of order: only the newest write ends the optimistic state, and a
-// reply patches the row only when its revision is newer than the last one applied. The record
-// lives while any write for that chat is in flight.
+// their replies can land out of order. A reply patches the row only when its revision is newer
+// than the last one applied; ending the optimistic state and settling the local filing wait until
+// no newer write for that chat is in flight, and then follow the newest write that landed. The
+// record lives while any write for that chat is in flight.
 interface MembershipWrites {
   appliedRevision?: number
-  generation: number
-  pending: number
+  /** The newest landed write still to settle; `localProjectId` is its local-only filing. */
+  landed?: { localProjectId?: string }
+  latest: number
+  pending: Set<number>
 }
 const membershipWrites = new Map<string, MembershipWrites>()
 function isActiveOwner(owner: AgentSidebarOwner): boolean {
@@ -178,23 +181,41 @@ function membershipToStoredValue(membership: ProjectMembershipEdit): string | nu
   return membership.state === 'detached' ? DETACHED_PORTAL_PROJECT : null
 }
 
+/** End the optimistic state and settle the newest landed write's filing: settled legacy entries
+ *  are dropped, and a local-only project (riding on an `auto` backend membership) is filed. */
+function settleMembershipWrites(owner: AgentSidebarOwner, sessionId: string, writes: MembershipWrites): void {
+  clearPortalOptimisticSessionProject(owner, sessionId)
+
+  if (!writes.landed) {
+    return
+  }
+
+  clearLegacyPortalSessionProjectEntries(owner, [sessionId])
+
+  if (writes.landed.localProjectId) {
+    moveSessionToPortalProject(owner, sessionId, writes.landed.localProjectId)
+  }
+
+  writes.landed = undefined
+}
+
 /** Persist a metadata-only project membership edit (`PATCH /api/sessions/{id}`) without touching `cwd`.
- *  `shownAs` is the project the sidebar shows while the write is in flight, when that differs from
- *  the stored value (a local-only project rides on an `auto` backend membership). */
+ *  `localProjectId` files the chat in that local-only project once the (`auto`) write lands, and is
+ *  what the sidebar shows while it is in flight. */
 export async function persistPortalSessionMembership(
   owner: AgentSidebarOwner,
   sessionId: string,
   membership: ProjectMembershipEdit,
-  shownAs?: string
+  localProjectId?: string
 ): Promise<boolean> {
   const optimistic = membershipToStoredValue(membership)
   const writeKey = portalOptimisticKey(owner, sessionId)
-  const writes = membershipWrites.get(writeKey) ?? { generation: 0, pending: 0 }
-  const generation = ++writes.generation
-  const isLatestWrite = () => writes.generation === generation
-  writes.pending += 1
+  const writes = membershipWrites.get(writeKey) ?? { latest: 0, pending: new Set<number>() }
+  const generation = ++writes.latest
+  const newerWritePending = () => [...writes.pending].some(other => other > generation)
+  writes.pending.add(generation)
   membershipWrites.set(writeKey, writes)
-  setPortalOptimisticSessionProject(owner, sessionId, shownAs ?? optimistic)
+  setPortalOptimisticSessionProject(owner, sessionId, localProjectId ?? optimistic)
 
   if (membership.state === 'assigned') {
     setPortalProjectExpanded(membership.project_id, true)
@@ -205,28 +226,30 @@ export async function persistPortalSessionMembership(
     recordPortalBackendProjectSupport(owner, true)
     const confirmed = Object.hasOwn(res, 'project_id') ? (res.project_id ?? null) : optimistic
     const applied = writes.appliedRevision
-    const fresh = typeof res.revision === 'number' ? applied === undefined || res.revision > applied : isLatestWrite()
+
+    const fresh =
+      typeof res.revision === 'number' ? applied === undefined || res.revision > applied : !newerWritePending()
 
     if (fresh) {
       if (typeof res.revision === 'number') {
         writes.appliedRevision = res.revision
       }
 
+      writes.landed = { localProjectId }
       patchLoadedSessionProjectId(owner, sessionId, confirmed)
     }
 
-    if (isLatestWrite()) {
-      clearPortalOptimisticSessionProject(owner, sessionId)
+    if (!newerWritePending()) {
+      settleMembershipWrites(owner, sessionId, writes)
     }
 
-    clearLegacyPortalSessionProjectEntries(owner, [sessionId])
     void syncPortalAgentProjects(owner)
     refreshActiveProjectStores(owner)
 
     return true
   } catch (err) {
-    if (isLatestWrite()) {
-      clearPortalOptimisticSessionProject(owner, sessionId)
+    if (!newerWritePending()) {
+      settleMembershipWrites(owner, sessionId, writes)
     }
 
     if (isUnsupportedProjectMembershipError(err)) {
@@ -241,9 +264,9 @@ export async function persistPortalSessionMembership(
 
     return false
   } finally {
-    writes.pending -= 1
+    writes.pending.delete(generation)
 
-    if (writes.pending === 0) {
+    if (writes.pending.size === 0) {
       membershipWrites.delete(writeKey)
     }
   }
@@ -690,8 +713,8 @@ async function moveSessionToLocalPortalProject(
   project: Pick<PortalProject, 'id'>,
   backendCapable: boolean
 ): Promise<boolean> {
-  if (backendCapable && !(await persistPortalSessionMembership(owner, sessionId, { state: 'auto' }, project.id))) {
-    return false
+  if (backendCapable) {
+    return persistPortalSessionMembership(owner, sessionId, { state: 'auto' }, project.id)
   }
 
   moveSessionToPortalProject(owner, sessionId, project.id)

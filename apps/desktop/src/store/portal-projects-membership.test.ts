@@ -220,3 +220,54 @@ describe('overlapping membership writes for one chat', () => {
     expect(shownProject('s-1')).toBe('p_one')
   })
 })
+
+it('an older local-only move landing last does not replace a newer local-only filing', async () => {
+  recordPortalBackendProjectSupport(owner, true)
+  const first = createPortalProject(owner, 'Local one')!.project
+  const second = createPortalProject(owner, 'Local two')!.project
+  $sessions.set([{ id: 's-1', profile: 'default', project_id: 'p_gone', started_at: 1 } as SessionInfo])
+  const replies: ((value: unknown) => void)[] = []
+  setSessionProjectMembershipRemote.mockImplementation(
+    () =>
+      new Promise(resolve => {
+        replies.push(resolve)
+      })
+  )
+
+  const older = moveSessionToPortalProjectSynced(owner, 's-1', first)
+  const newer = moveSessionToPortalProjectSynced(owner, 's-1', second)
+  await vi.waitFor(() => expect(replies).toHaveLength(2))
+  replies[1]({ ok: true, project_id: null, revision: 3 })
+  await newer
+  replies[0]({ ok: true, project_id: null, revision: 2 })
+  await older
+
+  expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe(second.id)
+  expect(shownProject('s-1')).toBe(second.id)
+})
+
+it('files the older local-only move when the newer write landing after it is refused', async () => {
+  recordPortalBackendProjectSupport(owner, true)
+  const first = createPortalProject(owner, 'Local one')!.project
+  const second = createPortalProject(owner, 'Local two')!.project
+  $sessions.set([{ id: 's-1', profile: 'default', project_id: 'p_gone', started_at: 1 } as SessionInfo])
+  const replies: { reject: (error: Error) => void; resolve: (value: unknown) => void }[] = []
+  setSessionProjectMembershipRemote.mockImplementation(
+    () =>
+      new Promise((resolve, reject) => {
+        replies.push({ reject, resolve })
+      })
+  )
+
+  const older = moveSessionToPortalProjectSynced(owner, 's-1', first)
+  const newer = moveSessionToPortalProjectSynced(owner, 's-1', second)
+  await vi.waitFor(() => expect(replies).toHaveLength(2))
+  replies[0].resolve({ ok: true, project_id: null, revision: 2 })
+  await older
+  expect(shownProject('s-1')).toBe(second.id)
+  replies[1].reject(new Error('409 revision_conflict'))
+  await newer
+
+  expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['s-1']).toBe(first.id)
+  expect(shownProject('s-1')).toBe(first.id)
+})

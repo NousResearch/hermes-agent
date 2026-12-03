@@ -521,9 +521,8 @@ class TestLongRunningNotificationOwnership:
         assert first_send.await_count == 1  # the original heartbeat only
         adapter.edit_message.assert_awaited_once()
 
-    @pytest.mark.parametrize("flag", ["_draining", "_restart_requested"])
-    def test_notification_stops_once_shutdown_or_restart_begins(self, flag):
-        """After the restart/shutdown notice a heartbeat would contradict it (#10990)."""
+    def test_notification_stops_once_the_drain_notice_is_out(self):
+        """After the drain/restart notice a heartbeat would contradict it (#10990)."""
         from gateway.run import GatewayRunner
 
         runner = object.__new__(GatewayRunner)
@@ -531,7 +530,20 @@ class TestLongRunningNotificationOwnership:
         agent = MagicMock()
         runner._running_agents["sess"] = agent
         assert runner._should_emit_long_running_notification("sess", agent, executor_task=None) is True
-        setattr(runner, flag, True)
+        runner._draining = True
         assert runner._should_emit_long_running_notification("sess", agent, executor_task=None) is False
 
+    def test_notification_keeps_running_while_a_restart_is_only_requested(self):
+        """A restart REQUEST waits for the running turn while still serving normally.
 
+        The drain notice goes out when the teardown starts (``_draining``), so a pending restart
+        must not silence the progress notice: the user is still waiting on that very turn."""
+        from gateway.run import GatewayRunner
+
+        runner = object.__new__(GatewayRunner)
+        runner._running_agents = {}
+        agent = MagicMock()
+        runner._running_agents["sess"] = agent
+        runner._restart_requested = True
+        runner._draining = False
+        assert runner._should_emit_long_running_notification("sess", agent, executor_task=None) is True

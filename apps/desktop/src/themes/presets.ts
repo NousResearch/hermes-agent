@@ -31,6 +31,7 @@ const SYSTEM_SANS =
   '"Segoe WPC", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", ' +
   `${THAI_SANS_FALLBACK}, system-ui, sans-serif, ` +
   EMOJI_FALLBACK
+
 // Keep the bundled JetBrains Mono first in every mono fallback chain. Several
 // theme display fonts (Courier Prime, IBM Plex Mono) do not cover Vietnamese /
 // Latin Extended glyphs; falling directly to platform UI fonts makes code

@@ -58,6 +58,7 @@ const CANONICAL_PROMPT_EVENTS: Record<string, 'approval' | 'clarify'> = {
   'approval.request': 'approval',
   'clarify.request': 'clarify'
 }
+
 // Socket states in which a prompt's answer cannot leave this window (dropped, failed, redialing).
 const SOCKET_DOWN: ReadonlySet<ConnectionState> = new Set(['closed', 'connecting', 'error'])
 
@@ -179,6 +180,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
         if (generation !== this.connectionGeneration || SOCKET_DOWN.has(super.connectionState)) {
           return false
         }
+
         settled = true
 
         // A clarify reply without an answer (skip, Stop, cancel) is the empty answer the

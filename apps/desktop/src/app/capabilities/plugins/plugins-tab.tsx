@@ -698,7 +698,13 @@ export function PluginActions({
         <DropdownMenu>
           <Tip label={t.catalog.more}>
             <DropdownMenuTrigger asChild>
-              <Button aria-label={t.catalog.more} className="h-9 w-9 shrink-0" size="icon-sm" type="button" variant="ghost">
+              <Button
+                aria-label={t.catalog.more}
+                className="h-9 w-9 shrink-0"
+                size="icon-sm"
+                type="button"
+                variant="ghost"
+              >
                 <MoreHorizontal className="size-4" />
               </Button>
             </DropdownMenuTrigger>

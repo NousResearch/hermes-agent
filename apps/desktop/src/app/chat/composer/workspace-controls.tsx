@@ -106,6 +106,7 @@ function ComposerProjectPill({
   const activeProject = activeProjectId ? projects.find(project => project.id === activeProjectId) : undefined
   const label = projectName || pathLeaf(effectiveCwd)
   const fullPath = displayPath(effectiveCwd)
+
   const pickableProjects = projects
     .map(project => ({ cwd: projectRootCwd(project), project }))
     .filter(entry => Boolean(entry.cwd))
@@ -200,9 +201,7 @@ function ComposerProjectPill({
         </DropdownMenuItem>
         {activeProject && !activeProject.isAuto && (
           <>
-            <DropdownMenuItem
-              onSelect={() => openProjectRename({ id: activeProject.id, name: activeProject.label })}
-            >
+            <DropdownMenuItem onSelect={() => openProjectRename({ id: activeProject.id, name: activeProject.label })}>
               <Pencil className="size-3.5 shrink-0 opacity-70" />
               <span>{t.sidebar.projects.menuRename}</span>
             </DropdownMenuItem>

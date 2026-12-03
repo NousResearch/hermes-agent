@@ -62,9 +62,7 @@ function useAgentRoster() {
   const fallbackMachine = registry?.primary ?? owner
 
   const fallbackProfile =
-    agentMachine(fallbackMachine) === agentMachine(owner)
-      ? profiles.find(item => item.is_default)?.name
-      : 'default'
+    agentMachine(fallbackMachine) === agentMachine(owner) ? profiles.find(item => item.is_default)?.name : 'default'
 
   const load = useEmptyRosterLoad(agents.length === 0)
 

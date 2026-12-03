@@ -89,7 +89,6 @@ def test_shell_runner_forwards_docker_settings_without_credentials(tmp_path):
         env={**os.environ, **docker_settings, "HERMES_PYTHON": sys.executable,
              "HERMES_TEST_FILE_RETRIES": "0", "DOCKER_AUTH_CONFIG": "private-registry-token",
              "DOCKER_CERT_PATH": str(tmp_path / "docker-certificates"), "DOCKER_TLS_VERIFY": "1"},
-        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(marker.read_text(encoding="utf-8")) == docker_settings

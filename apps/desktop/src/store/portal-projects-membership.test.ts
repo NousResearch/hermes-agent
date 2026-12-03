@@ -293,6 +293,30 @@ describe('overlapping membership writes for one chat', () => {
   })
 })
 
+it.each([
+  ['lands', true],
+  ['is refused', false]
+])('leaves no in-flight filing on a profile renamed before its move %s', async (_label, lands) => {
+  seedProjects()
+  $sessions.set([{ id: 's-1', profile: 'default', project_id: 'p_backend', started_at: 1 } as SessionInfo])
+
+  let answer: (ok: boolean) => void = () => {}
+
+  setSessionProjectMembershipRemote.mockReturnValue(
+    new Promise((resolve, reject) => {
+      answer = ok =>
+        ok ? resolve({ ok: true, project_id: '', revision: 2 }) : reject(new Error('409 revision_conflict'))
+    })
+  )
+  const moving = persistPortalSessionMembership(owner, 's-1', { state: 'detached' })
+  rekeyPortalAgentProjects(owner, { connectionId: null, profile: 'renamed' })
+  answer(lands)
+  await moving
+
+  // Every view reads an override before the backend's membership, so one left behind would hide it.
+  expect($portalOptimisticSessionProject.get()).toEqual({})
+})
+
 it('an older local-only move landing last does not replace a newer local-only filing', async () => {
   recordPortalBackendProjectSupport(owner, true)
   const first = createPortalProject(owner, 'Local one')!.project

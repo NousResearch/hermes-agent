@@ -1223,25 +1223,14 @@ export function rekeyPortalAgentProjects(from: AgentSidebarOwner, to?: AgentSide
     $portalProjectImportDismissed.set(toKey === undefined ? rest : { ...rest, [toKey]: flag })
   }
 
+  // An in-flight override is dropped, not moved: its write settles (and clears it) under the owner it
+  // was sent for, so under the new name it would outlive the write and hide the backend's membership.
   const optimistic = $portalOptimisticSessionProject.get()
   const optPrefix = `${fromKey}\0`
-  let optChanged = false
-  const nextOpt: Record<string, string | null | undefined> = {}
+  const keptOpt = Object.fromEntries(Object.entries(optimistic).filter(([key]) => !key.startsWith(optPrefix)))
 
-  for (const [key, value] of Object.entries(optimistic)) {
-    if (key.startsWith(optPrefix)) {
-      optChanged = true
-
-      if (toKey !== undefined) {
-        nextOpt[`${toKey}\0${key.slice(optPrefix.length)}`] = value
-      }
-    } else {
-      nextOpt[key] = value
-    }
-  }
-
-  if (optChanged) {
-    $portalOptimisticSessionProject.set(nextOpt)
+  if (Object.keys(keptOpt).length !== Object.keys(optimistic).length) {
+    $portalOptimisticSessionProject.set(keptOpt)
   }
 
   if (to) {

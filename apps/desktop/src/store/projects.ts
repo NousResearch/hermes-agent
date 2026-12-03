@@ -894,6 +894,12 @@ export async function moveSessionToProject(
       : ({ state: 'auto' } as const)
 
     try {
+      // A null id is the window's own route, which the REST helper resolves when it sends: after a
+      // machine switch that is the other machine, so the write cannot follow the move.
+      if (!owner.connectionId && activeGatewayConnectionId() !== owner.connectionId) {
+        throw new Error('Active Hermes connection changed during the move')
+      }
+
       const updated = await setSessionProjectMembershipRemote(sessionId, membership, {
         ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
         profile: ownerProfile

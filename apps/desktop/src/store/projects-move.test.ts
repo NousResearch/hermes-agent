@@ -188,3 +188,24 @@ it("patches only the moved chat's row, not a same-id copy in another profile", a
   expect($sessions.get()[0]).toMatchObject({ cwd: '/work/app', project_id: 'p_app' })
   expect($sessions.get()[1]).toMatchObject({ cwd: '/research/old', project_id: 'p_research' })
 })
+
+// A null connection id is the window's own route, which the REST helper resolves when it sends.
+it('refuses the membership write when the window leaves its unnamed route during the move', async () => {
+  activeConnection = null
+  recordPortalBackendProjectSupport({ connectionId: null, profile: 'default' }, true)
+  $projectTree.set([{ id: 'p_app', isAuto: false, label: 'App', path: '/work/app', repos: [], sessionCount: 0 }])
+  $sessions.set([{ cwd: '/work/old', id: 's-1', profile: 'default', project_id: null, started_at: 1 } as never])
+  gwRequest.mockImplementation(async (method: string) => {
+    if (method === 'session.workspace.move') {
+      activeConnection = 'remote-b'
+
+      return { branch: 'main', cwd: '/work/app', git_repo_root: '/work/app' }
+    }
+
+    return { projects: [] }
+  })
+
+  await expect(moveSessionToProject('s-1', 'p_app')).rejects.toThrow(/Moved chat folder/)
+
+  expect(setSessionProjectMembershipRemote).not.toHaveBeenCalled()
+})

@@ -129,10 +129,11 @@ export function PortalCreateProjectDialog() {
       action: {
         label: copy.undo,
         onClick: () => {
+          // A refused assignment never moved the chat, so Undo leaves its membership alone.
           deletePortalProjectSynced(
             owner,
             created.project,
-            sessionId
+            sessionId && !created.moveRefused
               ? {
                   backendSupported,
                   previousProjectId: created.previousProjectId,

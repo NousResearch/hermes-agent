@@ -481,11 +481,16 @@ export interface CreateSyncedProjectOptions {
 
 /** Create a project backed by `projects.db` (supports both folder-less and folder-backed projects).
  *  Falls back to local persistence if the backend is unavailable. */
+/** `moveRefused`: the chat was not moved into the new project (its assignment was refused). */
+export interface CreatePortalProjectSyncedResult extends CreatePortalProjectResult {
+  moveRefused?: boolean
+}
+
 export async function createPortalProjectSynced(
   owner: AgentSidebarOwner,
   rawName: string,
   options: CreateSyncedProjectOptions = {}
-): Promise<CreatePortalProjectResult | null> {
+): Promise<CreatePortalProjectSyncedResult | null> {
   const name = rawName.trim()
 
   if (!name || name.length > PORTAL_PROJECT_NAME_MAX) {
@@ -521,16 +526,18 @@ export async function createPortalProjectSynced(
         ]
 
         const result = { ...upsertPortalProject(owner, mapped), previousProjectId }
+
         // Resolve (and so offer Undo) only once the assignment has landed: an Undo racing it on the
         // same revision could lose and leave the chat filed in the project Undo deleted. A refused
         // assignment is reported by the write itself.
-        await persistPortalSessionMembership(owner, options.moveSessionId, {
+        const moved = await persistPortalSessionMembership(owner, options.moveSessionId, {
           project_id: mapped.id,
           state: 'assigned'
         })
+
         refreshActiveProjectStores(owner)
 
-        return result
+        return moved ? result : { ...result, moveRefused: true }
       }
 
       const result = upsertPortalProject(owner, mapped, options.moveSessionId)

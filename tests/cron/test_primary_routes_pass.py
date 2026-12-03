@@ -242,6 +242,52 @@ def test_managed_failure_during_the_read_is_not_shared(root, tmp_path, monkeypat
         assert _routes_for(root / "profiles" / "sat-a") == ["managed-a"]
 
 
+def test_failed_strict_read_adopts_a_table_published_meanwhile(root, monkeypatch):
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started, release = Event(), Event()
+    published = list(preflight._primary_routes(root))
+
+    def read(_home, *, strict_managed=False):
+        if not strict_managed:
+            return []  # the fail-open retry: a table without the managed layer
+        if not started.is_set():
+            started.set()
+            assert release.wait(10)
+            raise OSError("managed config.yaml briefly unreadable")
+        return published
+
+    monkeypatch.setattr(preflight, "_primary_routes", read)
+    with preflight.primary_routes_pass(), ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(contextvars.copy_context().run, _routes_for, root / "profiles" / "sat-a")
+        try:
+            assert started.wait(10)
+            assert _routes_for(root / "profiles" / "sat-b") == ["sat-b-0", "sat-b-1"]
+        finally:
+            release.set()
+        assert worker.result(timeout=10) == ["sat-a-0", "sat-a-1"]
+
+
+def test_non_mapping_managed_layer_is_not_shared_across_the_pass(root, tmp_path, monkeypatch):
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    (managed / "config.yaml").write_text("- gateway\n", encoding="utf-8")
+    assert managed_scope.load_managed_config() == {}
+    with pytest.raises(ValueError):
+        managed_scope.load_managed_config(strict=True)
+    sat = root / "profiles" / "sat-a"
+    with preflight.primary_routes_pass():
+        assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+        (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
+            {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
+            encoding="utf-8")
+        assert _routes_for(sat) == ["managed-a"]
+
+
 def test_readable_managed_layer_is_read_once_per_pass(root, tmp_path, monkeypatch):
     managed = tmp_path / "managed"
     managed.mkdir()

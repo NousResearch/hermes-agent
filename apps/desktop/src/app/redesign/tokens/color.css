@@ -294,6 +294,22 @@
   --portal-orb-mask-green: var(--portal-raw-green);
   --portal-orb-mask-cyan: var(--portal-raw-cyan);
   --portal-orb-ring: var(--portal-stroke-hairline);
+  /* Page tabs (Foundations 03.1, HADESK-236): 72% rest, 90% hover/selected, 60% count, 20%/90% underline. */
+  --portal-tab-ink: color-mix(in srgb, var(--ui-base) 72%, transparent);
+  --portal-tab-ink-active: color-mix(in srgb, var(--ui-base) 90%, transparent);
+  --portal-tab-count-ink: color-mix(in srgb, var(--ui-base) 60%, transparent);
+  --portal-tab-underline-hover: color-mix(in srgb, var(--ui-base) 20%, transparent);
+  --portal-tab-underline-active: color-mix(in srgb, var(--ui-base) 90%, transparent);
+  /* Global nav sidebar (HADESK-265 / Figma 2660:22050). */
+  --portal-nav-brand-ink: color-mix(in srgb, var(--ui-base) 98%, transparent);
+  --portal-nav-ink: color-mix(in srgb, var(--ui-base) 72%, transparent);
+  --portal-nav-ink-active: color-mix(in srgb, var(--ui-base) 90%, transparent);
+  --portal-nav-count-ink: color-mix(in srgb, var(--ui-base) 60%, transparent);
+  --portal-nav-fill-hover: var(--portal-raw-ink-5);
+  --portal-nav-fill-selected: var(--portal-raw-ink-10);
+  --portal-nav-handle-hover: color-mix(in srgb, var(--portal-surface-brand) 60%, transparent);
+  --portal-nav-collapse-outline: color-mix(in srgb, var(--portal-surface-brand) 35%, transparent);
+  --portal-nav-collapse-tint: color-mix(in srgb, var(--portal-surface-brand) 6%, transparent);
 }
 
 /* Light: Brand rev 491 + AA. The same alphas over #f2f2f2; strokes take one step more to stay visible. */

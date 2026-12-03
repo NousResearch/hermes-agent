@@ -194,20 +194,19 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     }
   }
 
-  it('gives the redesign two destinations: Capabilities opens Plugins · Skills', async () => {
+  it('gives the redesign two destinations: Plugins & skills opens Plugins · Skills', async () => {
     expect(await tabsAt('/capabilities')).toEqual({
       order: ['Plugins', 'Skills'],
       selected: 'Plugins'
     })
-    expect(screen.getByRole('heading', { name: 'Capabilities' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Plugins & skills' })).toBeTruthy()
   })
 
-  it('gives Connections · Messaging to Connections, in that order', async () => {
+  it('gives Apps · Messaging to Connections, in that order (HADESK-236)', async () => {
     expect(await tabsAt('/connections', ConnectionsView)).toEqual({
-      order: ['Connections', 'Messaging'],
-      selected: 'Connections'
+      order: ['Apps', 'Messaging'],
+      selected: 'Apps'
     })
-    expect(screen.getByRole('heading', { name: 'Connections' })).toBeTruthy()
     cleanup()
     expect((await tabsAt('/connections?tab=messaging', ConnectionsView)).selected).toBe('Messaging')
   })

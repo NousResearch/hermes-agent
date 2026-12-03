@@ -5,6 +5,14 @@ import { getToolsets, setToolsetEnabled } from '@/api/toolsets'
 import { settingsOwnerElsewhere } from '@/app/settings/profile-scope'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { revokeGrantsIfUninstalled } from '@/contrib/plugin-files'
@@ -16,7 +24,7 @@ import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { DESKTOP_PLUGIN_TOOLSETS } from '@/lib/desktop-toolsets'
 import { triggerHaptic } from '@/lib/haptics'
-import { CheckCircle2, FolderOpen, Loader2, Monitor, Package, RefreshCw } from '@/lib/icons'
+import { CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw } from '@/lib/icons'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
@@ -41,8 +49,17 @@ import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
 import { openCatalogPluginInstall } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
+import {
+  $pluginAutoUpdate,
+  $pluginUpdateAllRunning,
+  isPluginUpdateAllRunning,
+  loadPluginAutoUpdate,
+  setPluginAutoUpdate,
+  updateAllAgentPlugins
+} from '@/store/plugin-update-all'
 import { $connection, $gatewayState } from '@/store/session'
 import { $capabilitiesManagedPerAgent } from '@/store/shell-policy'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { Pill } from '../../settings/primitives'
 import { useSettingsOwner } from '../../settings/profile-scope'
@@ -611,9 +628,122 @@ export function PluginActions({
   checkForUpdates?: boolean
 }) {
   const { t } = useI18n()
+  const portal = usePortalShell()
   const d = t.settings.plugins
+  const p = t.skills.plugins
   const requestGateway = useSettingsGatewayRequest()
+  const gatewayState = useStore($gatewayState)
   const scope = profileParam(profile)
+  const auto = useStore($pluginAutoUpdate)
+  const autoForScope = auto && auto.profile === scope && auto.ownerKey === requestGateway.ownerKey ? auto : null
+  const updateRunning = isPluginUpdateAllRunning(useStore($pluginUpdateAllRunning), scope, requestGateway.ownerKey)
+
+  useEffect(() => {
+    if (portal && !checkForUpdates && gatewayState === 'open') {
+      void loadPluginAutoUpdate(requestGateway, scope).catch(() => undefined)
+    }
+  }, [checkForUpdates, gatewayState, portal, requestGateway, scope])
+
+  // Foundations 03.1 / HADESK-262: in the redesigned 48px tab bar, keep one secondary action
+  // ("Install from Git") and fold Auto-update, Update all, Open folder, and Rescan into `···`
+  // so the bar stays strictly one row and never floats Auto-update above it.
+  if (portal && !checkForUpdates) {
+    const runUpdateAll = async () => {
+      if (updateRunning) {
+        return
+      }
+
+      try {
+        const result = await updateAllAgentPlugins(requestGateway, scope)
+
+        if (result.rows.length === 0) {
+          notify({ kind: 'success', message: p.updateAllNone })
+
+          return
+        }
+
+        const message = p.updateAllDone(result.updated, result.review, result.failed)
+
+        if (result.failed > 0) {
+          notifyError(new Error(message), p.updateAllFailed)
+        } else {
+          notify({ kind: result.updated > 0 ? 'success' : 'info', message })
+        }
+      } catch (err) {
+        notifyError(err, p.updateAllFailed)
+      }
+    }
+
+    return (
+      <>
+        {install && (
+          <Button
+            aria-label={d.installModal.installFromGit}
+            className="plugin-install-action h-9 shrink-0 whitespace-nowrap"
+            onClick={() =>
+              openPluginInstallRequest({
+                profile: scope,
+                repo: '',
+                ...(requestGateway.ownerKey ? { legacyHint: 'agent' as const } : {})
+              })
+            }
+            size="sm"
+            type="button"
+            variant="secondary"
+          >
+            <Codicon name="add" />
+            <span>{d.installModal.installFromGit}</span>
+          </Button>
+        )}
+        <DropdownMenu>
+          <Tip label={t.catalog.more}>
+            <DropdownMenuTrigger asChild>
+              <Button aria-label={t.catalog.more} className="h-9 w-9 shrink-0" size="icon-sm" type="button" variant="ghost">
+                <MoreHorizontal className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+          </Tip>
+          <DropdownMenuContent align="end">
+            {autoForScope && (
+              <>
+                <DropdownMenuCheckboxItem
+                  checked={autoForScope.autoApply}
+                  onCheckedChange={enable =>
+                    void setPluginAutoUpdate(requestGateway, scope, enable).catch(err =>
+                      notifyError(err, p.autoUpdateFailed)
+                    )
+                  }
+                  onSelect={event => event.preventDefault()}
+                >
+                  {p.autoUpdate}
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuSeparator />
+              </>
+            )}
+            <DropdownMenuItem disabled={updateRunning} onSelect={() => void runUpdateAll()}>
+              <RefreshCw className={cn('size-3.5', updateRunning && 'animate-spin')} />
+              <span>{updateRunning ? p.updatingAll : p.updateAll}</span>
+            </DropdownMenuItem>
+            {!requestGateway.ownerKey && (
+              <DropdownMenuItem onSelect={() => void revealPluginsDir()}>
+                <FolderOpen className="size-3.5" />
+                <span>{d.openFolder}</span>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              onSelect={() => {
+                triggerHaptic('selection')
+                void rescanAll(requestGateway, scope)
+              }}
+            >
+              <RefreshCw className="size-3.5" />
+              <span>{d.rescan}</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </>
+    )
+  }
 
   return (
     <>

@@ -313,7 +313,7 @@ describe('Portal sidebar', () => {
     expect(within(research).getAllByRole('button', { name: 'Research' })).toHaveLength(1)
     expect(screen.queryByRole('button', { name: 'Bot Chat' })).toBeNull()
     expect(within(agentGroup).queryByText('Pinned plan')).toBeNull()
-    expect(screen.queryByText('Chats', { exact: true })).toBeNull()
+    expect(within(agentGroup).queryByText('Chats', { exact: true })).toBeNull()
     expect(within(agentGroup).queryByLabelText('Agents: Hermes')).toBeNull()
     expect(screen.getByLabelText('Agents: research')).toBeTruthy()
     fireEvent.click(screen.getByText('Regular chat'))

@@ -13,7 +13,7 @@
   min-height: 0;
   flex-direction: column;
   overflow-y: auto;
-  padding: 1.5rem 1rem;
+  padding: 4.5rem 1.5rem 2rem;
   scrollbar-color: var(--portal-stroke-hairline) transparent;
   scrollbar-width: thin;
 }
@@ -23,7 +23,6 @@
   width: 100%;
   flex-direction: column;
   gap: 1.5rem;
-  margin-block: auto;
 }
 
 /* ── Agent header, stacked and centred ─────────────────────────────────────────────────────── */
@@ -39,8 +38,8 @@
 .portal-overview-orb {
   position: relative;
   display: inline-flex;
-  width: 4.5rem;
-  height: 4.5rem;
+  width: 5.5rem;
+  height: 5.5rem;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
@@ -64,11 +63,12 @@
 .portal-overview-name {
   margin: 0;
   color: var(--portal-text-primary);
-  font-family: var(--portal-font-body);
+  font-family: var(--portal-font-display);
   font-size: var(--portal-type-display-xl-size);
   font-weight: var(--portal-weight-extralight);
-  letter-spacing: var(--portal-tracking-display);
+  letter-spacing: var(--portal-tracking-overview);
   line-height: 1.05;
+  overflow-wrap: anywhere;
 }
 
 .portal-overview-status {
@@ -78,7 +78,7 @@
   margin: -0.5rem 0 0;
   color: var(--portal-text-secondary);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
+  font-size: var(--overview-section-size);
   line-height: 1.3;
 }
 

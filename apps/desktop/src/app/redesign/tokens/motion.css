@@ -4,6 +4,7 @@
    under prefers-reduced-motion. */
 :root[data-shell='portal'] {
   --portal-motion-fast: 120ms;
+  --portal-motion-tab: 150ms;
   --portal-motion-base: 180ms;
   --portal-motion-slow: 240ms;
   --portal-motion-pulse: 1.8s;

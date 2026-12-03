@@ -19,7 +19,8 @@
   --portal-sidebar-head-bottom: 1.875rem;
   --portal-sidebar-head-start: 1.875rem;
   --portal-sidebar-head-end: 1.75rem;
-  --portal-sidebar-wordmark-size: 1.875rem;
+  /* Chats column title (Figma 2659:20401: Oswald Light 32/36, -1px). */
+  --portal-sidebar-wordmark-size: 2rem;
   --portal-sidebar-wordmark-line: 2.25rem;
   --portal-sidebar-wordmark-tracking: -1px;
   --portal-sidebar-wordmark-gap: 0.625rem;

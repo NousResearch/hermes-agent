@@ -11,16 +11,13 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { isMarkdownDocumentPath } from '@/lib/media'
-import type { PixelIconName } from '@/lib/pixel-icon-registry'
 import { normalize } from '@/lib/text'
-import { fmtClock } from '@/lib/time'
 
 import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
-import { PageSidebarList, PageSidebarPanel, PageSidebarRow } from '../overlays/page-sidebar'
-import { PageHeader } from '../redesign/page-header'
+import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from '../redesign/page-header'
 
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
 import { ImageGrid, ItemTable, Pager } from './library-collections'
@@ -37,12 +34,7 @@ const ALL_ROWS = 6
 /** All's table strips, each the head of its own tab. */
 const TABLE_KINDS = ['file', 'link'] as const
 
-const TAB_ICONS: Record<ArtifactFilter, PixelIconName> = {
-  all: 'grid-2x2-2',
-  image: 'image',
-  file: 'file',
-  link: 'link'
-}
+// Filter tabs now render horizontally via Foundations 03.1 PageTabs (HADESK-265 §6).
 
 function matches(item: ArtifactRecord, chat: IndexedChat | undefined, query: string): boolean {
   return (
@@ -234,6 +226,9 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, file: 1, link: 1 })
   const [preview, setPreview] = useState<null | string>(null)
   const [lightbox, setLightbox] = useState(false)
+  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
+  const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
+  const stickyPinned = usePageStickyTitle(scrollNode, sentinelNode)
   const searchRef = useRef<HTMLInputElement>(null)
   const enlargeRef = useRef<HTMLButtonElement>(null)
   // What opened the preview: its focus returns there when the preview closes.
@@ -328,8 +323,6 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   )
 
   const loading = items.length === 0 && (index.checkedAt === null || index.refreshing) && !index.error
-  const summaryTime = index.checkedAt === null ? null : fmtClock.format(new Date(index.checkedAt))
-
   const refresh = (
     <Tip label={index.refreshing ? copy.refreshing : copy.refresh}>
       <Button
@@ -380,37 +373,15 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const viewImage =
     previewIndex >= 0 ? { chats, index: previewIndex, items: images, onDownload: download, onOpenChat: openChat } : null
 
+  const tabItems = ARTIFACT_FILTERS.map(kind => ({
+    id: kind,
+    label: copy.tabs[kind],
+    meta: loading ? null : counts[kind]
+  }))
+
   return (
     <section {...props} aria-label={t.simplifiedAgents.library} className="library-page" data-page-surface="">
-      <PageSidebarPanel
-        caption={copy.summary(counts.all, summaryTime)}
-        headAction={
-          <Tip label={copy.search.all}>
-            <Button
-              aria-label={copy.search.all}
-              className="library-panel-search"
-              onClick={() => searchRef.current?.focus()}
-              size="icon-sm"
-              variant="secondary"
-            >
-              <PixelIcon name="search" />
-            </Button>
-          </Tip>
-        }
-        title={t.simplifiedAgents.library}
-      >
-        <PageSidebarList>
-          {ARTIFACT_FILTERS.map(kind => (
-            <PageSidebarRow current={kind === tab} key={kind} onClick={() => selectTab(kind)}>
-              <PixelIcon className="page-sidebar-glyph" name={TAB_ICONS[kind]} />
-              <span className="library-nav-label">{copy.tabs[kind]}</span>
-              <span className="page-sidebar-meta">{loading ? '' : counts[kind]}</span>
-            </PageSidebarRow>
-          ))}
-        </PageSidebarList>
-      </PageSidebarPanel>
-
-      <div className="library-stage page-stage" data-scrolls="">
+      <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
         {viewImage ? (
           <ImagePreview
             {...viewImage}
@@ -433,15 +404,23 @@ export function LibraryPage(props: ComponentProps<'section'>) {
           />
         ) : (
           <>
-            <PageHeader
-              actions={
-                <>
-                  {search}
-                  {refresh}
-                </>
+            <PageHeader title={t.simplifiedAgents.library} />
+            <PageHeaderSentinel ref={setSentinelNode} />
+            <PageStickyBar
+              showTitle={stickyPinned}
+              tabs={
+                <PageTabs
+                  label={t.simplifiedAgents.library}
+                  onChange={id => selectTab(id as ArtifactFilter)}
+                  tabs={tabItems}
+                  value={tab}
+                />
               }
-              title={copy.tabs[tab]}
-            />
+              title={t.simplifiedAgents.library}
+            >
+              {search}
+              {refresh}
+            </PageStickyBar>
             <LibraryState
               body={body}
               error={index.error}

@@ -1,7 +1,7 @@
 import './catalog-discovery.css'
 
 import { featuredPicks, groupCatalogPlugins, isOfficialSkillSource, PLUGIN_CATEGORIES } from '@hermes/shared'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -44,12 +44,11 @@ function skillSections(entries: CatalogEntry[]): [string, string, CatalogEntry[]
 /** Plugin tiers in page order; community keeps its category shelves. */
 const PLUGIN_TIERS: Exclude<PluginTier, 'community'>[] = ['official', 'verified']
 
-/** Category shelves shown at first, and how many more each "Show more" adds. */
-const CATEGORY_PAGE = 8
+/** Category shelves shown at first, and how many more each viewport batch / "Show more" adds. */
+const CATEGORY_PAGE = 3
 
 /** Rows of the mixed "More to explore" shelf shown at first, and per "Show more". */
-const LOOSE_ROWS_PAGE = 3
-
+const LOOSE_ROWS_PAGE = 2
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 
 /** The featured rotation's clock: it turns weekly, so the shelves below re-derive at most weekly. */
@@ -115,6 +114,7 @@ export function CatalogDiscovery({ entries, kind, card, onCategory, actions, nar
   const { t } = useI18n()
   const [categoryLimit, setCategoryLimit] = useState(CATEGORY_PAGE)
   const [looseRows, setLooseRows] = useState(LOOSE_ROWS_PAGE)
+  const moreShelvesRef = useRef<HTMLDivElement>(null)
   const title = kind === 'plugins' ? t.skills.tabPlugins : t.skills.tabSkills
 
   const { featured, tiers, sections } = discoveryShelves(entries, kind, Boolean(narrowed), Boolean(byCategory), currentWeek())
@@ -126,7 +126,29 @@ export function CatalogDiscovery({ entries, kind, card, onCategory, actions, nar
   const minShelf = byCategory ? 1 : MIN_SHELF
   const shelves = sections.filter(([, , items]) => items.length >= minShelf)
   const loose = sections.filter(([, , items]) => items.length < minShelf).flatMap(([, , items]) => items)
+  const hasMoreShelves = shelves.length > categoryLimit
 
+  // Incrementally reveal the next batch of category shelves as the user approaches the bottom.
+  useEffect(() => {
+    const sentinel = moreShelvesRef.current
+
+    if (!hasMoreShelves || !sentinel || typeof IntersectionObserver === 'undefined') {
+      return
+    }
+
+    const observer = new IntersectionObserver(
+      observed => {
+        if (observed.some(entry => entry.isIntersecting)) {
+          setCategoryLimit(value => value + CATEGORY_PAGE)
+        }
+      },
+      { rootMargin: '600px 0px' }
+    )
+
+    observer.observe(sentinel)
+
+    return () => observer.disconnect()
+  }, [hasMoreShelves, categoryLimit])
   const bento = (items: CatalogEntry[], rows?: number, flip = false) => (
     <div className="catalog-bento" data-catalog-hover-group>
       {packBento(items, BENTO_COLUMNS, rows, flip).map(tile => card(tile.entry, tile.row, tile.variant, {
@@ -167,7 +189,13 @@ export function CatalogDiscovery({ entries, kind, card, onCategory, actions, nar
           {bento(items, undefined, index % 2 === 1)}
         </section>
       })}
-      {shelves.length > categoryLimit && <Button onClick={() => setCategoryLimit(value => value + CATEGORY_PAGE)} size="sm" variant="text">{t.catalog.more}</Button>}
+      {hasMoreShelves && (
+        <div ref={moreShelvesRef}>
+          <Button onClick={() => setCategoryLimit(value => value + CATEGORY_PAGE)} size="sm" variant="text">
+            {t.catalog.more}
+          </Button>
+        </div>
+      )}
       {loose.length > 0 && shelves.length <= categoryLimit && <section data-catalog-section="more">
         <header className="catalog-section-heading">
           <div>

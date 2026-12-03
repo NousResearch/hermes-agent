@@ -112,16 +112,16 @@ it('keeps the tab roles and keys on the segmented tab bar', () => {
   expect(tab(/Skills/).tabIndex).toBe(-1)
 })
 
-it('carries the compact page name and the tabs in one sticky bar', () => {
+it('pins the tabs without repeating the page title in the sticky bar (HADESK-236)', () => {
   const tabs = <PageTabs label="Capabilities" onChange={() => {}} tabs={TABS} value="skills" />
   const { container, rerender } = render(<PageStickyBar tabs={tabs} title="Capabilities" />)
   const bar = () => container.querySelector<HTMLElement>('[data-slot="page-sticky-bar"]')!
 
-  expect(bar().getAttribute('data-title-visible')).toBeNull()
+  expect(bar().getAttribute('data-pinned')).toBeNull()
   expect(bar().querySelector('[role="tablist"]')).toBeTruthy()
-  expect(bar().querySelector('[data-slot="page-sticky-name"]')?.textContent).toBe('Capabilities')
-  expect(bar().querySelector('[data-slot="page-sticky-name"]')?.getAttribute('aria-hidden')).toBe('true')
+  expect(bar().querySelector('[data-slot="page-sticky-name"]')).toBeNull()
 
   rerender(<PageStickyBar showTitle tabs={tabs} title="Capabilities" />)
-  expect(bar().getAttribute('data-title-visible')).toBe('')
+  expect(bar().getAttribute('data-pinned')).toBe('')
+  expect(bar().querySelector('[data-slot="page-sticky-name"]')).toBeNull()
 })

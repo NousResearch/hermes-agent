@@ -83,7 +83,7 @@ interface CatalogBrowserProps {
   installedOnly?: boolean
 }
 
-const PAGE_SIZE = 60
+const PAGE_SIZE = 24
 
 /** The deferred feed's first value: a distinct empty list, so the frame renders as loading. */
 const NO_ROWS: CatalogEntry[] = []

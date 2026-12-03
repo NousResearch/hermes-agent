@@ -22,7 +22,7 @@
   [data-page-surface]
   .management-panel.agent-management.page-stage
   > .agent-page-scroll {
-  padding-block-start: 0;
+  padding-block-start: var(--portal-page-top);
   padding-inline: var(--page-stage-pad-start) var(--page-stage-pad-end);
 }
 
@@ -50,7 +50,7 @@
 /* The title block ends in the page's gap to the sticky bar; the bar separates cleanly from the
    tab body below and bleeds full width when stuck so scrolled content never peeks around edges. */
 .agent-page-scroll > .portal-page-header {
-  padding-block-start: var(--portal-page-eyebrow-top);
+  padding-block-start: 0.5rem;
   margin-bottom: var(--portal-page-header-gap);
 }
 .agent-page-scroll > .portal-page-sticky-bar {
@@ -449,4 +449,165 @@
 
 :root:not(.dark) .agent-management-default {
   color: var(--portal-text-brand);
+}
+
+/* ── Full-page Agents Directory (HADESK-265 / Figma 2663:15013) ── */
+[data-page-surface] .management-panel.agent-directory {
+  padding-block: var(--portal-page-top) var(--portal-page-end-space);
+  font-family: var(--portal-font-body);
+}
+
+.agent-directory-scroll {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.agent-directory-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 2.1875rem;
+  margin-top: var(--portal-page-header-gap);
+}
+
+.agent-directory-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.agent-directory-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 0.25rem;
+}
+
+.agent-directory-section-head h2 {
+  margin: 0;
+  color: var(--portal-nav-ink-active);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1.4286;
+}
+
+.agent-directory-section-count {
+  color: var(--portal-nav-count-ink);
+  font-size: var(--portal-type-body-size);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4286;
+}
+
+.agent-directory-surface {
+  padding: 1.5rem 2rem;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-settings-card);
+}
+
+.agent-directory-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem 2rem;
+}
+
+@media (max-width: 639.98px) {
+  .agent-directory-surface {
+    padding: 1rem;
+  }
+
+  .agent-directory-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.agent-directory-card {
+  display: flex;
+  min-width: 0;
+  min-height: 3.25rem;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.375rem 0.5rem;
+  margin: -0.375rem -0.5rem;
+  border-radius: var(--portal-radius-surface);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+.agent-directory-card:hover {
+  background-color: var(--portal-nav-fill-hover);
+}
+
+.agent-directory-card:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+.agent-directory-card-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.agent-directory-card-name {
+  overflow: hidden;
+  color: var(--portal-nav-ink-active);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.4286;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-directory-card-meta {
+  overflow: hidden;
+  color: var(--portal-nav-ink);
+  font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.3333;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-directory-card-chevron {
+  flex-shrink: 0;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-chrome-glyph);
+  transition: color var(--portal-motion-fast) var(--portal-ease);
+}
+
+.agent-directory-card:hover .agent-directory-card-chevron {
+  color: var(--portal-nav-ink-active);
+}
+
+.agent-directory-shared-surface {
+  padding-block: 0.75rem;
+}
+
+.agent-directory-shared-row {
+  display: flex;
+  min-height: 3.5rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block: 0.75rem;
+}
+
+.agent-directory-settings-link {
+  flex-shrink: 0;
+  color: var(--portal-text-brand);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4286;
+  cursor: pointer;
+}
+
+.agent-directory-settings-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.1875rem;
 }

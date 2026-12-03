@@ -13,9 +13,11 @@ own temporary files in its home while it runs, dry run or not.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import urllib.request
@@ -51,9 +53,21 @@ _NOT_COMPARED = (
 )
 
 
+def _sqlite_logical_snapshot(path: Path) -> tuple:
+    """Logical contents of every table in *path* read through SQLite (includes uncheckpointed WAL frames)."""
+    with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)) as conn:
+        tables = sorted(
+            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        )
+        return tuple(
+            (name, sorted(conn.execute(f'SELECT * FROM "{name}"').fetchall(), key=repr))
+            for name in tables
+        )
+
+
 def _snapshot(root: Path) -> dict:
     """Every path under *root* except ``_NOT_COMPARED``: files (and links) by mode, size, mtime and content;
-    directories by mode."""
+    directories by mode; ``shared-state.db`` also by logical SQLite rows so WAL writes cannot hide."""
     seen = {}
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root)
@@ -61,10 +75,11 @@ def _snapshot(root: Path) -> dict:
             continue
         st = path.lstat()
         if path.is_dir() and not path.is_symlink():
-            seen[str(path.relative_to(root))] = ("dir", st.st_mode)
+            seen[str(rel)] = ("dir", st.st_mode)
         else:
             content = os.readlink(path) if path.is_symlink() else hashlib.sha256(path.read_bytes()).hexdigest()
-            seen[str(path.relative_to(root))] = (st.st_mode, st.st_size, st.st_mtime_ns, content)
+            extra = _sqlite_logical_snapshot(path) if rel == Path("hermes-home", "shared-state.db") else None
+            seen[str(rel)] = (st.st_mode, st.st_size, st.st_mtime_ns, content, extra)
     return seen
 
 

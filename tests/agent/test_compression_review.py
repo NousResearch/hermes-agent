@@ -261,7 +261,6 @@ class TestF6ExecutorSaturation:
         # Pin the compression module's monotonic clock until all 4 workers reach the barrier so a
         # slow worker start under CI load cannot trip the 0.1s ceiling before entering blocked_worker.
         clock = [1000.0]
-        monkeypatch.setattr(cc, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep))
 
         def blocked_worker(fence: CompressionCommitFence):
             started.wait()
@@ -281,16 +280,17 @@ class TestF6ExecutorSaturation:
             )
 
         try:
-            for i in range(4):
-                t = threading.Thread(target=host, args=(i,), name=f"sat-{i}")
-                t.start()
-                hosts.append(t)
-            started.wait()  # all 4 workers occupy the pool
-            clock[0] += 1.0  # expire the 0.1s ceiling once all 4 workers are wedged
-            for t in hosts:
-                t.join(timeout=5)  # hosts time out; workers stay wedged
-                assert not t.is_alive()
-            monkeypatch.undo()
+            with monkeypatch.context() as mp:
+                mp.setattr(cc, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=time.sleep))
+                for i in range(4):
+                    t = threading.Thread(target=host, args=(i,), name=f"sat-{i}")
+                    t.start()
+                    hosts.append(t)
+                started.wait()  # all 4 workers occupy the pool
+                clock[0] += 1.0  # expire the 0.1s ceiling once all 4 workers are wedged
+                for t in hosts:
+                    t.join(timeout=5)  # hosts time out; workers stay wedged
+                    assert not t.is_alive()
 
             # All 4 slots still admitted (workers blocked).
             with cc._compress_admission_lock:

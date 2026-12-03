@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import threading
+import traceback
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -222,10 +223,22 @@ _FORK_ROOT: Path | None = None
 _FORK_INDEX: RepoIndex | None = None
 
 
+def _invoke_guard(name: str, root: Path, index: RepoIndex) -> tuple[int, str]:
+    """Run one guard behind an error boundary matching subprocess failure isolation."""
+    try:
+        code, output = IN_PROCESS_GUARDS[name](root, index)
+        return code, output.strip()
+    except SystemExit as exc:
+        if isinstance(exc.code, int):
+            return exc.code, ""
+        return 1, str(exc.code or "").strip()
+    except Exception:  # health: allow BLE001 -- top-level guard boundary matching subprocess exit isolation
+        return 1, traceback.format_exc().strip()
+
+
 def _fork_worker(name: str) -> tuple[str, tuple[int, str]]:
     assert _FORK_ROOT is not None and _FORK_INDEX is not None
-    code, output = IN_PROCESS_GUARDS[name](_FORK_ROOT, _FORK_INDEX)
-    return name, (code, output.strip())
+    return name, _invoke_guard(name, _FORK_ROOT, _FORK_INDEX)
 
 
 def _available_cpus() -> int:
@@ -279,6 +292,5 @@ def run_guards(
         on_started()
     out: dict[str, tuple[int, str]] = {}
     for name in ordered:
-        code, text = IN_PROCESS_GUARDS[name](root, index)
-        out[name] = (code, text.strip())
+        out[name] = _invoke_guard(name, root, index)
     return {name: out[name] for name in names}

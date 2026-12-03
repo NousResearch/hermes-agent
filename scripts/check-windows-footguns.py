@@ -850,36 +850,31 @@ def scan_file(path: Path, footguns: list[Footgun], *, text: str | None = None) -
     return matches
 
 
-def _attach_default_needles() -> None:
-    by_name: dict[str, tuple[tuple[str, ...], bool]] = {
-        "open() without encoding= on text mode": (("open",), False),
-        "os.fdopen() without encoding= on text mode": (("fdopen",), False),
-        "os.kill(pid, 0)": (("os.kill",), False),
-        "bare os.setsid": (("os.setsid",), False),
-        "bare os.killpg": (("os.killpg",), False),
-        "bare os.getuid / os.geteuid / os.getgid": (("os.getuid", "os.geteuid", "os.getgid", "os.getegid"), False),
-        "bare os.fork": (("os.fork",), False),
-        "bare signal.SIGKILL": (("signal.SIGKILL",), False),
-        "bare signal.SIGHUP / SIGUSR1 / SIGUSR2 / SIGALRM / SIGCHLD / SIGPIPE / SIGQUIT": (
-            ("signal.SIGHUP", "signal.SIGUSR1", "signal.SIGUSR2", "signal.SIGALRM", "signal.SIGCHLD", "signal.SIGPIPE", "signal.SIGQUIT"),
-            False,
-        ),
-        "subprocess shebang script invocation": (("subprocess.",), False),
-        "wmic invocation without shutil.which guard": (("wmic",), False),
-        "hardcoded ~/Desktop (OneDrive trap)": (("Desktop",), False),
-        "asyncio add_signal_handler without try/except": ((".add_signal_handler",), False),
-        "subprocess text=True without explicit encoding=": (("text",), False),
-        "bare Path.read_text()/write_text() without encoding=": ((".read_text", ".write_text"), False),
-        "read with encoding='utf-8' (BOM-intolerant — use 'utf-8-sig')": (("encoding",), True),
-        "write with encoding='utf-8-sig' (emits a BOM)": (("sig",), True),
-        "module-level import of a POSIX-only stdlib module": (("fcntl", "pwd", "grp", "termios", "resource", "pty", "tty"), False),
-    }
-    for fg in FOOTGUNS:
-        if not fg.needles and fg.name in by_name:
-            fg.needles, fg.needles_lower = by_name[fg.name]
-
-
-_attach_default_needles()
+_DEFAULT_NEEDLES: dict[str, tuple[tuple[str, ...], bool]] = {
+    "open() without encoding= on text mode": (("open",), False),
+    "os.fdopen() without encoding= on text mode": (("fdopen",), False),
+    "os.kill(pid, 0)": (("os.kill",), False),
+    "bare os.setsid": (("os.setsid",), False),
+    "bare os.killpg": (("os.killpg",), False),
+    "bare os.getuid / os.geteuid / os.getgid": (("os.getuid", "os.geteuid", "os.getgid", "os.getegid"), False),
+    "bare os.fork": (("os.fork",), False),
+    "bare signal.SIGKILL": (("signal.SIGKILL",), False),
+    "bare signal.SIGHUP / SIGUSR1 / SIGUSR2 / SIGALRM / SIGCHLD / SIGPIPE / SIGQUIT": (
+        ("signal.SIGHUP", "signal.SIGUSR1", "signal.SIGUSR2", "signal.SIGALRM", "signal.SIGCHLD", "signal.SIGPIPE", "signal.SIGQUIT"), False,
+    ),
+    "subprocess shebang script invocation": (("subprocess.",), False),
+    "wmic invocation without shutil.which guard": (("wmic",), False),
+    "hardcoded ~/Desktop (OneDrive trap)": (("Desktop",), False),
+    "asyncio add_signal_handler without try/except": ((".add_signal_handler",), False),
+    "subprocess text=True without explicit encoding=": (("text",), False),
+    "bare Path.read_text()/write_text() without encoding=": ((".read_text", ".write_text"), False),
+    "read with encoding='utf-8' (BOM-intolerant — use 'utf-8-sig')": (("encoding",), True),
+    "write with encoding='utf-8-sig' (emits a BOM)": (("sig",), True),
+    "module-level import of a POSIX-only stdlib module": (("fcntl", "pwd", "grp", "termios", "resource", "pty", "tty"), False),
+}
+for _fg in FOOTGUNS:
+    if not _fg.needles and _fg.name in _DEFAULT_NEEDLES:
+        _fg.needles, _fg.needles_lower = _DEFAULT_NEEDLES[_fg.name]
 
 
 def get_staged_files() -> list[Path]:
@@ -947,12 +942,12 @@ def print_rules() -> None:
         print()
 
 
-def run_all(root: Path = REPO_ROOT, *, read_text=None) -> tuple[int, str]:
-    roots = [
-        root / current_path(top)
-        for top in ("hermes_cli", "gateway", "tools", "browser", "speech", "approval", "bots", "terminal_backends", "cron", "agent", "plugins", "scripts", "acp_adapter")
-    ]
-    roots = [r for r in roots if r.exists()]
+def _scan_and_format(
+    roots: Iterable[Path],
+    *,
+    root: Path = REPO_ROOT,
+    read_text=None,
+) -> tuple[int, str]:
     out_lines: list[str] = []
     total_matches = 0
     files_scanned = 0
@@ -982,6 +977,14 @@ def run_all(root: Path = REPO_ROOT, *, read_text=None) -> tuple[int, str]:
     return 0, f"✓ No Windows footguns found ({files_scanned} file(s) scanned)."
 
 
+def run_all(root: Path = REPO_ROOT, *, read_text=None) -> tuple[int, str]:
+    roots = [
+        root / current_path(top)
+        for top in ("hermes_cli", "gateway", "tools", "browser", "speech", "approval", "bots", "terminal_backends", "cron", "agent", "plugins", "scripts", "acp_adapter")
+    ]
+    return _scan_and_format([r for r in roots if r.exists()], root=root, read_text=read_text)
+
+
 def main(argv: list[str]) -> int:
     # Windows terminals default to cp1252, which can't encode the ✓/✗
     # characters used in the output. Reconfigure streams to UTF-8 so the
@@ -999,55 +1002,24 @@ def main(argv: list[str]) -> int:
 
     if args.all:
         rc, output = run_all(REPO_ROOT)
-        print(output, file=sys.stderr if rc != 0 else sys.stdout)
-        return rc
-    elif args.diff:
-        roots = get_diff_files(args.diff)
-    elif args.paths:
-        roots = [p.resolve() for p in args.paths]
     else:
-        # Default: staged changes
-        roots = get_staged_files()
-        if not roots:
-            print(
-                "No staged files to scan. Pass --all for a full-repo scan, "
-                "--diff <ref> for a range diff, or paths explicitly.",
-                file=sys.stderr,
-            )
-            return 0
+        if args.diff:
+            roots = get_diff_files(args.diff)
+        elif args.paths:
+            roots = [p.resolve() for p in args.paths]
+        else:
+            roots = get_staged_files()
+            if not roots:
+                print(
+                    "No staged files to scan. Pass --all for a full-repo scan, "
+                    "--diff <ref> for a range diff, or paths explicitly.",
+                    file=sys.stderr,
+                )
+                return 0
+        rc, output = _scan_and_format(roots, root=REPO_ROOT)
 
-    total_matches = 0
-    files_scanned = 0
-    for path in iter_files(roots):
-        files_scanned += 1
-        matches = scan_file(path, FOOTGUNS)
-        for lineno, line, fg in matches:
-            rel = path.relative_to(REPO_ROOT).as_posix()
-            print(f"{rel}:{lineno}: [{fg.name}]")
-            print(f"    {line.strip()}")
-            print(f"    — {fg.message}")
-            print(f"    Fix: {fg.fix.splitlines()[0]}")
-            print()
-            total_matches += 1
-
-    if total_matches:
-        print(
-            f"\n✗ {total_matches} Windows footgun(s) found across "
-            f"{files_scanned} file(s) scanned.",
-            file=sys.stderr,
-        )
-        print(
-            "  If an individual match is a false positive or intentionally "
-            "platform-gated, suppress it with `# windows-footgun: ok` on "
-            "the same line.\n  Run with --list to see all rules.",
-            file=sys.stderr,
-        )
-        return 1
-
-    print(
-        f"✓ No Windows footguns found ({files_scanned} file(s) scanned)."
-    )
-    return 0
+    print(output, file=sys.stderr if rc != 0 else sys.stdout)
+    return rc
 
 
 if __name__ == "__main__":

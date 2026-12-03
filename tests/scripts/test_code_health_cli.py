@@ -516,3 +516,17 @@ def test_single_process_guard_runner_passes_clean_repo_with_gha_groups(tmp_path)
     assert "5 checks, ok" in proc.stdout
     assert "::group::footguns (ok)" in proc.stdout
     assert "::error" not in proc.stdout
+
+
+def test_single_process_guard_runner_isolates_crashing_guard_from_siblings(tmp_path):
+    repo = _engine_repo(tmp_path)
+    _write(repo, {
+        "scripts/install_root_lint_baseline.json": "{not valid json",
+        "agent/bad_footgun.py": "import os\nos.kill(1, 0)\n",
+    })
+    _git(repo, "add", "scripts/install_root_lint_baseline.json", "agent/bad_footgun.py")
+    proc = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only", "footguns,install-root")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "FAILED: footguns, install-root" in proc.stdout, proc.stdout
+    assert "[os.kill(pid, 0)]" in proc.stdout
+    assert "JSONDecodeError" in proc.stdout

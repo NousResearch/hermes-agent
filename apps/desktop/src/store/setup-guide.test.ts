@@ -108,11 +108,14 @@ it('never writes a stale automatic-resume snapshot over a peer window', async ()
   const run = await import('./setup-guide')
   const snapshot = Promise.withResolvers<unknown>()
   let durable = { run: true, eligible: false, started: true, step: 'preferences' }
+
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'onboarding.state') {
       return snapshot.promise
     }
+
     durable = { ...durable, ...params }
+
     return durable
   })
 
@@ -133,23 +136,26 @@ it.each([
   ['old schema', 'Invalid params: sessionless Extra inputs are not permitted [type=extra_forbidden]', true, 2],
   ['version skew', 'App and backend out of sync (different versions)', true, 1],
   ['network failure', 'Gateway disconnected', false, 1]
-])('offers explicit recovery for %s without falling back to a setup chat', async (_name, message, upgradeRequired, calls) => {
-  const run = await import('./setup-guide')
-  const { $setupGuidePhase } = await import('./onboarding-phase')
-  const request = vi.fn().mockRejectedValue(new Error(message))
+])(
+  'offers explicit recovery for %s without falling back to a setup chat',
+  async (_name, message, upgradeRequired, calls) => {
+    const run = await import('./setup-guide')
+    const { $setupGuidePhase } = await import('./onboarding-phase')
+    const request = vi.fn().mockRejectedValue(new Error(message))
 
-  await run.decideOnboarding(request as never)
-  expect(run.$guideRecovery.get()).toMatchObject({ message, upgradeRequired })
-  expect($setupGuidePhase.get()).toBe('idle')
-  expect(request).toHaveBeenCalledTimes(calls)
-  expect(request).toHaveBeenCalledWith('onboarding.state', { sessionless: true }, 0, undefined)
+    await run.decideOnboarding(request as never)
+    expect(run.$guideRecovery.get()).toMatchObject({ message, upgradeRequired })
+    expect($setupGuidePhase.get()).toBe('idle')
+    expect(request).toHaveBeenCalledTimes(calls)
+    expect(request).toHaveBeenCalledWith('onboarding.state', { sessionless: true }, 0, undefined)
 
-  request.mockResolvedValue({ run: true, eligible: false, started: true, step: 'model' })
-  await run.$guideRecovery.get()!.retry()
-  expect(run.$guideRecovery.get()).toBeNull()
-  expect($setupGuidePhase.get()).toBe('shown')
-  expect(request.mock.calls.every(([method]) => method === 'onboarding.state')).toBe(true)
-})
+    request.mockResolvedValue({ run: true, eligible: false, started: true, step: 'model' })
+    await run.$guideRecovery.get()!.retry()
+    expect(run.$guideRecovery.get()).toBeNull()
+    expect($setupGuidePhase.get()).toBe('shown')
+    expect(request.mock.calls.every(([method]) => method === 'onboarding.state')).toBe(true)
+  }
+)
 
 it('offers recovery for Run again and keeps classic mode free of guide recovery', async () => {
   const run = await import('./setup-guide')
@@ -166,6 +172,7 @@ it('offers recovery for Run again and keeps classic mode free of guide recovery'
 
 it('reads classic state without the upgrade card when an older backend rejects sessionless but setup is done', async () => {
   const run = await import('./setup-guide')
+
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'onboarding.state' && params?.sessionless) {
       throw new Error('Invalid params: sessionless Extra inputs are not permitted [type=extra_forbidden]')
@@ -182,6 +189,7 @@ it('reads classic state without the upgrade card when an older backend rejects s
 
 it('shows the upgrade card when an older backend rejects sessionless and setup is still due', async () => {
   const run = await import('./setup-guide')
+
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'onboarding.state' && params?.sessionless) {
       throw new Error('Invalid params: sessionless Extra inputs are not permitted [type=extra_forbidden]')
@@ -198,13 +206,16 @@ it('shows the upgrade card when an older backend rejects sessionless and setup i
 it('uses the atomic fresh latch and displays progress advanced by a peer since the snapshot', async () => {
   const run = await import('./setup-guide')
   const snapshot = Promise.withResolvers<unknown>()
+
   const request = vi.fn(async (method: string) => {
     if (method === 'onboarding.state') {
       return snapshot.promise
     }
+
     // The atomic latch returns the peer's current state, not the stale read.
     return { run: true, eligible: true, started: true, step: 'model' }
   })
+
   const deciding = run.decideOnboarding(request as never)
   snapshot.resolve({ run: true, eligible: true, started: false, step: 'preferences' })
   await deciding
@@ -216,9 +227,12 @@ it('pins recovery retries to the failed gateway and profile, not the new foregro
   const gateway = await import('./gateway')
   const api = await import('@/api/client')
   vi.spyOn(gateway, 'activeGateway').mockReturnValue({} as never)
-  const routed = vi.spyOn(gateway, 'requestGatewayForAgent')
+
+  const routed = vi
+    .spyOn(gateway, 'requestGatewayForAgent')
     .mockRejectedValueOnce(new Error('sessionless: extra_forbidden'))
     .mockResolvedValue({ run: true, eligible: false, started: true, step: 'model' })
+
   api.setApiRequestConnection('alpha')
   api.setApiRequestProfile('research')
 

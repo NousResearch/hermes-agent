@@ -51,7 +51,11 @@ export async function resolveSourceInstallationBackend(
   }
 
   const isWindows: boolean = options.isWindows ?? process.platform === 'win32'
-  const identity: InstallationLauncherIdentity = resolveInstallationLauncherIdentity(root, isWindows, options.hermesHome)
+  const identity: InstallationLauncherIdentity = resolveInstallationLauncherIdentity(
+    root,
+    isWindows,
+    options.hermesHome
+  )
   const launcher: string | null = identity.launcher
 
   if (!launcher) {

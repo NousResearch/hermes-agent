@@ -51,11 +51,13 @@ export const DEVELOPER_TOOL_PANEL_WIDTH = `var(${WIDTH_PROPERTY}, var(--portal-t
 const BUILT_IN_TOOLS = [OVERVIEW_PANE_ID, ...TOOLS, CHAT_ITEMS_PANE_ID]
 
 // The chat's overview and items ride the same panel and width as a tool, like a preview tile.
-export const isTool = (paneId: string) => BUILT_IN_TOOLS.includes(paneId) || paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`)
+export const isTool = (paneId: string) =>
+  BUILT_IN_TOOLS.includes(paneId) || paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`)
 
 /** True when a layout zone is the consolidated right-hand side panel (never workspace or sessions). */
 export const isSidePanelZone = (panes: readonly string[]) =>
   !panes.includes('workspace') && !panes.includes('sessions') && panes.some(id => BUILT_IN_TOOLS.includes(id))
+
 /** A tool pane's sizing in the redesign: the shared width, never under the tool's own minimum (the
  *  terminal and the browser need more room than the file tree). Classic keeps each pane's own. */
 export function developerToolSizing(minWidth: string): PaneSizing {

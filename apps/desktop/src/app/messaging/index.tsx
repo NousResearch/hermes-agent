@@ -323,7 +323,11 @@ function AgentChannelRow({ platform, pending, onEdit }: AgentChannelRowProps) {
   )
 }
 
-export function MessagingView({ embedded = false, setStatusbarItemGroup: _setStatusbarItemGroup, ...props }: MessagingViewProps) {
+export function MessagingView({
+  embedded = false,
+  setStatusbarItemGroup: _setStatusbarItemGroup,
+  ...props
+}: MessagingViewProps) {
   const { t } = useI18n()
   const frame = usePageFrameCopy()
   const m = t.messaging
@@ -534,8 +538,7 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   }, [changeEventsAvailable, refreshAll])
 
   const selectedCatalog = useMemo(
-    () =>
-      catalogRowsWithKept(available, keptCatalog).find(row => catalogRowId(row) === selectedId) ?? null,
+    () => catalogRowsWithKept(available, keptCatalog).find(row => catalogRowId(row) === selectedId) ?? null,
     [available, keptCatalog, selectedId]
   )
 
@@ -874,6 +877,7 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   }
 
   const embeddedInRedesign = embedded && portal
+
   const sticky = buildMessagingStickyProps({
     activeStatusFilter,
     embeddedInRedesign,
@@ -948,6 +952,7 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
     </PageSearchShell>
   )
 }
+
 function buildMessagingStickyProps({
   activeStatusFilter,
   embeddedInRedesign,
@@ -970,6 +975,7 @@ function buildMessagingStickyProps({
   tryHint: (name: string) => string
 }) {
   const searchHints = platforms?.slice(0, 5).map(platform => tryHint(platform.name.toLowerCase()))
+
   const statusTabs =
     presentTones.length > 1 ? (
       <ResponsiveTabs
@@ -979,6 +985,7 @@ function buildMessagingStickyProps({
         value={activeStatusFilter}
       />
     ) : null
+
   const searchHidden = (platforms?.length ?? 0) === 0
 
   return {

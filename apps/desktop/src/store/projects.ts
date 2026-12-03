@@ -77,6 +77,7 @@ let projectTreeConnectionId: null | string = null
 export function getProjectTreeConnectionId(): null | string {
   return projectTreeConnectionId
 }
+
 export const $activeProjectId = atom<null | string>(null)
 
 // The authoritative project -> repo -> lane tree (overview), served by

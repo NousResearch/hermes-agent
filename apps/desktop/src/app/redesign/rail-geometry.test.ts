@@ -46,10 +46,7 @@ it('paints the selected destination as a rounded 10% tile with a keyboard ring',
   expect(selected).toContain('background-color: var(--portal-rail-fill-selected)')
   expect(selected).toContain('color: var(--portal-rail-ink-selected)')
 
-  const focus = rule(
-    SHELL,
-    ":root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button:focus-visible"
-  )
+  const focus = rule(SHELL, ":root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button:focus-visible")
 
   expect(focus).toContain('outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color)')
 })
@@ -64,10 +61,7 @@ it('keeps the rail glyph larger than the chrome family', () => {
 })
 
 it('pins the rail alert dot only on collapsed icon buttons', () => {
-  const collapsed = rule(
-    SHELL,
-    ":root[data-shell='portal'] .portal-chrome-button > [data-slot='rail-alert']"
-  )
+  const collapsed = rule(SHELL, ":root[data-shell='portal'] .portal-chrome-button > [data-slot='rail-alert']")
 
   expect(collapsed).toContain('position: absolute')
   expect(collapsed).toContain('inset-block-start: 0.1875rem')

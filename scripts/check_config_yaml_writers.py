@@ -60,15 +60,21 @@ def _is_yaml_dump(call: ast.Call, src: str) -> bool:
     return False
 
 
-def scan_file(path: Path) -> list[str]:
-    src = path.read_text(encoding="utf-8-sig")
-    try:
-        tree = ast.parse(src)
-    except SyntaxError:
+def scan_file(path: Path, *, src: str | None = None, tree: ast.Module | None = None) -> list[str]:
+    if src is None:
+        src = path.read_text(encoding="utf-8-sig")
+    if "dump" not in src and "atomic_yaml_write" not in src:
         return []
-    lines = src.splitlines()
     rel = path.relative_to(ROOT).as_posix()
     in_config_module = bool(CONFIG_MODULE_RE.match(original_path(rel)))
+    if not in_config_module and not CONFIG_PATH_RE.search(src):
+        return []
+    if tree is None:
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            return []
+    lines = src.splitlines()
     problems: list[str] = []
 
     def flag(node: ast.Call, why: str) -> None:
@@ -96,8 +102,13 @@ def scan_file(path: Path) -> list[str]:
     return problems
 
 
-def main(argv: list[str]) -> int:
-    targets = [ROOT / a for a in argv] or [ROOT / current_path(t) for t in DEFAULT_TREES]
+def run_check(
+    argv: list[str] | None = None,
+    *,
+    read_text=None,
+    parse_ast=None,
+) -> tuple[int, str]:
+    targets = [ROOT / a for a in (argv or [])] or [ROOT / current_path(t) for t in DEFAULT_TREES]
     files: list[Path] = []
     for t in targets:
         if t.is_dir():
@@ -105,20 +116,30 @@ def main(argv: list[str]) -> int:
         elif t.suffix == ".py" and t.exists():
             files.append(t)
         elif not t.exists():
-            print(f"{t} does not exist: a scan target that moved would be skipped in silence", file=sys.stderr)
-            return 2
+            return 2, f"{t} does not exist: a scan target that moved would be skipped in silence"
     problems: list[str] = []
     for f in sorted(set(files)):
         if f.resolve() in ALLOWED_FILES:
             continue
-        problems.extend(scan_file(f))
+        src = read_text(f) if read_text is not None else f.read_text(encoding="utf-8-sig")
+        if src is None or ("dump" not in src and "atomic_yaml_write" not in src):
+            continue
+        rel = f.relative_to(ROOT).as_posix()
+        in_config_module = bool(CONFIG_MODULE_RE.match(original_path(rel)))
+        if not in_config_module and not CONFIG_PATH_RE.search(src):
+            continue
+        tree = parse_ast(f) if parse_ast is not None else None
+        problems.extend(scan_file(f, src=src, tree=tree))
     if problems:
-        print("config.yaml must only be written through the comment-preserving writer:", file=sys.stderr)
-        for p in problems:
-            print(f"  {p}", file=sys.stderr)
-        return 1
-    print(f"check_config_yaml_writers: OK ({len(files)} files)")
-    return 0
+        lines = ["config.yaml must only be written through the comment-preserving writer:", *(f"  {p}" for p in problems)]
+        return 1, "\n".join(lines)
+    return 0, f"check_config_yaml_writers: OK ({len(files)} files)"
+
+
+def main(argv: list[str]) -> int:
+    rc, output = run_check(argv)
+    print(output, file=sys.stderr if rc != 0 else sys.stdout)
+    return rc
 
 
 if __name__ == "__main__":

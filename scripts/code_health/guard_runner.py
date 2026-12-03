@@ -1,0 +1,284 @@
+"""Single-process concurrent guard dispatcher with a shared file/AST index.
+
+Runs the Python static guards inside one process so CI and local ``scripts/check`` runs
+avoid repeated Python startup, repeated ``git ls-files`` calls, and redundant file reads
+and ``ast.parse`` passes across guards.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import multiprocessing
+import os
+import subprocess
+import sys
+import threading
+import warnings
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
+
+_IMPORT_LOCK = threading.Lock()
+_LOADED_MODULES: dict[tuple[Path, str], ModuleType] = {}
+
+
+class RepoIndex:
+    """Thread-safe lazy cache of tracked paths, file text, and parsed ASTs for one checkout."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root.resolve()
+        self._lock = threading.Lock()
+        self._tracked: tuple[str, ...] | None = None
+        self._tracked_py: list[str] | None = None
+        self._texts: dict[Path, str | None] = {}
+        self._asts: dict[Path, ast.Module | None] = {}
+
+    def tracked_files(self) -> tuple[str, ...]:
+        with self._lock:
+            if self._tracked is not None:
+                return self._tracked
+        out = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=60,
+            check=True,
+        ).stdout
+        tracked = tuple(rel for rel in out.split("\0") if rel)
+        with self._lock:
+            self._tracked = tracked
+            return tracked
+
+    def tracked_py(self) -> list[str]:
+        with self._lock:
+            if self._tracked_py is not None:
+                return self._tracked_py
+        py = [rel for rel in self.tracked_files() if rel.endswith(".py")]
+        with self._lock:
+            self._tracked_py = py
+            return py
+
+    def preload_non_test_py(self) -> None:
+        """Read non-test tracked .py files once before fork so workers share texts via COW."""
+        for rel in self.tracked_py():
+            if rel.startswith("tests/") or "/tests/" in rel:
+                continue
+            self.file_text(self.root / rel)
+
+    def file_text(self, path: Path) -> str | None:
+        key = path.resolve()
+        with self._lock:
+            if key in self._texts:
+                return self._texts[key]
+        try:
+            text: str | None = key.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            text = None
+        with self._lock:
+            self._texts[key] = text
+            return text
+
+    def parse_ast(self, path: Path) -> ast.Module | None:
+        key = path.resolve()
+        with self._lock:
+            if key in self._asts:
+                return self._asts[key]
+        text = self.file_text(key)
+        if text is None:
+            tree: ast.Module | None = None
+        else:
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", SyntaxWarning)
+                    tree = ast.parse(text, filename=str(key))
+            except (SyntaxError, ValueError):
+                tree = None
+        with self._lock:
+            self._asts[key] = tree
+            return tree
+
+
+def _load_script(root: Path, mod_name: str, rel_path: str) -> ModuleType:
+    resolved_root = root.resolve()
+    key = (resolved_root, rel_path)
+    with _IMPORT_LOCK:
+        cached = _LOADED_MODULES.get(key)
+        if cached is not None:
+            return cached
+        script_path = resolved_root / rel_path
+        unique_name = f"{mod_name}_{abs(hash(resolved_root)):x}"
+        spec = importlib.util.spec_from_file_location(unique_name, script_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load guard script {script_path}")
+        module = importlib.util.module_from_spec(spec)
+        # Python 3.14 dataclasses + postponed annotations require sys.modules registration first.
+        sys.modules[unique_name] = module
+        spec.loader.exec_module(module)
+        _LOADED_MODULES[key] = module
+        return module
+
+
+def _run_footguns(root: Path, index: RepoIndex) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_footguns", "scripts/check-windows-footguns.py")
+    return mod.run_all(root, read_text=index.file_text)
+
+
+def _run_detached_spawns(root: Path, index: RepoIndex) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_detached_spawns", "scripts/check_detached_spawns.py")
+    return mod.run_check(root, tracked=index.tracked_py(), read_text=index.file_text, parse_ast=index.parse_ast)
+
+
+def _run_install_root(root: Path, index: RepoIndex) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_install_root", "scripts/install_root_lint.py")
+    return mod.run_check(root, read_text=index.file_text, parse_ast=index.parse_ast)
+
+
+def _run_backend_imports(root: Path, index: RepoIndex) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_backend_imports", "scripts/ci/check_backend_imports.py")
+    return mod.run_check(root, read_text=index.file_text, parse_ast=index.parse_ast)
+
+
+def _run_config_writers(root: Path, index: RepoIndex) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_config_writers", "scripts/check_config_yaml_writers.py")
+    return mod.run_check(read_text=index.file_text, parse_ast=index.parse_ast)
+
+
+def _run_config_readers(root: Path, index: RepoIndex) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_config_readers", "scripts/check_config_yaml_readers.py")
+    return mod.run_check(read_text=index.file_text, parse_ast=index.parse_ast)
+
+
+def _run_profile_create_entry(root: Path, index: RepoIndex) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_profile_create_entry", "scripts/check_profile_create_entry.py")
+    return mod.run_check(read_text=index.file_text, parse_ast=index.parse_ast)
+
+
+def _run_tool_discovery(root: Path, index: RepoIndex) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_tool_discovery", "scripts/check_tool_discovery.py")
+    return mod.run_check(tracked=index.tracked_py(), read_text=index.file_text, parse_ast=index.parse_ast)
+
+
+def _run_packaged_imports(root: Path, index: RepoIndex) -> tuple[int, str]:
+    mod = _load_script(root, "_hermes_guard_packaged_imports", "scripts/check_packaged_imports.py")
+    return mod.run_check(root, tracked=index.tracked_py(), read_text=index.file_text, parse_ast=index.parse_ast)
+
+
+def _run_os_marker_fakes(root: Path, index: RepoIndex) -> tuple[int, str]:
+    del index
+    mod = _load_script(root, "_hermes_guard_os_marker_fakes", "scripts/ci/check_os_marker_fakes.py")
+    return mod.run_check(root / "tests", root)
+
+
+def _run_desktop_design_tokens(root: Path, index: RepoIndex) -> tuple[int, str]:
+    del index
+    mod = _load_script(root, "_hermes_guard_desktop_design_tokens", "scripts/check_desktop_design_tokens.py")
+    return mod.run_check()
+
+
+def _run_shims(root: Path, index: RepoIndex) -> tuple[int, str]:
+    del index
+    mod = _load_script(root, "_hermes_guard_shims", "scripts/move/generate_shims.py")
+    return mod.run_check()
+
+
+IN_PROCESS_GUARDS: dict[str, Callable[[Path, RepoIndex], tuple[int, str]]] = {
+    "footguns": _run_footguns,
+    "detached-spawns": _run_detached_spawns,
+    "install-root": _run_install_root,
+    "backend-imports": _run_backend_imports,
+    "config-writers": _run_config_writers,
+    "config-readers": _run_config_readers,
+    "profile-create-entry": _run_profile_create_entry,
+    "tool-discovery": _run_tool_discovery,
+    "packaged-imports": _run_packaged_imports,
+    "os-marker-fakes": _run_os_marker_fakes,
+    "desktop-design-tokens": _run_desktop_design_tokens,
+    "shims": _run_shims,
+}
+
+# Heaviest guards first so multi-core pools fill all vCPUs at t=0 (LPT scheduling).
+_COST_ORDER = (
+    "footguns",
+    "packaged-imports",
+    "config-readers",
+    "config-writers",
+    "install-root",
+    "backend-imports",
+    "detached-spawns",
+    "desktop-design-tokens",
+    "os-marker-fakes",
+    "shims",
+    "profile-create-entry",
+    "tool-discovery",
+)
+_COST_RANK = {name: i for i, name in enumerate(_COST_ORDER)}
+
+_FORK_ROOT: Path | None = None
+_FORK_INDEX: RepoIndex | None = None
+
+
+def _fork_worker(name: str) -> tuple[str, tuple[int, str]]:
+    assert _FORK_ROOT is not None and _FORK_INDEX is not None
+    code, output = IN_PROCESS_GUARDS[name](_FORK_ROOT, _FORK_INDEX)
+    return name, (code, output.strip())
+
+
+def _available_cpus() -> int:
+    if hasattr(os, "process_cpu_count"):
+        return os.process_cpu_count() or 1
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            return len(os.sched_getaffinity(0)) or 1
+        except OSError:
+            pass
+    return os.cpu_count() or 1
+
+
+def _can_fork_parallel(count: int) -> bool:
+    if count <= 1 or sys.platform == "win32" or _available_cpus() <= 1:
+        return False
+    # Never fork from a multi-threaded process (e.g. inside pytest or a threaded caller).
+    if threading.active_count() > 1:
+        return False
+    return "fork" in multiprocessing.get_all_start_methods()
+
+
+def run_guards(
+    names: list[str],
+    root: Path,
+    *,
+    on_started: Callable[[], None] | None = None,
+) -> dict[str, tuple[int, str]]:
+    """Run ``names`` (all in ``IN_PROCESS_GUARDS``) with a shared index, across CPUs when safe."""
+    root = root.resolve()
+    ordered = sorted(names, key=lambda n: _COST_RANK.get(n, len(_COST_ORDER)))
+    index = RepoIndex(root)
+    if _can_fork_parallel(len(ordered)):
+        # Warm tracked file list and non-test .py texts once before fork (shared via COW).
+        index.preload_non_test_py()
+        global _FORK_ROOT, _FORK_INDEX
+        _FORK_ROOT, _FORK_INDEX = root, index
+        workers = min(len(ordered), _available_cpus())
+        ctx = multiprocessing.get_context("fork")
+        try:
+            with ctx.Pool(processes=workers) as pool:
+                async_res = pool.map_async(_fork_worker, ordered, chunksize=1)
+                if on_started is not None:
+                    on_started()
+                pairs = async_res.get(timeout=900)
+        finally:
+            _FORK_ROOT, _FORK_INDEX = None, None
+        by_name = dict(pairs)
+        return {name: by_name[name] for name in names}
+    if on_started is not None:
+        on_started()
+    out: dict[str, tuple[int, str]] = {}
+    for name in ordered:
+        code, text = IN_PROCESS_GUARDS[name](root, index)
+        out[name] = (code, text.strip())
+    return {name: out[name] for name in names}

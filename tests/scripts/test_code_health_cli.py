@@ -476,3 +476,43 @@ def test_tooling_failure_exits_2_without_a_traceback(tmp_path, monkeypatch, caps
     assert cli.main(["--base", base, "--head", "HEAD"]) == 2
     err = capsys.readouterr().err
     assert err.startswith("code health:") and "npm" in err
+
+
+# --- single-process concurrent guard runner ---------------------------------------------------
+
+
+def test_single_process_guard_runner_reports_every_failing_guard_and_gha_annotations(tmp_path):
+    repo = _engine_repo(tmp_path)
+    _write(repo, {
+        "unshipped_pkg/__init__.py": "VALUE = 1\n",
+        "agent/bad_guards.py": (
+            "import os\n"
+            "import yaml\n"
+            "import unshipped_pkg\n"
+            "def f(config_path):\n"
+            "    os.kill(1, 0)\n"
+            "    yaml.safe_dump(config_path, {})\n"
+        ),
+    })
+    _git(repo, "add", "unshipped_pkg/__init__.py", "agent/bad_guards.py")
+    env = {**_env(), "GITHUB_ACTIONS": "true"}
+    proc = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only",
+               "footguns,config-writers,packaged-imports", env=env)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "FAILED: footguns, config-writers, packaged-imports" in proc.stdout, proc.stdout
+    assert "::group::footguns (failed)" in proc.stdout
+    assert "[os.kill(pid, 0)]" in proc.stdout
+    assert "::error title=scripts/check (footguns)::" in proc.stdout
+    assert "PyYAML dump of a config path" in proc.stdout
+    assert "unshipped_pkg" in proc.stdout
+
+
+def test_single_process_guard_runner_passes_clean_repo_with_gha_groups(tmp_path):
+    repo = _engine_repo(tmp_path)
+    env = {**_env(), "GITHUB_ACTIONS": "true"}
+    proc = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only",
+               "footguns,detached-spawns,config-writers,config-readers,packaged-imports", env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "5 checks, ok" in proc.stdout
+    assert "::group::footguns (ok)" in proc.stdout
+    assert "::error" not in proc.stdout

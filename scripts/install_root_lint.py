@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import re
 import sys
 import tomllib
 from collections import Counter
@@ -145,15 +146,23 @@ def _generated_files(root: Path) -> set[str]:
     return {line.split()[0].removeprefix("/") for line in block.splitlines() if line.strip()}
 
 
-def collect(root: Path = ROOT) -> dict[str, list[str]]:
+_SYS_PATH_RE = re.compile(r"\bsys\s*\.\s*path\b")
+
+
+def collect(root: Path = ROOT, *, read_text=None, parse_ast=None) -> dict[str, list[str]]:
     """Per kind and ``MOVED``, ``["<rel>:<line>", ...]``. A climb reaches the root by the file's current depth."""
     found: dict[str, set[tuple[str, int]]] = {kind: set() for kind in (*KINDS, MOVED)}
     generated = _generated_files(root)
     for rel in production_files(root):
         if rel.as_posix() in generated:
             continue
-        text = (root / rel).read_text(encoding="utf-8-sig")
-        tree = ast.parse(text)
+        full = root / rel
+        text = read_text(full) if read_text is not None else full.read_text(encoding="utf-8-sig")
+        if text is None or ("__file__" not in text and not _SYS_PATH_RE.search(text)):
+            continue
+        tree = parse_ast(full) if parse_ast is not None else ast.parse(text)
+        if tree is None:
+            continue
         old_depth = len(original_path(rel.as_posix()).split("/"))
         inner: set[int] = set()  # the shorter climbs inside a longer one are not sites of their own
         for node in ast.walk(tree):
@@ -190,27 +199,30 @@ def moved_climbs(found: dict[str, list[str]], baseline: dict[str, dict[str, int]
     return [site for site in found[MOVED] if original_path(site.rsplit(":", 1)[0]) in known]
 
 
+def run_check(root: Path = ROOT, *, update: bool = False, read_text=None, parse_ast=None) -> tuple[int, str]:
+    found = collect(root, read_text=read_text, parse_ast=parse_ast)
+    current = tally(found)
+    baseline = read_baseline(root / "scripts" / "install_root_lint_baseline.json")
+    if stale := moved_climbs(found, baseline):
+        return 1, "moved files whose install-root climb now stops inside hermes_agent/:\n  " + "\n  ".join(stale) + f"\n{FIX_HINT}"
+    if update:
+        reasons = {rel: why for rel, why in baseline.get("reasons", {}).items()
+                   if any(rel in current[kind] for kind in KINDS)}
+        baseline_path = root / "scripts" / "install_root_lint_baseline.json"
+        baseline_path.write_text(json.dumps({**current, "reasons": reasons}, indent=2) + "\n", encoding="utf-8")
+        return 0, f"wrote {baseline_path.relative_to(root)}"
+    if rises := regressions(current, baseline):
+        return 1, "new install-root sites:\n  " + "\n  ".join(rises) + f"\n{FIX_HINT}"
+    return 0, ", ".join(f"{kind}: {sum(current[kind].values())}" for kind in KINDS)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--update", action="store_true", help="rewrite the baseline with the current sites")
     args = parser.parse_args(argv)
-    found = collect()
-    current = tally(found)
-    if stale := moved_climbs(found, read_baseline()):
-        print("moved files whose install-root climb now stops inside hermes_agent/:\n  " + "\n  ".join(stale)
-              + f"\n{FIX_HINT}", file=sys.stderr)
-        return 1
-    if args.update:
-        reasons = {rel: why for rel, why in read_baseline().get("reasons", {}).items()
-                   if any(rel in current[kind] for kind in KINDS)}
-        BASELINE.write_text(json.dumps({**current, "reasons": reasons}, indent=2) + "\n", encoding="utf-8")
-        print(f"wrote {BASELINE.relative_to(ROOT)}")
-        return 0
-    if rises := regressions(current, read_baseline()):
-        print("new install-root sites:\n  " + "\n  ".join(rises) + f"\n{FIX_HINT}", file=sys.stderr)
-        return 1
-    print(", ".join(f"{kind}: {sum(current[kind].values())}" for kind in KINDS))
-    return 0
+    rc, output = run_check(ROOT, update=args.update)
+    print(output, file=sys.stderr if rc != 0 else sys.stdout)
+    return rc
 
 
 if __name__ == "__main__":

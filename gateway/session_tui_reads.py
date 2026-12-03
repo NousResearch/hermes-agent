@@ -225,44 +225,76 @@ def _idle_gauge(payload: dict, window: int) -> dict:
 
 
 def _idle_window(authority, live) -> int:
-    """The window the session's next turn would get, from LOCAL knowledge only: the route's configured
-    pin, then what this machine already learned or ships (``advertised_context_length``, the offline
-    models.dev catalog). The status bar reads this on every open, so it never asks a provider (a cold
-    resolver probes endpoints, and Bedrock's probe is a model call), never reads a credential, and an
-    unknown window is 0 (the token total), never a guessed fallback."""
-    from agent.context_pin import advertised_context_length
-    from agent.models_dev import lookup_models_dev_context
-    from gateway.session_mutation_compress import _configured_context_length
+    """The window the session's next turn would get, from LOCAL knowledge only. The status bar reads this
+    on every open, so it never asks a provider (a cold resolver probes endpoints, and Bedrock's probe is a
+    model call), never reads a credential, and an unknown window is 0 (the token total), never a guess."""
     from gateway.session_policy import policy_for_source
-    from hermes_cli.config import get_compatible_custom_providers
     try:
         policy = policy_for_source(authority.runner, live.source)
         if policy is None:
             return 0
         config, model = policy.effective(authority, secrets=False)
-        model_cfg = config.get('model') if isinstance(config.get('model'), dict) else {}
-        provider = str(model_cfg.get('provider') or '')
-        base_url = str(model_cfg.get('base_url') or '') or _provider_url(provider, config)
-        custom = get_compatible_custom_providers(config)
-        return int(_configured_context_length(config, model, provider, base_url, custom)
-                   or advertised_context_length(model, base_url)
-                   or (lookup_models_dev_context(provider, model) if provider else None) or 0)
+        return _local_context_length(config, str(model or ''), *_idle_route(config))
     except Exception:  # health: allow BLE001 -- an unreadable route leaves the read's token total
         return 0
 
 
+def _local_context_length(config: dict, model: str, provider: str, base_url: str) -> int:
+    """``get_model_context_length``'s answer from its offline steps only, in its order: the configured
+    pin for this route, ``model_overrides`` / ``custom_providers``, the endpoint-scoped table, the provider
+    profile's own bound, the window this machine persisted for the endpoint, OpenRouter's catalog as last
+    fetched (an OpenRouter or unknown provider), the offline models.dev catalog, the shipped table. 0 when none knows it (the resolver would probe, then guess 256K)."""
+    from agent import model_metadata as mm
+    from agent.models_dev import lookup_models_dev_context
+    from gateway.session_mutation_compress import _configured_context_length
+    from hermes_cli.config import get_compatible_custom_providers
+    from providers import get_provider_profile
+    custom = get_compatible_custom_providers(config)
+    bare = mm._strip_provider_prefix(model) if model else ''
+    if not bare:
+        return 0
+    effective = provider  # the resolver's step-5 provider: a generic route is named by its URL
+    if base_url and provider in {'', 'openrouter', 'custom'}:
+        effective = mm._infer_provider_from_url(base_url) or provider
+    steps = (
+        lambda: _configured_context_length(config, model, provider, base_url, custom),
+        lambda: mm._config_override_context_length(bare, base_url, provider, custom),
+        lambda: mm._endpoint_scoped_context_length(bare, base_url) if base_url else None,
+        lambda: (profile := get_provider_profile(provider)) and profile.get_model_context_length(bare),
+        lambda: (mm.get_cached_context_length(bare, base_url)
+                 if base_url and not mm._skip_persistent_context_cache(base_url, provider) else None),
+        lambda: ((mm._load_model_metadata_disk_cache().get(bare) or {}).get('context_length')
+                 if effective in {'openrouter', ''} else None),
+        lambda: lookup_models_dev_context(effective, bare) if effective else None,
+        lambda: (hit := mm._longest_key_match(mm.DEFAULT_CONTEXT_LENGTHS, bare.lower())) and hit[1],
+    )
+    return next((int(ctx) for step in steps if type(ctx := step()) is int and ctx > 0), 0)
+
+
+def _idle_route(config: dict) -> tuple[str, str]:
+    """``(provider, base_url)`` of the route *config* names: its ``model.base_url``, else the endpoint the
+    provider routes to."""
+    model_cfg = config.get('model') if isinstance(config.get('model'), dict) else {}
+    provider = str(model_cfg.get('provider') or '')
+    return provider, str(model_cfg.get('base_url') or '') or _provider_url(provider, config)
+
+
 def _provider_url(provider: str, config: dict) -> str:
-    """The endpoint *provider* routes to, from config and the provider registry (no credential read): a
-    session switched to a named endpoint persists only the provider name."""
+    """The endpoint *provider* routes to, from config and the provider tables (no credential read): a
+    session switched to a named endpoint persists only the provider name. OpenRouter is the one built-in
+    the registry leaves out; its canonical URL is the one its windows are persisted under."""
     from hermes_cli.auth import PROVIDER_REGISTRY
     from hermes_cli.runtime_provider_custom import _entry_url, _get_named_custom_provider
+    from hermes_constants import OPENROUTER_BASE_URL
     if not provider:
         return ''
     entry = _get_named_custom_provider(provider, config=config, resolve_credentials=False)
     if entry:
         return str(_entry_url(entry) or '').rstrip('/')
-    registered = PROVIDER_REGISTRY.get(provider.strip().lower())
-    return str(getattr(registered, 'inference_base_url', '') or '').rstrip('/')
+    name = provider.strip().lower()
+    if name == 'openrouter':
+        return OPENROUTER_BASE_URL
+    return str(getattr(PROVIDER_REGISTRY.get(name), 'inference_base_url', '') or '').rstrip('/')
 
 
 def _saved_route(row) -> tuple:

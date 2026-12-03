@@ -213,3 +213,64 @@ async def test_an_idle_meter_reads_the_window_of_the_endpoint_the_session_switch
                          expected_revision=snap['runtime_revision'], expected_generation=snap['runtime_generation'])
         payload = await owner.call('session.context_breakdown', session_id=sid)
     assert payload['context_max'] == 8192, payload
+
+
+def test_the_idle_window_is_the_resolvers_offline_answer_for_every_route(tmp_path, monkeypatch):
+    """Over a corpus of routes and configs: with no network, the full resolver's answer is its offline
+    steps then a guess. The idle meter's local lookup must return that answer whenever the resolver did
+    not guess, and 0 (the token total) where it did: same order, no step of its own."""
+    import itertools
+    import requests
+    from agent.context_pin import is_fallback_context_length
+    from agent.model_metadata import DEFAULT_CONTEXT_LENGTHS, get_model_context_length
+    from gateway.session_mutation_compress import _configured_context_length
+    from gateway.session_tui_reads import _idle_route, _local_context_length
+    from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+
+    def offline(*args, **kwargs):
+        raise requests.ConnectionError('offline corpus')
+    monkeypatch.setattr(requests.Session, 'request', offline)
+    monkeypatch.setattr(requests, 'get', offline)
+    monkeypatch.setattr(requests, 'post', offline)
+    from agent.model_metadata import save_context_length
+    from hermes_constants import OPENROUTER_BASE_URL
+    models = [*sorted(DEFAULT_CONTEXT_LENGTHS)[:4], 'deepseek-chat', 'claude-opus-4-6', 'cached-model-y',
+              'or-only-model', 'unlisted-model-x']
+    catalog = json.dumps({'deepseek': {'id': 'deepseek', 'models': {'deepseek-chat': {
+        'id': 'deepseek-chat', 'limit': {'context': 128000, 'output': 8000}}}}})
+    loop = 'http://127.0.0.1:9/v1'
+    routes = {'': '', 'openrouter': OPENROUTER_BASE_URL, 'anthropic': 'https://api.anthropic.com',
+              'deepseek': 'https://api.deepseek.com/v1', 'custom': loop, 'loopalt': loop}
+    providers = list(routes)
+    configs = [
+        {},
+        {'model_overrides': {'deepseek': {'deepseek-chat': {'context_window': 64000}}}},
+        {'custom_providers': [{'name': 'loopalt', 'base_url': loop,
+                               'models': {'unlisted-model-x': {'context_length': 8192}}}]},
+    ]
+    checked = 0
+    for index, (extra, model, provider) in enumerate(itertools.product(configs, models, providers)):
+        home = tmp_path / f'home{index}'
+        home.mkdir()
+        monkeypatch.setenv('HERMES_HOME', str(home))
+        config = {'model': {'default': model, 'provider': provider,
+                            **({'base_url': loop} if provider == 'custom' else {})}, **extra}
+        (home / 'config.yaml').write_text(json.dumps(config))
+        # Every local source holds something, so a step out of the resolver's order changes an answer.
+        (home / 'models_dev_cache.json').write_text(catalog)
+        (home / 'cache').mkdir()
+        (home / 'cache' / 'openrouter_model_metadata.json').write_text(json.dumps(
+            {'or-only-model': {'context_length': 444444}, 'deepseek-chat': {'context_length': 99999}}))
+        for url, length in ((OPENROUTER_BASE_URL, 333333), ('https://api.deepseek.com/v1', 222222)):
+            save_context_length('cached-model-y', url, length)
+        config = load_config_readonly()
+        base_url = routes[provider]  # the endpoint the runtime calls: the resolver's input
+        custom = get_compatible_custom_providers(config)
+        full = get_model_context_length(
+            model, base_url=base_url, provider=provider, custom_providers=custom,
+            config_context_length=_configured_context_length(config, model, provider, base_url, custom))
+        guessed = is_fallback_context_length(full, model=model, base_url=base_url)
+        local = _local_context_length(config, model, *_idle_route(config))
+        assert local == (0 if guessed else full), (model, provider, extra, base_url, full, local)
+        checked += 1
+    assert checked == len(configs) * len(models) * len(providers)

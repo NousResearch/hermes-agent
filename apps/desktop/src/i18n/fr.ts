@@ -1184,6 +1184,9 @@ export const frOverrides = {
         showReasoning: 'Blocs de raisonnement'
       },
       desktop: {
+        composer: {
+          enterSends: 'Envoyer avec Entrée'
+        },
         repoScanEnabled: 'Découverte automatique de dépôts',
         repoScanRoots: 'Racines de découverte de dépôts',
         repoScanExcludePaths: 'Chemins de dépôt exclus'
@@ -1359,6 +1362,10 @@ export const frOverrides = {
         showReasoning: 'Afficher les sections de raisonnement quand le backend les fournit.'
       },
       desktop: {
+        composer: {
+          enterSends:
+            'Désactivé : Entrée insère une nouvelle ligne, Cmd/Ctrl+Entrée envoie ou met en file, et Maj+Entrée réoriente une réponse en cours.'
+        },
         repoScanEnabled: 'Analyser les dossiers locaux à la recherche de dépôts Git à afficher dans Projets.',
         repoScanRoots: 'Dossiers à analyser. Laissez vide pour analyser votre répertoire personnel.',
         repoScanExcludePaths: 'Dossiers et leurs descendants à ignorer lors de la découverte de dépôts.'

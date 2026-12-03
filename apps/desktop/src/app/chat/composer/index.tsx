@@ -1025,8 +1025,10 @@ export function ChatBar({
       event.preventDefault()
 
       if (enterIntent === 'newline') {
-        recordUndoPoint()
-        insertComposerContentsAtCaret(event.currentTarget, '\n')
+        // The edit a native Shift+Enter makes (its beforeinput banks the undo
+        // point). A Range-inserted <br> at the end of the draft is a trailing
+        // placeholder Chromium types in front of, so the first line break vanished.
+        event.currentTarget.ownerDocument.execCommand('insertLineBreak')
         flushEditorToDraft(event.currentTarget)
       } else if (enterIntent === 'queue') {
         queueFromEnter(editorText, trimmedEditorText, enterSends)

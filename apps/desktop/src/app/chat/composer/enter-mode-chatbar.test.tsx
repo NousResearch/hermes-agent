@@ -276,6 +276,15 @@ afterEach(() => {
   mainComposerScope.clear()
 })
 
+// jsdom has no editing commands; the composer's newline is Chromium's own
+// insertLineBreak, so record the call instead.
+function stubExecCommand(editor: HTMLElement) {
+  const execCommand = vi.fn(() => true)
+  Object.defineProperty(editor.ownerDocument, 'execCommand', { configurable: true, value: execCommand })
+
+  return execCommand
+}
+
 describe('ChatBar composer Enter mode', () => {
   it('uses the post-refactor ChatBar keydown path to send with Enter by default', async () => {
     const { editor, onSubmit } = renderChatBar()
@@ -309,11 +318,15 @@ describe('ChatBar composer Enter mode', () => {
     $composerEnterSends.set(false)
     const { editor, onSubmit } = renderChatBar()
 
+    const execCommand = stubExecCommand(editor)
+
     editor.textContent = 'line one'
     fireEvent.keyDown(editor, { key: 'Enter' })
 
     expect(onSubmit).not.toHaveBeenCalled()
-    expect(editor.innerHTML).toContain('<br>')
+    // Same edit as a native Shift+Enter, so a break at the end of the draft
+    // puts the caret on the new line instead of in front of a placeholder <br>.
+    expect(execCommand).toHaveBeenCalledWith('insertLineBreak')
   })
 
   it('uses config-driven multiline mode: Cmd/Ctrl+Enter submits live DOM text', async () => {
@@ -388,12 +401,13 @@ describe('ChatBar composer Enter mode', () => {
       sessionKey: 'session-1'
     }
     const { editor, onSteer, onSubmit } = renderChatBar({ busy: true })
+    const execCommand = stubExecCommand(editor)
 
     editor.textContent = 'edit queued prompt'
     fireEvent.keyDown(editor, { key: 'Enter', shiftKey: true })
 
     expect(onSteer).not.toHaveBeenCalled()
     expect(onSubmit).not.toHaveBeenCalled()
-    expect(editor.innerHTML).toContain('<br>')
+    expect(execCommand).toHaveBeenCalledWith('insertLineBreak')
   })
 })

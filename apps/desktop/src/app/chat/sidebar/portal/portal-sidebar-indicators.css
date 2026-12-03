@@ -262,8 +262,12 @@
 .portal-subagent-popover {
   position: fixed;
   z-index: var(--portal-layer-popover);
+  display: flex;
   width: 18rem;
   max-width: calc(100vw - 1rem);
+  /* A long batch scrolls its task list inside the window's 8px margins rather than running off it. */
+  max-height: calc(100dvh - 1rem);
+  flex-direction: column;
   border: 1px solid var(--portal-stroke-floating);
   border-radius: var(--portal-sidebar-popover-radius);
   background: var(--portal-surface-elevated);
@@ -286,6 +290,7 @@
 .portal-subagent-popover-status {
   display: flex;
   min-height: 2.75rem;
+  flex-shrink: 0;
   align-items: center;
   gap: 0.5rem;
   padding: 0.625rem 0.875rem;
@@ -295,8 +300,11 @@
 }
 
 .portal-subagent-popover-list {
+  min-height: 0;
   margin: 0;
   padding: 0.25rem 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border-top: 1px solid var(--portal-stroke-divider);
   list-style: none;
 }

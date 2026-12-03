@@ -97,7 +97,9 @@ def test_startup_folder_entries_are_found_by_the_exact_command_they_start(tmp_pa
     assert gw.startup_entries_running(_BACKEND, dirs=[tmp_path, tmp_path / "missing"]) == [lnk]
 
 
-def test_a_script_in_the_startup_folder_is_matched_by_its_whole_command(tmp_path):
+def test_a_script_in_the_startup_folder_is_matched_by_its_whole_command(tmp_path, monkeypatch):
+    import shutil
+    monkeypatch.setattr(shutil, "which", lambda name: _EXE if name == "hermes" else None)  # PATH: this install
     vbs = tmp_path / "dash.vbs"
     vbs.write_text(f'CreateObject("WScript.Shell").Run "hermes {_ARGS}", 0')
     (tmp_path / "dash9200.cmd").write_text(f'@"{_EXE}" dashboard --no-open --host 0.0.0.0 --port 9200\r\n')

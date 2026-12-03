@@ -1,0 +1,36 @@
+name: identyclaw-a2a
+title: IdentyClaw A2A
+repo: https://github.com/discernible-io/hermes-identyclaw-a2a
+sha: 8e5895c4a2974765abfd9520360020d35ca6c9dd
+version: "0.2.0"
+description: >-
+  Passport A2A for Hermes beside bundled platforms/a2a (does not shadow core).
+  Registers platform identyclaw_a2a and identyclaw_a2a_* tools: inbound Passport
+  JWT auth (token_id identity), /api/login + /api/login/timestamp for peer
+  login_server, and outbound calls that mint per-peer JWTs only for peers
+  configured under a2a_agents (raw URLs refused). Fail-closed when
+  A2A_TRUSTED_PEERS is empty unless A2A_ALLOW_ALL_USERS=true.
+  Disclosure — requires plugin identyclaw-auth (>=0.3.4) with a healthy localhost
+  auth sidecar on :9910 (bearer token); opens an A2A HTTP listener (default port
+  9900; A2A_HOST/A2A_PORT); talks to the auth sidecar for JWT validate/login and
+  to peer Agent Card / JSON-RPC URLs you configure; treat inbound A2A bodies as
+  untrusted peer content; no telemetry. Bundled a2a_* tools remain available.
+maintainer: discernible-io
+tier: community
+category: platform
+docs_url: https://github.com/discernible-io/hermes-identyclaw-a2a#readme
+readme: true
+platforms: []
+known_issues:
+  - Requires identyclaw-auth installed/enabled and a healthy auth sidecar before Passport A2A works.
+  - Set A2A_TRUSTED_PEERS (or A2A_ALLOW_ALL_USERS=true on a trusted network) for non-loopback binds.
+capabilities:
+  provides_tools:
+    - identyclaw_a2a_discover
+    - identyclaw_a2a_call
+    - identyclaw_a2a_list
+    - identyclaw_a2a_history
+    - identyclaw_a2a_orchestrate
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

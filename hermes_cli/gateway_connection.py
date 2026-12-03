@@ -195,7 +195,11 @@ class SessionState:
         return bool(current) and model == current and not (
             provider and current_provider and provider != current_provider)
 
-    def apply_event(self, kind, payload):
+    def apply_event(self, kind, payload, generation=None):
+        if generation is not None:
+            # The execution every frame of a running turn names, whoever this viewer's consumer is
+            # pumping: the turn a Stop sent with no generation of its own means (``GatewayAgent.interrupt``).
+            self.execution_generation = generation
         if kind in ("session.info", "session.updated") and isinstance(payload, dict):
             self.info.update({k: v for k, v in payload.items() if k != "session_id"})
             if isinstance(payload.get("pending"), list):
@@ -422,7 +426,8 @@ class GatewayConnection:
                 sid = params.get("session_id")
                 if sid in self.states:
                     try:
-                        self.states[sid].apply_event(params.get("type"), params.get("payload"))
+                        self.states[sid].apply_event(params.get("type"), params.get("payload"),
+                                                     params.get("execution_generation"))
                     except Exception:  # pragma: no cover - a cache update must never stop the pump
                         logger.debug("session state update failed", exc_info=True)
             self.events.put(frame)

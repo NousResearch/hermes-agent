@@ -8,7 +8,11 @@ import logging
 import random
 import threading
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
+
+from hermes_constants import get_hermes_home
+from utils import probe_atomic_write
 
 if TYPE_CHECKING:
     from agent.credential_pool import PooledCredential
@@ -34,6 +38,15 @@ def _serving(entries: list, endpoint_url: Optional[str], as_called: AsCalled = N
     target = norm(as_called(endpoint_url))
     return [e for e in entries
             if not (url := getattr(e, "runtime_base_url", None) or getattr(e, "base_url", None)) or norm(as_called(url)) == target]
+
+
+def borrowed_pool_root(provider: str) -> Optional[Path]:
+    """Root auth.json that owns *provider*'s rows when this profile borrows a single-use pool, else None (active store)."""
+    from agent.credential_pool import _borrowed_single_use_pool_root, _profile_owns_pool_provider
+    from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
+    if uses_single_use_refresh_grants(provider) and not _profile_owns_pool_provider(provider):
+        return _borrowed_single_use_pool_root()
+    return None
 
 
 class CredentialPoolSelectionMixin:
@@ -99,6 +112,31 @@ class CredentialPoolSelectionMixin:
             self._lock.release()
             state.stores.close()  # the stack ``_regain_pool_lock`` may have replaced
             state.stores = outer
+
+    def _store_can_save_rotation(self, entry: PooledCredential) -> bool:
+        """False when the store this row's rotation is saved to cannot take the save (#162931, #151973).
+
+        A single-use refresh POST spends the stored token; if the save then fails, every reader replays the spent one
+        and the provider revokes the login. Probe the store the save targets (root's for a borrowed row) first.
+        claude_code commits to the external CLI's file and Nous refreshes through its own store path: not probed.
+        """
+        from hermes_cli import auth as auth_mod
+        from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
+        if self.provider == "nous" or entry.source == "claude_code" or not uses_single_use_refresh_grants(self.provider):
+            return True
+        root = borrowed_pool_root(self.provider)
+        target = root or auth_mod._auth_file_path()
+        try:
+            probe_atomic_write(target, 4096)  # room for the rotated pair, too
+            return True
+        except OSError as exc:
+            login = f"hermes -p {get_hermes_home().name} auth add {self.provider}"
+            hint = f", or give this profile its own login with '{login}'" if root else ""
+            logger.warning(
+                "%s: not refreshing OAuth credential %s: its refresh token is single-use and the rotated one could not "
+                "be saved to %s (%s). Make %s writable%s.",
+                self.provider, entry.label or entry.id[:8], target, exc, target.parent, hint)
+            return False
 
     def _enter_store_locks(self, timeout_seconds: float) -> contextlib.ExitStack:
         """The active store's lock, then root's when this profile borrows root's single-use rows."""

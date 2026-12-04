@@ -39,12 +39,10 @@ logger = logging.getLogger(__name__)
 
 #: ``gateway.<key>`` on the default profile: false keeps ``hermes update`` from moving a backend by itself.
 OPT_OUT_KEY = "auto_old_backend_migration"
-#: Mark's decision, kept here as one value: does ``hermes update`` move a backend whose address, once the gateway
-#: serves it, opens only through ``hermes webapp``'s one-use link (a loopback bind with no sign-in, e.g. a
-#: default ``hermes dashboard`` on 127.0.0.1)? A bookmark of that address stops opening the Webapp and a client
-#: that read the old page's token is locked out, which the opt-in flow says before the user confirms and an
-#: automatic move cannot. False: such a backend is left running, with the notice, the reason and the command.
-MOVE_LAUNCH_LINK_ONLY = False
+#: Whether ``hermes update`` moves a backend whose address, once the gateway serves it, opens only through
+#: ``hermes webapp``'s one-use link (a loopback bind with no sign-in, e.g. a default ``hermes dashboard`` on
+#: 127.0.0.1). True: move it and print that the browser opens it via ``hermes webapp``; False leaves it running.
+MOVE_LAUNCH_LINK_ONLY = True
 #: Wall-clock budget for the whole step, all profiles together. Callers that wait on ``hermes update`` with no
 #: person at a terminal: the gateway's ``/update`` watcher gives the whole update 1800 s; Desktop's updater
 #: scripts, the bootstrap installer and the dashboard's Update button wait with no limit while a person watches

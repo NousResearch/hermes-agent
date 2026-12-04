@@ -178,11 +178,15 @@ def test_nothing_to_move_prints_the_notice_as_before(tmp_path, monkeypatch, caps
     assert engine.applies == [] and capsys.readouterr().out == f"\n{NOTICE}\n"
 
 
-def test_a_dry_run_without_a_plan_is_deferred_to_the_next_update(tmp_path, monkeypatch, capsys):
+def test_a_dry_run_without_a_plan_names_the_command_and_promises_no_retry(tmp_path, monkeypatch, capsys):
+    """A later update may end before this step (same code, restart skipped): the line names what to run now."""
     engine = Engine(monkeypatch, tmp_path, data={})
     engine.data = None
     _move(tmp_path)
-    assert engine.applies == [] and "the next `hermes update` tries again" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert engine.applies == [] and "tries again" not in out
+    assert "Not moved automatically: the dry run printed no result (exit 1)." in out
+    assert "To move it yourself:" in out and "gateway migrate --backends --apply\n" in out
     assert _record(tmp_path)["outcome"] == "deferred"
 
 
@@ -207,7 +211,9 @@ def test_an_unfinished_update_moves_nothing(tmp_path, monkeypatch, capsys, resta
     engine = Engine(monkeypatch, tmp_path)
     _move(tmp_path, restart=restart, update_complete=complete)
     assert engine.dry_runs == 0 and engine.applies == []
-    assert "the update did not finish on the new code" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "the update did not finish on the new code (see the follow-ups above)." in out
+    assert "To move it yourself:" in out and "tries again" not in out
     assert _record(tmp_path)["outcome"] == "deferred"
 
 
@@ -251,11 +257,12 @@ def test_a_failed_move_says_what_state_it_left(tmp_path, monkeypatch, capsys, fi
     assert says in out and _record(tmp_path)["outcome"] == outcome
 
 
-def test_a_move_that_did_not_start_is_tried_again_by_the_next_update(tmp_path, monkeypatch, capsys):
+def test_a_move_that_did_not_start_names_the_command(tmp_path, monkeypatch, capsys):
     Engine(monkeypatch, tmp_path, started={"detached": False, "outcome": "refused", "message": "no systemd-run"})
     _move(tmp_path)
-    assert "Not moved: no systemd-run. Nothing changed; the next `hermes update` tries again." in \
-        capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Not moved: no systemd-run. Nothing changed. To move it yourself: " in out and "tries again" not in out
+    assert "gateway migrate --backends --apply\n" in out
     assert _record(tmp_path)["outcome"] == "deferred"
 
 
@@ -277,7 +284,8 @@ def test_a_start_that_never_ran_says_nothing_changed(tmp_path, monkeypatch, caps
     Engine(monkeypatch, tmp_path)
     monkeypatch.setattr(mig, "_start", lambda home, token, budget: (None, why))
     _move(tmp_path)
-    assert "Nothing changed; the next `hermes update` tries again." in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Nothing changed. To move it yourself: " in out and "tries again" not in out
     assert _record(tmp_path)["outcome"] == "deferred"
 
 
@@ -367,6 +375,31 @@ def test_an_earlier_attempts_refusal_is_not_this_moves_result(tmp_path, monkeypa
     assert _record(tmp_path)["outcome"] == outcome
 
 
+def test_a_background_move_that_died_is_reported_at_once_not_as_still_running(tmp_path, monkeypatch, capsys):
+    """The engine's own status for a manifest whose worker is gone: still ``running``, with its "interrupted"
+    message. The follow loop stops at the first such answer instead of waiting out the budget."""
+    from hermes_cli.gateway_migrate_backends_apply import status_payload_from
+    Engine(monkeypatch, tmp_path)
+    clock, polls = _Clock(), []
+    dead = SimpleNamespace(home=tmp_path, same_process=lambda *_a: False)
+
+    def run_json(home, args, timeout, what):
+        polls.append(clock.now)
+        return status_payload_from(dead, {"state": "running", "step": "old_stop", "steps": [], "pid": 4242,
+                                          "pid_start_time": 1.0, "started_at": 5001.0,
+                                          "old_address": "0.0.0.0:9119", "new_address": "0.0.0.0:9119"}), ""
+    monkeypatch.setattr(mig, "_follow", _REAL_FOLLOW)
+    monkeypatch.setattr(mig, "_run_json", run_json)
+    monkeypatch.setattr(mig, "time", clock)
+    monkeypatch.setattr(mig, "_now", lambda: 5000.0)
+    mig.move_one(tmp_path, NOTICE, mig.Budget(mig.BUDGET_SECONDS))
+    out = capsys.readouterr().out
+    assert len(polls) == 1 and clock.now == 1000.0  # no wait
+    assert "still running" not in out and "stopped before it finished (at step old_stop;" in out
+    assert "gateway migrate --backends --apply\n" in out and "rolls it back" in out
+    assert _record(tmp_path)["outcome"] == "interrupted"
+
+
 def test_without_an_update_outcome_only_the_notice_is_printed(tmp_path, monkeypatch, capsys):
     engine = Engine(monkeypatch, tmp_path)
     mig.move_or_explain(tmp_path, NOTICE, None, update_complete=None)
@@ -386,6 +419,17 @@ def test_a_sibling_profiles_backend_is_planned_in_its_own_home_and_named(tmp_pat
     out = capsys.readouterr().out
     assert "old Hermes backend of profile work" in out and "served by another home's gateway" in out
     assert "-p work gateway migrate --backends --apply" in out
+
+
+def test_a_sibling_whose_dry_run_fails_gets_its_own_command(tmp_path, monkeypatch, capsys):
+    work = tmp_path / "profiles" / "work"
+    work.mkdir(parents=True)
+    engine = Engine(monkeypatch, tmp_path)
+    engine.data = None
+    mig.move_or_explain(tmp_path, None, _restart(), update_complete=True, siblings=(("work", work),))
+    out = capsys.readouterr().out
+    assert "To move it yourself:" in out and "-p work gateway migrate --backends --apply\n" in out
+    assert "tries again" not in out
 
 
 def test_a_sibling_with_nothing_left_to_move_prints_nothing(tmp_path, monkeypatch, capsys):
@@ -411,6 +455,7 @@ def test_one_profiles_failure_does_not_hide_the_next(tmp_path, monkeypatch, caps
     mig.move_or_explain(tmp_path, None, _restart(), update_complete=True, siblings=(("a", a), ("b", b)))
     out = capsys.readouterr().out
     assert "profile a" in out and "boom" in out and engine.applies == [TOKEN]
+    assert "tries again" not in out and "To move it yourself:" in out.split("boom")[1].split("profile b")[0]
 
 
 def _ledger(monkeypatch, *rows):

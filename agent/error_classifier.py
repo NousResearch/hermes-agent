@@ -250,19 +250,17 @@ def _is_byte_size_limit_message(error_msg: str) -> bool:
     return content_length and bool(_REQUEST_WORDS & set(re.split(r"[^a-z0-9_]+", msg)))
 
 
-# Per-image size/dimension 400s (Anthropic 5 MB / 8000 px; MiniMax "media
-# exceeds size limit" #76039) — a specific 400 before the request hits 413. A
-# non-image media hit is harmless: the shrink pass finds no image parts.
-# "patches after processing": OpenAI Codex Responses rejects an image whose
-# tile-patch budget (ceil(w/32)×ceil(h/32)) exceeds its 30000-patch ceiling
-# with wording that names no image-size vocabulary — without this pattern it
-# fell to format_error (non-retryable), bypassing the shrink recovery (#106337).
-# Byte caps enforced with a 400 instead of a 413 (#112473): NVIDIA NIM caps the whole
-# payload ("Please make sure your payload is below 26214400 bytes in size"); Alibaba
-# DashScope caps the base64 image string via Jackson ("String value length (N) exceeds the
-# maximum allowed (M, from `StreamReadConstraints.getMaxStringLength()`)"). Only an inline
-# image reaches those sizes, so shrinking is the recovery; the method-scoped Jackson token
-# is used because the bare class name also appears when Jackson caps a *token* length.
+# Per-image size/dimension 400s (Anthropic 5 MB / 8000 px; MiniMax "media exceeds size limit" #76039) — a
+# specific 400 before the request hits 413. A non-image media hit is harmless: the shrink pass finds no image
+# parts. "patches after processing": OpenAI Codex Responses rejects an image whose tile-patch budget
+# (ceil(w/32)×ceil(h/32)) exceeds its 30000-patch ceiling with wording that names no image-size vocabulary —
+# without this pattern it fell to format_error (non-retryable), bypassing the shrink recovery (#106337). Byte
+# caps enforced with a 400 instead of a 413 (#112473): NVIDIA NIM caps the whole payload ("Please make sure
+# your payload is below 26214400 bytes in size"); Alibaba DashScope caps the base64 image string via Jackson
+# ("String value length (N) exceeds the maximum allowed (M, from
+# `StreamReadConstraints.getMaxStringLength()`)"). Only an inline image reaches those sizes, so shrinking is
+# the recovery; the method-scoped Jackson token is used because the bare class name also appears when Jackson
+# caps a *token* length.
 _IMAGE_TOO_LARGE_PATTERNS = (
     "image exceeds", "image too large", "image_too_large", "image size exceeds", "image dimensions exceed",
     "dimensions exceed max allowed size", "max allowed size: 8000", "media exceeds", "media too large",
@@ -292,18 +290,15 @@ _MULTIMODAL_TOOL_CONTENT_PATTERNS = (
     "chatcompletionrequesttoolmessagecontent",
 )
 
-# Local-inference memory/resource-ceiling rejections (oMLX/MLX memory guard,
-# llama.cpp/vLLM OOM, Metal/CUDA allocation ceilings). The server aborts on a
-# prefill memory PEAK, not a window limit, yet its remediation tail says
-# "reduce context length" — so without this list the request routes into
-# compression, which cannot lower a prefill peak: it burns the compression
-# budget, re-hits the wedged server each attempt and ends in a session reset.
-# Every token names memory/allocation in BYTES, never a token count, so the
-# list is disjoint from _CONTEXT_OVERFLOW_PATTERNS. Must be checked BEFORE
-# both overflow AND the usage-limit disambiguation ("memory limit exceeded"
-# contains "limit exceeded", which would otherwise read as billing). oMLX
-# reworded the accounting sentence in 0.5.7 ("predicted peak would require /
-# exceed"); the 0.5.6 wording is still in the field, so both stay. (#52261)
+# Local-inference memory/resource-ceiling rejections (oMLX/MLX memory guard, llama.cpp/vLLM OOM, Metal/CUDA
+# allocation ceilings). The server aborts on a prefill memory PEAK, not a window limit, yet its remediation
+# tail says "reduce context length" — so without this list the request routes into compression, which cannot
+# lower a prefill peak: it burns the compression budget, re-hits the wedged server each attempt and ends in a
+# session reset. Every token names memory/allocation in BYTES, never a token count, so the list is disjoint
+# from _CONTEXT_OVERFLOW_PATTERNS. Must be checked BEFORE both overflow AND the usage-limit disambiguation
+# ("memory limit exceeded" contains "limit exceeded", which would otherwise read as billing). oMLX reworded
+# the accounting sentence in 0.5.7 ("predicted peak would require / exceed"); the 0.5.6 wording is still in
+# the field, so both stay. (#52261)
 _MEMORY_CEILING_PATTERNS = (
     "memory guard", "memory limit exceeded", "memory_guard_tier", "dynamic ceiling",
     "memory ceiling", "available memory", "out of memory", "insufficient memory",
@@ -475,45 +470,29 @@ _PROVIDER_POLICY_BLOCKED_PATTERNS = (
 # event (no status): permanent for this account, so never the transient retry ladder.
 _ACCOUNT_POLICY_BLOCK_PATTERNS = ("blocked for a previous policy violation",)
 
-# Per-prompt safety-filter blocks: deterministic for the unchanged request, so
-# fallback immediately. Each phrase is verbatim from one provider (Codex cyber
-# flags #18028, OpenAI moderation, Anthropic safety, Azure token, MiniMax
-# #32421, CommandCode gateway moderation #115218, Alibaba Model Studio
-# guardrail `data_inspection_failed`, input and output side, z-ai content filter,
-# and the bodies opencode's provider-error corpus pins: OpenAI `invalid_prompt`
-# usage-policy and images safety-system rejections, Anthropic blocked output,
-# Gemini terms-of-use 403, Z.ai 1301, Google safety violations) — never a generic
-# word like "policy" that collides with billing/auth.
-# "content_filter" deliberately excludes the space variant seen in echoed config;
-# the z-ai "Request blocked by content filter" 403 (2026-09-12, 61 misrouted
-# retries as auth-fallback) is caught by its full sentence instead.
+# Per-prompt safety-filter blocks, deterministic for the unchanged request (fall back at once). Each phrase
+# is verbatim from one provider (#18028, #32421, #115218, Alibaba guardrail in/out, z-ai, opencode's provider-
+# error corpus) — never a bare word like "policy" that collides with billing/auth, nor the spaced "content
+# filter" of echoed config (z-ai's 403, 61 misrouted auth-fallback retries on 2026-09-12, is matched whole).
 _CONTENT_POLICY_BLOCKED_PATTERNS = (
     "flagged for possible cybersecurity risk", "trusted access for cyber",
     "violates our usage policies", "violates openai's usage policies", "your request was flagged by",
     "prompt was flagged by our safety", "responses cannot be generated due to safety",
     "content_filter", "responsibleaipolicyviolation", "new_sensitive",
     "content exists risk", "data may contain inappropriate content", "data_inspection_failed",
-    "request blocked by content filter",
-    "potentially violating our usage policy", "blocked by content filtering policy",
-    "rejected by the safety system", "rejected as a result of our safety system",
-    "rejected in accordance with our terms of use", "detected potentially unsafe or sensitive content",
-    "blocked due to safety violations", "claude refused to respond",
+    "request blocked by content filter", "potentially violating our usage policy", "claude refused to respond",
+    "blocked by content filtering policy", "rejected by the safety system", "blocked due to safety violations",
+    "rejected as a result of our safety system", "rejected in accordance with our terms of use",
+    "detected potentially unsafe or sensitive content",
 )
-# Structured refusal codes (``error.code`` / ``error.type`` / OpenRouter ``metadata.error_type`` /
-# Anthropic-skin ``error.error_type``): OpenAI's cyber safeguard as a 400 or a mid-stream frame,
-# OpenRouter typed policy errors, OpenAI image moderation, Alibaba's CamelCase guardrail code,
-# and NewAPI-based relays' word filter (sent as a generic HTTP 500 "Internal server error").
-_CONTENT_POLICY_CODES = frozenset({
-    "cyber_policy", "content_policy_violation", "image_content_policy_violation", "moderation_blocked",
-    "datainspectionfailed", "refusal", "sensitive_words_detected",
-})
+# Structured refusal codes (error.code/type, OpenRouter metadata.error_type, its Anthropic skin's
+# error.error_type); sensitive_words_detected is NewAPI relays' word filter, sent as a generic 500.
+_CONTENT_POLICY_CODES = frozenset({"cyber_policy", "content_policy_violation", "image_content_policy_violation",
+                                   "moderation_blocked", "datainspectionfailed", "refusal", "sensitive_words_detected"})
 
-# Aggregator prompt-injection guardrails (OpenRouter Guardrails' regex detector): the platform
-# scanned the request payload and rejected it before any model was contacted. These scan all
-# message roles by default, so tool output carrying role-tag-looking text trips them as easily
-# as user text (#155460). Verbatim phrase from OpenRouter's documented guardrail-block body;
-# checked in _provider_special_cases ahead of the 403 status rules because its
-# "Request blocked: …" wording collides with the generic "request blocked" WAF pattern below.
+# Aggregator prompt-injection guardrails (OpenRouter Guardrails' regex detector) reject the payload before
+# any model runs, scanning every role, so role-tag-looking tool output trips them too (#155460). Verbatim from
+# OpenRouter's documented body; checked ahead of the 403 rules (its "Request blocked: …" hits the WAF pattern).
 _PROMPT_INJECTION_GUARDRAIL_PATTERNS = ("prompt injection patterns detected",)
 
 # Auth patterns (non-status-code signals).
@@ -1060,8 +1039,7 @@ def _is_gemini_prompt_block(error: Exception) -> bool:
 
 
 def _has_content_policy_code(c: _Ctx) -> bool:
-    """A structured refusal code: ``error.code``/``type`` (``c.code``), OpenRouter's
-    ``error.metadata.error_type``, or the ``error.error_type`` its Anthropic skin sends."""
+    """A structured refusal code in ``c.code``, ``error.metadata.error_type`` or ``error.error_type``."""
     err = _error_obj(c.body)
     meta = err.get("metadata")
     typed = (err.get("error_type"), meta.get("error_type") if isinstance(meta, dict) else None)
@@ -1085,9 +1063,7 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
         return welcome
     # Safety refusal before status classification so a 400 block isn't downgraded
     # to format_error and a status-less block isn't left retryable (#18028).
-    if any(p in msg for p in _CONTENT_POLICY_BLOCKED_PATTERNS) or _is_gemini_prompt_block(c.error) or (
-        _has_content_policy_code(c)
-    ):
+    if any(p in msg for p in _CONTENT_POLICY_BLOCKED_PATTERNS) or _is_gemini_prompt_block(c.error) or _has_content_policy_code(c):
         return _V_CONTENT_BLOCKED
     # A prompt-injection guardrail block (OpenRouter Guardrails) before status classification:
     # its "Request blocked: …" body would otherwise be swallowed by the generic "request
@@ -1665,18 +1641,16 @@ def _classify_image_tool_422(c: _Ctx) -> Verdict:
     return _first_match(c.msg, _IMAGE_TOOL_RULES) or _V_FORMAT_ERROR
 
 
-# A self-hosted proxy that cannot reach its upstream relays the TCP connect failure with a
-# *client*-auth status. Observed verbatim from a LiteLLM proxy whose deployment was down:
-#   401 {"error": {"message": "Authentication Error, All connection attempts failed",
-#                  "type": "auth_error", "code": "401"}}
-# The credential was never evaluated here, but the 401 status handler looks only at the status,
-# so this reads as a rejected credential: the key gets rotated/benched and the caller is told to
-# sign in again, while the same outage reported as a plain connect error retries.
-# A genuine bad credential from the SAME proxy is worded differently ("Invalid proxy server
-# token passed", "No api key passed in.", "Malformed API Key passed in."), so the wording below
-# is narrow on purpose: it is the only evidence that the refusal is a route failure. Socket-level
-# connect wording only — the broad _CONNECTION_MESSAGE_PATTERNS family includes DNS and
-# "fetch failed" wording a credential refusal can legitimately echo.
+# A self-hosted proxy that cannot reach its upstream relays the TCP connect failure with a *client*-auth
+# status. Observed verbatim from a LiteLLM proxy whose deployment was down:   401 {"error": {"message":
+# "Authentication Error, All connection attempts failed",                  "type": "auth_error", "code":
+# "401"}} The credential was never evaluated here, but the 401 status handler looks only at the status, so
+# this reads as a rejected credential: the key gets rotated/benched and the caller is told to sign in again,
+# while the same outage reported as a plain connect error retries. A genuine bad credential from the SAME
+# proxy is worded differently ("Invalid proxy server token passed", "No api key passed in.", "Malformed API
+# Key passed in."), so the wording below is narrow on purpose: it is the only evidence that the refusal is a
+# route failure. Socket-level connect wording only — the broad _CONNECTION_MESSAGE_PATTERNS family includes
+# DNS and "fetch failed" wording a credential refusal can legitimately echo.
 _CONNECT_REFUSAL_PATTERNS = (
     "all connection attempts failed", "connection refused", "connectionrefused", "econnrefused",
     "connection aborted", "connection reset by peer", "no route to host",

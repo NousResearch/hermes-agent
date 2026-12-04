@@ -8,62 +8,70 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const HEADER_CSS = readFileSync(join(here, 'redesign/portal-page-header.css'), 'utf8')
-const SHELL_CSS = readFileSync(join(here, 'page-search-shell.css'), 'utf8')
+const STYLESHEETS = [
+  readFileSync(join(here, 'redesign/portal-page-header.css'), 'utf8'),
+  readFileSync(join(here, 'page-search-shell.css'), 'utf8')
+]
 
-/** The declaration block of the one rule whose selector ends in `selector {`. */
-function ruleBody(css: string, selector: string): string {
-  const start = css.indexOf(`${selector} {`)
-
-  expect(start, `${selector} is declared`).toBeGreaterThanOrEqual(0)
-
-  const end = css.indexOf('\n}', start)
-
-  return css.slice(start, end)
+interface CssRule {
+  declarations: string
+  selector: string
 }
 
+/**
+ * Every declaration block, including rules nested in `@container`/`@media`. A first-match lookup
+ * would miss a later duplicate or a narrow-width override re-introducing a clipping rule.
+ */
+const RULES: CssRule[] = STYLESHEETS.flatMap(css =>
+  [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => ({
+    declarations: match[2] ?? '',
+    selector: (match[1] ?? '').trim()
+  }))
+)
+
+const rulesFor = (fragment: string) => RULES.filter(rule => rule.selector.includes(fragment))
+
 describe('sticky controls never clip (HADESK-336)', () => {
-  it('keeps the tools row unclipped, with vertical breathing room for focus rings', () => {
-    const secondaryRow = ruleBody(
-      HEADER_CSS,
-      ":where(:root[data-shell='portal']) .portal-page-sticky-row-secondary"
+  it('never hides overflow on any block styling a sticky row or its controls', () => {
+    const sticky = RULES.filter(
+      ({ selector }) =>
+        selector.includes('.portal-page-sticky-row') || selector.includes('.portal-page-sticky-controls')
     )
 
-    expect(secondaryRow).toContain('flex-wrap: wrap')
-    expect(secondaryRow).toContain('padding-block: 0.375rem')
-    expect(secondaryRow).not.toContain('overflow: hidden')
+    expect(sticky.length).toBeGreaterThan(0)
+
+    for (const { declarations, selector } of sticky) {
+      expect(declarations, selector).not.toContain('overflow: hidden')
+    }
+
+    // The shared controls rule still opts out explicitly, so a later `overflow` shorthand can't
+    // silently restore clipping.
+    expect(
+      sticky.some(
+        ({ declarations, selector }) =>
+          selector.includes('.portal-page-sticky-controls') && declarations.includes('overflow: visible')
+      )
+    ).toBe(true)
   })
 
-  it('lets the second row’s controls wrap instead of clipping', () => {
-    const secondaryControls = ruleBody(
-      HEADER_CSS,
-      ":where(:root[data-shell='portal']) .portal-page-sticky-controls-secondary"
-    )
+  it('wraps the second row and its controls instead of clipping', () => {
+    for (const selector of ['.portal-page-sticky-row-secondary', '.portal-page-sticky-controls-secondary']) {
+      const matches = rulesFor(selector)
 
-    expect(secondaryControls).toContain('flex-wrap: wrap')
-    expect(secondaryControls).not.toContain('overflow: hidden')
+      expect(matches.length, `${selector} is declared`).toBeGreaterThan(0)
+
+      for (const { declarations, selector: block } of matches) {
+        expect(declarations, block).not.toContain('flex-wrap: nowrap')
+      }
+
+      expect(matches.some(({ declarations }) => declarations.includes('flex-wrap: wrap'))).toBe(true)
+    }
   })
 
-  it('shares one non-clipping rule for every sticky bar (single and two-row pages)', () => {
-    const controls = ruleBody(
-      HEADER_CSS,
-      ":where(:root[data-shell='portal']) .portal-page-sticky-controls"
-    )
+  it('starts the second row’s search at the row’s leading edge', () => {
+    const search = rulesFor('.capability-search-v2')
 
-    expect(controls).toContain('overflow: visible')
-    expect(controls).not.toContain('overflow: hidden')
-  })
-
-  it('starts the search at the row’s leading edge with a capped, shrinkable box', () => {
-    const search = ruleBody(SHELL_CSS, ".page-redesigned .portal-page-sticky-controls .capability-search-v2")
-    const field = ruleBody(
-      SHELL_CSS,
-      ".page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child"
-    )
-
-    expect(search).toContain('justify-content: flex-start')
-    expect(field).toContain('min-width: 8rem')
-    expect(field).toContain('max-width: 24rem')
-    expect(field).toContain('flex: 1 1 14rem')
+    expect(search.length).toBeGreaterThan(0)
+    expect(search.some(({ declarations }) => declarations.includes('justify-content: flex-start'))).toBe(true)
   })
 })

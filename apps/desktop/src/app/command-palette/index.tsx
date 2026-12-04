@@ -456,9 +456,10 @@ interface ConnectionsSearchTermsOptions {
 
 /**
  * The rows that talk about connections in the root palette. The redesign has two destinations:
- * Connections owns the word (apps, MCP, messaging) and Capabilities owns skills and plugins; classic
+ * Connections owns the word (apps, MCP, messaging) and Hermes Market owns skills and plugins; classic
  * keeps its single Capabilities row, whose Connectors tab is what "connections" has always found.
- * `title` names the destination's own row, `label` the deep-link row under the Capabilities heading.
+ * `title` names the destination's own row; `label` names the redesign's plain Connections page and
+ * classic's deep-link row under the Capabilities heading.
  */
 export function connectionsSearchTerms({
   capLabel,
@@ -482,7 +483,7 @@ export function connectionsSearchTerms({
         'messaging',
         'model context protocol'
       ],
-      label: `${capLabel}: ${portal ? redesignTitle : classicTitle}`,
+      label: portal ? redesignTitle : `${capLabel}: ${classicTitle}`,
       title: portal ? redesignTitle : classicTitle
     },
     gateways: [
@@ -1209,7 +1210,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           icon: SlidersHorizontal,
           id: 'cap-toolsets',
           keywords: ['tools', 'toolsets', 'capabilities'],
-          label: `${capLabel}: ${t.skills.tabToolsets}`,
+          label: portal
+            ? `${t.simplifiedAgents.settings}: ${t.skills.tabToolsets}`
+            : `${capLabel}: ${t.skills.tabToolsets}`,
           run: go(toolsRoute(portal, $activeGatewayProfile.get()))
         },
         {

@@ -536,7 +536,7 @@ from cron.executions import (
 from cron.scheduler_liveness import (
     ExecutionProgressStamper, _inactivity_watchdog_loop, raise_inactivity_timeout)
 from cron.scheduler_bookkeeping import (
-    _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
+    InterruptedJobId, _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
@@ -1092,7 +1092,7 @@ def sweep_stale_inflight(due_jobs: Optional[list] = None) -> list:
 def mark_running_jobs_interrupted(
     reason: str, *, only_owners: Optional[set] = None,
 ) -> list:
-    """Best-effort: mark every in-flight cron job interrupted; returns the job IDs marked.
+    """Best-effort: mark every in-flight cron job interrupted; returns the IDs marked (with their homes).
 
     Called by gateway shutdown right after ``process_registry.kill_all()``: a job whose tool was
     killed must never report success. ``only_owners`` (``(job_id, fire_owner)`` pairs) restricts
@@ -1135,13 +1135,13 @@ def mark_running_jobs_interrupted(
             # Still report it: shutdown uses the returned IDs for the interrupted-cron notice. The
             # in-memory flag WAS recorded above; only the persisted last_status write is skipped.
             # See #82232.
-            marked.append(job_id)
+            marked.append(InterruptedJobId(job_id, profile_home))
             continue
         try:
             with use_cron_store(profile_home):
                 if mark_job_run(
                     job_id, False, reason, expected_fire_owner=fire_owner):
-                    marked.append(job_id)
+                    marked.append(InterruptedJobId(job_id, profile_home))
         except Exception as e:
             logger.warning("Failed to mark job %s interrupted: %s", job_id, e)
     return marked

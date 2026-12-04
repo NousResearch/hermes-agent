@@ -945,8 +945,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         if not job_ids:
             return 0
         try:
-            from cron.jobs import get_job
-            from cron.scheduler import _resolve_delivery_targets
+            from cron.scheduler_provider import interrupted_job_delivery
         except Exception as e:
             logger.debug("Cron interrupt notification unavailable: %s", e)
             return 0
@@ -954,13 +953,12 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         notified: set = set()
         for job_id in job_ids:
             try:
-                job = get_job(job_id)
+                # Read in the job's OWN home (a served profile's store, its profile's adapters). deliver=local /
+                # unresolvable-origin jobs resolve to zero targets and stay silent (no home-channel fallback).
+                # Interrupted notices are failure-category status: honor failure_deliver. See #43014.
+                job, targets, adapter_for = interrupted_job_delivery(self, job_id)
                 if not job:
                     continue
-                # deliver=local / unresolvable-origin jobs resolve to zero targets and stay silent (no home-
-                # channel fallback). Interrupted notices are failure-category status: honor failure_deliver.
-                # See #43014.
-                targets = _resolve_delivery_targets(job, for_failure=True)
             except Exception as e:
                 logger.debug("Cron interrupt targets unresolved for %s: %s", job_id, e)
                 continue
@@ -971,12 +969,12 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                     platform = Platform(str(target.get("platform", "")).lower())
                 except Exception:
                     continue
-                adapter = self.adapters.get(platform)
+                adapter = adapter_for(platform, target)
                 if adapter is None or not self._restart_notification_allowed(platform):
                     continue
                 chat_id = str(target.get("chat_id"))
                 thread_id = target.get("thread_id")
-                dedup_key = (job_id, *_notice_target_key(platform.value, chat_id, thread_id))
+                dedup_key = (job_id, getattr(job_id, "profile_home", None), *_notice_target_key(platform.value, chat_id, thread_id))
                 if dedup_key in notified:
                     continue
                 with _log_suppressed(logging.DEBUG, "Cron interrupt notice to %s:%s raised: %s", platform.value, chat_id):

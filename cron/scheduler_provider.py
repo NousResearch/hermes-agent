@@ -327,6 +327,33 @@ def profile_delivery_adapters(
     return cron_delivery_adapters(own, (profile_bot_platforms or {}).get(profile_name), adapters)
 
 
+def interrupted_job_delivery(runner, job_id):
+    """``(job, failure targets, adapter_for(platform, target))`` for a job the stop interrupted, all read
+    in the home that owns it (``InterruptedJobId.profile_home``; a bare ID is the launch store's). A served
+    profile's job lives in its own store and its notice may leave only through that profile's cron grant
+    (``profile_delivery_adapters``), never the launch profile's bots."""
+    from cron.jobs import get_job
+    from cron.scheduler import _resolve_delivery_targets
+    from cron.scheduler_preflight import SharedRouteAdapters
+    from hermes_constants import profile_name_for_home
+
+    home = getattr(job_id, "profile_home", None)
+    with _profile_cron_scope(home) if home is not None else contextlib.nullcontext():
+        job = get_job(job_id)
+        targets = _resolve_delivery_targets(job, for_failure=True) if job else []
+        adapters = profile_delivery_adapters(
+            profile_name_for_home(home) if home is not None else None, adapters=getattr(runner, "adapters", None),
+            default_profile=getattr(runner, "_primary_profile_name", None),
+            profile_adapters=getattr(runner, "_profile_adapters", None),
+            profile_bot_platforms=getattr(runner, "_profile_bot_platforms", None)) or {}
+
+    def adapter_for(platform, target):
+        if isinstance(adapters, SharedRouteAdapters):
+            return adapters.get(platform, target)
+        return adapters.get(platform)
+    return job, targets, adapter_for
+
+
 def _misfire_grace_minutes() -> float:
     """``cron.misfire_grace_minutes`` from config; non-positive disables the catch-up sweep."""
     try:

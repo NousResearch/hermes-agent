@@ -241,6 +241,11 @@ function CapabilitiesTab({ connection, draft, hint }: { connection?: string; dra
   )
 }
 
+/** Mirror of hermes_cli.profiles._RESERVED_NAMES (`default` is the main
+ *  profile, so it reads as taken instead): profiles.create refuses these, so
+ *  the form says so while typing rather than in a toast after Create. */
+const RESERVED_PROFILE_NAMES = new Set(['hermes', 'test', 'tmp', 'root', 'sudo'])
+
 /** Is `slug` already a bot on the create target (`target`: a remote connection
  *  id, or '' for local)? The dialog's own materialized draft never counts. */
 function slugTaken(roster: RosterRow[], slug: string, target: string, draft: null | string): boolean {
@@ -513,7 +518,8 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   const [error, setError] = useState<null | string>(null)
   const { slug, title: botTitle } = botProfileIdentity(name, title)
   const descriptionText = [botTitle, description].filter(Boolean).join(' — ')
-  const valid = slug.length > 0 && PROFILE_ID_ARG_RE.test(slug)
+  const reserved = RESERVED_PROFILE_NAMES.has(slug)
+  const valid = slug.length > 0 && PROFILE_ID_ARG_RE.test(slug) && !reserved
 
   // Once the draft profile is materialized (Capabilities tab) it
   // shows up in the roster — its OWN slug must not read as "taken".
@@ -892,7 +898,9 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             b.editor.name,
             <Input autoFocus onChange={event => setName(event.target.value)} placeholder="inbox-triage" value={name} />
           )}
-          {taken ? (
+          {reserved ? (
+            <div className="text-sm text-(--ui-accent)">{b.editor.nameReserved(slug)}</div>
+          ) : taken ? (
             <div className="text-sm text-(--ui-accent)">
               {remoteTarget ? b.editor.nameTakenOn(slug, targetLabel) : b.editor.nameTaken(slug)}
             </div>
@@ -1066,7 +1074,15 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
                 <CapabilitiesTab
                   connection={remoteTarget ? targetConnection : undefined}
                   draft={createdForCaps === slug ? createdForCaps : null}
-                  hint={!valid ? b.editor.nameFirstHint : taken ? b.editor.nameTakenHint : null}
+                  hint={
+                    reserved
+                      ? b.editor.nameReserved(slug)
+                      : !valid
+                        ? b.editor.nameFirstHint
+                        : taken
+                          ? b.editor.nameTakenHint
+                          : null
+                  }
                 />
               ) : capsFailed ? (
                 <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">{b.editor.newerGateway}</div>

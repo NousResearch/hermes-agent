@@ -114,6 +114,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
       conversationBar: false,
       conversationHeader: null,
       hideNewTab: true,
+      stripless: true,
       stripVisible: false
     }
   }
@@ -147,6 +148,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
         conversationBar: false,
         conversationHeader: <PortalSimpleFloatingToggle paneId={options.active} />,
         hideNewTab: true,
+        stripless: true,
         stripVisible: false
       }
     }

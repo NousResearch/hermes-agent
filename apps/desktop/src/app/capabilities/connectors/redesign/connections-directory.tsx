@@ -20,12 +20,7 @@ import {
   EMPTY_CONNECTIONS_FILTER,
   groupCardsForMainPage
 } from './filter-logic'
-import {
-  cardCtaKind,
-  categoryOfCard,
-  type ConnectionCategoryId,
-  type ConnectionInterfaceMode
-} from './taxonomy'
+import { cardCtaKind, categoryOfCard, type ConnectionCategoryId, type ConnectionInterfaceMode } from './taxonomy'
 
 export interface ConnectorAppRowProps {
   busy: boolean
@@ -36,13 +31,18 @@ export interface ConnectorAppRowProps {
 }
 
 /** One app line: the 50px mark, a name and one clipped description, then its action. */
-export const ConnectorAppRow = memo(function ConnectorAppRow({ busy, card, onCta, onOpen, onPrefetch }: ConnectorAppRowProps) {
+export const ConnectorAppRow = memo(function ConnectorAppRow({
+  busy,
+  card,
+  onCta,
+  onOpen,
+  onPrefetch
+}: ConnectorAppRowProps) {
   const copy = useConnectionsCopy()
   const kind = cardCtaKind(card)
   const category = categoryOfCard(card)
   const description =
-    card.description?.trim() ||
-    (category === 'other' ? copy.sections.other : copy.categories[category].subtitle)
+    card.description?.trim() || (category === 'other' ? copy.sections.other : copy.categories[category].subtitle)
   const label = busy ? copy.card.waiting : copy.card[kind]
 
   return (
@@ -122,13 +122,7 @@ function DirectorySkeleton() {
   )
 }
 
-function DirectoryEmpty({
-  filter,
-  onClear
-}: {
-  filter: ConnectionsFilterState
-  onClear: () => void
-}) {
+function DirectoryEmpty({ filter, onClear }: { filter: ConnectionsFilterState; onClear: () => void }) {
   const copy = useConnectionsCopy()
   const query = filter.query.trim()
 
@@ -190,19 +184,14 @@ export function ConnectionsDirectoryRedesign({
   const copy = useConnectionsCopy()
   const deferredQuery = useDeferredValue(filter.query)
   const sections = useMemo(
-    () => groupCardsForMainPage(cards, mode, deferredQuery === filter.query ? filter : { ...filter, query: deferredQuery }),
+    () =>
+      groupCardsForMainPage(cards, mode, deferredQuery === filter.query ? filter : { ...filter, query: deferredQuery }),
     [cards, mode, filter, deferredQuery]
   )
   const showSkeleton = loading && cards.length === 0
   const addAction =
     onAddServer === undefined ? undefined : (
-      <Button
-        className="conn-add-btn"
-        disabled={addDisabled}
-        onClick={onAddServer}
-        type="button"
-        variant="secondary"
-      >
+      <Button className="conn-add-btn" disabled={addDisabled} onClick={onAddServer} type="button" variant="secondary">
         <Codicon aria-hidden name="add" size="0.875rem" />
         <span>{copy.filters.addMcpServer}</span>
       </Button>
@@ -247,28 +236,19 @@ export function ConnectionsDirectoryRedesign({
       {showSkeleton ? (
         <DirectorySkeleton />
       ) : sections.length === 0 ? (
-        <DirectoryEmpty
-          filter={filter}
-          onClear={() => onFilterChange(EMPTY_CONNECTIONS_FILTER)}
-        />
+        <DirectoryEmpty filter={filter} onClear={() => onFilterChange(EMPTY_CONNECTIONS_FILTER)} />
       ) : (
         <div className="conn-sections">
           {sections.map(section => {
             const category =
-              section.id === 'connected' || section.id === 'suggested' || section.id === 'other'
-                ? null
-                : section.id
+              section.id === 'connected' || section.id === 'suggested' || section.id === 'other' ? null : section.id
 
             return (
               <section className="conn-section" key={`${section.kind}:${section.id}`}>
                 <div className="conn-section-head">
                   <h2 className="conn-section-title">{sectionTitle(section, copy)}</h2>
                   {category !== null ? (
-                    <button
-                      className="conn-section-link"
-                      onClick={() => onSelectCategory(category)}
-                      type="button"
-                    >
+                    <button className="conn-section-link" onClick={() => onSelectCategory(category)} type="button">
                       {copy.sections.seeAll(section.totalCount)}
                     </button>
                   ) : section.kind === 'category' ? (

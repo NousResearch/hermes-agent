@@ -433,7 +433,8 @@ With `hold`, Hermes also:
   shows why. Script-only jobs still run.
 
 A reboot clears a kernel fault, mounting the filesystem clears the other condition, and held
-work starts again by itself.
+work starts again by itself. `hermes doctor` prints a warning row for each condition while it
+holds, so you can see what the agent is being told.
 
 ```yaml
 terminal:

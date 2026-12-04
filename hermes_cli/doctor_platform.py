@@ -16,9 +16,11 @@ from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_fail, check_info, check_ok, check_warn, doctor_check,
     warn_on_error,
 )
-from hermes_constants import is_termux as _is_termux
+from hermes_constants import get_real_home, is_termux as _is_termux
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.steward import is_bundled_payload, read_install_stamp
+from hermes_platform.host.declared_mounts import unmounted_declared_mounts
+from hermes_platform.host.kernel_fault import kernel_fault_since_boot
 from hermes_platform.resolver import LookupContext, locate_command
 from pm.environments import cli_command_name, inherited_path, payload_command_dir
 
@@ -601,6 +603,17 @@ def _check_gateway_supervision(should_fix: bool, f: Finding) -> None:
     _check_gateway_service_linger(f.issues)
     _check_s6_supervision(f.issues)
     _check_windows_gateway_autostart(should_fix, f)
+
+
+@doctor_check()
+def _check_host_faults(should_fix: bool, f: Finding) -> None:
+    """The two host conditions ``terminal.host_fault_guard`` reacts to, as the agent sees them; silent when neither holds."""
+    if kernel_fault_since_boot():
+        check_warn("Kernel reported a fatal error (oops) since boot",
+                   "(commands can hang unkillably; reboot this machine. journalctl -k -g 'BUG:|Oops' shows the fault)")
+    for folder in unmounted_declared_mounts(get_real_home()):
+        check_warn(f"Filesystem declared in /etc/fstab is not mounted: {folder}",
+                   "(files written there land on the underlying disk; mount it, or add noauto to its fstab line)")
 
 
 # The commands that put entries on PATH, the unquoted characters that end each one's value, and whether

@@ -56,6 +56,119 @@ class TestMinimaxThinkingSupport:
         assert "output_config" not in kwargs
 
 
+class TestMinimaxM4AdaptiveThinking:
+    """MiniMax-M4 / M3.1-Flash implement the ADAPTIVE thinking contract.
+
+    The M4 generation on MiniMax's Anthropic-compatible endpoint takes
+    ``thinking.type=adaptive`` plus ``output_config.effort``
+    (low|medium|high|xhigh|max, default max).  It REJECTS
+    ``thinking.type=disabled`` and ``effort: none`` with HTTP 400
+    ("requires adaptive thinking"), and it IGNORES the legacy ``budget_tokens``
+    control — only ``output_config.effort`` actually moves the depth.
+
+    Routing these models down Hermes' legacy manual-thinking path therefore
+    silently disabled the user's ``reasoning_effort`` knob: every turn ran at
+    the server's own default (max).  These tests pin the adaptive route.
+
+    Live-verified against https://api.minimax.cn/anthropic (2026-12-04):
+    effort=low -> ~103-147 thinking tokens vs effort=max -> ~238-260.
+    """
+
+    ADAPTIVE_MODELS = ("MiniMax-M4", "MiniMax-M3.1-Flash")
+
+    def test_m4_generation_is_minimax_adaptive_family(self):
+        from agent.anthropic_endpoints import _model_name_is_minimax_family
+        for m in self.ADAPTIVE_MODELS:
+            assert _model_name_is_minimax_family(m) is True, m
+        # vendor-prefixed form
+        assert _model_name_is_minimax_family("minimax/minimax-m4") is True
+
+    def test_legacy_minimax_models_are_not_adaptive_family(self):
+        """M3 and older default to thinking OFF and only opt in to adaptive,
+        so they must NOT be swept into the adaptive route."""
+        from agent.anthropic_endpoints import _model_name_is_minimax_family
+        for m in ("MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-M2"):
+            assert _model_name_is_minimax_family(m) is False, m
+
+    def test_m4_generation_supports_adaptive_thinking(self):
+        from agent.anthropic_adapter import _supports_adaptive_thinking
+        for m in self.ADAPTIVE_MODELS:
+            assert _supports_adaptive_thinking(m) is True, m
+
+    def test_m4_gets_adaptive_thinking_and_effort(self):
+        from agent.anthropic_adapter import build_anthropic_kwargs
+        kwargs = build_anthropic_kwargs(
+            model="MiniMax-M4",
+            messages=[{"role": "user", "content": "hello"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config={"enabled": True, "effort": "low"},
+        )
+        assert kwargs["thinking"]["type"] == "adaptive"
+        assert kwargs["output_config"]["effort"] == "low"
+        # budget_tokens is the legacy knob M4 ignores — it must not be sent.
+        assert "budget_tokens" not in kwargs["thinking"]
+
+    def test_m4_effort_level_reaches_the_wire(self):
+        """Each Hermes effort level must surface as the matching MiniMax
+        ``output_config.effort`` value (the knob Hermes used to lose)."""
+        from agent.anthropic_adapter import build_anthropic_kwargs
+        for hermes_effort, minimax_effort in (
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("xhigh", "xhigh"),
+            ("max", "max"),
+        ):
+            kwargs = build_anthropic_kwargs(
+                model="MiniMax-M4",
+                messages=[{"role": "user", "content": "hello"}],
+                tools=None,
+                max_tokens=4096,
+                reasoning_config={"enabled": True, "effort": hermes_effort},
+            )
+            assert kwargs["output_config"]["effort"] == minimax_effort, hermes_effort
+
+    def test_m3_1_flash_also_gets_adaptive(self):
+        from agent.anthropic_adapter import build_anthropic_kwargs
+        kwargs = build_anthropic_kwargs(
+            model="MiniMax-M3.1-Flash",
+            messages=[{"role": "user", "content": "hello"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config={"enabled": True, "effort": "low"},
+        )
+        assert kwargs["thinking"]["type"] == "adaptive"
+        assert kwargs["output_config"]["effort"] == "low"
+
+    def test_disabled_reasoning_omits_thinking_entirely(self):
+        """M4 400s on ``thinking.type=disabled`` ("requires adaptive thinking"),
+        so a disabled reasoning config must send NO thinking parameter at all
+        rather than an explicit disable."""
+        from agent.anthropic_adapter import build_anthropic_kwargs
+        kwargs = build_anthropic_kwargs(
+            model="MiniMax-M4",
+            messages=[{"role": "user", "content": "hello"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config={"enabled": False},
+        )
+        assert "thinking" not in kwargs
+        assert "output_config" not in kwargs
+
+    def test_other_vendors_are_unaffected(self):
+        """The adaptive gate must not widen to models outside the MiniMax M4/M3.1
+        generation (they keep the legacy manual path)."""
+        from agent.anthropic_adapter import _supports_adaptive_thinking
+        for m in ("minimax-m2", "qwen3-max", "glm-4.6", "gpt-5.4"):
+            assert _supports_adaptive_thinking(m) is False, m
+
+    def test_claude_and_kimi_routes_are_unchanged(self):
+        from agent.anthropic_adapter import _supports_adaptive_thinking
+        assert _supports_adaptive_thinking("claude-opus-5") is True
+        assert _supports_adaptive_thinking("k3") is True
+
+
 
 
 

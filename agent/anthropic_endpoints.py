@@ -72,6 +72,33 @@ def _is_kimi_family_endpoint(base_url: str | None, model: str | None = None) -> 
     )
 
 
+# MiniMax family model-name prefixes. The M4 generation (MiniMax-M4, MiniMax-M3.1-Flash) on the
+# Anthropic-compatible route implements the ADAPTIVE thinking contract: ``thinking.type=adaptive``
+# plus ``output_config.effort`` (low|medium|high|xhigh|max, default max). It 400s on
+# ``thinking.type=disabled`` and on ``effort: none`` ("requires adaptive thinking"), and it
+# IGNORES the legacy ``budget_tokens`` control — only ``output_config.effort`` moves the depth.
+# The older MiniMax-M3 line keeps the legacy manual contract (default thinking off, ``adaptive``
+# opt-in), so it must NOT be routed down the adaptive path.
+_MINIMAX_ADAPTIVE_MODEL_PREFIXES = (
+    "minimax-m4",
+    "minimax-m3.1",
+    "minimax-m3-1",
+)
+
+
+def _model_name_is_minimax_family(model: str | None) -> bool:
+    """True for MiniMax models whose Anthropic-compatible endpoint speaks adaptive thinking.
+
+    Scoped to the M4 / M3.1 generation on purpose: MiniMax-M3 and older default to thinking OFF
+    and only opt in to ``adaptive``, so routing them here would switch thinking on for a model
+    whose documented default is off."""
+    if not isinstance(model, str):
+        return False
+    # ``minimax/minimax-m4`` -> ``minimax-m4``
+    m = model.strip().lower().rsplit("/", 1)[-1]
+    return bool(m) and m.startswith(_MINIMAX_ADAPTIVE_MODEL_PREFIXES)
+
+
 
 _DEEPSEEK_THINKING_MODEL_PREFIXES = (
     "deepseek-r", "deepseek-v4", "deepseek_v4", "deepseek-pro",

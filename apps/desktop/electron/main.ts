@@ -137,7 +137,7 @@ import { createCloudSessionRecovery } from './cloud-session-recovery'
 import { installCommandScreenshot } from './command-screenshot'
 import { composerImageTimestamp } from './composer-image-name'
 import { writeComposerPaste } from './composer-paste'
-import { applyConnectionChange, teardownSshState } from './connection-apply'
+import { applyConnectionChange, cancelSshStateForward, teardownSshState } from './connection-apply'
 import {
   connectionInstallIds,
   evictConnectionCaches,
@@ -9155,9 +9155,9 @@ async function connectSshRemote(ssh, profile, sshConfig, reuseToken, lease) {
           ssh,
           profile: resolveRemoteSshDashboardProfile(sshConfig.remoteProfile, profile),
           remoteHermesPath: sshConfig.remoteHermesPath || '',
-          openForward: remotePort =>
-            remoteLifecycle.openForward({ forward: (localPort, port) => ssh.forward(localPort, port), pickLocalPort }, remotePort),
-          cancelForward: (localPort, remotePort) => ssh.cancelForward(localPort, remotePort),
+          openForward: (remotePort, remoteHost) =>
+            remoteLifecycle.openForward({ forward: (localPort, port) => ssh.forward(localPort, port, remoteHost), pickLocalPort }, remotePort),
+          cancelForward: (localPort, remotePort, remoteHost) => ssh.cancelForward(localPort, remotePort, remoteHost),
           rememberLog: sshRememberLog,
           assertCurrent: () => assertBootstrapNotSuperseded(lease.signal)
         })
@@ -9304,6 +9304,7 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
         ownershipId: result.ownershipId || sshOwnershipKey(profile),
         localPort: result.localPort,
         remotePort: result.remotePort,
+        remoteHost: result.remoteHost,
         pid: result.pid,
         host: sshConfig.host,
         hostLabel,
@@ -10602,7 +10603,7 @@ async function drainManagedSshScope(scope) {
     terminalIpc.disposeTerminalSessionsForSshScope(scope.key)
 
     if (state.localPort && state.remotePort) {
-      await state.ssh.cancelForward(state.localPort, state.remotePort)
+      await cancelSshStateForward(state)
       forwardClosed = true
     }
 

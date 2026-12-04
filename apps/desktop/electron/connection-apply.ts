@@ -86,6 +86,12 @@ function sshQuitShouldBlock({
   return connectionCount > 0 || bootstrapPending > 0 || Boolean(inFlight)
 }
 
+// Cancel a state's forward. An attached gateway's targets the host it advertised (`[::1]` for an
+// IPv6 loopback); every other forward keeps cancelForward's default host.
+function cancelSshStateForward(state) {
+  return state.ssh.cancelForward(state.localPort, state.remotePort, ...(state.remoteHost ? [state.remoteHost] : []))
+}
+
 async function teardownSshState(state, { cleanupRemote }) {
   // Remote process first, while the SSH channel can still exec kill.
   // Then drop the local forward and close the transport. Each step is
@@ -98,7 +104,7 @@ async function teardownSshState(state, { cleanupRemote }) {
 
   try {
     if (state.localPort && state.remotePort) {
-      await state.ssh.cancelForward(state.localPort, state.remotePort)
+      await cancelSshStateForward(state)
     }
   } catch {
     // Best effort; closing the transport below drops any remaining forwards.
@@ -113,6 +119,7 @@ async function teardownSshState(state, { cleanupRemote }) {
 
 export {
   applyConnectionChange,
+  cancelSshStateForward,
   commitConnectionFailure,
   resolveTerminalConnection,
   resolveTerminalConnectionForSender,

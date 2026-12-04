@@ -388,6 +388,8 @@ export interface SshGatewayConnection {
   baseUrl: string
   localPort: number
   remotePort: number
+  /** The loopback host the gateway advertised, as `ssh -L` takes it (`[::1]` bracketed). */
+  remoteHost: string
   endpoint: GatewayEndpoint
   probe: GatewayTicketsProbe
   started: boolean
@@ -401,8 +403,8 @@ export interface ConnectSshGatewayDeps {
   hermes: RemoteHermesCommand
   profile?: string
   probe?: GatewayTicketsProbe | null
-  openForward: (remotePort: number) => Promise<number>
-  cancelForward: (localPort: number, remotePort: number) => Promise<void>
+  openForward: (remotePort: number, remoteHost: string) => Promise<number>
+  cancelForward: (localPort: number, remotePort: number, remoteHost: string) => Promise<void>
   rememberLog?: (message: string) => void
   assertCurrent?: () => void
   attachTimeoutMs?: number
@@ -432,13 +434,17 @@ export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<nu
 
   const { endpoint } = await attachSshGateway(deps.ssh, deps.hermes, { profile: deps.profile, start, timeoutMs: deps.attachTimeoutMs })
   deps.assertCurrent?.()
-  const remotePort = Number(new URL(endpoint.api_origin).port)
-  const localPort = await deps.openForward(remotePort)
+  // The forward targets the address the gateway listens on: an IPv6 loopback (`[::1]`, already
+  // bracketed as `ssh -L` takes it) is not reachable through 127.0.0.1.
+  const origin = new URL(endpoint.api_origin)
+  const remotePort = Number(origin.port)
+  const remoteHost = origin.hostname
+  const localPort = await deps.openForward(remotePort, remoteHost)
   const tickets = createSshGatewayTickets(deps.ssh, deps.hermes, endpoint, { profile: deps.profile })
 
   const detach = async () => {
     await tickets.close().catch(() => undefined)
-    await deps.cancelForward(localPort, remotePort).catch(() => undefined)
+    await deps.cancelForward(localPort, remotePort, remoteHost).catch(() => undefined)
   }
 
   try {
@@ -449,12 +455,13 @@ export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<nu
     throw error
   }
 
-  log(`attached to gateway ${endpoint.instance_id} at remote port ${remotePort} (local ${localPort})`)
+  log(`attached to gateway ${endpoint.instance_id} at ${remoteHost}:${remotePort} (local ${localPort})`)
 
   return {
     baseUrl: `http://127.0.0.1:${localPort}`,
     localPort,
     remotePort,
+    remoteHost,
     endpoint,
     probe,
     started: start,
@@ -500,6 +507,7 @@ export function sshGatewayBootstrapResult(attached: PosixSshGatewayResult, platf
     baseUrl: attached.gateway.baseUrl,
     localPort: attached.gateway.localPort,
     remotePort: attached.gateway.remotePort,
+    remoteHost: attached.gateway.remoteHost,
     platform,
     hermesPath: attached.hermesPath,
     hermesHome: attached.hermesHome,

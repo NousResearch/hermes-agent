@@ -1422,7 +1422,7 @@ let lastVersionScopeKey: string | undefined
 // Key on the actual backend target so a target change re-checks even when
 // the mode doesn't. Pooled profiles share a baseUrl, so the profile joins
 // the key: backend requests carry the active profile for gateway routing
-// and per-profile check scope (opt-out / cache).
+// and its own update-check cache.
 function connectionKey(conn: HermesConnection | null): string {
   if (conn?.mode !== 'remote') {
     return String(conn?.mode)

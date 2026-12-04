@@ -15,7 +15,11 @@ import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Literal, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional
+
+if TYPE_CHECKING:
+    from tools.mcp.connection import MCPServerTask
+    from tools.mcp.policy import CostPolicy
 
 logger = logging.getLogger("tools.mcp.client")
 
@@ -24,25 +28,25 @@ logger = logging.getLogger("tools.mcp.client")
 class MCPRuntimeStore:
     """Single typed runtime state container owned by ``MCPManager`` (replaces 20 module globals)."""
 
-    servers: dict[Any, Any] = field(default_factory=dict)
-    scope_keys: dict[Any, Optional[str]] = field(default_factory=dict)
-    tool_scopes: dict[Any, set] = field(default_factory=dict)
-    adopted_identities: dict[Any, dict] = field(default_factory=dict)
-    connecting: set = field(default_factory=set)
-    connect_errors: dict[Any, str] = field(default_factory=dict)
-    orphaned_adopters: dict[str, set] = field(default_factory=dict)
-    lazy_configs: dict[Any, dict] = field(default_factory=dict)
-    lazy_fingerprints: dict[Any, str] = field(default_factory=dict)
-    lazy_tool_names: dict[Any, list[str]] = field(default_factory=dict)
-    connect_retry_after: dict[Any, float] = field(default_factory=dict)
-    connect_failures: dict[Any, int] = field(default_factory=dict)
-    error_counts: dict[Any, int] = field(default_factory=dict)
-    breaker_opened_at: dict[Any, float] = field(default_factory=dict)
-    errors_all_application: dict[Any, bool] = field(default_factory=dict)
-    trust_levels: dict[Any, str] = field(default_factory=dict)
-    tool_read_only_hints: dict[Any, dict[str, bool]] = field(default_factory=dict)
-    cost_policies: dict[Any, Any] = field(default_factory=dict)
-    parallel_safe: set = field(default_factory=set)
+    servers: dict[ServerKey, MCPServerTask] = field(default_factory=dict)
+    scope_keys: dict[ServerKey, Optional[str]] = field(default_factory=dict)
+    tool_scopes: dict[ServerKey, set[Optional[str]]] = field(default_factory=dict)
+    adopted_identities: dict[ServerKey, dict[Optional[str], str]] = field(default_factory=dict)
+    connecting: set[ServerKey] = field(default_factory=set)
+    connect_errors: dict[ServerKey, str] = field(default_factory=dict)
+    orphaned_adopters: dict[str, set[Optional[str]]] = field(default_factory=dict)
+    lazy_configs: dict[ServerKey, dict[str, Any]] = field(default_factory=dict)
+    lazy_fingerprints: dict[ServerKey, str] = field(default_factory=dict)
+    lazy_tool_names: dict[ServerKey, list[str]] = field(default_factory=dict)
+    connect_retry_after: dict[ServerKey, float] = field(default_factory=dict)
+    connect_failures: dict[ServerKey, int] = field(default_factory=dict)
+    error_counts: dict[ServerKey, int] = field(default_factory=dict)
+    breaker_opened_at: dict[ServerKey, float] = field(default_factory=dict)
+    errors_all_application: dict[ServerKey, bool] = field(default_factory=dict)
+    trust_levels: dict[ServerKey, str] = field(default_factory=dict)
+    tool_read_only_hints: dict[ServerKey, dict[str, bool]] = field(default_factory=dict)
+    cost_policies: dict[ServerKey, CostPolicy] = field(default_factory=dict)
+    parallel_safe: set[ServerKey] = field(default_factory=set)
     tool_server_names: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
     loop: Optional[asyncio.AbstractEventLoop] = None

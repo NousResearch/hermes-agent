@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from terminal_backends.local_env_policy import _ACTIVE_VENV_MARKER_VARS
+from pm.environments import installs_root as _dependency_installs_root
 
 _IS_WINDOWS = platform.system() == "Windows"
 
@@ -100,10 +101,35 @@ def _validated_runtime_venv(env: dict) -> Path | None:
         return None
 
 
+def _is_dependency_site_packages(path: Path, installs: Path) -> bool:
+    """Prove ownership under the PM install store, never by basename alone.
+
+    Resolve links so a store alias pointing to user libraries is not claimed.
+    Keep the original spelling so the child entry matches exactly.
+    """
+    if path.name not in ("site-packages", "dist-packages"):
+        return False
+    try:
+        root = os.path.normcase(str(installs.resolve()))
+        candidate = os.path.normcase(str(path.resolve()))
+        return candidate != root and os.path.commonpath([root, candidate]) == root
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _store_resident_site_packages(pythonpath: str, installs: Path) -> tuple[Path, ...]:
+    """Dependency generations a launcher prepended to this ``PYTHONPATH``. After an
+    update advances the selection the superseded generation is no longer the runtime
+    venv, yet it is still Hermes-owned and must not reach children (#129136)."""
+    return tuple(Path(entry) for entry in pythonpath.split(os.pathsep)
+                 if entry and _is_dependency_site_packages(Path(entry), installs))
+
+
 def _get_hermes_site_packages(env: dict) -> list[Path]:
     """Exact site-packages dirs owned by the Hermes runtime (cached):
-    ``site.getsitepackages()`` with a ``sys.prefix`` fallback, plus a validated
-    Windows base-interpreter launch's ``VIRTUAL_ENV/Lib/site-packages``."""
+    ``site.getsitepackages()`` with a ``sys.prefix`` fallback, a validated
+    Windows base-interpreter launch's ``VIRTUAL_ENV/Lib/site-packages``, every
+    store-resident generation in the env's PYTHONPATH, and the selected runtime venv."""
     local = _state()
     if local._hermes_site_packages is None:
         result: list[Path] = []
@@ -119,6 +145,10 @@ def _get_hermes_site_packages(env: dict) -> list[Path]:
                               else Path(sys.prefix) / "lib" / pyver / "site-packages")
         local._hermes_site_packages = list(result)
     result = list(local._hermes_site_packages)
+    # Generations the launcher prepended stay ours once the selection moves on.
+    for owned in _store_resident_site_packages(env.get("PYTHONPATH") or "", _dependency_installs_root()):
+        if not any(_same_path(owned, existing) for existing in result):
+            result.append(owned)
 
     runtime_venv = _validated_runtime_venv(env)
     if runtime_venv is not None:

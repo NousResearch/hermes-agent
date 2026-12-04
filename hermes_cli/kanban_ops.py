@@ -88,13 +88,32 @@ def _spawn_state_entry(state: dict[str, tuple], task_id: str) -> dict:
     return {"run_id": run_id, "worker_pid": pid}
 
 
-def _no_spawn_reason(res: kbd.DispatchResult, buckets: dict[str, int]) -> str:
+_BUCKET_LABELS = {
+    "spawn_failed": "raised",
+    "spawn_failed_blocked": "blocked",
+    "rate_limited": "rate-limited",
+    "already_claimed": "claimed",
+    "no_capacity": "out of capacity",
+    "not_ready": "not ready",
+}
+
+
+def _no_spawn_reason(
+    res: kbd.DispatchResult, buckets: dict[str, int], *, board_has_ready_work: bool = False
+) -> str:
     """One plain sentence saying WHY this pass started nothing.
 
     A bare ``Spawned: 0`` reads as "board empty" or as "the dispatcher is
-    broken", and both readings cause duplicate work. Every zero now carries its
-    reason: lock held elsewhere, capacity, lost claim, or genuinely nothing to
-    do (#SHA-5726).
+    broken", and both readings cause duplicate work. Every zero names its
+    reason: lock held elsewhere, capacity, lost claim, a spawn that raised, a
+    quota release, or genuinely nothing to do (#SHA-5726).
+
+    The sentence must never contradict the buckets printed above it, so when
+    more than one bucket is non-zero it names all of them instead of claiming
+    the first one accounts for every candidate. The "empty board" answer is
+    reserved for a pass that really enumerated nothing — if the board still has
+    dispatchable rows that is stated, because that is the lie this issue exists
+    to stop (AR finding 1, 2).
     """
     if res.skipped_locked:
         return (
@@ -107,14 +126,87 @@ def _no_spawn_reason(res: kbd.DispatchResult, buckets: dict[str, int]) -> str:
             f"{res.capacity_reason}. {n} ready/review row(s) wait for the next dispatcher tick "
             f"(gateway/daemon, kanban.dispatch_interval_seconds)"
         )
-    if buckets.get("already_claimed"):
+    named = [
+        f"{res.spawn_failed_blocked and 'blocked' or _BUCKET_LABELS[key]}="
+        f"{buckets[key]}"
+        for key in ("spawn_failed", "rate_limited", "already_claimed", "not_ready")
+        if buckets.get(key)
+    ]
+    detail = _spawn_failure_detail(res)
+    if len(named) > 1:
         return (
-            f"every candidate was claimed by another dispatcher first "
-            f"({buckets['already_claimed']} row(s)); those workers own the cards"
+            f"{', '.join(named)} — nothing started, and the reason is not a single "
+            f"cause: read the per-row lines above"
+            + (f". {detail}" if detail else "")
+        )
+    if buckets.get("spawn_failed"):
+        verb = "blocked" if buckets.get("spawn_failed_blocked") else "raised"
+        return (
+            f"{buckets['spawn_failed']} row(s) were claimed and the spawn {verb}; the claim "
+            f"was released, so the card(s) wait for the next dispatcher tick"
+            + (f". {detail}" if detail else "")
+        )
+    if buckets.get("rate_limited"):
+        return (
+            f"{buckets['rate_limited']} row(s) were released to ready by a provider rate limit "
+            f"(no failure counted); they wait for the next dispatcher tick"
+        )
+    if buckets.get("already_claimed"):
+        only = not any(
+            buckets.get(k) for k in ("spawn_failed", "no_capacity", "not_ready")
+        ) and not res.rate_limited
+        if only:
+            return (
+                f"every candidate was claimed by another dispatcher first "
+                f"({buckets['already_claimed']} row(s)); those workers own the cards"
+            )
+        return (
+            f"{buckets['already_claimed']} candidate(s) were claimed by another dispatcher "
+            f"first; other rows were not claimed (see the buckets above)"
         )
     if buckets.get("not_ready"):
         return f"{buckets['not_ready']} row(s) are not dispatchable yet (reasons above)"
+    if board_has_ready_work:
+        # Every bucket is zero yet the board still holds dispatchable work. This
+        # is the exact shape AR measured: a spawn raised, the card was released
+        # back to ready, and the failure was not counted anywhere. Say the
+        # half-truth out loud rather than assert an empty board.
+        return (
+            "nothing was spawned, but this board still has ready/review rows — they were "
+            "left waiting without a named reason (dispatcher bug: report it, do not re-dispatch)"
+        )
     return "no ready or review rows on this board"
+
+
+def _spawn_failure_detail(res: kbd.DispatchResult) -> str:
+    """Name the spawn failures by kind when the buckets cannot tell them apart."""
+    parts = []
+    if res.spawn_failed_blocked:
+        parts.append(
+            f"blocked by the circuit breaker (operator action): {', '.join(res.spawn_failed_blocked)}"
+        )
+    if res.spawn_failed_infrastructure:
+        parts.append(
+            f"the host refused the worker, no retry spent: {', '.join(res.spawn_failed_infrastructure)}"
+        )
+    return "; ".join(parts)
+
+
+def _board_has_ready_work() -> bool:
+    """True when the active board still holds a row a dispatcher could act on.
+
+    Read-only, best effort, and deliberately narrow: it only decides whether a
+    pass that started nothing may say "no ready or review rows". A read error
+    answers False so an unreadable board never manufactures a bug report.
+    """
+    try:
+        with kbc.connect_closing() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM tasks WHERE status IN ('ready', 'review')"
+            ).fetchone()
+        return bool(row and int(row["n"]) > 0)
+    except Exception:
+        return False
 
 
 def _cmd_dispatch(args: argparse.Namespace) -> int:
@@ -173,6 +265,9 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
                 for (tid, who, ws) in res.spawned
             ],
             "claim_lost": res.claim_lost,
+            "spawn_failed": res.spawn_failed,
+            "spawn_failed_blocked": res.spawn_failed_blocked,
+            "spawn_failed_infrastructure": res.spawn_failed_infrastructure,
             "capacity_deferred": res.capacity_deferred,
             "capacity_reason": res.capacity_reason,
             "spawn_budget": res.spawn_budget,
@@ -214,6 +309,11 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
     print(f"Already claimed: {buckets['already_claimed']}")
     print(f"No capacity:  {buckets['no_capacity']}")
     print(f"Not ready:    {buckets['not_ready']}")
+    # A claim that was released after a failed spawn, and a quota release, are
+    # neither "spawned" nor "not ready": before these lines they printed nothing
+    # and the pass read as an empty board (#SHA-5726 AR finding 1).
+    if buckets["spawn_failed"]:
+        print(f"Spawn failed: {buckets['spawn_failed']}")
     tag = " (dry)" if dry else ""
     for tid, who, ws in res.spawned:
         run_note = ""
@@ -241,6 +341,12 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         print(f"Rate-limited (released to ready, no failure counted): {', '.join(res.rate_limited)}")
     if res.claim_lost:
         print(f"Claimed by another dispatcher first: {', '.join(res.claim_lost)}")
+    if res.spawn_failed:
+        print(f"Spawn failed (claim released, card waits): {', '.join(res.spawn_failed)}")
+        if res.spawn_failed_blocked:
+            print(f"  blocked by the circuit breaker (operator action): {', '.join(res.spawn_failed_blocked)}")
+        if res.spawn_failed_infrastructure:
+            print(f"  host refused the worker (no retry spent): {', '.join(res.spawn_failed_infrastructure)}")
     if res.skipped_locked:
         print("Skipped: another dispatcher holds this board's lock (no writes this tick)")
     if res.memory_pressure:
@@ -253,7 +359,10 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         more = f" (+{rest} more)" if rest > 0 else ""
         print(f"Deferred to the next dispatcher tick: {shown}{more}")
     if not dry and not res.spawned:
-        print(f"Nothing started this pass: {_no_spawn_reason(res, buckets)}")
+        print(
+            f"Nothing started this pass: "
+            f"{_no_spawn_reason(res, buckets, board_has_ready_work=_board_has_ready_work())}"
+        )
     return 0
 
 

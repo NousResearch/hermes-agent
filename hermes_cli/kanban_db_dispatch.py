@@ -144,6 +144,19 @@ class DispatchResult:
     """Task ids whose workers bailed on a provider rate-limit / quota wall
     (EX_TEMPFAIL sentinel exit) and were released to ``ready`` WITHOUT counting
     a failure — a long quota window must never trip the circuit breaker."""
+    spawn_failed: list[str] = field(default_factory=list)
+    """Task ids this tick attempted to start and could not: the spawn call
+    raised, or the workspace could not be resolved. The claim was released and
+    the card is back in its source lane, so it is still waitable — it must
+    NEVER be reported as "nothing to do" (#SHA-5726 AR)."""
+    spawn_failed_blocked: list[str] = field(default_factory=list)
+    """Subset of :attr:`spawn_failed` that the circuit breaker also blocked
+    (``failure_limit`` reached). Blocked cards need an operator; the rest wait
+    for the next tick. Counted apart so one number cannot hide the other."""
+    spawn_failed_infrastructure: list[str] = field(default_factory=list)
+    """Subset of :attr:`spawn_failed` where the HOST refused the worker (no
+    restart-safe process scope, profile config unavailable). Nothing about the
+    card ran and no retry was spent: a host problem, not a card problem."""
     skipped_locked: bool = False
     """True when another process held the board's dispatch lock: this tick did
     no DB writes; the lock holder is making progress on the same board."""
@@ -168,14 +181,21 @@ class DispatchResult:
     """Slots this tick could use: ``None`` = uncapped, ``0`` = none available."""
 
     def bucket_counts(self) -> dict[str, int]:
-        """The four operator-facing buckets, one count each.
+        """The operator-facing buckets, one count each.
 
-        ``spawned`` / ``already_claimed`` / ``no_capacity`` / ``not_ready`` —
-        the shapes an orchestrator must be able to tell apart before it decides
-        to re-dispatch (a re-dispatch on an unexplained zero duplicates workers
-        on one card). ``not_ready`` folds every row that was enumerated but is
-        not dispatchable yet (unassigned, no such profile, per-profile cap,
-        respawn guard); the detail lists keep naming the exact reason.
+        ``spawned`` / ``already_claimed`` / ``no_capacity`` / ``not_ready`` are
+        the four shapes an orchestrator must tell apart before it decides to
+        re-dispatch (a re-dispatch on an unexplained zero duplicates workers on
+        one card). ``not_ready`` folds every row that was enumerated but is not
+        dispatchable yet (unassigned, no such profile, per-profile cap, respawn
+        guard); the detail lists keep naming the exact reason.
+
+        Three buckets were added after AR found a fifth shape hidden inside the
+        "nothing to do" fallback (#SHA-5726): ``spawn_failed`` (we TRIED and the
+        spawn raised or its workspace failed — the card is back in its lane, not
+        gone), ``spawn_failed_blocked`` (subset now blocked by the circuit
+        breaker) and ``rate_limited`` (released to ready on a quota wall). All
+        three mean "ready work exists and nothing started", never "empty board".
         """
         return {
             "spawned": len(self.spawned),
@@ -187,6 +207,9 @@ class DispatchResult:
                 + len(self.skipped_per_profile_capped)
                 + len(self.respawn_guarded)
             ),
+            "spawn_failed": len(self.spawn_failed),
+            "spawn_failed_blocked": len(self.spawn_failed_blocked),
+            "rate_limited": len(self.rate_limited),
         }
 
 
@@ -2178,11 +2201,17 @@ def _dispatch_lane_task(
         else:
             workspace = _kbw.resolve_workspace(claimed, board=board)
     except Exception as exc:
+        # The claim is released below, so the card goes back to its source lane.
+        # Name it in the result: an unrecorded failure leaves every bucket at 0
+        # and the CLI then claims the board is empty while the card sits ready
+        # (#SHA-5726 AR finding 1).
+        result.spawn_failed.append(claimed.id)
         if _record_task_failure(
             conn, claimed.id, f"workspace: {exc}",
             outcome="spawn_failed", failure_limit=failure_limit, release_claim=True, end_run=True,
         ):
             result.auto_blocked.append(claimed.id)
+            result.spawn_failed_blocked.append(claimed.id)
         return False
     _kbw.set_workspace_path(conn, claimed.id, str(workspace))
     if claimed.workspace_kind == "worktree":
@@ -2213,12 +2242,19 @@ def _dispatch_lane_task(
         infrastructure = isinstance(exc, (RestartSafeScopeUnavailable, ProfileConfigUnavailable))
         if infrastructure:
             _kb._log.warning("kanban dispatcher: spawn of %s deferred, host cannot place the worker: %s", claimed.id, exc)
+        # Record it whatever the classification: the card is back in its lane
+        # either way, so every zero after this pass has a named cause and the
+        # "empty board" fallback can never print while it waits (#SHA-5726 AR).
+        result.spawn_failed.append(claimed.id)
+        if infrastructure:
+            result.spawn_failed_infrastructure.append(claimed.id)
         if _record_task_failure(
             conn, claimed.id, str(exc),
             outcome="spawn_failed", failure_limit=failure_limit, release_claim=True, end_run=True,
             infrastructure=infrastructure,
         ):
             result.auto_blocked.append(claimed.id)
+            result.spawn_failed_blocked.append(claimed.id)
         return False
 
 

@@ -234,12 +234,16 @@ def test_claim_lost_is_its_own_bucket(isolated_kanban_home, monkeypatch, capsys)
 
     assert res.spawned == []
     assert res.claim_lost == [task_id]
-    assert res.bucket_counts() == {
+    buckets = res.bucket_counts()
+    # The four original buckets keep their exact meaning; the three added for a
+    # failed/released spawn stay zero on a pure claim race (#SHA-5726 AR).
+    assert {k: buckets[k] for k in ("spawned", "already_claimed", "no_capacity", "not_ready")} == {
         "spawned": 0,
         "already_claimed": 1,
         "no_capacity": 0,
         "not_ready": 0,
     }
+    assert not any(buckets[k] for k in ("spawn_failed", "spawn_failed_blocked", "rate_limited"))
 
     # And the CLI surfaces it in words, not as a bare zero.
     monkeypatch.setattr(kbd, "dispatch_once", lambda conn, **kw: res)
@@ -247,3 +251,158 @@ def test_claim_lost_is_its_own_bucket(isolated_kanban_home, monkeypatch, capsys)
     out = capsys.readouterr().out
     assert "Already claimed: 1" in out, out
     assert "claimed by another dispatcher first" in out, out
+
+
+# ------------------------------------------- a spawn that fails is not "empty"
+
+
+class _PythonOnlyFailure(Exception):
+    """Ordinary spawn failure: the card is released and waits for a retry."""
+
+
+def test_a_raising_spawn_is_named_not_reported_as_an_empty_board(
+    isolated_kanban_home, monkeypatch, capsys
+):
+    """AR finding 1, the exact lie: spawn raises, card goes back to ready, and
+    the CLI said "no ready or review rows on this board" while it sat there."""
+    from hermes_cli import kanban as kb_cli
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"kanban": {}})
+    monkeypatch.setattr(kbd, "derive_default_max_in_progress", lambda sample=None: None)
+    monkeypatch.setattr(kbd, "_memory_pressure_level", lambda sample=None: "unknown")
+
+    _fresh_board(kb)
+    task_id = _ready_card(kb, "spawn-raises")
+
+    def _boom(*args, **kwargs):
+        raise _PythonOnlyFailure("wake path exploded")
+
+    monkeypatch.setattr(kbd, "_default_spawn", _boom)
+    kb_cli._cmd_dispatch(_dispatch_args())
+    out = capsys.readouterr().out
+
+    # The bucket is printed and the card is named.
+    assert "Spawned:      0" in out, out
+    assert "Spawn failed: 1" in out, out
+    assert f"Spawn failed (claim released, card waits): {task_id}" in out, out
+    # ...and the reason is the failure, never an empty board.
+    reason = out.split("Nothing started this pass:")[1]
+    assert "spawn raised" in reason, out
+    assert "no ready or review rows" not in out, out
+    # The claim was released, so the card really is waitable again.
+    with kbc.connect_closing() as conn:
+        task = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    assert task["status"] == "ready", dict(task)
+
+
+def test_infrastructure_spawn_refusal_is_its_own_line(isolated_kanban_home, monkeypatch, capsys):
+    """A host that cannot place a worker must say so: no retry was spent."""
+    from hermes_cli import kanban as kb_cli
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_dispatch as kbd
+    from hermes_cli.kanban_worker_preflight import ProfileConfigUnavailable
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"kanban": {}})
+    monkeypatch.setattr(kbd, "derive_default_max_in_progress", lambda sample=None: None)
+    monkeypatch.setattr(kbd, "_memory_pressure_level", lambda sample=None: "unknown")
+
+    _fresh_board(kb)
+    task_id = _ready_card(kb, "host-cannot-place")
+
+    def _refuse(*args, **kwargs):
+        raise ProfileConfigUnavailable("config backend down")
+
+    monkeypatch.setattr(kbd, "_default_spawn", _refuse)
+    kb_cli._cmd_dispatch(_dispatch_args())
+    out = capsys.readouterr().out
+
+    assert "Spawn failed: 1" in out, out
+    assert f"host refused the worker (no retry spent): {task_id}" in out, out
+    assert "no ready or review rows" not in out, out
+
+
+def test_rate_limited_is_not_reported_as_an_empty_board(isolated_kanban_home, monkeypatch, capsys):
+    """AR finding 1b: a quota release printed the empty-board sentence."""
+    from hermes_cli import kanban as kb_cli
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"kanban": {}})
+
+    _fresh_board(kb)
+    _ready_card(kb, "quota-wall")
+    res = kbd.DispatchResult(rate_limited=["t_rate"])
+    monkeypatch.setattr(kbd, "dispatch_once", lambda conn, **kw: res)
+
+    kb_cli._cmd_dispatch(_dispatch_args())
+    out = capsys.readouterr().out
+
+    assert res.bucket_counts()["rate_limited"] == 1
+    assert "Rate-limited (released to ready, no failure counted): t_rate" in out, out
+    reason = out.split("Nothing started this pass:")[1]
+    assert "provider rate limit" in reason, out
+    assert "no ready or review rows" not in out, out
+
+
+def test_an_unexplained_zero_on_a_board_with_ready_work_says_so(
+    isolated_kanban_home, monkeypatch, capsys
+):
+    """Belt and braces: if a future path drops a failure again, the CLI must not
+    invent an empty board while a ready card is sitting on it."""
+    from hermes_cli import kanban as kb_cli
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"kanban": {}})
+
+    _fresh_board(kb)
+    _ready_card(kb, "ready-but-nobody-bucketed")
+    # Every bucket zero, exactly the shape a swallowed failure leaves behind.
+    monkeypatch.setattr(kbd, "dispatch_once", lambda conn, **kw: kbd.DispatchResult())
+
+    kb_cli._cmd_dispatch(_dispatch_args())
+    out = capsys.readouterr().out
+
+    assert "no ready or review rows" not in out, out
+    assert "still has ready/review rows" in out, out
+    assert "do not re-dispatch" in out, out
+
+
+# ------------------------------------------------ one cause must not swallow others
+
+
+def test_claim_lost_says_every_candidate_only_when_that_is_true(
+    isolated_kanban_home, monkeypatch, capsys
+):
+    """AR finding 2: 'every candidate was claimed' fired with not_ready=2."""
+    from hermes_cli import kanban as kb_cli
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"kanban": {}})
+    _fresh_board(kb)
+    res = kbd.DispatchResult(
+        claim_lost=["t_a"], skipped_unassigned=["t_b"], skipped_nonspawnable=["t_c"]
+    )
+    assert res.bucket_counts() == {
+        "spawned": 0,
+        "already_claimed": 1,
+        "no_capacity": 0,
+        "not_ready": 2,
+        "spawn_failed": 0,
+        "spawn_failed_blocked": 0,
+        "rate_limited": 0,
+    }
+    monkeypatch.setattr(kbd, "dispatch_once", lambda conn, **kw: res)
+
+    kb_cli._cmd_dispatch(_dispatch_args())
+    out = capsys.readouterr().out
+
+    assert "every candidate was claimed" not in out, out
+    reason = out.split("Nothing started this pass:")[1]
+    # Both causes are named, each with its own count.
+    assert "claimed=1" in reason, out
+    assert "not ready=2" in reason, out

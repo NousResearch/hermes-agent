@@ -109,8 +109,15 @@ class GatewayRestartNoticeMixin:
             return None, False
         # Relay-aware transport over the REQUESTER'S profile adapter map; ``self.adapters`` is the
         # default profile's, so a secondary's "restarted" notice would leave through the wrong bot.
-        transport = resolve_delivery_transport(
-            platform, self.config, self._adapters_for_profile(self._marker_profile(data)))
+        adapters = self._adapters_for_profile(self._marker_profile(data))
+        relay = (self._primary_adapters().get(Platform.RELAY)
+                 if data.get("delivered_via_upstream_relay") is True else None)
+        if relay is not None:
+            # The /restart arrived over the process Relay, which only the primary's map holds on a
+            # shared host: answer through that socket, as the live reply did (a native bot the
+            # profile owns still wins in the resolver).
+            adapters = {Platform.RELAY: relay, **adapters}
+        transport = resolve_delivery_transport(platform, self.config, adapters)
         if transport is None:
             logger.info("Restart notification pending: no live transport for %s yet", platform_str)
             return None, True

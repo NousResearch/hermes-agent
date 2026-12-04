@@ -144,6 +144,10 @@ const api = vi.fn(async ({ path, method }: Request): Promise<unknown> => {
     }
   }
 
+  if (pathname === '/api/providers/oauth') {
+    return { providers: [], connections: [] }
+  }
+
   return {}
 })
 
@@ -471,6 +475,24 @@ it('picks a pet avatar for the agent on the viewed machine', async () => {
     )
     expect(view.container.querySelector('.agent-avatar-setting-actions img')?.getAttribute('src')).toBe(image)
   })
+})
+
+it('opens this agent’s Providers & Keys from the Overview Behavior card (HADESK-371)', async () => {
+  profilesBackend([profileRow('default')])
+  const route = mountWithRoute('/settings?agentProfile=default&connection=beta')
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Providers & Keys' }))
+
+  await waitFor(() => {
+    const params = new URLSearchParams(route().split('?')[1])
+    expect(params.get('panel')).toBe('settings')
+    expect(params.get('tab')).toBe('agent:providers')
+  })
+
+  // The agent page shows every provider surface the removed sidebar used to switch between.
+  expect(await screen.findByRole('heading', { name: en.settings.nav.providerAccounts })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: en.settings.nav.providerApiKeys })).toBeTruthy()
+  expect(screen.getByText(en.settings.sections.advanced, { selector: 'summary *' })).toBeTruthy()
 })
 
 function profileRow(name: string, extra: Record<string, unknown> = {}) {

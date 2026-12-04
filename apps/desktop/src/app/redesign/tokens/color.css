@@ -175,7 +175,7 @@
   --portal-badge-error-fill: var(--portal-raw-badge-red);
   --portal-badge-error-ink: var(--portal-raw-pure-white);
   --portal-badge-warn-fill: var(--portal-raw-badge-amber-deep);
-  --portal-badge-warn-ink: var(--portal-raw-badge-amber-ink);
+  --portal-badge-warn-ink: var(--portal-status-attention);
   --portal-badge-neutral-fill: var(--portal-raw-badge-neutral-strong);
   --portal-badge-neutral-ink: var(--portal-raw-badge-neutral-ink);
   --portal-badge-waiting-fill: var(--portal-badge-warn-fill);
@@ -366,7 +366,6 @@
   --portal-badge-error-fill: var(--portal-raw-badge-red-tint);
   --portal-badge-error-ink: var(--portal-raw-badge-red);
   --portal-badge-warn-fill: var(--portal-raw-badge-amber-tint);
-  --portal-badge-warn-ink: var(--portal-raw-badge-amber);
   --portal-badge-neutral-fill: var(--portal-raw-badge-neutral-tint);
   --portal-badge-neutral-ink: var(--portal-raw-badge-neutral-ink-strong);
   --portal-composer-fill: color-mix(in srgb, var(--portal-raw-pure-white) 98%, var(--ui-chat-surface-background));

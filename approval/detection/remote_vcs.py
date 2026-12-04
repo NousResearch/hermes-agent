@@ -2,8 +2,9 @@
 
 A turn a person asked for runs these with no prompt, as before: an attended session, or their own
 ``hermes chat -q``. The approval gate checks them only in a context whose turn Hermes started by itself
-(cron, unattended platforms, Kanban / process / delegation wake turns) and whose
-``approvals.<ctx>_mode`` is ``deny``, so an agent nobody asked cannot merge a PR, publish a release,
+(cron, unattended platforms, Kanban / process / delegation wake turns, a ``-q`` one of those ran, a Kanban
+worker: ``agent.turn_lineage``) and whose
+``approvals.<ctx>_mode`` is ``deny``, so an agent nobody asked cannot merge a PR, publish or edit a release,
 write through the GitHub API or push to the default branch on its own. A feature-branch push stays allowed: Kanban workers and cron jobs push their
 branches as normal work. Each description is the approval key ``command_allowlist`` accepts.
 """
@@ -11,13 +12,14 @@ branches as normal work. Each description is the approval key ``command_allowlis
 import re
 
 from approval.detection import parser_budget as _parser_budget
-from approval.detection.git_options import _GIT_PUSH, _GIT_PUSH_ARGS
+from approval.detection.git_options import _GIT_ANCHORED_PUSH, _GIT_PUSH_ARGS
 from approval.detection.patterns import _CMDPOS, _RE_FLAGS, _SCAN_INCOMPLETE_DESCRIPTION, _lower_preserving_flags
 from approval.detection.wrappers import hardline_detection_variants
 
 GH_PR_MERGE_DESCRIPTION = "gh pr merge (merges a pull request)"
 GH_API_WRITE_DESCRIPTION = "gh api write (POST/PUT/PATCH/DELETE or GraphQL mutation)"
 GH_RELEASE_DESCRIPTION = "gh release create/delete"
+GH_RELEASE_EDIT_DESCRIPTION = "gh release edit (changes a published release)"
 GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION = "git push to main/master (default branch)"
 GIT_PUSH_ALL_DESCRIPTION = "git push --all/--mirror (includes the default branch)"
 
@@ -62,6 +64,8 @@ _DEFAULT_BRANCH_REFSPEC = (r"""\s++["']?\+?(?:[^\s:;&|<>'"]*+:)?(?:refs/heads/)?
 REMOTE_WRITE_PATTERNS = [
     (_GH + r'pr' + _GH_OPTS + r'merge\b', GH_PR_MERGE_DESCRIPTION),
     (_GH + r'release' + _GH_OPTS + r'(?:create|delete)\b', GH_RELEASE_DESCRIPTION),
+    # Its own key: an allowlisted create/delete does not let a job publish a draft or retag a release.
+    (_GH + r'release' + _GH_OPTS + r'edit\b', GH_RELEASE_EDIT_DESCRIPTION),
     (_GH + r'api\b' + _SEGMENT + r'''\s["']?(?:-X|--method)(?:\s++|=)?["']?(?:post|put|patch|delete)\b''',
      GH_API_WRITE_DESCRIPTION),
     (_GH + r'api\b[^;&|\n]*?\bgraphql\b[^\n]*?\bmutation\b', GH_API_WRITE_DESCRIPTION),
@@ -71,9 +75,9 @@ REMOTE_WRITE_PATTERNS = [
     (_GH + r'api(?!' + _GH_OPTS + r'''["']?graphql["']?''' + _WORD_END + r')(?!' + _ARGS + r'\s' + _API_READ_METHOD
      + r')' + _SEGMENT
      + r'\s(?:-[fF]|--field|--raw-field|--input)', GH_API_WRITE_DESCRIPTION),
-    (_CMDPOS + _GIT_PUSH + _PUSH_DRY_RUN + _PUSH_TO_REPO + r'(?:' + _PUSH_ARG + r')*?' + _DEFAULT_BRANCH_REFSPEC,
+    (_CMDPOS + _GIT_ANCHORED_PUSH + _PUSH_DRY_RUN + _PUSH_TO_REPO + r'(?:' + _PUSH_ARG + r')*?' + _DEFAULT_BRANCH_REFSPEC,
      GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION),
-    (_CMDPOS + _GIT_PUSH + _PUSH_DRY_RUN + _GIT_PUSH_ARGS + r'''\s["']?--(?:all|mirror|branches)\b''',
+    (_CMDPOS + _GIT_ANCHORED_PUSH + _PUSH_DRY_RUN + _GIT_PUSH_ARGS + r'''\s["']?--(?:all|mirror|branches)\b''',
      GIT_PUSH_ALL_DESCRIPTION),
 ]
 _COMPILED = [(re.compile(pattern, _RE_FLAGS), description) for pattern, description in REMOTE_WRITE_PATTERNS]

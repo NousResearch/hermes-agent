@@ -261,6 +261,30 @@ def list_projects(conn: sqlite3.Connection, *, include_archived: bool = False) -
     return [_load_project(conn, r) for r in conn.execute(sql).fetchall()]
 
 
+def is_active_project_id(home: Path | str, project_id: str) -> bool:
+    """Return True iff *project_id* names an unarchived project in ``<home>/projects.db``.
+
+    Read-only: never creates ``projects.db`` when absent, and returns False if missing or unreadable.
+    """
+    if not isinstance(project_id, str) or not project_id.strip():
+        return False
+    db_path = Path(home) / "projects.db"
+    if not db_path.is_file():
+        return False
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return False
+    try:
+        row = conn.execute("SELECT archived FROM projects WHERE id = ?", (project_id,)).fetchone()
+        return row is not None and not bool(row[0])
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
 def get_project(conn: sqlite3.Connection, id_or_slug: str) -> Optional[Project]:
     """Look up a project by id first, then by slug."""
     row = (

@@ -769,6 +769,13 @@ _SINGLE_QUERY_CTX = _Unattended(
     "single-query mode (-q) runs without a user present to approve it",
     "in single-query mode", "this single-query run is intentionally trusted", person_asked=True,
 )
+# A person asked only when no Hermes turn launched the request: a `chat -q` a Kanban wake,
+# background process or delegate ran, or a Kanban worker, is that turn's request, not theirs.
+_HERMES_LAUNCHED_SINGLE_QUERY_CTX = _Unattended(
+    "single_query", "single_query_mode",
+    "this single-query run (-q) was started by a Hermes turn, not by a user present to approve it",
+    "in single-query mode", "this single-query run is intentionally trusted",
+)
 _CRON_CTX = _Unattended(
     "cron", "cron_mode", "cron jobs run without a user present to approve it",
     "in cron jobs", "this cron profile is intentionally trusted",
@@ -781,7 +788,8 @@ def _unattended_contexts() -> list[_Unattended]:
     cron binds the platform for delivery routing only."""
     contexts = []
     if _is_single_query_approval_context():
-        contexts.append(_SINGLE_QUERY_CTX)
+        contexts.append(_HERMES_LAUNCHED_SINGLE_QUERY_CTX if approval_context._is_hermes_launched_single_query()
+                        else _SINGLE_QUERY_CTX)
     if _is_cron_approval_context():
         contexts.append(_CRON_CTX)
     elif _is_unattended_platform_approval_context():

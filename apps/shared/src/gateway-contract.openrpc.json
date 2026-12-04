@@ -8995,6 +8995,18 @@
             "default": null,
             "title": "Row Cwd"
           },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
+          },
           "model": {
             "anyOf": [
               {
@@ -12041,6 +12053,11 @@
           "unattended": {
             "default": false,
             "title": "Unattended",
+            "type": "boolean"
+          },
+          "hermes_launched": {
+            "default": false,
+            "title": "Hermes Launched",
             "type": "boolean"
           },
           "surface": {
@@ -33783,6 +33800,18 @@
             ],
             "default": null,
             "title": "Git Repo Root"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
           },
           "parent_session_id": {
             "anyOf": [

@@ -6,12 +6,12 @@ from agent.agent_runtime_helpers import _ra
 from agent.model_metadata import is_local_endpoint, query_ollama_num_ctx
 
 
-def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
+def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length, *, allow_config_override=True):
     # Ollama defaults num_ctx to 2048, so detect the max window and send num_ctx per request.
     # model.ollama_num_ctx overrides; model.context_length caps the detected value (VRAM).
     agent._ollama_num_ctx: int | None = None
-    _override = _model_cfg.get("ollama_num_ctx") if isinstance(_model_cfg, dict) else None
-    if _override is not None:
+    _override = (_model_cfg.get("ollama_num_ctx") if allow_config_override and isinstance(_model_cfg, dict) else None)
+    if _override is not None and agent.base_url and is_local_endpoint(agent.base_url):
         try:
             agent._ollama_num_ctx = int(_override)
         except (TypeError, ValueError):

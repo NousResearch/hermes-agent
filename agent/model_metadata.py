@@ -52,6 +52,8 @@ def _strip_provider_prefix(model: str) -> str:
     if ":" not in model or model.startswith("http"):
         return model
     prefix, suffix = model.split(":", 1)
+    if prefix.strip().lower() == "local":
+        return suffix
     try:
         from providers import get_provider_profile
         is_provider = get_provider_profile(prefix.strip().lower()) is not None

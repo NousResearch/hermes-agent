@@ -1994,6 +1994,21 @@ def _update_fallback_context_compressor(agent) -> None:
         model=agent.model, context_length=fb_context_length, base_url=agent.base_url,
         api_key=getattr(agent, "api_key", ""), provider=agent.provider, api_mode=agent.api_mode,
     )
+    # The fallback route owns its served window. A previous local num_ctx is neither a
+    # hosted limit nor evidence of what a different local model is serving.
+    from agent.agent_init import _scope_context_length_to_default_runtime
+    from agent.agent_init_ollama import _configure_ollama_num_ctx, _clamp_compressor_to_ollama_num_ctx
+    from hermes_cli.config import get_compatible_custom_providers, load_config
+    cfg = load_config() or {}
+    model_cfg = cfg.get("model", {}) if isinstance(cfg, dict) else {}
+    if not isinstance(model_cfg, dict):
+        model_cfg = {}
+    scoped = _scope_context_length_to_default_runtime(
+        agent, cfg, model_cfg, get_compatible_custom_providers(cfg),
+        model_cfg.get("ollama_num_ctx"), str(getattr(agent, "base_url", "") or ""),
+    )
+    _configure_ollama_num_ctx(agent, model_cfg, scoped, allow_config_override=scoped is not None)
+    _clamp_compressor_to_ollama_num_ctx(agent)
     # Fallback activation is an error path: refresh an EXISTING verdict eagerly (the ceiling was voided by
     # update_model()), but a session that never probed keeps its lazy compaction-time probe rather than
     # resolving an auxiliary client while the primary route is failing (#114707).

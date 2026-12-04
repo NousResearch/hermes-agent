@@ -1713,6 +1713,7 @@ def _scope_context_length_to_default_runtime(
     ``agent.model``, so carrying the default's window into that runtime is stale. Live
     switch/fallback paths already clear it — direct-start stays consistent with them.
     """
+    _model_cfg = _model_cfg if isinstance(_model_cfg, dict) else {}
     _default = _model_cfg.get("default")
     if isinstance(_default, dict):
         from hermes_cli.config import split_model_config_default
@@ -2380,7 +2381,14 @@ def init_agent(
         agent, _agent_cfg, base_url
     )
     _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db)
-    _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length)
+    # model.ollama_num_ctx describes the configured default route, not every local model.
+    _num_ctx_matches_runtime = _scope_context_length_to_default_runtime(
+        agent, _agent_cfg, _model_cfg, _custom_providers, 1, base_url
+    ) is not None
+    _configure_ollama_num_ctx(
+        agent, _model_cfg, _config_context_length,
+        allow_config_override=_num_ctx_matches_runtime,
+    )
     _enforce_minimum_context(agent)
     _warn_nonagentic_hermes_model(agent)
     _inject_context_engine_tools(agent)

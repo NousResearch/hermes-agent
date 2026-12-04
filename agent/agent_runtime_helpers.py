@@ -1142,6 +1142,7 @@ def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
     agent.api_key = rt["api_key"]
+    agent._ollama_num_ctx = rt.get("ollama_num_ctx")
     agent._reasoning_echo_flag = rt.get("reasoning_echo_flag", False)
     agent.request_overrides = dict(rt.get("request_overrides") or {})
     agent._client_kwargs = dict(rt["client_kwargs"])
@@ -2121,7 +2122,7 @@ def _apply_switched_provider_request_overrides(agent, new_provider):
 _SWITCH_SNAPSHOT_FIELDS = (
     "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
     "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
-    "_config_context_length", "_reasoning_echo_flag", "runtime_capabilities",
+    "_config_context_length", "_ollama_num_ctx", "_reasoning_echo_flag", "runtime_capabilities",
     "_credential_pool", "_credential_pool_entry_id",
     "_codex_reasoning_replay_enabled", "_codex_reasoning_replay_rejected",
 )
@@ -2135,15 +2136,30 @@ def _snapshot_switch_state(agent) -> dict[str, Any]:
     snapshot = {name: getattr(agent, name, _MISSING) for name in _SWITCH_SNAPSHOT_FIELDS}
     # Shallow-copy the dict so mutating the live one doesn't poison the rollback target.
     snapshot["_client_kwargs"] = dict(getattr(agent, "_client_kwargs", {}) or {})
+    cc = getattr(agent, "context_compressor", None)
+    if cc is not None:
+        snapshot["__compressor_state"] = {
+            name: getattr(cc, name, _MISSING) for name in (
+                "model", "context_length", "threshold_tokens", "base_url", "api_key", "provider", "api_mode",
+            )
+        }
     return snapshot
 
 
 def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
+    compressor_state = snapshot.get("__compressor_state")
     for name, value in snapshot.items():
+        if name == "__compressor_state":
+            continue
         if value is _MISSING:
             continue  # attribute did not exist before the swap; don't fabricate it
         with contextlib.suppress(Exception):
             setattr(agent, name, value)
+    cc = getattr(agent, "context_compressor", None)
+    if cc is not None and compressor_state:
+        for name, value in compressor_state.items():
+            if value is not _MISSING:
+                setattr(cc, name, value)
 
 
 def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
@@ -2371,11 +2387,27 @@ def _update_switch_compressor(agent, custom_providers, effective_context_length,
             provider=agent.provider,
             api_mode=agent.api_mode,
         )
+        # Re-probe the destination before committing the switch. An error in
+        # realignment must restore both the route and compressor, not leave a
+        # nominally successful switch with a stale served window.
+        from agent.agent_init_ollama import _configure_ollama_num_ctx, _clamp_compressor_to_ollama_num_ctx
+        from agent.agent_init import _scope_context_length_to_default_runtime
+        from hermes_cli.config import get_compatible_custom_providers, load_config
+        cfg = load_config()
+        model_cfg = cfg.get("model", {}) if isinstance(cfg, dict) else {}
+        if not isinstance(model_cfg, dict):
+            model_cfg = {}
+        override = model_cfg.get("ollama_num_ctx")
+        scoped = _scope_context_length_to_default_runtime(
+            agent, cfg, model_cfg, get_compatible_custom_providers(cfg),
+            override, str(getattr(agent, "base_url", "") or ""),
+        )
+        _configure_ollama_num_ctx(agent, model_cfg, scoped, allow_config_override=scoped is not None)
+        _clamp_compressor_to_ollama_num_ctx(agent)
     except Exception:
         _restore_switch_snapshot(agent, snapshot)
         raise
-    # Outside the rollback guard: a probe hiccup must not undo a good switch. Eager, so the aux
-    # clamp lands before the first compaction on the new window, not after it (#114707).
+    # Feasibility validation follows a committed, internally consistent route.
     from agent.conversation_compression import revalidate_compression_feasibility
     revalidate_compression_feasibility(agent)
 

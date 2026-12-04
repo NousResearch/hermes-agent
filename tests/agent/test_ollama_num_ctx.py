@@ -13,6 +13,12 @@ import pytest
 from agent.model_metadata import query_ollama_num_ctx, query_ollama_supports_vision
 
 
+@pytest.fixture(autouse=True)
+def _checkout_without_desktop_payload(monkeypatch):
+    """Unit tests exercise the checkout, not the live Desktop payload manifest."""
+    monkeypatch.setattr("pm.environments._payload_manifest", lambda root: None)
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # Level 1: query_ollama_num_ctx — Ollama API interaction
 # ═══════════════════════════════════════════════════════════════════════
@@ -176,6 +182,38 @@ class TestCompressorClampsToNumCtx:
         # num_ctx above the resolved window must not RAISE the compressor
         # window: the clamp is one-directional.
         assert agent.context_compressor.context_length == 65536
+
+    def test_hosted_runtime_ignores_stale_ollama_override(self):
+        agent = _build_agent(
+            {"agent": {}, "model": {"ollama_num_ctx": 66048}}, probed_ctx=272000,
+            base_url="https://api.example.test/v1",
+        )
+        assert agent._ollama_num_ctx is None
+        assert agent.context_compressor.context_length == 272000
+
+    def test_local_other_model_does_not_inherit_default_override(self):
+        agent = _build_agent(
+            {"agent": {}, "model": {"default": "another-model", "ollama_num_ctx": 66048}},
+            probed_ctx=272000,
+        )
+        assert agent._ollama_num_ctx != 66048
+        assert agent.context_compressor.context_length == 272000
+    def test_hosted_default_does_not_inherit_ollama_override(self):
+        agent = _build_agent(
+            {"agent": {}, "model": {"default": "gemma3:27b", "ollama_num_ctx": 66048}},
+            probed_ctx=272000, base_url="https://api.example.test/v1",
+        )
+        assert agent._ollama_num_ctx is None
+        assert agent.context_compressor.context_length == 272000
+        assert agent.context_compressor.threshold_tokens > 66048
+
+    def test_local_default_keeps_its_override(self):
+        agent = _build_agent(
+            {"agent": {}, "model": {"default": "gemma3:27b", "ollama_num_ctx": 66048}},
+            probed_ctx=272000,
+        )
+        assert agent._ollama_num_ctx == 66048
+        assert agent.context_compressor.context_length == 66048
 
 
 class TestServedNumCtxSatisfiesTheFloor:

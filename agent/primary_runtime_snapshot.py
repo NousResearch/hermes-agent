@@ -72,6 +72,7 @@ def _build_primary_runtime_snapshot(agent, api_mode) -> dict[str, Any]:
         "compressor_api_key": getattr(cc, "api_key", ""),
         "compressor_provider": getattr(cc, "provider", agent.provider),
         "compressor_context_length": cc.context_length if cc else 0,
+        "ollama_num_ctx": getattr(agent, "_ollama_num_ctx", None),
         "compressor_api_mode": getattr(cc, "api_mode", agent.api_mode),
         "compressor_threshold_tokens": cc.threshold_tokens if cc else 0,
     }

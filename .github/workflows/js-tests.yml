@@ -139,9 +139,12 @@ jobs:
       # So the cache key carries what decides results without being a checked
       # file: the lockfile (a lint plugin, TypeScript or @types bump) and every
       # eslint config, which holds apps/desktop's in-repo rule. A rule kept in
-      # its own file must join LINT_CONFIG below. Restores never cross either
-      # hash, so a change to one starts cold. Main saves, every run restores;
-      # each shard caches its own packages.
+      # its own file must join LINT_CONFIG below, and every rule must read only
+      # the file it lints: eslint's cache doesn't track what a typed
+      # (parserOptions.project) or import-resolving rule reads in other files,
+      # so enabling one means dropping --cache from that package's lint script.
+      # Restores never cross either hash, so a change to one starts cold. Main
+      # saves, every run restores; each shard caches its own packages.
       - name: Key the lint and typecheck caches
         id: check-cache-key
         env:

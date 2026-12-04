@@ -238,7 +238,9 @@ repositories' `.worktrees/`:
 
 **Ignored files.** Ignored files (`.env` copies, caches, build and test output)
 are not archived and are deleted with the tree. A nested git repository inside
-an ignored folder is the one exception: it keeps the tree.
+an ignored folder is the one exception: it keeps the tree, also inside `node_modules` or
+`.venv` (`pip install -e git+...` clones into `.venv/src/<pkg>`). A folder too big to search
+fully (over 200,000 entries) or one that cannot be read keeps the tree too.
 
 The same checks run on clean merged trees, and every dirty check counts files
 that `status.showUntrackedFiles=no` would hide and skip-worktree /
@@ -304,6 +306,8 @@ hermes worktree prune --emergency
    it deletes the git-ignored dependency directories of each idle tree: `node_modules`,
    `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`,
    `.next`, `.turbo`, `.cache` and `.gradle`. A reinstall or the next run rebuilds them.
+   One that holds a git repository (an editable install's clone, say) is kept and listed,
+   as is one that cannot be searched fully.
    Tracked files, untracked files and every other ignored file are left alone, so no work
    is touched, whatever the tree's age.
 2. With that space back, it runs the regular tree prune described above, as `--trees-only`:

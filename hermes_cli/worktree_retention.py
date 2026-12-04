@@ -13,7 +13,9 @@ that is not reproducible is in git or in the archive. Not reproducible:
 
 Ignored files (``.env`` copies, caches, build and test output) are disposable: they are not
 archived and are deleted with the tree. Only an embedded repository inside an ignored directory
-keeps it, because its commits may exist nowhere else.
+keeps it, because its commits may exist nowhere else: dependency stores included (``pip install
+-e git+...`` clones into ``.venv/src/<pkg>``). A walk that cannot finish (an unreadable
+directory, past ``_MAX_ENTRIES``) cannot rule one out, so it keeps too.
 
 :func:`hidden_index_edits` finds skip-worktree / assume-unchanged files whose bytes differ from
 the index: ``git status`` never reports them, so dirty checks must add them.
@@ -27,13 +29,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-# Dependency stores and caches: never descended, not even to look for an embedded repository.
+# Dependency stores and caches: reinstallable, so ``disposable_dirs`` offers them for deletion.
 _OPAQUE_DIRS = frozenset({
     "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
     ".tox", ".next", ".turbo", ".cache", ".gradle",
 })
 _PER_WORKTREE_REFS = ("refs/worktree/", "refs/bisect/", "refs/rewritten/")
-_MAX_ENTRIES = 200_000   # per tree; past this an embedded repository cannot be ruled out -> keep
+_MAX_ENTRIES = 200_000   # per walk; past this an embedded repository cannot be ruled out -> keep
 _NAMED = 5               # offenders named in a reason
 
 KEEP_UNARCHIVABLE = "keep-unarchivable"
@@ -56,29 +58,32 @@ def _git(args, wt: Path, env, timeout: float = 120) -> str:
 class _Scan:
     embedded: list = field(default_factory=list)
     entries: int = 0
-    truncated: bool = False
+    blind: str = ""   # why an embedded repository cannot be ruled out (walk cut short)
 
 
 def _walk(scan: _Scan, wt: Path, rel_dir: str) -> None:
-    """Below ignored *rel_dir*: record nested ``.git`` entries. Symlinks are not followed."""
+    """Below *rel_dir*: record nested ``.git`` entries (dir or file). Symlinks and junctions are
+    not followed; a directory that cannot be listed, or a walk past ``_MAX_ENTRIES``, sets
+    ``blind``."""
+    from pm.filesystem import is_junction
     stack = [rel_dir]
-    while stack and not scan.truncated:
+    while stack and not scan.blind:
         rel = stack.pop()
         try:
             entries = list(os.scandir(wt / rel))
-        except OSError:
-            continue
+        except OSError as exc:
+            scan.blind = f"could not read {rel}: {exc.strerror or exc}"
+            return
         for entry in entries:
             scan.entries += 1
             if scan.entries > _MAX_ENTRIES:
-                scan.truncated = True
+                scan.blind = f"over {_MAX_ENTRIES} entries; cannot rule out an embedded repository"
                 return
-            child = f"{rel}/{entry.name}"
             if entry.name == ".git":
                 scan.embedded.append(rel)
                 continue
-            if entry.is_dir(follow_symlinks=False) and entry.name not in _OPAQUE_DIRS:
-                stack.append(child)
+            if entry.is_dir(follow_symlinks=False) and not is_junction(Path(entry.path)):
+                stack.append(f"{rel}/{entry.name}")
 
 
 def _ignored_entries(wt: Path, env) -> list[str]:
@@ -96,21 +101,31 @@ def _ignored_entries(wt: Path, env) -> list[str]:
         return [e[3:] for e in out.split("\0") if e.startswith("!! ")]
 
 
-def disposable_dirs(wt_path) -> list[str]:
+def disposable_dirs(wt_path) -> list[tuple[str, str]]:
     """Git-ignored dependency stores and caches of *wt_path* (the ``_OPAQUE_DIRS`` names), relative
-    to the tree: what a reinstall or the next run rebuilds. Never a symlink (a ``.worktreeinclude``
-    link): deleting through it would empty the main checkout. Raises ``ArchiveError`` when git fails."""
+    to the tree, each with why it must stay (``""``: delete it, a reinstall or the next run rebuilds
+    it). An embedded repository below one, or a walk that cannot rule one out, keeps it. Never a
+    symlink (a ``.worktreeinclude`` link): deleting through it would empty the main checkout.
+    Raises ``ArchiveError`` when git fails."""
     wt = Path(wt_path)
     dirs = [rel.rstrip("/") for rel in _ignored_entries(wt, _env(wt)) if rel.endswith("/")]
-    return [rel for rel in dirs if rel.rsplit("/", 1)[-1] in _OPAQUE_DIRS and not (wt / rel).is_symlink()]
+    found = []
+    for rel in dirs:
+        if rel.rsplit("/", 1)[-1] not in _OPAQUE_DIRS or (wt / rel).is_symlink():
+            continue
+        scan = _Scan()
+        _walk(scan, wt, rel)
+        found.append((rel, f"embedded repository {_named(scan.embedded)}" if scan.embedded else scan.blind))
+    return found
 
 
 def scan_tree(wt_path) -> _Scan:
     """Embedded repositories of *wt_path*, ignored or not. Read-only.
 
     Untracked non-ignored repositories are reported by ``ls-files`` itself (``dir/``); ignored
-    ones hide inside collapsed ignored directories, so those are walked (bounded; dependency
-    stores are never descended). Raises ``ArchiveError`` when git fails.
+    ones hide inside collapsed ignored directories, so those are walked, dependency stores
+    included (bounded; ``blind`` says why the walk could not finish). Raises ``ArchiveError``
+    when git fails.
     """
     wt = Path(wt_path)
     env = _env(wt)
@@ -121,13 +136,17 @@ def scan_tree(wt_path) -> _Scan:
     for rel in _ignored_entries(wt, env):
         rel_clean = rel.rstrip("/")
         path = wt / rel_clean
-        if not rel.endswith("/") or path.is_symlink() or rel_clean.rsplit("/", 1)[-1] in _OPAQUE_DIRS:
+        if not rel.endswith("/") or path.is_symlink():
             continue
         if (path / ".git").exists():
             scan.embedded.append(rel_clean)
             continue
-        _walk(scan, wt, rel_clean)
-        if scan.truncated:
+        sub = _Scan()  # one budget per ignored directory: a big node_modules must not starve the rest
+        _walk(sub, wt, rel_clean)
+        scan.embedded += sub.embedded
+        scan.entries += sub.entries
+        if sub.blind:
+            scan.blind = sub.blind
             break
     return scan
 
@@ -214,8 +233,8 @@ def removal_blocker(wt_path, *, skipped: Optional[list] = None, gitlinks: bool =
         scan = scan_tree(wt_path)
         if scan.embedded:
             return KEEP_UNARCHIVABLE, f"embedded repository {scan.embedded[0]} cannot be archived"
-        if scan.truncated:
-            return KEEP_UNARCHIVABLE, f"over {_MAX_ENTRIES} ignored entries; cannot rule out an embedded repository"
+        if scan.blind:
+            return KEEP_UNARCHIVABLE, f"ignored files: {scan.blind}"
         refs = private_worktree_refs(wt_path)
         if refs:
             return KEEP_WORKTREE_REFS, f"per-worktree ref {_named(refs)} holds commits no branch has"

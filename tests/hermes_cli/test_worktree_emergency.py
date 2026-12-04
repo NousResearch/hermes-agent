@@ -94,6 +94,22 @@ def test_a_tree_old_enough_to_prune_is_still_old_once_its_dependencies_are_gone(
     assert not tree.exists()
 
 
+def test_a_repository_inside_a_dependency_folder_keeps_the_folder_and_its_tree(repo, capsys):
+    """``pip install -e git+...`` clones into ``.venv/src/<pkg>``: its commits may exist nowhere else."""
+    tree = _tree(repo, "hermes-editable")
+    editable = tree / ".venv" / "src" / "pkg"
+    _git(["init", "-b", "main", str(editable)], tree)
+    (editable / "fix.py").write_text("private work\n")
+    _git(["add", "."], editable)
+    _git(["commit", "-m", "private, never pushed"], editable)
+
+    assert _prune_emergency("--repo", str(repo)) == 0
+
+    assert (editable / "fix.py").exists() and (editable / ".git").is_dir()
+    assert "hermes-editable/.venv" in capsys.readouterr().out
+    assert not (tree / "node_modules").exists()  # the rest of the tree's dependencies still go
+
+
 def test_it_reaches_every_repo_on_record_when_run_outside_a_repository(repo, tmp_path, monkeypatch):
     """Whoever hits a full disk is rarely standing in the repo whose worktrees filled it."""
     from hermes_cli.worktree_registry import record_worktree_repo

@@ -709,8 +709,11 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   scrollbar-width: none;
 }
 
-/* Quiet horizontal hairline separating built-in destinations from plugin pages. */
+/* Quiet horizontal hairline separating built-in destinations from plugin pages. The rail stretches
+   its children, so the collapsed 24px line centres itself on the icon axis instead of starting at
+   the rail's padding edge (HADESK-377). */
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-divider {
+  align-self: center;
   inline-size: 1.5rem;
   block-size: 1px;
   flex-shrink: 0;

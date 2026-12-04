@@ -2301,9 +2301,12 @@ def _reload_dotenv_and_publish_delivery_target(job: dict) -> None:
     # (only the placeholder reloads -> 401s).
     from hermes_cli.env_loader import load_hermes_dotenv, reset_secret_source_cache
     from gateway.session_context import _VAR_MAP
+    from tools.registry import invalidate_check_fn_cache
 
     reset_secret_source_cache(_get_hermes_home())
     load_hermes_dotenv(hermes_home=_get_hermes_home())
+    # Quiet schema lookups already follow this profile's availability epoch.
+    invalidate_check_fn_cache(current_profile_only=True)
 
     delivery_target = _resolve_delivery_target(job)
     if delivery_target:

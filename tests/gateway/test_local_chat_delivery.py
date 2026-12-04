@@ -54,6 +54,8 @@ async def _kanban_wakes_into_a_local_chat(tmp_path, monkeypatch, *extra_events):
     try:
         for kind in extra_events:
             kb._append_event(conn, task_id, kind=kind)
+        with conn:  # past kanban.local_notify_batch_seconds: nothing else will join this wake
+            conn.execute('UPDATE task_events SET created_at = created_at - 3600')
     finally:
         conn.close()
     with pytest.MonkeyPatch.context() as tick:

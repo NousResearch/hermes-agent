@@ -24,7 +24,8 @@ from gateway.kanban_watchers_common import (
     _to_thread_process_service,
     logger,
 )
-from gateway.kanban_watchers_notifier import _KanbanNotification, _notifier_collect
+from gateway.kanban_notify_batch import BatchGate, BatchPolicy, batch_window, busy_local_sessions, deliver_claimed
+from gateway.kanban_watchers_notifier import _notifier_collect
 from gateway.kanban_watchers_dispatcher import (
     _KanbanDispatcher,
     _log_spawn_results,
@@ -79,6 +80,7 @@ class GatewayKanbanWatchersMixin:
         if not kanban_cfg.get("notify_in_gateway", True):
             logger.info("kanban notifier: disabled via config kanban.notify_in_gateway=false")
             return
+        batch_seconds = batch_window(kanban_cfg)
 
         from gateway.config import Platform as _Platform
         try:
@@ -108,14 +110,16 @@ class GatewayKanbanWatchersMixin:
                     _gc_next_at = time.monotonic() + _GC_INTERVAL_SECONDS
                     _retention = _gc_retention_days()
 
+                # Authority state is loop-owned: read which local chats run a turn here, never
+                # from the collector's worker thread.
+                gate = (BatchGate(BatchPolicy(batch_seconds), busy_local_sessions(self), time.time())
+                        if batch_seconds else None)
                 deliveries = await asyncio.to_thread(
                     _notifier_collect, self, _kb,
-                    notifier_profile=notifier_profile, gc_due=_gc_due, gc_retention_days=_retention,
+                    notifier_profile=notifier_profile, gc_due=_gc_due, gc_retention_days=_retention, gate=gate,
                 )
-                for d in deliveries:
-                    await _KanbanNotification(
-                        self, d, platform_cls=_Platform, sub_fail_counts=sub_fail_counts,
-                    ).deliver()
+                await deliver_claimed(self, deliveries, batching=gate is not None, platform_cls=_Platform,
+                                      sub_fail_counts=sub_fail_counts)
             except Exception as exc:
                 logger.warning("kanban notifier tick failed: %s", exc)
             await self._sleep_between_ticks(interval)

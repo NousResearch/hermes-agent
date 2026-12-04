@@ -793,6 +793,26 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   }
 }
 
+:root[data-shell='portal'][data-viewport-short] .portal-rail {
+  justify-content: flex-start;
+  gap: var(--portal-space-tight);
+  padding-block: var(--portal-space-compact);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+:root[data-shell='portal'][data-viewport-short] [data-slot='global-nav'].portal-rail {
+  gap: var(--portal-space-tight);
+  padding-block: var(--portal-rail-top) var(--portal-space-compact);
+}
+
+:root[data-shell='portal'][data-viewport-short] .portal-rail-group,
+:root[data-shell='portal'][data-viewport-short] [data-slot='global-nav'] .portal-rail-plugins {
+  flex: none;
+  gap: var(--portal-space-tight);
+  overflow: visible;
+}
+
 /* ── Panel reveal (Simple mode, 1061:7816) ─────────────────────────────────────────────────────
    The way back to a folded chat sidebar or page panel in Simple mode: sits below the 48px chat bar
    so it never overlaps the first tab or its drag strip. */
@@ -1632,6 +1652,16 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
     env(safe-area-inset-left, 0px);
   contain: layout;
+}
+
+/* Under resizes-content browsers with an open software keyboard, #root stays without
+   [data-browser-viewport]; it ends at the keyboard, with no home-indicator gap above it. The root's
+   100% height (styles.css) would otherwise win over its bottom inset and run it past the keyboard by
+   the top inset, so only this state sizes it from its insets. */
+html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-area][data-virtual-keyboard='open']
+  #root:not([data-browser-viewport]) {
+  height: auto;
+  inset-block-end: 0;
 }
 
 /* ── Bot Screen viewer & live thumbnail (HADESK-196) ───────────────────────────────────────────

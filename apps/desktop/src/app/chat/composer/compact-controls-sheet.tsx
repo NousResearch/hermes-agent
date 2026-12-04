@@ -21,7 +21,7 @@ import { cn } from '@/lib/utils'
 import { $approvalModes, type ApprovalMode } from '@/store/approval-mode'
 import { repoStatusForCwd } from '@/store/coding-status'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $projectTree, projectNameForCwd } from '@/store/projects'
+import { $projectTree, $worktreeDialog, projectNameForCwd } from '@/store/projects'
 import { $currentCwd, $currentModelSource, $defaultReasoningEffort, setModelPickerOpen } from '@/store/session'
 import { $signUpRequired } from '@/store/visitor-access'
 
@@ -463,6 +463,18 @@ function CompactSheetGitSection({
 
   const repoPath = row?.repoPath?.trim() || undefined
   const status = useStore(repoStatusForCwd(repoPath))
+
+  // The row's New branch / Start work / Convert actions open the shared worktree dialog rather than
+  // calling onOpen, so close on that too: the dialog, and the chat it starts, get the screen.
+  useEffect(
+    () =>
+      $worktreeDialog.listen(state => {
+        if (state) {
+          onCloseSheet()
+        }
+      }),
+    [onCloseSheet]
+  )
 
   // The row hides itself outside a repo; the section skips its divider too.
   if (!row || !repoPath || !status) {

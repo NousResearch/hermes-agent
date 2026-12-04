@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,7 +7,7 @@ import { $widthClass } from '@/app/redesign/breakpoints'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { $approvalModes } from '@/store/approval-mode'
 import { $repoStatusByCwd } from '@/store/coding-status'
-import { $projectTree } from '@/store/projects'
+import { $projectTree, $worktreeDialog } from '@/store/projects'
 import { $currentCwd, $gatewayState, $modelPickerOpen } from '@/store/session'
 
 import { ComposerCompactKeyboardControlsButton, useCompactControlsSheet } from './compact-controls-sheet'
@@ -106,6 +106,26 @@ function Harness({
   )
 }
 
+function seedRepoStatus() {
+  $repoStatusByCwd.set({
+    '/home/user/hermes-desktop': {
+      added: 12,
+      ahead: 0,
+      behind: 0,
+      branch: 'bb/hitbox',
+      changed: 1,
+      conflicted: 0,
+      defaultBranch: 'main',
+      detached: false,
+      files: [],
+      removed: 3,
+      staged: 0,
+      unstaged: 1,
+      untracked: 0
+    }
+  })
+}
+
 describe('ComposerCompactControlsSheet (HADESK-369)', () => {
   beforeEach(() => {
     setApprovalModeForProfile.mockClear()
@@ -140,6 +160,7 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     $approvalModes.set({})
     $modelPickerOpen.set(false)
     $repoStatusByCwd.set({})
+    $worktreeDialog.set(null)
     toggleReview.mockClear()
   })
 
@@ -274,23 +295,7 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
   })
 
   it('closes the sheet before its Git row opens the review pane', async () => {
-    $repoStatusByCwd.set({
-      '/home/user/hermes-desktop': {
-        added: 12,
-        ahead: 0,
-        behind: 0,
-        branch: 'bb/hitbox',
-        changed: 1,
-        conflicted: 0,
-        defaultBranch: 'main',
-        detached: false,
-        files: [],
-        removed: 3,
-        staged: 0,
-        unstaged: 1,
-        untracked: 0
-      }
-    })
+    seedRepoStatus()
     render(<Harness compactControls />)
 
     fireEvent.click(screen.getByTestId('composer-compact-controls-trigger'))
@@ -298,6 +303,20 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
 
     fireEvent.click(await screen.findByText('bb/hitbox'))
     expect(toggleReview).toHaveBeenCalledWith(null, 'main')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
+  })
+
+  it('closes the sheet when a Git row branch action opens the worktree dialog', async () => {
+    seedRepoStatus()
+    render(<Harness compactControls />)
+
+    fireEvent.click(screen.getByTestId('composer-compact-controls-trigger'))
+    const sheet = await screen.findByRole('dialog', { name: 'Session controls' })
+
+    fireEvent.pointerDown(within(sheet).getByRole('button', { name: 'New branch' }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'New branch from bb/hitbox' }))
+
+    expect($worktreeDialog.get()).toMatchObject({ base: 'bb/hitbox', repoPath: '/home/user/hermes-desktop' })
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
   })
 })

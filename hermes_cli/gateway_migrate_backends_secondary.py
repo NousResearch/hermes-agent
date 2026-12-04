@@ -1,0 +1,430 @@
+"""Profile dashboards the backend migration retires beside the one it moves ("secondaries").
+
+One gateway serves every profile of a machine, so a move that leaves another profile's dashboard running
+leaves a second owner of the session store beside it. Two shapes are retired by the same ``--apply``:
+
+- ``same-home`` (B1): a dashboard started for a named profile without ``--isolated`` routes to the
+  machine-level home, so two backends serve one home. The primary is the one whose launch names no
+  profile, else the only one reachable from other machines; each other one must name a profile. If any
+  of them cannot be retired, the plan stays blocked and nothing moves.
+- ``own-home`` (B2): a dashboard started with ``--isolated`` for profile ``NAME`` serves
+  ``<root>/profiles/NAME``. Planned from the root's default home only (its gateway serves the machine).
+  One that cannot be retired is left running, and the plan says why.
+
+A secondary is retired only when its users lose nothing at sign-in (:func:`_signin_problem`), only after
+the primary's move has verified, and is put back by itself when its stop or check fails. Each one is
+recorded under ``secondaries`` in the primary's manifest; ``--restore`` brings each back.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import ipaddress
+import json
+import logging
+from pathlib import Path
+from typing import Optional
+
+from hermes_cli.gateway_migrate_backends_plan import (
+    _NEVER_TOUCHED, _SECRET_KEY, _SIGN_IN_KEYS, _UNSUPPORTED, _address_of, _argv_of, _record, _supervisor_kind,
+    format_address, hermes_command, probe_host, provider_names,
+)
+
+logger = logging.getLogger(__name__)
+
+#: The sign-in settings compared between a secondary and the Webapp: a different cookie signing key or
+#: session lifetime changes no credential (everyone signs in again after a move anyway).
+_COMPARED_KEYS = _SIGN_IN_KEYS - {_SECRET_KEY, "HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS"}
+_UNCOMPARED_CONFIG = {"public_url"}
+_UNCOMPARED_BASIC = {"secret", "session_ttl_seconds"}
+_RESPAWNED = frozenset({"manual", "startup-folder"})
+
+
+# --------------------------------------------------------------------------- reading a launch
+
+
+def launch_profile(argv: list[str]) -> Optional[str]:
+    """The profile a dashboard's command line names (``--open-profile NAME``, which a routed named-profile
+    launch carries, else ``-p``/``--profile NAME``), or None for the default profile or none named."""
+    named: dict[str, Optional[str]] = {"open": None, "profile": None}
+    words = [str(w) for w in argv or []]
+    for i, word in enumerate(words):
+        value = words[i + 1] if i + 1 < len(words) else None
+        for flag, key in (("--open-profile", "open"), ("-p", "profile"), ("--profile", "profile")):
+            if word == flag and value:
+                named[key] = value
+            elif word.startswith(f"{flag}=") and flag != "-p":
+                named[key] = word.split("=", 1)[1]
+    name = named["open"] or named["profile"]
+    return None if not name or name == "default" else name
+
+
+def _loopback(host: Optional[str]) -> bool:
+    if host is None:
+        return False
+    if host == "localhost":
+        return True
+    with contextlib.suppress(ValueError):
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    return False
+
+
+def pick_primary(items: list, host) -> Optional[tuple]:
+    """``(primary, others)`` for several backends of one home with no ``--address`` (rule: the one whose
+    launch names no profile, if exactly one; else the only non-loopback one, if exactly one), or None when
+    that does not pick one or an other one names no profile (two default-profile backends are not a
+    per-profile dashboard: the existing blocker stays)."""
+    unnamed = [i for i in items if launch_profile(_argv_of(i, host)) is None]
+    if len(unnamed) == 1:
+        primary = unnamed[0]
+    else:
+        wide = [i for i in items if (a := _address_of(i, host)) is not None and not _loopback(a[0])]
+        if len(wide) != 1:
+            return None
+        primary = wide[0]
+    others = [i for i in items if i is not primary]
+    if any(launch_profile(_argv_of(i, host)) is None for i in others):
+        return None
+    return primary, others
+
+
+def _own_profile(item, host) -> Optional[tuple[str, str]]:
+    """``(profile, home)`` when *item* serves another profile home of this root (``<root>/profiles/NAME``)."""
+    from hermes_cli.dashboard_procs import _normalized_home_for_compare
+    from hermes_constants import profile_name_for_home
+    if not item.hermes_home or item.this_home or profile_name_for_home(str(host.home)) != "default":
+        return None
+    home = Path(item.hermes_home)
+    if _normalized_home_for_compare(str(home.parent)) != _normalized_home_for_compare(str(host.home / "profiles")):
+        return None
+    return home.name, str(home)
+
+
+# --------------------------------------------------------------------------- sign-in
+
+
+def _dashboard_section(cfg: dict) -> dict:
+    section = cfg.get("dashboard")
+    out = {k: v for k, v in (section if isinstance(section, dict) else {}).items() if k not in _UNCOMPARED_CONFIG}
+    if isinstance(out.get("basic_auth"), dict):
+        out["basic_auth"] = {k: v for k, v in out["basic_auth"].items() if k not in _UNCOMPARED_BASIC}
+    return out
+
+
+def signin_signature(home_host, launcher_env: Optional[dict], status: Optional[dict]) -> Optional[str]:
+    """A digest of the sign-in a backend of *home_host*'s home offers (never its values): the sign-in keys as
+    its process sees them (launcher environment, then the home's ``.env`` over it, then the managed one), the
+    home's ``dashboard:`` settings, and what its ``/api/health`` says (sign-in required, provider names).
+    None when the launcher environment or the health answer cannot be read."""
+    if launcher_env is None or status is None or status.get("health") == "missing":
+        return None
+    keys: dict[str, str] = {}
+    for source in (launcher_env, home_host.dotenv(), home_host.managed_env()):
+        keys.update({k: v for k, v in (source or {}).items() if k in _COMPARED_KEYS})
+    providers = status.get("auth_providers")
+    blob = {"keys": {k: v for k, v in keys.items() if v}, "dashboard": _dashboard_section(home_host.effective_config()),
+            "auth_required": bool(status.get("auth_required")),
+            "providers": provider_names(providers) if isinstance(providers, list) else None}
+    return hashlib.sha256(json.dumps(blob, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _signin_problem(primary_signature: Optional[str], sec_host, env, status, address) -> Optional[str]:
+    """Why the secondary's users would lose something at sign-in, else None: a loopback-only backend with no
+    sign-in loses nothing; any other must offer exactly the Webapp's sign-in (same provider, same credential)."""
+    if status is None or status.get("health") == "missing":
+        return "its sign-in state cannot be read (it does not answer GET /api/health)"
+    if _loopback(address[0]) and status.get("auth_required") is False:
+        return None
+    mine = signin_signature(sec_host, env, status)
+    if mine is None:
+        return "its launch environment cannot be read, so its sign-in settings cannot be compared"
+    if primary_signature is None or mine != primary_signature:
+        return ("its sign-in settings differ from the ones the Webapp will use (provider or credential), so its "
+                "users could not sign in the way they do now")
+    return None
+
+
+# --------------------------------------------------------------------------- planning
+
+
+def _home_host(host, home: Optional[str]):
+    return host if home is None else host.for_home(Path(home))
+
+
+def _evaluate(plan, host, item, *, profile: str, home: Optional[str], primary_signature, force_interrupt) -> dict:
+    """One secondary: what the plan shows about it and whether it is retired (``retire``/``reason``)."""
+    from hermes_cli.profiles import profile_is_standalone
+    from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
+    sec_host = _home_host(host, home)
+    address = _address_of(item, sec_host)
+    kind = _supervisor_kind(item, sec_host)
+    rec, env = _record(item, sec_host) if kind not in _UNSUPPORTED else ({}, None)
+    entry = {"profile": profile, "home": home or plan.home, "shape": "own-home" if home else "same-home",
+             "address": format_address(*address) if address else None, "supervisor": kind, "unit": item.unit,
+             "pid": item.pid, "retire": False, "reason": "", "rec": rec,
+             "dial": {"host": probe_host(address[0]), "port": address[1]} if address else None}
+    entry["_argv"], entry["_env"] = _argv_of(item, sec_host), env  # in memory only (may hold credentials)
+    entry["reason"] = _problem(plan, sec_host, item, kind, rec, env, address, home, primary_signature,
+                               force_interrupt, standalone=bool(home) and profile_is_standalone(Path(home)),
+                               elsewhere=bool(home) and run_elsewhere_for_home(home) is not None) or ""
+    entry["retire"] = not entry["reason"]
+    return entry
+
+
+def _problem(plan, sec_host, item, kind, rec, env, address, home, primary_signature, force_interrupt, *,
+             standalone: bool, elsewhere: bool) -> Optional[str]:
+    if kind in _UNSUPPORTED:
+        return f"it is supervised by {kind}, which this command moves only by hand"
+    if address is None:
+        return "its command line cannot be read, so the address it serves is unknown"
+    if standalone:
+        return "its profile runs its own gateway (gateway.standalone), so the machine's gateway does not serve it"
+    if elsewhere:
+        return "a plugin runs its profile elsewhere"
+    if not item.running:
+        return "it is not running, so its sign-in cannot be checked"
+    if kind in _RESPAWNED | {"scheduled-task"} and rec.get("start_time") is None:
+        return "its start time cannot be read, so this command cannot prove it would stop that process and no other"
+    if kind in _RESPAWNED and (env is None or not rec.get("cwd")):
+        return "its launch environment or working directory cannot be read, so it could not be started again"
+    if kind == "systemd" and (rec.get("unit_file_state") or "") not in sec_host.RESTORABLE_UNIT_STATES:
+        return f"{item.unit} is {rec.get('unit_file_state') or 'in an unknown state'}, which a restore could not put back"
+    if (guard := sec_host.old_unit_dropin_path(rec)) and Path(guard).exists():
+        return f"{guard} already exists"
+    turns = sec_host.running_turns(item.pid, rec.get("start_time")) if item.pid else 0
+    if not force_interrupt and turns != 0:
+        return ("its chat activity cannot be read" if turns is None else f"{turns} turn(s) are running on it") + \
+            " (let them finish, or re-run with --force-interrupt)"
+    status = sec_host.http_status(probe_host(address[0]), address[1])
+    return _signin_problem(primary_signature, sec_host, env, status, address)
+
+
+def attach(plan, host, items: list, same_home: list, *, force_interrupt: bool) -> None:
+    """Plan the secondaries of *plan* (its primary is chosen and recorded): *same_home* are the other backends
+    of this home that :func:`pick_primary` left (B1); *items* every backend found (for B2)."""
+    if not plan.rec or plan.unsupported or plan.new_host is None:
+        return
+    status = host.http_status(plan.old_probe_host, plan.old_port) if plan.rec.get("was_active") else None
+    primary = signin_signature(host, _primary_env(plan, host), status)
+    found = [_evaluate(plan, host, i, profile=launch_profile(_argv_of(i, host)) or "default", home=None,
+                       primary_signature=primary, force_interrupt=force_interrupt) for i in same_home]
+    for item in items:
+        if item.supervisor not in _NEVER_TOUCHED and (owner := _own_profile(item, host)) is not None:
+            found.append(_evaluate(plan, host, item, profile=owner[0], home=owner[1], primary_signature=primary,
+                                   force_interrupt=force_interrupt))
+    plan.secondaries = found
+    new = format_address(plan.new_host, plan.new_port)
+    held = [e for e in found if e["shape"] == "same-home" and not e["retire"]]
+    if held:
+        where = ", ".join(format_address(plan.old_host, plan.old_port) if e is None else e["address"] or "?"
+                          for e in [None, *[x for x in found if x["shape"] == "same-home"]])
+        why = "; ".join(f"profile {e['profile']}'s dashboard on {e['address']}: {e['reason']}" for e in held)
+        plan.blockers.append(f"More than one old backend serves this home ({where}), and the other one(s) cannot be "
+                             f"retired with this move ({why}). Pick one with --address HOST:PORT, or stop the "
+                             f"other one(s) first. Nothing changed.")
+    for e in found:
+        what = f"profile {e['profile']}'s dashboard on {e['address']} ({_who(e)})"
+        if e["retire"]:
+            plan.takes_over.append(f"Retires {what}: it is stopped and disabled once the move has verified; "
+                                   f"profile {e['profile']} then opens on {new} with the profile switcher.")
+        elif e["shape"] == "own-home":
+            plan.notices.append(f"Leaves {what} running: {e['reason']}.")
+
+
+def _primary_env(plan, host) -> Optional[dict]:
+    return _record(plan.item, host)[1] if plan.item is not None else None
+
+
+def _who(e: dict) -> str:
+    if e["unit"]:
+        return f"{e['supervisor']} {e['unit']}"
+    return f"pid {e['pid']}" if e["pid"] else e["supervisor"]
+
+
+def public_view(plan) -> list[dict]:
+    """The JSON ``secondaries`` list (no launcher argv or environment)."""
+    keys = ("profile", "home", "shape", "address", "supervisor", "unit", "pid", "retire", "reason")
+    return [{k: e[k] for k in keys} for e in plan.secondaries]
+
+
+def planned_unit(plan, item) -> bool:
+    """Whether *item* is a same-home secondary this plan retires (not \"another old backend\" left running)."""
+    return any(e["retire"] and e["shape"] == "same-home" and e["unit"] == item.unit and e["pid"] == item.pid
+               for e in getattr(plan, "secondaries", []))
+
+
+def token_part(plan) -> list:
+    return sorted([e["address"] or "", e["supervisor"], e["unit"] or "", e["retire"]]
+                  for e in getattr(plan, "secondaries", []))
+
+
+# --------------------------------------------------------------------------- retiring after the move
+
+
+def _gone(host, entry: dict) -> bool:
+    dial = entry["dial"]
+    return host.http_status(dial["host"], dial["port"]) is None
+
+
+def _served(host, entry: dict) -> bool:
+    return host.gateway_serves_profile(entry["profile"])
+
+
+def retire_all(run, plan) -> None:
+    """Retire every secondary the plan retires, after the primary's move verified, and print where each
+    retired profile opens now. A secondary whose stop or check fails is put back by itself and reported; the
+    verified primary is never undone for it."""
+    from hermes_cli import gateway_migrate_backends_apply as engine  # its timeouts, as the primary's verify reads them
+    host, m = run.host, run.data
+    lines: list[str] = []
+    for n, sec in enumerate(e for e in getattr(plan, "secondaries", []) if e["retire"]):
+        entry = {k: v for k, v in sec.items() if not k.startswith("_")}
+        entry.update(state="stopping", stopped=False, disabled=False, backups={},
+                     enabled_before=_enabled(entry["rec"]))
+        sec_host = _home_host(host, sec["home"] if sec["shape"] == "own-home" else None)
+        if entry["supervisor"] in _RESPAWNED:
+            entry["backups"] = _snapshot(host, n, sec)
+        m.setdefault("secondaries", []).append(entry)
+        run.save()  # recorded before its first change: --restore finds it whatever happens next
+        try:
+            _stop(run, sec_host, entry)
+            if not engine._wait(host, engine.VERIFY_SECONDS, lambda: _gone(sec_host, entry) and _served(host, entry)):
+                why = "its address still answers" if not _gone(sec_host, entry) else \
+                    f"the gateway does not serve profile {entry['profile']}"
+                raise RuntimeError(f"the check after the stop failed: {why}")
+        except Exception as exc:  # put back by itself; the verified primary stays moved
+            logger.warning("retiring profile %s's dashboard failed", entry["profile"], exc_info=True)
+            entry["error"] = str(exc)
+            print(f"  ✗ profile {entry['profile']}'s dashboard on {entry['address']} was not retired: {exc}")
+            entry["state"] = "put_back" if _put_back(sec_host, entry) is None else "put_back_failed"
+            run.save()
+            print(f"    ↩ {'put back: it answers again' if entry['state'] == 'put_back' else 'NOT put back'} "
+                  f"({_restore_step(entry)})")
+            continue
+        entry["state"] = "retired"
+        run.save()
+        print(f"  ✓ retired profile {entry['profile']}'s dashboard on {entry['address']} ({_who(entry)})")
+        lines.append(f"  Profile {entry['profile']} now opens on {m['new_address']}: pick it in the profile "
+                     f"switcher (its old address {entry['address']} is retired).")
+    if lines:
+        print("\n".join(lines))
+
+
+def _enabled(rec: dict) -> bool:
+    from hermes_cli.gateway_migrate_backends_apply import rec_enabled
+    return rec_enabled(rec)
+
+
+def _snapshot(host, n: int, sec: dict) -> dict:
+    from hermes_cli.gateway_migrate_backends_apply import _write_private
+    return {"launcher_argv": _write_private(host.home, f"secondary-{n}-launcher-argv.json", json.dumps(sec["_argv"])),
+            "launcher_env": _write_private(host.home, f"secondary-{n}-launcher-env.json", json.dumps(sec["_env"]))}
+
+
+def _stop(run, sec_host, entry: dict) -> None:
+    from hermes_cli.gateway_migrate_backends_apply import _changed_since_check
+    rec = entry["rec"]
+    if (changed := _changed_since_check(sec_host, rec)) is not None:
+        raise RuntimeError(f"it changed since the check ({changed}); it was not stopped")
+    sec_host.old_stop(rec)
+    entry["stopped"] = True
+    run.save()
+    sec_host.old_disable(rec)
+    entry["disabled"] = True
+    run.save()
+    if (dropin := sec_host.old_unit_dropin_path(rec)) is not None:
+        entry["dropin"] = dropin
+        run.save()
+        sec_host.write_old_unit_dropin(dropin)
+
+
+def _snapshot_of(entry: dict, key: str):
+    path = (entry.get("backups") or {}).get(key)
+    if not path:
+        return None
+    with contextlib.suppress(OSError, ValueError):
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    return None
+
+
+def _put_back(sec_host, entry: dict) -> Optional[str]:
+    """Bring one retired secondary back in its recorded shape and check it answers; None when it does, else
+    why not. Its restart guard goes, it is enabled again when it was, then started."""
+    from hermes_cli import gateway_migrate_backends_apply as engine
+    rec = entry["rec"]
+    try:
+        if entry.get("dropin"):
+            sec_host.remove_old_unit_dropin(entry["dropin"])
+        if entry.get("disabled") and entry.get("enabled_before"):
+            sec_host.old_enable(rec)
+        if entry.get("stopped") or entry.get("state") in ("stopping", "retired"):
+            if not (entry["supervisor"] in _RESPAWNED and sec_host.same_process(rec.get("pid"), rec.get("start_time"))):
+                sec_host.old_start(rec, _snapshot_of(entry, "launcher_env"), _snapshot_of(entry, "launcher_argv"))
+    except Exception as exc:
+        logger.warning("putting back profile %s's dashboard failed", entry.get("profile"), exc_info=True)
+        return str(exc)
+    dial = entry["dial"]
+
+    def answers() -> bool:
+        status = sec_host.http_status(dial["host"], dial["port"])
+        return status is not None and status.get("health") != "missing"
+
+    return None if engine._wait(sec_host, engine.ROLLBACK_VERIFY_SECONDS, answers) else f"{entry['address']} does not answer"
+
+
+def _restore_step(entry: dict) -> str:
+    rec = entry["rec"]
+    if entry["supervisor"] == "systemd" and rec.get("unit"):
+        user = " --user" if rec.get("scope") == "user" else ""
+        drop = f"rm -f {entry['dropin']} && systemctl{user} daemon-reload && " if entry.get("dropin") else ""
+        enable = "enable --now" if entry.get("enabled_before") else "start"
+        return f"{drop}systemctl{user} {enable} {rec['unit']}"
+    if entry["supervisor"] == "launchd" and rec.get("unit_path"):
+        return f"mv {rec['unit_path']}.disabled {rec['unit_path']}; launchctl enable {rec['scope']}/{rec['unit']}; " \
+               f"launchctl bootstrap {rec['scope']} {rec['unit_path']}"
+    return f"start profile {entry['profile']}'s dashboard again the way it was started (it served {entry['address']})"
+
+
+def restore_all(host, run, code: int) -> int:
+    """``--restore``: once the primary is back (*code* 0), bring back every secondary the move retired, each
+    in its recorded shape, and report each. Exit 5 when one does not come back (its step is printed)."""
+    from hermes_cli.gateway_migrate_backends_apply import EXIT_OK, EXIT_ROLLBACK_INCOMPLETE
+    entries = [e for e in run.data.get("secondaries") or [] if e.get("state") in ("stopping", "retired")]
+    if not entries:
+        return code
+    if code != EXIT_OK:
+        print("  The retired profile dashboards stay down until the primary is back; then run, for each:")
+        for e in entries:
+            print(f"    • {_restore_step(e)}")
+        return code
+    failed = False
+    for entry in entries:
+        sec_host = _home_host(host, entry["home"] if entry["shape"] == "own-home" else None)
+        why = _put_back(sec_host, entry)
+        entry["state"] = "restored" if why is None else "restore_failed"
+        run.save()
+        if why is None:
+            print(f"  ✓ profile {entry['profile']}'s dashboard answers on {entry['address']} again ({_who(entry)})")
+            continue
+        failed = True
+        print(f"  ✗ profile {entry['profile']}'s dashboard did not come back ({why}). By hand: {_restore_step(entry)}")
+    return EXIT_ROLLBACK_INCOMPLETE if failed else code
+
+
+def owner_restore_hint(host) -> Optional[str]:
+    """For a profile home with no record of its own whose dashboard the default profile's move retired: the
+    command that brings it back, else None."""
+    from hermes_cli.gateway_migrate_backends_apply import read_manifest
+    from hermes_cli.dashboard_procs import _normalized_home_for_compare
+    home = Path(host.home)
+    if home.parent.name != "profiles":
+        return None
+    root = home.parent.parent
+    m = read_manifest(root) or {}
+    mine = _normalized_home_for_compare(str(home))
+    if not any(_normalized_home_for_compare(str(e.get("home") or "")) == mine and e.get("state") == "retired"
+               for e in m.get("secondaries") or []):
+        return None
+    return (f"  This profile's dashboard was retired by the default profile's move; bring it back (with that move) "
+            f"with: {hermes_command(str(root), powershell=host.os_family() == 'win32')} gateway migrate --backends --restore")

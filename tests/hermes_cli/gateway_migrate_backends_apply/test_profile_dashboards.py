@@ -1,0 +1,349 @@
+"""A machine running a separate dashboard per profile: one ``--apply`` from the default profile moves its
+dashboard as before and retires the other profiles' dashboards once the move verified; ``--restore`` brings
+every one back.
+
+- B1 ("same home"): ``hermes -p work dashboard --port 9201`` without ``--isolated`` routes to the machine
+  home (its process runs ``-p default dashboard ... --open-profile work``), so two backends serve one home.
+- B2 ("own home"): ``hermes -p work dashboard --isolated`` serves ``<root>/profiles/work``.
+
+The fake host extends the engine tests' one (a systemd user unit on 0.0.0.0:9119, signed in with basic auth)
+with more dashboard units; config.yaml, .env, the manifest and the drop-ins are real files.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from hermes_cli import gateway_migrate_backends_apply as engine
+from hermes_cli.gateway_migrate_backends import BackendItem
+from tests.hermes_cli.test_gateway_migrate_backends_apply import (
+    _BACKEND_PID, _PASSWORD, FakeHost, _args, _config_files, _plan,
+)
+
+_WORK_PID = 6161
+_SAME_ENV = {"PATH": "/usr/bin", "HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "spike",
+             "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": _PASSWORD}
+_SIGNED_IN = {"ok": True, "auth_required": True, "auth_providers": ["basic"]}
+
+
+class ProfilesHost(FakeHost):
+    """The default profile's dashboard (FakeHost's unit) plus one dashboard unit per entry of ``others``."""
+
+    def __init__(self, home, **kw):
+        super().__init__(home, **kw)
+        self.others: dict[str, dict] = {}
+        self.serves: set[str] = {"default"}  # the profiles the gateway serves once it runs
+
+    def add(self, unit, *, pid, port, home, argv_extra=(), bind="0.0.0.0", env=None, auth=None):
+        argv = ["/venv/bin/python", "-m", "hermes_cli.main", *argv_extra, "--host", bind, "--port", str(port)]
+        self.others[unit] = {"pid": pid, "port": port, "home": Path(home), "argv": argv, "bind": bind,
+                             "env": dict(env or _SAME_ENV), "auth": dict(auth or _SIGNED_IN),
+                             "active": True, "enabled": True}
+        return self.others[unit]
+
+    def for_home(self, home):
+        view = copy.copy(self)  # shares every recorded state (others, calls, old, gw); its own home
+        view.home = Path(home)
+        return view
+
+    def gateway_serves_profile(self, name):
+        return self.gw["active"] and name in self.serves
+
+    def _by_pid(self, pid):
+        return next((o for o in self.others.values() if o["pid"] == pid), None)
+
+    def backends(self):
+        items = super().backends()
+        for unit, o in self.others.items():
+            if o["active"] or o["enabled"]:
+                items.append(BackendItem(
+                    supervisor="systemd", running=o["active"], pid=o["pid"] if o["active"] else None,
+                    argv=list(o["argv"]), unit=unit, scope="user", unit_path=f"/home/u/.config/systemd/user/{unit}",
+                    state="enabled" if o["enabled"] else "disabled", hermes_home=str(o["home"]),
+                    this_home=o["home"] == Path(self.home)))
+        return items
+
+    def unit_props(self, unit, scope):
+        if (o := self.others.get(unit)) is None:
+            return super().unit_props(unit, scope)
+        return {"UnitFileState": "enabled" if o["enabled"] else "disabled",
+                "ActiveState": "active" if o["active"] else "inactive", "ControlGroup": f"/fake/{unit}"}
+
+    def process_env(self, pid):
+        return dict(o["env"]) if (o := self._by_pid(pid)) else super().process_env(pid)
+
+    def same_process(self, pid, start_time):
+        o = self._by_pid(pid)
+        return bool(o["active"]) if o else super().same_process(pid, start_time)
+
+    def old_stop(self, rec):
+        if (o := self.others.get(rec.get("unit"))) is None:
+            return super().old_stop(rec)
+        self._change(f"stop:{rec['unit']}")
+        o["active"] = False
+
+    def old_disable(self, rec):
+        if (o := self.others.get(rec.get("unit"))) is None:
+            return super().old_disable(rec)
+        self._change(f"disable:{rec['unit']}")
+        o["enabled"] = False
+
+    def old_enable(self, rec):
+        if (o := self.others.get(rec.get("unit"))) is None:
+            return super().old_enable(rec)
+        self._change(f"enable:{rec['unit']}")
+        o["enabled"] = True
+
+    def old_start(self, rec, launcher_env, argv=None):
+        if (o := self.others.get(rec.get("unit"))) is None:
+            return super().old_start(rec, launcher_env, argv)
+        self._change(f"start:{rec['unit']}")
+        o["active"] = True
+        return None
+
+    def old_unit_active(self, rec):
+        o = self.others.get(rec.get("unit"))
+        return o["active"] if o else super().old_unit_active(rec)
+
+    def http_status(self, host, port):
+        o = next((o for o in self.others.values() if o["port"] == port), None)
+        if o is None:
+            return super().http_status(host, port)
+        self.probes.append((host, port))
+        return dict(o["auth"]) if o["active"] else None
+
+
+def _work_home(home) -> Path:
+    work = home / "profiles" / "work"
+    work.mkdir(parents=True)
+    (work / "config.yaml").write_text("model:\n  default: fake-model\n", encoding="utf-8")
+    (work / ".env").write_text("OPENAI_API_KEY=sk-work\n", encoding="utf-8")
+    os.chmod(work / ".env", 0o600)
+    return work
+
+
+def _b2(home, **kw) -> ProfilesHost:
+    host = ProfilesHost(home)
+    host.add("hermes-dashboard-work.service", pid=_WORK_PID, port=9300, home=_work_home(home),
+             argv_extra=("-p", "work", "dashboard", "--isolated"), **kw)
+    host.serves.add("work")
+    return host
+
+
+def _b1(home, **kw) -> ProfilesHost:
+    host = ProfilesHost(home)
+    host.add("hermes-dashboard-work.service", pid=_WORK_PID, port=9201, home=home,
+             argv_extra=("-p", "default", "dashboard", "--open-profile", "work"), **kw)
+    host.serves.add("work")
+    return host
+
+
+def _apply(host, capsys, **kw):
+    code = engine.cmd_apply(host, _args(**kw))
+    return code, capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- B2: own home
+
+
+def test_b2_the_plan_names_the_profile_dashboard_it_retires(home, capsys):
+    code, out = _plan(_b2(home), capsys)
+
+    assert code == engine.EXIT_OK, out["plan"]["blockers"]
+    plan = out["plan"]
+    assert any("profile work" in t and "0.0.0.0:9300" in t and "0.0.0.0:9119" in t for t in plan["takes_over"])
+    (entry,) = plan["secondaries"]
+    assert entry["profile"] == "work" and entry["shape"] == "own-home" and entry["retire"] is True
+    assert entry["address"] == "0.0.0.0:9300" and entry["unit"] == "hermes-dashboard-work.service"
+    assert _PASSWORD not in json.dumps(out)
+
+
+def test_b2_one_apply_moves_the_primary_then_retires_the_profile_dashboard(home, capsys):
+    host = _b2(home)
+
+    code, out = _apply(host, capsys)
+
+    assert code == engine.EXIT_OK, out
+    work = host.others["hermes-dashboard-work.service"]
+    assert work == {**work, "active": False, "enabled": False}
+    # Retired only after the primary verified: the primary's stop and the gateway's start come first.
+    assert host.calls.index("gateway_start") < host.calls.index("stop:hermes-dashboard-work.service")
+    m = engine.read_manifest(home)
+    assert m["state"] == "done" and [e["state"] for e in m["secondaries"]] == ["retired"]
+    assert "Profile work now opens on 0.0.0.0:9119" in out and "profile switcher" in out
+    dropin = Path(m["secondaries"][0]["dropin"])
+    assert dropin.is_file() and "RestartPreventExitStatus=78" in dropin.read_text()
+
+
+def test_b2_a_profile_dashboard_with_another_sign_in_is_left_running_and_the_primary_moves(home, capsys):
+    host = _b2(home, env={**_SAME_ENV, "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": "another-password-9f"})
+
+    code, out = _plan(host, capsys)
+    assert code == engine.EXIT_OK
+    (entry,) = out["plan"]["secondaries"]
+    assert entry["retire"] is False and "sign-in settings differ" in entry["reason"]
+    assert any("Leaves profile work's dashboard on 0.0.0.0:9300" in n and "sign-in" in n
+               for n in out["plan"]["notices"])
+    assert not any("profile work" in t for t in out["plan"]["takes_over"])
+    assert "another-password-9f" not in json.dumps(out)
+
+    code, text = _apply(host, capsys)
+    assert code == engine.EXIT_OK, text
+    assert host.others["hermes-dashboard-work.service"]["active"] is True
+    assert not any("work" in c for c in host.calls)
+    assert "sign-in settings differ" in text
+
+
+def test_b2_a_local_only_dashboard_without_sign_in_is_retired_whatever_its_settings(home, capsys):
+    host = _b2(home, bind="127.0.0.1", env={"PATH": "/usr/bin"}, auth={"ok": True, "auth_required": False})
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_OK and out["plan"]["secondaries"][0]["retire"] is True
+
+
+def test_b2_a_failed_check_puts_the_profile_dashboard_back_and_keeps_the_primary_moved(home, capsys):
+    host = _b2(home)
+    host.serves.discard("work")  # the gateway does not pick the profile up
+
+    code, out = _apply(host, capsys)
+
+    assert code == engine.EXIT_OK, out
+    work = host.others["hermes-dashboard-work.service"]
+    assert work["active"] is True and work["enabled"] is True
+    m = engine.read_manifest(home)
+    assert m["state"] == "done" and m["secondaries"][0]["state"] == "put_back"
+    assert not Path(m["secondaries"][0]["dropin"]).exists()
+    assert "does not serve profile work" in out and "put back" in out
+    assert host.gw["active"] and not host.old["active"]  # the verified primary stays moved
+
+
+def test_b2_a_primary_that_rolls_back_touches_no_profile_dashboard(home, capsys):
+    host = _b2(home)
+    host.gateway_lies = True  # the primary's verify fails
+
+    code, _out = _apply(host, capsys)
+
+    assert code == engine.EXIT_ROLLED_BACK
+    assert not any("work" in c for c in host.calls)
+    assert "secondaries" not in engine.read_manifest(home)
+
+
+def test_b2_restore_brings_back_the_primary_and_the_profile_dashboard(home, capsys):
+    host = _b2(home)
+    before = _config_files(home)
+    assert _apply(host, capsys)[0] == engine.EXIT_OK
+
+    code = engine.restore(host, yes=True)
+
+    out = capsys.readouterr().out
+    assert code == engine.EXIT_OK, out
+    assert host.old == {"enabled": True, "active": True} and _config_files(home) == before
+    work = host.others["hermes-dashboard-work.service"]
+    assert work["active"] is True and work["enabled"] is True
+    m = engine.read_manifest(home)
+    assert m["state"] == "restored" and m["secondaries"][0]["state"] == "restored"
+    assert not Path(m["secondaries"][0]["dropin"]).exists()
+    assert "profile work's dashboard answers on 0.0.0.0:9300 again" in out
+
+
+def test_b2_restore_from_the_profiles_own_home_names_the_owners_command(home, capsys):
+    host = _b2(home)
+    assert _apply(host, capsys)[0] == engine.EXIT_OK
+
+    code = engine.restore(host.for_home(home / "profiles" / "work"), yes=True)
+
+    out = capsys.readouterr().out
+    assert code == engine.EXIT_BLOCKED
+    assert "hermes -p default gateway migrate --backends --restore" in out
+
+
+def test_a_standalone_profile_keeps_its_dashboard(home, capsys):
+    host = _b2(home)
+    with open(home / "profiles" / "work" / "config.yaml", "a", encoding="utf-8") as fh:
+        fh.write("gateway:\n  standalone: true\n")
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_OK and out["plan"]["secondaries"][0]["retire"] is False
+    assert "standalone" in out["plan"]["secondaries"][0]["reason"]
+
+
+# --------------------------------------------------------------------------- B1: same home
+
+
+def test_b1_the_default_profiles_dashboard_is_the_primary_and_the_other_retires(home, capsys):
+    code, out = _plan(_b1(home), capsys)
+
+    assert code == engine.EXIT_OK, out["plan"]["blockers"]
+    plan = out["plan"]
+    assert plan["old_address"] == "0.0.0.0:9119" and plan["old_backend"]["unit"] == "hermes-dashboard.service"
+    (entry,) = plan["secondaries"]
+    assert entry["shape"] == "same-home" and entry["profile"] == "work" and entry["retire"] is True
+    assert any("profile work" in t and "0.0.0.0:9201" in t for t in plan["takes_over"])
+
+
+def test_b1_apply_and_restore(home, capsys):
+    host = _b1(home)
+
+    code, out = _apply(host, capsys)
+    assert code == engine.EXIT_OK, out
+    assert host.others["hermes-dashboard-work.service"]["active"] is False
+    assert "Profile work now opens on 0.0.0.0:9119" in out
+
+    assert engine.restore(host, yes=True) == engine.EXIT_OK
+    assert host.others["hermes-dashboard-work.service"]["active"] is True and host.old["active"]
+
+
+def test_b1_a_same_home_dashboard_that_cannot_be_retired_blocks_and_nothing_moves(home, capsys):
+    host = _b1(home, env={**_SAME_ENV, "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": "another-password-9f"})
+    before = _config_files(home)
+
+    code, out = _apply(host, capsys)
+
+    assert code == engine.EXIT_BLOCKED
+    assert "More than one old backend serves this home" in out and "sign-in settings differ" in out
+    assert host.calls == [] and _config_files(home) == before
+    assert not engine.manifest_path(home).exists()
+
+
+@pytest.mark.parametrize("bind", ["0.0.0.0", "127.0.0.1"])
+def test_b1_two_default_profile_dashboards_keep_the_existing_blocker(home, capsys, bind):
+    host = ProfilesHost(home)
+    host.add("hermes-dashboard-2.service", pid=_WORK_PID, port=9201, home=home, argv_extra=("dashboard",), bind=bind)
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_BLOCKED and "secondaries" not in out["plan"]
+    assert any(b.startswith("More than one old backend serves this home") and "--address" in b
+               for b in out["plan"]["blockers"])
+
+
+def test_b1_when_every_launch_names_a_profile_the_only_non_loopback_one_is_the_primary(home, capsys):
+    host = ProfilesHost(home, host="127.0.0.1")
+    host.argv = [*host.argv[:3], "-p", "default", "dashboard", "--open-profile", "home", "--host", "127.0.0.1",
+                 "--port", "9119"]
+    host.add("hermes-dashboard-work.service", pid=_WORK_PID, port=9201, home=home,
+             argv_extra=("-p", "default", "dashboard", "--open-profile", "work"))
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_OK, out["plan"]["blockers"]
+    assert out["plan"]["old_address"] == "0.0.0.0:9201"
+    assert out["plan"]["secondaries"][0]["address"] == "127.0.0.1:9119"
+
+
+# --------------------------------------------------------------------------- unchanged
+
+
+def test_a_single_backend_plan_has_no_secondaries_key_and_the_same_token(home, capsys):
+    code, out = _plan(FakeHost(home), capsys)
+
+    assert code == engine.EXIT_OK and "secondaries" not in out["plan"]
+    assert out["expect_token"] == engine.plan_token(engine.build_plan(FakeHost(home)))
+    assert _BACKEND_PID == out["plan"]["old_backend"]["pid"]

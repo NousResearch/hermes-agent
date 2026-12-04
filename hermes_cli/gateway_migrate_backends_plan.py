@@ -100,6 +100,9 @@ class BackendPlan:
     legacy_units: list[dict] = field(default_factory=list)  # pre-rename hermes.service units the move replaces
     unsupported: list[tuple[Optional[BackendItem], str, list[str]]] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
+    # Other profiles' dashboards the move retires once it verified (gateway_migrate_backends_secondary).
+    secondaries: list[dict] = field(default_factory=list)
+    same_home: list[BackendItem] = field(default_factory=list)  # other backends of this home, beside the primary
 
     @property
     def nothing_to_do(self) -> bool:
@@ -181,7 +184,13 @@ class BackendPlan:
                             for i, t, s in self.unsupported],
             "notices": list(self.notices), "nothing_to_do": self.nothing_to_do,
             "steps": self.step_titles() if self.shows_steps else [],
+            **({"secondaries": _secondary().public_view(self)} if self.secondaries else {}),
         }
+
+
+def _secondary():
+    from hermes_cli import gateway_migrate_backends_secondary as secondary
+    return secondary
 
 
 def probe_host(bind: str) -> str:
@@ -683,6 +692,9 @@ def _select(plan: BackendPlan, items: list[BackendItem], address, host) -> None:
         if not mine:
             plan.blockers.append(f"No old backend of this home listens on {format_address(*address)}; "
                                  f"found: {', '.join(found) or 'none'}.")
+    if len(mine) > 1 and address is None and (picked := _secondary().pick_primary(mine, host)) is not None and \
+            _supervisor_kind(picked[0], host) not in _UNSUPPORTED:
+        mine, plan.same_home = [picked[0]], picked[1]  # one profile's dashboard each: the others retire with it
     if len(mine) > 1:
         where = ", ".join(_address_text(_address_of(i, host)) for i in mine)
         hint = "Pick one with --address HOST:PORT." if address is None else "The supplied address is not unique."
@@ -1281,7 +1293,8 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
     if problem := host.config_problem():
         plan.blockers.append(f"{problem}: fix it and re-run the dry run. Nothing changed.")
         return plan
-    _select(plan, host.backends(), address, host)
+    items = host.backends()
+    _select(plan, items, address, host)
     if plan.powershell and not (plan.candidates or plan.unsupported or plan.blockers) and (
             hidden := host.windows_hidden_backend()):
         plan.blockers.append(hidden)  # an elevated or other-session backend: the scan cannot read it
@@ -1334,6 +1347,7 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         plan.blockers.append(f"This command runs inside {plan.rec['unit']} itself, so stopping that unit would end "
                              f"the run. Run it from a terminal that is not part of that unit, or re-run with "
                              f"--detach.")
+    _secondary().attach(plan, host, items, plan.same_home, force_interrupt=force_interrupt)
     return plan
 
 

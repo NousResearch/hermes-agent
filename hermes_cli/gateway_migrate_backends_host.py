@@ -439,6 +439,21 @@ class SystemHost:
                 item.supervisor = "manual"
                 item.this_home = True
 
+    def for_home(self, home: Path) -> SystemHost:
+        """The same machine, for another Hermes home (a profile whose dashboard the move retires)."""
+        return type(self)(Path(home))
+
+    def gateway_serves_profile(self, name: str) -> bool:
+        """Whether this home's live gateway serves profile *name* (its host record's roster, the reader
+        :meth:`gateway_owner` uses)."""
+        from hermes_cli import gateway as gw
+        try:
+            served = gw.host_multiplexer_serving(name)
+        except Exception:  # an unreadable host record: not proven
+            logger.debug("host gateway roster could not be read", exc_info=True)
+            return False
+        return served is not None and (self.gateway_pid() in (None, served.pid))
+
     def os_family(self) -> str:
         from hermes_platform.host.facts import os_family
         return os_family()

@@ -610,6 +610,9 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
     print({"launchd": _LAUNCHD_NOTE, "windows": _WINDOWS_NOTE}.get(run.data["gateway"].get("kind") or "")
           or _linger_note(linger))
     from hermes_cli.gateway_migrate_backends_plan import hermes_command
+    if plan.secondaries:
+        from hermes_cli.gateway_migrate_backends_secondary import retire_all
+        retire_all(run, plan)
     print("  Sign in again once in each browser/app (new cookies). Undo with: "
           f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore")
     return EXIT_OK
@@ -1430,10 +1433,13 @@ def _restore_refused(host, m: dict, detached: bool) -> Optional[int]:
 
 
 def restore(host, *, yes: bool, detached: bool = False) -> int:
+    from hermes_cli import gateway_migrate_backends_secondary as secondary
     m = read_manifest(host.home)
     if m is None or m.get("state") != "done":
         state = "no migration recorded" if m is None else f"the last run is {m.get('state')!r}, not 'done'"
         print(f"✗ Nothing to restore: {state} ({manifest_path(host.home)}).")
+        if m is None and (hint := secondary.owner_restore_hint(host)):
+            print(hint)
         if detached:
             record_refusal(host, mode="restore", reason=f"nothing to restore: {state}", exit_code=EXIT_BLOCKED)
         return EXIT_BLOCKED
@@ -1455,7 +1461,7 @@ def restore(host, *, yes: bool, detached: bool = False) -> int:
     run = Run(host, m)
     run.save()
     print(f"↩ Restoring the old backend recorded in {manifest_path(host.home)}...")
-    code = rollback(host, run, reason="restore requested", final_state="restored")
+    code = secondary.restore_all(host, run, rollback(host, run, reason="restore requested", final_state="restored"))
     if code == EXIT_OK:
         print("✓ Restored.")
     return code
@@ -1619,6 +1625,9 @@ def plan_token(plan: BackendPlan) -> Optional[str]:
                 "supervisor": rec.get("supervisor"), "unit": rec.get("unit") if managed else None,
                 "scope": rec.get("scope") if managed else None, "pid": None if managed else rec.get("pid"),
                 "start_time": None if managed else rec.get("start_time")}
+    if plan.secondaries:  # only then: a home with one old backend keeps its token
+        from hermes_cli.gateway_migrate_backends_secondary import token_part
+        identity["secondaries"] = token_part(plan)
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()[:32]
 
 
@@ -1668,6 +1677,7 @@ def _gateway_service_blockers(host, plan: BackendPlan) -> None:
 
 def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -> None:
     """Refusals the apply path adds to the plan before anything changes (shown by the dry run too)."""
+    from hermes_cli import gateway_migrate_backends_secondary as secondary
     from hermes_cli.gateway_migrate_backends_plan import _NEVER_TOUCHED, _for_this_home
     rec, item = plan.rec, plan.item
     if (non_file := _non_file_config_backend()) is not None:
@@ -1691,7 +1701,8 @@ def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -
               if i.supervisor not in _NEVER_TOUCHED and _for_this_home(i, host)
               # a launchd job is listed only while it is loaded: idle or not, launchd may start it
               and (i.running or (i.state or "") in _BOOT_STATES or i.supervisor == "launchd")
-              and not (i.pid == item.pid and i.unit == item.unit and i.supervisor == item.supervisor)]
+              and not (i.pid == item.pid and i.unit == item.unit and i.supervisor == item.supervisor)
+              and not secondary.planned_unit(plan, i)]  # retired with the move, once it verified
     for other in others:
         what = f"{other.supervisor} {other.unit or ''}".strip() + (f" (pid {other.pid})" if other.pid else "")
         plan.blockers.append(f"Another old backend also serves this home: {what}. Moving one would leave it "

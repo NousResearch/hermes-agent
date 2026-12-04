@@ -205,6 +205,32 @@ def test_new_sessions_send_the_profiles_current_prefill(tmp_path):
         assert results[name]['prefill'] == ['PREFILL_EDITED_Q', 'PREFILL_EDITED_A'], (name, results)
 
 
+def test_construct_inputs_use_the_sessions_channel_fallback_chain(tmp_path):
+    """An ordinary managed session gets what the in-process turn gets: the chain its own chat's
+    ``channel_overrides.fallback_providers`` resolves to. Without a session source, the profile chain.
+    Config-only and safe sessions never consult the profile's channel config."""
+    from gateway.session_local import _bypass_policy
+    from gateway.session_policy import build_policy
+    from gateway.session_worker_construct import construct_inputs
+    profile = [{'provider': 'custom', 'model': 'profile'}]
+    channel = [{'provider': 'custom', 'model': 'channel'}]
+    sources = []
+    runner = SimpleNamespace(config=None, _prefill_messages=None, _refresh_fallback_model=lambda: profile,
+                             _fallback_chain_for=lambda source: sources.append(source) or channel,
+                             _get_system_prompt_for_channel=lambda *a, **k: None)
+    authority = SimpleNamespace(runner=runner, profile_id=str(tmp_path))
+    launch = {'cwd': str(tmp_path), 'model': 'm', 'provider': 'custom', 'base_url': 'http://127.0.0.1:9/v1'}
+    ordinary = build_policy(launch, {})
+    source = SimpleNamespace(chat_id='capped@g.us')
+    assert construct_inputs(authority, ordinary, 'c', source)['fallback_model'] == channel
+    assert sources == [source]
+    assert construct_inputs(authority, ordinary, 'c')['fallback_model'] == profile
+    for bypass in ({'ignore_user_config': True}, {'safe_mode': True}):
+        policy = _bypass_policy({**launch, **bypass}, private_secrets={})
+        assert construct_inputs(authority, policy, 'c', source)['fallback_model'] is None
+    assert sources == [source]
+
+
 def test_construct_inputs_follow_the_session_mode(tmp_path, monkeypatch):
     """Ordinary: the owner's per-turn profile refresh, configured prompt and the session's own prefill
     (none configured here; never the runner's daemon-start copy); config-only:

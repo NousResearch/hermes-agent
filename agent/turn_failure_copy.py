@@ -234,6 +234,9 @@ _NONRETRYABLE_COPY: dict[str, str] = {
         "Model '{model}' isn't available on {label}. Pick a different model with /model "
         "(or `hermes model` in a terminal).{prefix_hint}"
     ),
+    FailoverReason.upstream_unavailable.value: (
+        "{label} has no upstream serving '{model}' right now. Try again later or switch providers with /model."
+    ),
     FailoverReason.format_error.value: (
         "{label} rejected this request as malformed, so the model didn't answer. Start a clean "
         "session with /new or switch models with /model; if it keeps happening, run `hermes doctor`."
@@ -626,6 +629,7 @@ _NONRETRYABLE_LABELS = {
     FailoverReason.reasoning_configuration: "Reasoning configuration rejected; configure an available reasoning effort",
     FailoverReason.content_policy_blocked: "The provider's safety filter refused this request",
     FailoverReason.upstream_blocked: "A firewall/CDN in front of the provider blocked this request",
+    FailoverReason.upstream_unavailable: "The provider has no upstream serving this model right now",
     FailoverReason.region_blocked: "The provider does not serve requests from your region",
     FailoverReason.guardrail_blocked: "The provider's prompt-injection guardrail rejected this request",
     FailoverReason.ssl_cert_verification: "The provider's security certificate could not be verified",

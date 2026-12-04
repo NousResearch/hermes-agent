@@ -76,12 +76,14 @@ _SERVING = "⚠ install out of sync (pnpm: not installed or outdated)\nServing a
 
 
 def _slot_run(tmp_path, status_rc: int, status_text: str = _SERVING, answers: bool | int = True,
-              port_free_on: int = 0, env: dict | None = None) -> tuple[int, int, list[str], str]:
+              port_free_on: int = 0, env: dict | None = None,
+              foreground: bool = False) -> tuple[int, int, list[str], str]:
     """The shipped run/finish scripts with the slot already decided ``webapp``, a stand-in ``hermes``
     (``webapp --status`` prints *status_text* and exits *status_rc*), non-root, no s6, and a stand-in
     Python whose helper says the address *answers* HTTP (an int: from that check on) and that the port
-    is free from check *port_free_on* on (0: never); every other helper step fails. Each stand-in call
-    is one line of the returned trace (``py ...`` for the helper)."""
+    is free from check *port_free_on* on (0: never); every other helper step fails. *foreground* is
+    the answer to "does the container's command run the gateway outside s6". Each stand-in call is one
+    line of the returned trace (``py ...`` for the helper, ``s6-svstat``/``s6-svc`` for the s6 tools)."""
     if shutil.which("sh") is None:
         pytest.skip("requires a POSIX sh to exercise the shipped s6 script")
     mark, trace = tmp_path / "serve", tmp_path / "trace"
@@ -95,7 +97,10 @@ def _slot_run(tmp_path, status_rc: int, status_text: str = _SERVING, answers: bo
                                  f'printf "%s\\n" "$STATUS_TEXT"; exit {status_rc}',
                        "py": f'echo "py $*" >> "$TRACE"; nth() {{ {nth}; }}; case " $* " in '
                              f'*" serving "*) nth serving {serves_on}; exit $?;; '
-                             f'*" port-free "*) nth port-free {port_free_on}; exit $?;; esac; exit 1'}.items():
+                             f'*" port-free "*) nth port-free {port_free_on}; exit $?;; '
+                             f'*container_boot*) exit {0 if foreground else 1};; esac; exit 1',
+                       "s6-svstat": 'echo "s6-svstat $*" >> "$TRACE"; echo true',
+                       "s6-svc": 'echo "s6-svc $*" >> "$TRACE"'}.items():
         (bins / name).write_text("#!/bin/sh\n" + body + "\n")
         (bins / name).chmod(0o755)
     env = {"PATH": f"{bins}:/usr/bin:/bin", "TRACE": str(trace), "HOME": str(tmp_path),
@@ -103,7 +108,8 @@ def _slot_run(tmp_path, status_rc: int, status_text: str = _SERVING, answers: bo
 
     def run(name, *args):
         text = (FINISH.parent / name).read_text().replace("/opt/data", str(tmp_path)).replace(
-            "/run/hermes-dashboard/serve", str(mark)).replace("/opt/hermes/.venv/bin/python", str(bins / "py"))
+            "/run/hermes-dashboard/serve", str(mark)).replace("/opt/hermes/.venv/bin/python", str(bins / "py")).replace(
+            "/command/", f"{bins}/")
         return subprocess.run(["sh", "-c", text, name, *args], env=env, capture_output=True, text=True,
                               timeout=30, check=False)
     ran = run("run")
@@ -168,3 +174,71 @@ def test_fallback_runs_15_port_checks_and_keeps_a_success_on_the_last(tmp_path, 
     assert sum(c.startswith("py ") and " port-free " in c for c in calls) == 15
     assert ("is still in use" in err) is warns
     assert any(c.startswith("dashboard ") for c in calls)
+
+
+def _helper_calls(calls, step):
+    return [c for c in calls if c.startswith("py ") and f" {step} " in c + " "]
+
+
+def _s6_calls(calls):
+    return [c for c in calls if c.startswith(("s6-svstat ", "s6-svc "))]
+
+
+def test_supervised_fallback_still_restarts_the_gateway_slot(tmp_path):
+    """The slot the dashboard slot may restart: after the wait it drops the overlay, restarts
+    ``gateway-default`` so the gateway lets go of the address, and waits for the port."""
+    _rc, _finish_rc, calls, _err = _slot_run(tmp_path, status_rc=1, port_free_on=1)
+    assert len(_helper_calls(calls, "start-gateway")) == 1 and len(_helper_calls(calls, "remove")) == 1
+    assert [c.split()[:2] for c in _s6_calls(calls)] == [["s6-svstat", "-o"], ["s6-svc", "-r"]]
+    assert any(c.startswith("dashboard ") for c in calls)
+
+
+def test_foreground_gateway_that_serves_parks_the_slot_without_a_slot_start(tmp_path):
+    """`gateway run --no-supervise` is the container's command, outside s6: it reads the overlay
+    like a supervised gateway and serves the Webapp, and the slot starts no gateway slot beside it
+    (so it leaves no slot-started marker either)."""
+    rc, finish_rc, calls, err = _slot_run(tmp_path, status_rc=0, foreground=True)
+    assert (rc, finish_rc) == (0, 125)
+    assert not _helper_calls(calls, "start-gateway") and not _s6_calls(calls)
+    assert not any(c.startswith("dashboard ") for c in calls)
+    assert "[dashboard] Serving at " in err
+
+
+def test_foreground_gateway_that_never_binds_falls_back_without_a_restart(tmp_path):
+    """Not serving after the wait and nothing holds the address (the Webapp is unavailable in that
+    gateway): the old dashboard takes it. There is no slot to restart and no port to wait for."""
+    rc, finish_rc, calls, err = _slot_run(tmp_path, status_rc=1, foreground=True, port_free_on=1)
+    assert (rc, finish_rc) == (0, 0)
+    assert any(c.startswith("dashboard ") for c in calls)
+    assert not _s6_calls(calls) and not _helper_calls(calls, "start-gateway")
+    assert len(_helper_calls(calls, "port-free")) == 1 and len(_helper_calls(calls, "remove")) == 1
+    assert calls.count("webapp --status") == 30
+    assert "starting `hermes dashboard` as before" in err
+    assert (tmp_path / "serve").read_text() == "dashboard\n"
+
+
+def test_foreground_gateway_that_holds_the_address_is_waited_for(tmp_path):
+    """The foreground gateway bound the address and still answers 503 after the wait (a slow
+    start): `hermes dashboard` could not bind it and the slot cannot restart the container's
+    command, so it starts nothing, keeps the overlay, says so once per wait, and parks when the
+    Webapp serves."""
+    rc, finish_rc, calls, err = _slot_run(tmp_path, status_rc=0, foreground=True, answers=75, port_free_on=0)
+    assert (rc, finish_rc) == (0, 125)
+    assert not any(c.startswith("dashboard ") for c in calls)
+    assert not _helper_calls(calls, "remove") and not _s6_calls(calls)
+    assert (tmp_path / "serve").read_text() == "webapp\n"
+    assert calls.count("webapp --status") == 75 and len(_helper_calls(calls, "port-free")) == 2
+    assert err.count("still waiting") == 2  # one line per 30-check wait, not per check
+    assert "the container's command" in err and "[dashboard] Serving at " in err
+
+
+def test_foreground_gateway_that_lets_go_of_the_address_falls_back(tmp_path):
+    """Held after the first wait, free after the second (the Webapp listener went away): the old
+    dashboard starts then, as when nothing ever held the address."""
+    rc, finish_rc, calls, err = _slot_run(tmp_path, status_rc=0, foreground=True, answers=False, port_free_on=2)
+    assert (rc, finish_rc) == (0, 0)
+    assert any(c.startswith("dashboard ") for c in calls)
+    assert calls.count("webapp --status") == 60 and len(_helper_calls(calls, "port-free")) == 2
+    assert err.count("still waiting") == 1 and "starting `hermes dashboard` as before" in err
+    assert len(_helper_calls(calls, "remove")) == 1 and not _s6_calls(calls)
+    assert (tmp_path / "serve").read_text() == "dashboard\n"

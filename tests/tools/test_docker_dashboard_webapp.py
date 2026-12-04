@@ -295,3 +295,12 @@ def test_start_gateway_leaves_a_started_slot_alone(helper, home, tmp_path, monke
     calls, sleeps = _s6(monkeypatch, [(0, "true\n")])
     assert helper.start_gateway(home, tmp_path / "gateway-default") == "was already started"
     assert (calls, sleeps) == (["s6-svstat -o"], []) and not helper.slot_marker(home).exists()
+
+
+@pytest.mark.parametrize("opt_out", ["", "1"], ids=["supervised", "HERMES_GATEWAY_NO_SUPERVISE"])
+def test_a_foreground_gateway_gets_the_webapp_too(helper, home, tmp_path, monkeypatch, opt_out):
+    """A gateway the container's command runs in the foreground reads the overlay like a supervised
+    one (container start writes it before the command runs), so the launch mode does not change the
+    plan; the slot then waits for that gateway instead of starting one (see the run script's tests)."""
+    monkeypatch.setenv("HERMES_GATEWAY_NO_SUPERVISE", opt_out)
+    assert _plan(helper, home, tmp_path, HERMES_GATEWAY_NO_SUPERVISE=opt_out)["serve"] == "webapp"

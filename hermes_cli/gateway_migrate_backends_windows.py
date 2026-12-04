@@ -803,6 +803,37 @@ def _launcher_paths() -> list[Path]:
     return [w.get_startup_entry_path(), script, script.with_suffix(".vbs")]
 
 
+_TASK_COMMAND = re.compile(r"<Command>\s*\"?([^\"<]+?\.(?:vbs|cmd))\"?\s*</Command>", re.IGNORECASE)
+
+
+def foreign_task(home) -> Optional[str]:
+    """Why the profile's registered gateway task is not *home*'s, else None (no task, or its launcher runs
+    *home*). The task is named after the profile only, so another installation or custom root can share it:
+    its launcher's ``HERMES_HOME`` must be read and be *home*. One whose home cannot be read is not taken."""
+    from hermes_cli import gateway_windows as w
+    from hermes_cli.gateway_runtime_service_identity import Unverified, launcher_text, read_definition
+    from hermes_cli.gateway_service_owner import _resolve, service_definition_homes, service_definition_launchers
+    if not w.is_task_registered():
+        return None
+    xml = w._query_scheduled_task_xml(w.get_task_name())
+    if not xml:
+        return "cannot be read (Task Scheduler did not return its definition), so whose home it runs is unknown"
+    launchers = list(dict.fromkeys([*service_definition_launchers(xml), *_TASK_COMMAND.findall(xml)]))
+    homes: list[str] = []
+    for launcher in launchers:
+        try:
+            homes += service_definition_homes(launcher_text(read_definition(Path(launcher))))
+        except (OSError, ValueError, Unverified):
+            return f"starts {launcher}, which cannot be read, so whose home it runs is unknown"
+    if not homes:
+        return "starts a launcher that names no HERMES_HOME, so whose home it runs is unknown"
+    mine = _resolve(home)
+    for other in homes:
+        if mine is None or _resolve(other.strip().strip('"')) != mine:
+            return f"runs HERMES_HOME={other.strip()}"
+    return None
+
+
 def gateway_state(home: Path) -> dict:
     """The gateway's autostart (a Scheduled Task or Startup-folder login item: installed is enabled) and
     whether a gateway of this home runs; ``launcher_files``: which of the login item's files exist now, so
@@ -817,7 +848,7 @@ def gateway_state(home: Path) -> dict:
     installed = task or w.is_startup_entry_installed()
     enabled = task_state(w.get_task_name()) != "disabled" if task else installed
     return {"kind": "windows", "installed": installed, "enabled": enabled, "active": pid is not None,
-            "running_pid": pid, "unit": w.get_task_name(), "task": task,
+            "running_pid": pid, "unit": w.get_task_name(), "task": task, "foreign": foreign_task(home) if task else None,
             "launcher_files": [str(p) for p in _launcher_paths() if p.exists()]}
 
 
@@ -853,6 +884,9 @@ def gateway_verb(verb: str) -> None:
     the autostart's presence, so ``enable`` / ``disable`` have nothing to do."""
     from hermes_cli import gateway_windows as w
     if verb in ("stop", "restart"):
+        if (why := foreign_task(w._hermes_home())) is not None:  # w.stop() ends the task by its name
+            raise RuntimeError(f"refusing to {verb} the gateway: its task {w.get_task_name()} {why} (it may "
+                               f"belong to another Hermes home)")
         w.stop()
         if not w._wait_for_gateway_absent(timeout_s=30.0):
             raise RuntimeError("the gateway was still running 30 s after it was asked to stop")

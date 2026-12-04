@@ -85,20 +85,38 @@ _SEGMENT_OF_SQL = (
     + _non_continuation_child_sql("c.", "p.id") + ") SELECT 1 FROM segment WHERE id = ?")
 
 
-def _rows_marked_with_a_later_segment_of_their_parent(cursor: sqlite3.Cursor) -> list[tuple[str, str]]:
-    """``(id, parent_session_id)`` of each row whose ``_delegate_from`` names a later compression segment
-    of the row's own parent: what a continue wrote once the delegator had rotated (#162922). The parent is
-    the session that delegated the row, so the marker belongs on it.
+def _first_segments_not_marked_with_their_parent(cursor: sqlite3.Cursor) -> list[tuple[str, str]]:
+    """``(id, parent_session_id)`` of each worker's FIRST segment whose ``_delegate_from`` names another
+    session: what a continue wrote, since it stamped whichever owner continued the child (its delegator's
+    newer segment once that rotated, or an ancestor further up) over the session that delegated it
+    (#162922). A first segment's marker belongs on its parent; a worker's own compression continuation
+    copies the marker and must keep it, so a row is returned only when it is PROVABLY a first segment:
 
-    Matched by that shape alone, so nothing else is touched: a worker's own continuation copies a marker
-    naming the delegator, which is never a segment after the worker's earlier row, whichever of the two
-    rows lost its ``_subagent_id``. No ``source`` test either: the peer stamp relabels a row a chat was
-    switched onto, and its delegator can still continue it."""
-    marker = _sql_json_extract("model_config", "$._delegate_from")
+    - its parent stores a different ``_subagent_id`` (another worker delegated it), or stores none and is
+      not a worker's row at all (a chat delegated it); a continued row always stores its own id; or
+    - its marker names a later compression segment of its parent, which no continuation's marker does.
+
+    A parent that is a worker's row with no stored id (a first segment from before the id was kept) may be
+    the same worker's earlier segment, so its child is left alone unless the second proof holds. No
+    ``source`` test: the peer stamp relabels a row a chat was switched onto, and its owners can still
+    continue it. The worker test is ``_WORKER_PARENT_SQL``'s without the adoption clause (an adopted row
+    can still be an earlier segment)."""
+    marker, own, parent_marker, parent_own = (
+        _sql_json_extract(f"{row}.model_config", f"$.{key}")
+        for row in ("s", "p") for key in ("_delegate_from", "_subagent_id"))
     rows = cursor.execute(
-        f"SELECT id, parent_session_id, {marker} FROM sessions "
-        f"WHERE parent_session_id IS NOT NULL AND COALESCE({marker}, '') NOT IN ('', parent_session_id)").fetchall()
-    return [(row[0], row[1]) for row in rows if cursor.execute(_SEGMENT_OF_SQL, (row[2], row[1])).fetchone()]
+        f"SELECT s.id, s.parent_session_id, {marker}, {own}, {parent_own}, p.id IS NOT NULL, "
+        "COALESCE(p.created_source, '') = 'subagent' OR COALESCE(p.source, '') = 'subagent' "
+        f"OR COALESCE({parent_marker}, '') <> '' FROM sessions s LEFT JOIN sessions p ON p.id = s.parent_session_id "
+        f"WHERE s.parent_session_id IS NOT NULL AND COALESCE({marker}, '') NOT IN ('', s.parent_session_id)").fetchall()
+
+    def first_segment(parent_id, named, subagent, parent_subagent, parent_stored, parent_is_worker) -> bool:
+        if subagent is not None and parent_stored and (
+                parent_subagent != subagent if parent_subagent is not None else not parent_is_worker):
+            return True
+        return cursor.execute(_SEGMENT_OF_SQL, (named, parent_id)).fetchone() is not None
+
+    return [(row[0], row[1]) for row in rows if first_segment(*row[1:])]
 
 
 # v32 (#140315): no data migration. #106742 added runtime_epoch, session_admissions, worker_executions,

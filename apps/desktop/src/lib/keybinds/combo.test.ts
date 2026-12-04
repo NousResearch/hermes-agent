@@ -146,6 +146,26 @@ describe('actionAllowedInInput', () => {
     expect(comboFromEvent(keydown({ code: 'ArrowLeft', metaKey: true, altKey: true }))).toBe('mod+alt+left')
   })
 
+  it('lets a bare Alt+↑/↓ session rebind fire while typing off macOS', () => {
+    // Alt+↑/↓ does nothing in a Linux/Windows text field, so binding
+    // `session.next`/`session.prev` there must switch sessions from the
+    // composer (the composer keeps focus after every switch). macOS keeps
+    // ⌥↑/↓ for paragraph moves; the jsdom host here is never a Mac.
+    expect(actionAllowedInInput('session.next', 'alt+down')).toBe(true)
+    expect(actionAllowedInInput('session.prev', 'alt+up')).toBe(true)
+    expect(comboFromEvent(keydown({ code: 'ArrowDown', key: 'ArrowDown', altKey: true }))).toBe('alt+down')
+
+    // Still gated by the action allowlist: an action that is not input-safe
+    // does not fire from the composer on Alt+↓.
+    expect(actionAllowedInInput('session.new', 'alt+down')).toBe(false)
+
+    // Only the vertical arrows, and only bare Alt.
+    expect(actionAllowedInInput('session.next', 'alt+right')).toBe(false)
+    expect(actionAllowedInInput('session.prev', 'alt+left')).toBe(false)
+    expect(actionAllowedInInput('session.next', 'alt+shift+down')).toBe(false)
+    expect(actionAllowedInInput('session.next', 'alt+pagedown')).toBe(false)
+  })
+
   it('fires reasoning level actions from an editable target on modified chords, never on bare keys (#71627)', () => {
     // Alt/Numpad-style chords without a primary modifier — the shapes users
     // actually pick for runtime dials — reach the action while typing.

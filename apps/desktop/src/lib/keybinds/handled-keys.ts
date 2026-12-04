@@ -12,3 +12,11 @@ export function markKeybindHandled(event: Event): void {
 export function keybindHandled(event: Event): boolean {
   return handled.has(event)
 }
+
+// The composer walks history / queued edits / completion items on ↑/↓ without
+// looking at modifiers. When a global action already ran on the same keydown
+// (Alt+↑/↓ rebound to `session.next`/`session.prev`), the composer must not
+// also act on it: that would recall history into the draft being left.
+export function verticalArrowClaimedByKeybind(event: KeyboardEvent): boolean {
+  return (event.key === 'ArrowUp' || event.key === 'ArrowDown') && handled.has(event)
+}

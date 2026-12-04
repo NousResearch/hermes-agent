@@ -293,6 +293,15 @@ const INPUT_SAFE_ACTIONS = new Set([
 
 const TEXT_NAVIGATION_KEYS = new Set(['up', 'down', 'left', 'right', 'home', 'end', 'pageup', 'pagedown'])
 
+// Bare Alt+↑/↓ off macOS. ⌥↑/↓ move to paragraph start/end in a macOS text
+// field, but on Linux and Windows a textarea or contenteditable does nothing
+// with Alt+↑/↓, so a rebind there (e.g. `session.next` on `alt+down`) can fire
+// while typing without taking a text gesture away. Alt+←/→ stay with the input
+// everywhere (word jump on macOS, history back/forward in browsers).
+function isFreeAltVerticalArrow(modifiers: string[], base: string): boolean {
+  return !IS_MAC && modifiers.length === 1 && modifiers[0] === 'alt' && (base === 'up' || base === 'down')
+}
+
 // Only explicit text-entry-safe actions fire while typing. A primary-modifier
 // chord (Cmd/Ctrl) is a deliberate two-key gesture that every browser and chat
 // app fires even with focus in a text field (⌘N, ⌘T, ⌘K, ⌃Tab…), so those stay
@@ -321,9 +330,15 @@ export function actionAllowedInInput(actionId: string, combo: string): boolean {
   // top of a primary modifier (⌘⌥←, Ctrl+Alt+←) has no native text-editing
   // meaning, so an explicitly rebound global action keeps firing while
   // typing — the same shape as the shipped `mod+alt+t` tab-strip default.
+  // Bare Alt+↑/↓ off macOS is not text navigation either (see
+  // `isFreeAltVerticalArrow`).
   const hasPrimary = parts.includes('mod') || parts.includes('ctrl')
 
-  if (TEXT_NAVIGATION_KEYS.has(base) && !(hasPrimary && parts.includes('alt'))) {
+  if (
+    TEXT_NAVIGATION_KEYS.has(base) &&
+    !(hasPrimary && parts.includes('alt')) &&
+    !isFreeAltVerticalArrow(parts, base)
+  ) {
     return false
   }
 

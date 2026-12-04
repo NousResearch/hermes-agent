@@ -14,6 +14,7 @@ import { chatMessageText } from '@/lib/chat-messages'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { triggerHaptic } from '@/lib/haptics'
+import { verticalArrowClaimedByKeybind } from '@/lib/keybinds/handled-keys'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
@@ -692,6 +693,12 @@ export function ChatBar({
     // this guard, pressing Enter to finalise a Korean/Japanese/Chinese IME
     // preedit fires submitDraft() and splits the message mid-word.
     if (composingRef.current || event.nativeEvent.isComposing) {
+      return
+    }
+
+    // A global action already ran on this ↑/↓ (Alt+↑/↓ → next/previous
+    // session): don't also walk history, the queue or a completion list.
+    if (verticalArrowClaimedByKeybind(event.nativeEvent)) {
       return
     }
 

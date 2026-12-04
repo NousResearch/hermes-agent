@@ -103,6 +103,11 @@ import {
 const ToolEmbedContext = createContext(false)
 const ToolRunDisclosureContext = createContext<string | null>(null)
 
+/** `true` under a finished tool record shown outside a chat (a group reply's tool rows): it holds only
+ *  each call's name, outcome and duration, so every call is one plain row in one counted run, an edit
+ *  included (it has no diff to draw by design). The chat's own transcript never sets it. */
+export const ToolRecordViewContext = createContext(false)
+
 // A search hit's title is result *content* inside an expanded row, not one of
 // the scaffolding lines, so it keeps the brighter secondary grey.
 const SEARCH_HIT_TITLE_CLASS =
@@ -421,6 +426,20 @@ function hasExpandableToolContent(options: {
   )
 }
 
+/**
+ * A completed file edit with no diff to review is a bare, unexpandable row.
+ * This is almost always a `write_file` create after a reload: only `patch`
+ * persists its diff in the tool result, so creates rehydrate diff-less and
+ * read like dead duplicates of the real diff row. Hide them — but keep
+ * in-flight writes (activity) and failures (errors) visible. A finished
+ * record outside a chat has no diff by design, so there an edit stays a row.
+ */
+function useHidesUndrawnEdit(settledEdit: boolean, view: { inlineDiff?: string; status: ToolStatus }): boolean {
+  const recordView = useContext(ToolRecordViewContext)
+
+  return settledEdit && view.status !== 'error' && !view.inlineDiff && !recordView
+}
+
 function ToolEntry({ part }: ToolEntryProps) {
   const { t } = useI18n()
   const copy = t.assistant.tool
@@ -653,6 +672,7 @@ function ToolEntry({ part }: ToolEntryProps) {
   // a completed/failed row that would otherwise sit at the tail of the chat.
   // It goes in the in-flow `action` slot (not `trailing`) so it can't overlap
   // the disclosure caret's hit-target — see the comment above `trailing`.
+  const hidesUndrawnEdit = useHidesUndrawnEdit(isFileEdit && !isPending, view)
   const dismissAction = canDismiss ? (
     <Button
       aria-label={statusCopy.dismiss}
@@ -674,16 +694,7 @@ function ToolEntry({ part }: ToolEntryProps) {
     </Button>
   ) : undefined
 
-  if (dismissed) {
-    return null
-  }
-
-  // A completed file edit with no diff to review is a bare, unexpandable row.
-  // This is almost always a `write_file` create after a reload: only `patch`
-  // persists its diff in the tool result, so creates rehydrate diff-less and
-  // read like dead duplicates of the real diff row. Hide them — but keep
-  // in-flight writes (activity) and failures (errors) visible.
-  if (isFileEdit && !isPending && view.status !== 'error' && !view.inlineDiff) {
+  if (dismissed || hidesUndrawnEdit) {
     return null
   }
 
@@ -1407,6 +1418,7 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   startIndex
 }) => {
   const showToolActivity = useStore($showToolActivity)
+  const recordView = useContext(ToolRecordViewContext)
 
   // Joined rather than returned as an array: assistant-ui compares selector
   // results with `Object.is` and re-runs them on every store update, so a
@@ -1418,7 +1430,11 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
       .join('\u0000')
   )
 
-  const items = useMemo(() => splitRunItems(toolNameKey.split('\u0000')), [toolNameKey])
+  const items = useMemo(() => {
+    const names = toolNameKey.split('\u0000')
+
+    return recordView ? [{ end: names.length - 1, kind: 'run', start: 0 } as const] : splitRunItems(names)
+  }, [recordView, toolNameKey])
   const rows = Children.toArray(children)
 
   // The run scaffold ("Explored N files") is part of the tool feed and follows

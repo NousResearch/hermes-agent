@@ -9,6 +9,10 @@ import pytest
 
 from hermes_cli import gateway_migrate_backends_apply as engine
 from hermes_cli import gateway_migrate_backends_windows as gw
+from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost, _args
+from tests.hermes_cli.test_gateway_migrate_backends_windows import (  # the fixtures are used by name
+    _BACKEND, WindowsHost, _moved, _standard_root, home,
+)
 
 
 @pytest.mark.platforms("windows")
@@ -18,3 +22,64 @@ def test_the_by_hand_file_step_copies_the_backup_as_powershell_and_command_promp
     backup.write_text("old: 1\n", encoding="utf-8")
     step = engine._file_step({"backups": {"config": str(backup)}}, r"C:\h", "config", "config.yaml")
     assert step == f'copy "{backup}" "C:\\h\\config.yaml"'
+
+
+def test_a_startup_folder_backend_is_started_again_from_its_recorded_command_line(home, capsys):
+    """Explorer opens a Startup-folder entry only at sign-in: a rollback moves the entry back and starts the
+    backend again from the command line and environment the move recorded, as for a hand-started one."""
+    host = WindowsHost(home)
+    host.supervisor_name = "startup-folder"
+    host.gateway_lies = True  # /api/status never answers 200
+    started = []
+
+    def old_start(rec, launcher_env, argv=None):
+        started.append((argv, (launcher_env or {}).get("HERMES_DASHBOARD_BASIC_AUTH_USERNAME")))
+        return FakeHost.old_start(host, rec, launcher_env, argv)
+
+    host.old_start = old_start
+    code, out = _moved(host, home, capsys)
+
+    assert code == engine.EXIT_ROLLED_BACK, out
+    assert host.calls[-2:] == ["old_enable", "old_start"] and started == [(_BACKEND, "spike")]
+
+
+@pytest.mark.parametrize("caller", [{"elevated": True, "session": 1}, {"elevated": False, "session": 0}])
+def test_restore_and_recovery_refuse_the_runs_the_move_refuses(home, capsys, caller):
+    """--restore and the rollback of an unfinished run start the old backend and the gateway again: from an
+    elevated or session-0 run they would run under its token or in its session, as the move would."""
+    host = WindowsHost(home)
+    host.supervisor_name = "manual"
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
+    host.caller = caller
+    host.calls.clear()
+    capsys.readouterr()
+
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_BLOCKED
+    engine.write_manifest(home, {**(engine.read_manifest(home) or {}), "state": "failed"})  # an unfinished run
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_BLOCKED
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_BLOCKED
+
+    assert host.calls == [] and capsys.readouterr().out.count("This command runs") == 3
+
+
+@pytest.mark.parametrize("state", ["enabled", "disabled"])
+def test_the_old_task_is_run_again_and_keeps_its_enablement(monkeypatch, state):
+    """Task Scheduler refuses to run a disabled task ("could not run because it is disabled"), and a task can be
+    disabled while its instance runs: the rollback enables it for the run and disables it again."""
+    task = {"enabled": False, "runs": 0}  # the move disabled it
+
+    def schtasks(args):
+        if args[0] == "/Change":
+            task["enabled"] = args[-1] == "/ENABLE"
+        elif args[0] == "/Run" and not task["enabled"]:
+            return 1, "", 'ERROR: The scheduled task "Dash" could not run because it is disabled.'
+        elif args[0] == "/Run":
+            task["runs"] += 1
+        return 0, "SUCCESS", ""
+
+    monkeypatch.setattr(gw, "_schtasks", schtasks)
+    rec = {"supervisor": "scheduled-task", "unit": "Dash", "unit_file_state": state}
+    gw.enable_backend(None, rec)  # the rollback's re-enable step, then its start step
+    gw.start_backend(None, rec, None, None)
+
+    assert task == {"enabled": state == "enabled", "runs": 1}

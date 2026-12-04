@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -586,13 +587,27 @@ def get_mcp_tools_override(config: object, server_name: str) -> dict[str, list[s
         return None
 
 
+def get_mcp_enabled_override(config: object, server_name: str) -> bool | None:
+    """Read ``plugins.mcp_tools.<server_name>.enabled`` from config if present and boolean."""
+    if not isinstance(config, Mapping):
+        return None
+    plugins_cfg = config.get("plugins")
+    tools_map = plugins_cfg.get("mcp_tools") if isinstance(plugins_cfg, Mapping) else None
+    raw = tools_map.get(server_name) if isinstance(tools_map, Mapping) else None
+    if isinstance(raw, Mapping) and isinstance(raw.get("enabled"), bool):
+        return raw["enabled"]
+    return None
+
+
 def apply_portable_server_overrides(
     name: str, cfg: Mapping[str, Any], user_cfg: object
 ) -> dict[str, Any]:
-    """Overlay user tool filters (``plugins.mcp_tools.<name>``) and saved OAuth state onto a portable server."""
+    """Overlay user tool filters, enabled state (``plugins.mcp_tools.<name>``), and saved OAuth state onto a portable server."""
     entry = dict(cfg)
     if tools_override := get_mcp_tools_override(user_cfg, name):
         entry["tools"] = tools_override
+    if (enabled_override := get_mcp_enabled_override(user_cfg, name)) is not None:
+        entry["enabled"] = enabled_override
     if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_present(name):
         entry["auth"] = "oauth"
     return entry
@@ -664,7 +679,16 @@ def save_mcp_server_tools_filter(
             tools_map = plugins_cfg.get("mcp_tools")
             if not isinstance(tools_map, dict):
                 tools_map = {}
-            if normalized is None:
+            existing_entry = tools_map.get(name)
+            preserved_enabled = (
+                existing_entry["enabled"]
+                if isinstance(existing_entry, dict) and isinstance(existing_entry.get("enabled"), bool)
+                else None
+            )
+            merged_entry: dict[str, Any] = dict(normalized or {})
+            if preserved_enabled is False:
+                merged_entry["enabled"] = False
+            if not merged_entry:
                 if name in tools_map:
                     tools_map.pop(name, None)
                     if not tools_map:
@@ -673,7 +697,7 @@ def save_mcp_server_tools_filter(
                         raw_cfg.pop("plugins", None)
                     config_mod.atomic_config_replace(config_path, raw_cfg)
                 return None
-            tools_map[name] = normalized
+            tools_map[name] = merged_entry
             plugins_cfg["mcp_tools"] = tools_map
             raw_cfg["plugins"] = plugins_cfg
             config_mod.atomic_config_replace(config_path, raw_cfg)
@@ -699,6 +723,63 @@ def save_mcp_server_tools_filter(
         mcp_servers[name] = entry
         config_mod.atomic_config_replace(config_path, raw_cfg)
     return normalized
+
+
+def save_mcp_server_enabled(name: str, enabled: bool) -> bool:
+    """Persist enabled/disabled state for either a config or plugin-provided MCP server."""
+    from hermes_cli import config as config_mod
+    from hermes_cli import managed_scope
+    from hermes_cli.plugins_state import _locked_plugin_state
+    from tools.mcp.state import write_mcp_server_enabled
+
+    servers, plugins = server_configs_with_sources(_get_mcp_servers())
+    if name not in servers:
+        raise KeyError(f"Server '{name}' not found")
+    if config_mod.is_managed():
+        raise PermissionError("MCP server settings cannot be changed in a managed install")
+    managed_key = f"plugins.mcp_tools.{name}" if plugins.get(name) else f"mcp_servers.{name}.enabled"
+    if managed_scope.is_key_managed(managed_key):
+        raise PermissionError(f"MCP setting '{managed_key}' is administrator-managed")
+
+    config_path = config_mod.get_config_path()
+    desired = bool(enabled)
+    if plugins.get(name):
+        with _locked_plugin_state(config_path), config_mod._CONFIG_LOCK:
+            raw_cfg = config_mod.read_user_config_raw()
+            plugins_cfg = raw_cfg.get("plugins")
+            if not isinstance(plugins_cfg, dict):
+                plugins_cfg = {}
+            tools_map = plugins_cfg.get("mcp_tools")
+            if not isinstance(tools_map, dict):
+                tools_map = {}
+            entry = dict(tools_map.get(name)) if isinstance(tools_map.get(name), dict) else {}
+            if desired:
+                entry.pop("enabled", None)
+            else:
+                entry["enabled"] = False
+            if entry:
+                tools_map[name] = entry
+                plugins_cfg["mcp_tools"] = tools_map
+                raw_cfg["plugins"] = plugins_cfg
+            else:
+                tools_map.pop(name, None)
+                if not tools_map:
+                    plugins_cfg.pop("mcp_tools", None)
+                if not plugins_cfg:
+                    raw_cfg.pop("plugins", None)
+            config_mod.atomic_config_replace(config_path, raw_cfg)
+        return desired
+
+    with _locked_plugin_state(config_path), config_mod._CONFIG_LOCK:
+        raw_cfg = config_mod.read_user_config_raw()
+        mcp_servers = raw_cfg.get("mcp_servers")
+        if not isinstance(mcp_servers, dict) or name not in mcp_servers or not isinstance(mcp_servers[name], dict):
+            raise KeyError(f"Server '{name}' not found")
+        entry = dict(mcp_servers[name])
+        write_mcp_server_enabled(entry, desired)
+        mcp_servers[name] = entry
+        config_mod.atomic_config_replace(config_path, raw_cfg)
+    return desired
 
 
 def probe_or_live_mcp_server(name: str, cfg: dict, *, refresh: bool = False) -> dict[str, Any]:
@@ -1508,11 +1589,37 @@ def cmd_mcp_logout(args):
     return 0
 
 
+def cmd_mcp_enable(args):
+    """Enable a configured or plugin MCP server."""
+    name = args.name
+    try:
+        save_mcp_server_enabled(name, True)
+    except (KeyError, PermissionError, ValueError) as exc:
+        _error(str(exc))
+        return 1
+    _success(f"Enabled '{name}'")
+    return 0
+
+
+def cmd_mcp_disable(args):
+    """Disable a configured or plugin MCP server."""
+    name = args.name
+    try:
+        save_mcp_server_enabled(name, False)
+    except (KeyError, PermissionError, ValueError) as exc:
+        _error(str(exc))
+        return 1
+    _success(f"Disabled '{name}'")
+    return 0
+
+
 _MCP_USAGE = (
+    "hermes mcp                                    Open interactive MCP server picker",
     "hermes mcp add <name> <url>                   Add an HTTP server (--auth oauth for OAuth)",
     "hermes mcp add <name> -- <cmd> [args...]      Add a stdio server",
     "hermes mcp list [--json]                      List configured servers",
     "hermes mcp get <name> [--json] [--probe]      Inspect or probe a server",
+    "hermes mcp enable|disable <name>              Enable or disable a server (config or plugin)",
     "hermes mcp remove <name>                      Remove a server",
     "hermes mcp login <name> | --all               Authenticate OAuth server(s)",
     "hermes mcp logout <name> | --all              Clear stored OAuth tokens",
@@ -1536,9 +1643,13 @@ def mcp_command(args):
         "add": cmd_mcp_add, "remove": cmd_mcp_remove, "rm": cmd_mcp_remove, "list": cmd_mcp_list,
         "ls": cmd_mcp_list, "get": cmd_mcp_get, "test": cmd_mcp_test, "configure": cmd_mcp_configure,
         "config": cmd_mcp_configure, "login": cmd_mcp_login, "reauth": cmd_mcp_reauth,
-        "logout": cmd_mcp_logout,
+        "logout": cmd_mcp_logout, "enable": cmd_mcp_enable, "disable": cmd_mcp_disable,
     }.get(action)
     if handler:
         return handler(args)
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        from hermes_cli.mcp_picker import run_mcp_picker
+
+        return run_mcp_picker()
     cmd_mcp_list(args)
     _print_mcp_usage()

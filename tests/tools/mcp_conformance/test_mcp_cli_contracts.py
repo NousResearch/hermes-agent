@@ -140,3 +140,50 @@ def test_cli_add_accepts_positional_url_and_dashdash_stdio():
     stdio_ns = _parse(["add", "myfs", "--", "npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"])
     assert stdio_ns.name == "myfs"
     assert stdio_ns.target == ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+
+
+def test_mcp_picker_minimal_actions_and_stable_column_alignment():
+    import re
+    from hermes_cli.mcp_picker import (
+        PickerServer,
+        PickerState,
+        PickerTool,
+        render_frame_lines,
+        run_mcp_picker,
+        server_actions,
+    )
+
+    ansi_re = re.compile(r"\x1b\[[0-9;]*m")
+    auth_srv = PickerServer("cloudflare", "http", "https://mcp.cloudflare.com", "auth_required", plugin="cloudflare", auth_mode="oauth")
+    ready_srv = PickerServer(
+        "linear",
+        "http",
+        "https://mcp.linear.app/mcp",
+        "ready",
+        auth_mode="oauth",
+        tools=(PickerTool("list_issues", "Search issues", True), PickerTool("delete_issue", "Delete", False, destructive=True)),
+    )
+    disabled_srv = PickerServer("meshy", "stdio", "uvx meshy-mcp", "disabled", plugin="meshy", enabled=False)
+
+    assert [k for k, _ in server_actions(auth_srv)] == ["authenticate", "disable", "back"]
+    assert [k for k, _ in server_actions(ready_srv)] == ["tools", "reconnect", "disable", "deauthenticate", "back"]
+    assert [k for k, _ in server_actions(disabled_srv)] == ["enable", "back"]
+
+    # Selected vs unselected rows must keep identical visible status column offset (no ANSI width collapse).
+    lines = [ansi_re.sub("", ln) for ln in render_frame_lines(PickerState(servers=(auth_srv, ready_srv), selected_server_idx=1))]
+    row_a = next(ln for ln in lines if "plugin:cloudflare:cloudflare" in ln)
+    row_b = next(ln for ln in lines if "linear" in ln)
+    assert row_a.index("⚠") == row_b.index("●")
+
+    saved_tools: list[tuple[str, list[bool]]] = []
+    ran_actions: list[tuple[str, str]] = []
+    keys = iter(["DOWN", "\r", "\r", " ", "ESC", "DOWN", "DOWN", "\r", "ESC", "q"])
+    assert run_mcp_picker(
+        read_key=lambda: next(keys),
+        load_servers_fn=lambda: (auth_srv, ready_srv),
+        load_tools_fn=lambda _name: (ready_srv.tools, None),
+        save_tools_fn=lambda name, tools, **_kw: (saved_tools.append((name, [t.enabled for t in tools])), "saved")[1],
+        run_action_fn=lambda name, act, **_kw: (ran_actions.append((name, act)), f"{act} {name}")[1],
+    ) == 0
+    assert saved_tools == [("linear", [False, False])]
+    assert ran_actions == [("linear", "disable")]

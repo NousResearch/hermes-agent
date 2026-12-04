@@ -193,4 +193,15 @@ describe('Desktop Connections sign-off contracts', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Reconnect' }))
     expect(authenticate).toHaveBeenCalledWith('meshy')
   })
+
+  it('allows pausing a plugin MCP server from the Connections sheet', () => {
+    const setServerEnabled = vi.fn(async () => undefined)
+
+    render(sheetElement({ controller: makeController({ setServerEnabled }) }))
+
+    const toggle = screen.getByRole('switch', { name: /Available/i })
+    expect(toggle.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(toggle)
+    expect(setServerEnabled).toHaveBeenCalledWith('meshy', false)
+  })
 })

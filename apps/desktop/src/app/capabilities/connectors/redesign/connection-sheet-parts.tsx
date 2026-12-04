@@ -497,8 +497,7 @@ export function AvailabilitySection({
     )
   }
 
-  // A plugin owns its server's enabled flag, so the sheet must never offer to pause it.
-  if (local !== null && plugin === undefined) {
+  if (local !== null) {
     return (
       <AvailabilityCard
         checked={local.serverEnabled === true}

@@ -239,6 +239,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("tools", "Manage tools: /tools [list|disable|enable] [name...]", "Tools & Skills",
                args_hint="[list|disable|enable] [name...]", cli_only=True, argument_mode="options",
                desktop="terminal"),
+    CommandDef("mcp", "Manage MCP servers and tools interactively", "Tools & Skills",
+               cli_only=True, desktop="terminal"),
     CommandDef("toolsets", "List available toolsets", "Tools & Skills",
                cli_only=True, desktop="terminal"),
     CommandDef("skills", "Search, install, inspect, or manage skills",

@@ -1,6 +1,11 @@
 import { atom, type ReadableAtom } from 'nanostores'
 
-import { type ClerkSessionCredentials, getClerkSessionCredentials, getClerkSessionToken } from '@/lib/clerk-session'
+import {
+  type ClerkSessionCredentials,
+  type ClerkTokenOptions,
+  getClerkSessionCredentials,
+  getClerkSessionToken
+} from '@/lib/clerk-session'
 
 export type ClerkSessionStatus = 'disabled' | 'error' | 'loading' | 'signed-in' | 'signed-out'
 
@@ -114,9 +119,10 @@ export function patchClerkSession(patch: Partial<ClerkSessionSnapshot>): void {
 
 export const clerkSessionHost = {
   snapshot: $clerkSession as ReadableAtom<ClerkSessionSnapshot>,
-  /** Fresh Clerk session JWT for the active user/organization. Short-lived;
-   *  rejects while the renderer's Clerk client is not ready. */
-  getToken: async (): Promise<null | string> => getClerkSessionToken(),
+  /** Fresh Clerk session JWT for the active user/organization, or one minted from a
+   *  Clerk JWT template (`{ template: 'convex' }`). Short-lived; rejects while the
+   *  renderer's Clerk client is not ready. */
+  getToken: async (options?: ClerkTokenOptions): Promise<null | string> => getClerkSessionToken(options),
   /** Credentials a backend can use to mint its own fresh session JWTs from Clerk
    *  for as long as the Clerk session lives (see `ClerkSessionCredentials`).
    *  Null when signed out or outside Electron; rejects while Clerk is not ready. */
@@ -140,7 +146,7 @@ export const clerkSessionHost = {
   openOrganizationProfile: (startPath?: string): void => currentOrganizationProfileOpener?.(startPath)
 } satisfies {
   snapshot: ReadableAtom<ClerkSessionSnapshot>
-  getToken: () => Promise<null | string>
+  getToken: (options?: ClerkTokenOptions) => Promise<null | string>
   getSessionCredentials: () => Promise<ClerkSessionCredentials | null>
   signIn: () => Promise<void>
   setActiveOrganization: (organizationId: null | string) => Promise<void>

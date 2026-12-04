@@ -134,9 +134,14 @@ export function settingsSubpageForLegacyLink(view: SettingsView, params: URLSear
     : settingsSubpageForTarget(view, params.get('field') ?? undefined, params.get('setting') ?? undefined)
 }
 
-export function resolveSettingsSubpage(view: SettingsView, params: URLSearchParams): string | undefined {
+/** `extraPages`: ids of plugin pages filed under this view, valid after its own pages. */
+export function resolveSettingsSubpage(
+  view: SettingsView,
+  params: URLSearchParams,
+  extraPages: readonly string[] = []
+): string | undefined {
   const pages = settingsSubpages(view)
   const requested = settingsSubpageForLegacyLink(view, params) ?? params.get('page')
 
-  return pages.find(page => page.id === requested)?.id ?? pages[0]?.id
+  return pages.find(page => page.id === requested)?.id ?? extraPages.find(id => id === requested) ?? pages[0]?.id
 }

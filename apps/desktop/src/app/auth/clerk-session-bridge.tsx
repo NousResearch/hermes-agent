@@ -63,7 +63,7 @@ export function ClerkSessionBridge({ instanceSession }: ClerkSessionBridgeProps)
   }, [instanceSession, isLoaded, isSignedIn, orgId, sessionId, userId])
 
   useEffect(() => {
-    setClerkTokenGetter(() => getToken())
+    setClerkTokenGetter(options => (options?.template ? getToken({ template: options.template }) : getToken()))
 
     return () => setClerkTokenGetter(null)
   }, [getToken])

@@ -15,6 +15,17 @@ export interface RunDayWords {
 export interface RoutinesCopy {
   groups: { attention: string; scheduled: string; paused: string; finished: string }
   search: string
+  /** The list's filter menu: tuck away paused and frequent routines. */
+  filters: {
+    label: string
+    hidePaused: string
+    hideFrequent: string
+    /** Why a failing routine is still listed under a filter that would hide it. */
+    attentionStays: string
+    /** The count of routines the filters leave out, beside Show all. */
+    hidden: (count: number) => string
+    showAll: string
+  }
   status: {
     failed: string
     delivery: string
@@ -156,6 +167,14 @@ const plural = (count: number, one: string, other: string) => (count === 1 ? one
 const en: RoutinesCopy = {
   groups: { attention: 'Needs attention', scheduled: 'Scheduled', paused: 'Paused', finished: 'Finished' },
   search: 'Search routines',
+  filters: {
+    label: 'Filter routines',
+    hidePaused: 'Hide paused',
+    hideFrequent: 'Hide hourly and daily',
+    attentionStays: 'Routines that need attention always stay listed.',
+    hidden: count => `Hidden: ${count}`,
+    showAll: 'Show all'
+  },
   status: {
     failed: 'Failed',
     delivery: 'Not delivered',
@@ -167,7 +186,7 @@ const en: RoutinesCopy = {
   },
   notRunYet: 'Not run yet',
   runningNow: 'Running now',
-  noMatchesDescription: 'No routine matches this search.',
+  noMatchesDescription: 'No routine matches this search or filter.',
   emptyDescription: 'Let an agent do something on its own at the times you choose, and send you the results.',
   banner: {
     failed: {
@@ -300,6 +319,14 @@ const en: RoutinesCopy = {
 const fr: RoutinesCopy = {
   groups: { attention: 'À vérifier', scheduled: 'Planifiées', paused: 'En pause', finished: 'Terminées' },
   search: 'Rechercher des routines',
+  filters: {
+    label: 'Filtrer les routines',
+    hidePaused: 'Masquer les routines en pause',
+    hideFrequent: 'Masquer les routines horaires et quotidiennes',
+    attentionStays: 'Les routines à vérifier restent toujours affichées.',
+    hidden: count => `Masquées : ${count}`,
+    showAll: 'Tout afficher'
+  },
   status: {
     failed: 'Échec',
     delivery: 'Non envoyée',
@@ -444,6 +471,14 @@ const fr: RoutinesCopy = {
 const de: RoutinesCopy = {
   groups: { attention: 'Braucht Aufmerksamkeit', scheduled: 'Geplant', paused: 'Pausiert', finished: 'Beendet' },
   search: 'Routinen suchen',
+  filters: {
+    label: 'Routinen filtern',
+    hidePaused: 'Pausierte ausblenden',
+    hideFrequent: 'Stündliche und tägliche ausblenden',
+    attentionStays: 'Routinen, die Aufmerksamkeit brauchen, bleiben immer sichtbar.',
+    hidden: count => `Ausgeblendet: ${count}`,
+    showAll: 'Alle anzeigen'
+  },
   status: {
     failed: 'Fehlgeschlagen',
     delivery: 'Nicht zugestellt',
@@ -588,6 +623,14 @@ const de: RoutinesCopy = {
 const es: RoutinesCopy = {
   groups: { attention: 'Requieren atención', scheduled: 'Programadas', paused: 'En pausa', finished: 'Terminadas' },
   search: 'Buscar rutinas',
+  filters: {
+    label: 'Filtrar rutinas',
+    hidePaused: 'Ocultar las que están en pausa',
+    hideFrequent: 'Ocultar las de cada hora y cada día',
+    attentionStays: 'Las rutinas que requieren atención siempre se muestran.',
+    hidden: count => `Ocultas: ${count}`,
+    showAll: 'Mostrar todas'
+  },
   status: {
     failed: 'Falló',
     delivery: 'No entregada',
@@ -732,6 +775,14 @@ const es: RoutinesCopy = {
 const ja: RoutinesCopy = {
   groups: { attention: '要確認', scheduled: 'スケジュール済み', paused: '一時停止中', finished: '終了' },
   search: 'ルーティンを検索',
+  filters: {
+    label: 'ルーティンを絞り込む',
+    hidePaused: '一時停止中を隠す',
+    hideFrequent: '毎時・毎日のものを隠す',
+    attentionStays: '要確認のルーティンは常に表示されます。',
+    hidden: count => `非表示: ${count}`,
+    showAll: 'すべて表示'
+  },
   status: {
     failed: '失敗',
     delivery: '未配信',
@@ -876,6 +927,14 @@ const ja: RoutinesCopy = {
 const zh: RoutinesCopy = {
   groups: { attention: '需要处理', scheduled: '已计划', paused: '已暂停', finished: '已结束' },
   search: '搜索例行任务',
+  filters: {
+    label: '筛选例行任务',
+    hidePaused: '隐藏已暂停',
+    hideFrequent: '隐藏每小时和每天的',
+    attentionStays: '需要处理的例行任务始终显示。',
+    hidden: count => `已隐藏：${count}`,
+    showAll: '全部显示'
+  },
   status: {
     failed: '失败',
     delivery: '未送达',
@@ -1020,6 +1079,14 @@ const zh: RoutinesCopy = {
 const zhHant: RoutinesCopy = {
   groups: { attention: '需要處理', scheduled: '已排程', paused: '已暫停', finished: '已結束' },
   search: '搜尋例行任務',
+  filters: {
+    label: '篩選例行任務',
+    hidePaused: '隱藏已暫停',
+    hideFrequent: '隱藏每小時和每天的',
+    attentionStays: '需要處理的例行任務一律顯示。',
+    hidden: count => `已隱藏：${count}`,
+    showAll: '全部顯示'
+  },
   status: {
     failed: '失敗',
     delivery: '未送達',
@@ -1180,6 +1247,14 @@ const ru: RoutinesCopy = {
     finished: 'Завершены'
   },
   search: 'Поиск регулярных задач',
+  filters: {
+    label: 'Фильтр регулярных задач',
+    hidePaused: 'Скрыть приостановленные',
+    hideFrequent: 'Скрыть ежечасные и ежедневные',
+    attentionStays: 'Задачи, требующие внимания, всегда остаются в списке.',
+    hidden: count => `Скрыто: ${count}`,
+    showAll: 'Показать все'
+  },
   status: {
     failed: 'Ошибка',
     delivery: 'Не доставлено',
@@ -1325,6 +1400,14 @@ const ru: RoutinesCopy = {
 const ar: RoutinesCopy = {
   groups: { attention: 'تحتاج إلى انتباه', scheduled: 'مجدولة', paused: 'متوقفة مؤقتًا', finished: 'منتهية' },
   search: 'البحث في المهام الروتينية',
+  filters: {
+    label: 'تصفية المهام الروتينية',
+    hidePaused: 'إخفاء المتوقفة مؤقتًا',
+    hideFrequent: 'إخفاء الساعية واليومية',
+    attentionStays: 'المهام الروتينية التي تحتاج إلى انتباه تظل ظاهرة دائمًا.',
+    hidden: count => `المخفية: ${count}`,
+    showAll: 'إظهار الكل'
+  },
   status: {
     failed: 'فشلت',
     delivery: 'لم تُرسل',

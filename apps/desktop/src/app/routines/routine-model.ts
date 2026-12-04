@@ -4,6 +4,8 @@ import { parseCronDeliveryTargets } from '../cron/cron-job-model'
 import { jobDeliveryFailed, jobLastRunFailed, jobState, jobTitle, nextRunOverdueMs } from '../cron/job-state'
 import { jobRunInFlight } from '../cron/run-control'
 
+import { type Frequency, scheduleFrequency } from './routine-schedule'
+
 // What the Routines page derives from a job record: its group in the panel, the status chip, the
 // reason it needs attention, where its results go, and the outcome chip of each run. Pure, so the
 // rules are tested as data (routine-model.test.ts).
@@ -73,6 +75,52 @@ export function routineGroup(job: CronJob, nowMs = Date.now()): RoutineGroup {
   }
 
   return routinePaused(job) ? 'paused' : 'scheduled'
+}
+
+/** How often a routine fires (see `scheduleFrequency`: intervals and stepped cron count too). */
+export function routineFrequency(job: CronJob, nowMs = Date.now()): Frequency {
+  return scheduleFrequency(job.schedule, job.schedule_display ?? '', nowMs)
+}
+
+// Hourly and daily are the cadences the user wants out of the way; weekdays fires on five days of
+// seven, so it is a daily routine in all but name. Weekly, monthly, once and anything unreadable stay.
+const FREQUENT = new Set<Frequency>(['daily', 'hourly', 'weekdays'])
+
+/** Fires at least about once a day. A JOB property: a run row carries no schedule to ask. */
+export function routineIsFrequent(job: CronJob, nowMs = Date.now()): boolean {
+  return FREQUENT.has(routineFrequency(job, nowMs))
+}
+
+/** What the Routines list may leave out. Both off shows everything. */
+export interface RoutineFilters {
+  hideFrequent: boolean
+  hidePaused: boolean
+}
+
+export const NO_ROUTINE_FILTERS: RoutineFilters = { hideFrequent: false, hidePaused: false }
+
+export const routineFiltersActive = (filters: RoutineFilters): boolean => filters.hideFrequent || filters.hidePaused
+
+/**
+ * The routines the filters leave in. A routine that needs attention is never left out, whatever its
+ * cadence or state: a failing hourly job or a paused one that last failed is the very thing the list
+ * exists to surface (it is filed under Needs attention for the same reason), and a filter must not be
+ * a way to stop seeing a problem. Paused means `routinePaused`, so a switched-off routine goes with it.
+ */
+export function applyRoutineFilters(
+  jobs: readonly CronJob[],
+  filters: RoutineFilters,
+  nowMs = Date.now()
+): CronJob[] {
+  if (!routineFiltersActive(filters)) {
+    return [...jobs]
+  }
+
+  return jobs.filter(
+    job =>
+      routineNeedsAttention(job, nowMs) ||
+      !((filters.hidePaused && routinePaused(job)) || (filters.hideFrequent && routineIsFrequent(job, nowMs)))
+  )
 }
 
 /** Every routine in the panel's order: its groups top to bottom, each by title. */

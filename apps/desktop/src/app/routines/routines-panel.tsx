@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { useState } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
@@ -6,7 +7,17 @@ import { Skeleton } from '@/components/ui/skeleton'
 import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 
-import { filterRoutines, groupRoutines, ROUTINE_GROUPS, routineStatus, routineTitle } from './routine-model'
+import { RoutineFilterMenu } from './routine-filter-menu'
+import { $routineFilters, resetRoutineFilters } from './routine-filters'
+import {
+  applyRoutineFilters,
+  filterRoutines,
+  groupRoutines,
+  ROUTINE_GROUPS,
+  routineFiltersActive,
+  routineStatus,
+  routineTitle
+} from './routine-model'
 import { AgentTag, StatusChip, useAgentLabel } from './routine-parts'
 import { describeSchedule } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
@@ -31,7 +42,13 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
   const copy = useRoutinesCopy()
   const agentLabel = useAgentLabel()
   const [query, setQuery] = useState('')
-  const groups = groupRoutines(filterRoutines(source.jobs, query, agentLabel))
+  const filters = useStore($routineFilters)
+  // Search first, then the filters, so the count of what a filter hides is of what search matched.
+  const searched = filterRoutines(source.jobs, query, agentLabel)
+  const shownJobs = applyRoutineFilters(searched, filters)
+  const groups = groupRoutines(shownJobs)
+  const hidden = searched.length - shownJobs.length
+  const filtering = routineFiltersActive(filters)
   const searching = source.jobs.length >= SEARCH_FROM
   const words = { copy, dayName: (day: string) => t.cron.days[day] ?? day, locale }
 
@@ -49,18 +66,35 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
 
   return (
     <div className="routines-sections">
-      {searching && (
-        <SearchField
-          aria-label={copy.search}
-          containerClassName="routines-list-search"
-          escapeClears
-          onChange={setQuery}
-          placeholder={copy.search}
-          value={query}
-          variant="box"
-        />
+      {/* A short list is scanned, so it has no controls until it needs them; a saved filter keeps its
+          menu on a short list too, or a routine it hides could never be brought back. */}
+      {(searching || filtering) && (
+        <div className="routines-controls">
+          {searching ? (
+            <SearchField
+              aria-label={copy.search}
+              containerClassName="routines-list-search"
+              escapeClears
+              onChange={setQuery}
+              placeholder={copy.search}
+              value={query}
+              variant="box"
+            />
+          ) : (
+            <span className="routines-list-search" />
+          )}
+          <RoutineFilterMenu />
+        </div>
       )}
-      {searching && query && ROUTINE_GROUPS.every(group => !groups[group].length) && (
+      {filtering && hidden > 0 && (
+        <p className="routines-filter-note" role="status">
+          <span>{copy.filters.hidden(hidden)}</span>
+          <button className="routines-filter-reset" onClick={resetRoutineFilters} type="button">
+            {copy.filters.showAll}
+          </button>
+        </p>
+      )}
+      {(query || filtering) && ROUTINE_GROUPS.every(group => !groups[group].length) && (
         <p className="routines-panel-empty">{copy.noMatchesDescription}</p>
       )}
       {ROUTINE_GROUPS.map(group =>
@@ -74,6 +108,7 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
               {groups[group].map(job => {
                 const status = routineStatus(job, actions.isLive(job))
                 const schedule = describeSchedule(job.schedule, words, job.next_run_at)
+
                 const showChip =
                   status === 'failed' || status === 'overdue' || status === 'delivery' || status === 'running'
 

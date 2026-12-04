@@ -161,6 +161,52 @@ export function pickForSchedule(
   return { ...base, custom: scheduleText(schedule, fallback), frequency: 'custom' }
 }
 
+/**
+ * How often a stored schedule fires, in the picker's own vocabulary, for classifying a routine rather
+ * than for reopening it. `pickForSchedule` files every interval and every stepped cron under Custom
+ * (that is what keeps their words round-tripping through the editor), which would make "every 30m"
+ * and an every-15-minutes cron read as rare. Here they are what they are:
+ *   interval ≤ 60 min → hourly, ≤ 1 day → daily, longer (or unreadable) → custom;
+ *   cron on every day of every month: an hour field of `*` or a step → hourly, any other hour → daily;
+ *   cron `1-5` on those days → weekdays; anything else the presets cannot show stays custom.
+ * Unknown stays `custom`, never a guess: a filter built on this hides only what it positively knows.
+ */
+export function scheduleFrequency(
+  schedule: CronJobSchedule | null | undefined,
+  fallback = '',
+  nowMs = Date.now()
+): Frequency {
+  if (schedule?.kind === 'interval') {
+    const minutes = schedule.minutes ?? 0
+
+    return minutes <= 0 ? 'custom' : minutes <= 60 ? 'hourly' : minutes <= 1440 ? 'daily' : 'custom'
+  }
+
+  const { frequency } = pickForSchedule(schedule, fallback, nowMs)
+
+  if (frequency !== 'custom' || schedule?.kind !== 'cron' || !schedule.expr) {
+    return frequency
+  }
+
+  const parts = schedule.expr.trim().split(/\s+/)
+
+  if (parts.length !== 5) {
+    return 'custom'
+  }
+
+  const [, hour, dayOfMonth, month, dayOfWeek] = parts
+
+  if (dayOfMonth !== '*' || month !== '*') {
+    return 'custom'
+  }
+
+  if (dayOfWeek === '1-5') {
+    return 'weekdays'
+  }
+
+  return dayOfWeek === '*' ? (hour === '*' || STEP.test(hour) ? 'hourly' : 'daily') : 'custom'
+}
+
 // ── Plain-words read-back ─────────────────────────────────────────────────────────────────────────
 
 export interface ScheduleWords {

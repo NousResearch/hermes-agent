@@ -19,6 +19,15 @@ from hermes_cli.callbacks import prompt_for_secret
 from typing import Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
+# A key landing this soon after an approval card first reaches a frame was typed for the composer (a steer
+# or queued message), not read off the card: it must not allow a command the user has not seen yet.
+# The clock starts when the panel renders (``_shown_modal_state``), so a held redraw keeps it closed.
+CONFIRM_ARM_SECONDS = 0.5
+
+
+def _answered_too_soon(state: dict) -> bool:
+    shown_at = state.get("shown_at")
+    return shown_at is None or _time.monotonic() - shown_at < CONFIRM_ARM_SECONDS
 
 
 def _raise_if_unanswered(result) -> None:
@@ -444,6 +453,13 @@ class CLIModalMixin:
             if self._slash_confirm_state is not None:
                 _run_on_app_loop(_teardown_modal)
         return None
+
+    def _shown_modal_state(self, attr: str):
+        """The modal state a panel is rendering, stamped with when it first reached a frame."""
+        state = getattr(self, attr)
+        if state is not None and "shown_at" not in state:
+            state["shown_at"] = _time.monotonic()
+        return state
 
     def _submit_slash_confirm_response(self, value: str | None) -> None:
         state = self._slash_confirm_state
@@ -1206,18 +1222,22 @@ class CLIModalMixin:
             choices.append("view")
         return choices
 
-    def _handle_approval_selection(self) -> None:
-        """Process the currently selected dangerous-command approval choice."""
+    def _handle_approval_selection(self, index: int | None = None) -> None:
+        """Process the dangerous-command approval choice at *index* (default: the highlighted one).
+        An allow choice does nothing until the card has been on screen for CONFIRM_ARM_SECONDS."""
         state = self._approval_state
         if not state:
             return
-        selected = state.get("selected", 0)
+        selected = state.get("selected", 0) if index is None else index
         choices = state.get("choices")
         if not isinstance(choices, list):
             choices = []
         if not (0 <= selected < len(choices)):
             return
         chosen = choices[selected]
+        if chosen in ("once", "session", "always") and _answered_too_soon(state):
+            return
+        state["selected"] = selected
         if chosen == "view":
             state["show_full"] = True
             state["choices"] = [choice for choice in choices if choice != "view"]

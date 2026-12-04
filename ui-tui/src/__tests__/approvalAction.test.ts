@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { approvalAction, approvalOptions } from '../components/prompts.js'
+import { approvalAction, approvalOptions, CONFIRM_ARM_MS } from '../components/prompts.js'
 
 describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
   it('maps Esc to deny — parity with global Ctrl+C cancellation', () => {
@@ -19,6 +19,16 @@ describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
     expect(approvalAction('0', {}, 1)).toEqual({ kind: 'noop' })
     expect(approvalAction('5', {}, 1)).toEqual({ kind: 'noop' })
     expect(approvalAction('9', {}, 1)).toEqual({ kind: 'noop' })
+  })
+
+  it('holds every choice but deny for a key that lands as the card appears', () => {
+    const early = CONFIRM_ARM_MS - 1
+
+    expect(approvalAction('', { return: true }, 0, undefined, early)).toEqual({ kind: 'noop' })
+    expect(approvalAction('2', {}, 0, undefined, early)).toEqual({ kind: 'noop' })
+    expect(approvalAction('', { escape: true }, 0, undefined, early)).toEqual({ kind: 'choose', choice: 'deny' })
+    expect(approvalAction('4', {}, 0, undefined, early)).toEqual({ kind: 'choose', choice: 'deny' })
+    expect(approvalAction('', { return: true }, 0, undefined, CONFIRM_ARM_MS)).toEqual({ kind: 'choose', choice: 'once' })
   })
 
   it('confirms the current selection on Enter', () => {

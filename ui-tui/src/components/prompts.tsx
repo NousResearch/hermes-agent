@@ -1,5 +1,5 @@
 import { Box, Text, useInput, wrapAnsi } from '@hermes/ink'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
@@ -11,6 +11,9 @@ import { chipRowProps } from './overlayPrimitives.js'
 import { TextInput } from './textInput.js'
 
 const APPROVAL_OPTS = ['once', 'session', 'always', 'deny'] as const
+// A key landing this soon after an approval card paints was typed for the composer (a steer or queued
+// message), not read off the card: only deny may answer that early.
+export const CONFIRM_ARM_MS = 500
 // The backend forbids a permanent allow for this prompt, so drop "always".
 const APPROVAL_OPTS_NO_ALWAYS = APPROVAL_OPTS.filter(o => o !== 'always')
 const APPROVAL_OPTS_SMART_DENY = ['once', 'deny'] as const
@@ -79,14 +82,24 @@ type ApprovalAction =
  * with the global Ctrl+C handler that already calls cancelOverlayFromCtrlC
  * for approvals).  Numbers 1..opts.length pick the labelled choice.  Enter
  * confirms the current selection.  ↑/↓ moves the selection within bounds.
- * `v` pages a long command (a no-op when it fits on one page).
+ * `v` pages a long command (a no-op when it fits on one page). Within CONFIRM_ARM_MS of the card
+ * appearing (*sinceShownMs*), every choice except deny is a no-op.
  */
 export function approvalAction(
   ch: string,
   key: ApprovalKey,
   sel: number,
-  opts: readonly ApprovalChoice[] = APPROVAL_OPTS
+  opts: readonly ApprovalChoice[] = APPROVAL_OPTS,
+  sinceShownMs = Infinity
 ): ApprovalAction {
+  const action = approvalKeyAction(ch, key, sel, opts)
+
+  return action.kind === 'choose' && action.choice !== 'deny' && sinceShownMs < CONFIRM_ARM_MS
+    ? { kind: 'noop' }
+    : action
+}
+
+function approvalKeyAction(ch: string, key: ApprovalKey, sel: number, opts: readonly ApprovalChoice[]): ApprovalAction {
   if (key.escape) {
     return { kind: 'choose', choice: 'deny' }
   }
@@ -123,8 +136,12 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
   const [telling, setTelling] = useState(false)
   const [instruction, setInstruction] = useState('')
   const opts = approvalRows(req)
+  const shownAt = useRef(Date.now())
 
-  useEffect(() => setPage(0), [req])
+  useEffect(() => {
+    setPage(0)
+    shownAt.current = Date.now()
+  }, [req])
 
   useInput((ch, key) => {
     if (telling) {
@@ -136,7 +153,7 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
       return
     }
 
-    const action = approvalAction(ch, key, sel, opts)
+    const action = approvalAction(ch, key, sel, opts, Date.now() - shownAt.current)
 
     if (action.kind === 'choose' && action.choice === 'tell') {
       setSel(opts.indexOf('tell'))

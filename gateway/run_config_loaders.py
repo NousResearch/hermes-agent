@@ -244,6 +244,13 @@ class GatewayConfigLoadersMixin:
         from gateway.response_filters import silence_allowed
         if silence_allowed(display_kind, reply_expected):
             return True
+        # The answer already went out through a reply-delivering tool (MCP ``delivers_reply``): the
+        # marker ends a healthy turn on that delivery; the notice would be a second, false reply.
+        if (isinstance(agent_result, dict) and agent_result.get("reply_delivered_by_tool") is True
+                and silence_allowed(display_kind, reply_expected, allow_silence=True, agent_result=agent_result)):
+            logger.info("silence marker kept silent: a tool already delivered the reply for %s chat=%s",
+                        source.platform.value, source.chat_id or "unknown")
+            return True
         allow = self._room_allow_silence(source)
         shared = str(getattr(source, "chat_type", "") or "").strip().lower() not in _DM_CHAT_TYPES
         if allow is None and shared and self._silence_notice_suppressed(source):

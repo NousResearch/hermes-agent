@@ -827,6 +827,8 @@ def finalize_turn(
         "api_calls": api_call_count,
         "completed": completed,
         "turn_exit_reason": _turn_exit_reason,
+        # A reply-delivering tool (MCP ``delivers_reply``) already posted this turn's answer.
+        "reply_delivered_by_tool": bool(getattr(agent, "_reply_delivered_by_tool", False)),
         "failed": failed,
         "partial": False,  # True only when stopped due to invalid tool calls
         "interrupted": interrupted,

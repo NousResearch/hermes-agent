@@ -371,6 +371,8 @@ Details:
 
 ## Per-Platform and Per-Room Intentional Silence
 
+A turn whose answer already went out through an MCP tool marked [`delivers_reply: true`](../features/mcp.md#common-keys) may also end on a bare marker without the notice; failed, partial or interrupted turns keep it.
+
 In shared chats, a model may choose to end its turn with an explicit silence marker such as
 `NO_REPLY` or `[SILENT]` when a message is not meant for it. To let a successful marker-only turn
 stay silent even when Hermes was mentioned, directly addressed, or the adapter cannot tell (for

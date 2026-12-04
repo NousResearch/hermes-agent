@@ -157,6 +157,7 @@ function pageProps(overrides: Partial<ConnectionToolsPageProps> = {}): Connectio
     hosted: hostedView(),
     onBack: vi.fn(),
     onDisconnect: vi.fn(),
+    onOpenApp: vi.fn(),
     onReconnect: vi.fn(),
     profile: 'default',
     ...overrides

@@ -39,7 +39,10 @@ describe('reconcileBackgroundProcesses', () => {
     // Fake timers so the success self-clear (a real setTimeout) is deterministic
     // and never leaks a pending timer between tests.
     vi.useFakeTimers()
+    reconcileBackgroundProcesses(SID, [])
+    resetBackgroundPollingGuard()
     $backgroundStatusBySession.set({})
+    vi.clearAllMocks()
   })
 
   afterEach(() => {

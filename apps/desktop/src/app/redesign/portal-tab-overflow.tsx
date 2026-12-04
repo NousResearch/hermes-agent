@@ -23,6 +23,7 @@ import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { openReview } from '@/store/review'
 import { $focusedWorkspaceCwd } from '@/store/session-states'
 
+import { $widthClass } from './breakpoints'
 import { prepareDeveloperToolPanel, toggleDeveloperToolPanel } from './developer-tool-panel'
 export interface OverflowTabEntry {
   active: boolean
@@ -298,6 +299,7 @@ export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
 /** Engineer-mode `⋮` More menu right next to `+` in the side panel tab row (Figma 2366:20758). */
 export function PortalPanelMoreMenu({ shownPanes }: { shownPanes: readonly string[] }) {
   const { t } = useI18n()
+  const compact = useStore($widthClass) === 'compact'
   const closeable = shownPanes.filter(id => id !== OVERVIEW_PANE_ID)
 
   return (
@@ -328,11 +330,15 @@ export function PortalPanelMoreMenu({ shownPanes }: { shownPanes: readonly strin
             <span>Close tool tabs</span>
           </DropdownMenuItem>
         )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>
-          <Codicon name="layout" size="0.875rem" />
-          <span>{t.titlebar.layoutEditor}</span>
-        </DropdownMenuItem>
+        {!compact && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>
+              <Codicon name="layout" size="0.875rem" />
+              <span>{t.titlebar.layoutEditor}</span>
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

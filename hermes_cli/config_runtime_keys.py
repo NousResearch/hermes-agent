@@ -33,6 +33,7 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
     # Open dict read by available_personalities(); root ``personalities`` is the schema twin.
     "agent.personalities": "hermes_cli/personality.py available_personalities()",
+    "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = legacy)",
 }
 
 

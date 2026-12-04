@@ -59,7 +59,7 @@ def _first_fire_within_thread_horizon(
 
 def _origin_from_env(
     schedule: str | dict[str, Any] | None = None,
-) -> Optional[dict[str, str]]:
+) -> Optional[dict[str, Optional[str]]]:
     from gateway.session_context import async_delivery_supported, get_session_env
     origin_platform = get_session_env("HERMES_SESSION_PLATFORM")
     origin_chat_id = get_session_env("HERMES_SESSION_CHAT_ID")

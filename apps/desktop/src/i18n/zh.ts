@@ -741,7 +741,7 @@ export const zhOverrides = {
     modeOptions: {
       light: { label: '明亮', description: '明亮的桌面界面' },
       dark: { label: '暗色', description: '低眩光工作区' },
-      system: { label: '跟随系统', description: '跟随系统外观' }
+      system: { label: '自动', description: '跟随系统外观' }
     },
     appearance: {
       redesign: {
@@ -1611,9 +1611,6 @@ export const zhOverrides = {
       serverJson: '服务器 JSON',
       remove: '移除',
       test: '测试连接',
-      catalogLoading: '正在加载 MCP 目录…',
-      catalogInstallFailed: name => `安装 ${name} 失败`,
-      catalogEnvRequired: '安装前请填写必需的值。',
       capabilitySummary: (tools, prompts, resources) =>
         `已启用 ${[`${tools} 个工具`, ...(prompts ? [`${prompts} 个提示`] : []), ...(resources ? [`${resources} 个资源`] : [])].join('、')}`,
       costTokens: tokens => `每次调用约 ${tokens} token`,
@@ -3365,6 +3362,7 @@ export const zhOverrides = {
     stopDictation: '停止听写',
     transcribingDictation: '正在转写听写',
     voiceControls: '语音',
+    sessionControls: '会话控制',
     voiceEngine: '语音聊天引擎',
     voiceEngineChained: '语音转文字 + Hermes 语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给 Hermes）',
@@ -4421,6 +4419,7 @@ export const zhOverrides = {
     thread: {
       loadingSession: '正在加载会话',
       showEarlier: '显示更早的消息',
+      showNewer: '显示更新的消息',
       loadingResponse: 'Hermes 正在加载回复',
       loadingLocalModel: model => `正在将 ${model} 载入内存`,
       processingPrompt: '正在处理提示词',

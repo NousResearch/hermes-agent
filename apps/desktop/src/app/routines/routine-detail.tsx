@@ -8,6 +8,7 @@ import { useI18n } from '@/i18n'
 
 import { jobIsScriptOnly } from '../cron/cron-job-model'
 import { PageHeader } from '../redesign/page-header'
+import { PageCard } from '../redesign/page-section'
 
 import { deliveryTargets, routinePaused, routineSpent, routineStatus, routineTitle } from './routine-model'
 import { RoutineBanner, StatusChip, useAgentLabel } from './routine-parts'
@@ -178,7 +179,7 @@ function RoutineSummary({ job }: { job: CronJob }) {
   ]
 
   return (
-    <section aria-label={routineTitle(job)} className="routines-summary">
+    <PageCard aria-label={routineTitle(job)} as="section" className="routines-summary">
       <div className="routines-summary-instruction">
         <h2>{copy.instruction}</h2>
         <p data-folded={long && !expanded ? '' : undefined}>{instruction}</p>
@@ -196,6 +197,6 @@ function RoutineSummary({ job }: { job: CronJob }) {
           </div>
         ))}
       </dl>
-    </section>
+    </PageCard>
   )
 }

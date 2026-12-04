@@ -43,12 +43,24 @@ interface KeybindSettingsProps {
 }
 
 export function KeybindSettings({ subpage }: KeybindSettingsProps = {}) {
+  const { t } = useI18n()
+  const redesign = usePortalShell()
   useSettingDeepLink('keybinds', page => subpage === undefined || page === subpage)
 
   if (subpage === 'hud-gesture') {
     return (
       <SettingsContent>
-        <HudModifierSettings />
+        {redesign ? (
+          <SettingsOverview>
+            <SettingsGroup title={t.settings.subpages.hudGesture}>
+              <SettingsCard>
+                <HudModifierSettings />
+              </SettingsCard>
+            </SettingsGroup>
+          </SettingsOverview>
+        ) : (
+          <HudModifierSettings />
+        )}
       </SettingsContent>
     )
   }
@@ -56,7 +68,17 @@ export function KeybindSettings({ subpage }: KeybindSettingsProps = {}) {
   if (subpage === 'screen-capture') {
     return (
       <SettingsContent>
-        <ScreenshotSettings />
+        {redesign ? (
+          <SettingsOverview>
+            <SettingsGroup title={t.settings.subpages.screenCapture}>
+              <SettingsCard>
+                <ScreenshotSettings />
+              </SettingsCard>
+            </SettingsGroup>
+          </SettingsOverview>
+        ) : (
+          <ScreenshotSettings />
+        )}
       </SettingsContent>
     )
   }
@@ -151,7 +173,8 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
           )}
         </div>
 
-        {includeScreenshot &&
+        {!redesign &&
+          includeScreenshot &&
           (!isSearching || t.settings.screenshot.enabledTitle.toLowerCase().includes(query.toLowerCase())) && (
             <ScreenshotSettings />
           )}
@@ -234,8 +257,10 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
             description={`${t.settings.subpages.hudGesture} · ${t.settings.subpages.screenCapture}`}
             title={t.settings.sections.advanced}
           >
-            <HudModifierSettings />
-            <ScreenshotSettings />
+            <SettingsCard>
+              <HudModifierSettings />
+              <ScreenshotSettings />
+            </SettingsCard>
           </SettingsDisclosure>
         )}
         {/* Figma 856:4318 puts the reset under the bindings, as a quiet footer link. */}

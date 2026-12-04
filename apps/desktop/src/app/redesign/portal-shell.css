@@ -97,7 +97,11 @@
   :root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='false']::before {
     block-size: 3.25rem;
   }
-  /* The shadow lies under the frame; the highlight lies over it. */
+
+  /* Browser host has no native window drag strip; hiding ::before keeps header controls clickable. */
+  html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='global-nav']::before {
+    display: none;
+  }
   :root[data-shell='portal'] [data-slot='layout-cover']::before,
   :root[data-shell='portal'] [data-slot='layout-cover']::after {
     content: '';
@@ -254,39 +258,42 @@
 
 :root[data-shell='portal'] [data-slot='global-nav'].portal-rail {
   position: relative;
+  min-inline-size: var(--window-native-start, 0px);
   justify-content: flex-start;
   align-items: stretch;
   gap: var(--portal-rail-gap);
-  /* Clears macOS traffic lights (y=23..37 in 60px band) identically across expanded & collapsed states. */
-  padding: 3.5rem 0.75rem 1rem;
+  /* Clears native OS window chrome across every zoom factor and platform (HADESK-303). */
+  padding: max(3.5rem, var(--window-native-top, 0px)) 0.75rem 1rem;
 }
 
 html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='global-nav'].portal-rail {
+  min-inline-size: 0;
   padding-block-start: 1.25rem;
 }
 
 :root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='true'].portal-rail {
-  align-items: center;
-  padding: 3.5rem 0 var(--portal-rail-bottom);
+  min-inline-size: var(--window-native-start, 0px);
 }
-
 html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='true'].portal-rail {
+  min-inline-size: 0;
   padding-block-start: 1.25rem;
 }
-/* Global nav header (HADESK-265 §2): Wing badge 28px tall + Oswald Light 20/24 brand + Search 28px. */
+/* Global nav header (HADESK-265 §2 / HADESK-326 §5): the 28px wing badge stays on the icon column
+   (x=40 collapsed, x=28 expanded) while the 20/32 wordmark and 28px Search fade in over progress. */
 :root[data-shell='portal'] .portal-nav-header {
+  position: relative;
   display: flex;
   height: 2rem;
+  flex-shrink: 0;
   align-items: center;
-  gap: 0.5rem;
+  justify-content: flex-start;
+  gap: calc(0.5rem * var(--nav-p));
   margin-bottom: 0.5rem;
-  padding-inline: 0.375rem 0;
+  padding-inline: 0;
+  padding-inline-start: calc(1.125rem - 0.75rem * var(--nav-p));
   -webkit-app-region: no-drag;
 }
-
 :root[data-shell='portal'] [data-collapsed='true'] .portal-nav-header {
-  justify-content: center;
-  padding-inline: 0;
   margin-bottom: 0.25rem;
 }
 
@@ -322,23 +329,32 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 :root[data-shell='portal'] .portal-nav-brand {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 0;
   overflow: hidden;
   color: var(--portal-nav-brand-ink);
   font-family: var(--portal-font-display);
   font-size: var(--portal-type-display-sm-size);
-  font-weight: var(--portal-weight-light);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-display);
-  line-height: 1.2;
-  text-overflow: ellipsis;
+  line-height: 1.6;
+  opacity: var(--nav-label-opacity);
+  text-overflow: clip;
+  transform: translateX(var(--nav-label-x));
   white-space: nowrap;
+}
+:root[data-shell='portal'] [data-expanded='true'] .portal-nav-brand {
+  text-overflow: ellipsis;
 }
 
 :root[data-shell='portal'] .portal-nav-search-btn {
-  width: 1.75rem;
+  width: calc(1.75rem * var(--nav-search-opacity));
   height: 1.75rem;
+  padding-inline: 0;
   flex-shrink: 0;
+  overflow: hidden;
+  border-radius: var(--portal-radius-control);
   color: var(--portal-nav-ink);
+  opacity: var(--nav-search-opacity);
 }
 
 :root[data-shell='portal'] .portal-nav-search-btn:hover {
@@ -346,10 +362,11 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   color: var(--portal-nav-ink-active);
 }
 
-/* Expanded nav rows (HADESK-265 §2): 32px high, 8px side pad, r6, 2px apart, 16px icon + 10px gap. */
-:root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='false'] .portal-rail-group {
+/* One row tree at every width (HADESK-326 §2): each dimension interpolates from --nav-p, so the
+   pill grows from the 40×40 icon target to a 32px labelled row without remounting or recentring. */
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-group {
   align-items: stretch;
-  gap: 0.125rem;
+  gap: calc(0.5rem - 0.375rem * var(--nav-p));
 }
 
 :root[data-shell='portal'] .portal-nav-row {
@@ -371,15 +388,31 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   -webkit-app-region: no-drag;
 }
 
+/* Inside the global nav the same row interpolates from the one progress value. */
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row {
+  width: auto;
+  height: calc(2.5rem - 0.5rem * var(--nav-p));
+  align-self: stretch;
+  gap: calc(1rem - 0.375rem * var(--nav-p));
+  padding-inline: calc(0.625rem - 0.125rem * var(--nav-p));
+  margin-inline: calc(0.5rem - 0.5rem * var(--nav-p));
+  border-radius: var(--nav-row-radius);
+}
+
 :root[data-shell='portal'] .portal-nav-row:hover {
   background-color: var(--portal-nav-fill-hover);
   color: var(--portal-nav-ink-active);
 }
 
-:root[data-shell='portal'] .portal-nav-row:is([aria-current='page'], [aria-expanded='true'][data-slot='global-nav-settings']) {
+:root[data-shell='portal']
+  .portal-nav-row:is(
+    [aria-current='page'],
+    [aria-expanded='true'][data-slot='global-nav-settings'],
+    [aria-expanded='true'][data-nav-spot='notifications']
+  ) {
   background-color: var(--portal-nav-fill-selected);
   color: var(--portal-nav-ink-active);
-  font-weight: var(--portal-weight-medium);
+  font-weight: var(--portal-weight-semibold);
 }
 
 :root[data-shell='portal'] .portal-nav-row:focus-visible {
@@ -388,6 +421,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 :root[data-shell='portal'] .portal-nav-row-icon {
+  position: relative;
   display: inline-flex;
   width: 1rem;
   height: 1rem;
@@ -401,18 +435,34 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   block-size: 1rem;
 }
 
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-icon {
+  width: var(--nav-glyph-size);
+  height: var(--nav-glyph-size);
+  font-size: var(--nav-glyph-size);
+}
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-icon .codicon[class*='codicon-'] {
+  font-size: var(--nav-glyph-size);
+}
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-icon .portal-rail-robot {
+  inline-size: 100%;
+  block-size: 100%;
+}
+
 :root[data-shell='portal'] .portal-nav-row-label {
   min-width: 0;
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition: opacity var(--portal-motion-fast) var(--portal-ease);
 }
 
-:root[data-shell='portal'] [data-collapsing='true'] .portal-nav-row-label,
-:root[data-shell='portal'] [data-collapsing='true'] .portal-nav-brand {
-  opacity: 0.4;
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-label {
+  opacity: var(--nav-label-opacity);
+  text-overflow: clip;
+  transform: translateX(var(--nav-label-x));
+}
+:root[data-shell='portal'] [data-slot='global-nav'][data-expanded='true'] .portal-nav-row-label {
+  text-overflow: ellipsis;
 }
 
 :root[data-shell='portal'] .portal-nav-row-count {
@@ -423,16 +473,34 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   font-variant-numeric: tabular-nums;
 }
 
-:root[data-shell='portal'] .portal-nav-row-dot {
-  width: 0.375rem;
-  height: 0.375rem;
-  flex-shrink: 0;
-  border-radius: var(--portal-radius-round);
-  background-color: var(--portal-status-error-ink);
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-count {
+  opacity: var(--nav-count-opacity);
 }
 
-:root[data-shell='portal'] [data-slot='rail-alert'][data-tone='news'] {
-  background: var(--portal-surface-brand);
+/* The Routines dot rides the icon box's top-right corner at every width (HADESK-326 §3). */
+:root[data-shell='portal'] .portal-nav-row-dot {
+  position: absolute;
+  inset-block-start: -0.125rem;
+  inset-inline-end: -0.25rem;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: var(--portal-radius-round);
+  background-color: var(--portal-status-error-ink);
+  box-shadow: 0 0 0 2px var(--portal-surface-canvas);
+}
+
+/* News rides the bell the same way, its blue dot fading out as the count fades in. */
+:root[data-shell='portal'] .portal-nav-row-icon > [data-slot='rail-alert'] {
+  position: absolute;
+  inset-block-start: -0.125rem;
+  inset-inline-end: -0.25rem;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: var(--portal-radius-round);
+  box-shadow: 0 0 0 2px var(--portal-surface-canvas);
+}
+:root[data-shell='portal'] .portal-nav-row-icon > [data-slot='rail-alert'][data-tone='news'] {
+  opacity: var(--nav-unread-opacity);
 }
 
 /* Right-edge resize & collapse handle (HADESK-265 §4). */
@@ -465,6 +533,19 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   background: var(--portal-surface-brand);
 }
 
+/* Keep the edge at exactly 80px: the outline hugs the 80px column, matching the collapsed rail. */
+:root[data-shell='portal'] .portal-nav-resize-handle:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: -1px;
+  border-radius: var(--portal-radius-control);
+}
+
+/* Released: the blue line and hint stay hidden until the pointer leaves and re-enters. */
+:root[data-shell='portal'] [data-suppress-hover='true'] .portal-nav-resize-handle::after,
+:root[data-shell='portal'] [data-suppress-hover='true'] .portal-nav-resize-handle:hover::after {
+  background: transparent;
+}
+
 :root[data-shell='portal'] .portal-nav-collapse-outline {
   position: absolute;
   inset-block: 0.375rem;
@@ -475,6 +556,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   pointer-events: none;
 }
 
+/* Drag feedback: one release hint, no width readout (HADESK-326 §4). */
 :root[data-shell='portal'] .portal-nav-drag-pill {
   position: absolute;
   inset-block-end: 1rem;
@@ -594,7 +676,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   position: relative;
 }
 
-:root[data-shell='portal'] [data-slot='rail-alert'] {
+/* Only the collapsed, icon-only rail button pins the dot over its glyph; the expanded row's dot
+   stays in the flex flow, beside its label. */
+:root[data-shell='portal'] .portal-chrome-button > [data-slot='rail-alert'] {
   position: absolute;
   inset-block-start: 0.1875rem;
   inset-inline-end: 0.1875rem;
@@ -603,6 +687,11 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   border-radius: var(--portal-radius-round);
   background: var(--portal-status-error-ink);
   box-shadow: 0 0 0 2px var(--portal-surface-canvas);
+}
+
+/* News alerts take the brand tint in both layouts, so this rule stays unscoped. */
+:root[data-shell='portal'] [data-slot='rail-alert'][data-tone='news'] {
+  background: var(--portal-surface-brand);
 }
 
 /* The robot is an image, not a font glyph: it takes the rail's glyph box by hand. */
@@ -625,12 +714,11 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   scrollbar-width: none;
 }
 
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-group {
-  gap: var(--portal-rail-gap);
-}
-
-/* Quiet horizontal hairline separating built-in destinations from plugin pages. */
+/* Quiet horizontal hairline separating built-in destinations from plugin pages. The rail stretches
+   its children, so the collapsed 24px line centres itself on the icon axis instead of starting at
+   the rail's padding edge (HADESK-377). */
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-divider {
+  align-self: center;
   inline-size: 1.5rem;
   block-size: 1px;
   flex-shrink: 0;
@@ -648,23 +736,17 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
   --scroll-fade-pad: 0.1875rem;
   --scroll-fade-size: 1rem;
-  inline-size: 100%;
+  /* One gutter at every progress: the both-edges reservation is pulled outside the rows with
+     matching negative margins, so plugin icons stay on the same axis as core destinations and the
+     scrollbar never shifts them as the sidebar resizes. */
+  inline-size: auto;
   min-block-size: 0;
   flex: 1 1 0;
-  margin-inline: 0;
+  margin-inline: calc(-1 * var(--portal-scrollbar-size));
   padding-inline: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable both-edges;
-}
-
-/* Expanded sidebar rows are left-aligned: drop both-edges scrollbar gutter so plugin icons
-   (e.g. Kanban Gantt) line up pixel-for-pixel with core destinations above the divider. */
-:root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='false'] .portal-rail-plugins {
-  inline-size: auto;
-  margin-inline: -0.1875rem;
-  padding-inline: 0.1875rem;
-  scrollbar-gutter: auto;
 }
 @supports not selector(::-webkit-scrollbar) {
   :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
@@ -719,14 +801,34 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   }
 }
 
+:root[data-shell='portal'][data-viewport-short] .portal-rail {
+  justify-content: flex-start;
+  gap: var(--portal-space-tight);
+  padding-block: var(--portal-space-compact);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+:root[data-shell='portal'][data-viewport-short] [data-slot='global-nav'].portal-rail {
+  gap: var(--portal-space-tight);
+  padding-block: var(--portal-rail-top) var(--portal-space-compact);
+}
+
+:root[data-shell='portal'][data-viewport-short] .portal-rail-group,
+:root[data-shell='portal'][data-viewport-short] [data-slot='global-nav'] .portal-rail-plugins {
+  flex: none;
+  gap: var(--portal-space-tight);
+  overflow: visible;
+}
+
 /* ── Panel reveal (Simple mode, 1061:7816) ─────────────────────────────────────────────────────
    The way back to a folded chat sidebar or page panel in Simple mode: sits below the 48px chat bar
    so it never overlaps the first tab or its drag strip. */
 :root[data-shell='portal'] .portal-panel-reveal {
   position: fixed;
   z-index: var(--portal-layer-stage-overlay);
-  inset-block-start: calc(var(--titlebar-band-height) + var(--portal-chat-bar-height) + var(--portal-panel-reveal-inset));
-  inset-inline-start: calc(var(--portal-rail-reserve) + var(--portal-panel-reveal-inset));
+  inset-block-start: max(calc(var(--titlebar-band-height) + var(--portal-chat-bar-height) + var(--portal-panel-reveal-inset)), var(--window-native-top, 0px));
+  inset-inline-start: calc(var(--global-nav-width) + var(--portal-panel-reveal-inset));
   inline-size: var(--portal-panel-reveal-width);
   block-size: var(--portal-panel-reveal-height);
   border: 1px solid var(--portal-stroke-floating);
@@ -803,7 +905,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   [data-slot='panel-label'] {
   padding-inline-start: 0;
   color: var(--ui-text-primary);
-  font: 300 var(--portal-type-display-lg-size) / 1.1 var(--portal-font-display);
+  font: 400 var(--portal-type-display-lg-size) / 1.1 var(--portal-font-display);
   letter-spacing: var(--portal-tracking-display);
   text-transform: none;
 }
@@ -999,16 +1101,15 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   [data-tree-group]:is(
     [data-zone-pane='portal-overview'],
     [data-zone-pane^='preview-tile'],
+    [data-zone-pane^='plugin-workspace:hermes-bots:screen:'],
     [data-zone-pane='files'],
     [data-zone-pane='review'],
-    [data-zone-pane='terminal'],
-    [data-zone-pane='chat-items']
+    [data-zone-pane='terminal']
   )
   > [data-panel-header] {
   & [data-slot='pane-tab'] {
     flex: 0 0 auto;
   }
-
   & [data-slot='pane-tab'][data-closeable] > .pane-tab-content {
     mask-image: none;
   }
@@ -1024,7 +1125,8 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     width: 1.125rem;
   }
 
-  & [data-slot='pane-tab'][data-closeable]:is(:hover, :focus-visible) > .pane-tab-content > span:first-child {
+  /* The icon is the first of TWO children; a tab without one has only its label. */
+  & [data-slot='pane-tab'][data-closeable]:is(:hover, :focus-visible) > .pane-tab-content > span:first-child:not(:last-child) {
     opacity: 0;
   }
 
@@ -1052,10 +1154,29 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   flex-shrink: 0;
   align-items: center;
   justify-content: flex-end;
-  padding: 0.5rem max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem)) 0.25rem 0.75rem;
+  padding: 0.5rem 0.75rem 0.25rem;
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
+
+/* Below wide the strip carries the trailing pane button and the leading nav button: the auto margin pins
+   the nav button to the inline start while the pane button stays right-aligned (HADESK-318). */
+:root[data-shell='portal'] .portal-simple-panel-toggle-left {
+  margin-inline-end: auto;
+}
+
+@media (min-width: 640px) {
+  /* Desktop widths keep the frame at y=6px beside native window controls: grow the reserved nav
+     offset to match the widened rail under zoom, and clear Windows/Linux top-right caption buttons. */
+  :root[data-shell='portal'] {
+    --global-nav-width: max(var(--portal-rail-reserve), var(--window-native-start, 0px));
+  }
+
+  :root[data-shell='portal'] .portal-simple-panel-toggle-wrap {
+    padding-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
+  }
+}
+
 :root[data-shell='portal'] .portal-simple-panel-toggle {
   display: grid;
   place-items: center;
@@ -1431,9 +1552,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
    run to the window's end would put its rows under the rail's buttons. Between two rails, a wide
    pane's sheet stops at the first as well. */
 @media (min-width: 640px) {
+  :root[data-shell='portal'] [data-narrow-overlay-side='left'] {
+    inset-inline-start: var(--global-nav-width);
+  }
+
   :root[data-shell='portal'][data-developer-rail] [data-narrow-overlay-side='right'] {
     inset-inline-end: var(--portal-developer-rail-width);
-    --portal-sheet-end-max-width: calc(100% - var(--portal-rail-width) - var(--portal-developer-rail-width));
+    --portal-sheet-end-max-width: calc(100% - var(--global-nav-width) - var(--portal-developer-rail-width));
   }
 }
 
@@ -1476,6 +1601,27 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
    sidebar's or a page's sheet (or opens alone on a page with none) at the window's edge, on the
    canvas, from the band down; the developer rail has no compact form. */
 @media (max-width: 639.98px) {
+  /* Compact windows hide the left rail; reserve a dedicated top safe lane across BOTH workspace
+     frames AND routed page overlays so macOS traffic lights and Windows/Linux caption bars never
+     overlap page breadcrumbs, headers, or nav toggles on any route or OS (HADESK-303). */
+  :root[data-shell='portal'] [data-contrib-shell]::before {
+    content: '';
+    position: fixed;
+    z-index: 1;
+    inset: 0 0 auto;
+    block-size: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
+    -webkit-app-region: drag;
+  }
+
+  :root[data-shell='portal'] [data-slot='layout-cover'] {
+    margin-inline-start: 0;
+    margin-block-start: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
+  }
+
+  :root[data-shell='portal'] [data-overlay-surface][data-page-surface] {
+    padding-block-start: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
+  }
+
   :root[data-shell='portal'] :is([data-slot='global-nav'], [data-slot='developer-rail']) {
     display: none;
   }
@@ -1492,7 +1638,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     overscroll-behavior: contain;
   }
 }
-
+/* Windows/Linux/WSLg top-right caption guard for window-edge panel headers on desktop widths;
+   compact (<640px) frames already start below --window-native-top (HADESK-303). */
+@media (min-width: 640px) {
+  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header] {
+    padding-inline-end: max(0.5rem, var(--window-controls-right, 0px));
+  }
+}
 /* ── Safe areas (browser host, viewport-fit=cover: app/redesign/browser-chrome.ts) ──────────────
    On a phone with a notch or a home indicator the whole app root is inset by the safe area, and is
    the containing block of everything fixed inside it (band clusters, route pages, sheets), so no
@@ -1508,6 +1660,16 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
     env(safe-area-inset-left, 0px);
   contain: layout;
+}
+
+/* Under resizes-content browsers with an open software keyboard, #root stays without
+   [data-browser-viewport]; it ends at the keyboard, with no home-indicator gap above it. The root's
+   100% height (styles.css) would otherwise win over its bottom inset and run it past the keyboard by
+   the top inset, so only this state sizes it from its insets. */
+html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-area][data-virtual-keyboard='open']
+  #root:not([data-browser-viewport]) {
+  height: auto;
+  inset-block-end: 0;
 }
 
 /* ── Bot Screen viewer & live thumbnail (HADESK-196) ───────────────────────────────────────────
@@ -1532,6 +1694,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-display);
 }
 
 :root[data-shell='portal'] [data-slot='bot-screen-badge'] {
@@ -1637,6 +1800,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 :root[data-shell='portal'] [data-slot='bot-screen-hero-sub'] {
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
 }
 
 :root[data-shell='portal'] [data-slot='bot-screen-hero-cta'] {
@@ -1674,7 +1838,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   color: var(--portal-text-primary);
   font-family: var(--portal-font-display);
   font-size: var(--portal-type-display-lg-size);
-  font-weight: var(--portal-weight-light);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-display);
   line-height: 1.15;
   mix-blend-mode: normal;
@@ -1705,6 +1869,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);
   line-height: 1.4;
   text-align: center;

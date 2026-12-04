@@ -88,22 +88,17 @@ def parse_gateway_error(status: int, body: Any, headers: Optional[Mapping[str, A
     if not message:
         message = f"tool gateway request failed with status {status}"
 
-    kwargs = {
-        "code": code,
-        "status": status,
-        "request_id": request_id,
-    }
     if status in (401, 403):
-        return GatewayAuthError(message, **kwargs)
+        return GatewayAuthError(message, code=code, status=status, request_id=request_id)
     if status == 404:
-        return GatewayUnavailable(message, **kwargs)
+        return GatewayUnavailable(message, code=code, status=status, request_id=request_id)
     if status == 409:
-        return IdempotencyConflict(message, **kwargs)
+        return IdempotencyConflict(message, code=code, status=status, request_id=request_id)
     if status == 429:
         header = (headers or {}).get("Retry-After") if headers else None
         retry_after = float(header) if header not in (None, "") else (retry_after_ms or 1000.0) / 1000.0
-        return RateLimited(message, retry_after=retry_after, **kwargs)
-    return ToolGatewayError(message, retryable=status >= 500, **kwargs)
+        return RateLimited(message, retry_after=retry_after, code=code, status=status, request_id=request_id)
+    return ToolGatewayError(message, retryable=status >= 500, code=code, status=status, request_id=request_id)
 
 
 SIDE_AGENT_HINT = (

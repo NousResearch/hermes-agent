@@ -35,7 +35,7 @@ export const TABLER_PIXEL = {
   Bell: 'bell', // settings nav "Notifications" (856:2443)
   Book: 'book-open',
   Bookmark: 'bookmark',
-  BookmarkFilled: 'bookmark',
+  BookmarkFilled: 'bookmark-filled', // the set's `bookmark` is outline-only; a saved item reads solid
   Box: 'box',
   Brain: 'lightbulb',
   Bug: 'bug',
@@ -104,6 +104,7 @@ export const TABLER_PIXEL = {
   MessageCircle: 'comment',
   MessageCode: 'message-text',
   MessageQuestion: 'comment-text', // "Help & Feedback" (747:3892)
+  MessageSquarePlus: 'message-plus',
   MessageSquareText: 'message-text',
   Mic: 'mic', // composer (906:19863)
   MicOff: 'mic-off',
@@ -162,7 +163,7 @@ export const TABLER_PIXEL = {
   X: 'close', // dialog / window close (906 Setup header, 878:7026)
   XIcon: 'close',
   Zap: 'zap', // composer (906:19853)
-  ZapFilled: 'zap',
+  ZapFilled: 'zap-filled',
   ZoomIn: 'zoom-in',
   ZoomOut: 'zoom-out'
 } as const satisfies Record<string, PixelMapping>
@@ -387,10 +388,11 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   shield: 'shield',
   'sign-in': 'login',
   smiley: 'smile',
+  'sort-precedence': 'sort-horizontal', // catalog sort menu, row 2 of the Hermes Market header
   sparkle: 'sparkle', // capability banners (895:14662)
   'split-horizontal': 'proportions',
   'star-empty': 'star',
-  'star-full': 'star',
+  'star-full': 'star-filled', // the set's `star` is outline-only; an active star reads solid
   stop: 'stop',
   'stop-circle': 'stop',
   'symbol-color': 'colors-swatch',

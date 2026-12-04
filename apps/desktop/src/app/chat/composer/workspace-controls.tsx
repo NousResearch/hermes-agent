@@ -75,7 +75,7 @@ export function ComposerWorkspaceControls({
   )
 }
 
-function ComposerProjectPill({
+export function ComposerProjectPill({
   busy,
   cwd: cwdProp,
   disabled,
@@ -106,6 +106,7 @@ function ComposerProjectPill({
   const activeProject = activeProjectId ? projects.find(project => project.id === activeProjectId) : undefined
   const label = projectName || pathLeaf(effectiveCwd)
   const fullPath = displayPath(effectiveCwd)
+
   const pickableProjects = projects
     .map(project => ({ cwd: projectRootCwd(project), project }))
     .filter(entry => Boolean(entry.cwd))
@@ -226,7 +227,7 @@ function ComposerProjectPill({
   )
 }
 
-function ComposerApprovalPill({ disabled, profile }: { disabled: boolean; profile?: null | string }) {
+export function ComposerApprovalPill({ disabled, profile }: { disabled: boolean; profile?: null | string }) {
   const { t } = useI18n()
   const copy = t.shell.approvalMode
   const activeProfile = useStore($activeGatewayProfile)

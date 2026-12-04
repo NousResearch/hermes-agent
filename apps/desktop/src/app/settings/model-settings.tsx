@@ -47,6 +47,7 @@ import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-co
 import { hermesConfigCacheWriter, invalidateHermesConfig, useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 import { PanelEmpty } from '../overlays/panel'
+import { PageSectionHeader } from '../redesign/page-section'
 
 import {
   AUX_FOLLOW_BASE,
@@ -60,7 +61,7 @@ import { getNested, setNested } from './helpers'
 import { ModelSelect, withActive } from './model-select'
 import { ListRow, ListRowSkeleton, Pill, SectionHeading, SectionHeadingSkeleton } from './primitives'
 import { useSettingsRequestScope } from './profile-scope'
-import { SettingsDisclosure } from './settings-card'
+import { SettingsCard, SettingsDisclosure } from './settings-card'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
 import { dismissStaleAux, readStaleAuxDismissal, staleAuxFingerprint } from './stale-aux-dismissal'
 
@@ -656,7 +657,7 @@ export function ModelSettings({
   // setState updater) and hand it straight to the debounced autosave.
   const moaRef = useRef<MoaConfigResponse | null>(null)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     moaRef.current = moa
   }, [moa])
@@ -1118,11 +1119,11 @@ export function ModelSettings({
   )
 
   return (
-    <div className="grid gap-6">
+    <div className="model-settings-stack">
       {!showMain && errorNotice}
       {showMain && (
         <section className={agentLayout ? 'agent-settings-main-model' : undefined}>
-          {agentLayout && <h3>{t.settings.subpages.modelMain}</h3>}
+          {agentLayout && <PageSectionHeader heading="h3" title={t.settings.subpages.modelMain} />}
           <MainModelControls
             description={m.appliesDesc}
             enabled={agentLayout}
@@ -1714,7 +1715,7 @@ function MainModelControls({
   }
 
   return (
-    <div className="agent-settings-card">
+    <SettingsCard>
       <ListRow
         action={
           <Popover>
@@ -1732,6 +1733,6 @@ function MainModelControls({
         description={description}
         title={title}
       />
-    </div>
+    </SettingsCard>
   )
 }

@@ -212,7 +212,7 @@ def rewrite_pruned_rows(holder: StoreHolder, session_id: str, changes: list[tupl
         patch = model_config_patch is not None
         patched_model_config = _merge_model_config_json(holder,
             conn, session_id, model_config_patch, on_missing="raise") if patch else None
-        updates: list[tuple[int, list[str], list[Any], Any, Any]] = []
+        updates: list[tuple[int, list[str], list[Any], Any, int, dict[str, Any]]] = []
         for original, replacement in changes:
             row = _resolve(conn, original)
             role, timestamp = row["role"], row["timestamp"]
@@ -222,7 +222,7 @@ def rewrite_pruned_rows(holder: StoreHolder, session_id: str, changes: list[tupl
                 original.get("tool_calls")), timestamp, keep_reasoning=role == "assistant")
             after = _message_row_params(holder, session_id, role, replacement, _parse_tool_calls(
                 replacement.get("tool_calls")), timestamp, keep_reasoning=role == "assistant")
-            changed = [column for column, old, new in zip(_MESSAGE_ROW_COLUMNS, before, after)
+            changed: list[str] = [column for column, old, new in zip(_MESSAGE_ROW_COLUMNS, before, after)
                        if old != new and column not in _PRUNE_FIXED_COLUMNS]
             if changed:
                 updates.append((int(row["id"]), changed, [

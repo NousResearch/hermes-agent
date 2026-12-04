@@ -9,6 +9,9 @@ import contextvars
 import logging
 import os
 from agent.i18n import t
+from agent.turn_lineage import launched_by_hermes_turn
+from gateway.session_context import bound_turn_origin
+from gateway.session_finite import finite_turn_required, hermes_launched_turn
 from hermes_cli.config import cfg_get
 from utils import env_var_enabled, is_truthy_value
 
@@ -208,6 +211,27 @@ def _is_unattended_platform_approval_context() -> bool:
 _NOTIFIER_BLIND_APPROVAL_PLATFORMS = frozenset({"webhook", "msgraph_webhook"})
 
 
+# ``MessageEvent.turn_origin`` values: turns Hermes starts by itself, with no person's input and
+# nobody known to be waiting (#60056): a Kanban card's terminal event waking its subscriber, a
+# background process's notification, an async delegation's result. A prompt in that chat may have
+# no one to answer it, so the turn resolves from ``approvals.unattended_mode`` like a webhook turn.
+# All three, or an unattended turn launders a refused write through a background process or a
+# delegation whose result turn would run it. A person's steer joining the turn clears its origin.
+_UNATTENDED_TURN_STARTERS = {"kanban_wake": "a Kanban notification",
+                             "process_notification": "a background process notification",
+                             "delegation_result": "a background delegation's result"}
+
+
+def _unattended_turn_starter() -> str | None:
+    """What started the running gateway turn when Hermes started it by itself, else None."""
+    return _UNATTENDED_TURN_STARTERS.get(bound_turn_origin())
+
+
+def _is_unattended_turn_approval_context() -> bool:
+    """True inside a gateway turn Hermes started by itself (a Kanban wake, a process or delegation result)."""
+    return _unattended_turn_starter() is not None
+
+
 def _is_single_query_approval_context() -> bool:
     """True for a single-query (-q) session: ``hermes chat -q`` exports
     ``HERMES_INTERACTIVE=1`` (so sudo password prompts work) but nobody is waiting
@@ -224,6 +248,16 @@ def _is_single_query_approval_context() -> bool:
         if finite_turn_required() is True:
             return True
     return is_truthy_value(_session_env("HERMES_SINGLE_QUERY_SESSION"))
+
+
+def _is_hermes_launched_single_query() -> bool:
+    """True when a Hermes turn, not a person, started this single-query run: its ``hermes chat -q`` ran
+    under the terminal tool (a Kanban wake's command, a background process, a delegate) or it is a
+    Kanban worker. A gateway-admitted turn reads the admission (``hermes_launched``, which the CLI sends
+    from :mod:`agent.turn_lineage`); an in-process ``-q`` reads that lineage directly."""
+    if finite_turn_required() is not None:
+        return hermes_launched_turn()
+    return launched_by_hermes_turn()
 
 
 def _no_user_can_answer() -> bool:

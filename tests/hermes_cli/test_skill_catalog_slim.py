@@ -445,6 +445,17 @@ def test_concurrent_lookup_after_install_does_not_force_unload_twice(catalog, mo
     assert forced == [True, False], f'expected [True, False], got {forced}'
 
 
+def test_failing_provider_leaves_the_profile_usable(client, catalog):
+    (get_hermes_home() / 'down').touch()
+    assert create('unrelated')['success']
+    listing = client.get('/api/skills')
+    assert listing.status_code == 200, listing.text
+    assert any(row['name'] == 'unrelated' for row in listing.json())
+    sources = client.get('/api/skills/hub/sources')
+    assert sources.status_code == 200, sources.text
+    assert 'secret-exception-do-not-leak' not in sources.text
+
+
 def test_read_timeout_is_a_timeout_not_a_review_prompt(catalog, monkeypatch):
     from hermes_cli.skill_catalog import service as svc
     from hermes_cli.skill_catalog.registry import snapshot

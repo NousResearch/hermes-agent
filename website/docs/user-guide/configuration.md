@@ -440,20 +440,26 @@ The agent has the same filesystem access as your user account. Use `hermes tools
 
 #### Host memory guard
 
-A Linux machine with a large swap file does not kill an overcommitted workload: it thrashes, and can stay unusable for an hour while every further command makes it worse. The local backend watches the kernel's memory pressure-stall figure `full avg10` in `/proc/pressure/memory`: the percent of the last 10 seconds in which every runnable task was stalled waiting for memory. When Hermes itself runs inside a cgroup with a memory limit (a systemd unit with `MemoryMax`, a container), that cgroup's own `memory.pressure` is read too and the larger value counts.
+A Linux machine with a large swap file does not kill an overcommitted workload: it thrashes, and can stay unusable for an hour while every further command makes it worse. The host memory guard notices that and stops the largest command Hermes launched. It is **off by default** because it stops a running command; turn it on with:
 
 ```yaml
 terminal:
   memory_thrash_guard:
     enabled: true
-    stall_percent: 60     # trip level, percent
-    sustain_seconds: 30   # how long it must stay there
+    stall_percent: 20     # trip level: mean percent of time stalled on memory
+    sustain_seconds: 120  # window the mean is taken over
 ```
 
-- **Stop:** once the figure has stayed at or above `stall_percent` for `sustain_seconds`, Hermes stops the still-running command it launched that holds the most memory (resident plus swapped out), foreground or background, through the same path as a normal kill. That command's result says it was stopped by the host memory guard, with the measured stall and size, and tells the agent to rerun it with less parallelism. Hermes then waits another `sustain_seconds` before it picks a second command.
-- **Hold:** while the figure is at or above half of `stall_percent`, a new terminal command (foreground or background) waits until it drops or 30 seconds pass, then starts normally; its result notes the wait. With no pressure a launch does no extra work.
+The signal is the kernel's memory pressure-stall record in `/proc/pressure/memory` (its `full` line: time in which every runnable task was stalled waiting for memory). When Hermes itself runs inside a cgroup with a memory limit (a systemd unit with `MemoryMax`, a container), that cgroup's own `memory.pressure` is read too and the larger value counts.
 
-The two defaults are the ones `systemd-oomd` ships (`DefaultMemoryPressureLimit=60%`, `DefaultMemoryPressureDurationSec=30s`). The guard only ever stops commands Hermes launched, never other programs. It does nothing on macOS and Windows, on kernels without pressure-stall information, for remote backends (Docker, SSH, Modal and the others), or with `enabled: false`. The settings are read when a Hermes process launches its first command; restart it after changing them.
+- **Stop:** when the mean stall share over the last `sustain_seconds`, computed from the kernel's cumulative stall counter, reaches `stall_percent`, Hermes stops the still-running local command it launched that holds the most memory (resident plus swapped out), foreground or background, through the same path as a normal kill. That command's result says it was stopped by the host memory guard, with the measured stall and size, and tells the agent to rerun it with less parallelism. The next decision is a full window later.
+- **Never a small command:** a command holding less than 5% of physical RAM (or of Hermes's own cgroup memory limit when that is smaller) is never stopped; if nothing larger is running, nothing is stopped and one line is logged for that window.
+- **Largest on the host:** under a supervised gateway each command runs in its own systemd scope, and Hermes can see the scopes of other Hermes processes. If one of those holds more than this process's largest command, this process stops nothing for one window and leaves it to that scope's owner; if the stall is still there a window later, it stops its own largest. Without systemd scopes (plain CLI, containers) each Hermes process only sees and stops its own commands.
+- **Hold:** while the kernel's 10-second average (`full avg10`) is at or above half of `stall_percent`, a new terminal command (foreground or background) waits until it drops or 30 seconds pass, then starts normally; its result notes the wait. With no pressure a launch does no extra work.
+
+The defaults come from a measurement, not from the probe: over nine heavy days a many-core host under heavy but healthy swap use kept its ten-minute mean stall in single digits, while a recorded hour-long thrash that ended in a freeze averaged 20 to 25 percent. The mean is used because the kernel's short averages oscillate during a thrash and dip far below it.
+
+This is a host-level, per-process setting: one Hermes process serving several profiles reads it once, at its first command launch, from the profile it was started as; restart it after a change. The guard only ever stops commands Hermes launched, never other programs. It does nothing on macOS and Windows, on kernels without pressure-stall information, or for remote backends (Docker, SSH, Modal and the others).
 
 ### Docker Backend
 

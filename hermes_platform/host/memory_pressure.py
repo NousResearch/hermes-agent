@@ -1,5 +1,5 @@
-"""Live Linux memory readings: a pressure-stall share, a cgroup's memory limit and usage, and the
-memory held by whole process sessions.
+"""Live Linux memory readings: the memory pressure-stall figures, a cgroup's memory limit and
+usage (its own and its siblings'), and the memory held by whole process sessions.
 
 Unlike the cached facts next door these change every second, so every call reads the kernel
 again. Off Linux, on cgroup v1, or where a file is missing, a reader answers ``None`` (or zero
@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable
 from pathlib import Path
+from typing import NamedTuple
 
 _CGROUP_ROOT = Path("/sys/fs/cgroup")
 _PROC = Path("/proc")
@@ -52,19 +53,35 @@ def cgroup_memory_bytes(cgroup: Path) -> int | None:
     return current + (_byte_count(cgroup / "memory.swap.current") or 0)
 
 
-def stall_full_avg10(path: Path) -> float | None:
-    """``full avg10`` from a pressure-stall file (``/proc/pressure/memory`` or a cgroup's
-    ``memory.pressure``): percent of the last 10 s in which every non-idle task was stalled."""
+def sibling_cgroup_memory_bytes(cgroup: Path, pattern: str) -> dict[str, int]:
+    """``{name: bytes}`` (as :func:`cgroup_memory_bytes`) of the cgroups next to *cgroup* whose
+    directory name matches the glob *pattern*; *cgroup* itself is left out."""
+    found: dict[str, int] = {}
+    for sibling in cgroup.parent.glob(pattern):
+        if sibling != cgroup and (used := cgroup_memory_bytes(sibling)) is not None:
+            found[sibling.name] = used
+    return found
+
+
+class MemoryStall(NamedTuple):
+    """The ``full`` line of a pressure-stall file: every non-idle task stalled on memory at once."""
+
+    avg10: float   # percent of the last 10 s, the kernel's own moving average
+    total_us: int  # microseconds stalled since boot (or since the cgroup was created)
+
+
+def memory_stall(path: Path) -> MemoryStall | None:
+    """Read ``/proc/pressure/memory`` or a cgroup's ``memory.pressure``, whose lines read
+    ``full avg10=0.00 avg60=0.00 avg300=0.00 total=0``; ``None`` without such a line."""
     for line in _read(path).splitlines():
         kind, *pairs = line.split() or [""]
         if kind != "full":
             continue
-        for key, _, value in (pair.partition("=") for pair in pairs):
-            if key == "avg10":
-                try:
-                    return float(value)
-                except ValueError:
-                    return None
+        fields = dict(pair.split("=", 1) for pair in pairs if "=" in pair)
+        try:
+            return MemoryStall(float(fields["avg10"]), int(fields["total"]))
+        except (KeyError, ValueError):
+            return None
     return None
 
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { IME_SETTLE_MS, inImeSettleWindow, isImeSettleKey } from './ime-settle'
+import { deferImeSettleKeydown, IME_SETTLE_MS, inImeSettleWindow, isImeSettleKey } from './ime-settle'
 
 describe('isImeSettleKey', () => {
   it('claims the keys a Zhuyin/Pinyin candidate list uses to pick a character', () => {
@@ -38,5 +38,25 @@ describe('inImeSettleWindow', () => {
 
   it('ignores a stamp in the future (clock jump / stale editor)', () => {
     expect(inImeSettleWindow(1_000, 5_000)).toBe(false)
+  })
+})
+
+describe('deferImeSettleKeydown', () => {
+  it('defers a candidate key that arrives inside the window after a composition event', () => {
+    for (const key of [' ', 'ArrowUp', 'ArrowDown', '2']) {
+      expect(deferImeSettleKeydown({ key }, 1_000, 900)).toBe(true)
+    }
+  })
+
+  it('never defers a chord — ⌘Space, ⌃1 and ⌥← stay with the app mid-composition', () => {
+    expect(deferImeSettleKeydown({ key: ' ', metaKey: true }, 1_000, 900)).toBe(false)
+    expect(deferImeSettleKeydown({ key: '1', ctrlKey: true }, 1_000, 900)).toBe(false)
+    expect(deferImeSettleKeydown({ key: 'ArrowLeft', altKey: true }, 1_000, 900)).toBe(false)
+  })
+
+  it('leaves Enter alone and lets a normal key through once the window has closed', () => {
+    expect(deferImeSettleKeydown({ key: 'Enter' }, 1_000, 900)).toBe(false)
+    expect(deferImeSettleKeydown({ key: ' ' }, 1_000 + IME_SETTLE_MS, 900)).toBe(false)
+    expect(deferImeSettleKeydown({ key: ' ' }, 1_000, 0)).toBe(false)
   })
 })

@@ -47,6 +47,7 @@ import { useTheme } from '@/themes'
 import { AttachmentList } from './attachments'
 import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, QueuedEditBanner } from './chat-bar-parts'
+import { imeOwnsKeydown } from './composer-keys'
 import {
   acceptsTriggerCompletion,
   COMPOSER_FADE_BACKGROUND,
@@ -80,13 +81,13 @@ import { triggerKeyUpHandler, useComposerTrigger } from './hooks/use-composer-tr
 import { useComposerUndo } from './hooks/use-composer-undo'
 import { useComposerUrlDialog } from './hooks/use-composer-url-dialog'
 import { useComposerVoice } from './hooks/use-composer-voice'
+import { useCompositionHandlers } from './hooks/use-composition-handlers'
 import { useEmojiCompletions } from './hooks/use-emoji-completions'
 import { useComposerMicroActions } from './hooks/use-micro-actions'
 import { useMiddlewareSubmit } from './hooks/use-middleware-submit'
 import { useSlashCompletions } from './hooks/use-slash-completions'
 import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
-import { inImeSettleWindow, isImeSettleKey } from './ime-settle'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
@@ -94,7 +95,6 @@ import { PreparedImageRecovery } from './prepared-image-recovery'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
 import { RestoredDraftNotice } from './restored-draft-notice'
 import {
-  beginComposerComposition,
   composerPlainText,
   deleteChipBeforeCaret,
   deleteSelectionInEditor,
@@ -174,10 +174,8 @@ export function ChatBar({
 
   const autoSpeak = useStore($autoSpeakReplies)
   const textDirection = useForcedTextDirection()
-  // The turn is parked on the user (clarify / approval / sudo / secret). Esc must
-  // not interrupt it — there's nothing actively running to stop, and stopping
-  // would discard a question the user may want to come back to. The blocking
-  // prompt owns its own dismissal (Skip, Reject, dialog close).
+  // Parked on the user (clarify/approval/sudo/secret) — Esc must not interrupt;
+  // the blocking prompt owns its own dismissal.
   const awaitingInput = useStore(scope.$awaitingInput)
   const blockingPrompt = useStore(useMemo(() => sessionBlockingPrompt(sessionId ?? null), [sessionId]))
   const activeQueueSessionKey = useComposerQueueScopeKey(queueSessionKey, sessionId, freshDraftKey)
@@ -196,14 +194,12 @@ export function ChatBar({
     requestGateway: requestBusyConfig
   })
 
-  // Status items (subagents, background processes) are keyed by the RUNTIME
-  // session id — gateway events and process.list both speak that id. Only the
-  // queue uses the stored-session fallback key (prompts can queue pre-resume).
+  // Status items key on the RUNTIME session id; only the queue falls back to the
+  // stored-session key (prompts can queue pre-resume).
   const statusSessionId = sessionId ?? null
 
-  // The guide's conversational steps have no use for the model pill and git
-  // controls. Solo covers startup before the guide's session ids are known.
-  // Once the intro has ended the onboarding chat is a normal chat again.
+  // The guide's steps need no model pill or git controls; solo covers startup
+  // before its session ids are known.
   const guidedChat = useSetupChatView()
   const chatOnboardingSolo = useStore($chatOnboardingSolo)
   // The git row (branch / worktree / PR / review) is the coding instrument the
@@ -239,15 +235,10 @@ export function ChatBar({
     poppedOut
   } = useComposerPopout({ composerRef })
 
-  // Coordinator-owned: the draft engine reads the live queue-edit snapshot off
-  // this ref (to suppress its stash while editing a queued prompt) and the queue
-  // engine writes it — an explicit shared handle, not a back-reference.
+  // Coordinator-owned: the queue engine writes, the draft engine reads (live edit snapshot).
   const queueEditRef = useRef<QueueEditState | null>(null)
   const composingRef = useRef(false) // true during IME composition (CJK input)
-  // When the last composition start/update/end landed. Read by the keydown
-  // guard below: after a composition the IME is still using Space/arrows/digits
-  // to pick a character, and those keys must not reach the composer's own
-  // bindings (see ./ime-settle).
+  // Last composition start/update/end stamp; the keydown gate reads it (./ime-settle).
   const lastCompositionEventAtRef = useRef(0)
   // The blur-close timer must not outlive the composer: an unmounted editor's
   // deferred closeTrigger() would setState after teardown (vitest reported it as
@@ -383,14 +374,9 @@ export function ChatBar({
 
   const statusStackVisible = queuedPrompts.length > 0 || statusPresent
 
-  // Halt vs. reach-the-queue: every interrupt lands on onCancel, but only the
-  // gestures that MEAN "stop working" (Stop button, Esc) go through this
-  // wrapper, which parks the queue first — an explicit halt must not roll
-  // straight into the next queued prompt (that read as Stop not working; the
-  // queued text also seemed to vanish, since the collapsed panel row was its
-  // only trace). Interrupts that exist to advance the queue (send-now-while-
-  // busy) call the raw onCancel and keep draining on settle. Parked entries
-  // stay in the panel until resumed, sent, edited, or deleted.
+  // Halt vs. reach-the-queue: only gestures that MEAN "stop working" (Stop, Esc)
+  // pass through this wrapper — they park the queue first. Queue-advancing
+  // interrupts call the raw onCancel and keep draining on settle.
   const haltRun = useCallback(() => {
     parkQueuedPrompts(activeQueueSessionKeyRef.current)
 
@@ -478,15 +464,9 @@ export function ChatBar({
     triggerLoading
   } = useComposerTrigger({ at, draftRef, editorRef, emoji, recordUndoPoint, requestMainFocus, setComposerText, slash })
 
-  // Pull the live contentEditable text into draftRef + the AUI composer state
-  // (which drives `hasComposerPayload` → the send button). Shared by the input
-  // and compositionend paths so committed IME text reaches state through either.
-  // A pending coalesced flush (rAF id). `composerPlainText` serializes the whole
-  // editor (O(n)), so running it on every event during a burst — holding a key,
-  // or holding Cmd+V into a growing editor — is O(n²) across the burst. The
-  // contentEditable DOM is the source of truth (submit + the compositionend /
-  // keydown paths re-read it synchronously), so collapsing the input/paste
-  // flushes to one per paint is lossless.
+  // Pull the live DOM text into draftRef + AUI state (drives `hasComposerPayload`);
+  // shared by the input and compositionend paths. Flushes coalesce per paint:
+  // `composerPlainText` is O(n), so per-event flushes are O(n²) across a burst.
   const flushRafRef = useRef<number | undefined>(undefined)
 
   const flushEditorToDraft = (editor: HTMLDivElement) => {
@@ -541,11 +521,8 @@ export function ChatBar({
     scheduleFlushEditorToDraft(event.currentTarget)
   }
 
-  // Native typing/deleting mutates the DOM through Chromium's editing pipeline,
-  // whose undo stack we've taken over — so bank the pre-edit state here, before
-  // the change lands. `beforeinput` is the only hook that still sees the old
-  // text. Consecutive keystrokes coalesce into one entry, so ⌘Z steps back by a
-  // burst rather than a character.
+  // Bank the pre-edit state before Chromium's edit lands: `beforeinput` is the
+  // only hook that still sees the old text. Keystrokes coalesce into one entry.
   const handleEditorBeforeInput = (event: FormEvent<HTMLDivElement>) => {
     const inputType = (event.nativeEvent as InputEvent).inputType
 
@@ -558,11 +535,8 @@ export function ChatBar({
     recordUndoPoint({ coalesce: inputType === 'insertText' || inputType === 'deleteContentBackward' })
   }
 
-  // Cut never reaches the handler above: React's onBeforeInput is a
-  // keypress/textInput polyfill and does not observe the native
-  // `beforeinput` event, so Chromium's deleteByCut input type is invisible to
-  // it. The native `cut` clipboard event still fires before the DOM mutation,
-  // which is where the pre-edit snapshot has to be banked or ⌘Z skips the cut.
+  // Cut bypasses onBeforeInput (a keypress/textInput polyfill); the native `cut`
+  // event still precedes the DOM mutation, so the snapshot is banked here.
   const handleCut = () => {
     recordUndoPoint()
   }
@@ -667,69 +641,36 @@ export function ChatBar({
     scheduleFlushEditorToDraft(event.currentTarget)
   }
 
-  const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    // Self-heal a stale composition flag before the guard below reads it.
-    // compositionend can be missed (focus jumps, input-source switches, or a
-    // programmatic DOM swap mid-preedit abort the composition without the
-    // event reaching us), and a wedged composingRef silently swallows every
-    // Enter — and, via the form onSubmit guard, the Send button — until the
-    // component remounts (#44135). Chromium stamps isComposing on every
-    // keydown of a genuine composition, so when the native flag says we're
-    // not composing, trust it and recover.
-    if (composingRef.current && !event.nativeEvent.isComposing) {
-      composingRef.current = false
-    }
+  const compositionProps = useCompositionHandlers({ composingRef, flushEditorToDraft, lastCompositionEventAtRef })
 
-    // IME composition: Enter confirms composed text, not a message submission.
-    // We check both composingRef (set by compositionstart/compositionend, robust
-    // across browsers) and nativeEvent.isComposing (Chromium fallback).  Without
-    // this guard, pressing Enter to finalise a Korean/Japanese/Chinese IME
-    // preedit fires submitDraft() and splits the message mid-word.
-    if (composingRef.current || event.nativeEvent.isComposing) {
+  const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // An IME owns its keys: a live composition, the Enter that commits one, or a
+    // candidate pick right after it. See imeOwnsKeydown in ./composer-keys.
+    if (
+      imeOwnsKeydown({
+        composing: composingRef,
+        isComposing: event.nativeEvent.isComposing,
+        key: event.key,
+        keyCode: event.keyCode,
+        lastCompositionEventAt: lastCompositionEventAtRef,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        now: performance.now()
+      })
+    ) {
       return
     }
 
-    // PageUp/PageDown: the composer is a single-line contentEditable — these
-    // keys have no text-editing purpose, and letting their default bubble to
-    // the browser's scroll-the-nearest-scrollable-ancestor behavior breaks the
-    // chat layout in the desktop pane tree (large blank area, sidebar pushed
-    // off-screen — #49978). Swallow the default here; the global
-    // conversation.scrollPageUp/Down keybind turns the intent into an
-    // explicit, focused-transcript page instead.
+    // PageUp/PageDown have no text-editing purpose here, and their default
+    // scrolls the nearest scrollable ancestor, breaking the pane layout (#49978).
     if (event.key === 'PageUp' || event.key === 'PageDown') {
       event.preventDefault()
 
       return
     }
 
-    // macOS Chinese IME (and some 3rd-party IMEs on Windows) emit Enter with
-    // keyCode 229 (legacy VK_PROCESSKEY) while isComposing is already false.
-    // The compositionend has fired but the keydown still carries 229, signalling
-    // "this Enter is an IME commit, not a user send".  If we let it through,
-    // the message fires before the committed text is fully in the DOM.
-    if (event.key === 'Enter' && event.keyCode === 229) {
-      return
-    }
-
-    // A candidate pick is not a shortcut. Right after a composition the IME —
-    // or a remote-desktop injector standing in for one — is still using
-    // Space/arrows/digits to choose a character, and those keys arrive here with
-    // `isComposing` already false (see ./ime-settle). Claiming them here would
-    // chip the typed text, recall history, or move the trigger highlight from
-    // under the candidate list. Decline, and let the platform insert the key.
-    if (
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      isImeSettleKey(event.key) &&
-      inImeSettleWindow(performance.now(), lastCompositionEventAtRef.current)
-    ) {
-      return
-    }
-
-    // Undo/redo before anything else — we own the stack (see useComposerUndo),
-    // so these never reach Chromium's native history, which has no record of
-    // the Range-based edits the rich editor makes.
+    // Undo/redo first: we own the stack (useComposerUndo), Chromium's has no Range edits.
     if (isUndoShortcut(event.nativeEvent)) {
       event.preventDefault()
       undo()
@@ -772,8 +713,7 @@ export function ChatBar({
       return
     }
 
-    // A typed link finished with a space chips like a pasted one — the space
-    // itself rides along inside the insert.
+    // A typed link finished with a space chips like a pasted one (space included).
     if (withUndoPoint(() => chipTypedUrlOnSpace(event))) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
@@ -1084,10 +1024,8 @@ export function ChatBar({
     handleInputDrop
   } = useComposerDrop({ cwd, insertInlineRefs, onAttachDroppedItems, recordUndoPoint, requestMainFocus, sessionId })
 
-  // A bot chat is a companion conversation, not a working session, so it has no
-  // repo to speak of — see the blank repoPath handed to CodingStatusRow below.
-  // Three stores: the scope set records the answer, and resolving this runtime
-  // id to the stored one it is filed under reads the other two.
+  // A bot chat is a companion conversation, not a working session: no repo (see
+  // the blank repoPath below). Three stores resolve the runtime id to its stored one.
   const botChat = useStoresSelector([$botChatSessionIds, $sessionStates, $sessionTiles], () =>
     isBotChatSession(sessionId)
   )
@@ -1217,38 +1155,7 @@ export function ChatBar({
             closeTrigger()
           }, 80)
         }}
-        onCompositionEnd={event => {
-          composingRef.current = false
-          lastCompositionEventAtRef.current = performance.now()
-
-          // The input events fired *during* composition were skipped (they
-          // carried uncommitted preedit text), and Chromium does NOT reliably
-          // emit a trailing input event after compositionend on Windows IMEs.
-          // Without flushing here, committed multi-character IME input (e.g.
-          // Chinese "你好", Japanese, Korean) never reaches composer state, so
-          // `hasComposerPayload` stays false and the send button stays hidden
-          // until an unrelated edit forces a sync (#39614).
-          flushEditorToDraft(event.currentTarget)
-        }}
-        onCompositionStart={event => {
-          composingRef.current = true
-          lastCompositionEventAtRef.current = performance.now()
-
-          // Input events are skipped for the rest of the composition, so
-          // nothing else would clear the empty marker until it ends — and the
-          // hint would sit behind the preedit text the whole time (#75960).
-          beginComposerComposition(event.currentTarget)
-        }}
-        onCompositionUpdate={event => {
-          // Re-assert rather than toggle: a keydown that arrived with
-          // `isComposing` false can have cleared composingRef mid-composition
-          // (see the self-heal in handleEditorKeyDown), and Chromium does not
-          // guarantee start→update ordering across every IME. Each update also
-          // renews the settle window so a long candidate list keeps its keys.
-          composingRef.current = true
-          lastCompositionEventAtRef.current = performance.now()
-          beginComposerComposition(event.currentTarget)
-        }}
+        {...compositionProps}
         onCut={handleCut}
         onDragOver={handleInputDragOver}
         onDrop={handleInputDrop}
@@ -1264,21 +1171,13 @@ export function ChatBar({
         suppressContentEditableWarning
       />
       <ComposerDirectiveActions editorRef={editorRef} />
-      {/* assistant-ui requires ComposerPrimitive.Input somewhere in the tree
-        so the composer-state binding (text + IME + paste + form-submit hookup)
-        wires up. We render the real input UI ourselves above via the
-        contentEditable, so the primitive is invisible (sr-only).
+      {/* assistant-ui requires ComposerPrimitive.Input in the tree so the
+        composer-state binding (text + IME + paste + form-submit) wires up; the
+        real input is our contentEditable, so the primitive is sr-only.
 
-        IMPORTANT: don't let it render its default <TextareaAutosize>. That
-        component runs `useLayoutEffect(resizeTextarea)` on every value change
-        and reads `node.scrollHeight` against a hidden measurement textarea,
-        forcing two synchronous layouts per keystroke for an element the
-        user can't see. Profiling 400-char synthetic typing showed >900ms
-        cumulative cost in getHeight2/calculateNodeHeight alone (~2.3ms/key)
-        on top of the per-keystroke React commit.
-
-        `asChild` swaps TextareaAutosize for a Radix Slot wrapping our
-        plain <textarea>, which carries the binding but skips autosize. */}
+        `asChild` skips its default <TextareaAutosize>, whose resizeTextarea
+        `useLayoutEffect` forces two synchronous layouts per keystroke (>900ms
+        for 400 chars in profiling) on an element the user can't see. */}
       <ComposerPrimitive.Input asChild submitMode="ctrlEnter" tabIndex={-1} unstable_focusOnScrollToBottom={false}>
         <textarea
           aria-hidden

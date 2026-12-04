@@ -64,3 +64,32 @@ export function inImeSettleWindow(
 
   return delta >= 0 && delta < windowMs
 }
+
+/** The parts of a keydown the settle guard reads; React's synthetic event
+ *  satisfies it structurally, so callers pass the event itself. */
+export type ImeSettleKeydown = {
+  key: string
+  metaKey?: boolean
+  ctrlKey?: boolean
+  altKey?: boolean
+}
+
+/** Should the composer decline this keydown because an IME may still be using
+ *  it to pick a character?
+ *
+ *  The whole decision lives here (chord modifiers, then the settle set, then the
+ *  window) so the composer's keydown handler stays a single call: the modifier
+ *  ladder alone is four branches, and `handleEditorKeyDown` is already at its
+ *  code-health cap. Behaviour is unchanged from the inline guard — a chord is
+ *  never settled, and a settle key outside the window is the app's. */
+export function deferImeSettleKeydown(
+  event: ImeSettleKeydown,
+  now: number,
+  lastCompositionEventAt: number
+): boolean {
+  if (event.metaKey || event.ctrlKey || event.altKey) {
+    return false
+  }
+
+  return isImeSettleKey(event.key) && inImeSettleWindow(now, lastCompositionEventAt)
+}

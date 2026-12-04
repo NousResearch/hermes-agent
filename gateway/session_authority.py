@@ -993,7 +993,8 @@ class SessionAuthority:
             from gateway.session_ingress import deliver_resolved
             from gateway.session_settlement_recovery import _publish_completion, release_media_after_delivery
             try:
-                if prepared is not None and row['owner_epoch'] == self.epoch:
+                # ``shown``: a full disk already ended the turn for its viewers with this answer.
+                if prepared is not None and row['owner_epoch'] == self.epoch and not captured.get('shown'):
                     live = self.sessions[ref.session_id]
                     with live.event_stream.lock:
                         _publish_completion(self, live, ref, row, row,

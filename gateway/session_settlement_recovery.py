@@ -258,13 +258,20 @@ async def _settle_when_space_returns(authority, live, ref, row, response, outcom
         live.shown[row['admission_id']] = ({**row, 'status': 'terminal', 'outcome': shown_outcome}, stored)
     if authority.sessions.get(ref.session_id) is live:
         authority._publish_pending(ref)  # attached viewers stop listing it as running
+    # Its viewers were shown this end: any storage error now (a held writer, the disk still full)
+    # waits for the exact settlement, never the unknown fence, which would revoke that end.
+    last = None
     while True:
         await asyncio.sleep(_FULL_DISK_RETRY_S)
         try:
             return await _attempt(authority, live, ref, row, response, outcome, captured, settlement)
         except (OSError, *STORE_FAILURES) as exc:
-            if 'settled' in settlement or not is_disk_full_error(exc):
+            if 'settled' in settlement:
                 raise
+            if type(exc) is not last:
+                last = type(exc)
+                logger.warning('Settlement of admission %s still deferred by storage (%r); retrying every %.0fs',
+                               row['admission_id'], exc, _FULL_DISK_RETRY_S)
 
 
 def publish_terminal(authority, ref, row, settled, response, captured, *, shown=False):
@@ -309,8 +316,10 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             with live.event_stream.lock:
                 live.shown.pop(admission_id, None)  # its recovery decides what readers see now
             if settled is None:
-                authority.pending_results.setdefault(admission_id, {
+                kept = authority.pending_results.setdefault(admission_id, {
                     'result': {'final_response': response, 'failed': outcome == 'failed'}, 'usage': {}})
+                if settlement.get('shown'):
+                    kept['shown'] = True  # a later /discard commits it without a second frame
                 try:
                     status = await recover_failed_settlement(authority, row)
                 except AuthorityRefusal:

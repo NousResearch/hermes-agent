@@ -518,17 +518,40 @@ def _hand_fire_to_gateway(
 ) -> Optional[tuple[int, dict[str, Any]]]:
     """Blocking half of :func:`_forward_cron_fire_to_gateway`: the ``cron-fire`` control-socket verb
     (``gateway/cron_fire.py``) of the gateway serving *profile*."""
-    from gateway.control_socket import query_gateway_control
-    _multiplex, _listener_profile, listener_home = _gateway_listener(profile, home)
     token = authorization[7:].strip() if authorization.startswith("Bearer ") else ""
     params = {"job_id": job_id, "token": token, "home": str(home), **({"fire_at": fire_at} if fire_at else {})}
-    answer = query_gateway_control(listener_home, "cron-fire", params=params, timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS)
+    return _ask_gateway_cron(profile, home, "cron-fire", params)
+
+
+def _ask_gateway_cron(profile: str, home: Path, verb: str, params: dict) -> Optional[tuple[int, dict[str, Any]]]:
+    """``(status, body)`` from a cron *verb* on the control socket of the gateway serving *profile*;
+    None when it does not answer."""
+    from gateway.control_socket import query_gateway_control
+    _multiplex, _listener_profile, listener_home = _gateway_listener(profile, home)
+    answer = query_gateway_control(listener_home, verb, params=params, timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS)
     status, body = (answer or {}).get("status"), (answer or {}).get("body")
     if not isinstance(status, int) or not isinstance(body, dict):
-        _log.warning("cron fire hand-off to the gateway serving %s got no answer from its control socket "
-                     "(%s); returning 503 for NAS retry", profile, listener_home)
+        _log.warning("cron %s hand-off to the gateway serving %s got no answer from its control socket (%s)",
+                     verb, profile, listener_home)
         return None
     return status, body
+
+
+def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: Any = None) -> bool:
+    """The dashboard's Run now while the session relay hands this process's chats to the gateway
+    (``dashboard.sessions: gateway``): the gateway claims and runs it (its ``cron-run-now`` verb,
+    ``gateway/cron_fire.py``), never this process. True when the gateway claimed this run. With no
+    gateway answering: 503 naming the relay's reason (``/api/status.session_relay``); nothing runs."""
+    profile_name, home = _cron_profile_home(profile)
+    answer = _ask_gateway_cron(profile_name, home, "cron-run-now",
+                               {"job_id": job_id, "home": str(home), "force": force})
+    if answer is None:
+        reason = (relay.snapshot().get("reason") if relay is not None else None) or "control_socket_no_answer"
+        raise HTTPException(status_code=503, detail=f"gateway_unavailable: {reason}")
+    status, body = answer
+    if status in (200, 202):
+        return bool(body.get("claimed"))
+    raise HTTPException(status_code=status, detail=str(body.get("error") or "cron run refused by the gateway"))
 
 
 async def _forward_cron_fire_to_gateway(

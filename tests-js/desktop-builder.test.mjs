@@ -131,7 +131,7 @@ test('desktop compiler consumes explicit immutable inputs, replaces variants, an
   put(input.stamp, JSON.stringify({ schemaVersion: 1, payload: 'bundled', updateMechanism: 'microsoft-store', commit: 'b'.repeat(40), tag: null }))
   // Ambient variant/tag must not override explicit stamp inputs or cached CJS identity.
   execFileSync(process.execPath, [join(repo, 'scripts/build/desktop.mjs'), ...Object.entries(input).flatMap(([key, value]) => [`--${key === 'nativeDeps' ? 'native-deps' : key}`, value])], {
-    cwd: tmpdir(), env: { ...process.env, PATH: '', HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: 'v1.0.0+canary.20260911T000000Z' }, stdio: 'pipe',
+    cwd: tmpdir(), env: { ...process.env, PATH: '', HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: 'canary.20260911T000000Z-v1.0.0' }, stdio: 'pipe',
   })
   expect(run().identity.store).toBe(true)
   expect(run().identity.light).toBe(false)
@@ -330,6 +330,14 @@ test('a desktop build that another build restamps mid-compile still publishes, a
   await expect(buildDesktop(input)).rejects.toThrow(/inputs changed/)
 }, 60000)
 
+function readBakedMainBundle(outDir) {
+  const parts = [readFileSync(join(outDir, 'electron-main.mjs'), 'utf8')]
+  for (const name of readdirSync(outDir).filter(f => f.startsWith('electron-chunk-') && f.endsWith('.mjs')).sort()) {
+    parts.push(readFileSync(join(outDir, name), 'utf8'))
+  }
+  return parts.join('\n')
+}
+
 test('the pre-build gate still notices a restamp, so packaging cannot ship a bundle whose clock disagrees with the baked one', async () => {
   const { buildDesktop } = await import('../scripts/build/desktop.mjs')
   const { productCurrent } = await import('../scripts/build/freshness.mjs')
@@ -337,7 +345,7 @@ test('the pre-build gate still notices a restamp, so packaging cannot ship a bun
   await buildDesktop(input)
   expect(productCurrent({ ...input, product: 'desktop' })).toBe(true)
   // What actually gets baked into the shipped main, read from the real bundle.
-  const baked = readFileSync(join(input.out, 'electron-main.mjs'), 'utf8')
+  const baked = readBakedMainBundle(input.out)
     .match(/builtAt:\s*"([^"]*)"/)?.[1] ?? null
   expect(baked).toBeTruthy()
   // A second build's write-build-stamp moves the LIVE stamp. electron-builder's
@@ -350,7 +358,7 @@ test('the pre-build gate still notices a restamp, so packaging cannot ship a bun
   // And rebuilding restores agreement, which is what the next `hermes desktop` does.
   await buildDesktop(input)
   expect(productCurrent({ ...input, product: 'desktop' })).toBe(true)
-  const rebaked = readFileSync(join(input.out, 'electron-main.mjs'), 'utf8')
+  const rebaked = readBakedMainBundle(input.out)
     .match(/builtAt:\s*"([^"]*)"/)?.[1] ?? null
   expect(rebaked).toBe(restamped.builtAt)
 }, 60000)
@@ -362,7 +370,7 @@ test('the receipt records the clock the output BAKED, so a restamp between the b
   await buildDesktop(input)
   const paths = { icons: join(input.icons, 'apps/desktop/public'), stamp: input.stamp, nativeDeps: input.nativeDeps }
   const inputs = buildInputs(input.source, 'desktop', paths)
-  const baked = readFileSync(join(input.out, 'electron-main.mjs'), 'utf8').match(/builtAt:\s*"([^"]*)"/)?.[1]
+  const baked = readBakedMainBundle(input.out).match(/builtAt:\s*"([^"]*)"/)?.[1]
   // The window that matters: electron-builder's extraResources copies the LIVE
   // stamp after the receipt exists, so a restamp landing between bundleElectronMain
   // and recordProduct would otherwise be recorded as if this output had baked it.

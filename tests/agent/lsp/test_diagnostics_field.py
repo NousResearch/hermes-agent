@@ -9,7 +9,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 from tools.file_operations import (
     ShellFileOperations,
 )

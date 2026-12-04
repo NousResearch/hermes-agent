@@ -28,9 +28,10 @@ def _load_fal_client() -> Any:
     return fal_client
 
 
+from tools.context import run_async
 from tools.debug_helpers import DebugSession
 from tools.fal_common import (
-    _ManagedFalSyncClient, _extract_http_status, _managed_fal_billing_error,
+    _ManagedFalSyncClient, _extract_http_status, _managed_fal_billing_error, direct_fal_client,
     _normalize_fal_queue_url_format, submit_managed_fal_with_rate_limit_retry, wait_fal_queue_result,
 )
 from tools.image_generation_catalog import (
@@ -99,7 +100,7 @@ def _wait_fal_result(handler, *, poll_seconds: float = 0.5):
     The get runs on a daemon worker; the interrupt bit is polled between join slices and on
     interrupt the worker is abandoned (remote job keeps running).
     """
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
     result_box: list = []
     error_box: list = []
     def _get():
@@ -125,7 +126,7 @@ def _submit_fal_request(model: str, arguments: dict[str, Any]):
     request_headers = {"x-idempotency-key": str(uuid.uuid4())}
     managed_gateway = _resolve_managed_fal_gateway()
     if managed_gateway is None:
-        return fal_client.submit(model, arguments=arguments, headers=request_headers)
+        return direct_fal_client(fal_client).submit(model, arguments=arguments, headers=request_headers)
     try:
         return submit_managed_fal_with_rate_limit_retry(
             lambda headers: _get_managed_fal_client(managed_gateway).submit(
@@ -298,7 +299,7 @@ def _looks_like_absolute_file_path(value: str) -> bool:
 
 def _active_terminal_env(task_id: str | None):
     try:
-        from tools.terminal_tool_lifecycle import get_active_env
+        from terminal_backends.lifecycle import get_active_env
         return get_active_env(task_id or "default")
     except Exception as exc:
         logger.debug("Could not inspect active terminal environment: %s", exc)
@@ -321,7 +322,7 @@ def _agent_cache_base_for_env(env: Any) -> str | None:
             return f"{str(remote_home).rstrip('/')}/.hermes"
         if env.__class__.__name__ in _CONTAINER_HOME_ENVS:
             return "/root/.hermes"
-    from tools.terminal_scope import terminal_env
+    from terminal_backends.terminal_scope import terminal_env
     backend = (terminal_env("TERMINAL_ENV") or "local").strip().lower()
     return _CACHE_BASE_BY_BACKEND.get(backend)
 
@@ -343,7 +344,7 @@ def _postprocess_image_generate_result(raw: str, task_id: str | None = None) -> 
     if not cache_base:
         return raw
     try:
-        from tools.credential_files import map_cache_path_to_container
+        from terminal_backends.credential_files import map_cache_path_to_container
         agent_path = map_cache_path_to_container(image, container_base=cache_base)
     except Exception as exc:
         logger.debug("Could not translate image cache path for backend: %s", exc)
@@ -385,20 +386,28 @@ def _format_images(images: list, should_upscale: bool, prompt: str) -> list:
 _FAL_INLINE_BUDGET = 3_500_000
 
 
-def _inline_fal_sources(sources: list) -> list:
-    """FAL only fetches URLs, so local paths become ``data:`` URLs through the guarded resolver
-    (credential-read guard, image sniff) on every terminal backend; then fit the gateway budget."""
-    from model_tools import _run_async
+def _inline_local_sources(sources: list) -> list:
+    """Local paths become ``data:`` URLs through the guarded resolver (credential-read guard,
+    image sniff) on every terminal backend; URLs and ``data:`` URLs pass through untouched."""
     from tools.image_source import ImageResolutionError, resolve_local_source_to_data_url
     try:
-        urls = [_run_async(resolve_local_source_to_data_url(s, None)) for s in sources]
+        return [run_async(resolve_local_source_to_data_url(s, None)) for s in sources]
     except ImageResolutionError as exc:
         raise ValueError(f"Could not read source image: {exc}") from exc
+
+
+def _fit_inline_budget(urls: list, budget: int) -> list:
+    """Downscale the ``data:`` URLs in ``urls`` until together they fit ``budget`` characters."""
     inline = [u for u in urls if u.startswith("data:")]
-    if sum(map(len, inline)) <= _FAL_INLINE_BUDGET:
+    if sum(map(len, inline)) <= budget:
         return urls
-    share = _FAL_INLINE_BUDGET // len(inline)
+    share = budget // len(inline)
     return [_shrink_data_url(u, share) if u.startswith("data:") and len(u) > share else u for u in urls]
+
+
+def _inline_fal_sources(sources: list) -> list:
+    """FAL only fetches URLs: inline local paths, then fit the managed gateway's body budget."""
+    return _fit_inline_budget(_inline_local_sources(sources), _FAL_INLINE_BUDGET)
 
 
 def _shrink_data_url(url: str, budget: int) -> str:
@@ -793,16 +802,20 @@ def _confine_source_images(image_url, reference_image_urls, task_id, *, permitte
 
     Routes through ``tools.image_source`` (in-sandbox exec-read, media-cache host reads,
     credential guard) so generation obeys the same confinement as vision. URLs/data: pass
-    through; local backend is a no-op. Returns ``(image_url, reference_image_urls, error_json_or_None)``.
+    through; on the local backend only a path that misses by an invisible character is rewritten to
+    its on-disk spelling. Returns ``(image_url, reference_image_urls, error_json_or_None)``.
     """
-    from tools.terminal_scope import terminal_env
-    if (terminal_env("TERMINAL_ENV") or "local").strip().lower() in ("", "local"):
-        return image_url, reference_image_urls, None
-    from model_tools import _run_async
+    from tools.image_source import _is_local_terminal_backend, local_source_spelling
+    if _is_local_terminal_backend():  # never in a hosted scope, whose sources are its sandbox's
+        # Providers open local paths themselves: hand them the on-disk spelling of a name the
+        # model retyped with a plain space (macOS screenshot names carry U+202F before AM/PM).
+        if isinstance(reference_image_urls, (list, tuple)):
+            reference_image_urls = [local_source_spelling(r) for r in reference_image_urls]
+        return local_source_spelling(image_url), reference_image_urls, None
     from tools.image_source import ImageResolutionError, resolve_local_source_to_data_url
 
     def resolve(ref):
-        return _run_async(resolve_local_source_to_data_url(ref, task_id, permitted=permitted))
+        return run_async(resolve_local_source_to_data_url(ref, task_id, permitted=permitted))
     try:
         if isinstance(image_url, str) and image_url.strip():
             image_url = resolve(image_url)
@@ -872,7 +885,7 @@ def _fall_back_to_fal(raw: str, prompt: str, aspect_ratio: str, sources: dict[st
 
 # --- Dynamic schema — reflect the active backend's image-to-image capability ---
 # Advertising edit capability up front saves a wasted turn. Memoized by config.yaml mtime in
-# model_tools.get_tool_definitions(), so it rebuilds on switch.
+# tools.schemas.get_tool_definitions(), so it rebuilds on switch.
 _NO_CAPABILITIES = {"modalities": ["text"], "max_reference_images": 0, "supports_upscale": False}
 
 
@@ -1016,14 +1029,14 @@ def _build_dynamic_image_schema() -> dict[str, Any]:
             edit_clause = "Pass style references in image_url. "
             properties["prompt"] = _STYLE_PROMPT_PARAM
             properties["image_url"] = _STYLE_IMAGE_URL_PARAM
-            refs_desc = f"Up to {max_refs} more style references. URLs or absolute local paths."
+            refs_desc = "More style references. URLs or absolute local paths."
         else:
             lead = ("Generate or edit images (with reference images) using the configured model."
                     if max_refs > 1 else "Generate or edit images using the configured image model.")
             edit_clause = "Pass image_url to edit / transform an existing image. "
             properties["image_url"] = _IMAGE_URL_PARAM
             refs_desc = (
-                f"Up to {max_refs} additional reference images (style, "
+                "Additional reference images (style, "
                 "character, or composition) guiding an edit. URLs or "
                 "absolute local paths."
             )
@@ -1051,4 +1064,6 @@ registry.register(
     handler=_handle_image_generate, check_fn=check_image_generation_requirements, requires_env=[],
     is_async=False,   # sync fal_client API to avoid "Event loop is closed" in gateway
     emoji="🎨", dynamic_schema_overrides=_build_dynamic_image_schema,
+    # Advertised only for providers that support them, but always read by the handler.
+    compat_args=("image_url", "reference_image_urls", "upscale", *_CREATIVE_CONTROL_PARAMS),
 )

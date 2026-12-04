@@ -38,6 +38,7 @@ def test_refused_input_reports_a_failed_terminal_outcome():
         "_retire_turn_marker": lambda *args: retired.append(args),
         "_emit_settled_session_info": noop,
         "_routing_provenance_db": lambda _session: contextlib.nullcontext(None),
+        "_persistence_for": lambda _db: contextlib.nullcontext(None),
         "_reopen_routed_session_row": noop,
         # Every dispatch binds the session's own row before the turn writes (#111999).
         "_ensure_session_db_row": noop,
@@ -64,8 +65,8 @@ def test_imported_crash_marker_never_autocontinues(tmp_path):
 def test_viewer_poller_never_discovers_or_claims_bot_execution(monkeypatch, tmp_path):
     import queue
     import time
-    import tools.bot_live_delivery as mailbox
-    from tools.process_registry import process_registry
+    import bots.live_delivery as mailbox
+    from terminal_backends.process_registry import process_registry
     calls = []
     monkeypatch.setattr(mailbox, 'find_canonical_live_owner', lambda home: calls.append(home))
     stop = threading.Event()

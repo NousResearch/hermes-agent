@@ -24,6 +24,9 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 USAGE_ANCHOR_MODEL_CONFIG_KEY = "_usage_anchor"
+# The route the session's last API call ran on (model, provider, base_url): an idle reader's endpoint, which
+# the runtime resolver chose with credentials and env no reader without a turn should repeat.
+CONTEXT_ROUTE_MODEL_CONFIG_KEY = "_context_route"
 
 # Identity of a priced message = the provider-visible fields that round-trip the session DB
 # byte-for-byte. Display/persistence metadata (timestamps, row ids, display kinds) is rewritten
@@ -122,6 +125,19 @@ def anchored_context_tokens(messages: list[dict[str, Any]], anchor: Optional[dic
     return total
 
 
+def anchored_reading(messages: list[dict[str, Any]], anchor: Any, *, charge_stale_thinking: bool = True) -> Optional[tuple[int, str]]:
+    """``(tokens, context_source)`` from *anchor* while it still prices *messages*, else None: exact
+    (``provider_usage``) at its own position, ``provider_usage_plus_estimate`` once messages followed."""
+    anchor = _serialize(anchor)
+    used = anchored_context_tokens(messages, anchor, charge_stale_thinking=charge_stale_thinking) if anchor else None
+    if used is None:
+        return None
+    delta = messages[anchor["base_count"]:]
+    if delta and isinstance(delta[0], dict) and delta[0].get("role") == "assistant":
+        delta = delta[1:]
+    return used, ("provider_usage_plus_estimate" if delta else "provider_usage")
+
+
 def _serialize(anchor: Any) -> Optional[dict[str, Any]]:
     if not isinstance(anchor, dict):
         return None
@@ -149,12 +165,20 @@ def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]]) -> None:
     """Write (or clear, ``None``) the session row's anchor blob. Best-effort: the row may not exist yet."""
     if getattr(agent, "_persist_disabled", False):
         return
+    from agent.agent_init_session import agent_interface
     session_id = getattr(agent, "session_id", None)
-    patcher = getattr(getattr(agent, "_session_db", None), "patch_session_model_config", None)
+    store = agent_interface(agent)
+    patcher = (store.sessions.patch_model_config if store is not None
+               else getattr(getattr(agent, "_session_db", None), "patch_session_model_config", None))
     if not session_id or not callable(patcher):
         return
+    patch = {USAGE_ANCHOR_MODEL_CONFIG_KEY: _serialize(anchor)}
+    route = {key: getattr(agent, key, None) for key in ("model", "provider", "base_url")}
+    # Only beside a provider reading: a clear (compaction, rewind) leaves the row as it was.
+    if anchor is not None and all(isinstance(value, str) for value in route.values()) and route["model"]:
+        patch[CONTEXT_ROUTE_MODEL_CONFIG_KEY] = route
     try:
-        patcher(session_id, {USAGE_ANCHOR_MODEL_CONFIG_KEY: _serialize(anchor)})
+        patcher(session_id, patch)
     except Exception:
         logger.debug("usage anchor persist failed", exc_info=True)
 
@@ -172,8 +196,11 @@ def restore_usage_anchor(agent: Any, conversation_history: Optional[list[dict[st
     the priced prefix; otherwise clear the stale blob so it can never suppress compression."""
     if getattr(agent, "_usage_anchor", None) is not None or getattr(agent, "_persist_disabled", False):
         return
+    from agent.agent_init_session import agent_interface
     session_id = getattr(agent, "session_id", None)
-    getter = getattr(getattr(agent, "_session_db", None), "get_session_model_config_value", None)
+    store = agent_interface(agent)
+    getter = (store.sessions.get_model_config_value if store is not None
+              else getattr(getattr(agent, "_session_db", None), "get_session_model_config_value", None))
     if not session_id or not callable(getter) or not isinstance(conversation_history, list):
         return
     try:
@@ -189,10 +216,13 @@ def restore_usage_anchor(agent: Any, conversation_history: Optional[list[dict[st
         persist_usage_anchor(agent, None)
 
 
-def persisted_anchor_tokens(session_db: Any, session_id: Any, messages: Any) -> Optional[int]:
+def persisted_anchor_tokens(session_db: Any, session_id: Any, messages: Any, *, persistence: Any = None) -> Optional[int]:
     """Anchored token figure from the session row's persisted anchor, for callers without a live
     agent (gateway hygiene); None when absent, unreadable, or stale against ``messages``."""
-    getter = getattr(session_db, "get_session_model_config_value", None)
+    from agent.agent_init_session import writer_interface
+    store = writer_interface(persistence, session_db)
+    getter = (store.sessions.get_model_config_value if store is not None
+              else getattr(session_db, "get_session_model_config_value", None))
     if not session_id or not callable(getter) or not isinstance(messages, list):
         return None
     try:

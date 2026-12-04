@@ -8,7 +8,31 @@ import { z } from 'zod'
 import { MOCK_MODEL_ID, validateMockUrl } from './mock-provider-config.ts'
 import { MOCK_REPLY } from './mock-server.ts'
 
-export type ChatPhase = 'old' | 'new' | 'installed'
+export type ChatPhase = 'old' | 'new' | 'installed' | 'relaunch'
+export type DiscoverySplashPolicy = 'dismiss' | 'forbid'
+export type DismissibleDiscoverySplash = 'first-time' | 'rename'
+
+export interface WaitForChatReadyOptions {
+  discoverySplash?: DiscoverySplashPolicy
+  onDiscoverySplashDismissed?: (kind: DismissibleDiscoverySplash) => void
+}
+
+export interface DiscoveryProbeState {
+  composerAttached: boolean
+  splashLayerAttached: boolean
+  shell: string | null
+  discoverySplashAttr: boolean
+  splashKind: string | null
+  guidanceRaw: string | null
+}
+
+export type DiscoveryDecision =
+  | { kind: 'wait-render' }
+  | { kind: 'ready-classic' }
+  | { kind: 'ready-portal' }
+  | { kind: 'wait-portal-settle' }
+  | { kind: 'dismiss-splash'; splash: DismissibleDiscoverySplash; readyForEscape: boolean }
+  | { kind: 'fail'; reason: string }
 
 export interface DesktopChatSmokeOptions {
   mockUrl: string
@@ -19,6 +43,9 @@ export interface DesktopChatSmokeOptions {
   /** A commit the running app may report instead of expectCommit: the build a reused packaged app came from. */
   reusedBuildCommit?: string
   observePrompts?: () => Promise<readonly string[]>
+  discoverySplash?: DiscoverySplashPolicy
+  /** Splash already dismissed on an earlier readiness call in the same window, carried into the receipt. */
+  discoverySplashDismissed?: DismissibleDiscoverySplash | null
 }
 
 export interface ChatIdentity {
@@ -55,6 +82,7 @@ export interface DesktopChatReceipt {
   transcript: { beforeIds: string[]; user: TranscriptMessage; assistant: TranscriptMessage }
   turnComplete: true
   screenshot: string
+  discoverySplashDismissed?: DismissibleDiscoverySplash | null
 }
 
 const identitySchema = z.object({
@@ -105,7 +133,199 @@ export async function readMockPrompts(mockUrl: string): Promise<string[]> {
   return z.object({ receivedPrompts: z.array(z.string()) }).parse(await response.json()).receivedPrompts
 }
 
-export async function waitForChatReady(page: Page, timeoutMs = 120_000): Promise<Locator> {
+const GUIDANCE_LEDGER_KEY = 'hermes.desktop.guidance.v1'
+const TERMINAL_SPLASH_MARKS = new Set(['seen', 'not_applicable'])
+const ESCAPE_RETRY_DELAY_MS = 1_000
+
+interface DiscoveryLedgerMarks {
+  firstTimeSplash?: string
+  renameSplash?: string
+}
+
+function parseDiscoveryLedger(raw: string | null): DiscoveryLedgerMarks | null {
+  if (!raw) {
+    return null
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(raw)
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
+    }
+
+    const record = parsed as Record<string, unknown>
+
+    return {
+      firstTimeSplash: typeof record.firstTimeSplash === 'string' ? record.firstTimeSplash : undefined,
+      renameSplash: typeof record.renameSplash === 'string' ? record.renameSplash : undefined,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** True once both redesign splash topics hold terminal marks (`seen` or `not_applicable`). */
+export function isDiscoveryLedgerSettled(guidanceRaw: string | null): boolean {
+  const ledger = parseDiscoveryLedger(guidanceRaw)
+
+  return Boolean(
+    ledger
+      && TERMINAL_SPLASH_MARKS.has(ledger.firstTimeSplash ?? '')
+      && TERMINAL_SPLASH_MARKS.has(ledger.renameSplash ?? ''),
+  )
+}
+
+function isDismissibleSplash(kind: string | null): kind is DismissibleDiscoverySplash {
+  return kind === 'first-time' || kind === 'rename'
+}
+
+/** Pure state transition for portal/classic discovery settlement before composer readiness. */
+export function classifyDiscoveryState(state: DiscoveryProbeState, policy: DiscoverySplashPolicy): DiscoveryDecision {
+  if (!state.composerAttached && !state.splashLayerAttached) {
+    return { kind: 'wait-render' }
+  }
+
+  if (state.shell !== 'portal') {
+    return { kind: 'ready-classic' }
+  }
+
+  if (state.splashLayerAttached) {
+    if (state.splashKind === 'recovery') {
+      return { kind: 'fail', reason: 'SignInRecovery (data-splash="recovery") is covering chat; refusing to dismiss it' }
+    }
+
+    if (isDismissibleSplash(state.splashKind)) {
+      if (policy === 'forbid') {
+        return { kind: 'fail', reason: `Unexpected discovery splash "${state.splashKind}" appeared when discoverySplash is "forbid"` }
+      }
+
+      return { kind: 'dismiss-splash', splash: state.splashKind, readyForEscape: state.discoverySplashAttr }
+    }
+
+    return { kind: 'fail', reason: `Unexpected splash "${state.splashKind ?? '(none)'}" inside discovery-splash-layer` }
+  }
+
+  return isDiscoveryLedgerSettled(state.guidanceRaw) ? { kind: 'ready-portal' } : { kind: 'wait-portal-settle' }
+}
+
+function formatDiscoveryState(state: DiscoveryProbeState | null): string {
+  if (!state) {
+    return 'discovery=(unavailable)'
+  }
+
+  const ledger = parseDiscoveryLedger(state.guidanceRaw)
+
+  return `shell=${state.shell ?? 'classic'}, composerAttached=${state.composerAttached}, `
+    + `splashLayer=${state.splashLayerAttached}, data-discovery-splash=${state.discoverySplashAttr}, `
+    + `splashKind=${state.splashKind ?? 'none'}, guidance=${ledger ? JSON.stringify(ledger) : 'unset'}`
+}
+
+async function probeDiscoveryState(page: Page): Promise<DiscoveryProbeState> {
+  return page.evaluate((ledgerKey: string): DiscoveryProbeState => {
+    const layer = document.querySelector('[data-slot="discovery-splash-layer"]')
+    const splash = layer?.querySelector('[data-splash]') ?? null
+    let guidanceRaw: string | null = null
+
+    try {
+      guidanceRaw = window.localStorage.getItem(ledgerKey)
+    } catch {
+      guidanceRaw = null
+    }
+
+    return {
+      composerAttached: document.querySelector('[data-slot="composer-root"]') !== null,
+      splashLayerAttached: layer !== null,
+      shell: document.documentElement.dataset.shell ?? null,
+      // useRootAttribute(..., true) sets the bare attribute (value ''), so presence is the signal.
+      discoverySplashAttr: document.documentElement.hasAttribute('data-discovery-splash'),
+      splashKind: splash?.getAttribute('data-splash') ?? null,
+      guidanceRaw,
+    }
+  }, GUIDANCE_LEDGER_KEY)
+}
+
+/**
+ * Wait until the renderer has mounted, classify classic vs redesigned Portal from the rendered DOM
+ * (never an unrendered `boot.html`), and on Portal ensure discovery splashes (`first-time` or
+ * `rename`) have settled and cleared before composer checks run.
+ */
+export async function settleDiscoverySplash(
+  page: Page,
+  deadline: number,
+  options: WaitForChatReadyOptions = {},
+): Promise<DiscoveryProbeState | null> {
+  const policy: DiscoverySplashPolicy = options.discoverySplash ?? 'dismiss'
+  let pendingDismissal: { splash: DismissibleDiscoverySplash; presses: number; lastPressAt: number } | null = null
+  let lastState: DiscoveryProbeState | null = null
+  let fatalError: string | null = null
+
+  const remainingMs = (): number => Math.max(1, deadline - Date.now())
+
+  await expect.poll(
+    async (): Promise<'done' | 'pending'> => {
+      const state = await probeDiscoveryState(page)
+      lastState = state
+      const decision = classifyDiscoveryState(state, policy)
+
+      if (decision.kind === 'fail') {
+        fatalError = `${decision.reason} (${formatDiscoveryState(state)})`
+
+        return 'done'
+      }
+
+      if (decision.kind === 'ready-classic') {
+        return 'done'
+      }
+
+      if (decision.kind === 'ready-portal') {
+        if (pendingDismissal) {
+          const ledger = parseDiscoveryLedger(state.guidanceRaw)
+          const markKey = pendingDismissal.splash === 'first-time' ? 'firstTimeSplash' : 'renameSplash'
+
+          if (ledger?.[markKey] === 'seen') {
+            options.onDiscoverySplashDismissed?.(pendingDismissal.splash)
+          }
+        }
+
+        return 'done'
+      }
+
+      if (decision.kind === 'dismiss-splash' && decision.readyForEscape) {
+        const now = Date.now()
+        const ledger = parseDiscoveryLedger(state.guidanceRaw)
+        const markKey = decision.splash === 'first-time' ? 'firstTimeSplash' : 'renameSplash'
+
+        if (!pendingDismissal || pendingDismissal.splash !== decision.splash) {
+          await page.keyboard.press('Escape')
+          pendingDismissal = { splash: decision.splash, presses: 1, lastPressAt: now }
+        } else if (
+          pendingDismissal.presses < 2
+          && now - pendingDismissal.lastPressAt >= ESCAPE_RETRY_DELAY_MS
+          && ledger?.[markKey] !== 'seen'
+        ) {
+          await page.keyboard.press('Escape')
+          pendingDismissal = { splash: decision.splash, presses: 2, lastPressAt: now }
+        }
+      }
+
+      return 'pending'
+    },
+    { timeout: remainingMs(), intervals: [100, 150, 250] },
+  ).toBe('done')
+
+  if (fatalError) {
+    throw new Error(fatalError)
+  }
+
+  return lastState
+}
+
+export async function waitForChatReady(
+  page: Page,
+  timeoutMs = 120_000,
+  options: WaitForChatReadyOptions = {},
+): Promise<Locator> {
   // The visible editor is a contentEditable div. assistant-ui also renders an
   // aria-hidden, sr-only <textarea> that carries the composer binding: it is
   // "editable" but clipped out of the viewport, so a bare `textarea` selector
@@ -119,9 +339,14 @@ export async function waitForChatReady(page: Page, timeoutMs = 120_000): Promise
     .locator('[contenteditable="true"]:visible, textarea:not([aria-hidden="true"]):not(.sr-only):visible')
     .first()
 
+  const deadline = Date.now() + timeoutMs
+  const remainingMs = (): number => Math.max(1, deadline - Date.now())
+  let lastDiscoveryState: DiscoveryProbeState | null = null
+
   try {
-    await composer.waitFor({ state: 'visible', timeout: timeoutMs })
-    await expect(composer).toBeEditable({ timeout: timeoutMs })
+    lastDiscoveryState = await settleDiscoverySplash(page, deadline, options)
+    await composer.waitFor({ state: 'visible', timeout: remainingMs() })
+    await expect(composer).toBeEditable({ timeout: remainingMs() })
     // Hit-test without scrolling: the composer's centre must reach the composer,
     // not the boot/onboarding overlay. Never use a Playwright pointer action on
     // the composer: its actionability step calls scrollIntoView (and its retries
@@ -129,11 +354,14 @@ export async function waitForChatReady(page: Page, timeoutMs = 120_000): Promise
     // ancestors. The v0.19.1 desktop's chat surface scrolled that way stays
     // displaced, so its composer was never hittable again (every retry hit
     // <html>, the chat surface or the composer dock, with this poll already true).
-    await expect.poll(async (): Promise<boolean> => composer.evaluate(composerIsTopmost), { timeout: timeoutMs })
+    await expect.poll(async (): Promise<boolean> => composer.evaluate(composerIsTopmost), { timeout: remainingMs() })
       .toBe(true)
   } catch (error) {
+    const latestDiscovery = await probeDiscoveryState(page).catch((): DiscoveryProbeState | null => lastDiscoveryState)
+
     throw new Error(`${(error as Error).message} -- composer not interactable `
-      + `(composer-root=${await root.count()}, contenteditable=${await root.locator('[contenteditable]').count()}): `
+      + `(composer-root=${await root.count()}, contenteditable=${await root.locator('[contenteditable]').count()}, `
+      + `${formatDiscoveryState(latestDiscovery)}): `
       + await composerDiagnostics(root))
   }
 
@@ -312,7 +540,13 @@ export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeO
   page.on('console', onConsole)
 
   try {
-    const composer = await waitForChatReady(page)
+    let discoverySplashDismissed: DismissibleDiscoverySplash | null = options.discoverySplashDismissed ?? null
+    const discoverySplash: DiscoverySplashPolicy = options.discoverySplash ?? (phase === 'relaunch' ? 'forbid' : 'dismiss')
+
+    const composer = await waitForChatReady(page, undefined, {
+      discoverySplash,
+      onDiscoverySplashDismissed: (kind): void => { discoverySplashDismissed = kind },
+    })
 
     await waitForMockModel(page, consoleLines)
 
@@ -369,7 +603,7 @@ export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeO
     const receipt: DesktopChatReceipt = {
       status: 'passed', phase, expectedCommit: expectCommit ?? null, identity, provenanceCommit: options.provenanceCommit ?? null, prompt,
       requestWitness: { index: witnessIndex, prompt: receivedPrompt, before },
-      transcript: { beforeIds, ...pair }, turnComplete: true, screenshot,
+      transcript: { beforeIds, ...pair }, turnComplete: true, screenshot, discoverySplashDismissed,
     }
 
     fs.writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`)

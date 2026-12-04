@@ -1,4 +1,4 @@
-import type { useSensors } from '@dnd-kit/core'
+import type { CollisionDetection, useSensors } from '@dnd-kit/core'
 import { closestCenter, DndContext, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from '@dnd-kit/core'
 import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { atom } from 'nanostores'
@@ -14,6 +14,35 @@ import { PROJECT_ROW_DROP_ATTR } from '../session-drag'
 // dnd-kit's auto-scroll from dragging the rail — or the window — sideways when
 // the pointer nears an edge, killing the horizontal "drag to valhalla".
 const reorderAutoScroll = { threshold: { x: 0, y: 0.2 } }
+
+// A sideways carry belongs to the workspace's session drag, not this sortable
+// list. closestCenter alone always finds a row, even several panes away.
+const withinListClosestCenter: CollisionDetection = args => {
+  const pointer = args.pointerCoordinates
+
+  if (pointer) {
+    let left = Infinity
+    let top = Infinity
+    let right = -Infinity
+    let bottom = -Infinity
+
+    // Keep closest-center sorting in the gaps between rows, but do not
+    // nominate an over target outside the measured list.
+    for (const rect of args.droppableRects.values()) {
+      left = Math.min(left, rect.left)
+      top = Math.min(top, rect.top)
+      right = Math.max(right, rect.right)
+      bottom = Math.max(bottom, rect.bottom)
+    }
+
+    if (pointer.x < left || pointer.x > right || pointer.y < top || pointer.y > bottom) {
+      return []
+    }
+  }
+
+  // Keyboard drags do not have pointer coordinates.
+  return closestCenter(args)
+}
 
 // One self-contained, nesting-safe reorderable list. It owns its DndContext, so a
 // drag only ever collides with THIS list's own items — drop it at any depth (repos,
@@ -158,7 +187,7 @@ export function ReorderableList({
   return (
     <DndContext
       autoScroll={reorderAutoScroll}
-      collisionDetection={closestCenter}
+      collisionDetection={withinListClosestCenter}
       onDragCancel={() => {
         mark(null)
         endPinDrag(pinDrag)

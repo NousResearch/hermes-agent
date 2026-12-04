@@ -319,6 +319,10 @@ _GIT_CONFIG_OVERRIDES = {
     "core.askPass": "",
     "core.fsmonitor": "false",
     "core.untrackedCache": "false",
+    # Git for Windows enables its in-memory directory cache in the *system* config, which the
+    # isolation below nulls: without it every hardened ``git status`` lstat()s the tree one file
+    # at a time (360 ms vs 140 ms on this checkout). Windows-only key; other gits ignore it.
+    "core.fscache": "true",
     "core.hooksPath": os.devnull,
     "core.pager": "cat",
     "core.editor": "true",
@@ -408,12 +412,14 @@ def _user_safe_directories(base_env: Mapping[str, str]) -> list[str]:
     marker, either of which would resurrect a revoked wildcard and widen trust. ``-z`` keeps a
     value containing whitespace or a newline as the single entry git reads it as.
     """
-    if not _git_usable(base_env):
-        return []
+    # Memo first: the usability check walks every PATH directory (~35 ms on a long Windows PATH),
+    # and an entry only exists because that check passed for this same PATH.
     cache_key = _safe_directory_cache_key(base_env)
     cached = _safe_directory_cache.get(cache_key)
     if cached is not None:
         return list(cached)
+    if not _git_usable(base_env):
+        return []
     env = dict(base_env)
     # --get-all itself must not be derailed by ambient injection or an interactive prompt.
     for key in list(env):
@@ -1022,8 +1028,8 @@ def bounded_git_probe(argv: Sequence[str], *, timeout: float, env: Mapping[str, 
     openai/codex#36793). ``process_group`` only changes which group the child belongs to; it does not detach
     the terminal or alter the fast path.
     """
-    if _git_argv0_unusable(argv, env):
-        return ""
+    # No usability pre-check here: bounded_probe_run refuses an unusable git itself, and
+    # noninteractive_git_env never spawns one, so a second PATH walk per probe buys nothing.
     result = bounded_probe_run(argv, timeout=timeout, env={**(env or noninteractive_git_env()), **NO_LAZY_FETCH_ENV})
     if result is None or result.returncode != 0:
         return ""

@@ -8,7 +8,7 @@ export const DEFAULT_TERMINAL_FONT_FAMILY = "'JetBrains Mono', 'Cascadia Code', 
 
 /**
  * Resolve the emulator font size for the active Webapp UI scale. Because
- * `[data-terminal-host]` counter-zooms back to effective 1× CSS zoom so xterm's
+ * `[data-xterm-host]` counter-zooms back to effective 1× CSS zoom so xterm's
  * WebGL canvas and pointer mapper stay in 1:1 coordinate space, scaling the
  * font size preserves perceived size with native-DPI glyph rendering.
  */

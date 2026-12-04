@@ -1,9 +1,10 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { UnservedProfileError } from '@/lib/browser-served-profiles'
 import { $gateway, activeGatewayProfileKey, setPrimaryGateway } from '@/store/gateway'
-import { $activeGatewayProfile, ensureGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, ensureGatewayAgent, ensureGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
@@ -109,6 +110,22 @@ describe('selecting a profile in a Webapp tab', () => {
     expect(activeGatewayProfileKey()).toBe('default')
     expect($activeGatewayProfile.get()).toBe('fresh')
     expect($connection.get()).toMatchObject({ profile: 'fresh', sharedPrimary: true })
+  })
+
+  it("opens an agent started from this tab's own gateway once that gateway serves it", async () => {
+    const gateway: Gateway = { profiles: ['default'], served: ['default'] }
+    await openTab(gateway)
+
+    // Created from another process: a roster read sees it on disk before the gateway serves it.
+    gateway.profiles = ['default', 'fresh']
+    await win.hermesDesktop!.getAgentRoster?.()
+
+    // Adopted a moment later; its first chat starts within the set's 30 s reuse.
+    gateway.served = ['default', 'fresh']
+    await expect(ensureGatewayAgent(LOCAL_CONNECTION_ID, 'fresh', { rejectIfNotActivated: true })).resolves.toBe(
+      undefined
+    )
+    expect($activeGatewayProfile.get()).toBe('fresh')
   })
 
   it('still refuses and parks an unserved profile at once when the inventory read stalls', async () => {

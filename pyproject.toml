@@ -336,8 +336,8 @@ voice = [
   "sounddevice==0.5.6",
   "numpy==2.5.4",
 ]
-# Wake engines are optional. Bundles include the engines supported by their
-# target. PM installs the selected engine on first use for source installs.
+# Wake engines are opt-in (see [tool.hermes] opt-in-extras). PM installs the
+# selected engine on first use.
 wake = [
   # pyopen-wakeword includes the TFLite library and shared feature models.
   # Its universal2 wheel contains an ARM64-only library, so Intel Macs cannot
@@ -609,11 +609,24 @@ hermes-agent = "agent.legacy_cli:main"
 hermes-acp = "acp_adapter.entry:main"
 
 [tool.hermes]
-# Extras that only an explicit selection installs (setup, sync_venv). Bundles
-# build with --all-extras and pass --no-extra for each of these, so their
-# closures never ship. KittenTTS pulls torch, transformers and spaCy through
-# misaki[en]: installed when the user picks it, not preinstalled.
-opt-in-extras = ["kittentts"]
+# Extras that only an explicit selection installs (setup, sync_venv, or first-use
+# ensure_import). Bundles build with --all-extras and pass --no-extra for each of
+# these, so their closures never ship. KittenTTS pulls torch, transformers and
+# spaCy through misaki[en]; Piper, Faster-Whisper STT and wake-word engines pull
+# onnxruntime, ctranslate2, PyAV/FFmpeg and native hotword wheels (~94 MiB macOS /
+# ~121 MiB Win x64 compressed) and install on first use or setup. Lightweight
+# audio-io (sounddevice + numpy) stays in bundles for cloud streaming TTS, voice
+# capture and Discord voice mixing.
+opt-in-extras = [
+  "kittentts",
+  "piper",
+  "stt-whisper",
+  "voice",
+  "wake",
+  "wake-openwakeword",
+  "wake-porcupine",
+  "wake-sherpa",
+]
 
 # What `hermes update` compiles before it moves the checkout to this tree, and again after: the
 # launcher and `hermes_bootstrap` import closure plus the CLI entry modules. Every file listed here

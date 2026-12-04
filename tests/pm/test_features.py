@@ -123,3 +123,45 @@ def test_lazy_sync_never_creates_the_first_selection_for_a_foreign_interpreter(r
     monkeypatch.setattr(venv_cls, "apply", lambda *args, **kwargs: {})
     client.sync_venv(["bedrock"], explicit=True)
     assert runtime_facts_path(repo).is_file()
+
+
+def test_bundle_all_extras_closure_excludes_heavy_local_voice_and_keeps_audio_io_and_cloud():
+    """Bundle builds (``--all-extras`` minus ``opt_in_extras``) must leave heavy local
+    voice/STT/TTS/wake-word packages out of the resolved closure while retaining lightweight
+    ``audio-io`` and cloud speech SDKs."""
+    import re
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8-sig"))
+    norm = lambda s: re.sub(r"[-_.]+", "-", s).lower()
+
+    pkg_deps: dict[str, set[str]] = {}
+    root_pkg = None
+    for pkg in lock["package"]:
+        name = norm(pkg["name"])
+        pkg_deps.setdefault(name, set()).update(norm(d["name"]) for d in pkg.get("dependencies", ()))
+        if name == "hermes-agent":
+            root_pkg = pkg
+    assert root_pkg is not None
+
+    excluded = {norm(e) for e in feats.opt_in_extras(root)}
+    stack = [norm(d["name"]) for d in root_pkg.get("dependencies", ())]
+    for extra, deps in root_pkg.get("optional-dependencies", {}).items():
+        if norm(extra) not in excluded:
+            stack.extend(norm(d["name"]) for d in deps)
+    closure: set[str] = set()
+    while stack:
+        cur = stack.pop()
+        if cur in closure:
+            continue
+        closure.add(cur)
+        stack.extend(pkg_deps.get(cur, ()) - closure)
+
+    heavy_local_voice = {
+        "piper-tts", "faster-whisper", "ctranslate2", "onnxruntime", "av",
+        "pyopen-wakeword", "sherpa-onnx", "sherpa-onnx-core", "pvporcupine",
+    }
+    assert not (closure & heavy_local_voice), sorted(closure & heavy_local_voice)
+    assert {"sounddevice", "numpy", "edge-tts", "openai", "elevenlabs", "mistralai"} <= closure

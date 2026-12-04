@@ -27,6 +27,7 @@ _USAGE = ("Invalid prompt: your prompt was flagged as potentially violating our 
           "with a different prompt.")
 _ZAI = "System detected potentially unsafe or sensitive content in input or generation."
 _GOOGLE = "Request blocked due to safety violations (harmful content). Please modify your input and retry."
+_NEWAPI = "Internal server error. Please try again later. (request id: 2026120116251656541766aDkhDqmh)"
 
 
 @pytest.mark.parametrize("status, message, body", [
@@ -55,6 +56,8 @@ _GOOGLE = "Request blocked due to safety violations (harmful content). Please mo
     (403, f"Upstream request failed: [403] {_TOU}", _err(f"Upstream request failed: [403] {_TOU}", type="server_error")),
     (400, _ZAI, _err(_ZAI, code="1301")),
     (400, _GOOGLE, _err(_GOOGLE, code="safety")),
+    # NewAPI relays report their word filter as a 500 whose message reads like an outage (opencode#67585).
+    (500, _NEWAPI, _err(_NEWAPI, type="api_error", param="", code="sensitive_words_detected")),
 ])
 def test_provider_refusal_is_a_content_policy_block_not_an_outage(status, message, body):
     """A safety refusal repeats for the unchanged request, so it must not ride the retry ladder,

@@ -501,10 +501,11 @@ _CONTENT_POLICY_BLOCKED_PATTERNS = (
 )
 # Structured refusal codes (``error.code`` / ``error.type`` / OpenRouter ``metadata.error_type`` /
 # Anthropic-skin ``error.error_type``): OpenAI's cyber safeguard as a 400 or a mid-stream frame,
-# OpenRouter typed policy errors, OpenAI image moderation, Alibaba's CamelCase guardrail code.
+# OpenRouter typed policy errors, OpenAI image moderation, Alibaba's CamelCase guardrail code,
+# and NewAPI-based relays' word filter (sent as a generic HTTP 500 "Internal server error").
 _CONTENT_POLICY_CODES = frozenset({
     "cyber_policy", "content_policy_violation", "image_content_policy_violation", "moderation_blocked",
-    "datainspectionfailed", "refusal",
+    "datainspectionfailed", "refusal", "sensitive_words_detected",
 })
 
 # Aggregator prompt-injection guardrails (OpenRouter Guardrails' regex detector): the platform

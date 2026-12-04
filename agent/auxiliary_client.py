@@ -6938,7 +6938,7 @@ class _ChatStreamAccumulator:
             raise TimeoutError(f"Auxiliary streamed call timed out after {self._total_ceiling:.0f}s "
                                "total ceiling (stream still open but over budget)")
         host_deadline = self._host_deadline() if callable(self._host_deadline) else self._host_deadline
-        if host_deadline is not None and now >= host_deadline:
+        if isinstance(host_deadline, (int, float)) and now >= host_deadline:
             raise TimeoutError("Auxiliary streamed call timed out at the host compression "
                                f"deadline after {time.monotonic() - self._started:.0f}s "
                                "(the caller already stopped waiting; streaming on would only "

@@ -90,12 +90,13 @@ def compute_recency(nodes: list[dict[str, Any]]) -> dict[str, Any]:
     every node still gets a distinct recency."""
     known = [t for t in (_node_ts(n) for n in nodes) if t is not None]
     min_ts, max_ts = (min(known), max(known)) if known else (None, None)
-    timed = bool(known) and max_ts > min_ts
+    timed = min_ts is not None and max_ts is not None and max_ts > min_ts
     ordered = sorted(nodes, key=lambda n: (_node_ts(n) if _node_ts(n) is not None else math.inf, _node_id(n)))
     last = max(len(ordered) - 1, 1)
     ord_ratio = {_node_id(n): (i / last if len(ordered) > 1 else 0.0) for i, n in enumerate(ordered)}
+    span = (max_ts - min_ts) if min_ts is not None and max_ts is not None and max_ts > min_ts else 0.0
     rec = {
-        nid: _lead_in(_clamp((ts - min_ts) / (max_ts - min_ts) if timed and ts is not None else ord_ratio.get(nid, 0.0), 0.0, 1.0))
+        nid: _lead_in(_clamp((ts - min_ts) / span if span and min_ts is not None and ts is not None else ord_ratio.get(nid, 0.0), 0.0, 1.0))
         for nid, ts in ((_node_id(n), _node_ts(n)) for n in nodes)
     }
     return {"rec": rec, "timed": timed, "minTs": min_ts, "maxTs": max_ts}
@@ -255,7 +256,7 @@ def _build_chart_buckets(nodes: list[dict[str, Any]], rec: dict[str, Any], max_r
 
     span = (max_ts - min_ts) if min_ts is not None and max_ts is not None and max_ts > min_ts else 0
     for bucket in chosen:
-        bucket.rec = _lead_in((bucket.ts - min_ts) / span) if span else 1.0
+        bucket.rec = _lead_in((bucket.ts - min_ts) / span) if span and min_ts is not None else 1.0
     return chosen
 
 

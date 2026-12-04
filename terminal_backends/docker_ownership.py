@@ -229,7 +229,7 @@ def hand_back_sandbox_files(docker_exe: str, container_id: str, mounts: list[tup
     record = _record_path(mounts)
     ids = _handback_ids(docker_exe) if record else None
     info = _inspect(docker_exe, container_id) if ids else None
-    if not info or not _runs_as_root(info):
+    if not record or not ids or not info or not _runs_as_root(info):
         return
     target = _throwaway(container_id, info, ["--volumes-from", container_id])
     deadline = time.monotonic() + _CHOWN_TIMEOUT_S

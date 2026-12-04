@@ -1375,7 +1375,9 @@ class GatewayAgent:
         reused = out.get("response_previewed") or out.get("response_reused") or complete.get("response_reused")
         out["response_previewed"] = bool(reused) and reply.strip() in turn.seen | {turn.shown.strip(), turn.spoken.strip()}
         for consumer, got in ((self.stream_delta_callback, turn.shown), (stream_callback, turn.spoken)):
-            owed = owed_reply(got, reply) if consumer is not None and not out["response_previewed"] else ""
+            if consumer is None or out["response_previewed"]:
+                continue
+            owed = owed_reply(got, reply)
             if owed:  # each consumer completes what it got itself, never twice
                 consumer(owed)
 

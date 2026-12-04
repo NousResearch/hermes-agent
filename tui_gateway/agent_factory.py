@@ -234,7 +234,7 @@ def _runtime_model_config(agent, existing: dict | None = None) -> dict:
 def _persist_live_session_runtime(session: dict | None) -> None:
     """Persist active session runtime so future resumes restore the same footer."""
     live = _live_session_agent_db(session)
-    if live is None:
+    if live is None or session is None:
         return
     agent, session_key, db = live
     from persistence.conversation.sessions import ReplaceSessionConfig

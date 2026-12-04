@@ -240,7 +240,7 @@ def _resolve_explicit_provider(provider: str) -> str:
     if resolver is not None:
         return resolver()
     spec = _CLOUD_PROVIDER_SPECS.get(provider)
-    if spec is None or spec[0]():
+    if spec is None or spec[0] is None or spec[0]():
         return provider
     logger.warning(spec[2])
     return "none"

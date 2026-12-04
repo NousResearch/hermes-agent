@@ -89,6 +89,7 @@ function fixture({
       }
       return locator
     },
+    url: () => currentUrl,
     waitForURL: (pattern, { timeout = 4_000 } = {}) => waitUntil(() => pattern.test(currentUrl), timeout, `URL ${pattern}`),
     getByLabel: () => ({ first: () => ({ click: async () => { throw new Error('not found') } }) }),
     getByText: () => ({ first: () => ({ isVisible: async () => false, click: async () => { throw new Error('not found') } }) }),
@@ -110,7 +111,8 @@ function fixture({
 
 // PortalSettingsMenu: the Settings trigger toggles a menu whose About & Updates
 // menuitem navigates to #/settings?tab=about. A dropped click is one a hydration
-// remount lost; paintMs delays the menu's first paint after the trigger click.
+// remount lost, and the remount also closes the menu (it unmounts with its open
+// state); paintMs delays the menu's first paint after the trigger click.
 function portalSettingsMenu(f, { open = false, dropSettings = 0, dropAbout = 0, paintMs = 0 } = {}) {
   f.document.body.innerHTML = ''
   let items = []
@@ -120,14 +122,14 @@ function portalSettingsMenu(f, { open = false, dropSettings = 0, dropAbout = 0, 
     items = [
       f.addButton('Account & Plan', () => {}, attrs),
       f.addButton('About & Updates', () => {
-        if (dropAbout-- > 0) return
+        if (dropAbout-- > 0) return close()
         close()
         f.setUrl('file:///app/index.html#/settings?tab=about')
       }, attrs),
     ]
   }
   f.addButton('Settings', () => {
-    if (dropSettings-- > 0) return
+    if (dropSettings-- > 0) return close()
     if (items.length) close()
     else show()
   }, { 'aria-haspopup': 'menu', 'aria-label': 'Settings' })
@@ -180,8 +182,8 @@ test.each([true, false])('openAbout opens PortalSettingsMenu (role=menuitem) and
 
 test.each([
   ['a lost Settings click', { dropSettings: 1 }, ['Settings', 'Settings', 'About & Updates']],
-  ['a lost About & Updates click', { dropAbout: 1 }, ['Settings', 'About & Updates', 'About & Updates']],
-  ['a menu that paints 500ms after the click', { paintMs: 500 }, ['Settings', 'About & Updates']],
+  ['a lost About & Updates click', { dropAbout: 1 }, ['Settings', 'About & Updates', 'Settings', 'About & Updates']],
+  ['a menu that paints 2s after the click', { paintMs: 2_000 }, ['Settings', 'About & Updates']],
 ])('openAbout with confirmSettings reaches About through %s', async (_, menu, clicks) => {
   const f = fixture()
   portalSettingsMenu(f, menu)
@@ -189,6 +191,22 @@ test.each([
   expect(f.clicks).toEqual(clicks)
   expect(f.getUrl()).toContain('#/settings?tab=about')
   expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
+})
+
+test.each([
+  ['on Classic #/settings with confirmSettings', true, f => f.addButton('Open settings', () => {
+    f.setUrl('file:///app/index.html#/settings')
+    f.addButton('About', () => {}, { role: 'tab', 'data-visible-at': String(Date.now() + 10_000) })
+  }), ['Open settings', 'About']],
+  ['off any settings route without confirmSettings', false, f => f.addButton('Settings', () => {
+    f.addButton('About & Updates', () => {}, { 'data-visible-at': String(Date.now() + 10_000) })
+  }), ['Settings', 'About & Updates']],
+])('openAbout waits for a slow About section %s instead of clicking Settings again', async (_, confirmSettings, build, clicks) => {
+  const f = fixture()
+  f.document.body.innerHTML = ''
+  build(f)
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings })
+  expect(f.clicks).toEqual(clicks)
 })
 
 test.each([true, false])('openAbout uses an already-open Portal menu instead of toggling it closed (confirmSettings=%s)', async confirmSettings => {

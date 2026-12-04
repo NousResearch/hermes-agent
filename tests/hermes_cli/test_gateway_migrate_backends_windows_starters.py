@@ -11,6 +11,7 @@ a rollback. Task Scheduler, the process table and the Startup folder are passed 
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -130,3 +131,109 @@ def test_the_relaunched_backends_task_is_disabled_by_the_move_and_put_back_by_re
 
     assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_OK
     assert host.calls[-2:] == ["old_enable", "old_start"]
+
+
+_BY_HAND = [_EXE, "dashboard", "--no-open"]  # typed in a terminal: the default address, no starter of its own
+
+
+@pytest.mark.parametrize("arguments", [
+    "dashboard --status",  # lists the running backends and exits
+    "dashboard --stop",  # stops them and exits
+    "dashboard --no-open --status",
+    "dashboard --stat",  # argparse takes an unambiguous abbreviation
+    "dashboard --help",
+    "dashboard -h",
+    "dashboard register --name home",  # the sub-actions start no server
+    "dashboard --no-open password",
+], ids=lambda a: a.replace(" ", "_"))
+def test_a_task_that_exits_without_serving_does_not_start_a_hand_started_backend(system, arguments):
+    system["tasks"] = [_task(r"\Hermes status", _EXE, arguments)]
+    assert gw.supervisor(6248, list(_BY_HAND)) == ("manual", None, None)
+    assert gw.tasks_running(_dump(*system["tasks"]), [_EXE, *arguments.split()]) == []  # nor a process spelled alike
+
+
+def test_a_serve_task_that_exits_without_serving_does_not_start_a_hand_started_serve(system):
+    system["tasks"] = [_task(r"\Hermes serve status", _EXE, "serve --status")]
+    assert gw.supervisor(6248, [_EXE, "serve"]) == ("manual", None, None)
+
+
+def test_the_task_that_serves_is_the_starter_beside_one_that_only_reports(system):
+    system["tasks"] = [_task(r"\Hermes status", _EXE, "dashboard --status"),
+                       _task(r"\Hermes Dashboard", _EXE, "dashboard --no-open --port 9119")]
+    assert gw.supervisor(6248, list(_BY_HAND)) == ("scheduled-task", "Hermes Dashboard", None)
+
+
+def test_a_startup_entry_that_exits_without_serving_does_not_start_a_hand_started_backend(system):
+    (system["startup"] / "Hermes status.cmd").write_text(f'"{_EXE}" dashboard --status\r\n')
+    assert gw.supervisor(6248, list(_BY_HAND)) == ("manual", None, None)
+
+
+def test_a_hand_started_backend_beside_a_status_task_is_moved_and_the_task_left_alone(home, system, capsys,
+                                                                                      monkeypatch):
+    """The move records the backend as started by hand, so no task is disabled, and undoing it starts the
+    backend again from its recorded command instead of running the task that only reports."""
+    system["tasks"] = [_task(r"\Hermes status", _EXE, "dashboard --status")]
+    sup, unit, path = gw.supervisor(6248, list(_BY_HAND))
+    host = _writable(WindowsHost)(home)
+    host.backends = lambda: [BackendItem(supervisor=sup, running=True, pid=4242, argv=list(_BY_HAND), unit=unit,
+                                         unit_path=path, hermes_home=str(home), this_home=True)] \
+        if host.old["active"] else []
+
+    code, out = _moved(host, home, capsys)
+
+    assert code == engine.EXIT_OK, out
+    rec = json.loads((home / "backend_migration.json").read_text())["old_backend"]
+    assert (rec["supervisor"], rec["unit"]) == ("manual", None)
+    schtasks, respawned = [], []
+    monkeypatch.setattr(gw, "_schtasks", lambda args: schtasks.append(args) or (0, "", ""))
+    real = SimpleNamespace(home=home, _respawn_manual=lambda rec, env, argv: respawned.append(argv) or 4243)
+    gw.disable_backend(real, rec)
+    gw.enable_backend(real, rec)
+    assert gw.start_backend(real, rec, None, list(_BY_HAND)) == 4243
+    assert schtasks == [] and respawned == [_BY_HAND]
+
+
+def _server_parsers():
+    """The ``dashboard`` and ``serve`` parsers as ``hermes`` builds them."""
+    import argparse
+    from hermes_cli.subcommands.dashboard import build_dashboard_parser
+    commands = argparse.ArgumentParser(prog="hermes").add_subparsers(dest="command")
+    build_dashboard_parser(commands, cmd_dashboard=lambda args: None, cmd_dashboard_register=lambda args: None)
+    return commands.choices["dashboard"], commands.choices["serve"]
+
+
+#: Every other ``dashboard`` / ``serve`` option: the command still starts a server with it.
+_SERVING_OPTIONS = {"--port", "--host", "--insecure", "--skip-build", "--isolated", "--open-profile", "--no-open",
+                    "--external-supervisor", "--tui", "--ssh-session-token-file", "--ssh-owner-nonce"}
+
+
+def test_every_dashboard_and_serve_option_is_known_to_serve_or_to_exit():
+    """A new option or sub-action of ``hermes dashboard`` / ``hermes serve`` fails here until it is filed:
+    under ``gw._EXITS_WITHOUT_SERVING`` / ``gw._ACTIONS_WITHOUT_SERVING`` when the command prints or acts and
+    exits (as ``--status`` and ``--stop`` do), else under ``_SERVING_OPTIONS`` above."""
+    import argparse
+    options, actions = set(), set()
+    for parser in _server_parsers():
+        for action in parser._actions:
+            options.update(action.option_strings)
+            if isinstance(action, argparse._SubParsersAction):
+                actions.update(action.choices)
+    assert options == _SERVING_OPTIONS | set(gw._EXITS_WITHOUT_SERVING)
+    assert not _SERVING_OPTIONS & set(gw._EXITS_WITHOUT_SERVING)
+    assert actions == set(gw._ACTIONS_WITHOUT_SERVING)
+    # an abbreviation of an exiting option is read as that option, so no serving option may be one
+    assert not [o for o in _SERVING_OPTIONS for e in gw._EXITS_WITHOUT_SERVING if e.startswith(o)]
+
+
+def test_the_options_filed_as_exiting_exit_before_a_server_starts(monkeypatch):
+    """``--status`` and ``--stop`` leave ``cmd_dashboard`` through SystemExit before anything is started."""
+    from hermes_cli import main as hermes_main
+    monkeypatch.setattr(hermes_main, "_report_dashboard_status", lambda host, port: None)
+    monkeypatch.setattr(hermes_main, "_find_stale_dashboard_pids", lambda scope_home=None: [])
+    monkeypatch.setattr(hermes_main, "_dashboard_validate_serve_args",
+                        lambda *a, **k: pytest.fail("went on to start a server"))
+    dashboard, serve = _server_parsers()
+    for parser in (dashboard, serve):
+        for option in sorted(set(gw._EXITS_WITHOUT_SERVING)):
+            with pytest.raises(SystemExit):
+                hermes_main.cmd_dashboard(parser.parse_args([option]))

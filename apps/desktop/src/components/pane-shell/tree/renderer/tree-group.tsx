@@ -132,6 +132,7 @@ function ZoneMenu({
   nodeId,
   stripVisible,
   tabMenuPrefix,
+  stripless = false,
   targetPane
 }: {
   allowOpen?: () => boolean
@@ -151,6 +152,9 @@ function ZoneMenu({
   stripVisible?: boolean
   /** Domain verbs for the right-clicked pane, resolved when the menu opens. */
   tabMenuPrefix?: (kit: MenuKit) => ReactNode
+  /** A surface with no tab strip to act on: drop the strip toggle and the close verbs that would be
+   *  dead (disabled) rows, keeping the ones that still close something. */
+  stripless?: boolean
   /** The right-clicked chip (else the active pane) — what the close-others /
    *  to-the-right / all verbs measure from. Called when the menu RENDERS, not
    *  on every zone re-render: resolving the siblings reads the layout tree,
@@ -182,19 +186,32 @@ function ZoneMenu({
           label: t.zones.reload,
           onSelect: () => reloadTreePane(targetId)
         })}
-        <kit.Separator />
-        {paneTabCloseItems(kit, {
-          counts: treeTabCloseTargets(targetId),
-          onClose: paneId !== undefined ? () => closeTabPane(paneId) : undefined,
-          onCloseAll: () => {
-            // Persist-close session tiles first so Bot Mode cannot
-            // rehydrate them from the shared tile bucket (#94137).
-            closeAllOpenSessionTiles(targetId)
-            closeAllTreeTabs(targetId)
-          },
-          onCloseOthers: () => closeOtherTreeTabs(targetId),
-          onCloseToRight: () => closeTreeTabsToRight(targetId)
-        })}
+        {(() => {
+          const counts = treeTabCloseTargets(targetId)
+
+          if (stripless && paneId === undefined && !counts.all && !counts.others && !counts.right) {
+            return null
+          }
+
+          return (
+            <>
+              <kit.Separator />
+              {paneTabCloseItems(kit, {
+                counts,
+                hideDisabled: stripless,
+                onClose: paneId !== undefined ? () => closeTabPane(paneId) : undefined,
+                onCloseAll: () => {
+                  // Persist-close session tiles first so Bot Mode cannot
+                  // rehydrate them from the shared tile bucket (#94137).
+                  closeAllOpenSessionTiles(targetId)
+                  closeAllTreeTabs(targetId)
+                },
+                onCloseOthers: () => closeOtherTreeTabs(targetId),
+                onCloseToRight: () => closeTreeTabsToRight(targetId)
+              })}
+            </>
+          )
+        })()}
         {(() => {
           // Show/hide rows for the zone's hide-only chrome tabs (sessions /
           // Bots) — their Close replacement. Resolved when the menu OPENS,
@@ -219,24 +236,25 @@ function ZoneMenu({
             </>
           )
         })()}
-        <kit.Separator />
-        {renderActionItem(kit, {
-          icon: stripVisible ? 'eye-closed' : 'eye',
-          key: 'zone-tabstrip',
-          label: (
-            <>
-              {/* The hint's `ml-auto` makes the label the row's flexible part,
-                  so without this it breaks mid-phrase before the menu widens. */}
-              <span className="whitespace-nowrap">{stripVisible ? t.zones.hideTabStrip : t.zones.showTabStrip}</span>
-              {toggleHint && (
-                <span className="ml-auto shrink-0 pl-2 whitespace-nowrap text-(--ui-text-quaternary)">
-                  {toggleHint}
-                </span>
-              )}
-            </>
-          ),
-          onSelect: () => setTreeGroupTabStrip(nodeId, stripVisible ? 'never' : 'always')
-        })}
+        {!stripless && <kit.Separator />}
+        {!stripless &&
+          renderActionItem(kit, {
+            icon: stripVisible ? 'eye-closed' : 'eye',
+            key: 'zone-tabstrip',
+            label: (
+              <>
+                {/* The hint's `ml-auto` makes the label the row's flexible part,
+                    so without this it breaks mid-phrase before the menu widens. */}
+                <span className="whitespace-nowrap">{stripVisible ? t.zones.hideTabStrip : t.zones.showTabStrip}</span>
+                {toggleHint && (
+                  <span className="ml-auto shrink-0 pl-2 whitespace-nowrap text-(--ui-text-quaternary)">
+                    {toggleHint}
+                  </span>
+                )}
+              </>
+            ),
+            onSelect: () => setTreeGroupTabStrip(nodeId, stripVisible ? 'never' : 'always')
+          })}
         {minimizable &&
           renderActionItem(kit, {
             // Same action-direction contract as the strip button below: the
@@ -452,6 +470,12 @@ function ZonePageHeader({ belowControls, render }: { belowControls: boolean; ren
   )
 }
 
+/** In the redesign a page has no tab strip, and some zone headers fix the strip themselves; there the
+ *  zone menu's strip toggle and disabled tab verbs are dead rows. A redesign zone whose strip follows
+ *  its strip mode (two docked panes) keeps them, and Classic always does. */
+function zoneStripless(portal: boolean, headerStripless?: boolean, page?: boolean) {
+  return portal && (Boolean(headerStripless) || Boolean(page))
+}
 
 /** Reserves trailing width for Windows/Linux native caption buttons on the top-right Portal bar. */
 function PortalWcoSpacer() {
@@ -696,13 +720,9 @@ export function TreeGroup({
 
   // Portal replaces chat-only tabs with conversation chrome. Other zones
   // retain the shared strip resolver and their persisted visibility choices.
+  const zoneHeader = useZoneHeader(node, { active: activeId, isCollapsePane, paneFor, shown })
   const { conversationBar, conversationHeader, headerLeading, hideNewTab, pinFirstPaneId, stripTrailing, stripVisible } =
-    useZoneHeader(node, {
-      active: activeId,
-      isCollapsePane,
-      paneFor,
-      shown
-    })
+    zoneHeader
   const orderedShown = orderPinnedFirst(shown, pinFirstPaneId)
   // empty column, so the minimized form is a narrow vertical rail instead
   // (tabs reading top-to-bottom). In a column (stacked zones) the horizontal
@@ -793,6 +813,7 @@ export function TreeGroup({
     minimizeLabel,
     minimized: node.minimized,
     nodeId: node.id,
+    stripless: zoneStripless(portal, zoneHeader.stripless, paneChrome(active).headerVeto),
     stripVisible,
     tabMenuPrefix: (kit: MenuKit) => paneChrome(paneFor(targetPane())).tabMenuPrefix?.(kit),
     targetPane

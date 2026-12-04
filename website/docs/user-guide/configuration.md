@@ -1149,6 +1149,12 @@ worktree_sync: true    # Default — branch from the fetched remote tip
 # worktree_sync: false # Branch from local HEAD (offline / pinned base)
 ```
 
+Hermes refuses to create a new worktree when the disk is nearly full: the disk holding `.worktrees/` must keep `worktree_min_free_gb` free plus twice the size of the checkout (agents that create worktrees in a loop are a common way to fill a disk). The refusal says how much is free and how to get past it: free space with `hermes worktree prune --emergency`, lower or turn off the margin, or go ahead once (see [Git Worktrees](./git-worktrees.md#when-the-disk-is-nearly-full)).
+
+```yaml
+worktree_min_free_gb: 2   # Default; 0 turns the check off
+```
+
 You can also list gitignored files to copy into worktrees via `.worktreeinclude` in your repo root:
 
 ```

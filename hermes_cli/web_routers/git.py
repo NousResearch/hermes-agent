@@ -35,10 +35,17 @@ router = APIRouter()
 
 
 async def _git_op(fn, *args):
-    """Run a (blocking) git op off the event loop; map a failed mutation to 400."""
+    """Run a (blocking) git op off the event loop; map a failed mutation to 400, a worktree the
+    disk has no room for to 507 (the client may retry with ``ignoreDiskSpace``)."""
     loop = asyncio.get_running_loop()
     try:
         return await loop.run_in_executor(None, fn, *args)
+    except _web_git.WorktreeLowDisk as exc:
+        raise HTTPException(status_code=507, detail={
+            "code": "worktree_low_disk",
+            "message": f"{exc} Free some disk space, or create the worktree anyway.",
+            **exc.shortfall.as_detail(),
+        }) from None
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc) or "git operation failed")
 
@@ -202,7 +209,8 @@ async def git_create_pr_route(body: GitPathBody):
 async def git_worktree_add_route(body: GitWorktreeAddBody):
     options = {
         key: value
-        for key, value in body.model_dump(include={"name", "branch", "base", "existingBranch"}).items()
+        for key, value in body.model_dump(
+            include={"name", "branch", "base", "existingBranch", "ignoreDiskSpace"}).items()
         if value
     }
     return await _git_op(_web_git.worktree_add, _git_path(body.path), options)

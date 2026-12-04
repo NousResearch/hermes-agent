@@ -1642,6 +1642,12 @@ def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
     """
     if list_tools or list_toolsets or not (worktree or w or CLI_CONFIG.get("worktree", False)):
         return None
+    # The disk-space gate may ask the user, so it runs here on the main thread, before any UI.
+    _repo_for_gate = _git_repo_root()
+    if _repo_for_gate:
+        from hermes_cli.worktree_space import resolve_shortfall
+        if not resolve_shortfall(_repo_for_gate):
+            return lambda: None
     # Overlap tool discovery with the I/O-bound worktree setup so show_banner() hits a warm
     # cache (~0.4s). Only on the -w path: plain `hermes` has no I/O wait to hide.
     def _prewarm_tools() -> None:
@@ -1792,7 +1798,7 @@ def main(
     # A requested worktree whose setup failed aborts: never silently run without isolation.
     wt_info = _join_worktree() if _join_worktree is not None else None
     if _join_worktree is not None and not wt_info:
-        return
+        raise SystemExit(1)
 
     # The worktree note is rendered by the gateway from the session's folder (agent/coding_context.py).
 

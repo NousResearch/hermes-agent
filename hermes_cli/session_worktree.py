@@ -29,6 +29,9 @@ def create() -> dict | None:
 
             _threading.Thread(
                 target=_maintain_pack_health, args=(repo,), name="pack-maintenance", daemon=True).start()
+        from hermes_cli.worktree_space import resolve_shortfall
+        if repo and not resolve_shortfall(repo):
+            return None
         from hermes_cli.worktree_ops import _retention_store
         # The session's frozen cwd keeps this checkout; name the store from creation so a
         # launcher killed with its terminal still leaves the tree to its sessions.

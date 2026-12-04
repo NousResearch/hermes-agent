@@ -10,6 +10,7 @@ here (config, provider resolution, lazy SDK importers) through ``_origin()`` at 
 
 from pm import install_hint
 import asyncio
+import binascii
 import contextlib
 import datetime
 import importlib.util
@@ -230,9 +231,10 @@ def _synthesize_builtin(engine: str, text: str, file_str: str, tts_config: dict[
     Configuration errors (``ValueError``: missing key, bad prompt length) are not retried."""
     try:
         _run_builtin_engine(engine, text, file_str, tts_config, instructions)
-    except ValueError:
-        raise
     except Exception as exc:
+        # JSON/base64 decode errors are ValueErrors too, but a broken 200 body is a runtime failure.
+        if isinstance(exc, ValueError) and not isinstance(exc, (json.JSONDecodeError, binascii.Error)):
+            raise
         fallback = str(tts_config.get("fallback_provider") or "").strip().lower()
         if not fallback or fallback == engine or fallback not in BUILTIN_TTS_PROVIDERS:
             raise

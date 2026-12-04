@@ -1375,9 +1375,11 @@ function normalizeFenceBlocks(text: string): string {
   return out.join('\n')
 }
 
-export function preprocessMarkdown(text: string): string {
-  // The leading spoken block is for the voice only (lib/spoken-block.ts).
-  const cleaned = stripReasoningBlocks(stripSpokenBlock(text)).replace(PREVIEW_MARKER_RE, '')
+export function preprocessMarkdown(text: string, final = false): string {
+  // The leading spoken block is for the voice only (lib/spoken-block.ts). It
+  // is stripped after the reasoning blocks: a `<think>` before `<spoken>`
+  // would otherwise hide the block's start from the leading-tag check.
+  const cleaned = stripSpokenBlock(stripReasoningBlocks(text), final).replace(PREVIEW_MARKER_RE, '')
   const scrubbed = scrubBacktickNoise(cleaned)
   const normalizedFences = normalizeFenceBlocks(scrubbed)
   const strippedEmptyFences = stripEmptyFenceBlocks(normalizedFences)

@@ -139,6 +139,15 @@ function preprocessWithTailRepair(text: string): string {
   }
 }
 
+// Same, for a settled message: a spoken-only or unclosed block still shows.
+function preprocessSettledWithTailRepair(text: string): string {
+  try {
+    return tailBoundedRemend(preprocessMarkdown(text, true))
+  } catch {
+    return text
+  }
+}
+
 function MediaAttachment({ path }: { path: string }) {
   // Never auto-read UNC or remote-host file:// media on render (triggers
   // silent Windows SMB/NTLM auth); keep an explicit click-to-open action.
@@ -871,7 +880,7 @@ function MarkdownTextSurface({
               isStreaming ? parseMarkdownIntoBlocksCached : parseSettledMarkdownIntoBlocksCached
             }
             plugins={plugins}
-            preprocess={preprocessWithTailRepair}
+            preprocess={isStreaming ? preprocessWithTailRepair : preprocessSettledWithTailRepair}
             remarkPlugins={REMARK_PLUGINS}
           />
         </TextMessagePartProvider>

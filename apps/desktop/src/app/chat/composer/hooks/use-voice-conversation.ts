@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { IncrementalSpeechSentenceBuffer } from '@/lib/speech-text'
-import { speakableReplyText } from '@/lib/spoken-block'
+import { speakableReplyText, spokenBlockClosed } from '@/lib/spoken-block'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { startThinkingSound, stopThinkingSound } from '@/lib/thinking-sound'
 import { audibleSpeechBetween } from '@/lib/voice-audible-speech'
@@ -751,6 +751,7 @@ export function useVoiceConversation({
   const awaitFallbackSpeech = useCallback(
     (responseId: string) => {
       const sentenceBuffer = new IncrementalSpeechSentenceBuffer()
+      let blockFlushed = false
       const speechQueue: string[] = []
       let sourceLength = 0
       let responseFinished = false
@@ -870,6 +871,13 @@ export function useVoiceConversation({
         if (speakable.length > sourceLength) {
           speechQueue.push(...sentenceBuffer.append(speakable.slice(sourceLength)))
           sourceLength = speakable.length
+        }
+
+        if (!blockFlushed && spokenBlockClosed(response.text)) {
+          // The block is complete: speak its last sentence now instead of
+          // waiting for the written reply to finish.
+          blockFlushed = true
+          speechQueue.push(...sentenceBuffer.flush())
         }
 
         if (!response.pending && !responseFinished) {

@@ -1,4 +1,7 @@
 """``tts.fallback_provider``: a failing built-in engine retries once on the named built-in."""
+import binascii
+import json
+
 import pytest
 
 from tools import tts_tool
@@ -33,6 +36,13 @@ def test_configuration_error_is_not_masked(calls):
         tts_tool._synthesize_builtin(
             "gemini", "hola", "/tmp/x.mp3", {"fallback_provider": "edge", "_raise": ValueError("no key")}, None)
     assert calls == ["gemini"]
+
+
+@pytest.mark.parametrize("broken", [json.JSONDecodeError("bad", "x", 0), binascii.Error("bad padding")])
+def test_broken_response_body_falls_back(calls, broken):
+    tts_tool._synthesize_builtin(
+        "gemini", "hola", "/tmp/x.mp3", {"fallback_provider": "edge", "_raise": broken}, None)
+    assert calls == ["gemini", "edge"]
 
 
 @pytest.mark.parametrize("fallback", ["gemini", "not-a-provider", ""])

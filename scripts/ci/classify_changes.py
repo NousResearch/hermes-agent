@@ -256,6 +256,7 @@ _PY_TEST_HARNESS = (
     "scripts/run_tests_parallel.py",
     "scripts/run_tests_launch.py",
     "scripts/run_tests_fork_child.py",
+    "scripts/run_tests/",
 )
 # Both Desktop suites package the app and share this harness (the update
 # suite imports the core suite's harness and provider).
@@ -682,7 +683,8 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
     frontend = any(
         f.startswith(_FRONTEND) or f in _ROOT_NPM or f in _FRONTEND_FILES
         or f.startswith(("tests-js/",) + _WHATSAPP_BRIDGE)
-        or (f.startswith("scripts/build/") and f.endswith((".mjs", ".js", ".ts")))
+        # Data the build modules import (transient-failures.json) is judged by their JS tests.
+        or (f.startswith("scripts/build/") and f.endswith((".mjs", ".js", ".ts", ".json")))
         for f in files
     )
     deps = any(f == "pyproject.toml" for f in files)

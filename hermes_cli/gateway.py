@@ -296,15 +296,15 @@ def _wait_for_pid_exit(pid: int, timeout: float, *, on_progress=None) -> bool:
         return True
     # ``os.kill(pid, 0)`` hard-kills on Windows (TerminateProcess); use _pid_exists instead.
     from gateway.status import _pid_exists
-    deadline = time.monotonic() + max(timeout, 0.0)
-    while True:
-        if not _pid_exists(pid):
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        if on_progress is not None:
+    polled = False
+    def _exited() -> bool:
+        nonlocal polled
+        if polled and on_progress is not None:
             on_progress()
-        time.sleep(0.5)
+        polled = True
+        return not _pid_exists(pid)
+
+    return poll_until(_exited, timeout, 0.5)
 
 
 # --- Wedged-gateway detection + bounded escalation ---------------------------

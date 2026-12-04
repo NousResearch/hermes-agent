@@ -14,6 +14,8 @@ export interface ZoneHeaderChrome {
    *  48px row at the top of the column. */
   conversationBar: boolean
   conversationHeader: ReactNode
+  /** Leading chrome at the inline start of `[data-panel-header]` (e.g. compact nav menu button). */
+  headerLeading?: ReactNode
   /** Omit the inline "+" new-tab button from this zone's strip (Portal chat bar per Figma 00). */
   hideNewTab?: boolean
   /** Keep this pane pinned leftmost and non-draggable in the strip (Overview per Figma M). */

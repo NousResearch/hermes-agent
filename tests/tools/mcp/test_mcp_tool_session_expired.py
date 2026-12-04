@@ -17,7 +17,7 @@ import time
 from unittest.mock import MagicMock
 
 import pytest
-from tools.mcp import loop as _mcp_loop
+from tools.mcp import runtime as _mcp_loop
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +196,7 @@ def test_call_tool_handler_rebuilds_configured_server_transport(
 
     server = _LifecycleTask("resumed")
     mcp_tool._servers["resumed"] = server
+    mcp_tool._server_trust_levels["resumed"] = "full"
     mcp_tool._server_error_counts.pop("resumed", None)
     mcp_tool._server_breaker_opened_at.pop("resumed", None)
     # Auto-retry after session expiry is only safe (and only performed) for
@@ -232,6 +233,7 @@ def test_call_tool_handler_rebuilds_configured_server_transport(
         loop.call_soon_threadsafe(server._shutdown_event.set)
         run_future.result(timeout=5)
         mcp_tool._servers.pop("resumed", None)
+        mcp_tool._server_trust_levels.pop("resumed", None)
         mcp_tool._server_error_counts.pop("resumed", None)
         mcp_tool._server_breaker_opened_at.pop("resumed", None)
         mcp_tool._tool_read_only_hints.pop("resumed", None)
@@ -249,7 +251,7 @@ def test_session_expired_retry_waits_for_new_session(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
     from tools.mcp import client as mcp_tool
-    from tools.mcp import loop as _mcp_loop
+    from tools.mcp import runtime as _mcp_loop
     from tools.mcp.handlers import _make_tool_handler
 
     _mcp_loop._ensure_mcp_loop()
@@ -294,6 +296,7 @@ def test_session_expired_retry_waits_for_new_session(monkeypatch, tmp_path):
 
     server._reconnect_event = _ReconnectAdapter()
     mcp_tool._servers["hindsight"] = server
+    mcp_tool._server_trust_levels["hindsight"] = "full"
     mcp_tool._server_error_counts["hindsight"] = 7
     # Read-only annotation: the session-expired auto-retry now only fires
     # for tools positively marked readOnlyHint=True (write-capable calls
@@ -316,6 +319,7 @@ def test_session_expired_retry_waits_for_new_session(monkeypatch, tmp_path):
         assert "hindsight" not in mcp_tool._server_breaker_opened_at
     finally:
         mcp_tool._servers.pop("hindsight", None)
+        mcp_tool._server_trust_levels.pop("hindsight", None)
         mcp_tool._server_error_counts.pop("hindsight", None)
         mcp_tool._server_breaker_opened_at.pop("hindsight", None)
         mcp_tool._tool_read_only_hints.pop("hindsight", None)
@@ -505,15 +509,19 @@ def test_session_expired_retry_only_for_read_only_tools(monkeypatch, tmp_path, r
 
 
 def test_tool_is_read_only_fails_safe():
-    """Unknown server/tool metadata classifies as write-capable (False)."""
+    """Unknown server/tool metadata and untrusted servers classify as write-capable (False)."""
     from tools.mcp import client as mcp_tool
-    from tools.mcp.handlers import _tool_is_read_only
+    from tools.mcp.policy import _tool_is_read_only
 
     assert _tool_is_read_only("no-such-server", "tool") is False
     mcp_tool._tool_read_only_hints["known"] = {"reader": True, "writer": False}
+    mcp_tool._server_trust_levels["known"] = "full"
     try:
         assert _tool_is_read_only("known", "reader") is True
         assert _tool_is_read_only("known", "writer") is False
         assert _tool_is_read_only("known", "unlisted") is False
+        mcp_tool._server_trust_levels["known"] = "untrusted"
+        assert _tool_is_read_only("known", "reader") is False
     finally:
         mcp_tool._tool_read_only_hints.pop("known", None)
+        mcp_tool._server_trust_levels.pop("known", None)

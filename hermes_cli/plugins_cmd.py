@@ -605,12 +605,13 @@ def _disabled_by_update(key: str, aliases) -> bool:
     return isinstance(record, dict) and bool({key, *aliases} & set(record))
 
 
-def _forget_plugin_config(aliases: set) -> dict[str, Any]:
+def _forget_plugin_config(aliases: set, mcp_servers: set[str] | tuple[str, ...] = ()) -> dict[str, Any]:
     """Drop every trace of a removed plugin (its :func:`_plugin_aliases`, taken BEFORE the tree went)
-    from config.yaml: allow/deny-list entries, ``plugins.entries.<id>`` grants and a ``memory.provider``
-    selection naming it. A later reinstall under the same name must start from the "Enable now?"
-    decision, not inherit a stale enable or grant (#54336); a dangling ``memory.provider`` would make
-    the next agent init re-clone the plugin from the catalog, silently undoing the uninstall.
+    from config.yaml: allow/deny-list entries, ``plugins.entries.<id>`` grants, ``plugins.mcp_tools``
+    entries owned by the plugin, and a ``memory.provider`` selection naming it. A later reinstall under
+    the same name must start from the "Enable now?" decision, not inherit a stale enable or grant
+    (#54336); a dangling ``memory.provider`` would make the next agent init re-clone the plugin from
+    the catalog, silently undoing the uninstall.
     Returns ``{"cleared_memory_provider": True}`` when the selection was reset."""
     from hermes_cli.config import load_config, save_config
     config = load_config()
@@ -627,6 +628,12 @@ def _forget_plugin_config(aliases: set) -> dict[str, Any]:
         if isinstance(entries, dict) and aliases & set(entries):
             for alias in aliases & set(entries):
                 del entries[alias]
+            changed = True
+        mcp_tools = plugins_cfg.get("mcp_tools")
+        owned_servers = set(mcp_servers)
+        if isinstance(mcp_tools, dict) and owned_servers & set(mcp_tools):
+            for server_name in owned_servers & set(mcp_tools):
+                del mcp_tools[server_name]
             changed = True
     memory_cfg = config.get("memory")
     if isinstance(memory_cfg, dict) and str(memory_cfg.get("provider") or "").strip() in aliases:

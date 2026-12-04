@@ -136,7 +136,7 @@ def _interrupt_async_delegations() -> None:
 
 
 def _shutdown_mcp_servers() -> None:
-    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     shutdown_mcp_servers()
 
 

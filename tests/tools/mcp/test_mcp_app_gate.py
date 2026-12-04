@@ -13,7 +13,7 @@ from hermes_platform import declaration
 @pytest.mark.parametrize("connection", ["live", "recycled", "lazy", "absent"])
 def test_check_fn_composes_connection_and_registered_requirement(tmp_path, monkeypatch, connection):
     from tools.mcp import client as mcp_tool, handlers as mcp_tool_handlers
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.state import _resolve_server_key
 
     monkeypatch.setattr(declaration, "_REGISTRY", {})
     core = mcp_tool

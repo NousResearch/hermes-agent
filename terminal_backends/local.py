@@ -18,6 +18,7 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
+from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_process_hermes_home
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
@@ -385,11 +386,12 @@ def _sanitize_subprocess_env(base_env: dict | None, extra_env: dict | None = Non
 
 
 def _terminal_env(env: dict) -> dict:
-    """*env* with the user's tools first on PATH (``_user_tools_first``), for background commands."""
+    """*env* with the user's tools first on PATH (``_user_tools_first``), for background commands,
+    stamped as a turn's child like a foreground command (:func:`_make_run_env`)."""
     path_key = _path_env_key(env)
     if path_key is not None:
         env[path_key] = _user_tools_first(env[path_key])
-    return env
+    return mark_turn_child_env(env)
 
 
 def hermes_subprocess_env(
@@ -939,6 +941,8 @@ def _make_run_env(env: dict) -> dict:
     if published:
         run_env.update(published)
         run_env.pop("WAYLAND_DISPLAY", None)  # X11 desktop; a leaked Wayland socket flips GTK/Chromium backends
+    # A `hermes chat -q` this command runs is this turn's request, not a person's (agent.turn_lineage).
+    mark_turn_child_env(run_env)
     return run_env
 
 

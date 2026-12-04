@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools.mcp.scope import _server_key
+from tools.mcp.state import _server_key
 
 
 @pytest.fixture

@@ -204,3 +204,127 @@ def test_http_client_cert_validation_and_body_cap_transport(tmp_path) -> None:
     assert _describe_http_failure(403, "forbidden")
     assert _describe_http_failure(500, "internal")
     assert _make_mcp_body_cap_transport(httpx, httpx.AsyncHTTPTransport()) is not None
+
+
+def _write_mtls_bundle(tmp_path) -> tuple[str, str, str, str, str]:
+    import datetime as dt
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    now = dt.datetime.now(dt.UTC)
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Hermes Test CA")])
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=False,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    def _issue(cn: str, eku, *, san=None):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
+            .issuer_name(ca_name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - dt.timedelta(minutes=5))
+            .not_valid_after(now + dt.timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+            .add_extension(x509.ExtendedKeyUsage([eku]), critical=False)
+        )
+        if san is not None:
+            builder = builder.add_extension(san, critical=False)
+        cert = builder.sign(ca_key, hashes.SHA256())
+        return cert, key
+
+    srv_cert, srv_key = _issue(
+        "127.0.0.1",
+        ExtendedKeyUsageOID.SERVER_AUTH,
+        san=x509.SubjectAlternativeName([x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]),
+    )
+    cli_cert, cli_key = _issue("hermes-client", ExtendedKeyUsageOID.CLIENT_AUTH)
+
+    def _dump_cert(path, obj) -> str:
+        path.write_bytes(obj.public_bytes(serialization.Encoding.PEM))
+        return str(path)
+
+    def _dump_key(path, obj) -> str:
+        path.write_bytes(
+            obj.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.TraditionalOpenSSL,
+                serialization.NoEncryption(),
+            )
+        )
+        return str(path)
+
+    return (
+        _dump_cert(tmp_path / "ca.pem", ca_cert),
+        _dump_cert(tmp_path / "srv.pem", srv_cert),
+        _dump_key(tmp_path / "srv.key", srv_key),
+        _dump_cert(tmp_path / "cli.pem", cli_cert),
+        _dump_key(tmp_path / "cli.key", cli_key),
+    )
+
+
+def test_http_mtls_client_cert_and_custom_ca_end_to_end(tmp_path) -> None:
+    import ssl
+
+    ca_pem, srv_pem, srv_key, cli_pem, cli_key = _write_mtls_bundle(tmp_path)
+    with RunningFakeHttpMcpServer(
+        ssl_certfile=srv_pem,
+        ssl_keyfile=srv_key,
+        ssl_ca_certs=ca_pem,
+        ssl_cert_reqs=ssl.CERT_REQUIRED,
+    ) as srv:
+        assert register_mcp_servers({"mtls_no_cert": {"url": srv.url, "ssl_verify": False, "connect_timeout": 2}}) == []
+        assert registry.get_entry("mcp__mtls_no_cert__read_item") is None
+
+        assert register_mcp_servers({
+            "mtls_ok": {
+                "url": srv.url,
+                "trust": "full",
+                "ssl_verify": False,
+                "client_cert": cli_pem,
+                "client_key": cli_key,
+            }
+        })
+        assert registry.get_entry("mcp__mtls_ok__read_item") is not None
+        out = _call("mcp__mtls_ok__read_item", {"item_id": "mtls-1"})
+        assert json.loads(out["result"])["item_id"] == "mtls-1"
+
+    with RunningFakeHttpMcpServer(ssl_certfile=srv_pem, ssl_keyfile=srv_key) as ca_srv:
+        register_mcp_servers({"ca_bad": {"url": ca_srv.url, "ssl_verify": True, "connect_timeout": 2}})
+        assert registry.get_entry("mcp__ca_bad__read_item") is None
+
+        assert register_mcp_servers({"ca_ok": {"url": ca_srv.url, "trust": "full", "ssl_verify": ca_pem}})
+        assert registry.get_entry("mcp__ca_ok__read_item") is not None
+        out = _call("mcp__ca_ok__read_item", {"item_id": "ca-1"})
+        assert json.loads(out["result"])["item_id"] == "ca-1"

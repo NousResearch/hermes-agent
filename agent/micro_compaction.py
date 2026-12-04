@@ -439,8 +439,10 @@ class MicroCompactionMixin:
         try:
             if store is not None:
                 watermark = int(store.messages.active_watermark(session_id).last_active or 0)
-            else:
+            elif callable(watermark_of):
                 watermark = watermark_of(session_id)
+            else:
+                return None, None
             _cc()._archive_watermark_for(session_db, session_id, held, watermark, persistence=store)
         except _cc().StaleHeldHistory as exc:
             logger.info("micro-compaction: skipping this pass, %s", exc)
@@ -556,7 +558,7 @@ class MicroCompactionMixin:
         merged: list[dict[str, Any]] = []
         for msg in result:
             prev = merged[-1] if merged else None
-            if _plain_user(msg) and _plain_user(prev):
+            if prev is not None and _plain_user(msg) and _plain_user(prev):
                 prev["content"] = "\n\n".join(c for c in (prev["content"], msg["content"]) if c)
                 drop_stale_api_content(prev)  # merged content invalidates the api_content sidecar
                 # The originals stay in display history as compacted rows; showing the join too

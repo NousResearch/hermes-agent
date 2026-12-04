@@ -938,7 +938,7 @@ class KawaiiSpinner:
                 time.sleep(0.1)
                 continue
             frame = self.spinner_frames[self.frame_idx % len(self.spinner_frames)]
-            elapsed = f"({time.time() - self.start_time:.1f}s)"
+            elapsed = f"({time.time() - self.start_time:.1f}s)" if self.start_time is not None else "(0.0s)"
             left, right = wings[self.frame_idx % len(wings)] if wings else ("", "")
             line = f"  {left} {frame} {self.message} {right} {elapsed}" if wings else f"  {frame} {self.message} {elapsed}"
             self._write(f"\r{line}{' ' * max(self.last_line_len - len(line), 0)}", end='', flush=True)

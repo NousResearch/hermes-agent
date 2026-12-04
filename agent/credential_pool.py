@@ -1333,7 +1333,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     "refresh_token": store_refresh or entry.refresh_token,
                     **({key: persisted.get(key) for key in _CLEAR_STATUS} if peer_rotation else _CLEAR_STATUS),
                 }
-                if state.get("last_refresh"):
+                if isinstance(state, dict) and state.get("last_refresh"):
                     field_updates["last_refresh"] = state["last_refresh"]
                 return self._adopt(entry, **field_updates)
         except Exception as exc:

@@ -262,8 +262,10 @@ def sync_rewritten_tool_rows(agent, batch: list[dict], contents_before: list[Any
                     if snapshot is not None:
                         replacement[DB_ROW_SNAPSHOT] = snapshot
                 written = result.rewritten
-            else:
+            elif callable(rewrite):
                 written = rewrite(session_id, rows, **lease)
+            else:
+                return 0
     except (PruneRowUnresolved, TurnLeaseLost) as exc:  # another writer owns the row or turn
         logger.info("Tool-result rewrite not persisted; the stored row keeps the full body: %s", exc)
         return 0

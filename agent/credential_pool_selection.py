@@ -230,7 +230,7 @@ class CredentialPoolSelectionMixin:
             logger.debug("%s pool: renewing a cooling row for the quota probe failed", self.provider, exc_info=True)
 
     def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool) -> None:
-        seen = self._store_seen
+        seen = self._store_seen or {}
         kept = [_reconciled(e, rows[e.id], counters, health=seen.get(e.id) != _health(rows[e.id])) if e.id in rows else e
                 for e in self._entries if e.id in rows or e.id not in seen]
         if self._current_id is not None and self._current_id in seen and self._current_id not in rows:

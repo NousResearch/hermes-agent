@@ -3437,7 +3437,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Call the handler and send its reply inline, with retry, threading and
         ephemeral deletion — no session lifecycle (active-session bypass paths)."""
         thread_meta = _thread_metadata_for_event(event)
-        response = await self._message_handler(event)
+        response = await self._message_handler(event) if self._message_handler is not None else None
         text, eph_ttl = self._unwrap_ephemeral(response)
         if not text:
             return
@@ -4338,7 +4338,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         try:
             await self._run_processing_hook("on_processing_start", event)
             event._turn_marker_handoff = self.gateway_runner is not None  # it can release the marker
-            response = await self._message_handler(event)
+            response = await self._message_handler(event) if self._message_handler is not None else None
             generation = getattr(interrupt_event, "_hermes_run_generation", None)
             # A muted diagnostic wake ran for the session; its reply is not presented. The
             # policy read binds the routed profile; delivery itself stays in the launch scope.

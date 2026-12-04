@@ -97,6 +97,12 @@ CASES = {
         ["scripts/build/web.mjs"],
         _lanes(python=True, frontend=True, e2e_upgrade=True, e2e_desktop_update=True, docker=True),
     ),
+    # The desktop build imports it and its JS tests judge every pattern RegExp compiles.
+    "shared build data → frontend + both update suites": (
+        ["scripts/build/transient-failures.json"],
+        _lanes(python=True, python_prod=True, frontend=True, e2e_upgrade=True, e2e_desktop_update=True,
+               docker=True),
+    ),
     # The image builds the Webapp through this recipe; Desktop sources do not route to docker.
     "webapp build recipe → docker": (
         ["apps/desktop/scripts/build-webapp.mjs"],
@@ -301,40 +307,44 @@ CASES = {
         ["scripts/run_tests_fork_child.py"],
         _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True),
     ),
+    "bytecode precompile step → same lanes as the runner": (
+        ["scripts/run_tests/precompile.py"],
+        _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True),
+    ),
     # Supply-chain lanes
     ".pth file → scan": (["evil.pth"], _lanes(python=True, scan=True)),
     "setup.py → scan": (["setup.py"], _lanes(python=True, scan=True, docker=True, nix=True, e2e_upgrade=True)),
     # Files CODEOWNERS owns carry no lane of their own: they only route as code.
-    "mcp catalog manifest → python only": (
-        ["optional-mcps/foo/manifest.yaml"],
-        _lanes(python=True),
-    ),
-    "mcp_catalog.py → python + scan": (
-        ["hermes_cli/mcp_catalog.py"],
-        _lanes(python=True, scan=True),
-    ),
-    "eslint config → frontend": (
-        ["apps/desktop/eslint.config.mjs"],
+    "oxlint config → frontend": (
+        ["apps/desktop/oxlint.config.ts"],
         _lanes(frontend=True),
     ),
-    "shared eslint config → python": (
-        ["eslint.config.shared.mjs"],
-        _lanes(python=True),
-    ),
-    "ui-tui eslint config → frontend": (
-        ["ui-tui/eslint.config.mjs"],
+    "desktop oxlint plugin → frontend": (
+        ["apps/desktop/oxlint-plugins/desktop-rules.mjs"],
         _lanes(frontend=True),
     ),
-    "web eslint config → frontend": (
-        ["web/eslint.config.js"],
+    "shared oxlint config → frontend": (
+        ["oxlint.config.shared.mts"],
         _lanes(frontend=True),
     ),
-    "shared package eslint config → frontend": (
-        ["apps/shared/eslint.config.mjs"],
+    "oxlint diff-warning wrapper → python + frontend": (
+        ["scripts/ci/oxlint-check.mjs"],
+        _lanes(python=True, frontend=True),
+    ),
+    "ui-tui oxlint config → frontend": (
+        ["ui-tui/oxlint.config.ts"],
         _lanes(frontend=True),
     ),
-    "bootstrap-installer eslint config → frontend + bootstrap": (
-        ["apps/bootstrap-installer/eslint.config.mjs"],
+    "web oxlint config → frontend": (
+        ["web/oxlint.config.ts"],
+        _lanes(frontend=True),
+    ),
+    "shared package oxlint config → frontend": (
+        ["apps/shared/oxlint.config.ts"],
+        _lanes(frontend=True),
+    ),
+    "bootstrap-installer oxlint config → frontend + bootstrap": (
+        ["apps/bootstrap-installer/oxlint.config.ts"],
         _lanes(frontend=True, bootstrap=True),
     ),
     "prettier config → python": (

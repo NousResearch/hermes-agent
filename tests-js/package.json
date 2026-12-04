@@ -6,11 +6,11 @@
   },
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json --incremental --tsBuildInfoFile .cache/checks/tests.tsbuildinfo",
     "test": "vitest run",
     "check": "pnpm run typecheck && pnpm run test && pnpm run lint",
-    "lint": "eslint .",
-    "lint:fix": "eslint . --fix",
+    "lint": "oxlint --deny-warnings .",
+    "lint:fix": "oxlint --fix .",
     "fix": "pnpm run lint:fix"
   },
   "devDependencies": {

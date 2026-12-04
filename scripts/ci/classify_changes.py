@@ -100,13 +100,23 @@ from hermes_agent.compat.paths import current_path, original_path
 _FRONTEND = ("ui-tui/", "web/", "apps/")  # TS typecheck-matrix packages
 # Shipped page outside those packages, exercised by the desktop Electron suite. The desktop cache
 # key owner is checked by tests-js/desktop-build-cache-inputs.test.mjs against the Node graph.
-_FRONTEND_FILES = {"scripts/desktop-update/ui.html", "scripts/ci/desktop_build_cache.py"}
+_FRONTEND_FILES = {
+    "scripts/desktop-update/ui.html",
+    "scripts/ci/desktop_build_cache.py",
+    "scripts/ci/oxlint-check.mjs",
+}
 # The WhatsApp bridge's ``node --test`` suites run in the JS & TS job, so a
 # change to the bridge or to the Python adapter that speaks its protocol
 # selects ``frontend``.
 _WHATSAPP_BRIDGE = ("scripts/whatsapp-bridge/", "plugins/platforms/whatsapp/")
-# Shift every package's tree (pnpm-workspace.yaml carries the overrides).
-_ROOT_NPM = {"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"}
+# Shift every package's tree (pnpm-workspace.yaml carries the overrides;
+# oxlint.config.shared.mts is imported by every workspace's oxlint config).
+_ROOT_NPM = {
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "oxlint.config.shared.mts",
+}
 _DOCKER_META = ("docker/", ".hadolint.yaml", "Dockerfile", ".dockerignore") # docker setup
 # The docker_meta lint step runs it; it is not an image input, so it builds no image.
 _DOCKER_LINT = "scripts/ci/lint_docker.sh"
@@ -277,6 +287,8 @@ _PY_TEST_HARNESS = (
     "scripts/run_tests_parallel.py",
     "scripts/run_tests_launch.py",
     "scripts/run_tests_fork_child.py",
+    "scripts/run_tests/",
+    "scripts/run_tests_pooled.py",
 )
 # Both Desktop suites package the app and share this harness (the update
 # suite imports the core suite's harness and provider).
@@ -703,7 +715,8 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
     frontend = any(
         f.startswith(_FRONTEND) or f in _ROOT_NPM or f in _FRONTEND_FILES
         or f.startswith(("tests-js/",) + _WHATSAPP_BRIDGE)
-        or (f.startswith("scripts/build/") and f.endswith((".mjs", ".js", ".ts")))
+        # Data the build modules import (transient-failures.json) is judged by their JS tests.
+        or (f.startswith("scripts/build/") and f.endswith((".mjs", ".js", ".ts", ".json")))
         for f in files
     )
     deps = any(f == "pyproject.toml" for f in files)

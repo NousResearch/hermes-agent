@@ -21,7 +21,6 @@ import {
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
 import { Codecs, persistentAtom } from '@/lib/persisted'
-import { CHAT_ITEMS_PANE_ID } from '@/store/chat-items'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $rightRailActiveTabId } from '@/store/layout'
 import { $overviewOpen, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
@@ -29,7 +28,7 @@ import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $portalShell } from '@/store/shell-variant'
-
+import { isRegisteredToolPanelPane, registerToolPanelPreparer } from '@/store/tool-panel-panes'
 const TOOLS = ['files', 'review', 'terminal']
 const WIDTH_PROPERTY = '--developer-tool-panel-width'
 
@@ -47,15 +46,21 @@ export const DEVELOPER_TOOL_PANEL_WIDTH = `var(${WIDTH_PROPERTY}, var(--portal-t
 
 // The tools the app ships, each with an app store owning its visibility (bindPaneVisibility /
 // bindToolPaneCollapse). Overview is always pinned first in Portal's consolidated side panel;
-// Browser tabs are tools too (isTool), each opened by the user or agent.
-const BUILT_IN_TOOLS = [OVERVIEW_PANE_ID, ...TOOLS, CHAT_ITEMS_PANE_ID]
+// Browser tabs and tool-panel plugin panes (such as Bot Screen, HADESK-194) join the same panel.
+const BUILT_IN_TOOLS = [OVERVIEW_PANE_ID, ...TOOLS]
 
-// The chat's overview and items ride the same panel and width as a tool, like a preview tile.
-export const isTool = (paneId: string) => BUILT_IN_TOOLS.includes(paneId) || paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`)
+// The chat's overview, items, browser tabs, and tool-panel plugin panes share one side panel.
+export const isTool = (paneId: string) =>
+  BUILT_IN_TOOLS.includes(paneId) ||
+  paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`) ||
+  isRegisteredToolPanelPane(paneId)
 
 /** True when a layout zone is the consolidated right-hand side panel (never workspace or sessions). */
 export const isSidePanelZone = (panes: readonly string[]) =>
-  !panes.includes('workspace') && !panes.includes('sessions') && panes.some(id => BUILT_IN_TOOLS.includes(id))
+  !panes.includes('workspace') &&
+  !panes.includes('sessions') &&
+  panes.some(id => BUILT_IN_TOOLS.includes(id) || isRegisteredToolPanelPane(id))
+
 /** A tool pane's sizing in the redesign: the shared width, never under the tool's own minimum (the
  *  terminal and the browser need more room than the file tree). Classic keeps each pane's own. */
 export function developerToolSizing(minWidth: string): PaneSizing {
@@ -268,6 +273,16 @@ export function toggleDeveloperToolPanel(): boolean {
     restoreTreePane(OVERVIEW_PANE_ID)
     prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
 
+    // A tool-panel plugin pane (Bot Screen) has no rail tile of its own, so hiding the side hid its
+    // tab too; re-showing the side must bring it back rather than strand it mounted-but-hidden.
+    const tree = $layoutTree.get()
+    const panel = tree ? toolPanel(tree) : null
+    const pluginPanes = (panel?.panes ?? []).filter(
+      id => isRegisteredToolPanelPane(id) && $hiddenTreePanes.get().has(id)
+    )
+
+    pluginPanes.forEach(restoreTreePane)
+
     if (target !== OVERVIEW_PANE_ID) {
       revealTreePane(target)
       prepareDeveloperToolPanel(target)
@@ -288,3 +303,5 @@ export function toggleDeveloperToolPanel(): boolean {
 
   return true
 }
+
+registerToolPanelPreparer(prepareDeveloperToolPanel)

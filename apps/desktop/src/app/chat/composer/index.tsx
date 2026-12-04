@@ -123,6 +123,16 @@ function controlRowGridClass(singleColumn: boolean, stacked: boolean): string {
     : 'grid-cols-[auto_1fr_auto] items-center gap-(--composer-control-gap) [grid-template-areas:"menu_input_controls"]'
 }
 
+/** The "+" group. The redesign centres its children like the trailing group's,
+ *  so "+" stays on the mic/Send axis even beside a taller contributed action;
+ *  classic stays top-aligned with its optical nudge. */
+function leadingActionsClass(redesigned: boolean): string {
+  return cn(
+    'flex gap-(--composer-control-gap) [grid-area:menu]',
+    redesigned ? 'items-center self-center' : 'translate-y-[3px] items-start self-start'
+  )
+}
+
 /**
  * assistant-ui requires an Input for its composer-state binding (text, IME,
  * paste and form submit), while the visible editor is contentEditable.
@@ -1458,13 +1468,7 @@ export function ChatBar({
                       controlRowGridClass(singleColumn, redesigned || stacked)
                     )}
                   >
-                    <div
-                      className={cn(
-                        'flex items-start gap-(--composer-control-gap) self-start [grid-area:menu]',
-                        !redesigned && 'translate-y-[3px]'
-                      )}
-                      data-slot="composer-leading-actions"
-                    >
+                    <div className={leadingActionsClass(redesigned)} data-slot="composer-leading-actions">
                       {contextMenu}
                       <ContribSlot area={COMPOSER_AREAS.leading} />
                     </div>

@@ -55,8 +55,8 @@ def test_restart_only_when_resolved_launch_inputs_change(monkeypatch, tmp_path):
 
     from hermes_cli.config import save_env_value
     from tools.mcp import discovery as disc
-    from tools.mcp import loop as _loop
-    from tools.mcp.common import _core
+    from tools.mcp import runtime as _loop
+    from tools.mcp.state import _core
 
     try:
         disc.discover_mcp_tools()
@@ -74,6 +74,6 @@ def test_restart_only_when_resolved_launch_inputs_change(monkeypatch, tmp_path):
         assert _core._servers["envecho"]._resolved_identity != first
         assert os.environ["DEMO_KEY"] == "second"
     finally:
-        from tools.mcp.lifecycle import shutdown_mcp_servers
+        from tools.mcp.runtime import shutdown_mcp_servers
         shutdown_mcp_servers()
         _loop._stop_mcp_loop()

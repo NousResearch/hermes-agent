@@ -22,8 +22,8 @@ import time
 from datetime import datetime
 from typing import Any, Optional
 
-from tools.mcp.common import _parse_boolish
-from tools.mcp.scope import _check_call_admission
+from tools.mcp.state import _parse_boolish
+from tools.mcp.state import _check_call_admission
 from tools.registry import tool_error
 
 logger = logging.getLogger("tools.mcp.client")

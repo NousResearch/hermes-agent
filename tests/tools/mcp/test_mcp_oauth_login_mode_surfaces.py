@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import pytest
 
-from tools.mcp.dashboard_oauth import DashboardOAuthFlow
+from tools.mcp.auth.flows import DashboardOAuthFlow
 
 
 def _record_login_mode(monkeypatch):
     import hermes_cli.mcp_config as mc
-    from tools.mcp.oauth import _is_interactive
-    from tools.mcp.oauth_provider import _authorization_requested
+    from tools.mcp.auth import _is_interactive
+    from tools.mcp.auth.provider import _authorization_requested
 
     seen = []
 

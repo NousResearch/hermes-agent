@@ -78,7 +78,7 @@ async def test_a_refused_head_triggers_no_editor_mcp_probe(tmp_path, monkeypatch
 
 @pytest.fixture
 def mcp_loop():
-    from tools.mcp import loop as mcp_tool_loop
+    from tools.mcp import runtime as mcp_tool_loop
     mcp_tool_loop._ensure_mcp_loop()
     yield
     mcp_tool_loop._stop_mcp_loop()
@@ -89,7 +89,7 @@ def test_held_servers_are_relisted_together_under_one_bound(monkeypatch, mcp_loo
     its rendezvous while the other's is in flight too."""
     from gateway import session_local_mcp
     from tools.mcp import client as mcp_tool
-    from tools.mcp.scope import _server_key
+    from tools.mcp.state import _server_key
     bound = 2
     monkeypatch.setattr(session_local_mcp, '_RELIST_TIMEOUT', bound)
     scope, names = 'editor-session:slow', {0: 'editor_a', 1: 'editor_b'}
@@ -115,7 +115,7 @@ def test_held_servers_are_relisted_together_under_one_bound(monkeypatch, mcp_loo
 def test_editor_mcp_configs_set_real_timeout_key():
     """ACP editor servers must configure ``timeout: 30`` (read by ``_resolve_tool_timeout``), not dead ``tool_timeout``."""
     from gateway import session_local_mcp
-    from tools.mcp.common import _resolve_tool_timeout
+    from tools.mcp.state import _resolve_tool_timeout
 
     servers = [
         {'name': 'local-stdio', 'type': 'stdio', 'command': 'mcp-bin', 'args': [], 'env': []},

@@ -11,7 +11,7 @@ import sys
 import pytest
 
 from hermes_cli import process_identity
-from tools.mcp import lifecycle as mcp_tool_lifecycle
+from tools.mcp import runtime as mcp_tool_lifecycle
 
 pytestmark = pytest.mark.platforms("posix")
 

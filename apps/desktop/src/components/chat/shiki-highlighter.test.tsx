@@ -32,6 +32,13 @@ import { MarkdownTextContent } from '@/components/assistant-ui/markdown-text'
 
 import { LazyShiki } from './shiki-highlighter'
 
+// jsdom delivers no intersections, and this file runs the real message
+// pipeline: with the test setup's inert observer the fence would stay plain
+// forever and never mount the chunk whose load is supposed to fail. The
+// documented no-observer fallback opens the gate immediately, so the boundary
+// is exercised (same seam as diff-lines.test.tsx).
+vi.stubGlobal('IntersectionObserver', undefined)
+
 afterEach(cleanup)
 
 const MESSAGE = [

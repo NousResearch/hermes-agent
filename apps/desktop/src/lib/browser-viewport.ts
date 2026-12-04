@@ -1,8 +1,8 @@
 import { atom } from 'nanostores'
 
-/** Minimum drop (in unzoomed CSS px) from the width's unfocused baseline to
- *  treat a viewport shrink while focused in a text field as a raised virtual
- *  keyboard — safely above mobile URL-bar jitter (~56–90px) and below the
+/** Minimum drop (in visible-viewport CSS px, before pinch zoom and Hermes' UI
+ *  scale) from the width's unfocused baseline to treat a viewport shrink while
+ *  focused in a text field as a raised virtual keyboard — safely above mobile URL-bar jitter (~56–90px) and below the
  *  smallest phone/tablet on-screen keyboard (~220px). */
 export const VIRTUAL_KEYBOARD_DROP_MIN_PX = 140
 
@@ -94,27 +94,27 @@ function nextBaseline(
   baseline: BaselineState,
   opts: {
     currentWidth: number
-    effectiveHeight: number
     layoutMatchesVisual: boolean
     textFocused: boolean
+    visibleHeight: number
   }
 ): BaselineState {
   if (baseline.height <= 0 || Math.abs(opts.currentWidth - baseline.width) > 2) {
-    return { height: opts.effectiveHeight, width: opts.currentWidth }
+    return { height: opts.visibleHeight, width: opts.currentWidth }
   }
 
   // A taller visible area is never a raised keyboard, focused or not. Raising the baseline here is
   // what recovers it after a rotation with the keyboard up stored a keyboard-shrunk height.
-  if (opts.effectiveHeight > baseline.height) {
-    return { height: opts.effectiveHeight, width: opts.currentWidth }
+  if (opts.visibleHeight > baseline.height) {
+    return { height: opts.visibleHeight, width: opts.currentWidth }
   }
 
   if (opts.textFocused) {
     return baseline
   }
 
-  if (opts.layoutMatchesVisual && baseline.height - opts.effectiveHeight > URL_BAR_JITTER_MAX_PX) {
-    return { height: opts.effectiveHeight, width: opts.currentWidth }
+  if (opts.layoutMatchesVisual && baseline.height - opts.visibleHeight > URL_BAR_JITTER_MAX_PX) {
+    return { height: opts.visibleHeight, width: opts.currentWidth }
   }
 
   return baseline
@@ -183,11 +183,13 @@ export function installBrowserViewport(): () => void {
     const layoutMatchesVisual = Math.abs(viewport.height - window.innerHeight) < 1
     const textFocused = isTextEntryTarget(document.activeElement)
 
+    // Keyboards and URL bars are sized in the browser's pixels, which the UI scale doesn't change:
+    // the baseline and the drop stay in them, so 175% still sees a 220px keyboard as one.
     baseline = nextBaseline(baseline, {
       currentWidth: Math.round(window.innerWidth),
-      effectiveHeight,
       layoutMatchesVisual,
-      textFocused
+      textFocused,
+      visibleHeight: height
     })
 
     // Publish virtual-keyboard and short-viewport signals before the geometry
@@ -195,7 +197,7 @@ export function installBrowserViewport(): () => void {
     // and visual heights shrink together) and focus-zoomed iOS Safari both
     // report keyboard/short state reliably, without false-triggering on
     // non-touch desktop window resizes while the composer is auto-focused.
-    const drop = baseline.height - effectiveHeight
+    const drop = baseline.height - height
     const canInferKeyboard = !layoutMatchesVisual || hasTouchCapableDisplay()
     const keyboardOpen = textFocused && canInferKeyboard && drop >= VIRTUAL_KEYBOARD_DROP_MIN_PX
     const shortViewport = effectiveHeight <= resolveShortThresholdPx(docEl)

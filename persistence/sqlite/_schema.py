@@ -1301,6 +1301,20 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
                 f"AND COALESCE({_sql_json_extract('model_config', '$._delegate_from')}, '') = '' "
                 f"AND {_sql_json_extract('model_config', '$._chat_adopted')} IS NULL"
             )
+    if current_version < 35:
+        # v35: a continue after the delegating chat rotated by compression rewrote the child's marker with
+        # the chat's newer segment (#162922). The row then read as the chat's own continuation: its turns
+        # took the chat's lease and the chat's lineage ran into the subagent. A subagent row whose parent
+        # is not an earlier segment of the same subagent is its first segment, so its marker names that
+        # parent. A row without a marker (a chat adopted it) keeps none.
+        own, parent = (_sql_json_extract(f"{row}.model_config", "$._subagent_id") for row in ("sessions", "p"))
+        with _best_effort_backfill(35, stamps=fts5_available):
+            cursor.execute(
+                "UPDATE sessions SET model_config = json_set(model_config, '$._delegate_from', parent_session_id) "
+                f"WHERE source = 'subagent' AND parent_session_id IS NOT NULL AND {own} IS NOT NULL AND COALESCE("
+                f"{_sql_json_extract('model_config', '$._delegate_from')}, '') NOT IN ('', parent_session_id) "
+                f"AND NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = sessions.parent_session_id AND {parent} = {own})"
+            )
     _advance_message_uid_backfill(holder, cursor)
     fts_migrations_complete = True
     if current_version < 30 and fts5_available:

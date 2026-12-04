@@ -156,7 +156,7 @@ function SystemStatusSection() {
   return (
     <SettingsGroup title={cc.status}>
       <SettingsCard>
-        <div className="space-y-3 p-4">
+        <div className="space-y-3 global-settings-card-body py-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <div className="text-[length:var(--portal-type-micro-size)] uppercase tracking-[var(--portal-tracking-caption)] text-(--ui-text-tertiary)">
@@ -342,10 +342,19 @@ export function SystemSettings() {
       <SettingsOverview>
         <SystemStatusSection />
         <SettingsGroup title={cc.troubleshooting}>
-          <MaintenancePanel />
+          <SettingsCard>
+            <div className="global-settings-card-body py-4">
+              <MaintenancePanel />
+            </div>
+          </SettingsCard>
         </SettingsGroup>
-        <div id={LOGS_ANCHOR}>
-          <SettingsDisclosure onOpenChange={setLogsOpen} open={logsOpen} title={cc.logs}>
+        <div className="system-logs-section" id={LOGS_ANCHOR}>
+          <SettingsDisclosure
+            className="system-logs-disclosure"
+            onOpenChange={setLogsOpen}
+            open={logsOpen}
+            title={cc.logs}
+          >
             <SystemLogs open={logsOpen} />
           </SettingsDisclosure>
         </div>

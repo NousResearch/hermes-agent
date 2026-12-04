@@ -16,7 +16,7 @@ import type { UsagePeriod } from '../../command-center/header'
 import { openExternal } from '../billing/open-external'
 import { FALLBACK_PORTAL_BILLING_URL, useBillingState } from '../billing/use-billing-state'
 import { SettingsContent } from '../primitives'
-import { SettingsOverview, SettingsPageDescription } from '../settings-card'
+import { SettingsCard, SettingsOverview, SettingsPageDescription } from '../settings-card'
 
 import { type AgentUsageScope, loadUsageAnalytics } from './load'
 
@@ -144,39 +144,43 @@ export function UsageSettings() {
     <SettingsContent>
       <SettingsPageDescription>{cc.sectionEntries.usage.detail}</SettingsPageDescription>
       <SettingsOverview>
-        <div className="flex flex-wrap items-center justify-between gap-2 py-2">
-          <SegmentedControl
-            onChange={id => setPeriod(Number(id) as UsagePeriod)}
-            options={PERIODS.map(value => ({ id: String(value), label: cc.days(value) }))}
-            value={String(period)}
-          />
-          {machineAgents.length > 0 && (
-            <Select onValueChange={setAgentId} value={agentId}>
-              <SelectTrigger aria-label={cc.agentLabel} className="h-7 w-44 text-xs" size="sm">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                <SelectItem value={ALL_AGENTS}>{cc.allAgents}</SelectItem>
-                {machineAgents.map(agent => (
-                  <SelectItem key={agent.id} value={agent.id}>
-                    {agent.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-        </div>
-        <UsagePanel error={error} loading={loading} onRefresh={refresh} period={period} usage={usage} />
-        <Button
-          className="mt-3 self-start text-(--portal-text-brand)"
-          onClick={() => openExternal(billingUrl)}
-          size="xs"
-          type="button"
-          variant="text"
-        >
-          {cc.portalBilling}
-          <ExternalLink className="size-3.5" />
-        </Button>
+        <SettingsCard>
+          <div className="usage-settings-toolbar">
+            <SegmentedControl
+              onChange={id => setPeriod(Number(id) as UsagePeriod)}
+              options={PERIODS.map(value => ({ id: String(value), label: cc.days(value) }))}
+              value={String(period)}
+            />
+            {machineAgents.length > 0 && (
+              <Select onValueChange={setAgentId} value={agentId}>
+                <SelectTrigger aria-label={cc.agentLabel} className="h-7 w-44 text-xs" size="sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  <SelectItem value={ALL_AGENTS}>{cc.allAgents}</SelectItem>
+                  {machineAgents.map(agent => (
+                    <SelectItem key={agent.id} value={agent.id}>
+                      {agent.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </div>
+          <div className="global-settings-card-body usage-settings-panel">
+            <UsagePanel error={error} loading={loading} onRefresh={refresh} period={period} usage={usage} />
+            <Button
+              className="mt-3 text-(--portal-text-brand)"
+              onClick={() => openExternal(billingUrl)}
+              size="xs"
+              type="button"
+              variant="text"
+            >
+              {cc.portalBilling}
+              <ExternalLink className="size-3.5" />
+            </Button>
+          </div>
+        </SettingsCard>
       </SettingsOverview>
     </SettingsContent>
   )

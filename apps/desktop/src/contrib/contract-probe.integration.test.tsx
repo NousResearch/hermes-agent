@@ -232,6 +232,7 @@ describe.each([
         )
 
         const core = screen.getByRole('navigation').querySelector('[data-slot="rail-core"]') as HTMLElement
+
         const labels = within(core)
           .getAllByRole('button')
           .map(button => button.getAttribute('aria-label'))
@@ -274,6 +275,7 @@ it('paints a contributed theme from its own palette in both shells', () => {
     act(() => api!.setTheme('contract-probe'))
 
     const root = window.document.documentElement
+
     const result = {
       theme: root.dataset.hermesTheme,
       custom: root.hasAttribute('data-custom-skin'),

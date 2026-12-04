@@ -78,6 +78,7 @@ export function PortalAgentSettingsButton({ paneId }: { paneId: string }) {
 
   return <PortalAgentSettingsAction open={open} />
 }
+
 /** The redesign has no top window band (LB-02): Agent settings now lives in the chat bar inside
  *  PortalConversationHeader. Kept as a no-op mount point for TitlebarControls. */
 export function PortalBandAgentSettings() {

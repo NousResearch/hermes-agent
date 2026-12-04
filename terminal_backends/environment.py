@@ -25,6 +25,9 @@ from typing import Callable, Iterable
 from hermes_constants import get_hermes_home
 from terminal_backends.teardown_scope import finalizer_must_hand_off, owner_scope, start_finalizer_worker
 from tools.context import consume_yield, is_interrupted, is_thread_interrupted
+from terminal_backends.environment_foreground import (
+    _enter_foreground_spawn, _leave_foreground_spawn, _quiet_kill, _unregister_foreground_spawn,
+)
 from terminal_backends.environment_output import (
     ProcessHandle, RawTextWatch, _finalize_wait_result, _new_output_collector, _start_drain_thread,
 )
@@ -63,20 +66,6 @@ if _DEBUG_INTERRUPT:
 # long-running _wait_for_process loops can report liveness to the gateway.
 _activity_callback_local = threading.local()
 
-# Foreground commands in flight in THIS process, across every environment. Each runs in its
-# own session/process group, so a host that exits mid-command (TUI client gone, SIGTERM) would
-# orphan the whole tree; the process-exit funnel ``cleanup_all_environments`` kills them.
-_live_foreground: "dict[int, tuple[BaseEnvironment, ProcessHandle]]" = {}
-# Reentrant, and the hard-exit path only ever takes it with a timeout: a signal handler can run
-# on a thread that already holds it.
-_live_foreground_cond = threading.Condition(threading.RLock())
-_exit_fenced = False  # one-way, set by the hard-exit kill: no foreground command spawns after it
-_spawns_in_flight = 0  # past the fence check, child maybe alive, not yet in _live_foreground
-_cleanup_epoch = 0  # monotonic counter bumped by each cleanup so late-registering spawns self-kill
-_cleanup_waiters = 0  # graceful cleanups currently draining in-flight spawns
-_GRACEFUL_SPAWN_WAIT_S = 0.5
-_HARD_KILL_BUDGET_S = 0.5
-
 # Task ids whose shell state a command reads and writes, own id first, then its delegation
 # ancestors; empty means the environment's own snapshot. One environment serves a parent and
 # its delegate_task children (shared sandbox, #16177), so without this a child's ``export``
@@ -93,119 +82,6 @@ def shell_state_scope(chain: tuple[str, ...]):
         yield
     finally:
         _shell_state_chain.reset(token)
-
-
-def _enter_foreground_spawn() -> int | None:
-    """Enter the in-flight spawn window; returns the current cleanup epoch or None if hard-fenced."""
-    global _spawns_in_flight
-    with _live_foreground_cond:
-        if _exit_fenced:
-            return None
-        _spawns_in_flight += 1
-        return _cleanup_epoch
-
-
-def _leave_foreground_spawn(env: "BaseEnvironment", spawned, entered_epoch: int) -> str:
-    """Publish ``spawned`` (None: failed); return kill mode ('force', 'graceful', or '')."""
-    global _spawns_in_flight
-    with _live_foreground_cond:
-        _spawns_in_flight -= 1
-        if spawned is not None:
-            # Always register before returning either kill mode so a concurrent hard shutdown
-            # can still find and force-kill the child while graceful TERM is in progress.
-            _live_foreground[id(spawned)] = (env, spawned)
-        _live_foreground_cond.notify_all()
-        if spawned is None:
-            return ""
-        if _exit_fenced:
-            return "force"
-        return "graceful" if _cleanup_epoch > entered_epoch and _cleanup_waiters == 0 else ""
-
-
-def _quiet_kill(kill: Callable, proc) -> None:
-    try:
-        kill(proc)
-    except Exception:
-        logger.debug("exit-time kill of a foreground command failed", exc_info=True)
-
-
-def _drain_live_foreground(
-    killed: dict[int, object],
-    signal_fn: Callable[[list[tuple[int, tuple["BaseEnvironment", ProcessHandle]]]], None],
-    deadline: float,
-    *,
-    hard: bool,
-) -> None:
-    """Drain newly registered foreground handles until spawns clear or ``deadline`` expires."""
-    while (remaining := deadline - time.monotonic()) > 0:
-        if not (_live_foreground_cond.acquire(timeout=remaining) if hard else _live_foreground_cond.acquire()):
-            return
-        try:
-            pending = [(k, v) for k, v in _live_foreground.items() if k not in killed]
-            if not pending:
-                if _spawns_in_flight == 0 or (remaining := deadline - time.monotonic()) <= 0:
-                    return
-                _live_foreground_cond.wait(remaining)
-                pending = [(k, v) for k, v in _live_foreground.items() if k not in killed]
-        finally:
-            _live_foreground_cond.release()
-        if pending:
-            signal_fn(pending)
-
-
-def kill_live_foreground_processes(*, now: bool = False) -> int:
-    """Kill every in-flight foreground command's process tree; returns how many were signalled.
-
-    Already-known handles are signalled first so a stalled spawn cannot delay killing live
-    children; cleanup then drains late arrivals within its budget, and spawns finishing after
-    graceful cleanup returns self-kill via epoch ownership. ``now=True`` (before ``os._exit``)
-    raises the exit fence and runs SDK cancels on daemon threads under ``_HARD_KILL_BUDGET_S``."""
-    global _exit_fenced, _cleanup_epoch, _cleanup_waiters
-    killed: dict[int, object] = {}
-    remote: list[threading.Thread] = []
-
-    def _signal(items: list[tuple[int, tuple["BaseEnvironment", ProcessHandle]]]) -> None:
-        for key, (env, proc) in items:
-            if key in killed:
-                continue
-            killed[key] = proc
-            if not now:
-                _quiet_kill(env._kill_process, proc)
-            elif isinstance(proc, subprocess.Popen):  # killpg/kill: never blocks
-                _quiet_kill(env._force_kill_process, proc)
-            else:
-                remote.append(threading.Thread(target=_quiet_kill, args=(env._force_kill_process, proc), daemon=True))
-                remote[-1].start()
-
-    if not now:
-        with _live_foreground_cond:
-            _cleanup_epoch += 1
-            _cleanup_waiters += 1
-            live = list(_live_foreground.items())
-        try:
-            _signal(live)
-            _drain_live_foreground(killed, _signal, time.monotonic() + _GRACEFUL_SPAWN_WAIT_S, hard=False)
-        finally:
-            with _live_foreground_cond:
-                tail = [(k, v) for k, v in _live_foreground.items() if k not in killed]
-                _cleanup_waiters -= 1
-            _signal(tail)
-        return len(killed)
-    deadline = time.monotonic() + _HARD_KILL_BUDGET_S
-    _exit_fenced = True
-    if _live_foreground_cond.acquire(timeout=_HARD_KILL_BUDGET_S):
-        try:
-            _cleanup_epoch += 1
-            live = list(_live_foreground.items())
-        finally:
-            _live_foreground_cond.release()
-        _signal(live)
-        _drain_live_foreground(killed, _signal, deadline, hard=True)
-    else:  # the holder is stuck under our signal: a lock-free copy beats hanging the exit
-        _signal(list(_live_foreground.items()))
-    for t in remote:
-        t.join(max(0.0, deadline - time.monotonic()))
-    return len(killed)
 
 
 class FileFetchError(RuntimeError):
@@ -884,9 +760,9 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             proc_holder.append(spawned)
             try:
                 if kill_mode == "force":  # the hard-exit kill may have stopped waiting for us before we registered
-                    self._force_kill_process(spawned)
+                    _quiet_kill(self._force_kill_process, spawned)
                 elif kill_mode == "graceful":  # graceful cleanup already timed out; self-kill so child cannot escape
-                    self._kill_process(spawned)
+                    _quiet_kill(self._kill_process, spawned)
                 # The fallback line leads the stream; pulled out before capture so truncation can't cut it.
                 output = _new_output_collector(
                     spawned, bounded_capture, control_marker=self._cwd_fallback_marker if allow_cwd_fallback else "",
@@ -897,8 +773,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                     watch_interrupt_tid=parent_tid, output=output,
                     **({"yield_handler": yield_handler} if yield_handler is not None else {}))
             finally:
-                with _live_foreground_cond:
-                    _live_foreground.pop(id(spawned), None)
+                _unregister_foreground_spawn(spawned)
 
         def _on_timeout() -> None:
             if proc_holder:

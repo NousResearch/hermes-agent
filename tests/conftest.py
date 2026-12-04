@@ -452,8 +452,8 @@ def _isolate_hermes_home(_hermetic_environment):
 def _reset_foreground_exit_fence():
     """A test that drives a hard-exit path raises the one-way foreground-spawn fence; lower it after."""
     yield
-    if (base := sys.modules.get("terminal_backends.environment")) is not None:
-        base._exit_fenced = False
+    if (fg := sys.modules.get("terminal_backends.environment_foreground")) is not None:
+        fg._exit_fenced = False
 
 
 @pytest.fixture(autouse=True)

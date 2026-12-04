@@ -108,7 +108,7 @@ class ComputeHost:
         # would outlive the host. The hard kill (no TERM grace, 0.5 s budget) keeps a
         # SIGTERM-ignoring command from spending the flush reserve below.
         with contextlib.suppress(Exception):
-            from terminal_backends.environment import kill_live_foreground_processes
+            from terminal_backends.environment_foreground import kill_live_foreground_processes
             kill_live_foreground_processes(now=True)
         # ...and the opt-in shared-metrics rows that atexit hook would have written (bounded).
         from hermes_cli.observability.shared_metrics_process import flush_before_hard_exit

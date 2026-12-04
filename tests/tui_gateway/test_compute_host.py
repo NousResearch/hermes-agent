@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from hermes_cli.observability import shared_metrics_process
-from terminal_backends import environment as base
+from terminal_backends import environment_foreground as fg
 from terminal_backends.local import LocalEnvironment
 from tests.waiting import wait_until
 from tui_gateway import compute_host
@@ -89,29 +89,56 @@ def _group_alive(pgid: int) -> bool:
 @pytest.mark.platforms("linux")
 def test_close_kills_a_sigterm_ignoring_command_inside_the_flush_reserve(monkeypatch, tmp_path):
     """Every close() caller exits next and shutdown() withholds only ``_FLUSH_RESERVE_SECS`` for
-    close: a SIGTERM-ignoring command must die without its TERM grace eating the metrics flush."""
-    flushed_at: list[float] = []
+    close: a SIGTERM-ignoring command must be hard-killed before metrics flush without TERM grace."""
+    events: list[tuple[str, float]] = []
+    real_kill = LocalEnvironment._kill_process
+    real_force_kill = LocalEnvironment._force_kill_process
+    real_start_graceful = LocalEnvironment._start_graceful_kill
+
+    def _spy_graceful(self, proc):
+        events.append(("graceful", time.monotonic()))
+        return real_kill(self, proc)
+
+    def _spy_start_graceful(self, proc):
+        events.append(("graceful", time.monotonic()))
+        return real_start_graceful(self, proc)
+
+    def _spy_force(self, proc):
+        events.append(("force", time.monotonic()))
+        return real_force_kill(self, proc)
+
+    monkeypatch.setattr(LocalEnvironment, "_kill_process", _spy_graceful)
+    monkeypatch.setattr(LocalEnvironment, "_start_graceful_kill", _spy_start_graceful)
+    monkeypatch.setattr(LocalEnvironment, "_force_kill_process", _spy_force)
     monkeypatch.setattr(shared_metrics_process, "flush_before_hard_exit",
-                        lambda: flushed_at.append(time.monotonic()) or True)
+                        lambda: events.append(("flush", time.monotonic())) or True)
+
     env = LocalEnvironment(cwd=str(tmp_path))
     marker = 'trap "" TERM; sleep 3541'
     t = threading.Thread(target=lambda: env.execute(marker, timeout=600), daemon=True)
-    t.start()
-
-    def registered():
-        with base._live_foreground_cond:
-            return [p for _, p in base._live_foreground.values() if marker in " ".join(map(str, p.args))]
-
-    pgid = os.getpgid(wait_until(registered, timeout=20.0, what="the command registering")[0].pid)
-    host = compute_host.ComputeHost(stdout=io.StringIO(), heartbeat_secs=0)
+    pgid: int | None = None
     try:
+        t.start()
+
+        def registered():
+            with fg._live_foreground_cond:
+                return [p for _, p in fg._live_foreground.values() if marker in " ".join(map(str, p.args))]
+
+        pgid = os.getpgid(wait_until(registered, timeout=20.0, what="the command registering")[0].pid)
+        host = compute_host.ComputeHost(stdout=io.StringIO(), heartbeat_secs=0)
         t0 = time.monotonic()
         host.close()
-        assert flushed_at and flushed_at[0] - t0 < compute_host._FLUSH_RESERVE_SECS, (
-            f"metrics flush started {flushed_at[0] - t0:.2f}s into close()")
+        elapsed = time.monotonic() - t0
+        kinds = [kind for kind, _ in events]
+        assert "graceful" not in kinds, f"close() used graceful TERM wait instead of hard kill: {kinds}"
+        assert "force" in kinds and "flush" in kinds, events
+        assert kinds.index("force") < kinds.index("flush"), events
+        assert elapsed < 2.0, f"close() took {elapsed:.2f}s"
         wait_until(lambda: not _group_alive(pgid), timeout=5.0, what="the SIGTERM-ignoring command dying")
     finally:
-        with contextlib.suppress(OSError):
-            os.killpg(pgid, signal.SIGKILL)
-        t.join(15.0)
+        if pgid is not None:
+            with contextlib.suppress(OSError):
+                os.killpg(pgid, signal.SIGKILL)
+        if t.is_alive():
+            t.join(15.0)
         env.cleanup()

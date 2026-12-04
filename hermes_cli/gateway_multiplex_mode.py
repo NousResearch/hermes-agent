@@ -144,6 +144,21 @@ def standalone_launcher_decision(config) -> Optional[MultiplexDecision]:
     return MultiplexDecision(False, "guard", STANDALONE_PROFILE_REASON)
 
 
+def standalone_cron_homes() -> Optional[list]:
+    """``[(profile, home)]`` of a deprecated ``gateway.standalone: true`` named launch, else None.
+
+    The host skips such a profile and the launch serves exactly its own profile, so its cron ticker
+    owns only its own store. Ticking the roster would run other profiles' jobs in this process
+    whenever the host is down or unpublished, and deliver them through this process's adapters
+    (another bot, another Relay socket)."""
+    if not _standalone_launcher():
+        return None
+    from hermes_constants import get_hermes_home, profile_name_for_home
+
+    home = get_hermes_home()
+    return [(profile_name_for_home(home), home)]
+
+
 def implicit_multiplex_blocker() -> Optional[str]:
     """Why THIS process must not multiplex right now, or None when it may.
 

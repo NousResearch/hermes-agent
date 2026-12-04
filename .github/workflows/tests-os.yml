@@ -191,8 +191,16 @@ jobs:
           # ``-m "platforms and not integration"`` below can select (e2e-windows and
           # install-update-e2e run tests/e2e/core/windows{,_update}, windows-venv-e2e.yml
           # runs tests/pm/test_long_paths_windows_live.py); listing it only paid a
-          # 2-7 s pytest import per file on Windows.
-          if ! python scripts/ci/list_os_marked_tests.py --skip-integration-modules \
+          # 2-7 s pytest import per file on Windows. tests/ci collects the dropped
+          # files on Linux so a PR still sees their collection errors. Passed only
+          # where the selector has it: Stable Release and Canary E2E run this
+          # workflow from main against an admitted commit that can predate the
+          # flag, and that commit's selector exits 2 on it.
+          SKIP_ARGS=()
+          if grep -q -e '--skip-integration-modules' scripts/ci/list_os_marked_tests.py; then
+            SKIP_ARGS+=(--skip-integration-modules)
+          fi
+          if ! python scripts/ci/list_os_marked_tests.py ${SKIP_ARGS[@]+"${SKIP_ARGS[@]}"} \
                  "${{ matrix.marker }}" > "$LIST"; then
             echo "::error::could not enumerate ${{ matrix.marker }} test files"
             exit 1

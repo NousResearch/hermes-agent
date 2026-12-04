@@ -609,6 +609,19 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   font-weight: var(--portal-weight-semibold);
 }
 
+/* The menu's search row: a 32px field-shaped button that hands over to the settings palette. Its
+   placeholder uses the menu's normal ink (the menu is chrome, so it stays at menu contrast). */
+:root[data-shell='portal'] .portal-settings-menu-search {
+  cursor: text;
+}
+
+:root[data-shell='portal'] .portal-settings-menu-search-hint {
+  margin-inline-start: auto;
+  color: var(--portal-nav-count-ink);
+  font-size: var(--portal-type-micro-size);
+  letter-spacing: var(--portal-tracking-chip);
+}
+
 :root[data-shell='portal'] .portal-settings-menu-divider {
   height: 1px;
   margin: 0.25rem 0.5rem;

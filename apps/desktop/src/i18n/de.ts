@@ -1890,7 +1890,14 @@ export const deOverrides = {
     },
     search: {
       placeholder: 'Alle Einstellungen durchsuchen…',
-      pill: 'Suchen'
+      pill: 'Suchen',
+      menuPlaceholder: 'Einstellungen durchsuchen…',
+      menuLabel: 'Einstellungen durchsuchen',
+      appearancePlaceholder: 'Darstellung durchsuchen…',
+      advancedPlaceholder: 'Erweitert durchsuchen…',
+      noResults: query => `Keine Einstellungen passen zu „${query}“.`,
+      searchAll: 'Alle Einstellungen durchsuchen',
+      agentPrefix: 'Agent'
     },
     profileScope: {
       appliesTo: 'Gilt für',

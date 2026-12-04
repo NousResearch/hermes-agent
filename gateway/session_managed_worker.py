@@ -166,7 +166,12 @@ def worker_turn_scope(frame):
     with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \
             surface_turn_scope(surface), \
             display_turn_scope(frame['scope']['execution_id'], display):
-        yield
+        from agent.reply_delivery import reply_admission
+        token = reply_admission.set(frame['scope']['execution_id'].removeprefix('admission-worker:'))
+        try:
+            yield
+        finally:
+            reply_admission.reset(token)
 
 
 class ManagedWorker:

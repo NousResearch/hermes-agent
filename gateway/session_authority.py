@@ -979,6 +979,8 @@ class SessionAuthority:
 
     async def _resolved_unknown(self, ref, admission_id, prepared, captured, record):
         row = admission_row(record)
+        from gateway.reply_delivery import reconcile_local_replies
+        await asyncio.to_thread(reconcile_local_replies, authority_persistence(self), self.physical_target(ref))
         self.pending_results.pop(admission_id, None)
         # A resolution racing recovery leaves publication, delivery and collection to the drain. A
         # conversation idle retirement let go between the commit and this follow-up has no drain:

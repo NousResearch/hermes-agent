@@ -32,11 +32,18 @@ def withhold_held_row(agent: Any, assistant_msg: dict[str, Any]) -> dict[str, An
 
     The test is on the stored text before the memory-context fence: the fence decides what interim
     delivery shows, and a row whose commentary fences to nothing can still hold a partial answer."""
-    if getattr(agent, "_hold_stream", False) is not True or assistant_msg.get("display_kind"):
+    metadata = assistant_msg.get('display_metadata') or {}
+    silence_owned = assistant_msg.get('display_kind') == 'hidden' and metadata.get('pending_silence_turn')
+    if (getattr(agent, "_hold_stream", False) is not True
+            or assistant_msg.get("display_kind") and not silence_owned):
         return assistant_msg
     texts = [*_codex_commentary_texts(agent, assistant_msg), flatten_message_text(assistant_msg.get("content"))]
     if any(agent._strip_think_blocks(text).strip() for text in texts):
         assistant_msg["display_kind"] = "hidden"
+        if silence_owned:
+            # The security hold supersedes the presentation hold, never vice versa.
+            metadata.pop('pending_silence_turn', None)
+            metadata.pop('silence_admission_id', None)
     return assistant_msg
 
 

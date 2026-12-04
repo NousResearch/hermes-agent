@@ -26,17 +26,68 @@ PLUGIN = "silence-fixture"
 CAPABILITIES = frozenset({"session:create", "session:submit", "session:read"})
 
 
+def _scripted_replies(case) -> tuple[str, list[Response]]:
+    answer = SILENT if case.startswith(('A-', 'D-', 'R-settle', 'R-unknown')) or case == 'M-managed-marker' or 'managed-settle' in case else '' if case.startswith('I-') else PROSE
+    scripts: list[Response] = [Error(401, message='fixture provider failure')] * 8 if case.startswith('P-') else [Text(answer, chunk_chars=4), Text('Next human reply.', chunk_chars=4)]
+    if case in ('R-tool', 'M-managed-tool'):
+        from tests.fakes.fake_llm_provider import ToolCall
+        scripts = [ToolCall('todo_list', {}, text='Checking the fixture.'), Text(PROSE)]
+    if case == 'R-continuation':
+        scripts = [Text('First fragment. ', finish_reason='length'), Text(PROSE)]
+    return answer, scripts
+
+
+def _configure_repair_case(authority, runner, live, case, monkeypatch):
+    restore = None
+    if 'settle-' in case:
+        repo = authority.persistence.messages
+        original_settle = type(repo).settle_reply_visibility
+        def unavailable(*args, **kwargs):
+            if case.endswith('settle-error'):
+                raise OSError('fixture settlement unavailable')
+            return False
+        monkeypatch.setattr(type(repo), 'settle_reply_visibility', unavailable)
+        restore = lambda: monkeypatch.setattr(type(repo), 'settle_reply_visibility', original_settle)
+    if case == 'R-resume':
+        runner.session_store.get_or_create_session(live.source)
+        entry = runner.session_store.lookup_by_session_key(live.route)
+        entry.resume_pending = True
+    if case == 'R-stale':
+        original_stop, original_current = runner._hmwa_stop_typing_for_turn, runner._is_session_run_current
+        returned = []
+        async def stop(*args, **kwargs):
+            await original_stop(*args, **kwargs)
+            returned.append(True)
+        monkeypatch.setattr(runner, '_hmwa_stop_typing_for_turn', stop)
+        monkeypatch.setattr(runner, '_is_session_run_current', lambda *args: not returned and original_current(*args))
+    return restore
+
+
+async def _retry_settlement_failure(restore, authority, ref):
+    if restore is None:
+        return
+    restore()
+    from gateway.session_local_recovery import local_history, prepare_history
+    rows = local_history(authority, ref, await prepare_history(authority, ref))
+    assistants = [row for row in rows if row['role'] == 'assistant']
+    assert assistants and all(row.get('display_kind') == 'hidden' for row in assistants)
+    assert all('pending_silence_turn' not in row.get('display_metadata', {}) for row in assistants)
+    assert all(row['display_metadata'].get('silence_admission_id') for row in assistants)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", [
     "A-marker-red", "B-transform-red", "C-normal-control", "D-human-control",
     "E-held-transform-red", "F-retry-red", "G-next-human", "H3-hidden-context-control", "I-empty",
     "M-managed-marker", "M-managed-normal", "N-managed-transform", "P-provider-error",
+    "R-tool", "R-continuation", "R-resume", "R-stale", "R-settle-false", "R-settle-error",
+    "M-managed-tool", "M-managed-settle-false", "M-managed-settle-error",
 ])
 async def test_local_viewer_silence(case, tmp_path, monkeypatch, record_property):
     human = case.startswith(("D-", "H3-"))
     transformed = case.startswith(("B-", "E-", "F-", "G-"))
     held = case.startswith("E-")
-    answer = SILENT if case.startswith(("A-", "D-")) or case == 'M-managed-marker' else "" if case.startswith("I-") else PROSE
+    answer, scripts = _scripted_replies(case)
     managed = case.startswith(("M-", "N-"))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
@@ -51,7 +102,7 @@ async def test_local_viewer_silence(case, tmp_path, monkeypatch, record_property
 
     monkeypatch.setattr("gateway.response_filters.silence_allowed", track_silence_allowed)
     plugins._reset_plugin_managers_for_tests()
-    scripts: list[Response] = [Error(401, message='fixture provider failure')] * 8 if case.startswith('P-') else [Text(answer, chunk_chars=4), Text('Next human reply.', chunk_chars=4)]
+
     with FakeLLMServer(scripts) as model:
         write_hermes_home(tmp_path, model.base_url, extra_config=(
             "platform_toolsets: {tui: [todo], cli: [todo]}\n"
@@ -97,6 +148,7 @@ async def test_local_viewer_silence(case, tmp_path, monkeypatch, record_property
                 **({"provider": "custom", "base_url": model.base_url, "api_key": "sk-fake-e2e"} if managed else {}),
             })
             live = authority.sessions[ref.session_id]
+            restore_settlement = _configure_repair_case(authority, runner, live, case, monkeypatch)
             frames = []
             live.event_stream.observers.add(lambda frame: frames.append(frame["params"]))
             runner._install_plugin_message_injector()
@@ -137,6 +189,12 @@ async def test_local_viewer_silence(case, tmp_path, monkeypatch, record_property
             rows = conversation(authority.persistence, target, ConversationRequest(view=TranscriptView.ALL))
             user = next(r for r in rows if r["role"] == "user" and r["content"] == WAKE)
             final = next(r for r in reversed(rows) if r["role"] == "assistant")
+            if case in ('R-tool', 'R-continuation', 'R-resume', 'R-stale', 'M-managed-tool'):
+                assistants = [r for r in rows if r['role'] == 'assistant']
+                assert len(assistants) >= (2 if case in ('R-tool', 'R-continuation', 'M-managed-tool') else 1)
+                assert all(r.get('display_kind') != 'hidden' for r in assistants), assistants
+                assert all('pending_silence_turn' not in (r.get('display_metadata') or {}) for r in assistants)
+                return
             complete, = [f["payload"] for f in frames if f["type"] == "message.complete"]
             deltas = [f["payload"].get("text") for f in frames if f["type"] == "message.delta"]
             receipt = {
@@ -180,7 +238,7 @@ async def test_local_viewer_silence(case, tmp_path, monkeypatch, record_property
                 assert hidden_on_wire == {"role": "assistant", "content": HIDDEN}
             elif case.startswith("F-"):
                 assert retry_text == "", receipt
-            elif case.startswith(("A-", "B-", "E-", "G-", "I-", "N-")) or case == 'M-managed-marker':
+            elif case.startswith(("A-", "B-", "E-", "G-", "I-", "N-", "R-settle", "R-unknown")) or case == 'M-managed-marker' or 'managed-settle' in case:
                 assert (not any(deltas) and not complete.get("text") and final.get("display_kind") == "hidden"), receipt
                 all_records = authority.persistence.messages.read_conversation(target, ConversationRequest(view=TranscriptView.ALL, include_row_ids=True))
                 final_id = next(r.row_id for r in reversed(all_records) if r.role == 'assistant')
@@ -198,6 +256,7 @@ async def test_local_viewer_silence(case, tmp_path, monkeypatch, record_property
                 assert final["content"] == answer and final.get("display_kind") != "hidden", receipt
             from gateway.session_results import admission_result
             stored = admission_result(authority.persistence, saved.admission_id)
+            await _retry_settlement_failure(restore_settlement, authority, ref)
             if complete.get('text') == '' and case.startswith(('A-', 'B-', 'E-', 'F-', 'G-', 'I-', 'M-', 'N-')):
                 assert stored['result']['silenced'] is True
                 assert stored['result']['final_response'] == ''

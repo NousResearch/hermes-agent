@@ -221,7 +221,8 @@ def take_housekeeping_reply_line(agent: Any) -> Optional[str]:
     # The final IS the response streamed before the housekeeping tool: name that identity
     # so a client settles the text it already shows instead of painting it a second time.
     # A held turn never showed it: its rewrite goes out as a new final.
-    if getattr(agent, "_hold_stream", False) is not True:
+    if (getattr(agent, "_hold_stream", False) is not True
+            and getattr(agent, "_hold_silence_reply", False) is not True):
         agent._response_was_previewed = True
         agent._reused_response_text = final_response
     return final_response

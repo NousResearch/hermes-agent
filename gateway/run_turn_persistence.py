@@ -120,8 +120,8 @@ class GatewayTurnPersistenceMixin:
         if _is_gateway_hidden_reasoning_incomplete_turn(agent_result):
             response = ""
         _intentional_silence = self._is_intentional_silence(agent_result, response)
-        if source.platform == Platform.LOCAL and any(agent_result.get(key) for key in ('failed', 'partial', 'interrupted', 'error')):
-            _intentional_silence = False
+        if source.platform == Platform.LOCAL and type(agent_result.get('silenced')) is bool:
+            _intentional_silence = agent_result['silenced']
         # A queued (/queue) chain's TERMINAL turn owns the silence verdict, not the event that
         # opened the chain: an internal follow-up, or a message not addressed to the bot, may go
         # silent; any other human one must not.
@@ -179,6 +179,12 @@ class GatewayTurnPersistenceMixin:
 
         # Normalize empty responses: surface errors, partial failures, and work-without-text.
         # Fix for #18765.
+        if source.platform == Platform.LOCAL:
+            from gateway.reply_delivery import local_silence_verdict
+            local_silent = local_silence_verdict(agent_result, _silence_kind, _silence_reply_expected, candidate=_intentional_silence)
+            if _intentional_silence and not local_silent:
+                response = ''  # a failed marker-only turn needs the ordinary failure explanation
+            _intentional_silence = local_silent
         if not _intentional_silence:
             response = strip_trailing_silence_marker(response)
             # A bot peer gets the model's own words only: the runtime's retry hints and "not
@@ -215,7 +221,9 @@ class GatewayTurnPersistenceMixin:
             await settle_local_reply_for_runner(self, agent_result, _intentional_silence)
             captured = execution_result.get()
             if captured is not None and isinstance(captured.get("result"), dict):
-                captured["result"]["silenced"] = bool(_intentional_silence)
+                captured["result"].update(silenced=bool(_intentional_silence),
+                                          final_response='' if _intentional_silence else response,
+                                          pre_transform_response=None)
         return response, _intentional_silence, agent_messages
 
     # reasoning_style → (header catalog key, per-line quote prefix for blank / non-blank lines)

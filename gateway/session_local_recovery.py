@@ -370,6 +370,8 @@ def _fit_archive(live_rows, display):
 async def prepare_history(authority, ref):
     """``local_history``'s lineage read, off the owner loop; the locked part re-reads only the live tip."""
     target = transcript_target(authority, ref)
+    from gateway.reply_delivery import reconcile_local_replies
+    await asyncio.to_thread(reconcile_local_replies, authority_persistence(authority), target)
     return target, await asyncio.to_thread(display_rows, authority_persistence(authority), target)
 
 
@@ -463,6 +465,8 @@ def reopen_local_session(authority, ref):
         return
     store = authority_persistence(authority)
     target = store.bindings.receipt(ref.session_id).current_target
+    from gateway.reply_delivery import reconcile_local_replies
+    reconcile_local_replies(store, target)
     row = store.sessions.get(target)
     if row is not None and row.end_reason is not None:
         store.sessions.reopen(target)

@@ -113,6 +113,9 @@ def finish_result(store, *, epoch, row, response, outcome, result=None, prepared
         notice=notice, replace_after=row.get('transcript_mark'), display_metadata=display_metadata)
     settled = store.admissions.settle(epoch=epoch, admission_id=row['admission_id'], generation=row['generation'],
                                       outcome=outcome, result=stored, transfers=transfers, boundary=boundary)
+    from gateway.reply_delivery import reconcile_local_replies
+    if 'local_automation_v1' in row['payload']:
+        reconcile_local_replies(store, stored['result'].get('session_id') or row['target_session_id'])
     return admission_row(settled), response
 
 

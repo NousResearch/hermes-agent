@@ -307,6 +307,8 @@ def _rewrite_row(
         [*(serialized[column] for column in _OWNED_COLUMNS), serialized["content"], serialized["display_metadata"],
          int(target_row["id"]), session_id],
     )
+    from .reply_delivery import repair_reply_hold
+    repair_reply_hold(conn, session_id, target_row, serialized)
     _restore_display_index(conn, session_id, target_row, serialized, old_identity, old_peer_ids)
 
 

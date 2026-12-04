@@ -314,13 +314,14 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
                 store_uids.add(uid)
             continue
         if (getattr(agent, "_hold_silence_reply", False) is True and not is_history
-                and msg.get("role") == "assistant" and msg.get("content")
-                and msg.get("display_kind") in (None, "hidden")):
-            # Hide before the first durable write, including empty-notification,
-            # recovery and Codex writers that bypass _build_assistant_message.
+                and msg.get("role") == "assistant" and msg.get("display_kind") is None):
+            # Own blank tool tails too: their later content-only CAS repair cannot
+            # change presentation metadata. Never claim a redactor's hidden row.
+            from agent.reply_delivery import reply_admission
             msg["display_kind"] = "hidden"
             msg["display_metadata"] = {**(msg.get("display_metadata") or {}),
-                                       "pending_silence_turn": agent._current_turn_id}
+                                       "pending_silence_turn": agent._current_turn_id,
+                                       "silence_admission_id": reply_admission.get()}
         if getattr(agent, "_mute_notification_reply", False) and not is_history:
             # Only new rows, never the cached history prefix. Keep evidence/model
             # context intact while transcript pollers omit unsolicited presentation.

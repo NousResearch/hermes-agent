@@ -1,6 +1,9 @@
-"""Apply a LOCAL turn's authoritative delivery verdict to its held row."""
+"""Apply a LOCAL turn's authoritative delivery verdict to its hold-owned rows."""
 import asyncio
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 async def settle_local_reply_for_runner(runner, result: dict, silent: bool) -> None:
@@ -8,6 +11,12 @@ async def settle_local_reply_for_runner(runner, result: dict, silent: bool) -> N
     authority = active_authority(runner)
     if authority is not None:
         await asyncio.to_thread(settle_local_reply, authority.persistence, result, silent)
+        from gateway.session_results import execution_result
+        captured = execution_result.get()
+        if captured is not None and isinstance(captured.get('result'), dict):
+            captured['result']['silenced'] = result['silenced']
+            if result['silenced']:
+                captured['result'].update(final_response='', pre_transform_response=None)
 
 
 def managed_reply_kwargs(frame: dict) -> dict:
@@ -17,34 +26,90 @@ def managed_reply_kwargs(frame: dict) -> dict:
     return {'hold_silence_reply': True, 'persist_user_display_kind': kind} if kind else {}
 
 
+async def settle_stale_local_reply(runner, result, kind, expected):
+    await settle_local_reply_for_runner(runner, result, local_silence_verdict(result, kind, expected))
+
+
+async def settle_queued_local_reply(runner, context, result, text, original, candidate):
+    silent = local_silence_verdict(result, context.persist_user_display_kind, context.reply_expected, candidate=candidate)
+    if not silent and not text:
+        from gateway.run import _normalize_empty_agent_response
+        text = _normalize_empty_agent_response(result, '', history_len=0)
+    await settle_local_reply_for_runner(runner, result, silent)
+    if isinstance(original, dict):
+        original.update(silenced=silent, final_response='' if silent else text, pre_transform_response=None)
+    return silent, text
+
+
+def local_silence_verdict(result: dict, kind, expected, *, candidate: bool | None = None) -> bool:
+    """A settled verdict is immutable; only successful eligible turns can become silent."""
+    from gateway.response_filters import is_intentional_silence_agent_result, silence_allowed
+    if type(result.get('silenced')) is bool:
+        return result['silenced']
+    eligible = silence_allowed(kind, expected) if candidate is None else candidate
+    return (eligible
+            and not any(result.get(key) for key in ('failed', 'partial', 'interrupted', 'error'))
+            and is_intentional_silence_agent_result(result, result.get('final_response') or ''))
+
+
 def settle_managed_reply(store, result: dict, frame: dict, *, session_id: str) -> str:
     """The managed sibling bypasses TurnRunner, but uses the same final marker policy."""
-    from gateway.response_filters import is_intentional_silence_agent_result, silence_allowed, strip_trailing_silence_marker
+    from gateway.response_filters import strip_trailing_silence_marker
     kwargs = managed_reply_kwargs(frame)
-    text = result.get('final_response') or ''
-    silent = (silence_allowed(kwargs.get('persist_user_display_kind'), None)
-              and is_intentional_silence_agent_result(result, text)
-              and not any(result.get(key) for key in ('failed', 'partial', 'interrupted', 'error')))
+    silent = local_silence_verdict(result, kwargs.get('persist_user_display_kind'), None)
+    text = '' if silent else strip_trailing_silence_marker(result.get('final_response') or '')
     settle_local_reply(store, result, silent, session_id=session_id)
-    if silent:
-        result.update(final_response='', pre_transform_response=None)
-        return ''
-    return strip_trailing_silence_marker(text)
+    result['final_response'] = text
+    return text
 
 
 def settle_local_reply(store, result: dict, silent: bool, *, session_id: str | None = None) -> None:
-    """Settle the exact pending tail without changing the model-facing transcript."""
-    result["silenced"] = bool(silent)
-    row_id, turn_id = result.get("silence_row_id"), result.get("silence_turn_id")
-    if type(row_id) is not int or not isinstance(turn_id, str):
+    """Presentation failure leaves rows held, not a failed turn or a fail-open answer."""
+    silent = result.setdefault('silenced', bool(silent))
+    if silent:
+        result.update(final_response='', pre_transform_response=None)
+    turn_id = result.get('silence_turn_id')
+    if not isinstance(turn_id, str):
         return
-    if not store.messages.settle_reply_visibility(session_id or result["session_id"], row_id, turn_id=turn_id, hidden=silent):
-        raise RuntimeError("The held reply's row changed before its visibility could be settled.")
-    for row in result.get("messages", []):
-        if row.get("_row_id") == row_id:
+    try:
+        target = session_id or result['session_id']
+        segments = store.lineage.lineage(target) or (target,)
+        settled = [store.messages.settle_reply_visibility(segment, None, turn_id=turn_id, hidden=silent)
+                   for segment in segments]
+    except Exception:  # health: allow BLE001 -- delivery survives storage failure; the durable receipt retries it
+        logger.warning('Could not settle LOCAL reply visibility; leaving the hold pending', exc_info=True)
+        return
+    if not any(settled):
+        logger.warning('LOCAL reply visibility not settled; leaving the hold pending')
+        return
+    for row in result.get('messages', []):
+        metadata = row.get('display_metadata') or {}
+        if metadata.get('pending_silence_turn') == turn_id:
             if not silent:
-                row.pop("display_kind", None)
-            metadata = row.get("display_metadata") or {}
-            metadata.pop("pending_silence_turn", None)
+                row.pop('display_kind', None)
+            metadata.pop('pending_silence_turn', None)
             metadata['settled_silence_turn'] = turn_id
-            row["display_metadata"] = metadata
+            row['display_metadata'] = metadata
+
+
+def reconcile_local_replies(store, session_id: str) -> None:
+    """Retry pending presentation from terminal admission evidence, including restart/timeout.
+
+    Started/unknown admissions have no final disposition yet and stay held until their
+    existing resolution commits. Redactor-owned rows have no marker and are never touched.
+    """
+    try:
+        owners = {owner for segment in (store.lineage.lineage(session_id) or (session_id,))
+                  for owner in store.messages.pending_reply_holds(segment)}
+        for turn_id, admission_id in owners:
+            if not admission_id:
+                continue
+            record = store.admissions.get(admission_id=admission_id)
+            if record is None or record.status != 'terminal':
+                continue
+            saved = store.admissions.settled_result(admission_id=admission_id)
+            value = ((saved.result if saved else None) or {}).get('result') or {}
+            silent = record.outcome == 'completed' and value.get('silenced') is True
+            settle_local_reply(store, {'session_id': session_id, 'silence_turn_id': turn_id}, silent)
+    except Exception:  # health: allow BLE001 -- a history read must not fail because presentation repair is unavailable
+        logger.warning('Could not reconcile LOCAL reply visibility; keeping pending rows hidden', exc_info=True)

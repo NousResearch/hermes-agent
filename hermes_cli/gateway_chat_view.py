@@ -109,6 +109,7 @@ class GatewayChatView:
         self.finite = False
         self.unattended = False  # `-z`: the classic one-shot auto-approves; `-q` stays single-query
         self.resume_footer = False  # `chat -q` without -Q: main's "Resume this session with:" block
+        self.unsaved = None  # ``unsaved`` cause of any message.complete this run
         self.launch_api_key = None  # `--api-key` of this terminal's launch; never durable (/new reuses it)
         self.finite_admission = None
         self._finite_events = []
@@ -340,8 +341,9 @@ class GatewayChatView:
         # A turn the owner's restart/stop interrupted names that cause (#134889 F1), and a reply a full
         # disk left unsaved says so; other message.complete warnings stay Ink/Desktop-only as before.
         warning = payload.get("warning")
+        self.unsaved = payload.get("unsaved") or self.unsaved  # sticky: a lost reply never comes back
         said = payload.get("status") == "interrupted" or payload.get("failure_reason") == "disk_full"
-        if said and isinstance(warning, str) and warning.strip():
+        if (said or payload.get("unsaved")) and isinstance(warning, str) and warning.strip():
             print(warning.strip(), file=sys.stderr, flush=True)
         self.completions[admission] = payload
 
@@ -572,7 +574,10 @@ class GatewayChatView:
         `-z` (unattended) printed only the reply: no id line."""
         if not self.unattended:
             print(f"\nsession_id: {self.session_id}", file=sys.stderr, flush=True)
-        if self.resume_footer:
+        if self.resume_footer and self.unsaved:
+            from storage_user_copy import unsaved_exit_notice
+            print(f"\n{unsaved_exit_notice(self.unsaved)}", flush=True)
+        elif self.resume_footer:
             print(resume_footer(self.session_id), flush=True)
 
     @staticmethod

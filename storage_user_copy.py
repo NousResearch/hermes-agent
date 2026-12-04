@@ -150,6 +150,24 @@ def disk_full_notice(consequence: str, *, path=None) -> str:
             f"`hermes {profile_cli_selector()}worktree prune --emergency` reclaims what old Hermes worktrees hold.")
 
 
+def unsaved_reply_notice(cause: str) -> str:
+    """A reply the user saw but the session store did not take (*cause*: ``classify_persistence_error``).
+    Its rows stay pending in the running session, so the next message that saves carries them."""
+    lost = "This reply was not saved, so resuming this session later would not bring it back."
+    if cause == "disk":  # the bucket also holds read-only and permission refusals
+        home = display_hermes_home()
+        return (f"{lost} The disk holding {home} is probably full: free some space "
+                f"(`hermes {profile_cli_selector()}worktree prune --emergency` reclaims what old Hermes worktrees hold) "
+                f"or fix the permissions on {home}/state.db.")
+    return f"{lost} Hermes could not write to the session history ({cause}). Run `hermes {profile_cli_selector()}doctor`."
+
+
+def unsaved_exit_notice(cause: str) -> str:
+    """The exit summary's line in place of the resume command when the last reply was not saved."""
+    why, fix = ("the disk was full", "") if cause == "disk" else (cause, f" Run `hermes {profile_cli_selector()}doctor`.")
+    return f"No resume command this time: a reply in this session was not saved ({why}), so resuming would come back without it.{fix}"
+
+
 def describe_storage_failure(exc_or_str) -> StorageFailure:
     """Plain-language description of a persistence failure (never raises)."""
     key = cause = classify_persistence_error(exc_or_str)

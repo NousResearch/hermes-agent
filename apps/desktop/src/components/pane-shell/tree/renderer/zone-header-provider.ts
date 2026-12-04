@@ -22,6 +22,9 @@ export interface ZoneHeaderChrome {
   pinFirstPaneId?: string
   /** Trailing controls rendered at the far end of the tab strip (e.g. side panel `+` tool picker). */
   stripTrailing?: ReactNode
+  /** The shell never draws a tab strip for this zone, whatever its strip mode, so its body menu
+   *  drops the strip toggle and the dead tab rows. */
+  stripless?: boolean
   stripVisible: boolean
 }
 

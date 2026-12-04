@@ -412,9 +412,10 @@ describe('TreeGroup', () => {
     expect(screen.getByRole('menuitem', { name: /update/i })).toBeTruthy()
   })
 
-  // The redesign has no tab strip, so the body menu's disabled tab verbs and
-  // strip toggle would be dead rows there; Classic keeps them. Close verbs that
-  // still close something, and the app actions, stay in both shells.
+  // A redesign page draws no tab strip, so the body menu's disabled tab verbs
+  // and strip toggle would be dead rows there; Classic keeps them, and so does
+  // a redesign zone that does strip. Close verbs that still close something,
+  // and the app actions, stay in both shells.
   const closeRows = () =>
     screen
       .getAllByRole('menuitem')
@@ -426,33 +427,87 @@ describe('TreeGroup', () => {
   it.each([
     {
       setup: 'uncloseable page',
-      panes: [{ id: 'page', uncloseable: true }],
+      panes: [{ headerVeto: true, id: 'page', uncloseable: true }],
       redesign: [],
+      redesignToggle: false,
       classic: ['Close others (disabled)', 'Close to the right (disabled)', 'Close all (disabled)']
     },
     {
-      setup: 'closeable pane',
-      panes: [{ id: 'terminal', uncloseable: false }],
+      setup: 'closeable page',
+      panes: [{ headerVeto: true, id: 'terminal', uncloseable: false }],
       redesign: ['Close', 'Close all'],
+      redesignToggle: false,
       classic: ['Close', 'Close others (disabled)', 'Close to the right (disabled)', 'Close all']
     },
     {
       setup: 'two panes',
       panes: [
-        { id: 'terminal', uncloseable: false },
-        { id: 'logs', uncloseable: false }
+        { headerVeto: false, id: 'terminal', uncloseable: false },
+        { headerVeto: false, id: 'logs', uncloseable: false }
       ],
       redesign: allClose,
+      redesignToggle: true,
       classic: allClose
     }
-  ])('keeps only live close rows in the redesign pane body menu ($setup)', ({ panes, redesign, classic }) => {
+  ])(
+    'keeps only live close rows in the redesign pane body menu ($setup)',
+    ({ panes, redesign, redesignToggle, classic }) => {
+      vi.stubGlobal('CSS', { escape: (value: string) => value })
+      stubMenuDomApis()
+
+      const disposers = panes.map(({ headerVeto, id, uncloseable }) =>
+        registry.register({
+          area: 'panes',
+          data: { headerVeto, height: '12rem', uncloseable },
+          id,
+          render: () => <div>{id}</div>,
+          title: id
+        })
+      )
+
+      disposePane = () => disposers.forEach(dispose => dispose())
+
+      const node: GroupNode = {
+        active: panes[0].id,
+        id: 'body-zone',
+        panes: panes.map(pane => pane.id),
+        type: 'group'
+      }
+
+      for (const [portal, expected] of [
+        [true, redesign],
+        [false, classic]
+      ] as const) {
+        $shellChoice.set(portal)
+        // The layout tree is per interface mode, so seat it after choosing the shell.
+        $layoutTree.set(node)
+        render(<TreeGroup node={node} parentAxis="column" />)
+        fireEvent.contextMenu(globalThis.document.querySelector(`[data-zone-body="body-zone"] .relative.min-h-0`)!, {
+          button: 2
+        })
+
+        expect(closeRows()).toEqual(expected)
+        expect(Boolean(screen.queryByRole('menuitem', { name: /^(show|hide) tabs/i }))).toBe(!portal || redesignToggle)
+        expect(screen.getByRole('menuitem', { name: /new (chat|session)/i })).toBeTruthy()
+        expect(screen.getByRole('menuitem', { name: /settings/i })).toBeTruthy()
+        fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+      }
+
+      $layoutTree.set(null)
+    }
+  )
+
+  // Two docked plugin panes do get a tab strip in the redesign, so with it
+  // hidden the body menu is the way to bring it back.
+  it('keeps Show tabs in the redesign body menu of two docked panes with a hidden strip', () => {
     vi.stubGlobal('CSS', { escape: (value: string) => value })
     stubMenuDomApis()
+    $shellChoice.set(true)
 
-    const disposers = panes.map(({ id, uncloseable }) =>
+    const disposers = ['plugin-a', 'plugin-b'].map(id =>
       registry.register({
         area: 'panes',
-        data: { height: '12rem', uncloseable },
+        data: { height: '12rem', placement: 'main' },
         id,
         render: () => <div>{id}</div>,
         title: id
@@ -462,31 +517,22 @@ describe('TreeGroup', () => {
     disposePane = () => disposers.forEach(dispose => dispose())
 
     const node: GroupNode = {
-      active: panes[0].id,
-      id: 'body-zone',
-      panes: panes.map(pane => pane.id),
+      active: 'plugin-a',
+      id: 'dock-zone',
+      panes: ['plugin-a', 'plugin-b'],
+      tabStrip: 'never',
       type: 'group'
     }
 
-    for (const [portal, expected] of [
-      [true, redesign],
-      [false, classic]
-    ] as const) {
-      $shellChoice.set(portal)
-      // The layout tree is per interface mode, so seat it after choosing the shell.
-      $layoutTree.set(node)
-      render(<TreeGroup node={node} parentAxis="column" />)
-      fireEvent.contextMenu(globalThis.document.querySelector(`[data-zone-body="body-zone"] .relative.min-h-0`)!, {
-        button: 2
-      })
+    $layoutTree.set(node)
+    render(<TreeGroup node={node} parentAxis="column" />)
+    expect(globalThis.document.querySelector('[role="tablist"]')).toBeNull()
+    fireEvent.contextMenu(globalThis.document.querySelector(`[data-zone-body="dock-zone"] .relative.min-h-0`)!, {
+      button: 2
+    })
 
-      expect(closeRows()).toEqual(expected)
-      expect(Boolean(screen.queryByRole('menuitem', { name: /^(show|hide) tabs/i }))).toBe(!portal)
-      expect(screen.getByRole('menuitem', { name: /new (chat|session)/i })).toBeTruthy()
-      expect(screen.getByRole('menuitem', { name: /settings/i })).toBeTruthy()
-      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
-    }
-
+    fireEvent.click(screen.getByRole('menuitem', { name: /^show tabs/i }))
+    expect(($layoutTree.get() as GroupNode).tabStrip).toBe('always')
     $layoutTree.set(null)
   })
 

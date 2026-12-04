@@ -710,6 +710,77 @@ class TestConvertTools:
         }
         assert result[0]["input_schema"]["required"] == ["command"]
 
+    def test_strips_preexisting_nullable_hints_from_sanitized_mcp_schemas(self):
+        """Regression: Stage 1/2 sanitizers run with keep_nullable_hint=True before
+        convert_tools_to_anthropic runs with keep_nullable_hint=False. OpenAPI ``nullable``
+        hints injected by earlier stages must not leak into Anthropic input_schema, while
+        legitimate properties named ``nullable`` and literal defaults must stay intact.
+        """
+        from tools.schema_sanitizer import sanitize_tool_schemas
+
+        raw_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "update_record",
+                    "description": "Update a record",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "note": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                            "label": {"type": ["string", "null"]},
+                            "items": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "selected_id": {"type": ["string", "null"]},
+                                    },
+                                },
+                            },
+                            "nullable": {
+                                "type": "boolean",
+                                "description": "Parameter legitimately named nullable",
+                            },
+                            "options": {
+                                "type": "object",
+                                "default": {"nullable": True},
+                                "properties": {},
+                            },
+                        },
+                        "$defs": {
+                            "Tag": {
+                                "type": "object",
+                                "properties": {
+                                    "alias": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                                },
+                            }
+                        },
+                    },
+                },
+            }
+        ]
+
+        sanitized = sanitize_tool_schemas(raw_tools)
+        # Stage 2 intentionally retains nullable: True for runtime arg_coercion.
+        assert sanitized[0]["function"]["parameters"]["properties"]["note"]["nullable"] is True
+        assert sanitized[0]["function"]["parameters"]["properties"]["label"]["nullable"] is True
+
+        result = convert_tools_to_anthropic(sanitized)
+        schema = result[0]["input_schema"]
+        props = schema["properties"]
+
+        assert "nullable" not in props["note"]
+        assert "nullable" not in props["label"]
+        assert "nullable" not in props["items"]["items"]["properties"]["selected_id"]
+        assert "nullable" not in schema["$defs"]["Tag"]["properties"]["alias"]
+        # Legitimate property named "nullable" and default instance data stay intact.
+        assert props["nullable"] == {
+            "type": "boolean",
+            "description": "Parameter legitimately named nullable",
+        }
+        assert props["options"]["default"] == {"nullable": True}
+
 
 # ---------------------------------------------------------------------------
 # Message conversion

@@ -236,9 +236,47 @@ def _runs_hermes(command: list[str]) -> bool:
     return i is not None and program.startswith("python") and all(t.startswith("-") for t in command[1:i])
 
 
+def backend_argv(argv: list[str]) -> list[str]:
+    """*argv* as the ``hermes`` command it runs: a relaunch through an inline launcher (``python -I -I -c
+    <source>``, ``venv_sync.relaunch_command`` after ``hermes update`` changed the interpreter) unwrapped
+    into ``python <hermes.exe> dashboard ...``, so it is matched like the command a sign-in starter runs."""
+    from gateway.status_inline_source import inline_bootstrap_argv
+    with contextlib.suppress(Exception):
+        if unwrapped := inline_bootstrap_argv(list(argv)):
+            return [t.replace("\\\\", "\\") for t in unwrapped]  # the source spells paths as repr() does
+    return list(argv)
+
+
+def _profile_of(args: list[str]) -> Optional[str]:
+    for i, word in enumerate(args):
+        if word in ("-p", "--profile") and i + 1 < len(args):
+            return args[i + 1]
+        if word.startswith("--profile="):
+            return word.split("=", 1)[1]
+    return None
+
+
+def _starts_backend(command: list[str], argv: list[str]) -> bool:
+    """*command* (a task action, a Startup entry's command line) runs the backend *argv* runs: exactly its
+    arguments, or the same subcommand, profile and listen address (the defaults when it names none), so a
+    backend relaunched with its options in another order or another form is still tied to its starter."""
+    want = _hermes_args(argv)
+    if not _runs_hermes(command):
+        return False
+    if _hermes_args(command) == want:
+        return True
+    from hermes_cli.gateway_migrate_backends_plan import _canonical
+    from hermes_cli.main_dashboard import _parse_dashboard_runtime
+    mine, theirs = _parse_dashboard_runtime(argv), _parse_dashboard_runtime(command)
+    return bool(mine and theirs and mine[2] and mine[0] == theirs[0] and mine[2] == theirs[2]
+                and _canonical(mine[1]) == _canonical(theirs[1])
+                and _profile_of(_hermes_args(command)) == _profile_of(want))
+
+
 def tasks_running(xml_text: str, argv: list[str]) -> list[tuple[str, bool]]:
     """``(task path, enabled)`` of every task in a ``schtasks /Query /XML`` dump whose action runs the
     backend's own install (the same ``hermes.exe`` or interpreter path) with exactly its arguments."""
+    argv = backend_argv(argv)
     want, install = _hermes_args(argv), _install(argv)
     if not want or install is None:  # a task of another install with the same arguments is not this one's
         return []
@@ -256,7 +294,7 @@ def tasks_running(xml_text: str, argv: list[str]) -> list[tuple[str, bool]]:
             args = (action.findtext(f"{_TASK_NS}Arguments") or "").strip()
             with contextlib.suppress(ValueError):
                 task = [command, *_split_windows_args(args)]
-                if _runs_hermes(task) and _hermes_args(task) == want and _install(task) == install:
+                if _starts_backend(task, argv) and _install(task) == install:
                     found.append((path.lstrip("\\"), enabled))
                     break
     return found
@@ -347,6 +385,7 @@ def startup_entries_running(argv: list[str], dirs: Optional[list[Path]] = None, 
     entry token must match, so ``dashboard --port 9200`` is not ``dashboard``. An entry with the same
     arguments whose program is another installation's, or a bare ``hermes`` whose installation is not known,
     goes to *other_installs* (when given): it may start this backend, but the move cannot prove it."""
+    argv = backend_argv(argv)
     want, install = _hermes_args(argv), _install(argv)
     if not want:
         return []
@@ -362,7 +401,7 @@ def startup_entries_running(argv: list[str], dirs: Optional[list[Path]] = None, 
                         commands = [c for c in [lnk_command(raw)] if c]
                     else:
                         commands = _script_commands(raw.decode("utf-8", "replace"))
-                    same = [c for c in commands if _runs_hermes(c) and _hermes_args(c) == want]
+                    same = [c for c in commands if _starts_backend(c, argv)]
                     sets_home = b"hermes_home" in raw.lower()  # its own home: not provably this backend's
                     if install is not None and not sets_home and any(_entry_install(c) == install for c in same):
                         hits.append(entry)
@@ -379,7 +418,8 @@ def startup_entries_left(argv: list[str], home, dirs: Optional[list[Path]] = Non
     from hermes_cli.gateway_service_owner import _resolve, service_definition_homes
     others: list[Path] = []
     startup_entries_running(argv, dirs, other_installs=others)
-    want, install, mine = _hermes_args(argv), _install(argv), _resolve(home)
+    argv = backend_argv(argv)
+    install, mine = _install(argv), _resolve(home)
     left = []
     for entry in others:
         with contextlib.suppress(OSError):
@@ -393,7 +433,7 @@ def startup_entries_left(argv: list[str], home, dirs: Optional[list[Path]] = Non
                 left.append(entry)
                 continue
             commands = [lnk_command(raw)] if entry.suffix.lower() == ".lnk" else _script_commands(text)
-            same = [c for c in commands if c and _runs_hermes(c) and _hermes_args(c) == want]
+            same = [c for c in commands if c and _starts_backend(c, argv)]
             if any(_entry_install(c) in (None, install) for c in same):
                 left.append(entry)
     return left

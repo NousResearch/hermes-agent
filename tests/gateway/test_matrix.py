@@ -478,6 +478,38 @@ class TestMatrixBangCommandAlias:
 
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("body", "expected", "command"),
+        [
+            (" !new", "/new", "new"),
+            (
+                " \t!queue  continue the plan\nwith a second line",
+                "/queue  continue the plan\nwith a second line",
+                "queue",
+            ),
+        ],
+    )
+    async def test_leading_horizontal_whitespace_dispatches_known_bang_as_command(
+        self, body, expected, command
+    ):
+        captured_event = await self._dispatch_text(body)
+
+        assert captured_event is not None
+        assert captured_event.text == expected
+        assert captured_event.message_type == MessageType.COMMAND
+        assert captured_event.get_command() == command
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [" \t!important note", " \n!new"])
+    async def test_only_inline_known_bang_commands_consume_leading_whitespace(self, body):
+        captured_event = await self._dispatch_text(body)
+
+        assert captured_event is not None
+        assert captured_event.text == body
+        assert captured_event.message_type == MessageType.TEXT
+        assert captured_event.get_command() is None
+
+    @pytest.mark.asyncio
     async def test_unknown_bang_text_stays_normal_text(self):
         captured_event = await self._dispatch_text("!important note")
 

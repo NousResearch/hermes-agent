@@ -228,14 +228,19 @@ async def settle_with_retry(authority, live, ref, row, response, outcome, captur
     await _settle_when_space_returns(authority, live, ref, row, response, outcome, captured, settlement)
 
 
+def _reply_row_committed(captured) -> bool:
+    """The agent's own flush committed the reply's transcript row (``persisted_turn`` names it
+    only once that row committed)."""
+    persisted = ((captured or {}).get('result') or {}).get('persisted_turn')
+    return isinstance(persisted, dict) and persisted.get('final_assistant_row_id') is not None
+
+
 def full_disk_notice(authority, captured):
     """What the full disk cost this reply. Only the settlement write is known to have failed: the
-    agent's own flush may already have committed the reply's transcript row, which its result names
-    (``persisted_turn.final_assistant_row_id``, set only once that row committed)."""
+    agent's own flush may already have committed the reply's transcript row."""
     from hermes_constants import display_hermes_home
     home = display_hermes_home(authority_persistence(authority).scope.profile_dir)
-    persisted = ((captured or {}).get('result') or {}).get('persisted_turn')
-    if isinstance(persisted, dict) and persisted.get('final_assistant_row_id') is not None:
+    if _reply_row_committed(captured):
         return (f'The disk holding {home} is full, so Hermes could not record how this turn ended. '
                 'The reply is in the session history; Hermes will record the rest once some disk space is free.')
     return (f'The disk holding {home} is full, so this reply was not saved to the session history. '
@@ -259,14 +264,17 @@ async def _settle_when_space_returns(authority, live, ref, row, response, outcom
                    'every %.0fs until space is freed', row['admission_id'], _FULL_DISK_RETRY_S)
     shown_outcome, stored = settlement['prepared']
     notice = full_disk_notice(authority, captured)
-    # The receipt's result (shown now, stored once it lands) carries it too: a viewer that recovers
-    # the turn from its receipt prints what its peers read on the frame.
-    stored['result']['storage_warning'] = notice
+    # The receipt's result carries it too: a viewer that recovers the turn from its receipt prints
+    # what its peers read on the frame. The stored result keeps it only for a reply that is lost
+    # for good; "will record the rest" is stale once the settlement lands.
+    shown = {**stored, 'result': {**stored['result'], 'storage_warning': notice}}
+    if not _reply_row_committed(captured):
+        stored['result']['storage_warning'] = notice
     with live.event_stream.lock:
         _publish_completion(authority, live, ref, row, {'outcome': shown_outcome}, response,
                             captured, unsaved=notice)
         settlement['shown'] = True
-        live.shown[row['admission_id']] = ({**row, 'status': 'terminal', 'outcome': shown_outcome}, stored)
+        live.shown[row['admission_id']] = ({**row, 'status': 'terminal', 'outcome': shown_outcome}, shown)
     if authority.sessions.get(ref.session_id) is live:
         authority._publish_pending(ref)  # attached viewers stop listing it as running
     # Its viewers were shown this end: any storage error now (a held writer, the disk still full)

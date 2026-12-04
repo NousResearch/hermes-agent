@@ -344,6 +344,26 @@ def completion_retry_state(project_root: Path, *, now=None) -> tuple[bool, int, 
     return False, attempts, int(COMPLETION_RETRY_BACKOFF_SECONDS - age)
 
 
+def unbootable_launch_exit_code(project_root: Path) -> int:
+    """Exit status for a launch whose dependencies cannot be activated.
+
+    1 lets a service manager retry: a repair that failed while offline at boot heals on its
+    own. Once the owed repair is out of automatic retries, nothing a restart does can change
+    the answer, so a supervised launch exits EX_CONFIG: systemd, s6 and the Windows task park it
+    instead of restarting it forever (#163855). launchd still restarts it, as it did on 1.
+    """
+    from hermes_constants import GATEWAY_FATAL_CONFIG_EXIT_CODE
+
+    may_retry, attempts, _backoff = completion_retry_state(project_root)
+    if not _supervised_child() or may_retry or attempts < COMPLETION_RETRY_MAX_ATTEMPTS:
+        return 1
+    import sys
+
+    print("hermes: stopping this service until the update is finished: run `hermes update` "
+          "(or `hermes pm repair`) from a shell, then start it again", file=sys.stderr, flush=True)
+    return GATEWAY_FATAL_CONFIG_EXIT_CODE
+
+
 def clear_completion(root: Path) -> None:
     completion_pending_path(root).unlink(missing_ok=True)
     _completion_attempts_path(root).unlink(missing_ok=True)

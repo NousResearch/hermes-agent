@@ -5681,8 +5681,9 @@ async function watchPreviewFile(owner, rawUrl) {
     )
   }
 
-  // guardedWatch: a win32 event storm closes the raw fs.watch and falls back
-  // to a slow stat poll instead of pinning the main thread (#118974).
+  // guardedWatch: polls asynchronously on darwin (avoids libuv's synchronous
+  // uv__fsevents_close semaphore wait on main) and breaks win32 event storms
+  // (#118974) by falling back to polling.
   const watcher = guardedWatch({
     platform: process.platform,
     watch: listener => fs.watch(watchDir, listener),
@@ -5702,11 +5703,12 @@ async function watchPreviewFile(owner, rawUrl) {
         emit()
       }, PREVIEW_WATCH_DEBOUNCE_MS)
     },
-    snapshot: () => {
-      const stat = fs.statSync(filePath)
+    snapshot: async () => {
+      const stat = await fs.promises.stat(filePath)
 
-      return `${stat.mtimeMs}:${stat.size}`
+      return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`
     },
+    pollMs: process.platform === 'darwin' ? 500 : undefined,
     onPollChange: emit,
     onTrip: ({ events, windowMs }) =>
       console.warn(`[hermes] fs.watch storm on ${watchDir} (${events} events within ${windowMs}ms); polling instead`)
@@ -5782,8 +5784,9 @@ function watchDirectory(owner, rawDir) {
     )
   }
 
-  // A win32 event storm here pinned a core at 100% (#118974): the breaker
-  // closes the raw watch and falls back to the readdir poll it replaced.
+  // guardedWatch: polls asynchronously on darwin (avoids libuv's synchronous
+  // uv__fsevents_close semaphore wait on main) and breaks win32 event storms
+  // (#118974) by falling back to polling.
   const watcher = guardedWatch({
     platform: process.platform,
     watch: listener => fs.watch(watchDir, listener),
@@ -5797,7 +5800,12 @@ function watchDirectory(owner, rawDir) {
         emit()
       }, PREVIEW_WATCH_DEBOUNCE_MS)
     },
-    snapshot: () => fs.readdirSync(watchDir).sort().join('\0'),
+    snapshot: async () => {
+      const [stat, entries] = await Promise.all([fs.promises.stat(watchDir), fs.promises.readdir(watchDir)])
+
+      return `${stat.mtimeMs}:${stat.ctimeMs}\0${entries.sort().join('\0')}`
+    },
+    pollMs: process.platform === 'darwin' ? 2000 : undefined,
     onPollChange: emit,
     onTrip: ({ events, windowMs }) =>
       console.warn(`[hermes] fs.watch storm on ${watchDir} (${events} events within ${windowMs}ms); polling instead`)

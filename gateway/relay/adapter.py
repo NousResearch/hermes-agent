@@ -1645,14 +1645,16 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,
     ) -> Optional[SendResult | _MediaNotDelivered]:
-        """Egress one media object via the connector's ``send_media`` op. ``source`` is
-        a LOCAL path (uploaded to /relay/media first — the connector cannot reach our
-        filesystem) or an already-public URL (passed through). None when the lane is
-        unavailable (op not advertised, no transport, no media client) so each caller
-        falls back to its pre-media behaviour; ``_MediaNotDelivered`` when the lane was
-        there but a LOCAL file never reached the platform (upload failed after its
-        retries, connector decline/transport failure): the caller still falls back, but
-        reports the send failed (``_send_local_media``)."""
+        """Send media via the connector, re-hosting local files before egress.
+
+        None allows the legacy fallback when the lane is unavailable.
+        _MediaNotDelivered keeps a failed local attachment distinct from that fallback.
+        """
+        media_metadata = dict(metadata or {})
+        # Cron knows the destination even before the inbound chat cache is warm.
+        platform = media_metadata.pop("_relay_logical_platform", None)
+        if platform and not self.fronts_platform(platform):
+            return SendResult(success=False, error=f"relay does not front platform {platform}")
         if self._transport is None or not self.descriptor.supports_op("send_media"):
             return None
         source_url = source
@@ -1664,9 +1666,6 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             if not uploaded:
                 return _MediaNotDelivered(f"relay media upload failed: {why}")
             source_url = uploaded
-        # Same Slack thread-anchor contract as the text lane: media frames go through
-        # the connector's Slack sender too (threadTs() reads metadata only).
-        media_metadata: dict[str, Any] = dict(metadata or {})
         effective_reply_to = self._prepare_slack_egress(chat_id, reply_to, media_metadata)
         action: dict[str, Any] = {
             "op": "send_media",
@@ -1679,8 +1678,9 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         }
         if filename:
             action["filename"] = filename
-        # Capacity decline -> caller's fallback notice; AUTHORIZATION decline never degrades.
-        result = await self._gated_op(chat_id, action, surface_declines=True, surface_ambiguous=True)
+        result = await self._gated_op(
+            chat_id, action, platform=platform, surface_declines=True, surface_ambiguous=True,
+        )
         if result is None:
             return _MediaNotDelivered("connector did not deliver the attachment") if source_is_path else None
         if result.get("ambiguous"):  # ack lost: possibly delivered (as cron's live-send timeout); no notice/re-send

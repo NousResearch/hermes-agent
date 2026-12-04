@@ -116,7 +116,6 @@ export function PaneColorPicker({ paneId, paneLabel }: PaneColorPickerProps) {
           data-pane-color-trigger={paneId}
           onClick={e => e.stopPropagation()}
           onPointerDown={e => e.stopPropagation()}
-          title={copy.triggerLabel(paneLabel)}
           type="button"
         >
           {preview ? (

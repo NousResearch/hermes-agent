@@ -355,6 +355,8 @@ function RightSheetContent({
         data-sheet-motion="right"
         data-slot="sheet-content"
         forceMount
+        // The body stays mounted through the exit; inert keeps a dismissed form from taking Enter or typing.
+        inert={exiting || undefined}
         ref={attachRef}
         style={exiting ? { ...style, pointerEvents: 'none' } : style}
         {...props}

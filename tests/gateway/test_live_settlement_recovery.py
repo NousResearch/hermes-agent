@@ -341,4 +341,5 @@ async def test_a_contended_write_after_the_full_disk_frame_never_revokes_the_sho
     assert [(c['admission_id'], c['failure_reason']) for c in completions()] == [(head.admission_id, 'disk_full')]
     warning = completions()[0]['warning']
     assert 'could not record how this turn ended' in warning and 'not saved' not in warning, warning
-    assert receipt['result']['storage_warning'] == warning
+    # Settled now: "will record the rest" would be stale, so the stored result no longer carries it.
+    assert 'storage_warning' not in receipt['result'], receipt['result']

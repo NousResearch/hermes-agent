@@ -296,55 +296,82 @@ describe('useDesktopIntegrations', () => {
       expect(navigate).not.toHaveBeenCalled()
     })
 
-    it('does not hijack an in-flight create or navigation when async remembered-session lookup resolves late', async () => {
-      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'unlisted-session')
-      let resolveLookup!: (value: unknown) => void
-      vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>).mockImplementationOnce(
-        () =>
-          new Promise(resolve => {
-            resolveLookup = resolve
+    describe('late by-id remembered-session lookup', () => {
+      // A remembered delegate child is unlisted, so restore resolves it by id to
+      // its listed parent: the late lookup reaches the restore branch instead of
+      // clearing an id the list never had.
+      const sessions = [
+        session({ id: 'parent-session', profile: 'default' }),
+        session({ id: 'other-session', profile: 'default' })
+      ]
+
+      const deferLookup = () => {
+        let resolveLookup!: (value: unknown) => void
+
+        vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>).mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveLookup = resolve
+            })
+        )
+
+        // A macrotask turn drains the whole by-id promise chain, whichever branch it takes.
+        return () =>
+          act(async () => {
+            resolveLookup(
+              session({
+                id: 'delegate-child',
+                parent_session_id: 'parent-session',
+                profile: 'default',
+                source: 'subagent'
+              })
+            )
+            await new Promise(resolve => setTimeout(resolve, 0))
           })
-      )
-      const creatingSessionRef = { current: false }
-      const sessions = [session({ id: 'other-session', profile: 'default' })]
+      }
 
-      render({ creatingSessionRef, profileReady: true, sessions })
-
-      creatingSessionRef.current = true
-      resolveLookup(session({ id: 'unlisted-session', profile: 'default', source: 'desktop' }))
-      await Promise.resolve()
-      await Promise.resolve()
-
-      expect(navigate).not.toHaveBeenCalled()
-    })
-
-    it('does not hijack when the user navigates away from `/` while async remembered-session lookup is in flight', async () => {
-      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'unlisted-session')
-      let resolveLookup!: (value: unknown) => void
-      vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>).mockImplementationOnce(
-        () =>
-          new Promise(resolve => {
-            resolveLookup = resolve
-          })
-      )
-      const sessions = [session({ id: 'other-session', profile: 'default' })]
-      const result = render({ profileReady: true, sessions })
-
-      result.rerender({
-        activeProfile: 'default',
-        locationPathname: '/other-session',
-        profileReady: true,
-        resumeExhaustedSessionId: null,
-        resumeLastSession: true,
-        routedSessionId: 'other-session',
-        sessions
+      beforeEach(() => {
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'delegate-child')
       })
 
-      resolveLookup(session({ id: 'unlisted-session', profile: 'default', source: 'desktop' }))
-      await Promise.resolve()
-      await Promise.resolve()
+      it('restores the resolved parent when nothing happened on `/` meanwhile', async () => {
+        const settleLookup = deferLookup()
 
-      expect(navigate).not.toHaveBeenCalled()
+        render({ creatingSessionRef: { current: false }, profileReady: true, sessions })
+        await settleLookup()
+
+        expect(navigate).toHaveBeenCalledWith('/parent-session', { replace: true })
+      })
+
+      it('does not hijack a create that started while the lookup was in flight', async () => {
+        const settleLookup = deferLookup()
+        const creatingSessionRef = { current: false }
+
+        render({ creatingSessionRef, profileReady: true, sessions })
+        creatingSessionRef.current = true
+        await settleLookup()
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('does not hijack a route the user opened while the lookup was in flight', async () => {
+        const settleLookup = deferLookup()
+        const result = render({ creatingSessionRef: { current: false }, profileReady: true, sessions })
+
+        result.rerender({
+          activeProfile: 'default',
+          creatingSessionRef: { current: false },
+          locationPathname: '/other-session',
+          profileReady: true,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: 'other-session',
+          sessions
+        })
+        await settleLookup()
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
     })
   })
 

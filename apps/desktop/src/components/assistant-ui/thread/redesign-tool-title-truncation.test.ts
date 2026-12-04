@@ -101,3 +101,26 @@ describe('portal tool labels claim the free width', () => {
     expect(row?.querySelector(':scope > [data-slot="disclosure-row-toggle"]')).not.toBeNull()
   })
 })
+
+// The live run line is a direct child of the card, not a step row, so it gets
+// no step padding and sat flush against the card border (#163635). It is also
+// a fixed one-line clip window (`styles.css` translates the reel by
+// `--conversation-line-height`), so the inset must not add block padding.
+describe('portal live tool ticker sits inside the run card', () => {
+  it('insets the ticker horizontally and lifts it off the card edge without shrinking its window', () => {
+    const ticker = ruleBody(/\[data-tool-group\][^{]*>\s*\[data-tool-ticker\]\s*\{([^}]*)\}/)
+
+    expect(ticker).toMatch(/padding-inline:\s*1rem/)
+    expect(ticker).toMatch(/margin-block-end:\s*0\.625rem/)
+    expect(ticker).toMatch(/--conversation-line-height:\s*1rem/)
+    expect(ticker).not.toMatch(/padding-block|padding-(top|bottom)/)
+    expect(ticker).not.toMatch(/(?:^|\s)height:/)
+  })
+
+  it('pins the live row duration to the right edge like an expanded step row', () => {
+    const duration = ruleBody(/\[data-tool-ticker\][\s\S]*?\[data-slot='tool-duration'\]\s*\{([^}]*)\}/)
+
+    expect(duration).toMatch(/margin-inline-start:\s*auto/)
+    expect(duration).toMatch(/flex-shrink:\s*0/)
+  })
+})

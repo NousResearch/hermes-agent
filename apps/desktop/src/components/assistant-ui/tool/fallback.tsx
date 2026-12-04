@@ -826,7 +826,10 @@ function ToolEntryBody({
   view
 }: ToolEntryBodyProps) {
   return (
-    <div className="relative grid w-full min-w-0 max-w-full gap-1.5 overflow-hidden p-1.5">
+    <div
+      className="relative grid w-full min-w-0 max-w-full gap-1.5 overflow-hidden p-1.5"
+      data-slot="tool-entry-body"
+    >
       {copyAction.text && (
         <CopyButton
           appearance="inline"

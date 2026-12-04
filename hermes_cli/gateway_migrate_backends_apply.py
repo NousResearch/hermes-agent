@@ -1372,9 +1372,24 @@ def _detached_respawn_refused(host, m: Optional[dict]) -> Optional[str]:
             f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore")
 
 
+def _windows_caller_refused(host) -> Optional[str]:
+    """Why this Windows run may not start the old backend or the gateway again (drive_kind refuses the move
+    from it for the same reason), else None."""
+    if host.os_family() != "win32":
+        return None
+    from hermes_cli.gateway_migrate_backends_windows import caller_refusal
+    why = caller_refusal(host.windows_caller())
+    return why.rstrip(".") if why else None
+
+
 def _restore_refused(host, m: dict, detached: bool) -> Optional[int]:
     """The exit code of a --restore that must change nothing (prints why and the manual steps), else None."""
     rec = m.get("old_backend") or {}
+    if (why := _windows_caller_refused(host)) is not None:
+        print(f"✗ Nothing changed: {why}.")
+        if detached:
+            record_refusal(host, mode="restore", reason=why, exit_code=EXIT_BLOCKED)
+        return EXIT_BLOCKED
     if rec.get("supervisor") == "manual" and rec.get("was_active") and (why := _respawn_dies_here(host)):
         reason = f"a restore would start the hand-started old backend, but {why}"
         print(f"✗ Nothing changed: {reason}.")
@@ -1752,6 +1767,9 @@ def _refuse_recovery_here(host, m: dict, args, *, as_json: bool, detached: bool)
     if (linked := _symlinked(host.home)) is not None:
         reason = f"an earlier run is unfinished and its rollback restores these files, but {linked}"
         code = EXIT_BLOCKED
+    elif (caller := _windows_caller_refused(host)) is not None:
+        reason = f"an earlier run is unfinished and its rollback starts the old backend again. {caller}"
+        code = EXIT_BLOCKED
     elif (inside := _in_gateway_unit(host, m)) is not None:
         reason = (f"an earlier run is unfinished and its rollback stops the gateway, but this run is inside "
                   f"{inside}; roll it back from a terminal with: {restore}")
@@ -1889,7 +1907,7 @@ def cmd_restore(host, args) -> int:
             record_refusal(host, mode="restore", reason=reason, exit_code=EXIT_BLOCKED)
         return EXIT_BLOCKED
     if m is not None and m.get("state") in ("running", "failed"):
-        if (linked := _symlinked(host.home)) is not None:
+        if (linked := _symlinked(host.home) or _windows_caller_refused(host)) is not None:
             print(f"✗ Nothing changed: {linked}.")
             if detached:
                 record_refusal(host, mode="restore", reason=linked, exit_code=EXIT_BLOCKED)

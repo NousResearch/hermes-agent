@@ -480,14 +480,8 @@ def drive_kind(item, host) -> tuple[str, Optional[str]]:
     if store:
         return "windows", store
     caller = host.windows_caller()
-    if caller.get("elevated"):
-        return "windows", ("This command runs as administrator: the gateway it started would run elevated, and "
-                           "this user's Hermes apps could not reach it. Run it from a normal (not administrator) "
-                           "PowerShell window to move the backend automatically.")
-    if caller.get("session") == 0:
-        return "windows", ("This command runs in session 0 (an SSH login or a service), not in the signed-in "
-                           "Windows session: the gateway it started would be out of reach of this user's Hermes "
-                           "apps. Run it from the signed-in desktop to move the backend automatically.")
+    if (why := caller_refusal(caller)) is not None:
+        return "windows", why
     if item.pid:
         proc = host.windows_process(item.pid)
         own, theirs = caller.get("session"), proc.get("session")
@@ -509,6 +503,20 @@ def drive_kind(item, host) -> tuple[str, Optional[str]]:
             return "windows", (f"The task {item.unit} cannot be changed by this user ({why}). Disable it from an "
                                f"administrator window, with the steps below.")
     return sup, None
+
+
+def caller_refusal(caller: dict) -> Optional[str]:
+    """Why this run may not start the gateway or an old backend (a move, a ``--restore``, the rollback of an
+    unfinished run): they would run under its token or in its session, else None."""
+    if caller.get("elevated"):
+        return ("This command runs as administrator: the gateway or old backend it started would run elevated, and "
+                "this user's Hermes apps could not reach it. Run it from a normal (not administrator) PowerShell "
+                "window.")
+    if caller.get("session") == 0:
+        return ("This command runs in session 0 (an SSH login or a service), not in the signed-in Windows session: "
+                "the gateway or old backend it started would be out of reach of this user's Hermes apps. Run it "
+                "from the signed-in desktop.")
+    return None
 
 
 STORE_BLOCKER = (

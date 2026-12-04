@@ -353,11 +353,14 @@ function ConnectedProviderRow({
   // An API-key-configured account is managed on the Keys page; an inherited
   // login belongs to the default profile and must never be deleted from here.
   const keyConfigured = provider.status?.source === 'env_var'
+
   // Only fall back to a static hint when the backend supplies none.
   const hint =
     provider.disconnect_hint?.trim() ||
     (provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title))
+
   const showHint = !canDisconnect && !terminalDisconnect
+
   const open = () => {
     if (terminalDisconnect) {
       onTerminalDisconnect(provider)
@@ -373,6 +376,7 @@ function ConnectedProviderRow({
 
     onSelect(provider)
   }
+
   const openLabel = keyConfigured ? `${t.settings.nav.providerApiKeys} ${title}` : `${copy.connectAccount} ${title}`
 
   return (
@@ -392,9 +396,7 @@ function ConnectedProviderRow({
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
             {provider.subtitle || t.onboarding.flowSubtitles[provider.flow]}
           </p>
-          {showHint && (
-            <p className="mt-0.5 text-[0.68rem] leading-5 text-muted-foreground/70">{hint}</p>
-          )}
+          {showHint && <p className="mt-0.5 text-[0.68rem] leading-5 text-muted-foreground/70">{hint}</p>}
         </RowButton>
         <div className="flex items-center gap-1 pr-2">
           {terminalDisconnect ? (
@@ -408,13 +410,7 @@ function ConnectedProviderRow({
               <Terminal className="size-4" />
             </Button>
           ) : (
-            <Button
-              aria-label={openLabel}
-              onClick={open}
-              size="icon-xs"
-              type="button"
-              variant="ghost"
-            >
+            <Button aria-label={openLabel} onClick={open} size="icon-xs" type="button" variant="ghost">
               <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
             </Button>
           )}
@@ -686,7 +682,9 @@ export function ProvidersSettings({
     const name = providerTitle(provider)
     const copy = t.settings.providers
     const signOut = mode === 'sign_out'
-    const label = signOut ? provider.sign_out_label || copy.signOutLocal : provider.disconnect_label || copy.disconnectAccount
+    const label = signOut
+      ? provider.sign_out_label || copy.signOutLocal
+      : provider.disconnect_label || copy.disconnectAccount
 
     const ok = await confirm(
       mode

@@ -1,6 +1,7 @@
 import type { DesktopBootProgress, DesktopBootstrapState } from '@/global'
 import { bootReadyCopy } from '@/lib/boot-copy'
 import { shellCopy } from '@/lib/shell-copy'
+
 function noopUnsubscribe(): () => void {
   return () => undefined
 }

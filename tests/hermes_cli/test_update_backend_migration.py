@@ -43,7 +43,6 @@ class Engine:
         monkeypatch.setattr(mig, "_start", self._start)
         monkeypatch.setattr(mig, "_follow", self._follow)
         monkeypatch.setattr(mig, "opted_out", lambda _home: False)
-        monkeypatch.setattr(mig, "gateway_start_rewrites_config", lambda _home: False)
         import hermes_cli.update_receipt as receipt
         monkeypatch.setattr(receipt, "read_latest_receipt", lambda: {"outcome": "success", "followups": []})
 
@@ -181,39 +180,6 @@ def test_the_policy_default_moves_launch_link_only_backends(tmp_path):
     assert mig.launch_link_only(_plan(new_address="127.0.0.1:9200")["plan"]) is True
     assert mig.launch_link_only(_plan(new_address="0.0.0.0:9200")["plan"]) is False  # sign-in gate engages
     assert mig.launch_link_only(_plan(new_address="127.0.0.1:9200", keep_webapp_address=True)["plan"]) is False
-
-
-@pytest.mark.parametrize("profiles, in_file, other_home, skips", [
-    (True, None, False, True),
-    (True, "  multiplex_profiles: false\n", False, True),
-    (True, "  multiplex_profiles: true\n", False, False),
-    (False, None, False, False),
-    (True, None, True, False),
-])
-def test_which_homes_the_gateways_first_start_would_rewrite(tmp_path, monkeypatch, profiles, in_file, other_home,
-                                                            skips):
-    """Ran on the Ubuntu guest: default + `work` profile, no `multiplex_profiles` in config.yaml; after the move the
-    file gained `multiplex_profiles: true` and `--restore` exited 3 ("config.yaml changed since the migration")."""
-    import hermes_constants
-    root = tmp_path / "root"
-    root.mkdir()
-    (root / "config.yaml").write_text("gateway:\n" + (in_file or "  auto_old_backend_migration: true\n"),
-                                      encoding="utf-8")
-    if profiles:
-        (root / "profiles" / "work").mkdir(parents=True)
-    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: root)
-    home = root / "profiles" / "work" if other_home else root
-    assert mig.gateway_start_rewrites_config(home) is skips
-
-
-def test_the_multiplex_write_skip_is_named(tmp_path, monkeypatch, capsys):
-    engine = Engine(monkeypatch, tmp_path)
-    monkeypatch.setattr(mig, "gateway_start_rewrites_config", lambda _home: True)
-    _move(tmp_path)
-    assert engine.dry_runs == 0 and engine.applies == []
-    out = capsys.readouterr().out
-    assert "does not yet say gateway.multiplex_profiles: true" in out and "`--restore` refuses" in out
-    assert _record(tmp_path)["outcome"] == "not_moved"
 
 
 def test_nothing_to_move_prints_the_notice_as_before(tmp_path, monkeypatch, capsys):

@@ -826,12 +826,13 @@ describe('macOS differential range requests still waiting for headers', () => {
   const blockSize = 4096
 
   // Three changed blocks, each its own download range, so the single-range path prefetches all of them at once.
+  // Block 0 changes so the first operation is a download: the loop is already waiting on it when the server sees it.
   function runSingleRangeDownload(
     cancellationToken: DownloadUpdateOptions['cancellationToken'],
     logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
   ): Promise<boolean> {
     const oldZip = buildSyntheticZip(64, {}, blockSize)
-    const newZip = buildSyntheticZip(64, { 4: 201, 22: 202, 51: 203 }, blockSize)
+    const newZip = buildSyntheticZip(64, { 0: 201, 22: 202, 51: 203 }, blockSize)
     const cacheDir = path.join(dir, 'cache-held-range')
     const pendingCacheDir = path.join(cacheDir, 'pending')
     fs.mkdirSync(pendingCacheDir, { recursive: true })
@@ -871,7 +872,7 @@ describe('macOS differential range requests still waiting for headers', () => {
     {
       answer: 'a 206 for other bytes',
       status: 206,
-      contentRange: 'bytes 0-4095/262144',
+      contentRange: 'bytes 4096-8191/262144',
       extraBytes: 0,
       reason: 'Content-Range mismatch'
     },
@@ -880,7 +881,7 @@ describe('macOS differential range requests still waiting for headers', () => {
   ])(
     'refuses $answer for one range before assembling the archive',
     async ({ status, contentRange, extraBytes, reason }) => {
-      const start = 4 * blockSize
+      const start = 0
       const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 
       singleRangeHook = (rangeStart, _req, res) => {
@@ -931,7 +932,7 @@ describe('macOS differential range requests still waiting for headers', () => {
         return true
       }
 
-      if (start === 4 * blockSize) {
+      if (start === 0) {
         // Fail the first range only once the third is waiting on the server, so it is in flight at the failure.
         void held.then(() => {
           res.writeHead(500)
@@ -953,7 +954,7 @@ describe('macOS differential range requests still waiting for headers', () => {
     let heldClosed = false
 
     singleRangeHook = (start, _req, res) => {
-      if (start !== 4 * blockSize) {
+      if (start !== 0) {
         return false
       }
 

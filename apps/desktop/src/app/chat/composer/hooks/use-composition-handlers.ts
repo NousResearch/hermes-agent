@@ -1,6 +1,6 @@
 import type { CompositionEvent } from 'react'
 
-import { beginComposerComposition } from '../rich-editor'
+import { beginComposerComposition, noteComposerGesture } from '../rich-editor'
 
 /** The editor's three composition handlers.
  *
@@ -19,6 +19,7 @@ export function useCompositionHandlers(args: {
     onCompositionEnd: (event: CompositionEvent<HTMLDivElement>) => {
       composingRef.current = false
       lastCompositionEventAtRef.current = performance.now()
+      noteComposerGesture(event.currentTarget)
 
       // The input events fired *during* composition were skipped (they carried
       // uncommitted preedit text), and Chromium does not reliably emit a trailing

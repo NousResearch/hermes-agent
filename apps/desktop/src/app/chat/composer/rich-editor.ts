@@ -295,6 +295,110 @@ function atTokenBoundary(editor: HTMLElement, range: Range | null): boolean {
   return !last || /[\s\uFFFC]/.test(last)
 }
 
+/** The caret the user last placed in `editor`, in `composerPlainText` offset
+ *  coordinates, together with the draft it was measured against.
+ *
+ *  `renderComposerContents` replaces the editor's children, and `focus()` on a
+ *  non-empty contentEditable while the document selection lives elsewhere does
+ *  not restore any prior caret: Chromium parks the selection at the draft's
+ *  start. That is not the caret the user left — clicking into the transcript
+ *  and coming back used to paste at the front of the sentence
+ *  ("副官與財務守門員你現在是…" instead of "…執行副官與財務守門員"). Moving the
+ *  caret to the end instead is equally wrong, so the real caret is remembered
+ *  as the user moves it and restored when a programmatic focus invents one. */
+const rememberedCarets = new WeakMap<HTMLElement, { offset: number; text: string }>()
+
+/** Record the live caret of `editor` while the user is editing, so a later
+ *  programmatic focus can put it back. Non-collapsed selections are not
+ *  recorded: there is no caret position to restore from a selected span. */
+export function rememberComposerCaret(editor: HTMLElement) {
+  const hit = composerSelectionRange(editor)
+
+  if (!hit || !hit.range.collapsed) {
+    return
+  }
+
+  rememberedCarets.set(editor, { offset: caretOffsetInEditor(editor), text: composerPlainText(editor) })
+}
+
+/** The caret the user left in this draft, or null when the draft's text changed
+ *  since it was recorded — an offset measured against different characters must
+ *  not be re-anchored into this one. */
+function rememberedCaretFor(editor: HTMLElement): number | null {
+  const saved = rememberedCarets.get(editor)
+
+  return saved && saved.text === composerPlainText(editor) ? saved.offset : null
+}
+
+/** Gesture ledger per editor: a selectionchange is only the user's caret when a
+ *  gesture (pointer, key, paste, IME commit) caused it. `caretRecorded` marks
+ *  the gesture whose selectionchange was already handled — the focus-initiated
+ *  one must not overwrite the caret `normalizeLeadingCaret` just restored. */
+const caretGestures = new WeakMap<HTMLElement, number>()
+const caretRecorded = new WeakMap<HTMLElement, number>()
+
+/** Note a user gesture in `editor`, so the selectionchange it causes is
+ *  remembered as the caret the user placed. Programmatic focus never calls
+ *  this: Chromium's own caret there is not the user's. */
+export function noteComposerGesture(editor: HTMLElement) {
+  caretGestures.set(editor, (caretGestures.get(editor) ?? 0) + 1)
+}
+
+/** Mark the current gesture as already handled: the selectionchange a
+ *  programmatic focus fires right after is Chromium's, not the user's. */
+export function ignoreComposerCaretEcho(editor: HTMLElement) {
+  caretRecorded.set(editor, caretGestures.get(editor) ?? 0)
+}
+
+/** Remember the live caret when this selectionchange followed a gesture. */
+export function rememberComposerCaretOnGesture(editor: HTMLElement) {
+  const gesture = caretGestures.get(editor) ?? 0
+
+  if ((caretRecorded.get(editor) ?? 0) === gesture) {
+    return
+  }
+
+  caretRecorded.set(editor, gesture)
+  rememberComposerCaret(editor)
+}
+
+/** Is the live selection a collapsed caret parked at the draft's very start?
+ *
+ *  Both shapes Chromium invents land here: a repaint leaves the boundary on the
+ *  editor element at `(editor, 0)`, and `focus()` leaves it in the first TEXT
+ *  node at offset 0. A click or Home key inside real text lands in a TEXT node
+ *  too, so this alone never decides where an insert goes — only whether the
+ *  remembered caret is worth restoring. */
+function isCaretAtDraftStart(editor: HTMLElement, hit: ReturnType<typeof composerSelectionRange>): boolean {
+  if (!hit || !hit.range.collapsed || !composerPlainText(editor).length) {
+    return false
+  }
+
+  return caretOffsetInEditor(editor) === 0
+}
+
+/** Repair a caret a paint or a programmatic focus parked at the draft's start:
+ *  put back the caret the user actually left, or — when nothing was ever
+ *  recorded — park it at the end so a keystroke appends. No-op for a real
+ *  caret anywhere else, an empty editor, or a non-collapsed selection. */
+export function normalizeLeadingCaret(editor: HTMLElement) {
+  const hit = composerSelectionRange(editor)
+
+  if (!isCaretAtDraftStart(editor, hit)) {
+    return
+  }
+
+  const remembered = rememberedCaretFor(editor)
+
+  if (remembered !== null && remembered > 0) {
+    placeCaretAtOffset(editor, Math.min(remembered, composerPlainText(editor).length))
+
+    return
+  }
+
+  placeCaretEnd(editor)
+}
+
 /** Insert text at the caret (replacing any selection), with any directives in
  *  it landing as chips. Pastes use this instead of `execCommand('insertText')`
  *  — Chromium's editing pipeline is ~O(n²) on large multiline blobs.
@@ -318,7 +422,24 @@ export function insertComposerContentsAtCaret(editor: HTMLElement, text: string,
     selection?.addRange(scoped)
   }
 
-  const hit = composerSelectionRange(editor)
+  // A caret Chromium parked at the draft's start (a programmatic focus, or the
+  // paint that runs after one) is not where the user left it: restore the
+  // remembered caret before measuring the insert point. Only the remembered
+  // caret moves it — the start-caret heuristic never picks the landing spot.
+  const rawHit = composerSelectionRange(editor)
+
+  if (isCaretAtDraftStart(editor, rawHit)) {
+    const remembered = rememberedCaretFor(editor)
+
+    if (remembered !== null && remembered > 0) {
+      placeCaretAtOffset(editor, Math.min(remembered, composerPlainText(editor).length))
+    }
+  }
+
+  // Still at the start of a non-empty draft: there is no real caret to insert
+  // at, so the insert appends instead of prepending to the sentence.
+  const hit = isCaretAtDraftStart(editor, composerSelectionRange(editor)) ? null : composerSelectionRange(editor)
+
   const fragment = document.createDocumentFragment()
 
   // Before measuring the boundary — a replaced selection puts the insertion

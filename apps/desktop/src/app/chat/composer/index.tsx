@@ -98,8 +98,12 @@ import {
   composerPlainText,
   deleteChipBeforeCaret,
   deleteSelectionInEditor,
+  ignoreComposerCaretEcho,
   insertComposerContentsAtCaret,
   normalizeComposerEditorDom,
+  normalizeLeadingCaret,
+  noteComposerGesture,
+  rememberComposerCaretOnGesture,
   RICH_INPUT_SLOT
 } from './rich-editor'
 import { useComposerScope, useComposerSurfaceId } from './scope'
@@ -120,6 +124,13 @@ import {
   selectionLinkLabel
 } from './url-refs'
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
+
+/** How long a pointer press inside the composer keeps its own caret placement
+ *  authoritative. Chromium places the click caret on mousedown and then fires
+ *  focus; a press this recent means the caret at the draft's start is the
+ *  user's (they clicked there), not one Chromium invented, so the remembered
+ *  caret must not override it. */
+const POINTER_FOCUS_WINDOW_MS = 250
 
 export function ChatBar({
   busy,
@@ -244,6 +255,13 @@ export function ChatBar({
   // deferred closeTrigger() would setState after teardown (vitest reported it as
   // an unhandled "window is not defined" from paste-url-is-text.test.tsx).
   const blurCloseTimer = useRef<number | null>(null)
+  // Caret memory for the paste-at-cursor fix: the caret the USER leaves is
+  // remembered on every gesture-driven selectionchange, so a programmatic focus
+  // (Chromium parks the caret at the draft's start) can be repaired from it.
+  // See noteComposerGesture / normalizeLeadingCaret in ./rich-editor.
+  // `pointerFocusAtRef` marks a pointer press inside the editor, whose caret
+  // placement is the user's own and must never be overridden.
+  const pointerFocusAtRef = useRef(0)
 
   useEffect(
     () => () => {
@@ -327,6 +345,27 @@ export function ChatBar({
       }
     })
   }, [onAttachImageBlob, scope.target])
+
+  // The caret the user leaves is remembered continuously, so a programmatic
+  // focus can put it back instead of pasting at the top of the sentence. Only
+  // selectionchanges a gesture caused are recorded: Chromium's own
+  // focus()/repaint selectionchange would otherwise overwrite the memory with
+  // the invented start caret.
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const editor = editorRef.current
+
+      if (!editor || document.activeElement !== editor || composingRef.current) {
+        return
+      }
+
+      rememberComposerCaretOnGesture(editor)
+    }
+
+    document.addEventListener('selectionchange', onSelectionChange)
+
+    return () => document.removeEventListener('selectionchange', onSelectionChange)
+  }, [editorRef])
 
   // Prior history belongs to the draft that just left — undoing into another
   // conversation's text is worse than having none.
@@ -518,6 +557,7 @@ export function ChatBar({
       return
     }
 
+    noteComposerGesture(event.currentTarget)
     scheduleFlushEditorToDraft(event.currentTarget)
   }
 
@@ -542,6 +582,10 @@ export function ChatBar({
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    // The paste lands at the caret: credit the gesture so the caret it leaves
+    // behind is the one remembered, not the one from before it.
+    noteComposerGesture(event.currentTarget)
+
     const imageBlobs = extractClipboardImageBlobs(event.clipboardData)
 
     if (imageBlobs.length > 0 && onAttachImageBlob) {
@@ -644,6 +688,10 @@ export function ChatBar({
   const compositionProps = useCompositionHandlers({ composingRef, flushEditorToDraft, lastCompositionEventAtRef })
 
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // Any key this editor sees may move the caret (arrows, Home/End, deletion),
+    // so the selectionchange that follows is the user's and is remembered.
+    noteComposerGesture(event.currentTarget)
+
     // An IME owns its keys: a live composition, the Enter that commits one, or a
     // candidate pick right after it. See imeOwnsKeydown in ./composer-keys.
     if (
@@ -1159,12 +1207,45 @@ export function ChatBar({
         onCut={handleCut}
         onDragOver={handleInputDragOver}
         onDrop={handleInputDrop}
-        onFocus={() => markActiveComposer(scope.target)}
+        onFocus={event => {
+          markActiveComposer(scope.target)
+
+          // Chromium parks the selection at the draft's start when focus() runs
+          // while the document selection is elsewhere (you clicked into the
+          // transcript, a session swap, ⌘L). That invented caret is repaired
+          // from the caret the user actually left; a pointer press inside the
+          // editor places the caret itself and is left alone.
+          const editor = event.currentTarget
+          const pointerPlaced = performance.now() - pointerFocusAtRef.current < POINTER_FOCUS_WINDOW_MS
+
+          if (!pointerPlaced) {
+            normalizeLeadingCaret(editor)
+
+            // Chromium can apply the invented caret after the focus event, so
+            // the repair runs once more after the frame.
+            window.requestAnimationFrame(() => {
+              if (performance.now() - pointerFocusAtRef.current < POINTER_FOCUS_WINDOW_MS) {
+                return
+              }
+
+              normalizeLeadingCaret(editor)
+            })
+
+            // The focus-driven selectionchange is Chromium's, not a gesture —
+            // it must not overwrite the caret we just restored.
+            ignoreComposerCaretEcho(editor)
+          }
+        }}
         onInput={handleEditorInput}
         onKeyDown={handleEditorKeyDown}
         onKeyUp={handleEditorKeyUp}
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
+        onPointerDown={event => {
+          // The click places its own caret on mousedown, before focus lands.
+          pointerFocusAtRef.current = performance.now()
+          noteComposerGesture(event.currentTarget)
+        }}
         ref={editorRef}
         role="textbox"
         spellCheck={false}

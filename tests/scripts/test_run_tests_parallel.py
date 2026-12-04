@@ -1010,6 +1010,20 @@ def test_no_file_in_the_opening_wave_sees_the_fork_server_knob(tmp_path: Path, m
 
 
 @pytest.mark.platforms("linux")
+@pytest.mark.parametrize("tail", [(), ("--", "--")], ids=["plain", "literal-double-dash"])
+def test_fork_server_files_still_run_under_w_error(tmp_path: Path, monkeypatch, tail) -> None:
+    """The server preloads anyio, which pytest then warns it cannot rewrite: -W error must not abort every file."""
+    probe_dir = tmp_path / "probe"
+    probe_dir.mkdir()
+    (probe_dir / "test_w_error.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD")  # autoload marks anyio for rewrite, as in a real run
+    monkeypatch.setenv("HERMES_TEST_FORKSERVER", "1")
+    proc = _run_runner(probe_dir, "--file-retries", "0", "-W", "error", *tail)
+    assert proc.returncode == 0, proc.stdout
+    assert "fork server: on" in proc.stdout and "1 tests passed" in proc.stdout, proc.stdout
+
+
+@pytest.mark.platforms("linux")
 def test_fork_server_reports_failures_and_kills_stragglers(tmp_path: Path, monkeypatch) -> None:
     """A failing file is red, and a hung file is killed at the per-file timeout, under the fork server."""
     probe_dir = tmp_path / "probe"

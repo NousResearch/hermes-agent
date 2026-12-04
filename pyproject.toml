@@ -810,8 +810,6 @@ markers = [
 ]
 # integration tests take way too long to run in the normal CI environments
 addopts = "-m 'not integration and not live'"
-# The runner's fork server (scripts/run_tests_launch.py) preloads anyio, a pytest11 plugin distribution.
-filterwarnings = ["ignore:Module already imported so cannot be rewritten; anyio:pytest.PytestAssertRewriteWarning"]
 
 [tool.ty.environment]
 python-version = "3.13"

@@ -3,6 +3,7 @@ import { computed } from 'nanostores'
 import {
   allPaneIds,
   group as createGroup,
+  split as createSplit,
   findGroupOfPane,
   type GroupNode,
   type LayoutNode,
@@ -177,6 +178,15 @@ export function inDeveloperToolPanel(paneId: string): boolean {
   return zone !== null && isToolPanel(zone)
 }
 
+/** Replace the split node `row` with `nextRow`, preserving the rest of the tree. */
+function replaceRowIn(node: LayoutNode, row: SplitNode, nextRow: SplitNode): LayoutNode {
+  if (node.id === row.id) {
+    return nextRow
+  }
+
+  return node.type === 'split' ? { ...node, children: node.children.map(child => replaceRowIn(child, row, nextRow)) } : node
+}
+
 /** Dock a block as ONE new column beside the ROW that holds the chat. The group-targeted
  *  `moveTreePanes` splits inside its target group, so beside a nested `workspace` (Basic /
  *  Focus) it would park the panel inside the chat's own column split. */
@@ -219,25 +229,21 @@ function dockPanesInRootPanel(paneIds: readonly string[], activeId: string): voi
 
   const row = rowHoldingChat(without)
   const mainIndex = row?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
-
-  if (!row || mainIndex < 0) {
-    return
-  }
-
-  const at = mainIndex + 1
   const block = createGroup([...paneIds], { active: activeId })
-  const nextRow: SplitNode = {
-    ...row,
-    children: [...row.children.slice(0, at), block, ...row.children.slice(at)],
-    weights: [...row.weights.slice(0, at), 1, ...row.weights.slice(at)]
-  }
-  const replaceRow = (node: LayoutNode): LayoutNode =>
-    node.id === row.id
-      ? nextRow
-      : node.type === 'split'
-        ? { ...node, children: node.children.map(replaceRow) }
-        : node
-  const next = normalize(replaceRow(without))
+
+  // No row holds the chat (the sessions column was dismissed, or the layout is
+  // one column / demo group): wrap the rest in a root row so the panel has a
+  // side to stand on instead of leaving the layout untouched.
+  const next =
+    !row || mainIndex < 0
+      ? normalize(createSplit('row', [without, block], [3.4, 1]))
+      : normalize(
+          replaceRowIn(without, row, {
+            ...row,
+            children: [...row.children.slice(0, mainIndex + 1), block, ...row.children.slice(mainIndex + 1)],
+            weights: [...row.weights.slice(0, mainIndex + 1), 1, ...row.weights.slice(mainIndex + 1)]
+          })
+        )
 
   $layoutTree.set(next)
   persistTree()
@@ -259,23 +265,25 @@ export function prepareDeveloperToolPanel(paneId: string): void {
 
   const main = findGroupOfPane(tree, 'workspace')
   const panel = toolPanel(tree)
-  // A cold-start adoption can leave two tools stacked in a nested zone (the
-  // terminal rail, or a Files/Review column) that satisfies `toolPanel` before
-  // the panel exists. Only a column that already stands in the ROOT ROW is the
-  // settled panel; anything else is gathered anew.
-  const settled = panel && Boolean(rootRow()?.children.includes(panel))
+  // Only a column already standing in the ROOT ROW is the settled panel. A
+  // cold boot can dock Overview alone at the root and stack the preview on it
+  // while Files/Review/Terminal still rest in their own columns, so a root
+  // panel is topped up with every missing built-in tool instead of trusted as
+  // complete. Anything not in the root row is gathered anew below.
+  const panelInRoot = panel && Boolean(rootRow()?.children.includes(panel))
 
   if (!main) {
     return
   }
 
-  if (panel && settled) {
-    if (!panel.panes.includes(OVERVIEW_PANE_ID) && findGroupOfPane(tree, OVERVIEW_PANE_ID)) {
-      moveTreePane(OVERVIEW_PANE_ID, { groupId: panel.id, pos: 'center' })
-    }
+  if (panel && panelInRoot) {
+    const inPanel = new Set(panel.panes)
 
-    if (!panel.panes.includes(paneId) && findGroupOfPane(tree, paneId)) {
-      moveTreePane(paneId, { groupId: panel.id, pos: 'center' })
+    for (const id of [OVERVIEW_PANE_ID, ...TOOLS, paneId]) {
+      if (!inPanel.has(id) && findGroupOfPane(tree, id)) {
+        moveTreePane(id, { groupId: panel.id, pos: 'center' })
+        inPanel.add(id)
+      }
     }
 
     return

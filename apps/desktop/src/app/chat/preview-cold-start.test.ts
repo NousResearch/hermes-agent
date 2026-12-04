@@ -38,7 +38,7 @@ async function coldStart(preset: typeof DEFAULT_TREE, hidden: readonly string[])
   })
   registry.register({
     area: 'panes',
-    data: { placement: 'right', uncloseable: true },
+    data: { dock: { pane: 'workspace', pos: 'right' }, placement: 'right', uncloseable: true },
     id: 'portal-overview',
     render: () => null,
     title: 'Overview'
@@ -51,6 +51,10 @@ async function coldStart(preset: typeof DEFAULT_TREE, hidden: readonly string[])
   for (const id of hidden) {
     tree.setTreePaneHidden(id, true)
   }
+  // Real boot: contributed panes hydrate into the declared preset (Overview
+  // docks right of the chat), then live adoption watches later registrations.
+  tree.hydrateContributedPanes()
+  tree.watchContributedPanes()
   tree.$narrowViewport.set(false)
   $shellChoice.set(true)
   session.$selectedStoredSessionId.set('sess-cold')
@@ -125,6 +129,24 @@ describe('cold-start preview docking', () => {
     expect(hosting).toHaveLength(1)
     expect(model.allPaneIds(hosting[0]!)).not.toContain('workspace')
     expect(row.children.at(-1)).toBe(hosting[0])
+  })
+
+  it('wraps the chat in a root row when sessions is dismissed and no row holds it', async () => {
+    const { preview, tree, model } = await coldStart(DEFAULT_TREE, ['portal-overview', ...TOOLS])
+    tree.dismissTreePane('sessions')
+    preview.openPreview(fileTarget('/cold/no-sessions.html'))
+
+    const root = tree.$layoutTree.get()!
+    const pane = tree.treePanesWithPrefix('preview-tile:')[0]!
+
+    expect(root.type).toBe('split')
+    const row = root as Extract<typeof root, { type: 'split' }>
+
+    expect(row.orientation).toBe('row')
+    expect(row.children).toHaveLength(2)
+    expect(model.allPaneIds(row.children[0]!)).toContain('workspace')
+    expect(model.allPaneIds(row.children[1]!)).toContain(pane)
+    expect(model.findGroupOfPane(root, pane)!.panes).toContain('portal-overview')
   })
 
   it('never docks a FOCUS_TREE preview into the workspace chat tab group', async () => {

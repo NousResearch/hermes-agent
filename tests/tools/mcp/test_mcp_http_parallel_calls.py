@@ -311,7 +311,7 @@ def test_a_call_during_reconnect_teardown_waits_for_the_fresh_session(connected,
     """The closing session's transport exit can take seconds; a call arriving meanwhile must not be
     dispatched on it, but wait for the session the reconnect publishes."""
     from tools.mcp import client as core
-    from tools.mcp import loop as mcp_loop
+    from tools.mcp import runtime as mcp_loop
 
     _, connect = connected
     assert core._ensure_mcp_sdk()

@@ -79,6 +79,7 @@ let projectTreeConnectionId: null | string = null
 export function getProjectTreeConnectionId(): null | string {
   return projectTreeConnectionId
 }
+
 export const $activeProjectId = atom<null | string>(null)
 
 // The authoritative project -> repo -> lane tree (overview), served by
@@ -845,6 +846,7 @@ export async function moveSessionToProject(
   })
 
   const moved = res.cwd || cwd
+
   const patchSessionRow = (extra?: { project_id?: string | null }) => {
     // After a switch, `$sessions` lists another machine's rows; a same-id copy there, or in another
     // profile on this machine, is not this chat.
@@ -866,12 +868,14 @@ export async function moveSessionToProject(
       )
     )
   }
+
   patchSessionRow()
 
   if (backendCapable) {
     const isExplicitProject = Boolean(
       node ? !node.isAuto && !node.isNoProject : $projects.get().some(project => project.id === projectId)
     )
+
     const membership = isExplicitProject
       ? ({ project_id: projectId, state: 'assigned' } as const)
       : ({ state: 'auto' } as const)
@@ -887,6 +891,7 @@ export async function moveSessionToProject(
         ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
         profile: ownerProfile
       })
+
       patchSessionRow({
         project_id: Object.hasOwn(updated, 'project_id')
           ? (updated.project_id ?? null)

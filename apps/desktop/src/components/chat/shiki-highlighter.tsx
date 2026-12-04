@@ -134,10 +134,12 @@ export const ViewportShiki: FC<CachedShikiBlockProps> = ({ language, code, theme
   const containerRef = useRef<HTMLDivElement>(null)
   const themeConfig = theme ?? SHIKI_THEME
   const replacements = colorReplacements ?? SHIKI_NO_COLOR_REPLACEMENTS
+
   const cacheKey = useMemo(
     () => highlightCacheKey(highlightScope(themeConfig, replacements), language, code),
     [code, language, replacements, themeConfig]
   )
+
   // Cache hit means the lazy chunk has the HTML already; gating on visibility
   // would only add a plain frame to a switch the cache was meant to make free.
   // Latch the first render's answer: if the LRU later evicts this entry while
@@ -145,6 +147,7 @@ export const ViewportShiki: FC<CachedShikiBlockProps> = ({ language, code, theme
   // placeholder would be a visible regression.
   const [warm] = useState(() => highlightCache.has(cacheKey))
   const cached = warm || highlightCache.has(cacheKey)
+
   const seen = useSeenOnce(containerRef, !cached, {
     rootMargin: HIGHLIGHT_ROOT_MARGIN,
     rootSelector: THREAD_VIEWPORT_SELECTOR

@@ -156,6 +156,7 @@ export function portalAgentSwatch(color: null | string | undefined): PortalAgent
   }
 
   const trimmed = color.trim().toLowerCase()
+
   const exact = PORTAL_AGENT_MASKS.find(
     swatch => swatch.id === trimmed || swatch.hue === trimmed || swatch.solid === trimmed
   )

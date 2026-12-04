@@ -89,15 +89,19 @@ function resolveSessionFold(
 
   const softKeep = (row: SessionInfo) =>
     (row.unread === true || isUnread(row)) && liftsFoldedUnread(row.last_active || row.started_at, now)
+
   const extra = cap.extra ?? 0
+
   const folded = capAgentChats(ordered, cap.limit + extra, keep, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
     softKeep
   })
+
   const baseFolded = capAgentChats(ordered, cap.limit, keep, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
     softKeep
   })
+
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
   const isExpanded = cap.showAll || extra > 0
@@ -201,11 +205,7 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   return <PortalRowMark color={color} slot="session-status" state={state} />
 }
 
-function formatRowAge(
-  row: SessionInfo,
-  now: number,
-  t: Translations
-): { absolute: string; age: string; iso: string } {
+function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
   const timestamp = new Date((row.last_active || row.started_at) * 1000)
   const { unit, value } = coarseElapsed(now - timestamp.getTime())
   const units = { day: t.sidebar.row.ageDay, hour: t.sidebar.row.ageHour, minute: t.sidebar.row.ageMin }
@@ -240,6 +240,7 @@ function SessionRowTrailingMeta({
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
   const profile = showAgent && !live ? defaultAgentDisplayName(row.profile || 'default') : null
+
   const label = (
     <PortalTypeLabel
       align="end"
@@ -349,8 +350,10 @@ function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }:
   const liveTurn = hasLiveTurn(dotState)
   const popoverEligible = isSubagentPopoverEligible(dotState, activeSubagents)
   const popoverId = subagentPopoverIdFor(row.id)
+
   const stateLabel =
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
+
   const rowAccessibleName = stateLabel ? `${title}, ${stateLabel}` : title
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
@@ -673,6 +676,7 @@ export function SimplifiedSessionList({
     row => (dots[row.id] ?? 'idle') === 'unread',
     now
   )
+
   const { shown } = fold
   const reorder = props.searching ? undefined : onReorder
 

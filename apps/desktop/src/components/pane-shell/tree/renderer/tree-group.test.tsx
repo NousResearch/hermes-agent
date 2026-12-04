@@ -77,6 +77,7 @@ describe('TreeGroup', () => {
 
     function mountCrowdedStrip(titlebarWidth: number, placement = 'main') {
       $shellChoice.set(false)
+
       const disposers = paneIds.map(id =>
         registry.register({
           area: 'panes',

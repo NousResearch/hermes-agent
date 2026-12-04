@@ -3,16 +3,8 @@ import { atom } from 'nanostores'
 import { lazy, Suspense } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
-import {
-  ContextMenuCheckboxItem,
-  ContextMenuItem,
-  ContextMenuSeparator
-} from '@/components/ui/context-menu'
-import {
-  DropdownMenuCheckboxItem,
-  DropdownMenuItem,
-  DropdownMenuSeparator
-} from '@/components/ui/dropdown-menu'
+import { ContextMenuCheckboxItem, ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu'
+import { DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { Monitor } from '@/lib/icons'
 import { ensureBotMetadata, ensureBotProfile } from '@/plugins/hermes-bots/canonical-chat'
 import { $botMeta, saveBotMeta } from '@/plugins/hermes-bots/data'
@@ -37,6 +29,7 @@ import { openAgentScreen, useScreenBot } from './portal-agent-screen'
 const LazyEditProfileDialog = lazy(async () => ({
   default: (await import('@/plugins/hermes-bots/edit-profile-dialog')).EditProfileDialog
 }))
+
 const LazyGroupDialog = lazy(async () => ({
   default: (await import('@/plugins/hermes-bots/create-dialog')).GroupDialog
 }))

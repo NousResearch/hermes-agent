@@ -48,6 +48,7 @@ export function MarkdownPreviewView({
   const titleRef = useRef<HTMLHeadingElement>(null)
   const [mode, setMode] = useState<MarkdownViewMode>('rendered')
   const [reloadKey, setReloadKey] = useState(0)
+
   const [state, setState] = useState<{ error: string | null; loading: boolean; text: string }>({
     error: null,
     loading: true,

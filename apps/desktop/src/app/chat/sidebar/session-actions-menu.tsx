@@ -316,6 +316,7 @@ function PortalMoveToProjectItems({
   const liveRows = useStore($sessions)
   const hydratedRows = useStore($portalProjectSessions)
   const carried = useStore($portalCarriedSessions)
+
   const owner = {
     connectionId: ownerRoute?.connectionId ?? null,
     profile: ownerRoute?.targetProfile || ownerRoute?.profile || profile || 'default'
@@ -328,17 +329,24 @@ function PortalMoveToProjectItems({
 
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
-  const backendSupportsProjectId = ownerSupportsProjectMembership(owner, session ? [session] : undefined, backendSupport)
+  const backendSupportsProjectId = ownerSupportsProjectMembership(
+    owner,
+    session ? [session] : undefined,
+    backendSupport
+  )
   const optimistic = optimisticMap[portalOptimisticKey(owner, sessionId)]
+
   const sessionProbe = {
     cwd: session?.cwd,
     id: sessionId,
     ...(session && Object.hasOwn(session, 'project_id') ? { project_id: session.project_id } : {})
   }
+
   const currentProjectId = resolvePortalProjectForSession(entry, sessionProbe, undefined, {
     backendSupportsProjectId,
     optimistic
   })
+
   const activeProjects = entry.projects.filter(project => !project.archived)
 
   return (
@@ -356,14 +364,17 @@ function PortalMoveToProjectItems({
               }
 
               triggerHaptic('selection')
+
               const previousProject = currentProjectId
                 ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
                 : null
+
               const prior = {
                 backendSupported: backendSupportsProjectId,
                 fallbackProject: previousProject,
                 storedProjectId: session?.project_id
               }
+
               void moveSessionToPortalProjectSynced(owner, sessionId, project).then(ok => {
                 if (!ok) {
                   return
@@ -396,14 +407,17 @@ function PortalMoveToProjectItems({
         <kit.Item
           onSelect={() => {
             triggerHaptic('selection')
+
             const previousProject = currentProjectId
               ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
               : null
+
             const prior = {
               backendSupported: backendSupportsProjectId,
               fallbackProject: previousProject,
               storedProjectId: session?.project_id
             }
+
             void moveSessionToPortalProjectSynced(owner, sessionId, null, { detach: true }).then(ok => {
               if (!ok) {
                 return
@@ -443,6 +457,7 @@ function PortalMoveToProjectItems({
     </>
   )
 }
+
 function matchesAmbientSessionOwner(ownerRoute: SessionOwnerRoute | undefined, profile: string | null): boolean {
   return (
     !ownerRoute ||
@@ -1020,7 +1035,9 @@ function RenameSessionDialog({
       // Same all-slices resolution as above: a messaging row's rename must
       // carry its owning bot profile, not the ambient gateway profile.
       const targetProfile =
-        (profile ?? '').trim() || ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile || undefined
+        (profile ?? '').trim() ||
+        ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile ||
+        undefined
 
       const result = await renameSessionPreferringRpc(sessionId, next, targetProfile, ownerRoute)
       const finalTitle = result.title || next || ''

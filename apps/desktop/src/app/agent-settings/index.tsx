@@ -631,6 +631,7 @@ function AgentSettingsContent({
               <AgentBehavior
                 config={config}
                 model={value(configText('model.default') ? 'model.default' : 'model')}
+                onOpenProviders={() => openPanel('settings', 'agent:providers')}
                 onSettings={settings}
                 value={value}
               />
@@ -832,11 +833,13 @@ interface AgentBehaviorProps {
   config: UseQueryResult<HermesConfigRecord>
   model: ReactNode
   value: (path: string) => ReactNode
+  onOpenProviders: () => void
   onSettings: (tab: string, page?: string) => void
 }
 
-function AgentBehavior({ config, model, value, onSettings }: AgentBehaviorProps) {
+function AgentBehavior({ config, model, value, onOpenProviders, onSettings }: AgentBehaviorProps) {
   const c = useAgentSettingsCopy()
+  const editor = useAgentSettingsEditorCopy()
   const fallbacks = getNested(config.data ?? {}, 'fallback_providers')
 
   return (
@@ -855,6 +858,7 @@ function AgentBehavior({ config, model, value, onSettings }: AgentBehaviorProps)
         onClick={() => onSettings('model', 'fallbacks')}
         title={c.fallbacks}
       />
+      <SettingRow onClick={onOpenProviders} title={editor.providers} />
       <SettingRow detail={value('memory.provider')} onClick={() => onSettings('memory')} title={c.memory} />
     </Section>
   )

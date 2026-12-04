@@ -349,29 +349,31 @@ def test_ticket_subject_follows_the_session_mutation_forward_rule(monkeypatch):
 
 
 class TestSwitch:
-    def test_env_wins_then_config_then_legacy(self, monkeypatch):
+    def test_config_then_legacy(self, monkeypatch):
         from hermes_cli import config
-        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": "gateway"}})
-        monkeypatch.delenv(relay_mod.SWITCH_ENV, raising=False)
+        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": " GATEWAY "}})
         assert relay_mod.sessions_mode() == "gateway"
-        monkeypatch.setenv(relay_mod.SWITCH_ENV, "legacy")
+        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": "sideways"}})
         assert relay_mod.sessions_mode() == "legacy"
-        monkeypatch.setenv(relay_mod.SWITCH_ENV, " GATEWAY ")
-        assert relay_mod.sessions_mode() == "gateway"
-        monkeypatch.setenv(relay_mod.SWITCH_ENV, "sideways")
-        assert relay_mod.sessions_mode() == "legacy"
-        monkeypatch.delenv(relay_mod.SWITCH_ENV)
         monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {}})
         assert relay_mod.sessions_mode() == "legacy"
 
-    def test_an_unreadable_config_is_legacy(self, monkeypatch):
+    def test_the_switch_is_config_only(self, monkeypatch):
+        """A non-secret behaviour setting lives in config.yaml alone: no env var overrides it."""
         from hermes_cli import config
+        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": "legacy"}})
+        monkeypatch.setenv("HERMES_SERVE_SESSIONS", "gateway")
+        assert relay_mod.sessions_mode() == "legacy"
+
+    @pytest.mark.parametrize("error", [ValueError("bad yaml"), "backend"])
+    def test_an_unreadable_config_is_legacy(self, monkeypatch, error):
+        from hermes_cli import config
+        from hermes_cli.config_backend import ConfigBackendUnavailable
 
         def broken():
-            raise ValueError("bad yaml")
+            raise ConfigBackendUnavailable("plane unreachable") if error == "backend" else error
 
         monkeypatch.setattr(config, "load_config", broken)
-        monkeypatch.delenv(relay_mod.SWITCH_ENV, raising=False)
         assert relay_mod.sessions_mode() == "legacy"
 
     @pytest.mark.parametrize("state, env, argv, mode, built", [
@@ -521,6 +523,7 @@ class TestAttachOnlyHostsKeepChatting:
         async def ws_route(ws: WebSocket) -> None:
             async def local():
                 calls.append("local")
+                calls.append(relay.snapshot()["local_sockets"])
                 await ws.accept()
                 await ws.send_text("in-process")
                 await ws.close(code=1000)
@@ -547,10 +550,23 @@ class TestAttachOnlyHostsKeepChatting:
         relay, calls = relay_mod.SessionRelay(tmp_path), []
         with self._client(relay, calls).websocket_connect("/api/ws") as ws:
             assert ws.receive_text() == "in-process"
-        assert calls == ["local"]
+        assert calls == ["local", 1]  # counted while it runs
         snap = relay.snapshot()
         assert snap["state"] == "local" and snap["reason"] == "gateway_absent:attach_only_windows_service_session"
-        assert snap["local_sockets"] == 1
+        assert snap["local_sockets"] == 0  # and released once it closed
+
+    def test_a_named_profiles_fallback_leaves_the_launch_homes_status_alone(self, host, tmp_path, monkeypatch):
+        from hermes_cli import web_server_profiles
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        host["found"] = GatewayDiscovery("absent")
+        monkeypatch.setattr(web_server_profiles, "_resolve_profile_dir", lambda name: tmp_path / "profiles" / name)
+        relay, calls = relay_mod.SessionRelay(tmp_path), []
+        relay._note(None)  # the launch home's gateway is connected
+        with self._client(relay, calls).websocket_connect("/api/ws?profile=sibling") as ws:
+            assert ws.receive_text() == "in-process"
+        assert calls == ["local", 1]
+        snap = relay.snapshot()
+        assert (snap["state"], snap["reason"], snap["local_sockets"]) == ("ready", None, 0)
 
     @pytest.mark.parametrize("found", [
         dict(state="inaccessible", reason_code="gateway_other_session"),  # a gateway runs but refuses this session
@@ -577,7 +593,8 @@ class TestAttachOnlyHostsKeepChatting:
 
         monkeypatch.setattr(web_server_profiles, "_resolve_profile_dir", resolve)
         calls = []
-        with self._client(relay_mod.SessionRelay(tmp_path), calls).websocket_connect("/api/ws?profile=x") as ws:
+        relay = relay_mod.SessionRelay(tmp_path)
+        with self._client(relay, calls).websocket_connect("/api/ws?profile=x") as ws:
             with pytest.raises(WebSocketDisconnect) as closed:
                 ws.receive_text()
         assert calls == [] and "profile_unknown" in closed.value.reason
@@ -589,8 +606,8 @@ class TestAttachOnlyHostsKeepChatting:
             raise relay_mod.GatewayUnavailable("gateway_inaccessible:runtime_start_failed")
 
         monkeypatch.setattr(relay_mod, "dial_gateway", dial)
-        calls = []
-        with self._client(relay_mod.SessionRelay(tmp_path), calls).websocket_connect("/api/ws") as ws:
+        calls, relay = [], relay_mod.SessionRelay(tmp_path)
+        with self._client(relay, calls).websocket_connect("/api/ws") as ws:
             with pytest.raises(WebSocketDisconnect) as closed:
                 ws.receive_text()
         assert calls == [] and closed.value.code == relay_mod.CLOSE_GATEWAY_UNAVAILABLE

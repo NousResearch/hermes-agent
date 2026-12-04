@@ -699,7 +699,7 @@ async def get_status(profile: Optional[str] = None,
         from hermes_cli.shared_profile_warning import shared_profile_warning
         status["shared_profile_warning"] = bool(await run_in_threadpool(shared_profile_warning))
 
-        # HERMES_SERVE_SESSIONS=gateway: whether chats reach the gateway, or the named reason they don't.
+        # dashboard.sessions=gateway: whether chats reach the gateway, or the named reason they don't.
         if request is not None and (relay := getattr(request.app.state, "session_relay", None)) is not None:
             status["session_relay"] = relay.snapshot()
 

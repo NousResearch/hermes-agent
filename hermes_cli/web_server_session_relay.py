@@ -8,9 +8,9 @@ runs (``attach_only_reason``), the socket keeps the in-process path. Any other u
 the socket with a named reason: in the log and the close frame, and on ``/api/status`` for the launch
 home only (a named profile's refusal is logged and sent to that client, not shown on status).
 
-Switch: env ``HERMES_SERVE_SESSIONS`` (``gateway`` | ``legacy``) wins when non-empty, else config
-``dashboard.sessions`` (a runtime-read key, ``config_runtime_keys``; unset = ``legacy``). ``legacy`` keeps the
-in-process dispatcher. An old Desktop shell's local pool backend always keeps it.
+Switch: config ``dashboard.sessions`` (``gateway`` | ``legacy``; a runtime-read key, ``config_runtime_keys``;
+unset = ``legacy``). ``legacy`` keeps the in-process dispatcher. An old Desktop shell's local pool backend
+always keeps it.
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ from typing import Any
 
 _log = logging.getLogger("hermes_cli.web_server")
 
-SWITCH_ENV = "HERMES_SERVE_SESSIONS"
 LEGACY, GATEWAY = "legacy", "gateway"
 #: The gateway could not be reached (refused, not started, no ticket, dial failed): nothing ran here.
 CLOSE_GATEWAY_UNAVAILABLE = 4513
@@ -36,18 +35,17 @@ _KEEPER_MAX_DELAY = 30.0
 
 
 def sessions_mode() -> str:
-    """``gateway`` or ``legacy``: the env switch when set, else ``dashboard.sessions``; junk is legacy."""
-    raw = os.environ.get(SWITCH_ENV, "").strip().lower()
-    if not raw:
-        from hermes_cli.config import load_config
-        try:
-            section = load_config().get("dashboard")
-        except Exception:  # health: allow BLE001 -- an unreadable config must never stop the backend's startup
-            _log.warning("dashboard.sessions unreadable; using legacy", exc_info=True)
-            return LEGACY
-        raw = str((section.get("sessions") if isinstance(section, dict) else None) or LEGACY).strip().lower()
+    """``gateway`` or ``legacy`` from ``dashboard.sessions``; unset, junk or an unreadable config is legacy."""
+    from hermes_cli.config import load_config
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    try:
+        section = load_config().get("dashboard")
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- an unreadable config must never stop the backend's startup
+        _log.warning("dashboard.sessions unreadable; using legacy", exc_info=True)
+        return LEGACY
+    raw = str((section.get("sessions") if isinstance(section, dict) else None) or LEGACY).strip().lower()
     if raw not in {LEGACY, GATEWAY}:
-        _log.warning("%s / dashboard.sessions=%r is not gateway or legacy; using legacy", SWITCH_ENV, raw)
+        _log.warning("dashboard.sessions=%r is not gateway or legacy; using legacy", raw)
         return LEGACY
     return raw
 
@@ -364,9 +362,13 @@ class SessionRelay:
             found = (await asyncio.to_thread(_resolve_gateway, home, 0.0)
                      if home is not None and attach_only_reason(gateway_profile_home(home)) is not None else None)
             if found is not None and _local_owner(found):
-                self._note(f"gateway_{found.state}:{found.reason_code}", found.detail, "local")
-                self._local_sockets += 1
-                return await local()
+                if home == self.home:  # a named profile's fallback is its own, not the launch home's status
+                    self._note(f"gateway_{found.state}:{found.reason_code}", found.detail, "local")
+                self._local_sockets += 1  # live in-process sockets, released when each one ends
+                try:
+                    return await local()
+                finally:
+                    self._local_sockets -= 1
         await (ws.accept(subprotocol=subprotocol) if subprotocol else ws.accept())
         try:
             gateway = await dial_gateway(self._home_for(ws), ticket_subject(identity))

@@ -28,7 +28,7 @@ const bot = { name: 'scout', title: 'Scout', description: '' } as unknown as Ros
 afterEach(cleanup)
 
 const pickerFrame = () =>
-  document.querySelector<HTMLElement>('[data-slot="agent-orb-picker"]')!.parentElement as HTMLElement
+  window.document.querySelector<HTMLElement>('[data-slot="agent-orb-picker"]')!.parentElement as HTMLElement
 
 // The artwork grid lays out 8 equal columns across the picker's width (agent-orb.css).
 const GRID_COLUMNS = 8

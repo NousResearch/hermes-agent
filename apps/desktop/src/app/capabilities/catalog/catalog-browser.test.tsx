@@ -168,8 +168,8 @@ describe.each(['skills', 'plugins'] as const)('%s catalog on the redesigned page
 
     setup(kind, false, true)
 
-    const row = document.querySelector<HTMLElement>('[data-slot="page-sticky-row"]')!
-    const tools = document.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
+    const row = window.document.querySelector<HTMLElement>('[data-slot="page-sticky-row"]')!
+    const tools = window.document.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
     expect(row.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
     expect(within(tools).getByRole('textbox', { name: /^Search / })).toBeTruthy()
     expect(within(row).queryByRole('button', { name: /view$/ })).toBeNull()

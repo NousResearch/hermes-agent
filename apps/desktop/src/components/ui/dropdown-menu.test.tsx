@@ -157,14 +157,14 @@ describe('DropdownMenuSub list scroll', () => {
 
     screen.getByRole('textbox', { name: 'Search' }).focus()
     hover(screen.getByRole('menuitem', { name: 'Model row' }))
-    act(() => vi.advanceTimersByTime(200))
+    void act(() => vi.advanceTimersByTime(200))
 
     const effort = screen.getByRole('menuitem', { name: 'Effort' })
     fireEvent.scroll(effort.closest('[data-slot="dropdown-menu-sub-content"]')!)
     expect(screen.queryByRole('menuitem', { name: 'Effort' })).not.toBeNull()
 
     fireEvent.scroll(screen.getByTestId('model-list'))
-    act(() => vi.advanceTimersByTime(500))
+    void act(() => vi.advanceTimersByTime(500))
     expect(screen.queryByRole('menuitem', { name: 'Effort' })).toBeNull()
   })
 
@@ -189,9 +189,9 @@ describe('DropdownMenuSub list scroll', () => {
 
     screen.getByRole('textbox', { name: 'Search' }).focus()
     hover(screen.getByRole('menuitem', { name: 'Model row' }))
-    act(() => vi.advanceTimersByTime(50))
+    void act(() => vi.advanceTimersByTime(50))
     fireEvent.scroll(screen.getByTestId('model-list'))
-    act(() => vi.advanceTimersByTime(500))
+    void act(() => vi.advanceTimersByTime(500))
 
     expect(screen.queryByRole('menuitem', { name: 'Effort' })).toBeNull()
   })

@@ -12,13 +12,26 @@ import {
 } from '@/store/portal-projects'
 import { scopeForPortalOwner, sessionRowMatchesPortalOwner } from '@/store/portal-projects-sync'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
+import {
+  captureSessionTombstoneGenerations,
+  sessionRemovalIntersected,
+  type SessionTombstoneGenerationSnapshot,
+  tombstoneRowIds
+} from '@/store/session-removal'
+
+interface LocalProjectReads {
+  rows: { row: SessionInfo; tombstones: SessionTombstoneGenerationSnapshot }[]
+  sessionIds: string[]
+}
 
 /** Chats filed in a local-only project that `$sessions` had not loaded when the project was opened.
  *  The backend cannot list a local-only project (its membership is the local filing), so the filed
  *  chats are read by id and rendered like a backend project's hydrated rows; without this, a chat
  *  older than the recents window was missing from its project after a reload. Keyed like
- *  `$portalProjectSessions`; `sessionIds` are the filed ids already read. */
-export const $portalLocalProjectSessions = atom<Readonly<Record<string, PortalProjectBackendSessions>>>({})
+ *  `$portalProjectSessions`; `sessionIds` are the filed ids already read. Each row keeps the tombstone
+ *  generations from before its read: deleting or archiving the chat since then hides it, also after a
+ *  tree refresh prunes the tombstone. */
+export const $portalLocalProjectSessions = atom<Readonly<Record<string, LocalProjectReads>>>({})
 
 const inFlight = new Map<string, Promise<void>>()
 
@@ -28,9 +41,25 @@ export function portalProjectSessionsEntry(
   project: Pick<PortalProject, 'backend' | 'id'>,
   owner: AgentSidebarOwner,
   backendCache: Readonly<Record<string, PortalProjectBackendSessions>>,
-  localCache: Readonly<Record<string, PortalProjectBackendSessions>>
+  localCache: Readonly<Record<string, LocalProjectReads>>
 ): PortalProjectBackendSessions | undefined {
-  return (project.backend ? backendCache : localCache)[portalProjectCacheKey(owner, project.id)]
+  const key = portalProjectCacheKey(owner, project.id)
+
+  if (project.backend) {
+    return backendCache[key]
+  }
+
+  const reads = localCache[key]
+
+  if (!reads) {
+    return undefined
+  }
+
+  const sessions = reads.rows
+    .filter(({ row, tombstones }) => !tombstoneRowIds(row).some(id => sessionRemovalIntersected(tombstones, id)))
+    .map(({ row }) => row)
+
+  return { failed: false, loading: false, sessionCount: sessions.length, sessionIds: reads.sessionIds, sessions }
 }
 
 function filedSessionIds(owner: AgentSidebarOwner, projectId: string): string[] {
@@ -73,14 +102,16 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
     return Promise.resolve()
   }
 
+  const tombstones = captureSessionTombstoneGenerations()
+
   const job = Promise.allSettled(missing.map(id => getSession(id, scopeForPortalOwner(owner))))
     .then(results => {
       const current = $portalLocalProjectSessions.get()[key]
-      const rows = new Map((current?.sessions ?? []).map(row => [row.id, row]))
+      const rows = new Map((current?.rows ?? []).map(read => [read.row.id, read]))
 
       for (const result of results) {
         if (result.status === 'fulfilled' && result.value?.id) {
-          rows.set(result.value.id, ownerRow(result.value, owner))
+          rows.set(result.value.id, { row: ownerRow(result.value, owner), tombstones })
         }
       }
 
@@ -88,7 +119,7 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
 
       $portalLocalProjectSessions.set({
         ...$portalLocalProjectSessions.get(),
-        [key]: { failed: false, loading: false, sessionCount: rows.size, sessionIds, sessions: [...rows.values()] }
+        [key]: { rows: [...rows.values()], sessionIds }
       })
     })
     .finally(() => {

@@ -3,6 +3,7 @@
 Only the sign-in launchers change: starts made from a running Hermes keep running Python, and an
 ordinary install renders the same bytes as before.
 """
+import os
 from pathlib import PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 
@@ -56,9 +57,10 @@ def test_starts_from_a_running_hermes_keep_running_python(store, monkeypatch):
     assert argv[:3] == [PYTHON, "-m", "hermes_cli.main"] and argv[-2:] == ["gateway", "run"]
 
 
-# Rendered at the base commit for an ordinary (non-Store) install, with the stubs below: the bytes
-# must not change. The stubs take the host's path rules out (venv folder and HERMES_HOME spelling,
-# which this change does not touch), so the same bytes hold on a Windows and a POSIX runner.
+# Rendered at the base commit on a POSIX host for an ordinary (non-Store) install, with the stubs
+# below: the bytes must not change. The stubs take the host's path rules out (venv folder and
+# HERMES_HOME spelling, which this change does not touch). The .vbs joins PYTHONPATH with the host's
+# ``os.pathsep``, so the test puts the host's separator in before comparing (``_native``).
 _PYTHON = r"C:\Users\Sam\AppData\Local\hermes\hermes-agent\venv\Scripts\python.exe"
 _VENV = r"C:\Users\Sam\AppData\Local\hermes\hermes-agent\venv"
 _WORK = r"C:\Users\Sam\AppData\Local\hermes"
@@ -86,7 +88,16 @@ def test_an_ordinary_install_renders_the_same_bytes(tmp_path, monkeypatch, profi
     if path_rules is not None:
         monkeypatch.setattr(gateway_windows, "Path", path_rules)
     assert (gateway_windows._build_gateway_cmd_script(_PYTHON, _WORK, _WORK, profile),
-            gateway_windows._build_gateway_vbs_script(_PYTHON, _WORK, _WORK, profile)) == _GOLDEN[profile]
+            gateway_windows._build_gateway_vbs_script(_PYTHON, _WORK, _WORK, profile)) == _native(*_GOLDEN[profile])
+
+
+_POSIX_JOIN = 'hermes-agent:" & existing_pp'
+
+
+def _native(cmd, vbs):
+    """The golden pair as this host renders it: ``;`` before ``existing_pp`` on Windows, ``:`` elsewhere."""
+    assert vbs.count(_POSIX_JOIN) == 1
+    return cmd, vbs.replace(_POSIX_JOIN, f'hermes-agent{os.pathsep}" & existing_pp')
 
 
 @pytest.fixture

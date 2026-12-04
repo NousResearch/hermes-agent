@@ -341,8 +341,10 @@ def _moved(home: Path, status: dict, link_only: bool) -> None:
     write_record(home, "moved", f"{old} -> gateway")
 
 
-def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool = True) -> None:
-    """Plan, and when nothing rules it out move, the old backend of *home*; print what happened."""
+def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool = True,
+             confirmed: bool = True) -> None:
+    """Plan, and when nothing rules it out move, the old backend of *home*; print what happened. Not
+    *confirmed* (the update could not tell that the backend it met runs in this home): plan, never move."""
     if (earlier := earlier_record(home)) is not None:
         return _not_moved(home, notice, *earlier)
     data, why = dry_run(home, min(_DRY_RUN_TIMEOUT_SECONDS, budget.left()))
@@ -360,6 +362,9 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
                 print(f"\n{notice}")
             return None
         return _not_moved(home, notice, *refusal)
+    if not confirmed:
+        return _not_moved(home, notice, "the update could not confirm that the backend it met runs in this profile",
+                          apply_command(home))
     plan = data.get("plan") or {}
     link_only = launch_link_only(plan)  # read before anything changes
     print(f"\n{notice}")
@@ -403,15 +408,17 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
 
 
 def move_or_explain(home: Path, notice: Optional[str], restart, *, update_complete: Optional[bool],
-                    siblings: tuple = (), budget: Optional[Budget] = None) -> None:
+                    siblings: tuple = (), budget: Optional[Budget] = None, unconfirmed: tuple = ()) -> None:
     """The update's old-backend step for this profile (*home*; *notice* is its old-backend paragraph, or None
-    when none was found) and for the other profiles whose backends the update saw (``(name, home)`` pairs)."""
+    when none was found) and for the other profiles whose backends the update saw (``(name, home)`` pairs).
+    *unconfirmed* profiles (a met backend only labeled with them) are planned after a finished update and
+    named when their home has an old backend, never moved."""
     from hermes_constants import get_default_hermes_root
     budget = budget or Budget(BUDGET_SECONDS)
     targets = ([(home, notice, True)] if notice else []) + [
         (sib_home, f"Found an old Hermes backend of profile {name} (seen by this update).", False)
         for name, sib_home in siblings]
-    if not targets:
+    if not targets and not unconfirmed:
         return
     if restart is None:  # not an update's tail: the notice alone, as before
         for _home, text, _own in targets:
@@ -426,9 +433,12 @@ def move_or_explain(home: Path, notice: Optional[str], restart, *, update_comple
         for target, text, _own in targets:
             _not_moved(target, text, f"gateway.{OPT_OUT_KEY} is false on the default profile", apply_command(target))
         return
-    for target, text, own in targets:
+    targets = [(*target, True) for target in targets] + [
+        (sib_home, f"Found an old Hermes backend of profile {name} (seen by this update).", False, False)
+        for name, sib_home in unconfirmed]
+    for target, text, own, confirmed in targets:
         try:
-            move_one(target, text, budget, notice_if_nothing=own)
+            move_one(target, text, budget, notice_if_nothing=own, confirmed=confirmed)
         except Exception as exc:  # health: allow BLE001 -- one profile's failure never hides another's outcome
             logger.warning("Old backend move for %s failed: %s", target, exc, exc_info=True)
             _not_moved(target, text, str(exc) or type(exc).__name__, apply_command(target), "deferred")

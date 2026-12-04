@@ -459,12 +459,14 @@ def test_one_profiles_failure_does_not_hide_the_next(tmp_path, monkeypatch, caps
 
 
 def _ledger(monkeypatch, *rows):
-    """The spawn ledger's live rows: ``(purpose, pid, port, home)``; *home* is the process's real HERMES_HOME."""
+    """The spawn ledger's live rows: ``(purpose, pid, port, home[, host[, create_time]])``; *home* is the
+    process's real HERMES_HOME."""
     from hermes_cli import process_identity
     from hermes_constants import hermes_home_key
     monkeypatch.setattr(process_identity, "ledger_entries", lambda **_kw: [
-        {"purpose": purpose, "pid": pid, "port": port, "hermes_home": hermes_home_key(home)}
-        for purpose, pid, port, home in rows])
+        {"purpose": purpose, "pid": pid, "port": port, "hermes_home": hermes_home_key(home),
+         "host": (extra + ("",))[0], "create_time": (extra + (None, None))[1]}
+        for purpose, pid, port, home, *rest in rows for extra in [tuple(rest)]])
 
 
 def _profiles(monkeypatch, tmp_path, *names):
@@ -487,7 +489,7 @@ def test_the_update_names_sibling_backends_it_saw(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw, notice=notice))
     update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=True)
-    assert seen == {"update_complete": True, "siblings": (("work", work),), "notice": None}
+    assert seen == {"update_complete": True, "siblings": (("work", work),), "notice": None, "unconfirmed": ()}
 
 
 def test_a_backend_is_attributed_to_the_home_it_runs_in_not_its_open_profile_label(tmp_path, monkeypatch):
@@ -518,9 +520,10 @@ def test_an_isolated_profiles_backend_is_its_own_whatever_the_label_says(tmp_pat
 
 
 def test_a_label_alone_never_picks_another_profile_to_move(tmp_path, monkeypatch):
-    """No live ledger row says where the backend runs: its label names no home, so no other profile is
-    planned on it (the engine would move whatever old backend that home has, met or not); this profile's own
-    read-only detection still runs for a backend the label does not give to another profile."""
+    """No live ledger row says where the backend runs: its label names no home, so the profile it names is
+    not one whose backend is moved (the engine would move whatever old backend that home has, met or not). It
+    is still looked at, as before, and handed over as unconfirmed; this profile's own read-only detection
+    still runs for a backend the label does not give to another profile."""
     _profiles(monkeypatch, tmp_path, "work")
     labeled = UpdatePlan(profiles=["default", "work"], runtimes=[RuntimeRecord("dashboard", "work", 7, "manual-serve")])
     assert update_backend_notice.sibling_profiles_with_old_backend(labeled, _restart()) == ()
@@ -530,7 +533,75 @@ def test_a_label_alone_never_picks_another_profile_to_move(tmp_path, monkeypatch
     seen = {}
     monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw))
     update_backend_notice.print_old_backend_notice(labeled, _restart(), update_complete=True)
-    assert seen == {}  # nothing planned, nothing moved
+    assert seen == {"update_complete": True, "siblings": (), "unconfirmed": (("work", tmp_path / "work"),)}
+
+
+def test_an_unconfirmed_profile_is_planned_and_named_but_never_moved(tmp_path, monkeypatch, capsys):
+    work = tmp_path / "profiles" / "work"
+    work.mkdir(parents=True)
+    engine = Engine(monkeypatch, tmp_path)  # a clean plan: a confirmed profile would be moved
+    mig.move_or_explain(tmp_path, None, _restart(), update_complete=True, unconfirmed=(("work", work),))
+    out = capsys.readouterr().out
+    assert engine.homes == [work] and engine.applies == []
+    assert "old Hermes backend of profile work" in out and "could not confirm" in out
+    assert "To move it yourself:" in out and "-p work gateway migrate --backends --apply\n" in out
+    engine.data = _plan(nothing_to_do=True, steps=[], old_backend=None)  # its home has no old backend: silence
+    for restart, complete in ((_restart(), True), (_restart(incomplete=True), None)):
+        mig.move_or_explain(tmp_path, None, restart, update_complete=complete, unconfirmed=(("work", work),))
+    assert capsys.readouterr().out == ""
+
+
+def _two_isolated_dashboards(work_label):
+    """Two profiles' isolated dashboards on different addresses with the same port number."""
+    return UpdatePlan(profiles=["default", "work"], runtimes=[
+        RuntimeRecord("dashboard", "default", 11, "launchd",
+                      detail={"host": "127.0.0.1", "port": 9119, "create_time": 100.0}),
+        RuntimeRecord("dashboard", work_label, 12, "launchd",
+                      detail={"host": "127.0.0.2", "port": 9119, "create_time": 100.0})])
+
+
+@pytest.mark.parametrize("work_label", ["default", "work"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("work_restarted", [True, False])
+def test_two_profiles_backends_on_one_port_are_both_found_whatever_the_ledger_order(tmp_path, monkeypatch, work_label,
+                                                                                   reverse, work_restarted):
+    """A restarted backend's successor is the one live row with the same kind, bind address AND port: the port
+    alone gave both backends to whichever row came first and dropped the other home."""
+    from hermes_constants import get_hermes_home
+    _profiles(monkeypatch, tmp_path, "work")
+    work = tmp_path / "work"
+    rows = [("dashboard", 111, 9119, get_hermes_home(), "127.0.0.1", 200.0),
+            ("dashboard", 112, 9119, work, "127.0.0.2", 200.0) if work_restarted else
+            ("dashboard", 12, 9119, work, "127.0.0.2", 100.0)]
+    _ledger(monkeypatch, *(reversed(rows) if reverse else rows))
+    plan = _two_isolated_dashboards(work_label)
+    assert update_backend_notice.update_saw_old_backend(plan, _restart()) is True
+    assert update_backend_notice.sibling_profiles_with_old_backend(plan, _restart()) == (("work", work),)
+
+
+def test_a_reused_pid_is_not_the_backend_the_update_met(tmp_path, monkeypatch):
+    """Another profile's process now holds the PID (another creation time, another address): the met backend's
+    home is not known, so it is judged as before the ledger was read: this profile's, by its label."""
+    _profiles(monkeypatch, tmp_path, "work")
+    plan = UpdatePlan(profiles=["default", "work"], runtimes=[RuntimeRecord(
+        "dashboard", "default", 7, "manual-serve", detail={"host": "127.0.0.1", "port": 9119, "create_time": 100.0})])
+    _ledger(monkeypatch, ("dashboard", 7, 9300, tmp_path / "work", "127.0.0.2", 500.0))
+    assert update_backend_notice.update_saw_old_backend(plan, _restart()) is True
+    assert update_backend_notice.sibling_profiles_with_old_backend(plan, _restart()) == ()
+
+
+def test_two_possible_successors_are_not_guessed_between(tmp_path, monkeypatch):
+    """Two live rows on the met backend's address and port: neither is taken, whichever comes first."""
+    from hermes_constants import get_hermes_home
+    _profiles(monkeypatch, tmp_path, "work")
+    plan = UpdatePlan(profiles=["default", "work"], runtimes=[RuntimeRecord(
+        "dashboard", "default", 7, "manual-serve", detail={"host": "0.0.0.0", "port": 9119, "create_time": 100.0})])
+    rows = [("dashboard", 71, 9119, tmp_path / "work", "0.0.0.0", 200.0),
+            ("dashboard", 70, 9119, get_hermes_home(), "0.0.0.0", 200.0)]
+    for ordered in (rows, rows[::-1]):
+        _ledger(monkeypatch, *ordered)
+        assert update_backend_notice.update_saw_old_backend(plan, _restart()) is True
+        assert update_backend_notice.sibling_profiles_with_old_backend(plan, _restart()) == ()
 
 
 @pytest.mark.parametrize("error", [RuntimeError("boom"), SystemExit(3)])
@@ -555,7 +626,7 @@ def test_the_tail_passes_the_update_outcome(monkeypatch):
     monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw, notice=notice))
     plan = UpdatePlan()
     update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=False)
-    assert seen == {"update_complete": False, "siblings": (), "notice": NOTICE}
+    assert seen == {"update_complete": False, "siblings": (), "notice": NOTICE, "unconfirmed": ()}
 
 
 def test_the_plan_json_is_found_after_other_output():

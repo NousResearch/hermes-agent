@@ -271,13 +271,17 @@ class MessageEvent:
         return self.user_id if self.user_id is not None else getattr(self.source, "user_id", None)
 
     def extend_media(self, other: "MessageEvent") -> None:
-        """Append *other*'s attachments (urls, types and original names) to this event's. Names are
-        padded with ``""`` on either side so each stays on its own attachment; events without names
-        (native adapters keep the name in the cache path) leave ``media_filenames`` untouched."""
+        """Append *other*'s attachments (urls, types, inline flags and original names) to this
+        event's. Original names are padded with ``""`` when present on either side; inline flags are
+        padded with ``None`` whenever flags are present or new attachments are appended."""
         if self.media_filenames or other.media_filenames:
             def pad(msg: "MessageEvent") -> list[str]:
                 return (list(msg.media_filenames) + [""] * len(msg.media_urls))[: len(msg.media_urls)]
             self.media_filenames = pad(self) + pad(other)
+        if self.media_text_inlined or other.media_text_inlined or other.media_urls:
+            def pad_inlined(msg: "MessageEvent") -> list[Optional[bool]]:
+                return (list(msg.media_text_inlined) + [None] * len(msg.media_urls))[: len(msg.media_urls)]
+            self.media_text_inlined = pad_inlined(self) + pad_inlined(other)
         self.media_urls.extend(other.media_urls)
         self.media_types.extend(other.media_types)
 

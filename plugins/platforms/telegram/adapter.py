@@ -6107,6 +6107,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 cached_path = await cache_audio_from_bytes_async(bytes(data), ext=ext)
             event.media_urls = [cached_path]
             event.media_types = [mime]
+            event.media_text_inlined = [False]
             logger.info("[Telegram] Cached user %s at %s", kind, cached_path)
         except Exception as e:
             logger.warning("[Telegram] Failed to cache %s: %s", kind, _redact_telegram_error_text(e), exc_info=True)
@@ -6122,6 +6123,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     def _set_cached_media(event: MessageEvent, path: str, mime: str, mtype: MessageType, log_fmt: str) -> None:
         event.media_urls = [path]
         event.media_types = [mime]
+        event.media_text_inlined = [False]
         event.message_type = mtype
         logger.info(log_fmt, path)
 

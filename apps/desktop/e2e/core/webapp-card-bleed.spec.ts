@@ -518,6 +518,34 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
       expect(bandHits, `${selector} side bands are part of its click target`).toEqual([true, true])
     }
 
+    // A card inside an open Advanced disclosure (Settings › Notifications) yields its fill to the
+    // disclosure: one fill, not two.
+    await page.evaluate(() => {
+      window.location.hash = '#/settings?tab=notifications'
+    })
+
+    const disclosure = page.locator('.global-settings-disclosure').first()
+
+    await disclosure.waitFor({ state: 'visible', timeout: 15_000 })
+
+    if (!(await disclosure.evaluate(el => (el as HTMLDetailsElement).open))) {
+      await disclosure.locator('summary').first().click()
+    }
+
+    await disclosure.locator('.global-settings-disclosure-body [data-slot="portal-card"]').first().waitFor()
+
+    const fills = await disclosure.evaluate(el => {
+      const nested = el.querySelector('.global-settings-disclosure-body [data-slot="portal-card"]')
+
+      return {
+        nested: nested ? getComputedStyle(nested).backgroundColor : 'missing',
+        outer: getComputedStyle(el).backgroundColor
+      }
+    })
+
+    expect(fills.outer, 'the open disclosure keeps its card fill').not.toBe('rgba(0, 0, 0, 0)')
+    expect(fills.nested, 'a card inside the open disclosure adds no second fill').toBe('rgba(0, 0, 0, 0)')
+
     // A table wider than its card in a medium window (the 36rem Library table at 660px) scrolls
     // inside the card instead of being cut off at the card's rounded edge.
     await page.setViewportSize({ height: 900, width: 660 })

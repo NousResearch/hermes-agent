@@ -775,10 +775,11 @@
   line-height: var(--portal-settings-section-line);
 }
 
+/* A .global-settings-card is a PageCard, which owns its fill and yields it inside a disclosure. */
 :root[data-shell='portal']
   [data-page-surface]
   [data-slot='overlay-main']
-  :is(.global-settings-card, .global-settings-disclosure, .appearance-make-it-yours .discovery-theme-controls) {
+  :is(.global-settings-disclosure, .appearance-make-it-yours .discovery-theme-controls) {
   border: 0;
   border-radius: var(--portal-radius-settings-card);
   background: var(--ui-bg-card);

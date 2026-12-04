@@ -3,6 +3,7 @@ import './connections.css'
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 
+import { useSheetExitPayload } from '@/components/ui/sheet'
 import type { ProfileScope } from '@/hermes'
 import { $interfaceMode } from '@/store/interface-mode'
 
@@ -113,22 +114,9 @@ export function ConnectionsView({
   const inSubview = activeCategory !== null || toolsCard !== null
   const wantsDisconnect = openCard !== null && disconnectKey !== null && disconnectKey === cardKey(openCard)
   const sheetOpen = toolsCard === null && openCard !== null
-  const [retainedSheet, setRetainedSheet] = useState<{
-    card: ConnectorCardModel
-    wantsDisconnect: boolean
-  } | null>(null)
-
-  if (
-    sheetOpen &&
-    (retainedSheet === null ||
-      cardKey(retainedSheet.card) !== cardKey(openCard) ||
-      retainedSheet.card !== openCard ||
-      retainedSheet.wantsDisconnect !== wantsDisconnect)
-  ) {
-    setRetainedSheet({ card: openCard, wantsDisconnect })
-  }
-
-  const activeSheet = sheetOpen ? { card: openCard, wantsDisconnect } : retainedSheet
+  const { payload: activeSheet, release: releaseSheet } = useSheetExitPayload(
+    sheetOpen ? { card: openCard, wantsDisconnect } : null
+  )
 
   useEffect(() => {
     onSubviewChange?.(inSubview)
@@ -141,8 +129,8 @@ export function ConnectionsView({
     setToolsCardKey(null)
     setDisconnectKey(null)
     setDisconnectOriginToolsKey(null)
-    setRetainedSheet(null)
-  }, [profile])
+    releaseSheet()
+  }, [profile, releaseSheet])
 
   useEffect(() => {
     if (openCard === null && disconnectKey !== null) {
@@ -276,7 +264,7 @@ export function ConnectionsView({
           onConnect={alias => onConnect(activeSheet.card, alias)}
           onDisconnectApp={() => onDisconnectApp(activeSheet.card)}
           onDisconnectDismiss={dismissDisconnect}
-          onExitComplete={() => setRetainedSheet(null)}
+          onExitComplete={releaseSheet}
           onGiveUp={onGiveUp}
           onOpenPlugins={onOpenPlugins}
           onOpenToolsPage={openToolsPage}

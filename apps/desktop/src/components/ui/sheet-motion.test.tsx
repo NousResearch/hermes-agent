@@ -9,7 +9,8 @@ import {
   SheetDescription,
   SheetFooter,
   SheetHeader,
-  SheetTitle
+  SheetTitle,
+  useSheetExitPayload
 } from '@/components/ui/sheet'
 import {
   collectSheetRevealTargets,
@@ -665,6 +666,47 @@ describe('SheetContent right-side motion', () => {
     }
 
     computedSpy.mockRestore()
+  })
+
+  it('useSheetExitPayload follows the live payload, keeps the last one through the exit, then releases it', () => {
+    function PayloadHarness({ live }: { live: { title: string } | null }) {
+      const { payload, release } = useSheetExitPayload(live)
+
+      return (
+        <I18nProvider>
+          <output data-testid="retained">{payload?.title ?? ''}</output>
+          <Sheet open={live !== null}>
+            <SheetContent onExitComplete={release} side="right">
+              <SheetHeader>{payload ? <SheetTitle>{payload.title}</SheetTitle> : null}</SheetHeader>
+            </SheetContent>
+          </Sheet>
+        </I18nProvider>
+      )
+    }
+
+    const { rerender } = render(<PayloadHarness live={{ title: 'Gmail' }} />)
+    const retained = () => screen.getByTestId('retained').textContent
+
+    expect(screen.getByRole('dialog').textContent).toContain('Gmail')
+
+    rerender(<PayloadHarness live={{ title: 'Slack' }} />)
+    expect(screen.getByRole('dialog').textContent).toContain('Slack')
+
+    // Closed: the body keeps the last payload while the panel slides away.
+    rerender(<PayloadHarness live={null} />)
+    const content = screen.getByRole('dialog')
+    expect(content.textContent).toContain('Slack')
+    expect(retained()).toBe('Slack')
+
+    act(() => {
+      fakeAnimate.recorded.findLast(entry => entry.element === content)?.animation.finish()
+    })
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(retained()).toBe('')
+
+    rerender(<PayloadHarness live={{ title: 'Notion' }} />)
+    expect(screen.getByRole('dialog').textContent).toContain('Notion')
   })
 
   it('skips all motion and unmounts immediately under prefers-reduced-motion: reduce', () => {

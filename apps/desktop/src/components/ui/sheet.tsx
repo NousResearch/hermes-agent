@@ -426,6 +426,27 @@ function StaticSheetContent({
   )
 }
 
+function sameFields<T extends object>(a: T, b: T): boolean {
+  const keys = Object.keys(a) as (keyof T)[]
+
+  return keys.length === Object.keys(b).length && keys.every(key => Object.is(a[key], b[key]))
+}
+
+/** What a right-side sheet's body shows: the live payload while open, then the last one until the exit
+ *  animation ends, so the body stays filled while the panel slides away. Pass the live payload (null when
+ *  closed) and give `release` to `SheetContent`'s `onExitComplete`. */
+function useSheetExitPayload<T extends object>(live: T | null): { payload: T | null; release: () => void } {
+  const [retained, setRetained] = React.useState<T | null>(null)
+
+  if (live !== null && (retained === null || !sameFields(retained, live))) {
+    setRetained(live)
+  }
+
+  const release = React.useCallback(() => setRetained(null), [])
+
+  return { payload: live ?? retained, release }
+}
+
 function SheetContent({ onExitComplete, side = 'right', ...props }: SheetContentProps) {
   const attrs = props as Record<string, unknown>
   const isSidebar = attrs['data-sidebar'] !== undefined || attrs['data-slot'] === 'sidebar'
@@ -477,5 +498,6 @@ export {
   SheetFooter,
   SheetHeader,
   SheetTitle,
-  SheetTrigger
+  SheetTrigger,
+  useSheetExitPayload
 }

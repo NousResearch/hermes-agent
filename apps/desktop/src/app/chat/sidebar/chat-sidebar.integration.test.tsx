@@ -20,9 +20,10 @@ import {
 } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, setShowAllProfiles } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
-import { $projectTree } from '@/store/projects'
+import { $projectTree, refreshProjects, refreshProjectTree } from '@/store/projects'
 import {
   $currentCwd,
+  $gatewayState,
   $messagingSessions,
   $messagingTruncated,
   $selectedStoredSessionId,
@@ -40,6 +41,13 @@ import { type AppView, ROUTES_AREA, SIDEBAR_NAV_AREA } from '../../routes'
 import { $gatewayGroupCollapsed } from './gateway-group-preferences'
 
 import { ChatSidebar } from './index'
+
+// The warm-up test below observes the two project loads; every other test keeps the real atoms.
+vi.mock(import('@/store/projects'), async importOriginal => ({
+  ...(await importOriginal()),
+  refreshProjects: vi.fn(async () => {}),
+  refreshProjectTree: vi.fn(async () => {})
+}))
 
 const noop = () => {}
 
@@ -336,6 +344,37 @@ describe('ChatSidebar project entry', () => {
     renderSidebar('/', 'chat')
 
     expect($currentCwd.get()).toBe(project.path)
+  })
+})
+
+// A gateway/profile switch wipes the cached project list and tree. The flat view has no grouped-view
+// effect to repopulate them, so its background warm-up must reload both, not only the tree.
+describe('ChatSidebar project cache warm-up', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.mocked(refreshProjects).mockClear()
+    vi.mocked(refreshProjectTree).mockClear()
+    setSidebarAgentsGrouped(false)
+    $gatewayState.set('open')
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    $gatewayState.set('idle')
+  })
+
+  it('reloads the project list with the tree in the flat view', () => {
+    renderSidebar('/', 'chat')
+
+    expect(refreshProjects).not.toHaveBeenCalled()
+
+    act(() => {
+      vi.advanceTimersByTime(5_000)
+    })
+
+    expect(refreshProjects).toHaveBeenCalledTimes(1)
+    expect(refreshProjectTree).toHaveBeenCalledTimes(1)
   })
 })
 

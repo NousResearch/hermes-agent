@@ -11,6 +11,7 @@ import { resetLiveSync } from '@/store/live-sync'
 import { resetPendingOnboardingDecision } from '@/store/onboarding-run'
 import { invalidateProfileListFetches } from '@/store/profile'
 import { exitProjectScope } from '@/store/project-scope'
+import { resetProjectsForGatewaySwitch } from '@/store/projects'
 import { clearLiveReactionOverlays } from '@/store/reactions-local'
 import { $seenGroupRooms } from '@/store/seen-group-rooms'
 import {
@@ -304,6 +305,9 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // fail the unique-match lookup that shows "Show earlier".
   clearTranscriptTails()
   clearTranscriptTailPaging()
+  // The cached project list/tree belong to the outgoing backend's projects.db (see
+  // resetProjectsForGatewaySwitch); the drill-in scope was already left by exitProjectScope() above.
+  resetProjectsForGatewaySwitch()
 
   // Narrowed: account/marketplace/onboarding caches are global, not gateway-
   // scoped, so a mode swap must not refetch them.

@@ -427,6 +427,21 @@ function applyPayload(payload: ProjectsPayload): void {
   $activeProjectId.set(payload.active_id ?? null)
 }
 
+// Projects are per-profile: each gateway serves its own projects.db, so the cached list, tree, active
+// pointer and the RPC capability verdict all belong to the outgoing backend. Left in place, the sidebar
+// paints the previous profile's projects until the next refresh answers (and keeps them when it does
+// not). The drill-in scope is left beside this, in wipeSessionListsForGatewaySwitch. Tombstones are
+// pruned by the next tree refresh, and the scan flag follows the gateway ($gateway subscription), so
+// neither is reset here.
+export function resetProjectsForGatewaySwitch(): void {
+  $projects.set([])
+  $activeProjectId.set(null)
+  $projectTree.set([])
+  $projectTreeLoading.set(false)
+  projectTreeConnectionId = null
+  $projectsRpcAvailable.set(null)
+}
+
 let projectsRefreshGeneration = 0
 
 // Pull the full project list + active pointer. Best-effort: a failure (gateway

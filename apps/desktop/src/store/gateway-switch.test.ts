@@ -4,6 +4,13 @@ import { $apiRequestScope, setApiRequestConnection } from '@/api/client'
 import { $sessionsLimit, resetSessionsLimit, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import {
+  $activeProjectId,
+  $projects,
+  $projectsRpcAvailable,
+  $projectTree,
+  $projectTreeLoading
+} from '@/store/projects'
+import {
   $activeSessionId,
   $cronSessions,
   $currentBranch,
@@ -84,6 +91,11 @@ describe('wipeSessionListsForGatewaySwitch', () => {
     setSessionsLoading(false)
     setFreshDraftReady(false)
     $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE * 3)
+    $projects.set([{ id: 'p_old', label: 'old', repos: [] } as never])
+    $projectTree.set([{ id: 'p_old', label: 'old', repos: [], sessionCount: 0 } as never])
+    $activeProjectId.set('p_old')
+    $projectTreeLoading.set(true)
+    $projectsRpcAvailable.set(false)
   })
 
   afterEach(() => {
@@ -131,6 +143,16 @@ describe('wipeSessionListsForGatewaySwitch', () => {
 
     expect($currentCwd.get()).toBe('')
     expect($currentBranch.get()).toBe('')
+  })
+
+  it("drops the outgoing backend's cached projects so the next profile never paints them", () => {
+    wipeSessionListsForGatewaySwitch()
+
+    expect($projects.get()).toEqual([])
+    expect($projectTree.get()).toEqual([])
+    expect($activeProjectId.get()).toBeNull()
+    expect($projectTreeLoading.get()).toBe(false)
+    expect($projectsRpcAvailable.get()).toBeNull()
   })
 
   it("leaves the outgoing backend's project scope so the next draft cannot start in it (#54990)", () => {

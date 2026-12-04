@@ -58,12 +58,13 @@ import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
 import { useIsDefaultAgent } from './default-agent'
 import { AgentHistory } from './history'
+import type { AgentSettingsLabels } from './labels'
 import { agentMachine, rememberViewedAgent } from './landing'
 import { AgentOverviewActions } from './overview-actions'
 import { agentOverviewQueries } from './overview-queries'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import { agentCapabilityCounts } from './settings-counts'
-import { AgentSettingsEditor, type AgentSettingsLabels, useAgentSettingsLabels } from './settings-editor'
+import { AgentSettingsEditor, useAgentSettingsLabels } from './settings-editor'
 import {
   agentConnectorsHref,
   type AgentSettingsSection,

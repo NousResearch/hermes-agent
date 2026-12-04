@@ -182,6 +182,36 @@ def test_scoped_onepassword_credential_counts_only_when_the_source_is_enabled(
 
 
 class TestProfileScopedMessagingReads:
+    @pytest.mark.parametrize("is_password", [True, False])
+    def test_option_fields_only_expose_nonsecret_values(self, is_password):
+        from hermes_cli.web_routers.messaging import _messaging_platform_payload
+
+        saved_value = "saved-dropdown-value-not-in-options"
+        platform = _messaging_platform_payload(
+            {
+                "id": "test_options",
+                "name": "Test options",
+                "description": "",
+                "docs_url": "",
+                "env_vars": ("TEST_OPTION",),
+                "required_env": ("TEST_OPTION",),
+                "env_info": {"TEST_OPTION": {
+                    "password": is_password,
+                    "options": [{"value": "choice", "label": "Choice"}],
+                }},
+            },
+            {"TEST_OPTION": saved_value},
+            runtime=None,
+            scoped=True,
+        )
+
+        field = _env_field(platform, "TEST_OPTION")
+        assert field["is_set"] is True
+        assert field["is_password"] is is_password
+        assert field["value"] == (None if is_password else saved_value)
+        if is_password:
+            assert saved_value not in str(platform)
+
     def test_scoped_read_does_not_show_root_credentials(
         self, client, isolated_profiles
     ):

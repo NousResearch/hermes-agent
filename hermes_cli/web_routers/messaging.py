@@ -347,7 +347,7 @@ def _messaging_platform_payload(
         env_vars.append({
             "key": key, "required": key in entry["required_env"], "is_set": bool(value) or key in source_keys,
             "redacted_value": redacted_credential_preview(value),
-            "value": value if (info.get("options") or info["is_list"]) else None,
+            "value": value if not info["is_password"] and (info.get("options") or info["is_list"]) else None,
             **info,
         })
 

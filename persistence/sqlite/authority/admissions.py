@@ -198,6 +198,10 @@ class SQLiteAdmissionRepository:
                                                      generation=generation)
         return None if found is None else AdmissionResult(record=_record(found[0]), result=found[1])
 
+    def settled_result_text(self, *, admission_id: str) -> str | None:
+        with refused():
+            return owner.settled_result_text(self._store.holder(), admission_id=admission_id)
+
     def retired_replay(self, *, epoch: int, principal_id: str, session_id: str, request_id: str,
                        payload: Mapping[str, Any],
                        intent: Literal["queue", "steer", "redirect"] = "queue") -> AdmissionRecord | None:

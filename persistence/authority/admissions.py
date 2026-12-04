@@ -355,6 +355,11 @@ class AdmissionRepository(Protocol):
         """The row and its stored result. Without ``epoch``: the row (``not_found``), ``None`` unless it is terminal with a stored result. With ``epoch`` and ``generation``: epoch, the row (``not_found``), its owner (``stale_generation``); a row not terminal answers with result ``None``; a terminal row without a stored result refuses ``storage_unavailable``."""
         ...
 
+    def settled_result_text(self, *, admission_id: str) -> str | None:
+        """The final response of a terminal admission, without decoding the stored result. ``None`` when the row is
+        not terminal or has no stored result; a present result with an empty reply answers ``''``."""
+        ...
+
     def retired_replay(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue') -> AdmissionRecord | None:
         """``None`` for a live target; on a retired target the tombstone of the exact retry, ``not_found`` for an unseen identity, ``admission_conflict`` with :data:`ADMITTED_REQUEST_CONFLICT` for another digest."""
         ...

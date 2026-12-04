@@ -202,6 +202,9 @@ class HostedRoomService:
         # Stop and approvals under that one lock, as before rooms had their own.
         self._approval_stop_lock: Any = None
         self._pending_actions: dict[tuple[str, str], dict[str, Any]] = {}
+        # Number of terminal task rows last published. A new terminal task changes this count even when the
+        # driver settles it without appending a room-log event, so the cursor alone is not a safe gate.
+        self._published_terminal_count: dict[tuple[str, int], int] = {}
         # Guards the two maps a status read projects (pending actions, peer-route status). A leaf
         # lock: nothing is called while holding it, so Desktop's room status never waits behind a
         # room's preparation, which holds ``_policy_lock`` across its log and checkpoint work.
@@ -777,14 +780,21 @@ class HostedRoomService:
         with self._policy_lock:
             room = self._room(binding.room_id)
             snapshot = self._policy_snapshot(room)  # sync() side effect feeds the publish below
-            try:
-                changed = self._publish_terminal_tasks(room)
-            except EventCursorConflictError:
-                # Rebuild publication next poll; the settled task is never readmitted.
-                return
-            if changed:
-                room = self._room(binding.room_id)
-                snapshot = self._policy_snapshot(room)
+            publish_key = (binding.room_id, _authority(room)[1])
+            counts, _ = driver.room_task_summary(
+                self.store, placement=self.placement, room_id=binding.room_id, statuses=())
+            terminal_count = sum(int(counts.get(status, 0)) for status in _TERMINAL_STATUSES)
+            changed = False
+            if self._published_terminal_count.get(publish_key) != terminal_count:
+                try:
+                    changed = self._publish_terminal_tasks(room)
+                except EventCursorConflictError:
+                    # Rebuild publication next poll; the settled task is never readmitted.
+                    return
+                if changed:
+                    room = self._room(binding.room_id)
+                    snapshot = self._policy_snapshot(room)
+                self._published_terminal_count[publish_key] = terminal_count
             self.policy_checkpoint.compact_completed(room_id=binding.room_id)
             driver.prune_published_terminal_tasks(
                 self.store, placement=self.placement, room_id=binding.room_id, clock=self.runtime.clock)

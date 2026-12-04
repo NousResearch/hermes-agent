@@ -250,6 +250,21 @@ def admission_result(holder, admission_id):
         return (_row(row), load_result(saved[0])) if saved else None
 
 
+def settled_result_text(holder, admission_id):
+    """Just the reply of a terminal admission, read with ``json_extract`` instead of decoding the full result.
+    Hosted-room `info`/`history` polls call this once per terminal row and only need that reply."""
+    with holder._read_ctx() as conn:
+        row = _admission(conn, admission_id)
+        if row['status'] != 'terminal':
+            return None
+        saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
+                             (RESULT_PREFIX + admission_id,)).fetchone()
+        if saved is None:
+            return None
+        reply = conn.execute("SELECT json_extract(?, '$.result.final_response')", (saved[0],)).fetchone()[0]
+        return '' if reply is None else str(reply)
+
+
 def match_admissions(holder, *, request_id=None, admission_id=None, principal_id=None, session_id=None,
                      include_retired=False):
     """Live rows matching every given filter in ``seq`` order, then (``include_retired`` with a request id) the

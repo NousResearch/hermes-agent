@@ -99,6 +99,17 @@ class AdmissionReadsMixin:
             raise AuthorityRefusal("storage_unavailable")
         return AdmissionResult(record=rows.record(row), result=load_result(json.dumps(saved)))
 
+    def settled_result_text(self, *, admission_id: str) -> str | None:
+        authority = self._committed()
+        row = rows.admission(authority, admission_id)
+        saved = authority["meta"].get(rows._result_key(row["admission_id"]))
+        if row["status"] != "terminal" or saved is None:
+            return None
+        result = load_result(json.dumps(saved))
+        value = result.get("result") if isinstance(result, dict) else None
+        text = value.get("final_response") if isinstance(value, dict) else None
+        return "" if text is None else str(text)
+
     def pending_targets(self, *, statuses: frozenset[str], principal_id: str | None = None) -> frozenset[str]:
         return frozenset(r["target_session_id"] for r in self._committed()["admissions"].values()
                          if r["status"] in statuses and (principal_id is None or r["principal_id"] == principal_id))

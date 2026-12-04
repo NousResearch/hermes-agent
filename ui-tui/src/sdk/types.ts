@@ -7,6 +7,8 @@ import type { Theme } from '../theme.js'
 export interface WidgetInput {
   ch: string
   key: Key
+  /** Ink's bracketed-paste flag, forwarded as-is: `true` when `ch` arrived as one paste. */
+  isPasted?: boolean
 }
 
 export interface WidgetRenderCtx<S> {

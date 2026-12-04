@@ -1,18 +1,20 @@
-"""Windows site-package ``.hpkg`` zipimport packing (piloted on ``lark_oapi``).
+"""Site-package ``.hpkg`` zipimport packing for Windows MSIX and macOS ZIP/DMG bundles.
 
 Packs an eligible pure-Python site-packages tree + its baked unchecked-hash
 bytecode (placed in zipimport's legacy adjacent ``<module>.pyc`` layout) + its
 ``.dist-info`` metadata into a deterministic ``ZIP_STORED`` ``<pkg>.hpkg``
 archive, loaded via a build-generated relative plain-path ``_hermes_hpkg.pth``
-(processed by ``site.addsitedir()`` in ``launcher_wrapper.py`` and
-``pm/_venv_entry.py``).
+(processed by ``site.addsitedir()`` in ``launcher_wrapper.py``, POSIX
+launchers, and ``pm/_venv_entry.py``).
 
-Because ``.hpkg`` is not on MakeAppx's pre-compressed skip list, MakeAppx
-DEFLATE-compresses each 64 KiB block natively while collapsing 21,463 loose
-``lark_oapi`` files into one MSIX entry.
+Because ``.hpkg`` is ``ZIP_STORED`` under a non-excluded extension, MakeAppx
+DEFLATE-compresses each 64 KiB MSIX block natively and macOS update ZIP/DMG
+packaging compresses each archive in one stream while collapsing tens of
+thousands of loose SDK files into single bundle entries.
 """
 from __future__ import annotations
 
+import csv
 import os
 import re
 import shutil
@@ -31,6 +33,14 @@ HPKG_PILOT_PACKAGES: tuple[str, ...] = (
     "mistralai",
     "elevenlabs",
     "cdp_use",
+    "slack_bolt",
+    "daytona_api_client",
+    "daytona_api_client_async",
+    "daytona_toolbox_api_client",
+    "daytona_toolbox_api_client_async",
+    "openpyxl",
+    "oauthlib",
+    "python_socks",
 )
 HPKG_PTH_NAME = "_hermes_hpkg.pth"
 _DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
@@ -41,6 +51,15 @@ _PASSIVE_PACKAGE_FILENAMES = frozenset({"py.typed", ".keep"})
 _PASSIVE_PACKAGE_SUFFIXES = frozenset({".md"})
 
 
+def hpkg_enabled_for_target(target: str) -> bool:
+    """True on targets whose package format benefits from ``.hpkg`` packing (Windows and macOS).
+
+    Linux AppImage SquashFS already solid-compresses loose files and deduplicates ``uv-cache``
+    into ``site-packages`` via symlinks, so packing there increases SquashFS size.
+    """
+    return target.startswith(("win32-", "darwin-"))
+
+
 def _is_passive_package_file(candidate: Path) -> bool:
     return candidate.name in _PASSIVE_PACKAGE_FILENAMES or candidate.suffix.lower() in _PASSIVE_PACKAGE_SUFFIXES
 
@@ -49,25 +68,56 @@ def _normalize_dist_name(name: str) -> str:
     return re.sub(r"[-_.]+", "_", name).lower()
 
 
+def _record_top_levels(dist_info: Path) -> set[str] | None:
+    record = dist_info / "RECORD"
+    if not record.is_file():
+        return None
+    tops: set[str] = set()
+    for row in csv.reader(record.read_text(encoding="utf-8-sig").splitlines()):
+        if not row or not row[0]:
+            continue
+        rel = row[0].replace("\\", "/")
+        top = rel.split("/", 1)[0]
+        if top in ("", ".", "..", dist_info.name):
+            continue
+        tops.add(top)
+    return tops
+
+
 def _find_matching_dist_info(site_packages: Path, package_name: str) -> Path:
     """Locate the sole ``.dist-info`` directory owning *package_name*."""
     target = _normalize_dist_name(package_name)
+    dist_infos: list[Path] = []
     matches: list[Path] = []
     for entry in sorted(site_packages.iterdir()):
         if not entry.is_dir() or not entry.name.endswith(".dist-info"):
             continue
+        dist_infos.append(entry)
         dist_stem = entry.name[:-len(".dist-info")]
         dist_name = dist_stem.rsplit("-", 1)[0] if "-" in dist_stem else dist_stem
         if _normalize_dist_name(dist_name) == target:
             matches.append(entry)
     if len(matches) != 1:
         raise ValueError(f"expected exactly one .dist-info for {package_name}, found {[m.name for m in matches]}")
-    top_level = matches[0] / "top_level.txt"
+    matched = matches[0]
+    top_level = matched / "top_level.txt"
     if top_level.is_file():
         tops = [line.strip() for line in top_level.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
         if tops and tops != [package_name]:
-            raise ValueError(f"dist-info {matches[0].name} owns multiple top-level packages: {tops}")
-    return matches[0]
+            raise ValueError(f"dist-info {matched.name} owns multiple top-level packages: {tops}")
+    record_tops = _record_top_levels(matched)
+    if record_tops is not None and record_tops != {package_name}:
+        raise ValueError(f"dist-info {matched.name} owns unexpected top-level entries in RECORD: {sorted(record_tops)}")
+    shared_with = [
+        other.name
+        for other in dist_infos
+        if other != matched and package_name in (_record_top_levels(other) or ())
+    ]
+    if shared_with:
+        raise ValueError(
+            f"package {package_name} is shared by multiple distributions: {[matched.name, *shared_with]}"
+        )
+    return matched
 
 
 def _cached_pyc_for_source(py_file: Path) -> Path:
@@ -150,6 +200,9 @@ def _write_deterministic_hpkg(archive_path: Path, members: list[tuple[str, Path]
                 info.external_attr = 0o644 << 16
                 with src.open("rb") as handle, zf.open(info, "w") as out:
                     shutil.copyfileobj(handle, out, length=1024 * 1024)
+        # mkstemp creates 0o600 on POSIX; shared /Applications installs need 0o644 and ShipIt needs owner-write.
+        if os.name != "nt":
+            os.chmod(staging_path, 0o644)
         os.replace(staging_path, archive_path)
     finally:
         staging_path.unlink(missing_ok=True)
@@ -165,6 +218,8 @@ def _update_hpkg_pth(site_packages: Path, archive_name: str) -> Path:
     if archive_name not in existing:
         existing.append(archive_name)
     pth.write_text("\n".join(sorted(existing)) + "\n", encoding="utf-8")
+    if os.name != "nt":
+        os.chmod(pth, 0o644)
     return pth
 
 
@@ -306,7 +361,7 @@ def pack_site_package_hpkg(site_packages: Path, package_name: str, python: Path)
 
 
 def pack_pilot_site_packages(site_packages: Path, python: Path) -> list[dict]:
-    """Pack the Windows ``.hpkg`` pilot packages (currently ``lark_oapi`` only)."""
+    """Pack the audited pure-Python ``.hpkg`` packages present in *site_packages*."""
     packed: list[dict] = []
     for name in HPKG_PILOT_PACKAGES:
         info = pack_site_package_hpkg(site_packages, name, python)

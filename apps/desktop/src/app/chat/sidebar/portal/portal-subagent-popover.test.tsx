@@ -660,3 +660,52 @@ describe('keyboard scrolling of an overflowing subagent popover (HADESK-308)', (
     }
   })
 })
+
+describe('the full-title tooltip on a truncated subagent task', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('shows the whole task label on a settled hover when the row ellipsizes it', () => {
+    vi.useFakeTimers()
+
+    const goal = "Fix Hunter's two flaky sidebar tests without breaking the drag handle"
+    const longTask = { ...task('sa-0-1468e020', 'running'), goal }
+
+    mountOpenPopover(null, [longTask])
+
+    const row = screen.getByText(goal).closest('.portal-subagent-popover-task') as HTMLElement
+
+    Object.defineProperty(row, 'scrollWidth', { configurable: true, value: 520 })
+    Object.defineProperty(row, 'clientWidth', { configurable: true, value: 180 })
+
+    act(() => {
+      fireEvent.pointerEnter(row)
+      vi.advanceTimersByTime(400)
+    })
+
+    // The popover itself is also a `tooltip` role; the title tip is the extra one.
+    expect(screen.getAllByRole('tooltip').some(tip => tip.textContent?.includes(goal))).toBe(true)
+  })
+
+  it('adds no redundant tip when the task label already fits', () => {
+    vi.useFakeTimers()
+
+    const goal = 'Short goal'
+    const shortTask = { ...task('sa-0-1468e021', 'running'), goal }
+
+    mountOpenPopover(null, [shortTask])
+
+    const row = screen.getByText(goal).closest('.portal-subagent-popover-task') as HTMLElement
+
+    Object.defineProperty(row, 'scrollWidth', { configurable: true, value: 90 })
+    Object.defineProperty(row, 'clientWidth', { configurable: true, value: 90 })
+
+    act(() => {
+      fireEvent.pointerEnter(row)
+      vi.advanceTimersByTime(400)
+    })
+
+    expect(screen.getAllByRole('tooltip')).toHaveLength(1)
+  })
+})

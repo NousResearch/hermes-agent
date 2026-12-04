@@ -339,23 +339,47 @@ function Tip({
  *  is a row's own content (not a control), so the tip should only appear on a
  *  deliberate, lingering hover — a cursor travelling the list must not pop a
  *  trail of titles. */
-const OVERFLOW_TIP_DELAY_MS = 600
+const OVERFLOW_TIP_DELAY_MS = 350
+
+/** Same 2px slack the sidebar marquee uses: sub-pixel rounding can report a 1px
+ *  "overflow" on a title that fully fits. */
+const OVERFLOW_TIP_EPSILON = 2
+
+/** True when the element's rendered content is wider than its content box: the
+ *  same test the title's own ellipsis makes. */
+function isTruncated(el: HTMLElement): boolean {
+  return el.scrollWidth - el.clientWidth > OVERFLOW_TIP_EPSILON
+}
 
 /**
  * A `Tip` that only opens when the trigger's content is actually truncated
- * (its `scrollWidth` exceeds its `clientWidth` at pointerenter). A tooltip that
- * repeats a fully visible label is noise, and Radix's uncontrolled hover-open
- * can't see overflow — so this owns `open` and arms its own timer after
- * measuring. Pointer-only by design: keyboard focus keeps the child's existing
- * a11y affordances (the full text is already in the accessible name).
+ * (its `scrollWidth` exceeds its `clientWidth` when hovered or focused). A
+ * tooltip that repeats a fully visible label is noise, and Radix's uncontrolled
+ * hover-open can't see overflow — so this owns `open` and arms its own timer
+ * after measuring.
+ *
+ * Hover waits {@link OVERFLOW_TIP_DELAY_MS} so a cursor travelling the list
+ * does not flash a trail of titles. Keyboard focus opens immediately: React's
+ * `onFocus` is `focusin` and bubbles, so a title span inside a focusable row
+ * button (or a tab label) shows its full text the moment a sighted keyboard
+ * user lands on the row. The bubble is hoverable (WCAG 1.4.13): the pointer may
+ * move onto it without dismissing it, and Escape still closes it.
  *
  * Measurement happens on the CHILD element (`asChild` puts the trigger props on
- * it), so wrap the element that carries the truncation/overflow styling.
+ * it), so wrap the element that carries the truncation/overflow styling — never
+ * a row button that owns its own `data-state` / drag handlers.
  */
-function OverflowTip({ label, children, delayDuration = OVERFLOW_TIP_DELAY_MS, ...props }: TipProps) {
+function OverflowTip({
+  label,
+  children,
+  delayDuration = OVERFLOW_TIP_DELAY_MS,
+  hoverable = true,
+  ...props
+}: TipProps) {
   const provided = React.useContext(HasTooltipProvider)
   const [open, setOpen] = React.useState(false)
   const timer = React.useRef<number | undefined>(undefined)
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null)
 
   const cancel = React.useCallback(() => {
     if (timer.current !== undefined) {
@@ -368,6 +392,35 @@ function OverflowTip({ label, children, delayDuration = OVERFLOW_TIP_DELAY_MS, .
   // timer into a torn-down tooltip.
   React.useEffect(() => cancel, [cancel])
 
+  // A title span inside a row button (or a tab) cannot see that button's focus:
+  // `focusin` bubbles up, not down. Watch the nearest focusable ancestor and
+  // open the full title immediately for a sighted keyboard user, then close it
+  // when focus leaves. Mouse-driven focus is suppressed by the modality check.
+  React.useEffect(() => {
+    const trigger = triggerRef.current
+    const focusable = trigger?.closest<HTMLElement>('button, [role="button"], [role="tab"], [tabindex]')
+
+    if (!trigger || !focusable || focusable === trigger) {
+      return
+    }
+
+    const onFocus = () => {
+      if (lastInputModality() === 'keyboard' && isTruncated(trigger)) {
+        setOpen(true)
+      }
+    }
+
+    const onBlur = () => setOpen(false)
+
+    focusable.addEventListener('focus', onFocus)
+    focusable.addEventListener('blur', onBlur)
+
+    return () => {
+      focusable.removeEventListener('focus', onFocus)
+      focusable.removeEventListener('blur', onBlur)
+    }
+  }, [])
+
   if (!label) {
     return <>{children}</>
   }
@@ -378,33 +431,53 @@ function OverflowTip({ label, children, delayDuration = OVERFLOW_TIP_DELAY_MS, .
   }
 
   const tip = (
-    // Controlled: only closes are honored from Radix (Escape, pointer-down
-    // grace); opens are ours, gated on the measured overflow below.
-    <Tooltip onOpenChange={next => !next && close()} open={open}>
+    // Controlled: only closes are honored from Radix (Escape, pointer-down,
+    // leaving the grace area); opens are ours, gated on the measured overflow.
+    <Tooltip disableHoverableContent={!hoverable} onOpenChange={next => !next && close()} open={open}>
       <TooltipTrigger
         asChild
+        onBlur={close}
+        onFocus={event => {
+          // Keyboard focus only: a pointer pick that restores focus to the row
+          // must not pop its title tip. `onFocus` is `focusin`, so this fires
+          // when a focusable row button or tab around the label is focused.
+          if (lastInputModality() === 'keyboard' && isTruncated(event.currentTarget)) {
+            cancel()
+            setOpen(true)
+          }
+        }}
         // Clicking the row means the user is acting on it, not reading the tip.
         onPointerDown={close}
         onPointerEnter={event => {
-          const el = event.currentTarget
-
           cancel()
 
-          // Same 2px slack the sidebar marquee uses: sub-pixel rounding can
-          // report a 1px "overflow" on a title that fully fits.
-          if (el.scrollWidth - el.clientWidth > 2) {
+          if (isTruncated(event.currentTarget)) {
             timer.current = window.setTimeout(() => setOpen(true), delayDuration)
           }
         }}
-        onPointerLeave={close}
+        // Leaving before the delay cancels the pending open. Once open, Radix's
+        // own hoverable grace area decides whether the pointer reached the
+        // bubble; forcing a close here would make the tip un-hoverable.
+        onPointerLeave={cancel}
+        ref={triggerRef}
       >
         {children}
       </TooltipTrigger>
-      <TooltipContent {...props}>{label}</TooltipContent>
+      <TooltipContent {...props} className={cn(props.className, hoverable && 'pointer-events-auto')}>
+        {label}
+      </TooltipContent>
     </Tooltip>
   )
 
-  return provided ? tip : <TooltipProvider delayDuration={delayDuration}>{tip}</TooltipProvider>
+  return provided ? (
+    tip
+  ) : (
+    // Rendered in isolation (unit tests, a surface outside the app root): a
+    // private provider keeps Radix's contract without changing the app path.
+    <TooltipProvider delayDuration={delayDuration} disableHoverableContent={!hoverable}>
+      {tip}
+    </TooltipProvider>
+  )
 }
 
 /** The app's single tooltip provider. Mounted once at the root so every

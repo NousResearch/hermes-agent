@@ -316,7 +316,7 @@ function SettingRow({
   onClick: () => void
 }) {
   return (
-    <RowButton className="agent-overview-row" onClick={onClick}>
+    <RowButton className="agent-overview-row portal-row-bleed-hover" onClick={onClick}>
       <span className="min-w-0 flex-1">
         <span className="block truncate">{title}</span>
         {subtitle && (
@@ -712,7 +712,7 @@ function AgentInstructions({ content, loading, path, status, onOpen }: AgentInst
 
   return (
     <Section onOpen={onOpen} title={c.instructions}>
-      <button className="agent-instructions-preview" onClick={onOpen} type="button">
+      <button className="agent-instructions-preview portal-row-bleed-hover" onClick={onOpen} type="button">
         {loading ? (
           // The preview clamps to three lines; hold all three while SOUL.md loads.
           <p aria-hidden className="agent-instructions-skeleton">

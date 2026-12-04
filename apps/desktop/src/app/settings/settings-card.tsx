@@ -80,7 +80,7 @@ interface SettingsAddRowProps extends Omit<ComponentProps<'button'>, 'className'
 /** The last row of a list card (856:5142 "+ Add connection"): a full-width quiet button. */
 export function SettingsAddRow({ children, icon = 'add', ...props }: SettingsAddRowProps) {
   return (
-    <button className="global-settings-add-row" type="button" {...props}>
+    <button className="global-settings-add-row portal-row-bleed-hover" type="button" {...props}>
       <Codicon aria-hidden name={icon} />
       <span className="global-settings-add-label">{children}</span>
     </button>
@@ -152,7 +152,7 @@ interface SettingsLinkRowProps {
 /** A list card row that opens something (a blueprint, a sub-page): label, help line, chevron. */
 export function SettingsLinkRow({ description, meta, onClick, title }: SettingsLinkRowProps) {
   return (
-    <button className="global-settings-link-row" onClick={onClick} type="button">
+    <button className="global-settings-link-row portal-row-bleed-hover" onClick={onClick} type="button">
       <span className="global-settings-link-row-text">
         <span className="global-settings-link-row-title">{title}</span>
         {description && <span className="global-settings-link-row-description">{description}</span>}

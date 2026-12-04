@@ -78,7 +78,7 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
                 return (
                   <button
                     aria-current={sameRoutine(job, shown && refOf(shown)) ? 'page' : undefined}
-                    className="routines-row"
+                    className="routines-row portal-row-bleed-hover"
                     key={routineKey(job)}
                     onClick={() => selectRoutine(refOf(job))}
                     type="button"

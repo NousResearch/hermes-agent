@@ -659,10 +659,13 @@ def _is_auth_error(exc: BaseException) -> bool:
     return getattr(exc.response, "status_code", None) == 401 if isinstance(exc, http_types) else True
 
 
+# The two "Bad Request" spellings are the TS SDK's 400 answers to a session a restarted server no longer
+# knows (README session example) or never initialized (its transport).
 _SESSION_EXPIRED_MARKERS: tuple = (
     "invalid or expired session", "expired session", "session expired", "session not found",
     "unknown session", "session terminated", "closedresourceerror", "closed resource",
-    "transport is closed", "connection closed", "broken pipe", "end of file")
+    "transport is closed", "connection closed", "broken pipe", "end of file",
+    "no valid session id provided", "bad request: server not initialized")
 
 
 def _is_session_expired_error(exc: BaseException) -> bool:

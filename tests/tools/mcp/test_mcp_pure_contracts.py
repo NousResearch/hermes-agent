@@ -13,6 +13,7 @@ from tools.mcp.errors import (
     InvalidMcpUrlError,
     McpCredentialsRejectedError,
     _classify_mcp_failure,
+    _is_session_expired_error,
     _resolve_identity_header,
     _validate_remote_mcp_url,
     liveness_for,
@@ -249,3 +250,16 @@ def test_http_error_classification_node_abi_and_liveness_contracts(tmp_path) -> 
     assert sj.kind == "server_json"
     with pytest.raises(ValueError, match="unknown liveness kind"):
         parse_liveness({"kind": "unknown_kind"})
+
+
+@pytest.mark.parametrize(("message", "expired"), [
+    ("Bad Request: No valid session ID provided", True),  # TS SDK README session example, after a restart
+    ("Bad Request: Server not initialized", True),  # TS SDK transport, restarted with no initialize
+    ("Bad Request: Invalid params", False),  # an ordinary 400 is not a lost session
+])
+def test_ts_sdk_session_gate_400_reads_as_session_expiry(message: str, expired: bool) -> None:
+    """A restarted TS-SDK server answers the old session id with a 400 JSON-RPC error, raised as the SDK's
+    MCPError; without a reconnect every later call to that server fails the same way."""
+    from mcp.shared.exceptions import MCPError
+
+    assert _is_session_expired_error(MCPError(-32000, message)) is expired

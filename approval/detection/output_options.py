@@ -1,0 +1,136 @@
+"""Argv grammar for utilities that write a file or unpack into a directory named by an option.
+
+`curl -o F URL`, `wget -O F URL`, `sort -o F x`, `tar -x -C D`, `unzip -d D z.zip` and
+`uniq in F` replace or populate their target exactly like `cmd > F` does, so the approval
+detector gates them on the same sensitive targets as the redirect rule (arXiv:2611.29546,
+"ParseGap": every studied coding-agent checker missed these utility-mediated writes).
+
+This module only reads argv: :func:`output_operands` walks one command's already-tokenized
+arguments with each tool's option arity (`sort -to F` is `-t o` plus an INPUT file, `curl -sSLo F`
+is a glued cluster ending in `-o`) and returns the paths it would write. Matching those paths
+against the sensitive-target set lives with the other write rules in
+:mod:`approval.detection.patterns`.
+"""
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class _Grammar:
+    # Short option letter -> True when its value is a DIRECTORY the tool writes into, False for a file.
+    out_short: dict = field(default_factory=dict)
+    out_long: dict = field(default_factory=dict)
+    # Other short/long options that consume a value (so their value is never read as a flag or operand).
+    short_value: frozenset = frozenset()
+    long_value: frozenset = frozenset()
+    # 0-based index among positional operands that names the output file (`uniq IN OUT`).
+    out_positional: int | None = None
+    # tar's traditional bundled first word (`tar xzf a.tgz -C dir`): letters without a leading dash.
+    bundled_first_word: bool = False
+
+
+_GRAMMARS = {
+    "curl": _Grammar(
+        out_short={"o": False, "D": False, "c": False},
+        out_long={"--output": False, "--dump-header": False, "--cookie-jar": False, "--output-dir": True,
+                  "--trace": False, "--trace-ascii": False, "--stderr": False, "--libcurl": False},
+        short_value=frozenset("AbCdeEFHKmPQrTuUwxXyYzt"),
+        long_value=frozenset({"--header", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--form",
+                              "--user-agent", "--user", "--request", "--url", "--cookie", "--config", "--referer",
+                              "--upload-file", "--max-time", "--connect-timeout", "--proxy", "--retry", "--range",
+                              "--write-out", "--json", "--cert", "--key", "--cacert", "--resolve"}),
+    ),
+    "wget": _Grammar(
+        out_short={"O": False, "o": False, "a": False, "P": True},
+        out_long={"--output-document": False, "--output-file": False, "--append-output": False,
+                  "--directory-prefix": True},
+        short_value=frozenset("iBetTwQUlARDIX"),
+        long_value=frozenset({"--input-file", "--header", "--user-agent", "--tries", "--timeout", "--wait",
+                              "--level", "--accept", "--reject", "--domains", "--execute", "--user",
+                              "--password", "--post-data", "--post-file", "--body-data", "--method"}),
+    ),
+    "sort": _Grammar(
+        out_short={"o": False},
+        out_long={"--output": False},
+        short_value=frozenset("tkST"),
+        long_value=frozenset({"--field-separator", "--key", "--buffer-size", "--temporary-directory",
+                              "--files0-from", "--parallel", "--batch-size", "--compress-program",
+                              "--random-source", "--sort"}),
+    ),
+    "tar": _Grammar(
+        out_short={"C": True},
+        out_long={"--directory": True},
+        short_value=frozenset("fbTXgKNVHI"),
+        long_value=frozenset({"--file", "--files-from", "--exclude-from", "--listed-incremental",
+                              "--starting-file", "--newer", "--label", "--format", "--use-compress-program"}),
+        bundled_first_word=True,
+    ),
+    "unzip": _Grammar(out_short={"d": True}, short_value=frozenset("P")),
+    "uniq": _Grammar(
+        short_value=frozenset("fsw"),
+        long_value=frozenset({"--skip-fields", "--skip-chars", "--check-chars"}),
+        out_positional=1,
+    ),
+}
+
+OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS)
+
+
+def _short_cluster(grammar: _Grammar, cluster: str, args: list[str], i: int, found: list) -> int:
+    """Read one `-abc` cluster starting at args[i]; return the index of the next unread word."""
+    for pos, letter in enumerate(cluster):
+        if letter in grammar.out_short or letter in grammar.short_value:
+            value = cluster[pos + 1:]
+            if not value and i + 1 < len(args):
+                i += 1
+                value = args[i]
+            if letter in grammar.out_short and value:
+                found.append((value, grammar.out_short[letter]))
+            break
+    return i + 1
+
+
+def output_operands(tool: str, args: list[str]) -> list[tuple[str, bool]]:
+    """Return ``(path, is_directory)`` for every path *tool* would write, given its argv after the name."""
+    grammar = _GRAMMARS.get(tool)
+    if grammar is None:
+        return []
+    found: list[tuple[str, bool]] = []
+    positionals = 0
+    i = 0
+    if grammar.bundled_first_word and args and args[0] and not args[0].startswith("-"):
+        # `tar xzf a.tgz -C d`: each value-taking letter consumes the following words in order.
+        values = iter(args[1:])
+        consumed = 0
+        for letter in args[0]:
+            if letter in grammar.out_short or letter in grammar.short_value:
+                value = next(values, None)
+                consumed += 1
+                if value is not None and letter in grammar.out_short:
+                    found.append((value, grammar.out_short[letter]))
+        i = 1 + consumed
+    options = True
+    while i < len(args):
+        word = args[i]
+        if options and word == "--":
+            options = False
+            i += 1
+            continue
+        if options and word.startswith("--"):
+            name, eq, value = word.partition("=")
+            takes = name in grammar.out_long or name in grammar.long_value
+            if takes and not eq and i + 1 < len(args):
+                i += 1
+                value = args[i]
+            if name in grammar.out_long and value:
+                found.append((value, grammar.out_long[name]))
+            i += 1
+            continue
+        if options and word.startswith("-") and len(word) > 1:
+            i = _short_cluster(grammar, word[1:], args, i, found)
+            continue
+        if grammar.out_positional is not None and positionals == grammar.out_positional:
+            found.append((word, False))
+        positionals += 1
+        i += 1
+    return found

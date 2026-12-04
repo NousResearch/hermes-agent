@@ -209,6 +209,8 @@ export interface SidebarSessionSlice {
    *  stamp only the slice that actually failed, so a cron I/O error cannot
    *  carry-forward recents. */
   errors?: Array<{ profile: string; error: string }>
+  /** Saved gateways this slice holds no rows from (see `PaginatedSessions.uncovered_connections`). */
+  uncovered_connections?: string[]
 }
 
 /** Which profiles filled their per-profile window in a returned page. The

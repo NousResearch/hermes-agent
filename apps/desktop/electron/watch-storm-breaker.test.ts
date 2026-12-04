@@ -1,13 +1,16 @@
 /**
- * Rate breaker for raw fs.watch handles (#118974): a win32 event storm must
- * close the watcher and fall back to a slow snapshot poll.
+ * Platform-safe watcher wrapper (#118974): darwin polls asynchronously to avoid
+ * libuv's synchronous uv__fsevents_close semaphore wait; win32 trips to polling
+ * on an event storm; linux forwards raw fs.watch events directly.
  */
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import {
+  DARWIN_WATCH_POLL_MS,
   guardedWatch,
   type GuardedWatchOptions,
+  prefersPollingWatch,
   stormBreakerArmed,
   WATCH_STORM_MAX_EVENTS,
   WATCH_STORM_POLL_MS,
@@ -72,10 +75,14 @@ describe('guardedWatch', () => {
     vi.useRealTimers()
   })
 
-  test('arms only on win32', () => {
+  test('arms only on win32 and prefers polling only on darwin', () => {
     expect(stormBreakerArmed('win32')).toBe(true)
     expect(stormBreakerArmed('darwin')).toBe(false)
     expect(stormBreakerArmed('linux')).toBe(false)
+
+    expect(prefersPollingWatch('darwin')).toBe(true)
+    expect(prefersPollingWatch('win32')).toBe(false)
+    expect(prefersPollingWatch('linux')).toBe(false)
   })
 
   test('forwards events under the threshold and stays on the watcher', () => {
@@ -129,8 +136,8 @@ describe('guardedWatch', () => {
     expect(onPollChange).toHaveBeenCalledTimes(1)
   })
 
-  test('the same storm on other platforms is forwarded untouched', () => {
-    const { fw, guard, onEvent, onTrip } = setup('darwin')
+  test('the same storm on linux is forwarded untouched', () => {
+    const { fw, guard, onEvent, onTrip } = setup('linux')
 
     fw.emit(WATCH_STORM_MAX_EVENTS * 3)
 
@@ -138,6 +145,152 @@ describe('guardedWatch', () => {
     expect(fw.close).not.toHaveBeenCalled()
     expect(onTrip).not.toHaveBeenCalled()
     expect(guard.mode()).toBe('watch')
+  })
+
+  test('darwin starts in poll mode and never creates an fs.watch handle', () => {
+    const watchSpy = vi.fn(() => ({ close: vi.fn() }))
+    let snap = 'v1'
+    const onPollChange = vi.fn()
+    const onTrip = vi.fn()
+
+    const guard = guardedWatch({
+      platform: 'darwin',
+      watch: watchSpy,
+      onEvent: vi.fn(),
+      snapshot: () => snap,
+      onPollChange,
+      onTrip
+    })
+
+    expect(watchSpy).not.toHaveBeenCalled()
+    expect(onTrip).not.toHaveBeenCalled()
+    expect(guard.mode()).toBe('poll')
+
+    vi.advanceTimersByTime(DARWIN_WATCH_POLL_MS * 2)
+    expect(onPollChange).not.toHaveBeenCalled()
+
+    snap = 'v2'
+    vi.advanceTimersByTime(DARWIN_WATCH_POLL_MS)
+    expect(onPollChange).toHaveBeenCalledTimes(1)
+
+    guard.close()
+    guard.close()
+    expect(guard.mode()).toBe('closed')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  test('async snapshot detects changes, treats rejection as null, skips overlapping polls, and ignores post-close resolves', async () => {
+    let snap: string | Error = ''
+    let pendingResolve: ((v: string) => void) | null = null
+    let calls = 0
+    const onPollChange = vi.fn()
+
+    const guard = guardedWatch({
+      platform: 'darwin',
+      watch: vi.fn(() => ({ close: vi.fn() })),
+      onEvent: vi.fn(),
+      pollMs: 500,
+      snapshot: () => {
+        calls += 1
+        if (calls === 3) {
+          return new Promise<string>(resolve => {
+            pendingResolve = resolve
+          })
+        }
+        if (snap instanceof Error) {
+          return Promise.reject(snap)
+        }
+
+        return Promise.resolve(snap)
+      },
+      onPollChange
+    })
+
+    // Flush baseline snapshot (call 1 -> '')
+    await Promise.resolve()
+    expect(calls).toBe(1)
+
+    // Call 2: target vanishes (rejection -> null, distinct from '')
+    snap = new Error('ENOENT')
+    vi.advanceTimersByTime(500)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onPollChange).toHaveBeenCalledTimes(1)
+
+    // Call 3: slow async poll stays in flight across two ticks; call 4 must not overlap
+    vi.advanceTimersByTime(500)
+    expect(calls).toBe(3)
+    vi.advanceTimersByTime(1000)
+    expect(calls).toBe(3)
+
+    // Closing while call 3 is in flight suppresses its late resolution
+    guard.close()
+    ;(pendingResolve as ((v: string) => void) | null)?.('late-value')
+    await Promise.resolve()
+    expect(onPollChange).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  test('win32 trip with an async deferred baseline skips ticks until ready and reconciles once on settle', async () => {
+    let resolveBaseline: ((v: string) => void) | null = null
+    let calls = 0
+    const { fw, guard, onPollChange } = setup('win32', {
+      snapshot: () => {
+        calls += 1
+        if (calls === 1) {
+          return new Promise<string>(resolve => {
+            resolveBaseline = resolve
+          })
+        }
+
+        return Promise.resolve('v2')
+      }
+    })
+
+    fw.emit(WATCH_STORM_MAX_EVENTS + 1)
+    expect(guard.mode()).toBe('poll')
+    expect(calls).toBe(1)
+
+    // Ticks while async baseline is still pending must not overlap
+    vi.advanceTimersByTime(WATCH_STORM_POLL_MS * 2)
+    expect(calls).toBe(1)
+    expect(onPollChange).not.toHaveBeenCalled()
+
+    // Resolving the async baseline emits once so writes during the storm handoff are not absorbed
+    ;(resolveBaseline as ((v: string) => void) | null)?.('v1')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onPollChange).toHaveBeenCalledTimes(1)
+
+    // Subsequent poll sees v2 !== v1 and emits again
+    vi.advanceTimersByTime(WATCH_STORM_POLL_MS)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onPollChange).toHaveBeenCalledTimes(2)
+    guard.close()
+  })
+
+  test('darwin close during a pending async baseline suppresses late resolution', async () => {
+    let resolveBaseline: ((v: string) => void) | null = null
+    const onPollChange = vi.fn()
+    const guard = guardedWatch({
+      platform: 'darwin',
+      watch: vi.fn(() => ({ close: vi.fn() })),
+      onEvent: vi.fn(),
+      pollMs: 500,
+      snapshot: () =>
+        new Promise<string>(resolve => {
+          resolveBaseline = resolve
+        }),
+      onPollChange
+    })
+
+    guard.close()
+    ;(resolveBaseline as ((v: string) => void) | null)?.('v1')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onPollChange).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   test('close() stops the poll and is idempotent', () => {

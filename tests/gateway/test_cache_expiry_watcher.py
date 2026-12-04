@@ -118,7 +118,7 @@ async def test_standalone_gateway_compacts_inside_the_launch_profile_scope(make_
 
     runner._standalone_launch_scope = launch_scope
 
-    async def compress(source, entry, history, request, *, trigger=None):
+    async def compress(source, entry, history, request, *, trigger=None, session_agent=None):
         runner.compacted.append((entry.session_id, trigger, list(scope)))
     runner._run_manual_compression = compress
 
@@ -136,7 +136,7 @@ async def test_a_turn_claim_waits_for_the_compaction_holding_the_claim_gate(make
     live = runner.session_authority.sessions["s1"] = LiveSession(_source(), "k1")
     release, order = asyncio.Event(), []
 
-    async def compress(source, entry, history, request, *, trigger=None):
+    async def compress(source, entry, history, request, *, trigger=None, session_agent=None):
         order.append("summary started")
         await release.wait()
         order.append("summary committed")
@@ -165,7 +165,7 @@ async def test_a_slow_summary_neither_delays_another_chat_nor_holds_up_the_scan(
     runner = make_runner(entries, ["slow", "fast"])
     never = asyncio.Event()
 
-    async def compress(source, entry, history, request, *, trigger=None):
+    async def compress(source, entry, history, request, *, trigger=None, session_agent=None):
         runner.compacted.append(entry.session_id)
         if entry.session_id == "s-slow":
             await never.wait()
@@ -188,7 +188,7 @@ async def test_a_detached_desktop_conversation_without_a_routing_entry_is_compac
     runner = make_runner({}, [key], authority=True)
     runner.session_authority.sessions["s-det"] = LiveSession(_source(detached_route=key), key)
 
-    async def compress(source, entry, history, request, *, trigger=None):
+    async def compress(source, entry, history, request, *, trigger=None, session_agent=None):
         runner.compacted.append((entry.session_key, entry.session_id))
     runner._run_manual_compression = compress
 
@@ -203,7 +203,7 @@ async def test_a_job_queued_behind_a_summary_skips_a_key_that_new_rerouted(make_
     re-routes the key while the job waits for a slot, the new chat is not compacted."""
     runner = make_runner({"k1": _entry("k1", "s-old", _source())}, ["k1"])
 
-    async def compress(source, entry, history, request, *, trigger=None):
+    async def compress(source, entry, history, request, *, trigger=None, session_agent=None):
         runner.compacted.append(entry.session_id)
     runner._run_manual_compression = compress
     runner.session_store.entries["k1"] = _entry("k1", "s-new", _source())  # /new before the slot
@@ -231,7 +231,7 @@ async def test_summary_slots_bound_parallel_work_without_dropping_queued_chats(m
     runner = make_runner(entries, list(entries))
     release = asyncio.Event()
 
-    async def compress(source, entry, history, request, *, trigger=None):
+    async def compress(source, entry, history, request, *, trigger=None, session_agent=None):
         runner.compacted.append(entry.session_id)
         await release.wait()
     runner._run_manual_compression = compress
@@ -314,7 +314,7 @@ async def test_the_edge_watcher_looks_again_before_the_last_keep_alive_runs_out(
         await asyncio.sleep(0)
     monkeypatch.setattr(watchers, "_interruptible_sleep", sleep)
 
-    async def compress(source, entry, history, request, *, trigger=None):
+    async def compress(source, entry, history, request, *, trigger=None, session_agent=None):
         runner.compacted.append(trigger)
         runner._running = False
     runner._run_manual_compression = compress
@@ -329,7 +329,9 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     """The cache edge compacts with no viewer turn running: the frame it publishes must move the
     attached CLI's bar to the compacted size (and cold), priced with the session's own tools, or the
     bar keeps showing the old 481K."""
+    from agent.context_breakdown import context_display_source
     from agent.conversation_compression_manual import estimate_request_tokens
+    from agent.usage_anchor import anchored_context_tokens
     from gateway.session_usage import publish_compacted_context
     from hermes_cli.gateway_agent import GatewayAgent
     from hermes_cli.gateway_connection import GatewayConnection
@@ -359,11 +361,33 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     SessionUsagePayload.model_validate(payload)
     viewer = GatewayAgent(connection=GatewayConnection(connect=None), session_id="local-viewer")
     viewer.context_compressor.last_prompt_tokens, viewer.prompt_cache_warm_until = 481_213, 9e9
+    # The viewer still holds the pre-compaction transcript: an ask, a large tool result, a reply.
+    viewer._session_messages = [
+        {"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "read it"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
+                                                            "function": {"name": "read_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "x" * 120_000},
+        {"role": "assistant", "content": "done"}]
     repaints = []
     viewer.usage_update_callback = lambda: repaints.append(viewer.context_compressor.last_prompt_tokens)
     viewer.apply_session_usage(payload)
     assert viewer.context_compressor.last_prompt_tokens == estimate_request_tokens(own, compacted)
     assert repaints == [estimate_request_tokens(own, compacted)]  # the idle bar redraws with it
+    # What the status bar shows: the frame's figure, marked estimated, never re-derived over the old rows.
+    assert anchored_context_tokens(viewer._session_messages, viewer._turn_base_usage_anchor) is None
+    assert context_display_source(viewer.context_compressor) == "local_estimate"
     assert viewer.context_compressor.context_length == 1_000_000
     assert viewer.prompt_cache_warm_until == 0.0
     assert (payload["compression_count"], second["compression_count"]) == (1, 2)
+    # An eviction-triggered compaction: the cache already released the session's agent, the job holds it.
+    from gateway.session_usage import compacted_context
+    released = SimpleNamespace(_cached_system_prompt="s" * 8000, tools=None, session_api_calls=12,
+                               context_compressor=SimpleNamespace(context_length=1_000_000, compression_count=5))
+    authority.agent = lambda ref: None
+    publish_compacted_context(runner, "k1", "s-old", throwaway, compacted, released)
+    third = published[-1][1]
+    assert (third["compression_count"], third["context_tokens"]) == (6, estimate_request_tokens(released, compacted))
+    # session.stats / a resume with no agent answer that size, not 0, until an agent measures again.
+    assert compacted_context(live, None)["context_tokens"] == third["context_tokens"]
+    assert compacted_context(live, released) == {}

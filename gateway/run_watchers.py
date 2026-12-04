@@ -222,7 +222,8 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         if action == IDLE_ACTION:
             await self._compact_idle_session(key, entry, live_agent, history)
             return
-        await self._run_manual_compression(entry.origin, entry, history, CompressRequest(), trigger=TRIGGER)
+        await self._run_manual_compression(entry.origin, entry, history, CompressRequest(), trigger=TRIGGER,
+                                           session_agent=live_agent)
         logger.info("Cache-expiry compaction: session=%s", key)
 
     async def _compact_idle_session(self, key: str, entry, live_agent, history: list) -> None:
@@ -236,7 +237,8 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         # Re-checked here, not only at the claim: the job may have waited for a slot behind other summaries.
         if self._is_session_running(key) or has_buffered_input(self, key):
             return
-        reply = await self._run_manual_compression(entry.origin, entry, history, CompressRequest(), trigger=IDLE_ACTION)
+        reply = await self._run_manual_compression(entry.origin, entry, history, CompressRequest(), trigger=IDLE_ACTION,
+                                                   session_agent=live_agent)
         logger.info("Background idle compaction: session=%s idle_after=%ss result=%s",
                     key, idle_policy_seconds(live_agent), " | ".join(str(reply or "").splitlines()[:2]))
 

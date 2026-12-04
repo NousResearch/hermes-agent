@@ -1040,7 +1040,7 @@ def _is_gemini_prompt_block(error: Exception) -> bool:
 
 def _has_content_policy_code(c: _Ctx) -> bool:
     """A structured refusal code in ``c.code``, ``error.metadata.error_type`` or ``error.error_type``."""
-    err = _error_obj(c.body)
+    err = _error_payload(c.body)  # wrapped, or already unwrapped by the OpenAI SDK
     meta = err.get("metadata")
     typed = (err.get("error_type"), meta.get("error_type") if isinstance(meta, dict) else None)
     return c.code in _CONTENT_POLICY_CODES or any(

@@ -44,6 +44,7 @@ _NEWAPI = "Internal server error. Please try again later. (request id: 202612011
     (400, "Output blocked by content filtering policy",
      _err("Output blocked by content filtering policy", type="invalid_request_error")),
     (403, _FLAGGED, _err(_FLAGGED, code=403, metadata={"error_type": "content_policy_violation"})),
+    (403, _FLAGGED, _err(_FLAGGED, code=403, metadata={"error_type": "content_policy_violation"})["error"]),
     (None, _FLAGGED, _err(_FLAGGED, code="image_content_policy_violation")),
     (None, "Claude refused to respond",
      _err("Claude refused to respond", type="invalid_request_error", error_type="refusal")),

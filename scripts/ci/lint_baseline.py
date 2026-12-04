@@ -24,6 +24,7 @@ import tomllib
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from difflib import SequenceMatcher
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -32,12 +33,16 @@ sys.path.insert(0, str(REPO))
 from scripts.code_health import gitio
 from scripts.code_health.ruff_runner import pinned_version
 
-KEY_SCHEMA_VERSION = "v1"
+KEY_SCHEMA_VERSION = "v2"
 # Shared ty gate policy used by both .github/workflows/lint.yml and scripts/check so they cannot drift.
-# `import-not-found` stays advisory because CI's ci-tools env installs only ruff + ty (not project or
-# optional dependencies); `tests/` stays advisory so test doubles do not block PRs.
+# Both CI and local runs pin an explicit isolated stdlib+first-party analysis environment by default
+# (no third-party site-packages on either base or head), so `import-not-found` stays advisory and
+# ambient `.venv` / `VIRTUAL_ENV` / `PYTHONPATH` state cannot cause base/head or local/CI drift.
+# Pass `--ty-python <env>` to check both trees against a specific Python environment explicitly.
+# `tests/` stays advisory so test doubles do not block PRs.
 DEFAULT_TY_IGNORE_RULES: tuple[str, ...] = ("import-not-found",)
 DEFAULT_TY_EXCLUDE_PREFIXES: tuple[str, ...] = ("tests",)
+_TY_ENV_STRIP = frozenset({"VIRTUAL_ENV", "PYTHONPATH", "CONDA_PREFIX", "PYTHONHOME"})
 _SAFE_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9A-Za-z_-]+)*$")
 _SAFE_OUTPUT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -233,16 +238,52 @@ def _run_ruff(cwd: Path, files: list[str] | None, ruff_bin: str) -> str:
     return _normalize_ruff_json(proc.stdout, cwd)
 
 
-def _run_ty(cwd: Path, files: list[str] | None, ty_bin: str | list[str]) -> str:
+@contextmanager
+def _ty_analysis_python(ty_python: Path | None) -> Generator[Path]:
+    """Yield a pinned ``--python`` environment shared identically by base and head ty scans.
+
+    When ``ty_python`` is None, creates an empty isolated venv (``include-system-site-packages = false``)
+    so ty sees only stdlib + first-party modules across CI, local checkouts with a ``.venv``, and
+    temporary base worktrees.
+    """
+    if ty_python is not None:
+        resolved = ty_python.resolve()
+        if not resolved.exists():
+            raise RuntimeError(f"--ty-python path does not exist: {resolved}")
+        yield resolved
+        return
+    with tempfile.TemporaryDirectory(prefix="hermes-ty-env-") as tmp:
+        env_dir = Path(tmp) / "empty-venv"
+        for sp in ("lib/python3.13/site-packages", "lib/python3.14/site-packages", "Lib/site-packages"):
+            (env_dir / sp).mkdir(parents=True, exist_ok=True)
+        (env_dir / "pyvenv.cfg").write_text(
+            f"home = {Path(sys.executable).parent}\ninclude-system-site-packages = false\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        yield env_dir
+
+
+def _run_ty(
+    cwd: Path,
+    files: list[str] | None,
+    ty_bin: str | list[str],
+    *,
+    ty_python: Path | None = None,
+) -> str:
     prefix = [ty_bin] if isinstance(ty_bin, str) else list(ty_bin)
     cmd = [*prefix, "check", "--output-format", "gitlab", "--exit-zero"]
+    if ty_python is not None:
+        cmd.extend(["--python", str(ty_python)])
     if files is not None:
         if not files:
             return "[]"
         cmd.extend(["--", *files])
+    ty_env = {k: v for k, v in os.environ.items() if k not in _TY_ENV_STRIP}
     proc = subprocess.run(
         cmd,
         cwd=cwd,
+        env=ty_env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -266,56 +307,82 @@ def _run_ty(cwd: Path, files: list[str] | None, ty_bin: str | list[str]) -> str:
 
 
 def _run_pair_parallel(
-    cwd: Path, files: list[str] | None, ruff_bin: str, ty_bin: str | list[str]
+    cwd: Path,
+    files: list[str] | None,
+    ruff_bin: str,
+    ty_bin: str | list[str],
+    *,
+    ty_python: Path | None = None,
 ) -> tuple[str, str]:
     with ThreadPoolExecutor(max_workers=2) as pool:
         f_ruff = pool.submit(_run_ruff, cwd, files, ruff_bin)
-        f_ty = pool.submit(_run_ty, cwd, files, ty_bin)
+        f_ty = pool.submit(_run_ty, cwd, files, ty_bin, ty_python=ty_python)
         return f_ruff.result(), f_ty.result()
+
+
+def _diff_hunks(base_text: str, head_text: str) -> list[list[int]]:
+    """Return compact ``-U0`` diff hunks ``[base_start, base_count, head_start, head_count]``."""
+    base_lines = base_text.splitlines()
+    head_lines = head_text.splitlines()
+    if base_lines == head_lines:
+        return []
+    hunks: list[list[int]] = []
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, base_lines, head_lines, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "insert":
+            hunks.append([i1, 0, j1 + 1, j2 - j1])
+        elif tag == "delete":
+            hunks.append([i1 + 1, i2 - i1, j1, 0])
+        else:
+            hunks.append([i1 + 1, i2 - i1, j1 + 1, j2 - j1])
+    return hunks
+
+
+def _build_line_map(
+    repo: Path, base_sha: str, head_rev: str | None, changes: list[gitio.Change]
+) -> dict[str, list[list[int]]]:
+    """Build per-head-path diff hunks for modified, renamed, and shim-moved Python files."""
+    line_map: dict[str, list[list[int]]] = {}
+    for c in changes:
+        if c.status not in ("M", "R") or not c.old or not c.new:
+            continue
+        if not c.new.endswith((".py", ".pyi")):
+            continue
+        old_text = gitio.read_file(repo, base_sha, c.old)
+        new_text = gitio.read_file(repo, head_rev, c.new)
+        if old_text is not None and new_text is not None:
+            line_map[c.new] = _diff_hunks(old_text, new_text)
+    return line_map
 
 
 def _diff_python_changes(
     repo: Path, base_sha: str, head_rev: str | None = "HEAD"
-) -> tuple[list[str], list[str], dict[str, str]]:
-    """Return ``(base_py, head_py, renames)`` for Python files changed between ``base_sha`` and ``head_rev``."""
-    diff_args = ["diff", "--name-status", "-M", "-z", "--no-color", base_sha]
-    if head_rev is not None:
-        diff_args.append(head_rev)
-    out = _git(repo, *diff_args).stdout
-    fields = out.split("\0")
+) -> tuple[list[str], list[str], dict[str, str], list[gitio.Change]]:
+    """Return ``(base_py, head_py, renames, changes)`` using code-health's move/shim pairing."""
+    changes = gitio.changed_files(repo, base_sha, head_rev)
     base_py: set[str] = set()
     head_py: set[str] = set()
     renames: dict[str, str] = {}
-    i = 0
-    while i < len(fields) and fields[i]:
-        code = fields[i][0]
-        if code in "RC":
-            old, new = fields[i + 1], fields[i + 2]
-            if code == "R" and old.endswith(".py"):
-                base_py.add(old)
-                if new.endswith(".py"):
-                    renames[old] = new
-            if new.endswith(".py"):
-                head_py.add(new)
-            i += 3
-            continue
-        path = fields[i + 1]
-        if path.endswith(".py"):
-            if code == "D":
-                base_py.add(path)
-            elif code == "A":
-                head_py.add(path)
-            else:
-                base_py.add(path)
-                head_py.add(path)
-        i += 2
-    if head_rev is None:
-        untracked = _git(repo, "ls-files", "--others", "--exclude-standard", "-z").stdout
-        for rel in untracked.split("\0"):
-            if rel.endswith(".py"):
-                head_py.add(rel)
+    for c in changes:
+        if c.status == "R":
+            if c.old and c.old.endswith(".py"):
+                base_py.add(c.old)
+            if c.new and c.new.endswith(".py"):
+                head_py.add(c.new)
+            if c.old and c.new and c.old.endswith((".py", ".pyi")) and c.new.endswith((".py", ".pyi")):
+                renames[c.old] = c.new
+        elif c.status == "D":
+            if c.old and c.old.endswith(".py"):
+                base_py.add(c.old)
+        elif c.status == "A":
+            if c.new and c.new.endswith(".py"):
+                head_py.add(c.new)
+        elif c.old and c.old.endswith(".py"):
+            base_py.add(c.old)
+            head_py.add(c.old)
     existing_head = sorted(p for p in head_py if (repo / p).is_file())
-    return sorted(base_py), existing_head, renames
+    return sorted(base_py), existing_head, renames, changes
 
 
 @contextmanager
@@ -386,7 +453,8 @@ def cmd_generate(args: argparse.Namespace) -> int:
     repo = args.repo.resolve()
     sha = _resolve_sha(repo, "HEAD")
     info = compute_key(repo, sha, args.ty_version or None)
-    ruff_json, ty_json = _run_pair_parallel(repo, None, args.ruff_bin, args.ty_bin)
+    with _ty_analysis_python(args.ty_python) as ty_python:
+        ruff_json, ty_json = _run_pair_parallel(repo, None, args.ruff_bin, args.ty_bin, ty_python=ty_python)
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(out_dir / "ruff.json", ruff_json)
@@ -407,37 +475,64 @@ def _collect_diff_reports(
     ruff_bin: str,
     ty_bin: str | list[str],
     *,
+    ty_python: Path,
+    allow_cache: bool = True,
     full_ty_on_miss: bool = False,
-) -> tuple[str, str, str, str, dict[str, str], str]:
-    """Return ``(head_ruff, head_ty, base_ruff, base_ty, renames, note)`` via cache hit, full diff, or sparse fallback."""
+) -> tuple[str, str, str, str, dict[str, str], dict[str, list[list[int]]], str]:
+    """Return ``(head_ruff, head_ty, base_ruff, base_ty, renames, line_map, note)``."""
     if base_sha == head_sha:
-        return "[]", "[]", "[]", "[]", {}, f"Base SHA equals HEAD ({head_sha[:12]}); skipped scan."
-    base_py, head_py, renames = _diff_python_changes(repo, base_sha, "HEAD")
+        return "[]", "[]", "[]", "[]", {}, {}, f"Base SHA equals HEAD ({head_sha[:12]}); skipped scan."
+    base_py, head_py, renames, changes = _diff_python_changes(repo, base_sha, "HEAD")
+    line_map = _build_line_map(repo, base_sha, "HEAD", changes)
     cfg_hash = _config_hash(repo)
-    if _baseline_matches(baseline_dir, base_sha, cfg_hash):
+    if allow_cache and _baseline_matches(baseline_dir, base_sha, cfg_hash):
         assert baseline_dir is not None
-        head_ruff, head_ty = _run_pair_parallel(repo, None, ruff_bin, ty_bin)
+        head_ruff, head_ty = _run_pair_parallel(repo, None, ruff_bin, ty_bin, ty_python=ty_python)
         base_ruff = (baseline_dir / "ruff.json").read_text(encoding="utf-8-sig")
         base_ty = (baseline_dir / "ty.json").read_text(encoding="utf-8-sig")
-        return head_ruff, head_ty, base_ruff, base_ty, renames, f"Comparison mode: cached main baseline ({base_sha[:12]})."
+        return (
+            head_ruff,
+            head_ty,
+            base_ruff,
+            base_ty,
+            renames,
+            line_map,
+            f"Comparison mode: cached main baseline ({base_sha[:12]}).",
+        )
     # Config changes affect untouched files too, so fall back to a full comparison.
     if _config_hash_at(repo, base_sha) != cfg_hash:
         with _base_worktree(repo, base_sha) as wt:
-            head_ruff, head_ty = _run_pair_parallel(repo, None, ruff_bin, ty_bin)
-            base_ruff, base_ty = _run_pair_parallel(wt, None, ruff_bin, ty_bin)
-        return head_ruff, head_ty, base_ruff, base_ty, renames, f"Comparison mode: full diff (lint config changed vs {base_sha[:12]})."
-    if not base_py and not head_py:
-        return "[]", "[]", "[]", "[]", renames, f"Comparison mode: sparse fallback (0 Python files changed vs {base_sha[:12]})."
-    # Under the blocking ty gate, scan full base/head with ty on cache miss so cross-module callers
-    # in untouched files are still checked.
+            head_ruff, head_ty = _run_pair_parallel(repo, None, ruff_bin, ty_bin, ty_python=ty_python)
+            base_ruff, base_ty = _run_pair_parallel(wt, None, ruff_bin, ty_bin, ty_python=ty_python)
+        return (
+            head_ruff,
+            head_ty,
+            base_ruff,
+            base_ty,
+            renames,
+            line_map,
+            f"Comparison mode: full diff (lint config changed vs {base_sha[:12]}).",
+        )
+    # Never let Ruff's sparse .py file list skip a blocking ty comparison: .pyi stubs,
+    # .gitignore edits exposing tracked files, and package metadata all affect ty.
+    if not base_py and not head_py and not full_ty_on_miss:
+        return (
+            "[]",
+            "[]",
+            "[]",
+            "[]",
+            renames,
+            line_map,
+            f"Comparison mode: sparse fallback (0 Python files changed vs {base_sha[:12]}).",
+        )
     ty_head_files = None if full_ty_on_miss else head_py
     with _base_worktree(repo, base_sha) as wt, ThreadPoolExecutor(max_workers=4) as pool:
         present_base = [rel for rel in base_py if (wt / rel).is_file()]
         ty_base_files = None if full_ty_on_miss else present_base
         f_hr = pool.submit(_run_ruff, repo, head_py, ruff_bin)
-        f_ht = pool.submit(_run_ty, repo, ty_head_files, ty_bin)
+        f_ht = pool.submit(_run_ty, repo, ty_head_files, ty_bin, ty_python=ty_python)
         f_br = pool.submit(_run_ruff, wt, present_base, ruff_bin)
-        f_bt = pool.submit(_run_ty, wt, ty_base_files, ty_bin)
+        f_bt = pool.submit(_run_ty, wt, ty_base_files, ty_bin, ty_python=ty_python)
         head_ruff, head_ty, base_ruff, base_ty = f_hr.result(), f_ht.result(), f_br.result(), f_bt.result()
     if full_ty_on_miss:
         note = (
@@ -450,7 +545,7 @@ def _collect_diff_reports(
             f"(baseline cache miss for {base_sha[:12]}; scoped to {len(head_py)} head / {len(base_py)} base "
             f"changed Python files — totals are not repository-wide and cross-file diagnostics in untouched files are omitted)."
         )
-    return head_ruff, head_ty, base_ruff, base_ty, renames, note
+    return head_ruff, head_ty, base_ruff, base_ty, renames, line_map, note
 
 
 def _lint_diff_script(repo: Path) -> Path:
@@ -477,6 +572,7 @@ def _write_and_run_diff(
     base_ruff: str,
     base_ty: str,
     renames: dict[str, str],
+    line_map: dict[str, list[list[int]]],
     base_ref: str,
     head_ref: str,
     note: str = "",
@@ -484,7 +580,7 @@ def _write_and_run_diff(
     ignore_rules: list[str] | tuple[str, ...] = (),
     exclude_prefixes: list[str] | tuple[str, ...] = (),
 ) -> tuple[int, Path, Path]:
-    """Write base/head report JSON + rename map under ``out_dir`` and invoke ``scripts/lint_diff.py``."""
+    """Write base/head report JSON + rename/line maps under ``out_dir`` and invoke ``scripts/lint_diff.py``."""
     head_dir = out_dir / "head"
     base_dir = out_dir / "base"
     head_dir.mkdir(parents=True, exist_ok=True)
@@ -497,6 +593,8 @@ def _write_and_run_diff(
     _atomic_write_text(base_dir / "ty.json", base_ty)
     renames_path = out_dir / "renames.json"
     _atomic_write_text(renames_path, json.dumps(renames))
+    line_map_path = out_dir / "line_map.json"
+    _atomic_write_text(line_map_path, json.dumps(line_map))
 
     diff_cmd = [
         sys.executable,
@@ -508,6 +606,7 @@ def _write_and_run_diff(
         "--base-ref", base_ref,
         "--head-ref", head_ref,
         "--rename-map", str(renames_path),
+        "--line-map", str(line_map_path),
         "--output", str(summary_path),
     ]
     if note:
@@ -538,10 +637,18 @@ def cmd_diff(args: argparse.Namespace) -> int:
     )
 
     try:
-        head_ruff, head_ty, base_ruff, base_ty, renames, note = _collect_diff_reports(
-            repo, base_sha, head_sha, args.baseline_dir, args.ruff_bin, args.ty_bin,
-            full_ty_on_miss=fail_ty,
-        )
+        with _ty_analysis_python(args.ty_python) as ty_python:
+            head_ruff, head_ty, base_ruff, base_ty, renames, line_map, note = _collect_diff_reports(
+                repo,
+                base_sha,
+                head_sha,
+                args.baseline_dir,
+                args.ruff_bin,
+                args.ty_bin,
+                ty_python=ty_python,
+                allow_cache=args.ty_python is None,
+                full_ty_on_miss=fail_ty,
+            )
     except RuntimeError as exc:
         _atomic_write_text(
             summary_path,
@@ -559,6 +666,7 @@ def cmd_diff(args: argparse.Namespace) -> int:
         base_ruff=base_ruff,
         base_ty=base_ty,
         renames=renames,
+        line_map=line_map,
         base_ref=args.base_ref,
         head_ref=args.head_ref,
         note=note,
@@ -580,15 +688,22 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
     head_commit = gitio.commit_or_none(repo, args.head) if args.head else None
     base_tip = head_commit or "HEAD"
     base_sha = _resolve_sha(repo, args.base) if args.base else gitio.default_base(repo, base_tip)
-    base_py, head_py, renames = _diff_python_changes(repo, base_sha, args.head)
-    if not base_py and not head_py and _config_hash_at(repo, base_sha) == _config_hash(repo):
-        print(f"ty gate: 0 Python files changed vs {base_sha[:12]} (ok)")
+    if head_commit is not None and head_commit == base_sha:
+        print(f"ty gate: 0 changes vs {base_sha[:12]} (ok)")
         return 0
+    _, _, renames, changes = _diff_python_changes(repo, base_sha, args.head)
+    # Run ty independently of Ruff's .py-only file list: .pyi stubs, .gitignore changes, and
+    # config edits all affect ty diagnostics, so skip only when nothing changed at all.
+    if not changes:
+        print(f"ty gate: 0 files changed vs {base_sha[:12]} (ok)")
+        return 0
+    line_map = _build_line_map(repo, base_sha, args.head, changes)
     ty_cmd: str | list[str] = args.ty_bin if args.ty_bin != "ty" else resolve_ty(repo)
-    with _base_worktree(repo, base_sha) as wt, ThreadPoolExecutor(max_workers=2) as pool:
-        f_head = pool.submit(_run_ty, repo, None, ty_cmd)
-        f_base = pool.submit(_run_ty, wt, None, ty_cmd)
-        head_ty, base_ty = f_head.result(), f_base.result()
+    with _ty_analysis_python(args.ty_python) as ty_python, _base_worktree(repo, base_sha) as wt:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_head = pool.submit(_run_ty, repo, None, ty_cmd, ty_python=ty_python)
+            f_base = pool.submit(_run_ty, wt, None, ty_cmd, ty_python=ty_python)
+            head_ty, base_ty = f_head.result(), f_base.result()
     with tempfile.TemporaryDirectory(prefix="hermes-ty-gate-") as tmp:
         rc, _, _ = _write_and_run_diff(
             repo,
@@ -598,6 +713,7 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
             base_ruff="[]",
             base_ty=base_ty,
             renames=renames,
+            line_map=line_map,
             base_ref=base_sha[:12],
             head_ref=args.head or "working-tree",
             fail_on_new_ty=True,
@@ -614,6 +730,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", type=Path, default=REPO)
     parser.add_argument("--ruff-bin", default="ruff")
     parser.add_argument("--ty-bin", default="ty")
+    parser.add_argument(
+        "--ty-python", type=Path, default=None,
+        help="Explicit Python environment passed to ty --python for both base and head "
+             "(default: isolated empty stdlib+first-party environment)",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_pin = sub.add_parser("ty-pin", help="print the pinned ty==<version> spec from pyproject.toml")

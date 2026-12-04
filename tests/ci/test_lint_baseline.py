@@ -96,7 +96,7 @@ def _make_fake_tools(tmp_path: Path) -> tuple[str, str]:
 
 def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "repo"
-    repo.mkdir()
+    repo.mkdir(parents=True)
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "config", "user.email", "t@example.com")
     _git(repo, "config", "user.name", "t")
@@ -467,3 +467,346 @@ def test_fail_on_new_ty_real_ty_blocks_planted_and_cross_module_errors(tmp_path)
     assert lint_baseline.main([
         "--repo", str(repo), "--ty-bin", ty_bin, "ty-gate", "--base", base_sha, "--head", "HEAD",
     ]) == 1
+
+
+def test_ty_gate_catches_pyi_only_and_gitignore_changes_across_warm_cold_and_local(tmp_path):
+    from ty import find_ty_bin
+
+    ty_bin = find_ty_bin()
+    ruff_bin, _ = _make_fake_tools(tmp_path)
+
+    # 1a: .pyi-only return-type change breaking an unchanged caller must fail consistently
+    # across warm cache, cold cache miss, and local ty-gate.
+    repo, _ = _init_repo(tmp_path / "pyi")
+    (repo / "pkg/__init__.py").write_text("", encoding="utf-8")
+    (repo / "pkg/stub.py").write_text("def get():\n    return 1\n", encoding="utf-8")
+    (repo / "pkg/stub.pyi").write_text("def get() -> int: ...\n", encoding="utf-8")
+    (repo / "pkg/caller.py").write_text("from pkg.stub import get\n\nVAL: int = get()\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "typed stub + caller")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    baseline_dir = tmp_path / "pyi-baseline"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "generate", "--out-dir", str(baseline_dir),
+    ]) == 0
+
+    (repo / "pkg/stub.pyi").write_text("def get() -> str: ...\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "pyi-only breaking return type")
+
+    for label, bdir in (("warm", baseline_dir), ("cold", tmp_path / "pyi-nocache")):
+        out = tmp_path / f"out-pyi-{label}"
+        assert lint_baseline.main([
+            "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+            "diff", "--base-sha", base_sha, "--baseline-dir", str(bdir),
+            "--out-dir", str(out), "--ty-gate",
+        ]) == 1, label
+        assert "pkg/caller.py" in (out / "summary.md").read_text(encoding="utf-8-sig")
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ty-bin", ty_bin, "ty-gate", "--base", base_sha, "--head", "HEAD",
+    ]) == 1
+
+    # 1b: Removing a .gitignore entry that exposes an already-tracked Python file with an error
+    # must fail consistently across warm cache, cold cache miss, and local ty-gate.
+    repo2, _ = _init_repo(tmp_path / "ignore")
+    (repo2 / ".gitignore").write_text("pkg/hidden.py\n", encoding="utf-8")
+    (repo2 / "pkg/hidden.py").write_text("BAD: int = 'oops'\n", encoding="utf-8")
+    _git(repo2, "add", ".gitignore")
+    _git(repo2, "add", "-f", "pkg/hidden.py")
+    _git(repo2, "commit", "-q", "-m", "tracked file hidden by gitignore")
+    base2 = _git(repo2, "rev-parse", "HEAD")
+
+    baseline2 = tmp_path / "ignore-baseline"
+    assert lint_baseline.main([
+        "--repo", str(repo2), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "generate", "--out-dir", str(baseline2),
+    ]) == 0
+
+    (repo2 / ".gitignore").write_text("", encoding="utf-8")
+    _git(repo2, "commit", "-q", "-am", "unignore tracked python file")
+
+    for label, bdir in (("warm", baseline2), ("cold", tmp_path / "ignore-nocache")):
+        out = tmp_path / f"out-ignore-{label}"
+        assert lint_baseline.main([
+            "--repo", str(repo2), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+            "diff", "--base-sha", base2, "--baseline-dir", str(bdir),
+            "--out-dir", str(out), "--ty-gate",
+        ]) == 1, label
+        assert "pkg/hidden.py" in (out / "summary.md").read_text(encoding="utf-8-sig")
+    assert lint_baseline.main([
+        "--repo", str(repo2), "--ty-bin", ty_bin, "ty-gate", "--base", base2, "--head", "HEAD",
+    ]) == 1
+
+
+def test_advisory_diagnostics_never_grandfather_blocking_errors(tmp_path):
+    from ty import find_ty_bin
+
+    ty_bin = find_ty_bin()
+    ruff_bin, _ = _make_fake_tools(tmp_path)
+
+    # 2a: Promoting an existing warning (minor) to an error (major) must block.
+    repo, _ = _init_repo(tmp_path / "promote")
+    (repo / "pkg/call.py").write_text(
+        "def f(a: int) -> int:\n    return a\n\nRES = f(a=1, bogus=2)\n", encoding="utf-8"
+    )
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "base with unknown-argument warning")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8-sig")
+    assert 'unknown-argument = "warn"' in pyproject
+    (repo / "pyproject.toml").write_text(
+        pyproject.replace('unknown-argument = "warn"', 'unknown-argument = "error"'),
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "promote unknown-argument from warn to error")
+    out_promote = tmp_path / "out-promote"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(tmp_path / "no-cache"),
+        "--out-dir", str(out_promote), "--ty-gate",
+    ]) == 1
+    assert "unknown-argument" in (out_promote / "summary.md").read_text(encoding="utf-8-sig")
+
+    # 2b: Moving a file with an error from tests/ into production must block (base classified
+    # on its original tests/ path before applying rename mappings).
+    repo2, _ = _init_repo(tmp_path / "tests-to-prod")
+    (repo2 / "tests").mkdir(exist_ok=True)
+    (repo2 / "tests/helper.py").write_text("BAD: int = 'from-tests'\n", encoding="utf-8")
+    _git(repo2, "add", "--all")
+    _git(repo2, "commit", "-q", "-m", "error in tests/")
+    base2 = _git(repo2, "rev-parse", "HEAD")
+
+    baseline2 = tmp_path / "tests-baseline"
+    assert lint_baseline.main([
+        "--repo", str(repo2), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "generate", "--out-dir", str(baseline2),
+    ]) == 0
+
+    _git(repo2, "mv", "tests/helper.py", "pkg/helper.py")
+    _git(repo2, "commit", "-q", "-m", "move error from tests/ to production")
+    for label, bdir in (("warm", baseline2), ("cold", tmp_path / "tests-nocache")):
+        out = tmp_path / f"out-t2p-{label}"
+        assert lint_baseline.main([
+            "--repo", str(repo2), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+            "diff", "--base-sha", base2, "--baseline-dir", str(bdir),
+            "--out-dir", str(out), "--ty-gate",
+        ]) == 1, label
+        assert "pkg/helper.py" in (out / "summary.md").read_text(encoding="utf-8-sig")
+
+
+def test_location_aware_diff_prevents_masking_and_annotates_new_line(tmp_path, monkeypatch, capfd):
+    from ty import find_ty_bin
+
+    ty_bin = find_ty_bin()
+    ruff_bin, _ = _make_fake_tools(tmp_path)
+
+    # 3a: Fixing one invalid-assignment and adding an unrelated identical one elsewhere must fail.
+    repo, _ = _init_repo(tmp_path / "swap")
+    (repo / "pkg/mod.py").write_text(
+        "def first() -> int:\n"
+        "    a: int = 'x'\n"
+        "    return 1\n"
+        "\n"
+        "def second() -> int:\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "base with error in first()")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "pkg/mod.py").write_text(
+        "def first() -> int:\n"
+        "    a: int = 1\n"
+        "    return a\n"
+        "\n"
+        "def second() -> int:\n"
+        "    b: int = 'x'\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "fix first(), add identical error in second()")
+    out_swap = tmp_path / "out-swap"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(tmp_path / "no-cache"),
+        "--out-dir", str(out_swap), "--ty-gate",
+    ]) == 1
+    assert "pkg/mod.py:6:" in (out_swap / "summary.md").read_text(encoding="utf-8-sig")
+
+    # 3b: Keeping the old error and adding a new identical one ABOVE it must annotate the NEW line.
+    repo2, _ = _init_repo(tmp_path / "above")
+    (repo2 / "pkg/mod.py").write_text(
+        "def first() -> int:\n"
+        "    return 1\n"
+        "\n"
+        "def second() -> int:\n"
+        "    b: int = 'x'\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+    _git(repo2, "commit", "-q", "-am", "base with error on line 5")
+    base2 = _git(repo2, "rev-parse", "HEAD")
+
+    (repo2 / "pkg/mod.py").write_text(
+        "def first() -> int:\n"
+        "    a: int = 'x'\n"
+        "    return 1\n"
+        "\n"
+        "def second() -> int:\n"
+        "    b: int = 'x'\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+    _git(repo2, "commit", "-q", "-am", "insert identical error at line 2 above surviving line 6")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    out_above = tmp_path / "out-above"
+    capfd.readouterr()
+    assert lint_baseline.main([
+        "--repo", str(repo2), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base2, "--baseline-dir", str(tmp_path / "no-cache"),
+        "--out-dir", str(out_above), "--ty-gate",
+    ]) == 1
+    captured = capfd.readouterr()
+    assert "::error file=pkg/mod.py,line=2,title=ty (invalid-assignment)::" in captured.out
+    assert "::error file=pkg/mod.py,line=6," not in captured.out
+    summary_above = (out_above / "summary.md").read_text(encoding="utf-8-sig")
+    assert "pkg/mod.py:2:" in summary_above
+    assert "pkg/mod.py:6:" not in summary_above.split("## ruff")[0]
+
+
+def test_ty_analysis_env_pinned_identically_across_base_head_and_entry_points(tmp_path, monkeypatch):
+    from ty import find_ty_bin
+
+    ty_bin = find_ty_bin()
+    ruff_bin, _ = _make_fake_tools(tmp_path)
+
+    repo, _ = _init_repo(tmp_path / "envpin")
+    (repo / "pkg/client.py").write_text(
+        "import fake_openai\n\nfake_openai.client(api_key=123)\n", encoding="utf-8"
+    )
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "base with preexisting bad third-party call")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Install typed fake_openai ONLY in the head checkout's .venv (and ambient VIRTUAL_ENV/PYTHONPATH).
+    venv_dir = repo / ".venv"
+    (venv_dir / "pyvenv.cfg").parent.mkdir(parents=True, exist_ok=True)
+    (venv_dir / "pyvenv.cfg").write_text(
+        f"home = {Path(sys.executable).parent}\ninclude-system-site-packages = false\n",
+        encoding="utf-8",
+    )
+    sp_posix = venv_dir / "lib" / "python3.13" / "site-packages"
+    for sp in (sp_posix, venv_dir / "Lib" / "site-packages"):
+        sp.mkdir(parents=True, exist_ok=True)
+        (sp / "fake_openai.py").write_text("def client(api_key: str) -> None:\n    pass\n", encoding="utf-8")
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv_dir))
+    monkeypatch.setenv("PYTHONPATH", str(sp_posix))
+
+    # Comment-only edit must NOT fail even though only head has .venv (both sides use the same pinned env).
+    (repo / "pkg/client.py").write_text(
+        "# comment-only edit\nimport fake_openai\n\nfake_openai.client(api_key=123)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "comment-only edit")
+
+    for cmd in (
+        ["diff", "--base-sha", base_sha, "--baseline-dir", str(tmp_path / "no-cache"),
+         "--out-dir", str(tmp_path / "out-default"), "--ty-gate"],
+        ["ty-gate", "--base", base_sha, "--head", "HEAD"],
+    ):
+        assert lint_baseline.main(["--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin, *cmd]) == 0
+
+    # Explicit --ty-python pins BOTH base and head to venv_dir:
+    # 1) Unchanged bad call still passes (pre-existing on both base and head).
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "--ty-python", str(venv_dir),
+        "ty-gate", "--base", base_sha, "--head", "HEAD",
+    ]) == 0
+
+    # 2) Introducing a NEW bad argument type against fake_openai fails with --ty-python.
+    (repo / "pkg/client.py").write_text(
+        "# comment-only edit\nimport fake_openai\n\n"
+        "fake_openai.client(api_key=123)\n"
+        "fake_openai.client(api_key=456)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "new bad third-party arg")
+    out_typed = tmp_path / "out-typed"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "--ty-python", str(venv_dir),
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(tmp_path / "no-cache"),
+        "--out-dir", str(out_typed), "--ty-gate",
+    ]) == 1
+    assert "pkg/client.py:5:" in (out_typed / "summary.md").read_text(encoding="utf-8-sig")
+
+
+def test_forwarding_shim_move_preserves_ty_baseline(tmp_path):
+    from ty import find_ty_bin
+
+    ty_bin = find_ty_bin()
+    ruff_bin, _ = _make_fake_tools(tmp_path)
+
+    repo, _ = _init_repo(tmp_path / "shim")
+    (repo / "hermes_agent/compat").mkdir(parents=True)
+    (repo / "hermes_agent/compat/moves.py").write_text("MOVES: dict[str, str] = {}\n", encoding="utf-8")
+    (repo / "pkg/old_mod.py").write_text(
+        "OLD_BAD: int = 'preexisting'\ndef ok() -> int:\n    return 1\n", encoding="utf-8"
+    )
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "base with old_mod error")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    baseline_dir = tmp_path / "shim-baseline"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "generate", "--out-dir", str(baseline_dir),
+    ]) == 0
+
+    # Move pkg/old_mod.py -> pkg/new_mod.py and leave a forwarding shim at pkg/old_mod.py
+    # (git sees A pkg/new_mod.py + M pkg/old_mod.py, not R).
+    (repo / "pkg/new_mod.py").write_text(
+        "OLD_BAD: int = 'preexisting'\ndef ok() -> int:\n    return 1\n", encoding="utf-8"
+    )
+    (repo / "pkg/old_mod.py").write_text(
+        "from pkg.new_mod import *  # noqa: F403\n", encoding="utf-8"
+    )
+    (repo / "hermes_agent/compat/moves.py").write_text(
+        'MOVES: dict[str, str] = {"pkg.old_mod": "pkg.new_mod"}\n', encoding="utf-8"
+    )
+    (repo / ".gitattributes").write_text(
+        "# BEGIN shims (generated by scripts/move/generate_shims.py; do not edit)\n"
+        "/pkg/old_mod.py linguist-generated=true\n"
+        "# END shims\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "move old_mod to new_mod with forwarding shim")
+
+    for label, bdir in (("warm", baseline_dir), ("cold", tmp_path / "shim-nocache")):
+        out = tmp_path / f"out-shim-{label}"
+        assert lint_baseline.main([
+            "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+            "diff", "--base-sha", base_sha, "--baseline-dir", str(bdir),
+            "--out-dir", str(out), "--ty-gate",
+        ]) == 0, label
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ty-bin", ty_bin, "ty-gate", "--base", base_sha, "--head", "HEAD",
+    ]) == 0
+
+    # Adding a brand-new error to the moved file still fails and points to the new line.
+    (repo / "pkg/new_mod.py").write_text(
+        "OLD_BAD: int = 'preexisting'\nNEW_BAD: int = 'regression'\ndef ok() -> int:\n    return 1\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "new error after shim move")
+    out_reg = tmp_path / "out-shim-reg"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(baseline_dir),
+        "--out-dir", str(out_reg), "--ty-gate",
+    ]) == 1
+    assert "pkg/new_mod.py:2:" in (out_reg / "summary.md").read_text(encoding="utf-8-sig")

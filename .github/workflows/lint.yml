@@ -166,11 +166,12 @@ jobs:
           key: ${{ steps.base.outputs.key }}
 
       # Reports live under $RUNNER_TEMP, not the checkout: the clean-worktree step at the end of
-      # the job fails on untracked files. On cache hit, diffs full HEAD against cached main JSON
-      # with zero base scan; on cache miss, diffs only the touched files, the base side checked
-      # out in a temporary worktree so it resolves imports and configs from the base tree.
-      # `import-not-found` stays advisory because ci-tools installs only ruff + ty (not project or
-      # optional dependencies); `tests/` stays advisory so test doubles do not block PRs.
+      # the job fails on untracked files. Both CI and local `scripts/check --only ty` pin the same
+      # isolated stdlib + first-party analysis environment (`--python` empty venv, no third-party
+      # site-packages), so `import-not-found` stays advisory and results cannot drift across local
+      # `.venv`s or base/head trees; `tests/` stays advisory so test doubles do not block PRs.
+      # On cache hit, diffs full HEAD against cached main JSON with zero base scan; on cache miss,
+      # scans full base and head trees for ty while keeping ruff scoped to changed `.py` files.
       - name: Run ruff + ty diff gate
         if: ${{ !cancelled() && steps.base.outcome == 'success' }}
         env:

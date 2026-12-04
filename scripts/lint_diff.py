@@ -2,8 +2,10 @@
 """Diff ruff + ty diagnostic reports between two git refs.
 
 Produces a Markdown summary suitable for `$GITHUB_STEP_SUMMARY` and for PR
-comments. Compares issues by a stable key (file, rule, line) so line-only
-shifts from unrelated edits are treated as the same issue.
+comments. When ``--line-map`` is supplied, matches each base diagnostic to its
+surviving head line through the diff hunks so line-only shifts stay
+grandfathered while fixing one error cannot mask a new error elsewhere in the
+same file.
 
 Usage:
     lint_diff.py \\
@@ -57,6 +59,52 @@ def _load_rename_map(path: Path | None) -> dict[str, str]:
         for old, new in data.items()
         if isinstance(old, str) and isinstance(new, str)
     }
+
+
+Hunk = tuple[int, int, int, int]
+LineMap = dict[str, list[Hunk]]
+
+
+def _load_line_map(path: Path | None) -> LineMap | None:
+    if path is None or not path.exists() or path.stat().st_size == 0:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        print(f"warning: could not parse {path}: {exc}", file=sys.stderr)
+        return None
+    if not isinstance(data, dict):
+        return None
+    out: LineMap = {}
+    for raw_path, raw_hunks in data.items():
+        if not isinstance(raw_path, str) or not isinstance(raw_hunks, list):
+            continue
+        parsed: list[Hunk] = []
+        for h in raw_hunks:
+            if isinstance(h, list) and len(h) == 4 and all(isinstance(v, int) for v in h):
+                parsed.append((h[0], h[1], h[2], h[3]))
+        out[raw_path.replace("\\", "/")] = parsed
+    return out
+
+
+def _map_base_line(line: int, hunks: list[Hunk] | None) -> int | None:
+    """Map a 1-indexed base line through ``-U0`` hunks; return ``None`` if modified or deleted."""
+    if line <= 0 or not hunks:
+        return line
+    delta = 0
+    for b_start, b_count, _h_start, h_count in hunks:
+        if b_count == 0:
+            if line > b_start:
+                delta += h_count
+            else:
+                break
+        else:
+            if line < b_start:
+                break
+            if line < b_start + b_count:
+                return None
+            delta += h_count - b_count
+    return line + delta
 
 
 def _normalize_ruff(entries: list[dict]) -> list[dict]:
@@ -122,17 +170,31 @@ def _sort_key(d: dict) -> tuple[str, int, str, str]:
     return (d["path"], int(d.get("line") or 0), d["rule"], d["message"])
 
 
-def _diff(base: list[dict], head: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
-    """Multiset diff by (path, rule, message) so duplicate additions in one file are caught."""
-    base_groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
-    head_groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+def _diff(
+    base: list[dict],
+    head: list[dict],
+    line_map: LineMap | None = None,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Diff diagnostics: by mapped source location when ``line_map`` is given, else multiset by (path, rule, message)."""
+    base_groups: dict[tuple, list[dict]] = defaultdict(list)
+    head_groups: dict[tuple, list[dict]] = defaultdict(list)
+    fixed: list[dict] = []
     for d in sorted(base, key=_sort_key):
-        base_groups[_key(d)].append(d)
+        if line_map is None:
+            base_groups[_key(d)].append(d)
+            continue
+        mapped = _map_base_line(int(d.get("line") or 0), line_map.get(d["path"]))
+        if mapped is None:
+            fixed.append(d)
+        else:
+            base_groups[(d["path"], mapped, d["rule"], d["message"])].append(d)
     for d in sorted(head, key=_sort_key):
-        head_groups[_key(d)].append(d)
+        if line_map is None:
+            head_groups[_key(d)].append(d)
+        else:
+            head_groups[(d["path"], int(d.get("line") or 0), d["rule"], d["message"])].append(d)
 
     new: list[dict] = []
-    fixed: list[dict] = []
     unchanged: list[dict] = []
     for k in sorted(set(base_groups) | set(head_groups)):
         b_list = base_groups.get(k, [])
@@ -229,8 +291,10 @@ def _tool_report(
     base: list[dict],
     head: list[dict],
     base_available: bool,
+    *,
+    line_map: LineMap | None = None,
 ) -> tuple[str, list[dict]]:
-    new, fixed, unchanged = _diff(base, head)
+    new, fixed, unchanged = _diff(base, head, line_map=line_map)
     delta = len(head) - len(base)
     delta_str = f"+{delta}" if delta > 0 else str(delta)
     emoji = "🆕" if delta > 0 else ("✅" if delta < 0 else "➖")
@@ -267,6 +331,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional JSON mapping old POSIX paths to new POSIX paths for git mv carry-over",
     )
     ap.add_argument(
+        "--line-map", type=Path, default=None,
+        help="Optional JSON mapping head POSIX paths to -U0 diff hunks for location-aware matching",
+    )
+    ap.add_argument(
         "--fail-on-new-ty", action="store_true",
         help="Exit 1 when new blocking ty errors are introduced compared to base",
     )
@@ -284,24 +352,33 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     renames = _load_rename_map(args.rename_map)
+    line_map = _load_line_map(args.line_map)
     base_ruff = _apply_renames(_normalize_ruff(_load_json(args.base_ruff)), renames)
     head_ruff = _normalize_ruff(_load_json(args.head_ruff))
-    base_ty = _apply_renames(_normalize_ty(_load_json(args.base_ty)), renames)
+    raw_base_ty = _normalize_ty(_load_json(args.base_ty))
+    base_ty = _apply_renames(raw_base_ty, renames)
     head_ty = _normalize_ty(_load_json(args.head_ty))
 
     base_ruff_avail = args.base_ruff.exists() and args.base_ruff.stat().st_size > 0
     base_ty_avail = args.base_ty.exists() and args.base_ty.stat().st_size > 0
 
-    ruff_md, _ = _tool_report("ruff", base_ruff, head_ruff, base_ruff_avail)
-    ty_md, new_ty = _tool_report("ty (type checker)", base_ty, head_ty, base_ty_avail)
+    ruff_md, _ = _tool_report("ruff", base_ruff, head_ruff, base_ruff_avail, line_map=line_map)
+    ty_md, _ = _tool_report("ty (type checker)", base_ty, head_ty, base_ty_avail, line_map=line_map)
 
     ignore_rules = frozenset(args.ty_ignore_rule)
     exclude_prefixes = tuple(p.replace("\\", "/").strip("/") for p in args.ty_exclude_prefix if p.strip("/"))
-    blocking_ty = (
-        [e for e in new_ty if _is_blocking_ty(e, ignore_rules, exclude_prefixes)]
-        if args.fail_on_new_ty
-        else []
-    )
+    if args.fail_on_new_ty:
+        # Filter both sides BEFORE subtracting, classifying base diagnostics by their original
+        # path before rename mappings so warnings or tests/ diagnostics can never grandfather
+        # blocking production errors.
+        blocking_base = _apply_renames(
+            [e for e in raw_base_ty if _is_blocking_ty(e, ignore_rules, exclude_prefixes)],
+            renames,
+        )
+        blocking_head = [e for e in head_ty if _is_blocking_ty(e, ignore_rules, exclude_prefixes)]
+        blocking_ty, _, _ = _diff(blocking_base, blocking_head, line_map=line_map)
+    else:
+        blocking_ty = []
 
     buf: list[str] = [f"# 🔎 Lint report: `{args.head_ref}` vs `{args.base_ref}`\n"]
     if args.note:

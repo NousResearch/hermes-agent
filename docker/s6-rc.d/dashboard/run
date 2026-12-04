@@ -65,12 +65,19 @@ if [ "$(cat "$DECISION" 2>/dev/null)" = webapp ]; then
         printf '%s\n' "$status" | grep -q '^Serving at ' || return 1
         "$PY" -I "$HELPER" serving "$dash_host" "$dash_port"
     }
+    # The result is recorded, not read back from the counter: 30 checks run,
+    # and one that succeeds, the last included, parks the slot.
+    served=
     tries=0
-    until serving || [ "$tries" -ge 30 ]; do
+    until [ "$tries" -ge 30 ]; do
+        if serving; then
+            served=1
+            break
+        fi
         tries=$((tries + 1))
         sleep 2
     done
-    if [ "$tries" -lt 30 ]; then
+    if [ -n "$served" ]; then
         printf '%s\n' "$status" | sed 's/^/[dashboard] /' >&2
         exit 0
     fi
@@ -80,12 +87,17 @@ if [ "$(cat "$DECISION" 2>/dev/null)" = webapp ]; then
     echo dashboard > "$DECISION"
     /command/s6-svstat -o up "$GATEWAY_SLOT" 2>/dev/null | grep -q true && \
         as_hermes /command/s6-svc -r "$GATEWAY_SLOT" 2>/dev/null
+    freed=
     tries=0
-    until "$PY" -I "$HELPER" port-free "$dash_host" "$dash_port" || [ "$tries" -ge 15 ]; do
+    until [ "$tries" -ge 15 ]; do
+        if "$PY" -I "$HELPER" port-free "$dash_host" "$dash_port"; then
+            freed=1
+            break
+        fi
         tries=$((tries + 1))
         sleep 2
     done
-    [ "$tries" -lt 15 ] || echo "[dashboard] $dash_host:$dash_port is still in use; \`hermes dashboard\` may not bind it." >&2
+    [ -n "$freed" ] || echo "[dashboard] $dash_host:$dash_port is still in use; \`hermes dashboard\` may not bind it." >&2
 fi
 
 # The dashboard's auth gate engages automatically on non-loopback binds and

@@ -7,6 +7,7 @@ import {
   activateWindow,
   ensureMainWindow,
   handleSecondInstance,
+  shouldActivateMainWindow,
   shouldQuitOnLastChatClosed
 } from './main-window-lifecycle'
 
@@ -119,6 +120,56 @@ test('explicit relaunch activates a minimized tray-hidden window', () => {
   activateWindow(new FakeWindow())
 
   assert.deepEqual(calls, ['restore', 'show', 'focus'])
+})
+
+test('explicit activation shows and focuses an already-visible window (multi-window / notification focus)', () => {
+  const calls: string[] = []
+
+  class FakeWindow {
+    minimized = false
+    visible = true
+    focused = false
+    isDestroyed() {
+      return false
+    }
+    isMinimized() {
+      return this.minimized
+    }
+    isVisible() {
+      return this.visible
+    }
+    isFocused() {
+      return this.focused
+    }
+    restore() {
+      calls.push('restore')
+    }
+    show() {
+      calls.push('show')
+    }
+    moveTop() {
+      calls.push('moveTop')
+    }
+    focus() {
+      calls.push('focus')
+      this.focused = true
+    }
+  }
+
+  activateWindow(new FakeWindow())
+
+  assert.deepEqual(calls, ['show', 'moveTop', 'focus'])
+})
+
+test('macOS activate skips mainWindow when another window is already visible/focused', () => {
+  const visibleMain = { isDestroyed: () => false, isVisible: () => true }
+  const hiddenMain = { isDestroyed: () => false, isVisible: () => false }
+
+  assert.equal(shouldActivateMainWindow(visibleMain, false, false), true)
+  assert.equal(shouldActivateMainWindow(visibleMain, true, true), false)
+  assert.equal(shouldActivateMainWindow(visibleMain, true, false), false)
+  assert.equal(shouldActivateMainWindow(hiddenMain, true, true), false)
+  assert.equal(shouldActivateMainWindow(hiddenMain, true, false), true)
 })
 
 // Regression for #130810: the last-chat `closed` fallback quits on

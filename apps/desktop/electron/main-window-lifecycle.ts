@@ -13,6 +13,7 @@ type ActivatableWindow = MainWindowLike & {
   isFocused: () => boolean
   restore: () => void
   show: () => void
+  moveTop?: () => void
   focus: () => void
 }
 
@@ -131,17 +132,36 @@ export function activateWindow(window: ActivatableWindow | null | undefined): vo
     return
   }
 
-  if (window.isMinimized()) {
-    window.restore()
+  if (typeof window.isMinimized === 'function' && window.isMinimized()) {
+    window.restore?.()
   }
 
-  // Re-read visibility after the restore: a tray-hidden window reports
-  // invisible until it is shown.
-  if (!window.isVisible()) {
-    window.show()
+  // Bringing a window to the front requires show() even when already visible:
+  // in multi-window environments (multiple profiles, secondary windows,
+  // notification click), calling focus() alone on macOS only issues makeKeyWindow
+  // without reordering the window above others (makeKeyAndOrderFront). Calling
+  // show() raises it to the front and emits 'show' to clear minimize-to-tray state.
+  window.show?.()
+
+  if (typeof window.moveTop === 'function') {
+    window.moveTop()
   }
 
   if (shouldFocusToTakeKeyboard(window)) {
-    window.focus()
+    window.focus?.()
   }
+}
+
+/**
+ * Whether macOS `app.on('activate')` should raise `mainWindow`.
+ * When visible windows already exist (e.g. secondary/profile windows), do not
+ * force-activate `mainWindow` so notification clicks and app switches never
+ * steal focus away from the active target window.
+ */
+export function shouldActivateMainWindow(
+  mainWindow: MainWindowLike & { isVisible?: () => boolean },
+  hasVisibleWindows: boolean,
+  hasFocusedWindow: boolean
+): boolean {
+  return !hasVisibleWindows || (!mainWindow.isVisible?.() && !hasFocusedWindow)
 }

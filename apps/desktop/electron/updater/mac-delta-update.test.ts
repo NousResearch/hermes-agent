@@ -56,6 +56,7 @@ afterAll((): void => {
 
 import { CanaryAwareMacUpdater, createMacStrategy } from './mac-client'
 import {
+  cachePendingBlockMap,
   extractPreviousTags,
   parseMultipartBoundary,
   partitionMultipartBatches,
@@ -142,6 +143,8 @@ let stats: ServerStats
 let servedFeeds: Map<string, string>
 let servedArtifacts: Map<string, Buffer>
 let multiRangePolicy: MultiRangePolicy
+/** Answers any request itself (returns true) before the default routes. */
+let requestHook: ((reqPath: string, res: http.ServerResponse) => boolean) | null
 /** Answers a single-range request itself (returns true) instead of the default 206. */
 let singleRangeHook: ((start: number, req: http.IncomingMessage, res: http.ServerResponse) => boolean) | null
 let activeUpdaters: CanaryAwareMacUpdater[]
@@ -300,6 +303,7 @@ beforeEach(async (): Promise<void> => {
   servedFeeds = new Map()
   servedArtifacts = new Map()
   multiRangePolicy = { kind: 'multipart', maxRanges: 499, maxHeaderBytes: 8192, leadingCrlf: true }
+  requestHook = null
   singleRangeHook = null
   activeUpdaters = []
   nativeUpdater.removeAllListeners()
@@ -307,6 +311,10 @@ beforeEach(async (): Promise<void> => {
 
   server = http.createServer((req, res) => {
     const reqPath = (req.url ?? '').split('?')[0]
+
+    if (requestHook?.(reqPath, res)) {
+      return
+    }
 
     if (reqPath.endsWith('.yml')) {
       const yaml = servedFeeds.get(reqPath)
@@ -970,6 +978,50 @@ describe('macOS differential range requests still waiting for headers', () => {
 
     expect(outcome).toBe('true')
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('unparsable redirect Location'))
+  })
+
+  it('stops waiting for a blockmap to cache once its deadline passes, so a verified download is not held up', async () => {
+    let heldArrived = (): void => undefined
+    const held = new Promise<void>(resolve => {
+      heldArrived = resolve
+    })
+    const pendingCacheDir = path.join(dir, 'pending-blockmap-deadline')
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    let outcome = 'still waiting'
+
+    requestHook = reqPath => {
+      if (reqPath !== `${zipPath}.blockmap`) {
+        return false
+      }
+
+      heldArrived()
+
+      return true
+    }
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    try {
+      void cachePendingBlockMap({
+        zipUrl: new URL(`http://127.0.0.1:${port}${zipPath}`),
+        expectedSize: 64 * blockSize,
+        pendingCacheDir,
+        headers: {},
+        cancellationToken: new CancellationToken(),
+        httpExecutor: new NodeLoopbackHttpExecutor() as unknown as RangeHttpExecutor,
+        logger
+      }).then(() => {
+        outcome = 'returned'
+      })
+      await held
+      vi.advanceTimersByTime(2 * 60_000)
+      await vi.waitFor(() => expect(outcome).toBe('returned'), { timeout: 2000, interval: 20 })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(fs.existsSync(path.join(pendingCacheDir, 'current.blockmap'))).toBe(false)
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Unable to cache macOS blockmap'))
   })
 
   it('ends a cancelled download whose next range has no response yet', async () => {

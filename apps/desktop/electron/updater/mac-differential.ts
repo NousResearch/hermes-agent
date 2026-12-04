@@ -6,7 +6,7 @@ import path from 'node:path'
 import { Writable } from 'node:stream'
 import zlib from 'node:zlib'
 
-import type { ProgressInfo } from 'electron-updater'
+import electronUpdater, { type ProgressInfo } from 'electron-updater'
 import type { DownloadUpdateOptions } from 'electron-updater/out/AppUpdater'
 import type { Logger, ResolvedUpdateFileInfo } from 'electron-updater/out/types'
 
@@ -21,6 +21,7 @@ const SINGLE_RANGE_CONCURRENCY = 6
 const MAX_PREFETCH_RANGE_BYTES = 2 * 1024 * 1024
 const MAX_PREFETCH_BUFFER_BYTES = 16 * 1024 * 1024
 const MAX_BLOCKMAP_DECOMPRESSED_BYTES = 32 * 1024 * 1024
+const BLOCKMAP_CACHE_DEADLINE_MS = 60_000
 const MAX_REDIRECTS = 10
 const COPY_CHUNK_BYTES = 256 * 1024
 
@@ -1242,14 +1243,14 @@ export async function cachePendingBlockMap(params: {
     return
   }
 
+  // Optional, and awaited after the archive is verified, so it gets a deadline: electron-updater's request timeout
+  // listens for Node's 'socket' event, which Electron's net requests never emit.
+  const fetchToken = new electronUpdater.CancellationToken(params.cancellationToken)
+  const deadline = setTimeout(() => fetchToken.cancel(), BLOCKMAP_CACHE_DEADLINE_MS)
+
   try {
     const blockMapUrl = resolveNewMacBlockMapUrl(params.zipUrl)
-    const { raw, parsed } = await fetchBlockMap(
-      blockMapUrl,
-      params.httpExecutor,
-      params.headers,
-      params.cancellationToken
-    )
+    const { raw, parsed } = await fetchBlockMap(blockMapUrl, params.httpExecutor, params.headers, fetchToken)
 
     if (params.expectedSize != null && blockMapTotalSize(parsed) !== params.expectedSize) {
       params.logger.warn(`Ignoring blockmap "${blockMapUrl.href}": size mismatch`)
@@ -1262,6 +1263,9 @@ export async function cachePendingBlockMap(params: {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     params.logger.warn(`Unable to cache macOS blockmap for next differential update: ${message}`)
+  } finally {
+    clearTimeout(deadline)
+    fetchToken.dispose()
   }
 }
 

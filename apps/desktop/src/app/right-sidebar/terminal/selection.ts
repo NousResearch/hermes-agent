@@ -81,11 +81,33 @@ export function terminalTheme(mode: 'light' | 'dark', palette?: DesktopTerminalP
   return overlay as ITheme
 }
 
+// One probe per turn. Mounting the user terminal and the agent mirror each
+// resolved the surface, and each probe flushed layout. The theme effect reads
+// again on the next frame, after ThemeProvider has repainted the CSS variables,
+// so the cache dies at that frame instead of keeping the pre-paint color.
+let cachedSurface: string | null = null
+let surfaceCacheFrame = 0
+
+function dropSurfaceCacheNextFrame(): void {
+  if (surfaceCacheFrame !== 0 || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+    return
+  }
+
+  surfaceCacheFrame = window.requestAnimationFrame(() => {
+    cachedSurface = null
+    surfaceCacheFrame = 0
+  })
+}
+
 // Resolve --ui-terminal-surface-background (a color-mix on the skin seed) to a
 // concrete color for the WebGL renderer + contrast clamp. Custom props don't
 // resolve via getComputedStyle, so probe a real background-color. Read AFTER
 // applyTheme repaints (mount / rAF post-change) or it lags a frame behind.
 export function resolveSurfaceColor(fallback: string): string {
+  if (cachedSurface !== null) {
+    return cachedSurface
+  }
+
   if (typeof document === 'undefined' || !document.body) {
     return fallback
   }
@@ -96,8 +118,12 @@ export function resolveSurfaceColor(fallback: string): string {
   document.body.appendChild(probe)
   const resolved = getComputedStyle(probe).backgroundColor
   probe.remove()
+  const surface = resolved && resolved !== 'rgba(0, 0, 0, 0)' ? resolved : fallback
 
-  return resolved && resolved !== 'rgba(0, 0, 0, 0)' ? resolved : fallback
+  cachedSurface = surface
+  dropSurfaceCacheNextFrame()
+
+  return surface
 }
 
 export { isMacPlatform }

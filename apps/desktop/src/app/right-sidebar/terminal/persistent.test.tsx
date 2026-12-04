@@ -180,8 +180,26 @@ describe('PersistentTerminal rect tracking', () => {
     expect(overlay.style.visibility).toBe('visible')
   })
 
+  it('does not read slot geometry while the terminal is closed', () => {
+    const raf = installRaf()
+    const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(10, 20, 200, 100))
+
+    mount.render(<Harness />)
+    expect(box).not.toHaveBeenCalled()
+
+    act(() => {
+      mutationObserverCallback?.([], {} as MutationObserver)
+      raf.runNext()
+    })
+    expect(box).not.toHaveBeenCalled()
+
+    act(() => $terminalTakeover.set(true))
+    expect(box).toHaveBeenCalled()
+  })
+
   it('settles after rect changes instead of polling forever', () => {
     const raf = installRaf()
+    $terminalTakeover.set(true)
     let currentRect = rect(10, 20, 200, 100)
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => currentRect)
 
@@ -219,6 +237,7 @@ describe('PersistentTerminal rect tracking', () => {
 
   it('remeasures when layout moves the slot without resizing it', () => {
     const raf = installRaf()
+    $terminalTakeover.set(true)
     let currentRect = rect(10, 20, 200, 100)
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => currentRect)
 
@@ -259,6 +278,7 @@ describe('PersistentTerminal rect tracking', () => {
 
   it('remeasures from an explicit pane-layout state change', () => {
     const raf = installRaf()
+    $terminalTakeover.set(true)
     const before = $paneStates.get()
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(10, 20, 200, 100))
 
@@ -280,6 +300,7 @@ describe('PersistentTerminal rect tracking', () => {
 
   it('does not schedule rect RAFs while the Electron window is paused, then resumes when visible', () => {
     const raf = installRaf()
+    $terminalTakeover.set(true)
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(10, 20, 200, 100))
 
     mount.render(<Harness />)
@@ -308,6 +329,7 @@ describe('PersistentTerminal rect tracking', () => {
 
   it('suspends while unfocused and cancels every callback on unmount', () => {
     const raf = installRaf()
+    $terminalTakeover.set(true)
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rect(10, 20, 200, 100))
 
     mount.render(<Harness />)

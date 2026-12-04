@@ -1135,7 +1135,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_toggle_yolo", False),
         "compress": ("_manual_compress", True), "insights": ("_show_insights", True), "update": ("_cmd_update", True),
         "version": ("_cmd_version", True), "paste": ("_handle_paste_command", False), "reload": ("_cmd_reload", True),
-        "plugins": ("_cmd_plugins", True), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
+        "plugins": ("_cmd_plugins", True), "mcp": ("_cmd_mcp", False), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
         "agents": ("_handle_agents_command", False), "bg": ("_handle_background_command", True),
         "queue": ("_cmd_queue", True), "steer": ("_cmd_steer", True), "moa": ("_cmd_moa", True),
     }
@@ -1143,6 +1143,10 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     def _cmd_backup(self, cmd: str) -> None:
         from hermes_cli.cli_backup_command import run_backup_command
         run_backup_command(self, cmd)
+
+    def _cmd_mcp(self) -> None:
+        from hermes_cli.mcp_picker import run_mcp_picker
+        run_mcp_picker(on_reload=self._reload_mcp)
 
     @classmethod
     def _slash_handler(cls, canonical: str) -> tuple[str, bool] | None:

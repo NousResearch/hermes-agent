@@ -204,12 +204,12 @@ lock:
 ruff +files:
     scripts/hermes-python -m scripts.code_health.ruff_runner check "$@"
 
-# Pre-commit: eslint on the given files, from the calling workspace
+# Pre-commit: oxlint on the given files, from the calling workspace
 [group('hooks')]
 [no-cd]
 [positional-arguments]
-eslint +files:
-    pnpm exec eslint "$@"
+oxlint +files:
+    pnpm exec oxlint "$@"
 
 # Rewrite imports and string targets for a move commit (libcst comes from a side environment)
 [group('move')]

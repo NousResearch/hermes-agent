@@ -199,6 +199,11 @@ def _start(
         if err:
             return None, err
         db.sessions.reopen(session_id)  # its close() ended it; the continued child's close() ends it again
+        # The row keeps the parent it was delegated from, so its marker keeps naming that parent. The
+        # rebuild stamped the delegator's CURRENT segment, a newer id once it rotated by compression;
+        # written to the row, that reads as "a continuation of the delegator", not its child (#162922).
+        if delegated_from := db.sessions.get(session_id).model_config.get("_delegate_from"):
+            children[0][2]._session_init_model_config["_delegate_from"] = delegated_from
         children[0][2]._delegate_continue_history = history
         children[0][2]._delegate_run_origin = run_origin  # a parent's own continue ends automatic resumes of it
         from agent.subagents.resumable import hold_claim, last_workspace

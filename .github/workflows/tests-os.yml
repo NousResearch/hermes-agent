@@ -45,6 +45,14 @@ on:
         type: boolean
         required: false
         default: true
+      windows_arm64:
+        description: >-
+          Run the Windows ARM64 OS-specific test job. Gated on the
+          classifier's windows_arm64 lane on pull requests; push, dispatch,
+          and release runs fail open (default true).
+        type: boolean
+        required: false
+        default: true
       e2e:
         description: >-
           Run the Windows E2E job (tests/e2e/core/windows). A slow lane
@@ -93,27 +101,11 @@ jobs:
           - name: Windows-only tests
             runner: blacksmith-16vcpu-windows-2025
             marker: windows
-          # One 16-core job (16 workers). Each of the two slices it replaced spent ~170 s
-          # of its ~330 s on checkout, native build deps and setup-pm, and GitHub bills
-          # every job's minutes rounded up: one job pays that setup, one runner queue and
-          # one rounding instead of two. The merged test step holds ~2,560 s of summed
-          # file time: ~160 s on 16 workers when ordered longest-first. Not 8 cores:
-          # there test_failed_setup_never_runs_child_and_releases_handles
-          # (tests/hermes_cli/test_local_runtime_processes.py) failed in 2 of 7 runs.
-          - name: Windows-only tests (arm64)
-            runner: windows-latest-16-core-arm
-            marker: windows
-            timeout: 60
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ inputs.commit }}
-
-      # No arm64 wheels for some of the extras below: PM builds them from sdist.
-      - name: Set up native ARM64 build dependencies
-        if: runner.os == 'Windows' && runner.arch == 'ARM64'
-        uses: ./.github/actions/setup-windows-build-deps
 
       - name: Set up locked Python and test dependencies
         uses: ./.github/actions/setup-pm
@@ -242,7 +234,7 @@ jobs:
         env:
           # These files spawn nested PowerShell trees. CPU-count parallelism
           # starves cold child startup before the fixture's idle deadline.
-          HERMES_TEST_WORKERS: ${{ matrix.marker == 'windows' && (runner.arch == 'ARM64' && '16' || '16') || '' }}
+          HERMES_TEST_WORKERS: ${{ matrix.marker == 'windows' && '16' || '' }}
           # Belt-and-suspenders with tests/conftest.py's env blanking: no
           # test may reach a real provider API.
           OPENROUTER_API_KEY: ''
@@ -263,6 +255,94 @@ jobs:
         # leaves an untracked or modified file in the checkout is reported here. Runs only when
         # every earlier step passed: a step that failed midway can leave its own temp files
         # (a half-extracted download, a worktree its later cleanup never removed).
+        uses: ./.github/actions/check-clean-worktree
+
+  os-tests-win-arm64:
+    # One 16-core job (16 workers). Each of the two slices it replaced spent ~170 s
+    # of its ~330 s on checkout, native build deps and setup-pm, and GitHub bills
+    # every job's minutes rounded up: one job pays that setup, one runner queue and
+    # one rounding instead of two. The merged test step holds ~2,560 s of summed
+    # file time: ~160 s on 16 workers when ordered longest-first. Not 8 cores:
+    # there test_failed_setup_never_runs_child_and_releases_handles
+    # (tests/hermes_cli/test_local_runtime_processes.py) failed in 2 of 7 runs.
+    # Separated from os-tests so pull requests outside ARM64 paths skip it while
+    # push, dispatch, and release runs still execute it.
+    name: Windows-only tests (arm64)
+    if: inputs.windows_arm64
+    runs-on: windows-latest-16-core-arm
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ inputs.commit }}
+
+      - name: Set up locked Python and test dependencies
+        uses: ./.github/actions/setup-pm
+        with:
+          packages: git,ripgrep,pnpm
+          extras: '["all", "telegram", "anthropic", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          test-environment: 'true'
+          prune-python-cache: true
+
+      - name: Warm PowerShell's module analysis cache
+        timeout-minutes: 3
+        shell: cmd
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
+
+      - name: Restore per-file duration cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_durations.json
+          key: os-test-durations-never-exact
+          restore-keys: |
+            os-test-durations-windows-${{ runner.arch }}-
+
+      - name: Run windows tests
+        shell: bash
+        run: |
+          set -uo pipefail
+          LIST="${RUNNER_TEMP:-.}/selected-tests.txt"
+          SKIP_ARGS=()
+          if grep -q -e '--skip-integration-modules' scripts/ci/list_os_marked_tests.py; then
+            SKIP_ARGS+=(--skip-integration-modules)
+          fi
+          if ! python scripts/ci/list_os_marked_tests.py ${SKIP_ARGS[@]+"${SKIP_ARGS[@]}"} \
+                 windows > "$LIST"; then
+            echo "::error::could not enumerate windows test files"
+            exit 1
+          fi
+          if [ ! -s "$LIST" ]; then
+            echo "::error::empty windows file list"
+            exit 1
+          fi
+          echo "selected file(s) for windows:"
+          cat "$LIST"
+          EXTRA_ARGS=()
+          if [ "${{ inputs.desktop_updater }}" != "true" ]; then
+            echo "desktop_updater lane off: skipping tests/scripts/desktop_update/test_desktop_update_windows_*.py"
+            EXTRA_ARGS+=(--ignore-glob='*test_desktop_update_windows_*.py')
+          fi
+          SEPARATOR="$(python -c 'import os, sys; sys.stdout.write(os.pathsep)')"
+          FILES="$(tr -d '\r' < "$LIST" | paste -sd "$SEPARATOR" -)"
+          scripts/run_tests.sh --files "$FILES" -- \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+            -m "platforms and not integration" \
+            -v --tb=short
+        env:
+          HERMES_TEST_WORKERS: '16'
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          NOUS_API_KEY: ''
+
+      - name: Save per-file duration cache (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('test_durations.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_durations.json
+          key: os-test-durations-windows-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
 
   install-update-e2e:

@@ -1058,23 +1058,19 @@ class CLIInfoMixin:
         if (connection := connection_for(self)) is not None:
             return self._reload_gateway_mcp(connection)
         try:
-            from tools.mcp.runtime import (
-                connected_mcp_server_names,
-                reconcile_mcp_servers_with_config,
-                refresh_live_mcp_server_tools,
-                wake_disconnected_mcp_servers,
-            )
-            from tools.mcp.discovery import retry_mcp_connections_now
+            from tools.mcp.manager import get_mcp_manager
+            from tools.mcp.runtime import connected_mcp_server_names
             from agent.tool_snapshot import reprobe_tool_availability
             from tools.registry import registry
+            mgr = get_mcp_manager()
             old_servers = connected_mcp_server_names()
             if not self._command_running:
                 print(t("cli.reload_mcp.reloading"))
 
-            retry_mcp_connections_now()
-            reconciled = reconcile_mcp_servers_with_config() or {}
-            woken = wake_disconnected_mcp_servers()
-            refresh_live_mcp_server_tools()
+            mgr.retry_connections_now()
+            reconciled = mgr.reconcile() or {}
+            woken = mgr.wake_disconnected()
+            mgr.refresh_tools()
             reprobe_tool_availability()
             connected_servers = connected_mcp_server_names()
             new_tools = [

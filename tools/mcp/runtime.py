@@ -12,6 +12,7 @@ import signal as _signal
 import threading
 import time
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
@@ -19,11 +20,11 @@ from typing import Any, Optional
 from hermes_cli.process_identity import is_owner_death_supervisor, release_process_groups
 from hermes_constants import get_hermes_home
 from tools.context import is_interrupted
-from tools.mcp.schema import transport_identity_digest, view_policy_digest
-from tools.mcp.state import (
-    _core,
+from tools.mcp.models import ServerSpec
+from tools.mcp.models import (
     _key_name,
     _key_scope,
+    _parse_boolish,
     _resolve_server_key,
     _resolve_tool_timeout,
     _server_key,
@@ -31,6 +32,9 @@ from tools.mcp.state import (
 )
 
 logger = logging.getLogger("tools.mcp.client")
+from tools.mcp.models import get_runtime_store
+_store = get_runtime_store()
+from tools.mcp import models as _models
 
 _stdio_pids: dict[int, str] = {}
 _orphan_stdio_pids: set[int] = set()
@@ -93,12 +97,12 @@ def _try_acquire_mcp_discovery_lock() -> Any:
         lock_path = str(get_hermes_home() / ".mcp-discovery.lock")
         fh = open(lock_path, "w", encoding="utf-8")
     except Exception:
-        return _core._LOCK_UNAVAILABLE
+        return _models._LOCK_UNAVAILABLE
     try:
         acquired = _acquire_lock_on_fh(fh)
     except Exception:
         fh.close()
-        return _core._LOCK_UNAVAILABLE
+        return _models._LOCK_UNAVAILABLE
     if acquired:
         return _LockCookie(fh)
     fh.close()
@@ -112,8 +116,8 @@ def _mcp_loop_exception_handler(loop, context):
 
 
 def _running_loop() -> Optional[asyncio.AbstractEventLoop]:
-    with _core._lock:
-        loop = _core._mcp_loop
+    with _store.lock:
+        loop = _store.loop
     return loop if loop is not None and loop.is_running() else None
 
 
@@ -153,7 +157,7 @@ def _signal_reconnect(server: Any) -> bool:
     event = getattr(server, "_reconnect_event", None)
     if event is None:
         return False
-    loop = _core._mcp_loop
+    loop = _store.loop
     if isinstance(event, asyncio.Event) and loop is not None and loop.is_running():
         loop.call_soon_threadsafe(event.set)
     else:
@@ -162,25 +166,34 @@ def _signal_reconnect(server: Any) -> bool:
 
 
 def reconnect_mcp_server(server_name: str) -> bool:
-    with _core._lock:
-        server = _core._servers.get(_resolve_server_key(server_name))
+    with _store.lock:
+        server = _store.servers.get(_resolve_server_key(server_name))
     return server is not None and _signal_reconnect(server)
 
 
 def wake_disconnected_mcp_servers(*, timeout: float = 15.0) -> list[str]:
-    """Signal reconnect and wait for configured live tasks in the current scope whose session is None."""
-    scope = _core._mcp_registry_scope()
-    with _core._lock:
+    """Signal reconnect and wait in parallel for configured live tasks in the current scope whose session is None."""
+    scope = _models._mcp_registry_scope()
+    with _store.lock:
         parked = [
             (_key_name(key), srv)
-            for key, srv in _core._servers.items()
-            if _core._server_scope_keys.get(key) == scope and getattr(srv, "session", None) is None
+            for key, srv in _store.servers.items()
+            if _store.scope_keys.get(key) == scope and getattr(srv, "session", None) is None
         ]
-    woken: list[str] = []
-    for name, srv in parked:
-        if _signal_reconnect_and_wait(name, srv, op_description="explicit reload", timeout=timeout):
-            woken.append(name)
-    return woken
+    if not parked:
+        return []
+    if len(parked) == 1:
+        name, srv = parked[0]
+        return [name] if _signal_reconnect_and_wait(name, srv, op_description="explicit reload", timeout=timeout) else []
+
+    def _wake_one(item: tuple[str, Any]) -> str | None:
+        name, srv = item
+        ok = _signal_reconnect_and_wait(name, srv, op_description="explicit reload", timeout=timeout)
+        return name if ok else None
+
+    with ThreadPoolExecutor(max_workers=min(8, len(parked))) as pool:
+        results = list(pool.map(_wake_one, parked))
+    return [name for name in results if name is not None]
 
 
 def _wait_for_server_session_ready(srv: Any, *, old_session: Any = None, timeout: float = 15.0) -> bool:
@@ -200,7 +213,7 @@ def _wait_for_server_session_ready(srv: Any, *, old_session: Any = None, timeout
 
 
 def _signal_reconnect_and_wait(server_name: str, srv: Any, *, op_description: str, timeout: float = 15.0) -> bool:
-    loop = _core._mcp_loop
+    loop = _store.loop
     if loop is None or not loop.is_running():
         return False
 
@@ -218,26 +231,24 @@ def _signal_reconnect_and_wait(server_name: str, srv: Any, *, op_description: st
 
 
 def _ensure_mcp_loop():
-    from tools.mcp import client as _origin
-
-    with _core._lock:
-        if _origin._mcp_loop is not None and _origin._mcp_loop.is_running():
+    
+    with _store.lock:
+        if _store.loop is not None and _store.loop.is_running():
             return
-        loop = _origin._mcp_loop = asyncio.new_event_loop()
+        loop = _store.loop = asyncio.new_event_loop()
         loop.set_exception_handler(_mcp_loop_exception_handler)
-        _origin._mcp_thread = threading.Thread(target=loop.run_forever, name="mcp-event-loop", daemon=True)
-        _origin._mcp_thread.start()
+        _store.thread = threading.Thread(target=loop.run_forever, name="mcp-event-loop", daemon=True)
+        _store.thread.start()
 
 
 def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
-    from tools.mcp import client as _origin
-
-    with _core._lock:
-        if only_if_idle and (_core._servers or _core._server_connecting):
+    
+    with _store.lock:
+        if only_if_idle and (_store.servers or _store.connecting):
             logger.debug("Leaving MCP event loop running; active servers are registered or connecting")
             return False
-        loop, thread = _origin._mcp_loop, _origin._mcp_thread
-        _origin._mcp_loop = _origin._mcp_thread = None
+        loop, thread = _store.loop, _store.thread
+        _store.loop = _store.thread = None
     if loop is None:
         return True
     future = None
@@ -253,14 +264,14 @@ def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
         )
         if future is not None:
             try:
-                future.result(timeout=_core._MCP_LOOP_DRAIN_TIMEOUT + 1)
+                future.result(timeout=_models._MCP_LOOP_DRAIN_TIMEOUT + 1)
             except TimeoutError:
-                logger.warning("Timed out waiting for MCP loop drain after %.1fs", _core._MCP_LOOP_DRAIN_TIMEOUT + 1)
+                logger.warning("Timed out waiting for MCP loop drain after %.1fs", _models._MCP_LOOP_DRAIN_TIMEOUT + 1)
             except BaseException as exc:
                 logger.warning("Error draining MCP loop tasks: %s", exc)
     elif not loop.is_closed():
         try:
-            loop.run_until_complete(_drain_mcp_loop_tasks(timeout=_core._MCP_LOOP_DRAIN_TIMEOUT))
+            loop.run_until_complete(_drain_mcp_loop_tasks(timeout=_models._MCP_LOOP_DRAIN_TIMEOUT))
         except BaseException as exc:
             logger.warning("Error draining stopped MCP loop tasks: %s", exc)
     if future is None and loop.is_running():
@@ -275,8 +286,8 @@ def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
         logger.warning("Unable to close MCP event loop cleanly: %s", exc)
     from tools.mcp.auth.coordinator import get_manager as _get_oauth_manager  # health: allow PLC0415 -- avoid runtime<->auth.coordinator cycle
 
-    with _core._lock:
-        no_replacement_loop = _origin._mcp_loop is None
+    with _store.lock:
+        no_replacement_loop = _store.loop is None
     _get_oauth_manager().close(loop=loop, clear_entries=no_replacement_loop)
     _kill_orphaned_mcp_children(include_active=True)
     return True
@@ -288,7 +299,7 @@ def _stop_mcp_loop_if_idle() -> bool:
 
 async def _drain_mcp_loop_tasks(*, timeout: Optional[float] = None) -> None:
     if timeout is None:
-        timeout = _core._MCP_LOOP_DRAIN_TIMEOUT
+        timeout = _models._MCP_LOOP_DRAIN_TIMEOUT
     current = asyncio.current_task()
     pending = [t for t in asyncio.all_tasks() if t is not current and not t.done()]
     if not pending:
@@ -307,7 +318,7 @@ async def _drain_mcp_loop_tasks(*, timeout: Optional[float] = None) -> None:
 async def _drain_and_stop_mcp_loop() -> None:
     loop = asyncio.get_running_loop()
     try:
-        await _drain_mcp_loop_tasks(timeout=_core._MCP_LOOP_DRAIN_TIMEOUT)
+        await _drain_mcp_loop_tasks(timeout=_models._MCP_LOOP_DRAIN_TIMEOUT)
     finally:
         loop.call_soon(loop.stop)
 
@@ -365,24 +376,24 @@ def _filter_mcp_children(pids: set[int]) -> set[int]:
 
 def _clear_connect_cooldowns(keys=None) -> None:
     if keys is None:
-        _core._server_connect_retry_after.clear()
-        _core._server_connect_failures.clear()
+        _store.connect_retry_after.clear()
+        _store.connect_failures.clear()
     else:
         for key in keys:
-            _core._server_connect_retry_after.pop(key, None)
-            _core._server_connect_failures.pop(key, None)
+            _store.connect_retry_after.pop(key, None)
+            _store.connect_failures.pop(key, None)
 
 
 def _reregister_orphaned_adopters() -> None:
-    with _core._lock:
-        pending = dict(_core._orphaned_adopters)
-        _core._orphaned_adopters.clear()
+    with _store.lock:
+        pending = dict(_store.orphaned_adopters)
+        _store.orphaned_adopters.clear()
     if not pending:
         return
     from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.mcp import discovery as _discovery
-    from tools.mcp.config import _load_mcp_config
+    from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid runtime<->manager cycle
+    from tools.mcp.transport import _load_mcp_config
 
     for adopter, names in pending.items():
         home_token = secret_token = None
@@ -409,36 +420,36 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
     passing a concrete ``scope`` restricts shutdown to that profile scope.
     """
     wildcard = scope is None and names is None
-    with _core._lock:
-        selected = [key for key in _core._servers if wildcard or _core._server_scope_keys.get(key) == scope]
+    with _store.lock:
+        selected = [key for key in _store.servers if wildcard or _store.scope_keys.get(key) == scope]
         if names is not None:
             selected = [key for key in selected if _key_name(key) in names]
-        servers_snapshot = [_core._servers[key] for key in selected]
+        servers_snapshot = [_store.servers[key] for key in selected]
         if names is not None:
             selected_status = set(selected)
         elif wildcard:
             selected_status = (
-                set(_core._servers)
-                | set(_core._server_scope_keys)
-                | set(_core._server_tool_scopes)
-                | set(_core._server_connecting)
-                | set(_core._server_connect_errors)
+                set(_store.servers)
+                | set(_store.scope_keys)
+                | set(_store.tool_scopes)
+                | set(_store.connecting)
+                | set(_store.connect_errors)
             )
         else:
-            selected_status = {key for key, owner in _core._server_scope_keys.items() if owner == scope}
+            selected_status = {key for key, owner in _store.scope_keys.items() if owner == scope}
         if not wildcard:
             for key in selected:
-                for adopter in _core._server_tool_scopes.get(key, ()):
+                for adopter in _store.tool_scopes.get(key, ()):
                     if adopter != scope:
-                        _core._orphaned_adopters.setdefault(adopter, set()).add(_key_name(key))
+                        _store.orphaned_adopters.setdefault(adopter, set()).add(_key_name(key))
 
     def clear_selected_status():
-        _core._server_connecting.difference_update(selected_status)
+        _store.connecting.difference_update(selected_status)
         for key in selected_status:
-            _core._server_connect_errors.pop(key, None)
-            _core._server_scope_keys.pop(key, None)
-            _core._server_tool_scopes.pop(key, None)
-            _core._server_adopted_identities.pop(key, None)
+            _store.connect_errors.pop(key, None)
+            _store.scope_keys.pop(key, None)
+            _store.tool_scopes.pop(key, None)
+            _store.adopted_identities.pop(key, None)
 
     if servers_snapshot:
         async def _shutdown():
@@ -446,15 +457,15 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
             for server, result in zip(servers_snapshot, results):
                 if isinstance(result, Exception):
                     logger.debug("Error closing MCP server '%s': %s", server.name, result)
-            with _core._lock:
+            with _store.lock:
                 for key in selected:
-                    _core._servers.pop(key, None)
-                    _core._server_scope_keys.pop(key, None)
+                    _store.servers.pop(key, None)
+                    _store.scope_keys.pop(key, None)
                 clear_selected_status()
                 _clear_connect_cooldowns(None if wildcard else selected_status)
 
-        with _core._lock:
-            loop = _core._mcp_loop
+        with _store.lock:
+            loop = _store.loop
         if loop is not None and loop.is_running():
             from agent.async_utils import safe_schedule_threadsafe
 
@@ -465,13 +476,13 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                 except BaseException as exc:
                     logger.debug("Error during MCP shutdown: %s", exc)
 
-    with _core._lock:
+    with _store.lock:
         if not servers_snapshot:
             clear_selected_status()
         _clear_connect_cooldowns(None if wildcard else selected_status)
     _stop_mcp_loop(only_if_idle=not wildcard)
     if names is None:
-        from tools.mcp.config import _close_mcp_stderr_logs
+        from tools.mcp.transport import _close_mcp_stderr_logs
 
         _close_mcp_stderr_logs(scope=scope)
 
@@ -480,7 +491,7 @@ def _take_reapable_pids(include_active: bool, server_name: Optional[str]) -> tup
     def _owned(entries: dict[int, str]) -> dict[int, str]:
         return {pid: owner for pid, owner in entries.items() if server_name is None or owner == server_name}
 
-    with _core._lock:
+    with _store.lock:
         pids = _owned({opid: _orphan_stdio_pid_servers.get(opid, "orphan") for opid in _orphan_stdio_pids})
         _orphan_stdio_pids.difference_update(pids)
         for opid in pids:
@@ -587,7 +598,7 @@ def _kill_orphaned_mcp_children(include_active: bool = False, server_name: Optio
 
 
 def _commit_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str, Any], scope: Any) -> bool:
-    from tools.mcp import registration as _registration  # health: allow PLC0415 -- avoid registration<->runtime cycle
+    from tools.mcp import handlers as _registration  # health: allow PLC0415 -- avoid registration<->runtime cycle
     from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp import cycle
 
     if getattr(srv, "_tools", None) is None or getattr(srv, "session", None) is None:
@@ -602,8 +613,14 @@ def _commit_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str,
             srv.tool_timeout = old_timeout
         raise
     dropped = old_registered - set(new_registered)
-    with _core._lock:
-        shared_scopes = set(_core._server_tool_scopes.get(key, ()))
+    own_key = _server_key(name, scope, current=False)
+    parallel_safe = _parse_boolish(new_cfg.get("supports_parallel_tool_calls", False), default=False)
+    with _store.lock:
+        shared_scopes = set(_store.tool_scopes.get(key, ()))
+        if parallel_safe:
+            _store.parallel_safe.add(own_key)
+        else:
+            _store.parallel_safe.discard(own_key)
     shared_elsewhere = bool(shared_scopes - {scope})
     for stale_tool in dropped:
         registry.deregister(stale_tool, scope=scope)
@@ -627,29 +644,24 @@ def _apply_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str, 
 
 
 def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
-    from tools.mcp import config as _config  # health: allow PLC0415 -- avoid config<->runtime cycle
-    from tools.mcp import discovery as _discovery  # health: allow PLC0415 -- avoid discovery<->runtime cycle
+    from tools.mcp import transport as _config  # health: allow PLC0415 -- avoid config<->runtime cycle
+    from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid discovery<->runtime cycle
 
     with _discovery._owner_secret_scope():
         servers = _config._load_mcp_config()
-    wanted = {name for name, cfg in servers.items() if mcp_server_enabled(cfg)}
-    scope = _core._mcp_registry_scope()
-    with _core._lock:
-        owned = [key for key, owner in _core._server_scope_keys.items() if owner == scope]
-        live_by_name = {_key_name(key): (key, _core._servers[key]) for key in owned if key in _core._servers}
-        connecting = {_key_name(key) for key in owned if key in _core._server_connecting}
-        lazy_in_scope = {key: cfg for key, cfg in _core._lazy_server_configs.items() if _key_scope(key) == scope}
+    specs = {name: ServerSpec.from_config(name, cfg) for name, cfg in servers.items() if isinstance(cfg, dict)}
+    wanted = {name for name, spec in specs.items() if spec.view_policy.enabled}
+    scope = _models._mcp_registry_scope()
+    with _store.lock:
+        owned = [key for key, owner in _store.scope_keys.items() if owner == scope]
+        live_by_name = {_key_name(key): (key, _store.servers[key]) for key in owned if key in _store.servers}
+        connecting = {_key_name(key) for key in owned if key in _store.connecting}
+        lazy_in_scope = {key: cfg for key, cfg in _store.lazy_configs.items() if _key_scope(key) == scope}
     lazy = {
         key
         for key, saved_cfg in lazy_in_scope.items()
         if (name := _key_name(key)) not in wanted
-        or (
-            isinstance(saved_cfg, dict)
-            and (
-                transport_identity_digest(saved_cfg) != transport_identity_digest(servers[name])
-                or view_policy_digest(saved_cfg) != view_policy_digest(servers[name])
-            )
-        )
+        or (isinstance(saved_cfg, dict) and ServerSpec.from_config(name, saved_cfg) != specs[name])
     }
     live = set(live_by_name)
     stale = sorted(live - wanted)
@@ -658,14 +670,14 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         for name in (live & wanted)
         if (live_cfg := getattr(live_by_name[name][1], "_config", None))
         and isinstance(live_cfg, dict)
-        and transport_identity_digest(live_cfg) != transport_identity_digest(servers[name])
+        and ServerSpec.from_config(name, live_cfg).transport_identity != specs[name].transport_identity
     )
     policy_changed = sorted(
         name
         for name in ((live & wanted) - set(changed))
         if (live_cfg := getattr(live_by_name[name][1], "_config", None))
         and isinstance(live_cfg, dict)
-        and view_policy_digest(live_cfg) != view_policy_digest(servers[name])
+        and ServerSpec.from_config(name, live_cfg).view_policy != specs[name].view_policy
     )
     policy_needs_teardown: list[str] = []
     for name in policy_changed:
@@ -695,12 +707,12 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
 
 
 def refresh_live_mcp_server_tools() -> None:
-    scope = _core._mcp_registry_scope()
-    with _core._lock:
+    scope = _models._mcp_registry_scope()
+    with _store.lock:
         live = [
             srv
-            for key, srv in _core._servers.items()
-            if _core._server_scope_keys.get(key) == scope
+            for key, srv in _store.servers.items()
+            if _store.scope_keys.get(key) == scope
             and getattr(srv, "session", None) is not None
             and callable(getattr(srv, "_refresh_tools", None))
         ]
@@ -718,56 +730,66 @@ def refresh_live_mcp_server_tools() -> None:
 
 def discovery_pass_lease_seconds() -> float:
     return float(
-        _core._MCP_DISCOVERY_PASS_MAX_SEC
-        + _core._MCP_DISCOVERY_LOCK_MAX_RETRIES * _core._MCP_DISCOVERY_LOCK_RETRY_DELAY_S
+        _models._MCP_DISCOVERY_PASS_MAX_SEC
+        + _models._MCP_DISCOVERY_LOCK_MAX_RETRIES * _models._MCP_DISCOVERY_LOCK_RETRY_DELAY_S
     )
 
 
 def visible_mcp_server_names(scope: Optional[str] = None) -> set[str]:
-    with _core._lock:
-        return {_key_name(key) for key in _core._servers if _core._server_visible_in_scope(key, scope)}
+    with _store.lock:
+        return {_key_name(key) for key in _store.servers if _models._server_visible_in_scope(key, scope)}
+
+
+def owned_mcp_server_names(scope: Optional[str]) -> set[str]:
+    """Return server names owned strictly by ``scope`` (``None`` = launch profile only, never wildcard)."""
+    with _store.lock:
+        return {
+            _key_name(key)
+            for key in _store.servers
+            if _store.scope_keys.get(key, _key_scope(key)) == scope
+        }
 
 
 def connected_mcp_server_names() -> set[str]:
-    with _core._lock:
-        return {_key_name(key) for key in _core._servers}
+    with _store.lock:
+        return {_key_name(key) for key in _store.servers}
 
 
 def filter_mcp_tools_for_servers(tool_names: Iterable[str], server_names: set[str]) -> list[str]:
-    with _core._lock:
-        return [name for name in tool_names if _core._mcp_tool_server_names.get(name) in server_names]
+    with _store.lock:
+        return [name for name in tool_names if _store.tool_server_names.get(name) in server_names]
 
 
 def live_mcp_server_names_in_scope(names: Iterable[str], scope: Optional[str]) -> list[str]:
-    with _core._lock:
+    with _store.lock:
         return [
             name
             for name in names
-            if (key := _server_key(name, scope)) in _core._servers and _core._servers[key].session
+            if (key := _server_key(name, scope)) in _store.servers and _store.servers[key].session
         ]
 
 
 def get_live_mcp_server_if_idle(name: str) -> tuple[bool, Any]:
     key = _resolve_server_key(name)
-    with _core._lock:
-        if key in _core._server_connecting:
+    with _store.lock:
+        if key in _store.connecting:
             return True, None
-        return False, _core._servers.get(key)
+        return False, _store.servers.get(key)
 
 
 def live_mcp_servers_in_scope(names: Iterable[str], scope: Optional[str]) -> list[Any]:
-    with _core._lock:
+    with _store.lock:
         return [
             server
             for name in names
-            if (server := _core._servers.get(_server_key(name, scope))) is not None
+            if (server := _store.servers.get(_server_key(name, scope))) is not None
         ]
 
 
 @contextmanager
 def capture_connected_servers(sink: list[Any]) -> Iterator[None]:
-    token = _core._connect_server_claim.set(sink.append)
+    token = _models._connect_server_claim.set(sink.append)
     try:
         yield
     finally:
-        _core._connect_server_claim.reset(token)
+        _models._connect_server_claim.reset(token)

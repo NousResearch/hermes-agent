@@ -118,7 +118,7 @@ class CredentialPoolSelectionMixin:
 
         A single-use refresh POST spends the stored token; if the save then fails, every reader replays the spent one
         and the provider revokes the login. Probe every file the save targets (root's for a borrowed row, plus the
-        ``.anthropic_oauth.json`` a borrowed hermes_pkce rotation also commits) first.
+        ``.anthropic_oauth.json`` a hermes_pkce rotation also commits: root's when borrowed, this home's otherwise) first.
         claude_code commits to the external CLI's file and Nous refreshes through its own store path: not probed.
         """
         from agent.credential_pool import _singleton_target_for_entry
@@ -128,6 +128,9 @@ class CredentialPoolSelectionMixin:
             return True
         root = borrowed_pool_root(self.provider)
         singleton = _singleton_target_for_entry(self, entry)
+        if singleton is None and self.provider == "anthropic" and entry.source == "hermes_pkce":
+            from agent.anthropic_credentials import _get_hermes_oauth_file
+            singleton = _get_hermes_oauth_file()  # where _write_hermes_oauth_credentials writes with no target
         for target in (root or auth_mod._auth_file_path(), *([singleton] if singleton is not None else [])):
             try:
                 probe_atomic_write(target, 4096)  # room for the rotated pair, too

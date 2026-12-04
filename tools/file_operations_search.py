@@ -430,9 +430,47 @@ _MATCH_LINE_RE = re.compile(r'^([A-Za-z]:)?(.*?):(\d+):(.*)$')
 # Output-mode → engine flag (identical for rg and grep).
 _OUTPUT_MODE_FLAGS = {"files_only": "-l", "count": "-c"}
 
+# A match row shows at most this many characters of its line.
+_PREVIEW_CHARS = 500
+# rg --max-columns-preview's suffix on a line it cut at 2000 columns.
+_RG_CUT_SUFFIX_RE = re.compile(r" \[\.\.\. (?:omitted end of long line|\d+ more matche?s?)\]$")
+# The rg cut a long line before its first match: _search_with_rg fetches the window around it.
+_MATCH_PAST_PREVIEW = " [match is past column 2000 of this line]"
+
+
+def _match_regex(pattern: Optional[str]) -> Optional[re.Pattern]:
+    """``pattern`` as a Python regex (rg's syntax is close enough to find a hit), else literal."""
+    if not pattern:
+        return None
+    try:
+        return re.compile(pattern)
+    except re.error:
+        return re.compile(re.escape(pattern))
+
+
+def _match_preview(text: str, rx: Optional[re.Pattern]) -> str:
+    """At most ``_PREVIEW_CHARS`` of a matched line, centred on its first match: a long line's
+    start can be far from the match (minified bundles, JSON dumps), and a head-only clamp then
+    showed none of what was searched for. A line rg cut before its first match is marked
+    ``_MATCH_PAST_PREVIEW`` for the follow-up fetch."""
+    cut = _RG_CUT_SUFFIX_RE.search(text)
+    body = text[:cut.start()] if cut else text
+    if not cut and len(body) <= _PREVIEW_CHARS:
+        return body
+    hit = rx.search(body) if rx is not None else None
+    if hit is None:  # a context line (no rx), or a match rg printed none of
+        if cut and rx is not None:
+            return body[:_PREVIEW_CHARS - len(_MATCH_PAST_PREVIEW)] + _MATCH_PAST_PREVIEW
+        return body[:_PREVIEW_CHARS]
+    room = _PREVIEW_CHARS - 6  # "..." on both sides
+    start = max(0, min(hit.start() - room // 2, len(body) - room))
+    more = bool(cut) or start + room < len(body)
+    return ("..." if start else "") + body[start:start + room] + ("..." if more else "")
+
 
 def _parse_search_output(result, output_mode: str, limit: int, offset: int,
-                         context: int, warning: Optional[str] = None) -> SearchResult:
+                         context: int, warning: Optional[str] = None,
+                         pattern: Optional[str] = None) -> SearchResult:
     """Parse rg/grep ``| head`` output into a SearchResult (shared by both engines).
     Exit codes: 0=matches, 1=none, 2=error — but both tools return 2 on PARTIAL
     errors (one unreadable file), so an error is surfaced only when exit==2 AND no
@@ -494,20 +532,23 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
             truncated=len(lines) > offset + limit or bool(limit_reason), limit_reason=limit_reason,
             warning=warning, **skip)
     matches = []
+    rx = _match_regex(pattern)
     for line in lines:
         if line == "--":
             continue
         m = _MATCH_LINE_RE.match(line)
         if m:
             matches.append(SearchMatch(
-                path=(m.group(1) or '') + m.group(2), line_number=int(m.group(3)), content=m.group(4)[:500],
+                path=(m.group(1) or '') + m.group(2), line_number=int(m.group(3)),
+                content=_match_preview(m.group(4), rx),
             ))
             continue
         # Context lines only when requested, to avoid false positives on dashy paths.
         if context > 0:
             parsed = _parse_search_context_line(line)
             if parsed:
-                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:500]))
+                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1],
+                                           content=_match_preview(parsed[2], None)))
     total = len(matches)
     return SearchResult(
         matches=matches[offset:offset + limit], total_count=total,
@@ -1362,7 +1403,7 @@ class SearchMixin:
 
     def _run_search_pipeline(self, cmd_parts: list[str], output_mode: str, limit: int,
                              offset: int, context: int, warning: Optional[str] = None,
-                             line_cap: bool = False) -> SearchResult:
+                             line_cap: bool = False, pattern: Optional[str] = None) -> SearchResult:
         """Run ``cmd_parts | head -n <fetch_limit>`` under pipefail and parse. Extra
         rows report the true total (context mode also emits "--" separators, so
         grab 200 more). pipefail keeps the engine's exit 2 alive across ``| head``
@@ -1380,7 +1421,7 @@ class SearchMixin:
         else:
             result = self._run_rg_bounded(cmd_parts, fetch_limit, timeout=60, merge_stderr=True,
                                           shell_prefix="set -o pipefail; ", row_mark=row_mark)
-        return _parse_search_output(result, output_mode, limit, offset, context, warning=warning)
+        return _parse_search_output(result, output_mode, limit, offset, context, warning=warning, pattern=pattern)
 
     def _search_with_rg(self, pattern: str, path: str, file_glob: Optional[str],
                         limit: int, offset: int, output_mode: str, context: int,
@@ -1416,7 +1457,32 @@ class SearchMixin:
             "Pattern contains \\n — multiline mode (-U) was enabled automatically "
             "so the regex can match across line boundaries."
         ) if multiline else None
-        return self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
+        result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note,
+                                           pattern=pattern)
+        if not multiline:
+            self._fill_far_match_windows(result, pattern, rg_executable)
+        return result
+
+    def _fill_far_match_windows(self, result: SearchResult, pattern: str, rg_executable: str) -> None:
+        """Replace the head of each long line rg cut before its first match (``_MATCH_PAST_PREVIEW``)
+        with the text around that match: one shell call re-reads just those lines and lets rg cut
+        the window, so a multi-MB line still never crosses the transport whole."""
+        far = [m for m in result.matches if m.content.endswith(_MATCH_PAST_PREVIEW)][:10]
+        if not far:
+            return
+        half = (_PREVIEW_CHARS - 6) // 2
+        window = self._escape_shell_arg(f".{{0,{half}}}(?:{pattern}).{{0,{half}}}", translate_path=False)
+        sep = "__HERMES_WINDOW_END__"
+        script = "; ".join(
+            f"sed -n '{m.line_number}{{p;q;}}' -- {self._escape_shell_arg(m.path)} 2>/dev/null | "
+            f"{self._quote_executable(rg_executable)} -o -m1 --max-columns 0 -e {window} 2>/dev/null | head -c 4000; "
+            f"echo {sep}"
+            for m in far)
+        out = self._exec(script, timeout=30).stdout  # failed reads leave the row's head preview
+        for m, text in zip(far, out.split(sep)):
+            text = text.strip("\n")
+            if text:  # the window starts at most `half` chars before the match, so the head keeps it
+                m.content = "..." + text[:_PREVIEW_CHARS - 6] + "..."
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:
@@ -1463,7 +1529,8 @@ class SearchMixin:
             if relative_path not in {"", "."}:
                 search_root += f"/{self._escape_shell_arg(relative_path)}"
         cmd_parts.append(search_root)
-        return self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, line_cap=True)
+        return self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, line_cap=True,
+                                         pattern=pattern)
 
     def _search_with_grep_pruned(self, pattern: str, path: str, file_glob: Optional[str],
                                  limit: int, offset: int, output_mode: str, context: int,
@@ -1487,4 +1554,5 @@ class SearchMixin:
         # ``Permission denied`` lines must reach the parser so an unreadable
         # subtree beside a readable match is reported, not silently dropped.
         find_parts.extend(["-exec", *grep_parts, "{}", "+"])
-        return self._run_search_pipeline(find_parts, output_mode, limit, offset, context, line_cap=True)
+        return self._run_search_pipeline(find_parts, output_mode, limit, offset, context, line_cap=True,
+                                         pattern=pattern)

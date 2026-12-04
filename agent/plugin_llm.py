@@ -375,29 +375,18 @@ def _whole_reply(whole: str, json_schema: Optional[Any]) -> Any:
 
 
 def _extract_usage(response: Any) -> PluginLlmUsage:
-    """Token usage from an OpenAI-shaped response, tolerating provider naming
-    (``prompt_tokens``/``completion_tokens`` vs ``input_tokens``/``output_tokens``,
-    ``cache_read_input_tokens`` vs ``cache_read_tokens``)."""
+    """Token usage of an OpenAI-shaped response, read like every other aux response
+    (``normalize_usage`` Chat Completions shape): ``input_tokens`` is the whole prompt,
+    cache reads/writes included, as in OpenAI's ``prompt_tokens``."""
     raw = getattr(response, "usage", None)
     if raw is None:
         return PluginLlmUsage()
+    from agent.usage_pricing import normalize_usage
 
-    def _g(*names: str) -> int:
-        for name in names:
-            v = getattr(raw, name, None)
-            if v is None and isinstance(raw, dict):
-                v = raw.get(name)
-            try:
-                if v is not None and int(v):
-                    return int(v)
-            except (TypeError, ValueError):
-                pass
-        return 0
-    inp, out = _g("prompt_tokens", "input_tokens"), _g("completion_tokens", "output_tokens")
+    usage = normalize_usage(raw, api_mode="chat_completions")
     return PluginLlmUsage(
-        input_tokens=inp, output_tokens=out, total_tokens=_g("total_tokens") or (inp + out),
-        cache_read_tokens=_g("cache_read_input_tokens", "cache_read_tokens"),
-        cache_write_tokens=_g("cache_creation_input_tokens", "cache_write_tokens"),
+        input_tokens=usage.prompt_tokens, output_tokens=usage.output_tokens, total_tokens=usage.total_tokens,
+        cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
     )
 
 

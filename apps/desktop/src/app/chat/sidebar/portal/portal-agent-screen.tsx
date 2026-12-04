@@ -17,9 +17,9 @@ import {
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { notifyError } from '@/store/notifications'
 
+import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { useRestingHover } from '../use-resting-hover'
 import type { SimplifiedAgent } from '../use-simplified-agents'
-
 interface AgentScreen {
   /** The roster row the screen's state is read for, and the one opening it opens. */
   bot: RosterRow
@@ -162,13 +162,52 @@ function LiveScreenRow({ mark, screen }: { mark: 'needs-input' | 'working'; scre
 
 /** The agent's screen itself: the plugin's live thumbnail (a frame every few seconds while it is on
  *  screen, none once it is gone), for a screen that is running. Mount it only then: it draws its own
- *  placeholders otherwise. Its click opens the Screen as a tab beside the chat, so whatever page
- *  holds it steps aside; `onOpened` hears that click, and only when a Screen could open. */
+ *  placeholders otherwise. Its click opens the Screen in the right-hand tool panel (HADESK-194), so
+ *  the chat stays visible beside it; `onOpened` hears that click, and only when a Screen could open. */
 export function AgentScreenThumbnail({ bot, onOpened }: { bot: RosterRow; onOpened: () => void }) {
   return (
     // The thumbnail is the control; this only hears its click on the way up.
     <div className="portal-agent-screen-thumbnail" onClick={() => screenOpens() && onOpened()} role="presentation">
       <ScreenHero bot={bot} />
     </div>
+  )
+}
+
+/** Live Computer Screen preview for the right-hand Overview pane (HADESK-194). Renders ONLY while
+ *  Bot Mode is loaded and this agent's computer screen is turned on and running; clicking opens the
+ *  interactive Screen directly inside the right-hand tool panel beside Overview. */
+export function OverviewAgentScreen({ connectionId, profile }: { connectionId: null | string; profile: string }) {
+  const botMode = useBotModeLoaded()
+
+  if (!botMode) {
+    return null
+  }
+
+  return <OverviewAgentScreenLive connectionId={connectionId} profile={profile} />
+}
+
+function OverviewAgentScreenLive({ connectionId, profile }: { connectionId: null | string; profile: string }) {
+  const b = useBots()
+  const screen = useAgentScreen(connectionId, profile)
+  const running = screen.tone === 'live' || screen.tone === 'human' || screen.tone === 'other'
+
+  if (!running) {
+    return null
+  }
+
+  return (
+    <section className="portal-overview-section" data-section="screen">
+      <h3 className="portal-overview-section-label">
+        <button className="portal-overview-heading-link" onClick={() => void screen.open()} type="button">
+          {b.screen.portalTitle}
+          <span aria-hidden className="portal-overview-chevron">
+            ›
+          </span>
+        </button>
+      </h3>
+      <div className="portal-overview-screen">
+        <ScreenHero bot={screen.bot} />
+      </div>
+    </section>
   )
 }

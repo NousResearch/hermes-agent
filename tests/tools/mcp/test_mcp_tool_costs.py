@@ -44,7 +44,7 @@ def session():
     session = MagicMock()
     session.call_tool = AsyncMock(return_value=result)
     with patch.dict(mcp_tool._servers, {"srv": SimpleNamespace(session=session, _rpc_lock=None)}), \
-         patch("tools.mcp.loop._run_on_mcp_loop", side_effect=_run_on_loop), \
+         patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=_run_on_loop), \
          patch.dict(mcp_tool._server_error_counts, {}, clear=True), \
          patch.dict(mcp_tool._server_trust_levels, {}, clear=True), \
          patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True), \

@@ -194,7 +194,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         uses: ./.github/actions/retry
         with:
-          command: python -m scripts.ci.python_packages "$(python -m scripts.code_health --print-pins)" ${{ inputs.event_name == 'pull_request' && inputs.python && 'ty==0.0.89' || '' }}
+          command: python -m scripts.ci.python_packages "$(python -m scripts.code_health --print-pins)" ${{ inputs.event_name == 'pull_request' && inputs.python && 'ty==1.1.0' || '' }}
 
       # ── Blocking ruff (python lane) ────────────────────────────────────────────────────────
 

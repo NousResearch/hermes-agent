@@ -329,12 +329,11 @@
   --artwork-veil: var(--portal-surface-stage-veil);
 }
 
-/* Side tool panes (Files, Review, Items, Preview) use the sidebar's translucent veil over [data-contrib-shell]'s art. */
+/* Side tool panes (Files, Review, Preview) use the sidebar's translucent veil over [data-contrib-shell]'s art. */
 :root[data-shell='portal']
   [data-tree-group][data-window-top]:is(
-    [data-zone-pane='files'],
+    [data-zoned-pane='files'],
     [data-zone-pane='review'],
-    [data-zone-pane='chat-items'],
     [data-zone-pane^='preview-tile']
   ) {
   background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));

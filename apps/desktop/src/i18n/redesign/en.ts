@@ -65,7 +65,6 @@ export const enRedesign: RedesignOverlay = {
       disconnectBody:
         'This disconnects the account for all agents using the same Nous account, not just this agent. You can connect again at any time.',
       appSwitch: (name: string) => `The agent can use ${name}`,
-      bothOn: (name: string) => `Both are on, so the agent sees every ${name} tool twice.`,
       nousLine: 'Nous apps follow your account, not the agent.',
       rulesSignIn: 'Sign in to change what the agent may do here.'
     },
@@ -326,7 +325,9 @@ export const enRedesign: RedesignOverlay = {
         startStages: {
           restarting: 'Restarting Hermes to start the web app.'
         },
-        restartGateway: 'Restart Hermes'
+        restartGateway: 'Restart Hermes',
+        multiAccount: providers =>
+          `Sign-in through ${providers} can let in more than one account. Everyone who signs in acts as you, with the same chats, memory, agents and terminal. Give each person their own agent or Hermes install.`
       },
       title: 'Machine connection',
       intro:

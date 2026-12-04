@@ -1114,7 +1114,46 @@
    line. */
 :root[data-shell='portal'] :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']) {
   --conversation-scaffold-text: var(--portal-text-primary);
+  align-items: center;
+  gap: 0.5rem;
   font-weight: var(--portal-weight-regular);
+}
+
+/* The live row is the last line of the work above it, not another block. The
+   adjacency rhythm in styles.css hands a status line that follows a tool card
+   the generic scaffold gap — 4px, because `--scaffold-block-gap` resolves at
+   `:root` against the classic 0.75rem `--turn-block-gap` before this column
+   retunes the latter to 1.25rem. Four pixels under a 12px card corner reads
+   as attached to the border. The indicator owns the paragraph gap instead, the
+   same 12px it gets between two paragraphs of prose. An idle row stays
+   `sr-only` (absolute, empty) so this never reserves space for it. */
+:root[data-shell='portal']
+  [data-slot='aui_assistant-message-content']
+  > :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']):not(.sr-only):not(:first-child) {
+  margin-top: var(--paragraph-gap);
+}
+
+/* Seated under a rounded tool card, both the brand pixel and the label take the
+   card's own icon column: the card pads 1rem inline (standalone row and group
+   summary alike) and its 16px glyph cell starts there, with the label 8px
+   later. So the row pads 1rem, and the 12px `dither` gets 2px inline margins:
+   a 16px flex outer box whose centre (24px) is the glyph cell's centre and
+   whose right edge puts the label at 40px — the tool title's exact x. Flush at
+   0 everywhere else, so a standalone or post-prose indicator still starts with
+   the prose. */
+:root[data-shell='portal']
+  [data-slot='aui_assistant-message-content']
+  > :is([data-tool-group], [data-tool-row])
+  + :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']):not(.sr-only) {
+  padding-inline-start: 1rem;
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_assistant-message-content']
+  > :is([data-tool-group], [data-tool-row])
+  + :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']):not(.sr-only)
+  .dither {
+  margin-inline: 0.125rem;
 }
 
 :root[data-shell='portal']

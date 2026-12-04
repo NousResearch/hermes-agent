@@ -50,6 +50,7 @@ import {
   shouldRetryEventsClose
 } from '@/lib/events-reconnect'
 import { credentialWarning, sidecarErrorMessage } from '@/lib/chat-sidebar-banner'
+import { sidecarNeedsSession } from '@/lib/chat-sidebar-session'
 import { titleFromSessionInfoPayload } from '@/lib/chat-title'
 
 import { cn } from '@/lib/utils'
@@ -129,14 +130,6 @@ export function sidecarSessionCreateParams(profile?: string): Record<string, unk
     source: 'tool',
     ...(profile ? { profile } : {})
   }
-}
-
-/** Whether the sidecar creates its throwaway session on this socket: not when
- * the `gateway.ready` payload says `session_authority` (the gateway runs every
- * session and refuses `close_on_disconnect`). */
-export function sidecarNeedsSession(readyPayload: unknown): boolean {
-  return !(readyPayload && typeof readyPayload === 'object' &&
-    (readyPayload as { session_authority?: unknown }).session_authority === true)
 }
 
 export function ChatSidebar({

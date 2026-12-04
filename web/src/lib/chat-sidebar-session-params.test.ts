@@ -10,7 +10,8 @@
 
 import { describe, expect, it } from "vitest";
 
-import { sidecarNeedsSession, sidecarSessionCreateParams } from "@/components/ChatSidebar";
+import { sidecarSessionCreateParams } from "@/components/ChatSidebar";
+import { sidecarNeedsSession } from "@/lib/chat-sidebar-session";
 
 describe("sidecarSessionCreateParams", () => {
   it("opts into close_on_disconnect", () => {

@@ -1682,7 +1682,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("[Slack] Could not load plugin action handlers: %s", e)
             _plugin_handlers = []
-        if self._plugin_actions_app is not self._app:
+        if self._plugin_actions_app is not self._app or self._plugin_actions_wired is None:
             self._plugin_actions_app, self._plugin_actions_wired = self._app, set()
         _plugin_handlers = [(a, cb, n) for a, cb, n in _plugin_handlers
                             if (repr(a), n) not in self._plugin_actions_wired]
@@ -1706,9 +1706,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
         for _action_id, _cb, _plugin_name in _plugin_handlers:
             self._app.action(_action_id)(_make_wrapper(_cb, _plugin_name))
-            wired = self._plugin_actions_wired if isinstance(self._plugin_actions_wired, set) else set(self._plugin_actions_wired)
-            wired.add((repr(_action_id), _plugin_name))
-            self._plugin_actions_wired = wired
+            self._plugin_actions_wired.add((repr(_action_id), _plugin_name))
             logger.debug(
                 "[Slack] Registered plugin action handler %s (from %s)", _action_id, _plugin_name)
         if _plugin_handlers:
@@ -1716,7 +1714,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     # ``(repr(action_id), plugin)`` pairs registered on ``_plugin_actions_app``; reset per AsyncApp.
     _plugin_actions_app: Any = None
-    _plugin_actions_wired: set[Any] | frozenset[Any] = frozenset()
+    _plugin_actions_wired: Optional[set[Any]] = None
 
     def rewire_plugin_handlers(self) -> None:
         """Late plugin loads carry both registries: action handlers and ``register_platform_handler``

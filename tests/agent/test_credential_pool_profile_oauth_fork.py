@@ -8,9 +8,11 @@ a second POST returns ``invalid_grant``).
 """
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -480,6 +482,30 @@ def test_classic_mode_persist_is_unchanged(fleet):
     sel = load_pool("anthropic").select()
     assert sel is not None and sel.access_token == "sk-ant-oat01-AT1"
     assert fleet["rows"](fleet["root"])[0]["refresh_token"] == "sk-ant-ort-RT1"
+
+
+@pytest.mark.parametrize("profile,err", [("forge", errno.EACCES), (None, errno.ENOSPC)])
+def test_refresh_never_spends_a_token_the_owning_store_cannot_save(fleet, monkeypatch, profile, err):
+    """#162931 / #151973: a store that cannot stage the save (root's dir, for a borrowed row) gets no refresh POST."""
+    from agent.credential_pool import load_pool
+
+    home = _profile(fleet, profile) if profile else fleet["root"]
+    before, mkstemp = fleet["rows"](fleet["root"]), tempfile.mkstemp
+
+    def no_create_in_root(*a, **kw):
+        if os.path.samefile(kw.get("dir") or ".", fleet["root"]):
+            raise OSError(err, os.strerror(err))
+        return mkstemp(*a, **kw)
+
+    monkeypatch.setattr(tempfile, "mkstemp", no_create_in_root)
+    fleet["use"](home)
+    assert load_pool("anthropic").select() is None
+    assert fleet["server"]["log"] == [] and fleet["rows"](fleet["root"]) == before
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    fleet["use"](fleet["root"])
+    assert load_pool("anthropic").select() is not None  # the kept token still works
+    assert [e[0] for e in fleet["server"]["log"]] == ["ROTATE"]
+    assert not list(fleet["root"].glob(".auth_*"))
 
 
 # ── C. one-time heal for installs that ALREADY forked the grant ──────────

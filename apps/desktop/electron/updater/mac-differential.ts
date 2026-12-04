@@ -17,9 +17,9 @@ type CancellationToken = DownloadUpdateOptions['cancellationToken']
 // Keep multipart Range batches safely under Cloudflare's 499-range cap and Nginx's 8 KiB header limit.
 export const MAX_RANGES_PER_MULTIPART_BATCH = 128
 export const MAX_RANGE_HEADER_BYTES = 3500
+// The single-range fallback buffers at most this many prefetched ranges of at most this size (12 MiB in all).
 const SINGLE_RANGE_CONCURRENCY = 6
 const MAX_PREFETCH_RANGE_BYTES = 2 * 1024 * 1024
-const MAX_PREFETCH_BUFFER_BYTES = 16 * 1024 * 1024
 const MAX_BLOCKMAP_DECOMPRESSED_BYTES = 32 * 1024 * 1024
 const BLOCKMAP_CACHE_DEADLINE_MS = 60_000
 const MAX_REDIRECTS = 10
@@ -1078,9 +1078,8 @@ async function executeRemainingSingleRange(
   cancellationToken: CancellationToken,
   activeRequests: Set<RangeHttpRequest>
 ): Promise<void> {
-  const prefetched = new Map<number, { promise: Promise<Buffer>; size: number }>()
+  const prefetched = new Map<number, Promise<Buffer>>()
   let prefetchCursor = startIndex
-  let inFlightBytes = 0
 
   const schedulePrefetches = (): void => {
     while (prefetchCursor < operations.length && prefetched.size < SINGLE_RANGE_CONCURRENCY) {
@@ -1092,23 +1091,16 @@ async function executeRemainingSingleRange(
         continue
       }
 
-      const size = op.end - op.start
-
-      if (size > MAX_PREFETCH_RANGE_BYTES) {
+      if (op.end - op.start > MAX_PREFETCH_RANGE_BYTES) {
         // Large ranges stream directly in order to keep memory bounded.
         break
       }
 
-      if (prefetched.size > 0 && inFlightBytes + size > MAX_PREFETCH_BUFFER_BYTES) {
-        break
-      }
-
       prefetchCursor++
-      inFlightBytes += size
       const promise = fetchSingleRangeBuffer(httpExecutor, url, op, baseHeaders, cancellationToken, activeRequests)
       // Attach a noop rejection handler so aborting mid-flight never surfaces an unhandled rejection.
       promise.catch(() => undefined)
-      prefetched.set(idx, { promise, size })
+      prefetched.set(idx, promise)
     }
   }
 
@@ -1127,12 +1119,11 @@ async function executeRemainingSingleRange(
         continue
       }
 
-      const entry = prefetched.get(i)
+      const prefetch = prefetched.get(i)
 
-      if (entry) {
+      if (prefetch) {
         prefetched.delete(i)
-        const buf = await entry.promise
-        inFlightBytes -= entry.size
+        const buf = await prefetch
         await writeOut(buf)
         recordProgress(buf.length)
         schedulePrefetches()

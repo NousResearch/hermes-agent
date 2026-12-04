@@ -232,8 +232,11 @@ class GatewayChatView:
         verdict = settled(receipt) if self.session_id == sid and admission not in self.completions else False
         if verdict:
             outcome = {"interrupted": "cancelled"}.get(receipt.get("outcome"), receipt.get("outcome"))
+            result = receipt.get("result") or {}
+            # The finalizer's unsaved stamp rides in the stored result: carry it like the live frame.
+            marks = {k: result[k] for k in ("unsaved", "warning") if isinstance(result.get(k), str) and result[k]}
             self._complete(admission, {"outcome": outcome, "_receipt": receipt,
-                                       "text": (receipt.get("result") or {}).get("final_response") or ""})
+                                       "text": result.get("final_response") or "", **marks})
             self.changed.set()
         elif verdict is None and self.finite:  # unreadable: fails as before (interactive: the next gap retries)
             self._fail(GatewayClientError("session_replay_gap"))

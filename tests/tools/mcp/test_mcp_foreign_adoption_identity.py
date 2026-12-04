@@ -40,12 +40,12 @@ def adopted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                              _resolved_identity=_registration._adopter_identity_digest("shared", cfg),
                              _rpc_lock=asyncio.Lock(), _is_http=lambda: True, _sse_fallback=False,
                              _elicitation=None, _sampling=None)
-    ledgers = [n for n in ("servers", "scope_keys", "tool_scopes",
-                           "adopted_identities", "tool_server_names") if hasattr(core, n)]
+    ledgers = ("servers", "scope_keys", "tool_scopes",
+               "adopted_identities", "tool_server_names")
     with _mcp_store.lock:
-        saved = {n: dict(getattr(core, n)) for n in ledgers}
+        saved = {n: dict(getattr(_mcp_store, n)) for n in ledgers}
         for n in ledgers:
-            getattr(core, n).clear()
+            getattr(_mcp_store, n).clear()
         _mcp_store.servers["shared"] = server
         _mcp_store.scope_keys["shared"] = launch_scope
         _mcp_store.tool_scopes["shared"] = {launch_scope}
@@ -70,8 +70,8 @@ def adopted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             registry.deregister(name, scope=worker_scope)
         with _mcp_store.lock:
             for n, value in saved.items():
-                getattr(core, n).clear()
-                getattr(core, n).update(value)
+                getattr(_mcp_store, n).clear()
+                getattr(_mcp_store, n).update(value)
         set_multiplex_active(previous_multiplex)
         reset_hermes_home_override(worker_token)
 

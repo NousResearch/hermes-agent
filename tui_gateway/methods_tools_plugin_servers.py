@@ -23,7 +23,7 @@ def _plugin_server_rows(
         return []
     server_name_for = _tools_mod("hermes_cli.plugins_manifest").portable_mcp_server_name
     liveness = _tools_mod("tools.mcp.errors")
-    core = _tools_mod("tools.mcp.models")._core
+    store = _tools_mod("tools.mcp.models").get_runtime_store()
     resolve_key = _tools_mod("tools.mcp.models")._resolve_server_key
     # The server sentence's app name: the curated catalog title when the package is a catalog
     # install, else the manifest name, else the server slug the declaration carries — a raw
@@ -40,7 +40,7 @@ def _plugin_server_rows(
     for name in sorted(declared):
         internal_name = server_name_for(key, name)
         connection_key = resolve_key(internal_name)
-        server = core._servers.get(connection_key)
+        server = store.servers.get(connection_key)
         connected = server is not None and (server.session is not None or server._is_recycled_stdio())
         if connected:
             rows.append({"name": name, "state": "connected", "sentence": ""})
@@ -73,7 +73,7 @@ def _portable_server_tools(manager, native: dict) -> dict[str, set[str]]:
     """Tools each portable package's own MCP servers registered: live connections plus lazily
     cached (not yet connected) ones. A name the user's native config claims for a different server
     credits no package: the native entry is the one that runs (``_portable_mcp_servers``)."""
-    core = _tools_mod("tools.mcp.models")._core
+    store = _tools_mod("tools.mcp.models").get_runtime_store()
     resolve_key = _tools_mod("tools.mcp.models")._resolve_server_key
     declared = manager.get_portable_mcp_servers()
     listed: dict[str, set[str]] = {}
@@ -83,8 +83,8 @@ def _portable_server_tools(manager, native: dict) -> dict[str, set[str]]:
                 declared.get(server_name)):
             continue
         key = resolve_key(server_name)
-        names.update(getattr(core._servers.get(key), "_registered_tool_names", None) or ())
-        names.update(core._lazy_server_tool_names.get(key) or ())
+        names.update(getattr(store.servers.get(key), "_registered_tool_names", None) or ())
+        names.update(store.lazy_tool_names.get(key) or ())
     return listed
 
 

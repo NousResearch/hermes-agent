@@ -90,7 +90,7 @@ MOVES: dict[str, str] = {
     "tools.environments.base_output": "terminal_backends.environment_output",
     "tools.hook_output_spill": "agent.hook_output_spill",
     "tools.mcp_oauth_manager": "tools.mcp.auth.coordinator",
-    "tools.mcp_tool": "tools.mcp.client",
+    "tools.mcp_tool": "tools.mcp.connection",
     "tools.mcp_tool_common": "tools.mcp.models",
     "tools.mcp_tool_config": "tools.mcp.transport",
     "tools.mcp_tool_handlers": "tools.mcp.handlers",

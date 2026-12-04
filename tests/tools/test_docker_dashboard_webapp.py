@@ -4,6 +4,9 @@
 ``HERMES_DASHBOARD_HOST:HERMES_DASHBOARD_PORT`` and writes the managed overlay the gateway reads; on any
 blocker the slot keeps today's ``hermes dashboard``. These tests run the module on the host; the
 container behavior is covered by the image runs.
+
+They live here, not in ``tests/docker/``, on purpose: the unit shards skip that directory (it runs only
+in the image job, and is skipped without a Docker daemon), and these need neither Docker nor the image.
 """
 from __future__ import annotations
 
@@ -380,3 +383,15 @@ def test_a_foreground_gateway_gets_the_webapp_too(helper, home, tmp_path, monkey
     plan; the slot then waits for that gateway instead of starting one (see the run script's tests)."""
     monkeypatch.setenv("HERMES_GATEWAY_NO_SUPERVISE", opt_out)
     assert _plan(helper, home, tmp_path, HERMES_GATEWAY_NO_SUPERVISE=opt_out)["serve"] == "webapp"
+
+
+def test_main_runs_the_named_step_and_refuses_anything_else(helper, tmp_path, capsys):
+    overlay = tmp_path / "config.yaml"
+    overlay.write_text(helper.HEADER + "webapp:\n  enabled: true\n")
+    assert helper.main(["remove", str(overlay), "ignored"]) == 0 and not overlay.exists()
+    assert helper.main(["port-free", "127.0.0.1"]) == 2  # an argument short
+    assert helper.main(["nope", "x", "y"]) == 2
+    assert helper.main([]) == 2
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "usage: dashboard_webapp.py remove OVERLAY | plan OVERLAY | apply OVERLAY DECISION | forget HOME | "
+        "start-gateway HOME SERVICE | port-free HOST PORT | serving HOST PORT")

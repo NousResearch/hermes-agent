@@ -351,38 +351,68 @@ def apply(overlay: Path, decision_file: Path, text: str) -> str:
     return f"[dashboard] HERMES_DASHBOARD=1: starting `hermes dashboard` as before, because {reason}"
 
 
+def _run_remove(overlay: str) -> int:
+    remove(Path(overlay))
+    return 0
+
+
+def _run_plan(overlay: str) -> int:
+    try:
+        decision = plan(Path(overlay))
+    except Exception as exc:  # health: allow BLE001 -- any failure must keep today's dashboard; the type names it, the text may quote config
+        decision = _dashboard(f"the check failed ({type(exc).__name__}).")
+    print(json.dumps(decision))
+    return 0
+
+
+def _run_apply(overlay: str, decision_file: str) -> int:
+    try:
+        print(apply(Path(overlay), Path(decision_file), sys.stdin.read()), file=sys.stderr)
+    except OSError as exc:
+        print(f"[dashboard] HERMES_DASHBOARD=1: starting `hermes dashboard` as before, because {decision_file} "
+              f"could not be written ({exc.strerror or exc}).", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _run_forget(home: str) -> int:
+    forget_slot_start(Path(home))
+    return 0
+
+
+def _run_start_gateway(home: str, service: str) -> int:
+    print(f"[dashboard] The gateway {start_gateway(Path(home), Path(service))}.", file=sys.stderr)
+    return 0
+
+
+def _run_port_free(host: str, port: str) -> int:
+    return 0 if port_free(host, int(port)) else 1
+
+
+def _run_serving(host: str, port: str) -> int:
+    return 0 if serving(host, int(port)) else 1
+
+
+#: step -> (its arguments, as the usage line names them; what runs it). Further arguments are ignored.
+_STEPS = {
+    "remove": ("OVERLAY", _run_remove),
+    "plan": ("OVERLAY", _run_plan),
+    "apply": ("OVERLAY DECISION", _run_apply),
+    "forget": ("HOME", _run_forget),
+    "start-gateway": ("HOME SERVICE", _run_start_gateway),
+    "port-free": ("HOST PORT", _run_port_free),
+    "serving": ("HOST PORT", _run_serving),
+}
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) >= 2 and argv[0] == "remove":
-        remove(Path(argv[1]))
-        return 0
-    if len(argv) >= 2 and argv[0] == "plan":
-        try:
-            decision = plan(Path(argv[1]))
-        except Exception as exc:  # health: allow BLE001 -- any failure must keep today's dashboard; the type names it, the text may quote config
-            decision = _dashboard(f"the check failed ({type(exc).__name__}).")
-        print(json.dumps(decision))
-        return 0
-    if len(argv) >= 2 and argv[0] == "forget":
-        forget_slot_start(Path(argv[1]))
-        return 0
-    if len(argv) >= 3 and argv[0] == "start-gateway":
-        print(f"[dashboard] The gateway {start_gateway(Path(argv[1]), Path(argv[2]))}.", file=sys.stderr)
-        return 0
-    if len(argv) >= 3 and argv[0] == "port-free":
-        return 0 if port_free(argv[1], int(argv[2])) else 1
-    if len(argv) >= 3 and argv[0] == "serving":
-        return 0 if serving(argv[1], int(argv[2])) else 1
-    if len(argv) >= 3 and argv[0] == "apply":
-        try:
-            print(apply(Path(argv[1]), Path(argv[2]), sys.stdin.read()), file=sys.stderr)
-        except OSError as exc:
-            print(f"[dashboard] HERMES_DASHBOARD=1: starting `hermes dashboard` as before, because {argv[2]} "
-                  f"could not be written ({exc.strerror or exc}).", file=sys.stderr)
-            return 1
-        return 0
-    print("usage: dashboard_webapp.py remove OVERLAY | plan OVERLAY | apply OVERLAY DECISION | forget HOME | "
-          "start-gateway HOME SERVICE | port-free HOST PORT | serving HOST PORT", file=sys.stderr)
-    return 2
+    names, step = _STEPS.get(argv[0] if argv else "", ("", None))
+    count = len(names.split())
+    if step is None or len(argv) - 1 < count:
+        print("usage: dashboard_webapp.py " + " | ".join(f"{name} {args}" for name, (args, _run) in _STEPS.items()),
+              file=sys.stderr)
+        return 2
+    return step(*argv[1:1 + count])
 
 
 if __name__ == "__main__":

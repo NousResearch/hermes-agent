@@ -257,6 +257,10 @@ def _checked(decision: dict) -> dict:
     return {"enabled": True, "host": host, "port": port, **({"public_url": url} if url else {})}
 
 
+def _loopback(host: str) -> bool:
+    return host == "localhost" or ipaddress.ip_address(host).is_loopback
+
+
 def apply(overlay: Path, decision_file: Path, text: str) -> str:
     """Write the overlay for a ``webapp`` plan; record the outcome; return the line for ``docker logs``."""
     try:
@@ -278,8 +282,12 @@ def apply(overlay: Path, decision_file: Path, text: str) -> str:
     decision_file.parent.mkdir(parents=True, exist_ok=True)
     decision_file.write_text("webapp\n" if webapp else "dashboard\n", encoding="utf-8")
     if webapp:
-        return (f"[dashboard] HERMES_DASHBOARD=1: the gateway serves the Webapp at {webapp['host']}:"
+        line = (f"[dashboard] HERMES_DASHBOARD=1: the gateway serves the Webapp at {webapp['host']}:"
                 f"{webapp['port']} instead of starting `hermes dashboard` (settings in {overlay}).")
+        if _loopback(webapp["host"]) and not webapp.get("public_url"):
+            line += ("\n[dashboard] On a loopback address the page does not carry a browser credential: run "
+                     "`docker exec <container> hermes webapp --no-open` for a one-use sign-in link.")
+        return line
     return f"[dashboard] HERMES_DASHBOARD=1: starting `hermes dashboard` as before, because {reason}"
 
 

@@ -218,6 +218,16 @@ def test_without_a_slot_start_the_state_is_untouched(helper, home):
     assert json.loads((home / "gateway_state.json").read_text()) == {"gateway_state": "running"}
 
 
+@pytest.mark.parametrize(("host", "public_url", "hint"), [
+    ("127.0.0.1", "", True), ("localhost", "", True), ("0.0.0.0", "", False),
+    ("127.0.0.1", "https://h.example.com", False)])
+def test_a_loopback_webapp_tells_how_to_sign_in(helper, tmp_path, host, public_url, hint):
+    """The old loopback dashboard page carried its browser credential; the Webapp's does not."""
+    line = helper.apply(tmp_path / "etc-hermes" / "config.yaml", tmp_path / "serve", json.dumps(
+        {"serve": "webapp", "host": host, "port": 9119, "public_url": public_url}))
+    assert ("hermes webapp --no-open" in line) is hint
+
+
 def test_serving_needs_an_answer_other_than_the_startup_503(helper):
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

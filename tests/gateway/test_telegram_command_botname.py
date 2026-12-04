@@ -86,6 +86,8 @@ def test_prose_mention_cleanup_is_unchanged():
     ("@hermes_bot did @hermes_bot already answer?", "did Hermes already answer?"),
     ("короче шазам рейтлимитит люто, но @hermes_bot вивозе", "короче шазам рейтлимитит люто, но Hermes вивозе"),
     ("@hermes_bot", "@hermes_bot"),
+    ("😀 @hermes_bot 2", "😀 2"),
+    ("see /new@hermes_bot/log.txt now", "see /new/log.txt now"),
 ])
 def test_mid_sentence_mention_becomes_the_display_name(text, expected):
     adapter = _make_adapter(require_mention=True)

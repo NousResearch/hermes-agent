@@ -152,3 +152,9 @@
     --portal-composer-dock-fade: var(--portal-space-tight);
   }
 }
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
+  --portal-composer-dock-floor: var(--portal-space-compact);
+  --portal-composer-dock-fade: var(--portal-space-tight);
+}

@@ -9,8 +9,8 @@ from hermes_cli.config_backend import config_exists, supports_file_tooling
 
 def _strip_update_installs(config_path: Path) -> None:
     """Per-install update channels live in the root config.yaml, never in profile clones."""
-    if not config_exists(config_path):
-        return
+    if not supports_file_tooling() or not config_exists(config_path):
+        return  # a backend without config files never reads the copy (nor serves the staging home)
     with contextlib.suppress(Exception):  # creation must not fail over an unreadable copy
         from hermes_cli.config import atomic_config_replace, read_user_config_raw
         cfg = read_user_config_raw(config_path)

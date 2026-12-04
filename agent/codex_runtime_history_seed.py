@@ -27,8 +27,16 @@ def _text_of(content: Any) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        parts = [p if isinstance(p, str) else p.get("text", "") for p in content if isinstance(p, (str, dict))]
-        return "\n".join(p for p in parts if p)
+        parts = []
+        for part in content:
+            if isinstance(part, dict):
+                text = part.get("text")
+                if not text and part.get("type") in ("text", "input_text"):
+                    text = part.get("content")
+                part = text
+            if isinstance(part, str) and part:
+                parts.append(part)
+        return "\n".join(parts)
     return ""
 
 

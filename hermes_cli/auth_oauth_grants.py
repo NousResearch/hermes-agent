@@ -7,11 +7,12 @@ inside each function so ``hermes_cli.auth.<name>`` patches still intercept (and 
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, overload
 from hermes_cli.auth_constants import _decode_jwt_claims
 from utils import file_signature
 
@@ -625,6 +626,85 @@ def _pool_rows(store: dict[str, Any], provider_id: str) -> tuple[Any, list[Any]]
     pool = store.get("credential_pool")
     rows = pool.get(provider_id) if isinstance(pool, dict) else None
     return pool, rows if isinstance(rows, list) else []
+
+
+def read_credential_pool_slice(provider_id: str) -> tuple[list[Any], bool]:
+    """Read rows and their ownership from the same fallback decision."""
+    from hermes_cli.auth import _load_auth_store, _load_global_auth_store, pool_is_per_profile
+
+    _, local = _pool_rows(_load_auth_store(), provider_id)
+    if local or pool_is_per_profile(provider_id):
+        return list(local), False
+    _, root = _pool_rows(_load_global_auth_store(), provider_id)
+    return list(root), bool(root)
+
+
+@overload
+def read_credential_pool(provider_id: str) -> list[Any]: ...
+
+
+@overload
+def read_credential_pool(provider_id: None = None) -> dict[str, Any]: ...
+
+
+def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | list[Any]:
+    """Return the persisted credential pool, or one provider slice.
+
+    The root store is a read-only fallback per provider only if the profile has
+    no rows for that provider. Per-profile providers never use the root fallback.
+    """
+    from hermes_cli.auth import _load_auth_store, _load_global_auth_store, pool_is_per_profile
+
+    if provider_id is not None:
+        return read_credential_pool_slice(provider_id)[0]
+    pool = _load_auth_store().get("credential_pool")
+    global_pool = _load_global_auth_store().get("credential_pool")
+    merged = dict(pool) if isinstance(pool, dict) else {}
+    if isinstance(global_pool, dict):
+        for provider, rows in global_pool.items():
+            existing = merged.get(provider)
+            if (isinstance(rows, list) and rows and not (isinstance(existing, list) and existing)
+                    and not pool_is_per_profile(provider)):
+                merged[provider] = list(rows)
+    return merged
+
+
+def legacy_pool_row_id(provider: str, row: dict[str, Any]) -> str:
+    """Derive the same identity for readers of an ID-less OAuth row."""
+    identity = [provider, *(row.get(key) for key in ("source", "access_token", "refresh_token", "label", "priority"))]
+    return "legacy-" + hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()[:32]
+
+
+def identify_borrowed_pool_rows(provider: str, rows: list[Any]) -> list[Any]:
+    return [{**row, "id": legacy_pool_row_id(provider, row)} if isinstance(row, dict) and not row.get("id")
+            else row for row in rows]
+
+
+def root_supplies_pool_grant(root: Path, provider: str, row_id: str, source: str) -> bool:
+    """Check the cached grant under the root lock and give any matched legacy row its ID."""
+    from agent.credential_pool import SOURCE_MANUAL, STATUS_DEAD, _TOKENS_SINGLETON_PROVIDERS
+    from hermes_cli.auth import _entry_ids, _load_auth_store, _provider_state_in, _save_auth_store
+
+    store = _load_auth_store(root)
+    _, rows = _pool_rows(store, provider)
+    row = _entry_ids(rows).get(row_id)
+    if row is None and row_id.startswith("legacy-"):
+        matches = [item for item in rows if isinstance(item, dict) and not item.get("id")
+                   and legacy_pool_row_id(provider, item) == row_id]
+        if len(matches) != 1:
+            return False
+        row = matches[0]
+    if row is not None:
+        eligible = (row.get("source", SOURCE_MANUAL) == source
+                    and row.get("last_status") != STATUS_DEAD and bool(row.get("refresh_token")))
+        if eligible and not row.get("id"):
+            row["id"] = row_id
+            _save_auth_store(store, target_path=root)
+        return eligible
+    if source != "device_code" or provider not in _TOKENS_SINGLETON_PROVIDERS:
+        return False
+    tokens = (_provider_state_in(store, provider) or {}).get("tokens")
+    return isinstance(tokens, dict) and bool(tokens.get("access_token") and tokens.get("refresh_token"))
 
 
 def owned_profile_reads_root_state(

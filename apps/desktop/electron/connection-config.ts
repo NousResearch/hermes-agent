@@ -339,7 +339,7 @@ function resolveRemoteSshDashboardProfile(configuredRemoteProfile, poolOrProfile
 }
 
 // Coerce a remote auth mode to one of the two supported values ('token' default).
-function normAuthMode(mode) {
+function normAuthMode(mode): 'oauth' | 'token' {
   return mode === 'oauth' ? 'oauth' : 'token'
 }
 

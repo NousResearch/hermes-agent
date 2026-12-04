@@ -37,16 +37,6 @@ function isValidPid(pid: number | undefined): pid is number {
   return pid !== undefined && Number.isInteger(pid)
 }
 
-function repairUpdaterHelperIfPresent(repair: (updaterPath: string) => void | Promise<void>, updater: string | null): void {
-  if (updater) {
-    void repair(updater)
-  }
-}
-
-function optionalString(value: string | null): string | undefined {
-  return value ?? undefined
-}
-
 /**
  * Everything the checkout flow needs from the app shell. These are the
  * impure edges only — all update logic lives here.
@@ -77,7 +67,7 @@ export interface CheckoutStrategyDeps {
   rememberLog: (chunk: unknown) => void
   startHermes: () => Promise<unknown>
   stopBackendsForUpdate: () => Promise<void>
-  repairMacUpdaterHelper: (updater: string) => void | Promise<void>
+  repairMacUpdaterHelper: (updater: string | null) => void
   preflightStateDb: (hermesHome: string, rememberLog: (chunk: string) => void) => void | Promise<void>
   runningAppBundle: () => string | null
   markQuittingForHandoff: () => void
@@ -541,7 +531,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
         'Updating Hermes — this window will close and the updater will open. Don’t reopen Hermes yourself; it restarts automatically when the update finishes.',
       percent: 100
     })
-    repairUpdaterHelperIfPresent(deps.repairMacUpdaterHelper, updater)
+    deps.repairMacUpdaterHelper(updater)
 
     const updateRoot = deps.resolveUpdateRoot()
     const updaterArgs: string[] = ['--update', ...targetArgs]
@@ -676,7 +666,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       Math.max(0, deps.updateHandoffDwellMs - (Date.now() - dwellStartedAt))
     )
 
-    return { ok: true, handedOff: true, updater: optionalString(updater) }
+    return { ok: true, handedOff: true, updater }
   }
 
   async function applyPosixHandoff(

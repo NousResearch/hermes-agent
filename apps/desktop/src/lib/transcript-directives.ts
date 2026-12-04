@@ -174,8 +174,8 @@ export function remarkTranscriptDirectives() {
 // Control, zero-width and bidi-override characters never belong in an attribute
 // a plugin may print (RLO/LRO spoof text direction; NUL/ESC break terminals).
 // Tab and newline are left alone.
-// eslint-disable-next-line no-control-regex -- stripping control characters is the purpose of this pattern
 const UNSAFE_ATTR_CHARS = new RegExp(
+  // eslint-disable-next-line no-control-regex -- stripping control characters is the purpose of this pattern
   '[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff]',
   'g'
 )

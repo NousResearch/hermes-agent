@@ -103,12 +103,14 @@ function nextBaseline(
     return { height: opts.effectiveHeight, width: opts.currentWidth }
   }
 
-  if (opts.textFocused) {
-    return baseline
-  }
-
+  // A taller visible area is never a raised keyboard, focused or not. Raising the baseline here is
+  // what recovers it after a rotation with the keyboard up stored a keyboard-shrunk height.
   if (opts.effectiveHeight > baseline.height) {
     return { height: opts.effectiveHeight, width: opts.currentWidth }
+  }
+
+  if (opts.textFocused) {
+    return baseline
   }
 
   if (opts.layoutMatchesVisual && baseline.height - opts.effectiveHeight > URL_BAR_JITTER_MAX_PX) {

@@ -4155,6 +4155,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       goForward: string
       sendEdited: string
       attachingFile: string
+      quoteInChat: string
     }
     approval: ApprovalCopy
     clarify: ClarifyCopy

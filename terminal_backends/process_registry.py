@@ -37,6 +37,7 @@ from agent.completion_notices.rendering import (
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
+from terminal_backends.memory_thrash_guard import hold_background_launch
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import load_completed_results, output_tail, save_completed_result
@@ -780,8 +781,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         from terminal_backends.sudo import _rewrite_compound_background as _rewrite_bg
 
         safe_command = _append_dropped_path_entries(_rewrite_bg(command), self._spawn_env(env_vars).get("PATH", "") if restore_login_path else "")
-        session = self._new_session(command, task_id, owner_task_id, session_key, _resolve_safe_cwd(cwd or os.getcwd()),
-                                    persist_on_release=persist_on_release)
+        session = hold_background_launch(self._new_session(
+            command, task_id, owner_task_id, session_key, _resolve_safe_cwd(cwd or os.getcwd()),
+            persist_on_release=persist_on_release), self.kill_process)
         pty_scope_attempted = False
         # A worker's pipe or PTY dies with the worker (the child's next write is SIGPIPE): write to a log.
         log = worker_output_log(session.id)
@@ -1719,9 +1721,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         if session is None:
             return _not_found(session_id)
         if session.exited:
-            # A double-forked descendant may still be alive in the systemd scope even
-            # though the main process exited — stop the scope to reap survivors.
-            # See #70716.
             # If the worker was spawned in its own systemd scope (#70716), stop the entire unit to reap any
             # double-forked descendants that were reparented inside the scope and survived the PID signal
             # above (reviewer gap #2). ``systemctl --user stop`` sends SIGTERM to every process in the

@@ -438,6 +438,23 @@ real_home = Path(os.environ.get("HERMES_REAL_HOME", os.environ["HOME"]))
 The agent has the same filesystem access as your user account. Use `hermes tools` to disable tools you don't want, or switch to Docker for sandboxing.
 :::
 
+#### Host memory guard
+
+A Linux machine with a large swap file does not kill an overcommitted workload: it thrashes, and can stay unusable for an hour while every further command makes it worse. The local backend watches the kernel's memory pressure-stall figure `full avg10` in `/proc/pressure/memory`: the percent of the last 10 seconds in which every runnable task was stalled waiting for memory. When Hermes itself runs inside a cgroup with a memory limit (a systemd unit with `MemoryMax`, a container), that cgroup's own `memory.pressure` is read too and the larger value counts.
+
+```yaml
+terminal:
+  memory_thrash_guard:
+    enabled: true
+    stall_percent: 60     # trip level, percent
+    sustain_seconds: 30   # how long it must stay there
+```
+
+- **Stop:** once the figure has stayed at or above `stall_percent` for `sustain_seconds`, Hermes stops the still-running command it launched that holds the most memory (resident plus swapped out), foreground or background, through the same path as a normal kill. That command's result says it was stopped by the host memory guard, with the measured stall and size, and tells the agent to rerun it with less parallelism. Hermes then waits another `sustain_seconds` before it picks a second command.
+- **Hold:** while the figure is at or above half of `stall_percent`, a new terminal command (foreground or background) waits until it drops or 30 seconds pass, then starts normally; its result notes the wait. With no pressure a launch does no extra work.
+
+The two defaults are the ones `systemd-oomd` ships (`DefaultMemoryPressureLimit=60%`, `DefaultMemoryPressureDurationSec=30s`). The guard only ever stops commands Hermes launched, never other programs. It does nothing on macOS and Windows, on kernels without pressure-stall information, for remote backends (Docker, SSH, Modal and the others), or with `enabled: false`. The settings are read when a Hermes process launches its first command; restart it after changing them.
+
 ### Docker Backend
 
 Runs commands inside a Docker container with security hardening (all capabilities dropped, no privilege escalation, PID limits).

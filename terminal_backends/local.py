@@ -23,6 +23,7 @@ from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_process_hermes_home
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
+from terminal_backends import memory_thrash_guard
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from gateway import systemd_scope
@@ -1610,9 +1611,20 @@ class LocalEnvironment(BaseEnvironment):
             proc._hermes_pgid_start = get_process_start_time(proc.pid)
         if scope_unit:
             proc._hermes_scope_unit = scope_unit
+        memory_thrash_guard.track_foreground(proc, self._kill_process)
         if stdin_data is not None:
             _pipe_stdin(proc, stdin_data)
         return proc
+
+    def execute(self, command: str, cwd: str = "", **kwargs) -> dict:
+        """Base ``execute``. A terminal-tool command (the one caller that sets ``bounded_capture``)
+        first waits out a host memory stall, here so the wait is not charged to the command's
+        timeout, and its result says so; internal reads have no result text to carry a note."""
+        hold_note = memory_thrash_guard.hold_launch() if kwargs.get("bounded_capture") else ""
+        result = super().execute(command, cwd, **kwargs)
+        if hold_note:
+            result["output"] = f"{hold_note}\n{result.get('output', '')}"
+        return result
 
     def _wait_for_process(self, proc, *args, **kwargs) -> dict:
         """Base wait, then hand the command's group back from the owner-death supervisor: once the
@@ -1621,7 +1633,7 @@ class LocalEnvironment(BaseEnvironment):
         (``ProcessRegistry.adopt_local`` clears ``_hermes_owned_pgid``). The secret hand-off reader
         is joined first, so the next command sees what this one exported."""
         try:
-            return super()._wait_for_process(proc, *args, **kwargs)
+            return memory_thrash_guard.with_stop_note(proc, super()._wait_for_process(proc, *args, **kwargs))
         finally:
             # A failed shell startup may never have evaluated its unlink prefix.
             command_file = getattr(proc, "_hermes_command_file", None)

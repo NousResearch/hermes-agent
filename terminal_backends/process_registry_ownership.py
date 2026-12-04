@@ -7,6 +7,7 @@ from typing import Any
 
 from gateway.systemd_scope import _is_supervised_gateway_process, _stop_systemd_unit
 from hermes_cli.process_identity import own_process_groups, release_process_groups, spawn_owned
+from terminal_backends import memory_thrash_guard
 
 
 class ProcessOwnershipMixin:
@@ -60,6 +61,7 @@ class ProcessOwnershipMixin:
         `process kill` / checkpoint recovery has nothing to stop, and a double-forked descendant
         survives inside that cgroup."""
         session.systemd_unit = getattr(proc, "_hermes_scope_unit", "") or ""
+        memory_thrash_guard.handed_to_background(proc, session, self.kill_process)
         owned_pgid, proc._hermes_owned_pgid = getattr(proc, "_hermes_owned_pgid", None), None
         if owned_pgid is not None and self._owns_job(False):
             session._owned_pgid = owned_pgid
@@ -71,6 +73,7 @@ class ProcessOwnershipMixin:
         the group again, covered by the supervisor, so its own completion releases it."""
         with self._owned_pgid_lock:
             session._owned_pgid = None
+        memory_thrash_guard.handoff_failed(proc)
         if owned_pgid is not None:
             own_process_groups([owned_pgid])  # re-covers a group the gateway path released
             proc._hermes_owned_pgid = owned_pgid

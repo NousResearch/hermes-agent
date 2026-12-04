@@ -604,3 +604,43 @@ def test_single_process_guards_preserve_strict_parse_nfkc_unicode_and_preload_is
     assert "footguns" in proc_corrupt.stdout.split("FAILED:")[1], proc_corrupt.stdout
     assert "packaged-imports" in proc_corrupt.stdout.split("FAILED:")[1], proc_corrupt.stdout
     assert "write with encoding='utf-8-sig'" in proc_corrupt.stdout, proc_corrupt.stdout
+
+
+def test_sequential_guard_runner_enforces_timeout_and_restores_gc(tmp_path, monkeypatch):
+    """Sequential fallback must enforce the guard timeout budget and restore GC state on exit."""
+    import gc
+    import threading
+    import time
+
+    from scripts.code_health import guard_runner
+
+    release = threading.Event()
+    started = threading.Event()
+
+    def _hanging_guard(_root, _index):
+        started.set()
+        release.wait(10.0)
+        return 0, "done"
+
+    def _fast_guard(_root, _index):
+        return 0, "ok"
+
+    monkeypatch.setattr(guard_runner, "_can_fork_parallel", lambda _count: False)
+    monkeypatch.setattr(guard_runner, "_GUARD_TIMEOUT_S", 0.2)
+    monkeypatch.setitem(guard_runner.IN_PROCESS_GUARDS, "_test_hang", _hanging_guard)
+    monkeypatch.setitem(guard_runner.IN_PROCESS_GUARDS, "_test_after", _fast_guard)
+
+    gc_before = gc.isenabled()
+    try:
+        t0 = time.monotonic()
+        results = guard_runner.run_guards(["_test_hang", "_test_after"], tmp_path)
+        elapsed = time.monotonic() - t0
+        assert started.is_set()
+        assert elapsed < 2.0, f"sequential runner hung for {elapsed:.2f}s"
+        assert results["_test_hang"][0] == 1
+        assert "timed out" in results["_test_hang"][1]
+        assert results["_test_after"][0] == 1
+        assert "timed out" in results["_test_after"][1]
+        assert gc.isenabled() == gc_before
+    finally:
+        release.set()

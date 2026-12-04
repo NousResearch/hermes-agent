@@ -25,6 +25,7 @@ import ast
 import json
 import sys
 import tomllib
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -155,8 +156,10 @@ def collect(root: Path = ROOT, *, read_text=None, parse_ast=None) -> dict[str, l
         full = root / rel
         text = read_text(full) if read_text is not None else full.read_text(encoding="utf-8-sig")
         tree = parse_ast(full) if parse_ast is not None else ast.parse(text, filename=str(full))
-        # Non-ASCII identifiers may NFKC-normalize to __file__/sys/path; only skip AST walk for pure ASCII.
-        if text.isascii() and "__file__" not in text and ("sys" not in text or "path" not in text):
+        # Python normalizes identifiers via NFKC; NFKD(NFKC(s)) == NFKD(s), so checking ASCII
+        # needles against NFKD stays conservative on files with non-ASCII comments/identifiers.
+        haystack = text if text.isascii() else unicodedata.normalize("NFKD", text)
+        if "__file__" not in haystack and ("sys" not in haystack or "path" not in haystack):
             continue
         old_depth = len(original_path(rel.as_posix()).split("/"))
         inner: set[int] = set()  # the shorter climbs inside a longer one are not sites of their own

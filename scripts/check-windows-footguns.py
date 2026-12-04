@@ -755,23 +755,27 @@ def _is_write_shaped(line: str) -> bool:
     return False
 
 
-def _has_needle(fg: Footgun, text: str, text_lower: str, *, is_ascii: bool) -> bool:
+# The only non-ASCII code points that match ASCII letters under Python's re.IGNORECASE:
+# U+0130 'İ' / U+0131 'ı' -> 'i', U+212A 'K' -> 'k', U+017F 'ſ' -> 's'.
+_RE_IGNORECASE_ASCII_FOLD = str.maketrans({"\u0130": "i", "\u0131": "i", "\u212a": "k", "\u017f": "s"})
+
+
+def _lower_for_re_ignorecase(text: str, *, is_ascii: bool) -> str:
+    return text.lower() if is_ascii else text.translate(_RE_IGNORECASE_ASCII_FOLD).lower()
+
+
+def _has_needle(fg: Footgun, text: str, text_lower: str) -> bool:
     if not fg.needles:
         return True
-    if fg.needles_lower:
-        # str.lower() and re.IGNORECASE diverge on non-ASCII code points (e.g. U+017F 'ſ');
-        # bypass the lowercase prefilter on non-ASCII inputs so the regex matcher stays authoritative.
-        if not is_ascii:
-            return True
-        return any(n in text_lower for n in fg.needles)
-    return any(n in text for n in fg.needles)
+    haystack = text_lower if fg.needles_lower else text
+    return any(n in haystack for n in fg.needles)
 
 
 def scan_file(path: Path, footguns: list[Footgun], *, text: str | None = None) -> list[tuple[int, str, Footgun]]:
     """Return a list of (line_number, line, footgun) for unsuppressed matches."""
     if text is None:
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             return []
     path_str = str(path)
@@ -780,11 +784,11 @@ def scan_file(path: Path, footguns: list[Footgun], *, text: str | None = None) -
     # string is cut out of `code`, joining what surrounds it, so the raw text is not enough.
     all_code = "\n".join(code for _, _, code in code_lines)
     file_is_ascii = all_code.isascii()
-    text_lower = all_code.lower() if file_is_ascii and any(fg.needles_lower for fg in footguns) else ""
+    text_lower = _lower_for_re_ignorecase(all_code, is_ascii=file_is_ascii) if any(fg.needles_lower for fg in footguns) else ""
     active_footguns = [
         fg for fg in footguns
         if not (fg.path_allowlist and any(s in path_str for s in fg.path_allowlist))
-        and _has_needle(fg, all_code, text_lower, is_ascii=file_is_ascii)
+        and _has_needle(fg, all_code, text_lower)
     ]
     if not active_footguns:
         return []
@@ -792,9 +796,9 @@ def scan_file(path: Path, footguns: list[Footgun], *, text: str | None = None) -
     matches: list[tuple[int, str, Footgun]] = []
     for i, line, code in code_lines:
         code_is_ascii = file_is_ascii or code.isascii()
-        code_lower = code.lower() if code_is_ascii and need_line_lower else ""
+        code_lower = _lower_for_re_ignorecase(code, is_ascii=code_is_ascii) if need_line_lower else ""
         for fg in active_footguns:
-            if not _has_needle(fg, code, code_lower, is_ascii=code_is_ascii):
+            if not _has_needle(fg, code, code_lower):
                 continue
             match = fg.pattern.search(code)
             if not match:

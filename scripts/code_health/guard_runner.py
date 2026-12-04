@@ -8,12 +8,14 @@ and ``ast.parse`` passes across guards.
 from __future__ import annotations
 
 import ast
+import gc
 import importlib.util
 import multiprocessing
 import os
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import warnings
 from collections.abc import Callable
@@ -264,6 +266,7 @@ _COST_RANK = {name: i for i, name in enumerate(_COST_ORDER)}
 
 _FORK_ROOT: Path | None = None
 _FORK_INDEX: RepoIndex | None = None
+_GUARD_TIMEOUT_S = 900.0
 
 
 def _invoke_guard(name: str, root: Path, index: RepoIndex) -> tuple[int, str]:
@@ -277,6 +280,27 @@ def _invoke_guard(name: str, root: Path, index: RepoIndex) -> tuple[int, str]:
         return 1, str(exc.code or "").strip()
     except Exception:  # health: allow BLE001 -- top-level guard boundary matching subprocess exit isolation
         return 1, traceback.format_exc().strip()
+
+
+def _invoke_guard_bounded(name: str, root: Path, index: RepoIndex, deadline: float) -> tuple[int, str]:
+    """Run one guard under an overall wall-clock ``deadline`` (mirrors subprocess/pool timeout)."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return 1, f"guard '{name}' timed out after {_GUARD_TIMEOUT_S:g}s"
+    box: list[tuple[int, str]] = []
+
+    def _target() -> None:
+        box.append(_invoke_guard(name, root, index))
+
+    worker = threading.Thread(target=_target, name=f"guard-{name}", daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        return _invoke_guard(name, root, index)
+    worker.join(timeout=remaining)
+    if worker.is_alive() or not box:
+        return 1, f"guard '{name}' timed out after {_GUARD_TIMEOUT_S:g}s"
+    return box[0]
 
 
 def _fork_worker(name: str) -> tuple[str, tuple[int, str]]:
@@ -314,32 +338,41 @@ def run_guards(
     root = root.resolve()
     ordered = sorted(names, key=lambda n: _COST_RANK.get(n, len(_COST_ORDER)))
     index = RepoIndex(root)
-    if _can_fork_parallel(len(ordered)):
-        # Warm tracked file list and non-test .py texts once before fork (shared via COW).
-        # Preload is strictly an optimization: if git or filesystem reads fail (e.g. an unreadable
-        # git index), reset to an empty index so independent guards still run and git-dependent
-        # guards fail inside their own _invoke_guard() boundary.
-        try:
-            index.preload_non_test_py()
-        except (OSError, subprocess.SubprocessError, RuntimeError):
-            index = RepoIndex(root)
-        global _FORK_ROOT, _FORK_INDEX
-        _FORK_ROOT, _FORK_INDEX = root, index
-        workers = min(len(ordered), _available_cpus())
-        ctx = multiprocessing.get_context("fork")
-        try:
-            with ctx.Pool(processes=workers) as pool:
-                async_res = pool.map_async(_fork_worker, ordered, chunksize=1)
-                if on_started is not None:
-                    on_started()
-                pairs = async_res.get(timeout=900)
-        finally:
-            _FORK_ROOT, _FORK_INDEX = None, None
-        by_name = dict(pairs)
-        return {name: by_name[name] for name in names}
-    if on_started is not None:
-        on_started()
-    out: dict[str, tuple[int, str]] = {}
-    for name in ordered:
-        out[name] = _invoke_guard(name, root, index)
-    return {name: out[name] for name in names}
+    # Cached ASTs have no reference cycles; pausing cyclic GC avoids rescanning tens of
+    # thousands of retained AST nodes across every strict guard (inherited by forked workers).
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        if _can_fork_parallel(len(ordered)):
+            # Warm tracked file list and non-test .py texts once before fork (shared via COW).
+            # Preload is strictly an optimization: if git or filesystem reads fail (e.g. an unreadable
+            # git index), reset to an empty index so independent guards still run and git-dependent
+            # guards fail inside their own _invoke_guard() boundary.
+            try:
+                index.preload_non_test_py()
+            except (OSError, subprocess.SubprocessError, RuntimeError):
+                index = RepoIndex(root)
+            global _FORK_ROOT, _FORK_INDEX
+            _FORK_ROOT, _FORK_INDEX = root, index
+            workers = min(len(ordered), _available_cpus())
+            ctx = multiprocessing.get_context("fork")
+            try:
+                with ctx.Pool(processes=workers) as pool:
+                    async_res = pool.map_async(_fork_worker, ordered, chunksize=1)
+                    if on_started is not None:
+                        on_started()
+                    pairs = async_res.get(timeout=_GUARD_TIMEOUT_S)
+            finally:
+                _FORK_ROOT, _FORK_INDEX = None, None
+            by_name = dict(pairs)
+            return {name: by_name[name] for name in names}
+        if on_started is not None:
+            on_started()
+        deadline = time.monotonic() + _GUARD_TIMEOUT_S
+        out: dict[str, tuple[int, str]] = {}
+        for name in ordered:
+            out[name] = _invoke_guard_bounded(name, root, index, deadline)
+        return {name: out[name] for name in names}
+    finally:
+        if gc_was_enabled:
+            gc.enable()

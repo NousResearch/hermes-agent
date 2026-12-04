@@ -15,6 +15,7 @@ import ast
 import subprocess
 import sys
 import tomllib
+import unicodedata
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 
@@ -129,7 +130,11 @@ def unshipped_imports(root: Path, *, tracked: list[str] | None = None, read_text
                       if ".".join(parts[:i]) not in shipped and parts[:i] in regular)
                  for parts in regular
                  if ".".join(parts) not in shipped and all(p.isidentifier() for p in parts)}
-    leaf_needles = tuple({name.rsplit(".", 1)[-1] for name in unshipped})
+    leaf_needles = tuple({
+        leaf if leaf.isascii() else unicodedata.normalize("NFKD", leaf)
+        for name in unshipped
+        for leaf in (name.rsplit(".", 1)[-1],)
+    })
     missing: set[str] = set()
     for rel in shipped_files:
         full = root / rel
@@ -139,13 +144,14 @@ def unshipped_imports(root: Path, *, tracked: list[str] | None = None, read_text
         tree = parse_ast(full) if parse_ast is not None else ast.parse(text, filename=str(full))
         if not unshipped:
             continue
-        # Non-ASCII identifiers may NFKC-normalize to an unshipped package name; only prefilter pure ASCII.
-        if text.isascii():
-            if "import" not in text:
-                continue
-            parent_unshipped = any(".".join(pkg[:i]) in unshipped for i in range(1, len(pkg) + 1))
-            if not parent_unshipped and not any(needle in text for needle in leaf_needles):
-                continue
+        # Python normalizes identifiers via NFKC; matching NFKD-normalized needles against an
+        # NFKD-normalized haystack keeps the prefilter active and conservative on non-ASCII files.
+        haystack = text if text.isascii() else unicodedata.normalize("NFKD", text)
+        if "import" not in haystack:
+            continue
+        parent_unshipped = any(".".join(pkg[:i]) in unshipped for i in range(1, len(pkg) + 1))
+        if not parent_unshipped and not any(needle in haystack for needle in leaf_needles):
+            continue
         candidates = [
             (node, hits)
             for node, node_names in _raw_imports(tree, pkg)

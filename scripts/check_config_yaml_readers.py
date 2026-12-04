@@ -35,6 +35,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -102,22 +103,23 @@ class _Scanner:
     def __init__(self, path: Path, *, src: str | None = None, tree: ast.Module | None = None):
         self.path = path
         self.src = path.read_text(encoding="utf-8-sig") if src is None else src
-        self._is_ascii = self.src.isascii()
         self._tree = tree
         self.lines = re.split(r"\r\n|\r|\n", self.src)  # the tokenizer's line breaks, not splitlines()'s
         self._blines: dict[int, bytes] = {}
         # Prefix counts of lines that can match CONFIG_PATH_EXPR_RE or any prefilter needle,
         # for O(1) span checks (skips entire functions that have no inherited config names and
-        # mention no config needle).
+        # mention no config needle). Normalizing non-ASCII lines via NFKD keeps the prefilter
+        # active and conservative under PEP 3131 NFKC identifier normalization.
         expr_prefix = [0]
         any_prefix = [0]
         expr_acc = 0
         any_acc = 0
         for ln in self.lines:
-            if "config.yaml" in ln or "config_path(" in ln:
+            ln_norm = ln if ln.isascii() else unicodedata.normalize("NFKD", ln)
+            if "config.yaml" in ln_norm or "config_path(" in ln_norm:
                 expr_acc += 1
                 any_acc += 1
-            elif any(n in ln for n in _PREFILTER_NEEDLES):
+            elif any(n in ln_norm for n in _PREFILTER_NEEDLES):
                 any_acc += 1
             expr_prefix.append(expr_acc)
             any_prefix.append(any_acc)
@@ -134,16 +136,12 @@ class _Scanner:
         return b
 
     def _span_may_match_expr(self, node: ast.AST) -> bool:
-        if not self._is_ascii:
-            return True
         start, end = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
         if start is None or end is None:
             return False
         return self._expr_prefix[end] > self._expr_prefix[start - 1]
 
     def _span_has_any_needle(self, node: ast.AST) -> bool:
-        if not self._is_ascii:
-            return True
         start, end = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
         if start is None or end is None:
             return True
@@ -280,10 +278,15 @@ class _Scanner:
         return self.problems
 
 
+def _has_config_needle(src: str) -> bool:
+    haystack = src if src.isascii() else unicodedata.normalize("NFKD", src)
+    return any(needle in haystack for needle in _PREFILTER_NEEDLES)
+
+
 def scan_file(path: Path, *, src: str | None = None, tree: ast.Module | None = None) -> list[str]:
     if src is None:
         src = path.read_text(encoding="utf-8-sig")
-    if src.isascii() and not any(needle in src for needle in _PREFILTER_NEEDLES):
+    if not _has_config_needle(src):
         return []
     return _Scanner(path, src=src, tree=tree).scan()
 
@@ -313,7 +316,7 @@ def run_check(
         if any(original == p or original.startswith(p + "/") for p in FOREIGN_CONFIG_FILES):
             continue
         src = read_text(f) if read_text is not None else f.read_text(encoding="utf-8-sig")
-        if src.isascii() and not any(needle in src for needle in _PREFILTER_NEEDLES):
+        if not _has_config_needle(src):
             continue
         tree = parse_ast(f) if parse_ast is not None else None
         problems.extend(_Scanner(f, src=src, tree=tree).scan())

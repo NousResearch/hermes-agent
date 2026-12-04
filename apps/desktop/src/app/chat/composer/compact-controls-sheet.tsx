@@ -16,13 +16,13 @@ import { hostHas } from '@/lib/host-capabilities'
 import { SlidersHorizontal, Zap, ZapFilled } from '@/lib/icons'
 import { formatModelPillLabel } from '@/lib/model-status-label'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
-import { useStoresSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $approvalModes, type ApprovalMode } from '@/store/approval-mode'
 import { repoStatusForCwd } from '@/store/coding-status'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $activeGatewayProfile } from '@/store/profile'
-import { projectNameForCwd } from '@/store/projects'
+import { $projectTree, projectNameForCwd } from '@/store/projects'
 import { toggleReview } from '@/store/review'
 import { $currentCwd, $currentModelSource, $defaultReasoningEffort, setModelPickerOpen } from '@/store/session'
 import { $botChatSessionIds, $sessionStates, $sessionTiles, isBotChatSession } from '@/store/session-states'
@@ -189,12 +189,6 @@ function resolveEffortSummaryLabel({
   return reasoningEffortLabel(reasoningEffort || defaultEffort || DEFAULT_REASONING_EFFORT, reasoningEffortWire)
 }
 
-function resolveProjectSummaryLabel(cwd: null | string | undefined, viewCwd: string, globalCwd: string): string | null {
-  const effectiveCwd = (cwd || viewCwd || globalCwd || '').trim()
-
-  return effectiveCwd ? projectNameForCwd(effectiveCwd) || pathLeaf(effectiveCwd) : null
-}
-
 function useCompactControlsSummary({
   cwd,
   model,
@@ -219,6 +213,9 @@ function useCompactControlsSummary({
   const globalCwd = useStore($currentCwd)
   const activeProfile = useStore($activeGatewayProfile)
   const modes = useStore($approvalModes)
+  const effectiveCwd = (cwd || viewCwd || globalCwd || '').trim()
+  // Subscribed: the project tree loads, and projects get renamed, after the composer mounts.
+  const projectName = useStoreSelector($projectTree, () => projectNameForCwd(effectiveCwd))
 
   const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
   const approvalMode: ApprovalMode = modes[targetProfile] ?? 'smart'
@@ -258,7 +255,7 @@ function useCompactControlsSummary({
     }),
     nonDefaultApproval: approvalMode !== 'smart',
     pinnedOverride: view.kind === 'primary' && !runtimeId && modelSource === 'manual' && Boolean(currentModel.trim()),
-    projectLabel: resolveProjectSummaryLabel(cwd, viewCwd, globalCwd)
+    projectLabel: effectiveCwd ? projectName || pathLeaf(effectiveCwd) : null
   }
 }
 

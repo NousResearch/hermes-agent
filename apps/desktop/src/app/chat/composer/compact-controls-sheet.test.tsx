@@ -156,6 +156,19 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     expect(screen.getByTestId('composer-approval-alert-dot')).toBeTruthy()
   })
 
+  it('names the project in the summary once the project tree loads after the composer mounted', () => {
+    const projects = $projectTree.get()
+    $projectTree.set([])
+    render(<Harness compactControls />)
+
+    const trigger = screen.getByTestId('composer-compact-controls-trigger')
+    expect(trigger.textContent).toContain('hermes-desktop')
+    expect(trigger.textContent).not.toContain('Hermes Desktop')
+
+    act(() => $projectTree.set(projects))
+    expect(trigger.textContent).toContain('Hermes Desktop')
+  })
+
   it('opens the bottom sheet and lets nested dropdown menus change settings without closing the sheet', async () => {
     const onChangeCwd = vi.fn(async () => {})
     $approvalModes.set({ ops: 'manual' })

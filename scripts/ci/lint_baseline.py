@@ -225,12 +225,15 @@ def _run_pair_parallel(cwd: Path, files: list[str] | None, ruff_bin: str, ty_bin
         return f_ruff.result(), f_ty.result()
 
 
-def _changed_python_files(repo: Path, base_sha: str, head_rev: str = "HEAD") -> tuple[list[str], list[str]]:
-    """Return ``(base_py, head_py)`` for Python files changed between ``base_sha`` and ``head_rev``."""
+def _diff_python_changes(
+    repo: Path, base_sha: str, head_rev: str = "HEAD"
+) -> tuple[list[str], list[str], dict[str, str]]:
+    """Return ``(base_py, head_py, renames)`` for Python files changed between ``base_sha`` and ``head_rev``."""
     out = _git(repo, "diff", "--name-status", "-M", "-z", "--no-color", base_sha, head_rev).stdout
     fields = out.split("\0")
     base_py: set[str] = set()
     head_py: set[str] = set()
+    renames: dict[str, str] = {}
     i = 0
     while i < len(fields) and fields[i]:
         code = fields[i][0]
@@ -238,6 +241,8 @@ def _changed_python_files(repo: Path, base_sha: str, head_rev: str = "HEAD") -> 
             old, new = fields[i + 1], fields[i + 2]
             if code == "R" and old.endswith(".py"):
                 base_py.add(old)
+                if new.endswith(".py"):
+                    renames[old] = new
             if new.endswith(".py"):
                 head_py.add(new)
             i += 3
@@ -253,7 +258,7 @@ def _changed_python_files(repo: Path, base_sha: str, head_rev: str = "HEAD") -> 
                 head_py.add(path)
         i += 2
     existing_head = sorted(p for p in head_py if (repo / p).is_file())
-    return sorted(base_py), existing_head
+    return sorted(base_py), existing_head, renames
 
 
 @contextmanager
@@ -341,26 +346,26 @@ def _collect_diff_reports(
     baseline_dir: Path | None,
     ruff_bin: str,
     ty_bin: str,
-) -> tuple[str, str, str, str, str]:
-    """Return ``(head_ruff, head_ty, base_ruff, base_ty, note)`` via cache hit, config full diff, or sparse fallback."""
+) -> tuple[str, str, str, str, dict[str, str], str]:
+    """Return ``(head_ruff, head_ty, base_ruff, base_ty, renames, note)`` via cache hit, config diff, or sparse fallback."""
     if base_sha == head_sha:
-        return "[]", "[]", "[]", "[]", f"Base SHA equals HEAD ({head_sha[:12]}); skipped scan."
+        return "[]", "[]", "[]", "[]", {}, f"Base SHA equals HEAD ({head_sha[:12]}); skipped scan."
+    base_py, head_py, renames = _diff_python_changes(repo, base_sha, "HEAD")
     cfg_hash = _config_hash(repo)
     if _baseline_matches(baseline_dir, base_sha, cfg_hash):
         assert baseline_dir is not None
         head_ruff, head_ty = _run_pair_parallel(repo, None, ruff_bin, ty_bin)
         base_ruff = (baseline_dir / "ruff.json").read_text(encoding="utf-8-sig")
         base_ty = (baseline_dir / "ty.json").read_text(encoding="utf-8-sig")
-        return head_ruff, head_ty, base_ruff, base_ty, f"Comparison mode: cached main baseline ({base_sha[:12]})."
+        return head_ruff, head_ty, base_ruff, base_ty, renames, f"Comparison mode: cached main baseline ({base_sha[:12]})."
     # Config changes affect untouched files too, so fall back to a full comparison.
     if _config_hash_at(repo, base_sha) != cfg_hash:
         with _base_worktree(repo, base_sha) as wt:
             head_ruff, head_ty = _run_pair_parallel(repo, None, ruff_bin, ty_bin)
             base_ruff, base_ty = _run_pair_parallel(wt, None, ruff_bin, ty_bin)
-        return head_ruff, head_ty, base_ruff, base_ty, f"Comparison mode: full diff (lint config changed vs {base_sha[:12]})."
-    base_py, head_py = _changed_python_files(repo, base_sha, "HEAD")
+        return head_ruff, head_ty, base_ruff, base_ty, renames, f"Comparison mode: full diff (lint config changed vs {base_sha[:12]})."
     if not base_py and not head_py:
-        return "[]", "[]", "[]", "[]", f"Comparison mode: sparse fallback (0 Python files changed vs {base_sha[:12]})."
+        return "[]", "[]", "[]", "[]", renames, f"Comparison mode: sparse fallback (0 Python files changed vs {base_sha[:12]})."
     with _base_worktree(repo, base_sha) as wt, ThreadPoolExecutor(max_workers=4) as pool:
         present_base = [rel for rel in base_py if (wt / rel).is_file()]
         f_hr = pool.submit(_run_ruff, repo, head_py, ruff_bin)
@@ -373,7 +378,7 @@ def _collect_diff_reports(
         f"(baseline cache miss for {base_sha[:12]}; scoped to {len(head_py)} head / {len(base_py)} base "
         f"changed Python files — totals are not repository-wide and cross-file diagnostics in untouched files are omitted)."
     )
-    return head_ruff, head_ty, base_ruff, base_ty, note
+    return head_ruff, head_ty, base_ruff, base_ty, renames, note
 
 
 def cmd_diff(args: argparse.Namespace) -> int:
@@ -388,7 +393,7 @@ def cmd_diff(args: argparse.Namespace) -> int:
     summary_path = out_dir / "summary.md"
 
     try:
-        head_ruff, head_ty, base_ruff, base_ty, note = _collect_diff_reports(
+        head_ruff, head_ty, base_ruff, base_ty, renames, note = _collect_diff_reports(
             repo, base_sha, head_sha, args.baseline_dir, args.ruff_bin, args.ty_bin
         )
     except RuntimeError as exc:
@@ -404,6 +409,8 @@ def cmd_diff(args: argparse.Namespace) -> int:
     _atomic_write_text(head_dir / "ty.json", head_ty)
     _atomic_write_text(base_dir / "ruff.json", base_ruff)
     _atomic_write_text(base_dir / "ty.json", base_ty)
+    renames_path = out_dir / "renames.json"
+    _atomic_write_text(renames_path, json.dumps(renames))
 
     diff_cmd = [
         sys.executable,
@@ -415,8 +422,15 @@ def cmd_diff(args: argparse.Namespace) -> int:
         "--base-ref", args.base_ref,
         "--head-ref", args.head_ref,
         "--note", note,
+        "--rename-map", str(renames_path),
         "--output", str(summary_path),
     ]
+    if args.fail_on_new_ty:
+        diff_cmd.append("--fail-on-new-ty")
+    for rule in args.ty_ignore_rule:
+        diff_cmd.extend(["--ty-ignore-rule", rule])
+    for prefix in args.ty_exclude_prefix:
+        diff_cmd.extend(["--ty-exclude-prefix", prefix])
     proc = subprocess.run(diff_cmd, cwd=repo, check=False, timeout=120)
     print(note)
     print(f"HEAD ruff: {(head_dir / 'ruff.json').stat().st_size} bytes")
@@ -452,6 +466,9 @@ def main(argv: list[str] | None = None) -> int:
     p_diff.add_argument("--head-ref", default="HEAD")
     p_diff.add_argument("--baseline-dir", type=Path, default=None)
     p_diff.add_argument("--out-dir", type=Path, required=True)
+    p_diff.add_argument("--fail-on-new-ty", action="store_true")
+    p_diff.add_argument("--ty-ignore-rule", action="append", default=[])
+    p_diff.add_argument("--ty-exclude-prefix", action="append", default=[])
     p_diff.set_defaults(func=cmd_diff)
 
     args = parser.parse_args(argv)

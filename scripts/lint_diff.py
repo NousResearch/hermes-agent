@@ -22,8 +22,11 @@ import argparse
 import json
 import os
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
+
+_NON_BLOCKING_SEVERITIES = frozenset({"minor", "info"})
+_MAX_ANNOTATIONS = 50
 
 
 def _load_json(path: Path | None) -> list[dict]:
@@ -37,6 +40,23 @@ def _load_json(path: Path | None) -> list[dict]:
     if not isinstance(data, list):
         return []
     return data
+
+
+def _load_rename_map(path: Path | None) -> dict[str, str]:
+    if path is None or not path.exists() or path.stat().st_size == 0:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        print(f"warning: could not parse {path}: {exc}", file=sys.stderr)
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(old).replace("\\", "/"): str(new).replace("\\", "/")
+        for old, new in data.items()
+        if isinstance(old, str) and isinstance(new, str)
+    }
 
 
 def _normalize_ruff(entries: list[dict]) -> list[dict]:
@@ -55,16 +75,17 @@ def _normalize_ruff(entries: list[dict]) -> list[dict]:
             {
                 "tool": "ruff",
                 "rule": code,
-                "path": filename,
+                "path": filename.replace("\\", "/"),
                 "line": line,
                 "message": e.get("message", ""),
+                "severity": "major",
             }
         )
     return out
 
 
 def _normalize_ty(entries: list[dict]) -> list[dict]:
-    """ty gitlab JSON: {check_name, location.path, location.positions.begin.line, description}."""
+    """ty gitlab JSON: {check_name, severity, location.path, location.positions.begin.line, description}."""
     out: list[dict] = []
     for e in entries:
         loc = e.get("location") or {}
@@ -73,34 +94,105 @@ def _normalize_ty(entries: list[dict]) -> list[dict]:
             {
                 "tool": "ty",
                 "rule": e.get("check_name", "unknown"),
-                "path": loc.get("path", ""),
+                "path": str(loc.get("path", "")).replace("\\", "/"),
                 "line": begin.get("line", 0),
                 "message": e.get("description", ""),
+                "severity": str(e.get("severity") or "major").lower(),
             }
         )
     return out
 
 
+def _apply_renames(entries: list[dict], renames: dict[str, str]) -> list[dict]:
+    if not renames:
+        return entries
+    return [
+        {**d, "path": renames[d["path"]]} if d["path"] in renames else d
+        for d in entries
+    ]
+
+
 def _key(d: dict) -> tuple[str, str, str]:
     """Stable diagnostic identity across commits: (path, rule, message)."""
-    # Intentionally omit line so unrelated edits above an issue don't flag it
-    # as "new". Same file + same rule + same message = same issue.
+    # Omit line so unrelated edits above an issue don't flag it as new.
     return (d["path"], d["rule"], d["message"])
 
 
+def _sort_key(d: dict) -> tuple[str, int, str, str]:
+    return (d["path"], int(d.get("line") or 0), d["rule"], d["message"])
+
+
 def _diff(base: list[dict], head: list[dict]) -> tuple[list[dict], list[dict], list[dict]]:
-    base_map = {_key(d): d for d in base}
-    head_map = {_key(d): d for d in head}
-    base_keys = set(base_map)
-    head_keys = set(head_map)
-    new_keys = head_keys - base_keys
-    fixed_keys = base_keys - head_keys
-    unchanged_keys = base_keys & head_keys
-    # Return head entries for new (current line numbers), base entries for fixed
+    """Multiset diff by (path, rule, message) so duplicate additions in one file are caught."""
+    base_groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+    head_groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+    for d in sorted(base, key=_sort_key):
+        base_groups[_key(d)].append(d)
+    for d in sorted(head, key=_sort_key):
+        head_groups[_key(d)].append(d)
+
+    new: list[dict] = []
+    fixed: list[dict] = []
+    unchanged: list[dict] = []
+    for k in sorted(set(base_groups) | set(head_groups)):
+        b_list = base_groups.get(k, [])
+        h_list = head_groups.get(k, [])
+        overlap = min(len(b_list), len(h_list))
+        unchanged.extend(h_list[:overlap])
+        if len(h_list) > overlap:
+            new.extend(h_list[overlap:])
+        if len(b_list) > overlap:
+            fixed.extend(b_list[overlap:])
+    return sorted(new, key=_sort_key), sorted(fixed, key=_sort_key), unchanged
+
+
+def _is_excluded_path(path: str, prefixes: tuple[str, ...]) -> bool:
+    for prefix in prefixes:
+        if path == prefix or path.startswith(prefix + "/"):
+            return True
+    return False
+
+
+def _is_blocking_ty(
+    entry: dict,
+    ignore_rules: frozenset[str],
+    exclude_prefixes: tuple[str, ...],
+) -> bool:
+    if entry.get("severity") in _NON_BLOCKING_SEVERITIES:
+        return False
+    if entry["rule"] in ignore_rules:
+        return False
+    return not _is_excluded_path(entry["path"], exclude_prefixes)
+
+
+def _escape_gha_prop(value: str) -> str:
     return (
-        [head_map[k] for k in new_keys],
-        [base_map[k] for k in fixed_keys],
-        [head_map[k] for k in unchanged_keys],
+        value.replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+        .replace(":", "%3A")
+        .replace(",", "%2C")
+    )
+
+
+def _escape_gha_data(value: str) -> str:
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _emit_blocking_ty_errors(blocking: list[dict]) -> None:
+    gha = os.environ.get("GITHUB_ACTIONS") == "true"
+    for idx, e in enumerate(blocking):
+        line = int(e.get("line") or 1)
+        print(f"{e['path']}:{line}: [{e['rule']}] {e['message']}", file=sys.stderr)
+        if gha and idx < _MAX_ANNOTATIONS:
+            prop_file = _escape_gha_prop(e["path"])
+            prop_title = _escape_gha_prop(f"ty ({e['rule']})")
+            data = _escape_gha_data(e["message"])
+            print(f"::error file={prop_file},line={line},title={prop_title}::{data}")
+    print(
+        f"ty gate failed: {len(blocking)} new blocking type error(s). "
+        "Fix them or suppress a verified false positive with `# ty: ignore[<rule>]`.",
+        file=sys.stderr,
     )
 
 
@@ -137,7 +229,7 @@ def _tool_report(
     base: list[dict],
     head: list[dict],
     base_available: bool,
-) -> str:
+) -> tuple[str, list[dict]]:
     new, fixed, unchanged = _diff(base, head)
     delta = len(head) - len(base)
     delta_str = f"+{delta}" if delta > 0 else str(delta)
@@ -158,10 +250,10 @@ def _tool_report(
     lines.append(
         f"**Unchanged:** {len(unchanged)} pre-existing issues carried over.\n"
     )
-    return "\n".join(lines)
+    return "\n".join(lines), new
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-ruff", type=Path, required=True)
     ap.add_argument("--head-ruff", type=Path, required=True)
@@ -171,38 +263,81 @@ def main() -> int:
     ap.add_argument("--head-ref", default="HEAD")
     ap.add_argument("--note", default="", help="Optional mode note included in the summary")
     ap.add_argument(
+        "--rename-map", type=Path, default=None,
+        help="Optional JSON mapping old POSIX paths to new POSIX paths for git mv carry-over",
+    )
+    ap.add_argument(
+        "--fail-on-new-ty", action="store_true",
+        help="Exit 1 when new blocking ty errors are introduced compared to base",
+    )
+    ap.add_argument(
+        "--ty-ignore-rule", action="append", default=[],
+        help="ty rule name kept advisory under --fail-on-new-ty (repeatable)",
+    )
+    ap.add_argument(
+        "--ty-exclude-prefix", action="append", default=[],
+        help="POSIX path prefix kept advisory under --fail-on-new-ty (repeatable)",
+    )
+    ap.add_argument(
         "--output", type=Path, help="Write summary to this file instead of stdout"
     )
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
-    base_ruff_raw = _load_json(args.base_ruff)
-    head_ruff_raw = _load_json(args.head_ruff)
-    base_ty_raw = _load_json(args.base_ty)
-    head_ty_raw = _load_json(args.head_ty)
-
-    base_ruff = _normalize_ruff(base_ruff_raw)
-    head_ruff = _normalize_ruff(head_ruff_raw)
-    base_ty = _normalize_ty(base_ty_raw)
-    head_ty = _normalize_ty(head_ty_raw)
+    renames = _load_rename_map(args.rename_map)
+    base_ruff = _apply_renames(_normalize_ruff(_load_json(args.base_ruff)), renames)
+    head_ruff = _normalize_ruff(_load_json(args.head_ruff))
+    base_ty = _apply_renames(_normalize_ty(_load_json(args.base_ty)), renames)
+    head_ty = _normalize_ty(_load_json(args.head_ty))
 
     base_ruff_avail = args.base_ruff.exists() and args.base_ruff.stat().st_size > 0
     base_ty_avail = args.base_ty.exists() and args.base_ty.stat().st_size > 0
 
-    buf: list[str] = []
-    buf.append(f"# 🔎 Lint report: `{args.head_ref}` vs `{args.base_ref}`\n")
+    ruff_md, _ = _tool_report("ruff", base_ruff, head_ruff, base_ruff_avail)
+    ty_md, new_ty = _tool_report("ty (type checker)", base_ty, head_ty, base_ty_avail)
+
+    ignore_rules = frozenset(args.ty_ignore_rule)
+    exclude_prefixes = tuple(p.replace("\\", "/").strip("/") for p in args.ty_exclude_prefix if p.strip("/"))
+    blocking_ty = (
+        [e for e in new_ty if _is_blocking_ty(e, ignore_rules, exclude_prefixes)]
+        if args.fail_on_new_ty
+        else []
+    )
+
+    buf: list[str] = [f"# 🔎 Lint report: `{args.head_ref}` vs `{args.base_ref}`\n"]
     if args.note:
         buf.append(f"_{args.note}_\n")
-    buf.append(_tool_report("ruff", base_ruff, head_ruff, base_ruff_avail))
-    buf.append(_tool_report("ty (type checker)", base_ty, head_ty, base_ty_avail))
-    buf.append(
-        "_Diagnostics are surfaced as warnings — this check never fails the build._\n"
-    )
+    if args.fail_on_new_ty and not base_ty_avail:
+        buf.append("_ty gate unavailable: base ty report missing or empty._\n")
+    elif blocking_ty:
+        buf.append(_section("❌ Blocking ty regressions", blocking_ty, limit=50))
+    buf.append(ruff_md)
+    buf.append(ty_md)
+    if args.fail_on_new_ty:
+        if not base_ty_avail:
+            buf.append("_ty gate failed closed because the base ty report was unavailable._\n")
+        elif blocking_ty:
+            buf.append(
+                f"_ty gate failed: {len(blocking_ty)} new blocking type error(s). "
+                "Fix them or suppress a verified false positive with `# ty: ignore[<rule>]`._\n"
+            )
+        else:
+            buf.append("_ty gate passed: 0 new blocking type errors (pre-existing errors grandfathered)._\n")
+    else:
+        buf.append("_Diagnostics are surfaced as warnings — this check never fails the build._\n")
 
     summary = "\n".join(buf)
     if args.output:
         args.output.write_text(summary, encoding="utf-8")
     else:
         print(summary)
+
+    if args.fail_on_new_ty:
+        if not base_ty_avail:
+            print("ty gate failed closed: base ty report unavailable", file=sys.stderr)
+            return 2
+        if blocking_ty:
+            _emit_blocking_ty_errors(blocking_ty)
+            return 1
     return 0
 
 

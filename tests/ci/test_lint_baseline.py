@@ -66,7 +66,7 @@ def _make_fake_tools(tmp_path: Path) -> tuple[str, str]:
         "import json, pathlib, sys\n"
         "args = sys.argv[1:]\n"
         "if '--version' in args:\n"
-        "    print('ty 0.0.89')\n"
+        "    print('ty 1.1.0')\n"
         "    sys.exit(0)\n"
         "files = args[args.index('--') + 1:] if '--' in args else [str(p) for p in pathlib.Path('.').rglob('*.py')]\n"
         "out = []\n"
@@ -74,8 +74,12 @@ def _make_fake_tools(tmp_path: Path) -> tuple[str, str]:
         "    p = pathlib.Path(rel)\n"
         "    if not p.is_file(): continue\n"
         "    for i, line in enumerate(p.read_text(encoding='utf-8-sig').splitlines(), 1):\n"
-        "        if 'PLANTED_TY' in line:\n"
-        "            out.append({'check_name': 'invalid-assignment', 'location': {'path': p.as_posix(), 'positions': {'begin': {'line': i}}}, 'description': line.split('=')[0].strip()})\n"
+        "        if 'PLANTED_TY_WARN' in line:\n"
+        "            out.append({'check_name': 'deprecated', 'severity': 'minor', 'location': {'path': p.as_posix(), 'positions': {'begin': {'line': i}}}, 'description': line.split('=')[0].strip()})\n"
+        "        elif 'PLANTED_TY_IMPORT' in line:\n"
+        "            out.append({'check_name': 'import-not-found', 'severity': 'major', 'location': {'path': p.as_posix(), 'positions': {'begin': {'line': i}}}, 'description': line.split('=')[0].strip()})\n"
+        "        elif 'PLANTED_TY' in line:\n"
+        "            out.append({'check_name': 'invalid-assignment', 'severity': 'major', 'location': {'path': p.as_posix(), 'positions': {'begin': {'line': i}}}, 'description': line.split('=')[0].strip()})\n"
         "print(json.dumps(out))\n",
         encoding="utf-8",
     )
@@ -330,3 +334,129 @@ def test_baseline_key_ty_pin_and_rejects_failed_or_invalid_scans(tmp_path, capsy
     )
     with pytest.raises(ValueError, match="invalid ty version pin"):
         lint_baseline.pinned_ty_version(bad_repo)
+
+
+def test_fail_on_new_ty_blocks_regressions_and_grandfathers_existing_renames_warnings_and_excluded(tmp_path):
+    repo, _ = _init_repo(tmp_path)
+    (repo / "pkg/mod.py").write_text(
+        "DUP = 1  # PLANTED_TY\ndef ok() -> int:\n    return 1\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "seed preexisting in mod.py")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    ruff_bin, ty_bin = _make_fake_tools(tmp_path)
+    baseline_dir = tmp_path / "baseline"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "generate", "--out-dir", str(baseline_dir),
+    ]) == 0
+
+    gate_flags = [
+        "--fail-on-new-ty",
+        "--ty-ignore-rule", "import-not-found",
+        "--ty-exclude-prefix", "tests",
+    ]
+
+    # Pre-existing errors, line shifts, git mv renames, minor warnings, ignored rules, and tests/ stay green.
+    _git(repo, "mv", "pkg/existing.py", "pkg/renamed.py")
+    (repo / "pkg/mod.py").write_text(
+        "# shifted line\nDUP = 1  # PLANTED_TY\n"
+        "WARN = 1  # PLANTED_TY_WARN\n"
+        "IMP = 1  # PLANTED_TY_IMPORT\n"
+        "def ok() -> int:\n    return 2\n",
+        encoding="utf-8",
+    )
+    (repo / "tests").mkdir(exist_ok=True)
+    (repo / "tests/test_sample.py").write_text("TEST_ERR = 1  # PLANTED_TY\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "clean refactor with rename, warning, ignored rule, and test error")
+
+    out_green = tmp_path / "out-green"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(baseline_dir),
+        "--out-dir", str(out_green), *gate_flags,
+    ]) == 0
+
+    # Same on cache miss (sparse fallback): rename + preexisting + advisory items stay green.
+    out_green_miss = tmp_path / "out-green-miss"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(tmp_path / "no-cache"),
+        "--out-dir", str(out_green_miss), *gate_flags,
+    ]) == 0
+
+    # Adding a second identical diagnostic in pkg/mod.py is caught (multiset subtraction, not set).
+    (repo / "pkg/mod.py").write_text(
+        "DUP = 1  # PLANTED_TY\nDUP = 1  # PLANTED_TY\ndef ok() -> int:\n    return 2\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "duplicate preexisting error")
+    out_dup = tmp_path / "out-dup"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(baseline_dir),
+        "--out-dir", str(out_dup), *gate_flags,
+    ]) == 1
+    dup_summary = (out_dup / "summary.md").read_text(encoding="utf-8-sig")
+    assert "Blocking ty regressions (1)" in dup_summary
+    assert "pkg/mod.py" in dup_summary
+
+
+def test_fail_on_new_ty_real_ty_blocks_planted_and_cross_module_errors(tmp_path):
+    from ty import find_ty_bin
+
+    repo, _ = _init_repo(tmp_path)
+    (repo / "pkg/__init__.py").write_text("", encoding="utf-8")
+    (repo / "pkg/legacy.py").write_text("OLD_BAD: int = 'preexisting'\n", encoding="utf-8")
+    (repo / "pkg/provider.py").write_text("def get() -> int:\n    return 1\n", encoding="utf-8")
+    (repo / "pkg/consumer.py").write_text(
+        "from pkg.provider import get\n\nVALUE: int = get()\n", encoding="utf-8"
+    )
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "base with legacy error and clean provider/consumer")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    ruff_bin, _ = _make_fake_tools(tmp_path)
+    ty_bin = find_ty_bin()
+    baseline_dir = tmp_path / "baseline"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "generate", "--out-dir", str(baseline_dir),
+    ]) == 0
+
+    # Clean edit passes while pkg/legacy.py keeps its pre-existing invalid-assignment.
+    (repo / "pkg/provider.py").write_text("def get() -> int:\n    return 2\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "clean edit")
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(baseline_dir),
+        "--out-dir", str(tmp_path / "out-clean"), "--fail-on-new-ty",
+    ]) == 0
+
+    # Bug 1 (obvious): direct invalid-assignment fails on both cache hit and cache miss.
+    (repo / "pkg/provider.py").write_text(
+        "def get() -> int:\n    bad: int = 'oops'\n    return 2\n", encoding="utf-8"
+    )
+    _git(repo, "commit", "-q", "-am", "planted direct invalid-assignment")
+    for label, bdir in (("hit", baseline_dir), ("miss", tmp_path / "no-cache")):
+        out_dir = tmp_path / f"out-direct-{label}"
+        assert lint_baseline.main([
+            "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+            "diff", "--base-sha", base_sha, "--baseline-dir", str(bdir),
+            "--out-dir", str(out_dir), "--fail-on-new-ty",
+        ]) == 1, label
+        assert "invalid-assignment" in (out_dir / "summary.md").read_text(encoding="utf-8-sig")
+
+    # Bug 2 (subtle cross-module): provider changes return type -> untouched consumer breaks.
+    (repo / "pkg/provider.py").write_text("def get() -> str:\n    return 'oops'\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "cross-module return type regression")
+    out_cross = tmp_path / "out-cross"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(baseline_dir),
+        "--out-dir", str(out_cross), "--fail-on-new-ty",
+    ]) == 1
+    cross_summary = (out_cross / "summary.md").read_text(encoding="utf-8-sig")
+    assert "pkg/consumer.py" in cross_summary and "invalid-assignment" in cross_summary

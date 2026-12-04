@@ -166,6 +166,10 @@ class HttpFaultConfig:
     serve_html_landing: bool = False
     handle_events_rpc: bool = False
     events_subscribe_error_code: int | None = None
+    hold_stale_401_count: int = 0
+    stale_401_rejected: int = 0
+    _stale_401_all_arrived: threading.Event | None = None
+    _stale_401_release: threading.Event | None = None
     force_oversized_bytes: int = 0
     parallel_barrier_count: int = 0
     max_in_flight: int = 0
@@ -298,6 +302,16 @@ class _FaultASGIWrapper:
             return
 
         if self._state.require_bearer is not None and headers.get("authorization") != f"Bearer {self._state.require_bearer}":
+            if scope.get("method", "").upper() == "POST":
+                self._state.stale_401_rejected += 1
+                if self._state.hold_stale_401_count > 0:
+                    if (
+                        self._state._stale_401_all_arrived is not None
+                        and self._state.stale_401_rejected >= self._state.hold_stale_401_count
+                    ):
+                        self._state._stale_401_all_arrived.set()
+                    if self._state._stale_401_release is not None:
+                        await asyncio.to_thread(self._state._stale_401_release.wait, 10.0)
             www_auth = 'Bearer realm="fake-mcp"'
             if self._state.resource_metadata_url:
                 www_auth += f', resource_metadata="{self._state.resource_metadata_url}"'

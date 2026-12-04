@@ -183,10 +183,17 @@ def test_mcp_events_real_wire_list_subscribe_refresh_terminal_evict_and_unsubscr
         routes = _load_routes("evsrv")
         assert len(routes) == 1
         route_key = next(iter(routes))
-        assert _load_state().get(route_key, {}).get("subscription_id") == "sub-wire-1"
+        initial_state = _load_state().get(route_key, {})
+        assert initial_state.get("subscription_id") == "sub-wire-1"
+        granted_url = initial_state.get("url")
+        assert isinstance(granted_url, str) and granted_url.startswith("https://hook.example/")
 
         next_due = mcp_runtime._run_on_mcp_loop(lambda: refresh_server_subscriptions(server_task, force=True), timeout=10.0)
         assert next_due > 0
+        refresh_calls = [p for m, p in srv.faults.events_seen if m == "events/subscribe" and p.get("cursor") == "cur-wire-1"]
+        assert len(refresh_calls) == 1, srv.faults.events_seen
+        assert refresh_calls[0]["name"] == "issue.opened"
+        assert refresh_calls[0]["delivery"]["url"] == granted_url
 
         srv.faults.events_subscribe_error_code = -32024
         mcp_runtime._run_on_mcp_loop(lambda: refresh_server_subscriptions(server_task, force=True), timeout=10.0)
@@ -198,12 +205,20 @@ def test_mcp_events_real_wire_list_subscribe_refresh_terminal_evict_and_unsubscr
             timeout=10.0,
         )
         assert "error" not in sub_out2
+        pr_route_key = next(iter(_load_routes("evsrv")))
+        pr_granted_url = _load_state().get(pr_route_key, {}).get("url")
+        assert isinstance(pr_granted_url, str) and pr_granted_url.startswith("https://hook.example/")
+
         unsub_out = mcp_runtime._run_on_mcp_loop(
             lambda: _unsubscribe_event(server_task.session, {"name": "pr.merged", "arguments": {}}, "evsrv"),
             timeout=10.0,
         )
         assert "error" not in unsub_out
         assert _load_routes("evsrv") == {}
+        unsub_calls = [p for m, p in srv.faults.events_seen if m == "events/unsubscribe"]
+        assert len(unsub_calls) == 1, srv.faults.events_seen
+        assert unsub_calls[0]["name"] == "pr.merged"
+        assert unsub_calls[0]["delivery"]["url"] == pr_granted_url
 
 
 def test_elicitation_invalid_answer_retry_and_sampling_handler_config() -> None:

@@ -330,14 +330,36 @@ def test_oauth_concurrent_401_refresh_storm_and_rejected_refresh(hermes_home) ->
 
         provider = get_manager().get_or_build_provider("storm_srv", mcp_srv.url, {})
         assert provider is not None
-        provider.context.token_expiry_time = 1.0
-        mcp_srv.faults.require_bearer = oauth_srv.config.refreshed_token
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            futs = [pool.submit(lambda i=i: json.loads(entry.handler({"item_id": f"s-{i}"}))) for i in range(4)]
-            results = [f.result(timeout=20.0) for f in futs]
-        assert all("result" in r for r in results), results
-        assert oauth_srv.config._refresh_count == 1
 
+        all_stale_arrived = threading.Event()
+        release_stale_401 = threading.Event()
+        mcp_srv.faults.stale_401_rejected = 0
+        mcp_srv.faults.hold_stale_401_count = 3
+        mcp_srv.faults._stale_401_all_arrived = all_stale_arrived
+        mcp_srv.faults._stale_401_release = release_stale_401
+        mcp_srv.faults.require_bearer = oauth_srv.config.refreshed_token
+        as_meta_before = sum(1 for req in oauth_srv.config.requests if req["path"] == "/.well-known/oauth-authorization-server")
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            stale_futs = [pool.submit(lambda i=i: json.loads(entry.handler({"item_id": f"s-{i}"}))) for i in range(3)]
+            assert all_stale_arrived.wait(timeout=10.0), "3 stale-token requests did not arrive concurrently"
+            assert mcp_srv.faults.stale_401_rejected == 3
+
+            provider.context.token_expiry_time = 1.0
+            refresher = json.loads(entry.handler({"item_id": "refresher"}))
+            assert "result" in refresher, refresher
+            assert oauth_srv.config._refresh_count == 1
+
+            release_stale_401.set()
+            results = [f.result(timeout=20.0) for f in stale_futs]
+        assert all("result" in r for r in results), results
+        assert mcp_srv.faults.stale_401_rejected == 3
+        assert oauth_srv.config._refresh_count == 1
+        assert sum(1 for req in oauth_srv.config.requests if req["path"] == "/.well-known/oauth-authorization-server") == as_meta_before
+
+        mcp_srv.faults.hold_stale_401_count = 0
+        mcp_srv.faults._stale_401_all_arrived = None
+        mcp_srv.faults._stale_401_release = None
         provider.context.token_expiry_time = 1.0
         oauth_srv.config.reject_refresh = True
         mcp_srv.faults.require_bearer = "never-matches"

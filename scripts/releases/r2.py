@@ -708,7 +708,9 @@ def cache_control_for(key: str) -> str | None:
         or (key.startswith("releases/linux/") and lower.endswith(("-linux.yml", "-linux-arm64.yml")))
     ):
         return "no-store"
-    if key.startswith(("releases/tag/", "releases/commit/")):
+    # Not releases/commit/<sha>/: tagless commit builds are keyed by SHA alone, so a rebuild after the
+    # 90-day prune re-stages different bytes at the same key.
+    if key.startswith("releases/tag/"):
         return _IMMUTABLE_CACHE_CONTROL
     if key.startswith("releases/win32/") and lower.endswith((".msixbundle", ".msix")):
         return _IMMUTABLE_CACHE_CONTROL

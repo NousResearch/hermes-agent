@@ -366,16 +366,17 @@ Immutable uploads accept an existing object only when its bytes match. If an
 archive object, final-tag digest, versioned Docker tag, or read-back differs, stop
 recovery rather than replacing the accepted candidate.
 
-Versioned objects (archives under `releases/tag/` and `releases/commit/`,
-versioned Windows packages, Termux pool and by-hash files, and
-`upstream/sha256/` mirrors) are uploaded with
-`Cache-Control: public, max-age=31536000, immutable`. Pages, feeds, channel
-records and unversioned aliases are `no-store` (`cache_control_for` in
+Versioned objects (archives under `releases/tag/`, versioned Windows packages,
+Termux pool and by-hash files, and `upstream/sha256/` mirrors) are uploaded
+with `Cache-Control: public, max-age=31536000, immutable`. Pages, feeds,
+channel records and unversioned aliases are `no-store` (`cache_control_for` in
 `scripts/releases/r2.py`). Deleting a versioned object from R2 therefore does
 not take it off its public URL: a CDN edge can keep serving its copy for up to
 a year. To stop a published artifact downloading, purge its URL at the CDN as
 well. Canary and commit-build pruning needs no purge, because it deletes only
-objects that no feed or live canary pointer references.
+objects that no feed or live canary pointer references. Tagless commit builds
+under `releases/commit/<sha>/` get no cache header: they are keyed by SHA
+alone, so a rebuild after pruning can put different bytes at the same URL.
 
 Candidate assembly downloads only metadata, never the multi-GB bundles. So the
 Windows bundle job inspects the signed per-arch `.msixbundle` files it just

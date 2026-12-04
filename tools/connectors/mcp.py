@@ -86,7 +86,7 @@ class _McpBackend:
         process, so an unserialised write here drops whichever landed first."""
         from hermes_cli.config import load_config, save_config
         from hermes_cli.web_routers._common import config_write_scope
-        from tools.mcp.common import write_mcp_server_enabled
+        from tools.mcp.state import write_mcp_server_enabled
 
         with config_write_scope(None):
             config = load_config()
@@ -311,20 +311,17 @@ def _registered_tool_names(name: str, wait_seconds: float = 30.0) -> list[str]:
     own connect, so a large server (hundreds of tools) was reported with no tools three seconds
     before they were registered. A server that failed discovery earlier is parked with no tools
     and is woken once. A server that finished registering with no tools is a valid empty list."""
-    from tools.mcp import client as _core
-    from tools.mcp.loop import reconnect_mcp_server
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.runtime import get_live_mcp_server_if_idle, reconnect_mcp_server  # health: allow PLC0415 -- avoid connectors<->mcp startup import
     from tools.registry import registry
 
-    key = _resolve_server_key(name)
     deadline = time.time() + wait_seconds
     woken = False
     while True:
         names = registry.get_tool_names_for_toolset(f"mcp-{name}")
         if names or time.time() >= deadline:
             return names
-        if key not in _core._server_connecting:
-            server = _core._servers.get(key)
+        connecting, server = get_live_mcp_server_if_idle(name)
+        if not connecting:
             finished = server is not None and getattr(server, "session", None) is not None \
                 and hasattr(server, "_registered_tool_names")
             if finished:

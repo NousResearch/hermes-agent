@@ -10,7 +10,7 @@ import threading
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional
-from tools.mcp.common import _parse_boolish, _core, _resolve_tool_timeout, mcp_field, mcp_server_enabled
+from tools.mcp.state import _parse_boolish, _core, _resolve_tool_timeout, mcp_field, mcp_server_enabled
 from tools.mcp import config as _config
 from tools.mcp import events as _events
 from tools.mcp import handlers as _handlers
@@ -20,7 +20,7 @@ from tools.mcp.handlers import (
     _make_list_resources_handler, _make_read_resource_handler)
 from tools.mcp.schema import (
     _UTILITY_CAPABILITY_ATTRS, _build_utility_schemas, _normalize_name_filter, matches_name_filter)
-from tools.mcp.scope import _key_name, _key_scope, _resolve_server_key, _server_key
+from tools.mcp.state import _key_name, _key_scope, _resolve_server_key, _server_key
 
 if TYPE_CHECKING:  # pragma: no cover
     from tools.mcp.client import MCPServerTask

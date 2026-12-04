@@ -394,7 +394,6 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
     [listRef]
   )
 
-
   return (
     <div
       // Strip and active tab both sit on the sidebar surface, so the bar reads
@@ -503,6 +502,8 @@ export interface PaneTabCloseCounts {
 
 interface PaneTabCloseItemsOptions {
   counts: PaneTabCloseCounts
+  /** Omit a verb with nothing to close instead of showing it disabled. */
+  hideDisabled?: boolean
   /** Omit to hide Close entirely (an uncloseable tab shows no dead action). */
   onClose?: () => void
   onCloseAll: () => void
@@ -518,8 +519,10 @@ interface PaneTabCloseItemsOptions {
  */
 export function paneTabCloseItems(
   kit: MenuKit,
-  { counts, onClose, onCloseAll, onCloseOthers, onCloseToRight }: PaneTabCloseItemsOptions
+  { counts, hideDisabled = false, onClose, onCloseAll, onCloseOthers, onCloseToRight }: PaneTabCloseItemsOptions
 ) {
+  const shown = (count: number) => !hideDisabled || count > 0
+
   return (
     <>
       {onClose &&
@@ -528,24 +531,27 @@ export function paneTabCloseItems(
           label: translateNow('common.close'),
           onSelect: onClose
         })}
-      {renderActionItem(kit, {
-        disabled: !counts.others,
-        icon: 'close-all',
-        label: translateNow('zones.closeOthers'),
-        onSelect: onCloseOthers
-      })}
-      {renderActionItem(kit, {
-        disabled: !counts.right,
-        icon: 'arrow-right',
-        label: translateNow('zones.closeToRight'),
-        onSelect: onCloseToRight
-      })}
-      {renderActionItem(kit, {
-        disabled: !counts.all,
-        icon: 'clear-all',
-        label: translateNow('zones.closeAll'),
-        onSelect: onCloseAll
-      })}
+      {shown(counts.others) &&
+        renderActionItem(kit, {
+          disabled: !counts.others,
+          icon: 'close-all',
+          label: translateNow('zones.closeOthers'),
+          onSelect: onCloseOthers
+        })}
+      {shown(counts.right) &&
+        renderActionItem(kit, {
+          disabled: !counts.right,
+          icon: 'arrow-right',
+          label: translateNow('zones.closeToRight'),
+          onSelect: onCloseToRight
+        })}
+      {shown(counts.all) &&
+        renderActionItem(kit, {
+          disabled: !counts.all,
+          icon: 'clear-all',
+          label: translateNow('zones.closeAll'),
+          onSelect: onCloseAll
+        })}
     </>
   )
 }

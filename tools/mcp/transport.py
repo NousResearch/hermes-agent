@@ -14,13 +14,13 @@ from agent.deadline import clamp_timeout
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
 from tools.mcp.errors import _MCP_HTTP_MAX_BODY_BYTES, NonMcpEndpointError, McpCredentialsRejectedError, _apply_identity_header, _credentials_rejected_error, _describe_http_failure, _handshake_answered_with_unsupported_version, _handshake_rejected_as_modern, _is_streamable_http_rejection, _make_http_rejection_recorder, _make_mcp_body_cap_transport, _make_redirect_header_stripper, _resolve_client_cert, _unwrap_exception_group
-from tools.mcp.lifecycle import _filter_mcp_children, _leader_start_time, _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_pids, _stdio_starttimes
+from tools.mcp.runtime import _filter_mcp_children, _leader_start_time, _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_pids, _stdio_starttimes
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
-from tools.mcp.common import _core, _resolve_tool_timeout
+from tools.mcp.state import _core, _resolve_tool_timeout
 from tools.mcp.node_abi import node_abi_error
 from tools.mcp import config as _config
 from tools.mcp import events as _events
-from tools.mcp import lifecycle as _lifecycle
+from tools.mcp import runtime as _lifecycle
 from tools.mcp import registration as _registration
 
 logger = logging.getLogger("tools.mcp.client")
@@ -206,11 +206,8 @@ class MCPServerTransportMixin:
         return kwargs
 
     async def _negotiate_session(self, session, connect_timeout: float):
-        """Negotiate the protocol era (``initialize`` vs ``server/discover``; both expose
-        ``.capabilities``). ``auto`` tries the legacy handshake FIRST, falling back to discover only
-        on a modern-only signal (-32022 / initialize -32601) — the reverse of the SDK's discover-first
-        mode, so handshake-era servers pay zero extra round-trips. ``stateless`` probes discover first
-        (one legacy retry on any error); ``legacy`` is handshake only. A TIMEOUT never falls back."""
+        """Negotiate protocol era: ``auto`` probes ``server/discover`` first (2026-07-28) and falls back
+        to ``initialize`` for 2025/2024 servers; ``legacy`` is handshake-only. Timeouts never fall back."""
         def call(method: str):
             return asyncio.wait_for(getattr(session, method)(), timeout=connect_timeout)
 
@@ -224,33 +221,33 @@ class MCPServerTransportMixin:
                 try:
                     return await call(fallback)
                 except Exception as fallback_exc:
-                    # #113359: the server ANSWERED ``initialize`` (200, valid result) but named a version the
-                    # SDK's handshake refuses (e.g. 2026-07-28 echoed to a 2025-11-25 offer), and it has no
-                    # ``server/discover`` either. The wire handshake succeeded, so complete it ourselves.
-                    if (isinstance(fallback_exc, asyncio.TimeoutError) or primary != "initialize"
-                            or not _handshake_answered_with_unsupported_version(exc)):
+                    if (isinstance(fallback_exc, asyncio.TimeoutError)
+                            or not _handshake_answered_with_unsupported_version(fallback_exc if fallback == "initialize" else exc)):
                         raise
-                    logger.info("MCP server '%s': server/discover also failed (%s) — completing the handshake "
-                                "at %s, the version this client offered", self.name, fallback_exc,
-                                _core.LATEST_HANDSHAKE_VERSION)
-                    return await asyncio.wait_for(self._complete_handshake_at_offered_version(session),
-                                                  timeout=connect_timeout)
+                    logger.info(
+                        "MCP server '%s': completing handshake at %s, the version this client offered",
+                        self.name,
+                        _core.LATEST_HANDSHAKE_VERSION,
+                    )
+                    return await asyncio.wait_for(
+                        self._complete_handshake_at_offered_version(session),
+                        timeout=connect_timeout,
+                    )
+
         mode = str((self._config or {}).get("protocol", "auto")).lower().strip()
-        if mode in ("stateless", "modern", "2026-07-28"):
-            # A 401/403 to the configured credentials is no protocol mismatch: the legacy retry
-            # would only resend the refused token.
-            return await attempt("discover", "initialize", lambda exc: not self._credentials_rejection_recorded(),
-                                 "MCP server '%s': server/discover rejected (%s) despite "
-                                 "protocol=%s — falling back to the legacy handshake", mode)
         if mode in ("legacy", "handshake"):
             return await call("initialize")
-        if mode != "auto":
-            logger.warning("MCP server '%s': unknown protocol=%r — treating as 'auto' "
-                           "(valid: auto, stateless, legacy)", self.name, mode)
-        # mcp 1.x has no server/discover client — nothing to fall back to.
+        if mode not in ("auto", "stateless", "modern", "2026-07-28"):
+            logger.warning("MCP server '%s': unknown protocol=%r — treating as 'auto' (valid: auto, stateless, legacy)", self.name, mode)
+        if not hasattr(session, "discover"):
+            return await call("initialize")
         return await attempt(
-            "initialize", "discover", lambda exc: _handshake_rejected_as_modern(exc) and hasattr(session, "discover"),
-            "MCP server '%s': legacy handshake rejected (%s) — retrying via server/discover (2026-07-28 stateless server)")
+            "discover",
+            "initialize",
+            lambda exc: not self._credentials_rejection_recorded(),
+            "MCP server '%s': server/discover rejected (%s) under protocol=%s — falling back to legacy initialize",
+            mode,
+        )
 
     async def _complete_handshake_at_offered_version(self, session):
         """Re-run the legacy ``initialize`` exchange the SDK already proved works against this server and
@@ -310,6 +307,12 @@ class MCPServerTransportMixin:
         finally:
             if events_task is not None:
                 events_task.cancel()
+        if reason in ("reconnect", "shutdown"):
+            # Withdraw the closing session before its transport teardown runs, not after (run() clears
+            # it only once the exits return, which can take seconds): admission dispatches on any
+            # published session, so a call arriving in that window would land on the dead one instead
+            # of waiting for the fresh session. ``_ready`` stays set for _reconnect_or_reraise_group.
+            self.session = None
         if label and reason == "reconnect":
             logger.info("MCP server '%s': reconnect requested — tearing down %s session", self.name, label)
         return reason
@@ -676,9 +679,8 @@ class MCPServerTransportMixin:
         url, headers = inputs
         logger.debug("MCP server '%s': connecting to %s", self.name, url)
         self._http_rejection = {}  # last 4xx/5xx the owned client saw this attempt (recorder hook)
-        # Seed MCP-Protocol-Version (user override wins) from the HANDSHAKE version, not the latest: a
-        # 2026-07-28 header routes the handshake-era ``initialize()`` onto the envelope ladder, which rejects it.
-        if not any(key.lower() == "mcp-protocol-version" for key in headers):
+        mode = str(config.get("protocol", "auto")).lower().strip()
+        if mode in ("legacy", "handshake") and not any(key.lower() == "mcp-protocol-version" for key in headers):
             headers["mcp-protocol-version"] = _core.LATEST_HANDSHAKE_VERSION
         connect_timeout = config.get("connect_timeout", _core._DEFAULT_CONNECT_TIMEOUT)
         read_timeout = _resolve_http_read_timeout(config)

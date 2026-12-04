@@ -375,7 +375,7 @@ def _(rid, params: dict) -> dict:
             return _err(rid, 5019, f"compute-host reload_mcp failed: {exc}")
         return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack})
     _mcp_agent, _mcp_lifecycle, _mcp_discovery = (
-        _tools_mod("agent.tool_snapshot"), _tools_mod("tools.mcp.lifecycle"), _tools_mod("tools.mcp.discovery"))
+        _tools_mod("agent.tool_snapshot"), _tools_mod("tools.mcp.runtime"), _tools_mod("tools.mcp.discovery"))
     from hermes_constants import hermes_home_key
     global _mcp_reload_gen, _mcp_reload_loaded_rev, _mcp_reload_loaded_scope
     req_rev = str(params.get("rev") or "")
@@ -392,7 +392,7 @@ def _(rid, params: dict) -> dict:
             for _ in range(_MCP_RELOAD_MAX_PASSES):
                 _mcp_discovery.retry_mcp_connections_now()
                 _mcp_discovery.reconcile_mcp_servers_with_config()
-                from tools.mcp.reconcile import refresh_live_mcp_server_tools  # health: allow PLC0415 -- keep mcp lazy on startup
+                from tools.mcp.runtime import refresh_live_mcp_server_tools  # health: allow PLC0415 -- keep mcp lazy on startup
                 refresh_live_mcp_server_tools()
                 _mcp_agent.reprobe_tool_availability()
                 after = _compute_mcp_rev()

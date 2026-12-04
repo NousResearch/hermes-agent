@@ -95,7 +95,7 @@ def _stub_mcp_modules(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp.oauth",
+        "tools.mcp.auth",
         types.SimpleNamespace(suppress_interactive_oauth=lambda: __import__("contextlib").nullcontext()),
     )
     monkeypatch.setitem(

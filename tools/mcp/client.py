@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
-from tools.mcp.common import _DEFAULT_TOOL_TIMEOUT, mcp_field
+from tools.mcp.state import _DEFAULT_TOOL_TIMEOUT, mcp_field
 from tools.mcp.config import _npx_cached_bin, _packaged_npx_entry
 from tools.mcp.sampling import ElicitationHandler, SamplingHandler
 from tools.mcp.transport import MCPServerTransportMixin
@@ -505,7 +505,7 @@ class MCPServerTask(MCPConnectionLifecycle, MCPServerTransportMixin):
 
 # ---- Module-level state (every mutation under ``_lock``) ----
 #
-# Every ledger below is keyed by the CONNECTION KEY from ``tools.mcp.scope``: the bare
+# Every ledger below is keyed by the CONNECTION KEY from ``tools.mcp.state``: the bare
 # server name outside a multiplexer, ``(owner_scope, name)`` under one. Two profiles naming the
 # same server with their own credentials are two connections; a name-keyed ledger let the first
 # profile's connection shadow the second's (never connected, silently tool-less — #106005).
@@ -523,7 +523,7 @@ _server_adopted_identities: dict[Any, dict] = {}
 _server_connecting: set = set()
 _server_connect_errors: dict[Any, str] = {}
 # adopter scope -> server names whose shared connection an owner's scoped shutdown tore down;
-# drained by the next discovery pass so the adopter is re-registered (see tools.mcp.lifecycle).
+# drained by the next discovery pass so the adopter is re-registered (see tools.mcp.runtime).
 _orphaned_adopters: dict[str, set] = {}
 # Lazy startup: servers registered from the schema cache without connecting; popped on
 # first real connection.
@@ -590,7 +590,7 @@ _TRUST_FULL, _TRUST_UNTRUSTED = "full", "untrusted"
 
 
 def _bump_server_error(server_name: str, *, application: bool = False) -> None:
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.state import _resolve_server_key
     with _lock:
         key = _resolve_server_key(server_name)
         n = _server_error_counts.get(key, 0) + 1
@@ -601,7 +601,7 @@ def _bump_server_error(server_name: str, *, application: bool = False) -> None:
 
 
 def _reset_server_error(server_name: str) -> None:
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.state import _resolve_server_key
     with _lock:
         key = _resolve_server_key(server_name)
         _server_error_counts[key] = 0
@@ -646,7 +646,7 @@ def _server_registry_scope(key) -> Optional[str]:
     runs on the MCP loop without the discovering profile's context), else the current one."""
     if key in _server_scope_keys:
         return _server_scope_keys[key]
-    from tools.mcp.scope import _key_scope
+    from tools.mcp.state import _key_scope
     return _key_scope(key) or _mcp_registry_scope()
 
 

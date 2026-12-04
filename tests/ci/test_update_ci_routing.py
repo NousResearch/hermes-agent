@@ -898,3 +898,29 @@ def test_run_tests_forwards_the_strict_switch():
     text = (_REPO / "scripts/run_tests.sh").read_text(encoding="utf-8-sig")
     allow = re.search(r"for _test_var in (.*?); do", text, re.DOTALL)
     assert allow and "HERMES_E2E_STRICT_ACCEPTANCE" in allow.group(1).split()
+
+
+def test_windows_arm64_is_path_gated_by_its_input_and_fails_open_on_release():
+    # Fork note: the ``tests-os`` caller is off on PR/push (see the OS-guard test above), so the
+    # lane's own ``windows_arm64`` input gate is replayed directly; a release run reaches the
+    # arm64 job with the lane selected.
+    base = _inputs_for(".github/workflows/tests-os.yml", {})
+    pr_plain = _run_workflow(
+        ".github/workflows/tests-os.yml", inputs={**base, "windows_arm64": False},
+        event_name="pull_request",
+    )
+    assert _reached(pr_plain, "os-tests") is not None
+    assert _reached(pr_plain, "os-tests-win-arm64") is None
+
+    pr_arm64 = _run_workflow(
+        ".github/workflows/tests-os.yml", inputs={**base, "windows_arm64": True},
+        event_name="pull_request",
+    )
+    assert _reached(pr_arm64, "os-tests-win-arm64") is not None
+
+    release_run = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={"release": True},
+        detect=_detect_outputs(cc.classify(["agent/x.py"]), "workflow_dispatch", {"release": True}),
+        event_name="workflow_dispatch",
+    )
+    assert _reached(release_run, "tests-os", "os-tests-win-arm64") is not None

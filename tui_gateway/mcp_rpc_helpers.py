@@ -87,7 +87,7 @@ def summarize_server(
     name: str, cfg: dict, plugin: str | None = None, *, description: str | None = None
 ) -> dict[str, Any]:
     from hermes_cli.mcp_config import _oauth_tokens_present
-    from tools.mcp.common import mcp_server_enabled
+    from tools.mcp.state import mcp_server_enabled
 
     cfg = cfg if isinstance(cfg, dict) else {}
     transport = "http" if cfg.get("url") else ("stdio" if cfg.get("command") else "unknown")

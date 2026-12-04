@@ -171,7 +171,8 @@ export function CapabilitiesView({
 
   // Plugins is small enough to warm from a sibling tab when this surface actually carries Plugins.
   usePluginCatalogWarmup(mode, presentation.installedPlugins || !wantsPlugins)
-  useEffect(syncCatalogArcs, [])
+  // The redesign's cards are flat portal surfaces (catalog.css); only Classic runs the sweep.
+  useEffect(() => syncCatalogArcs(!redesign), [redesign])
 
   // Rotating placeholder nudges from the user's own data — teach that search
   // understands tool names, not just titles.
@@ -588,7 +589,7 @@ function capabilitiesShellMeta({
   return {
     hideHeader: false,
     pageDescription: presentation.pageTitle ? description : undefined,
-    pageTitle: presentation.pageTitle ? 'Plugins & skills' : undefined,
+    pageTitle: presentation.pageTitle ? 'Hermes Market' : undefined,
     tabs
   }
 }

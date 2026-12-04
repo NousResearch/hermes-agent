@@ -103,6 +103,8 @@ export interface ConnectionsCopy {
     accounts: string
     addAnAccount: string
     addAnotherAccount: string
+    availableLocalSubtitle: string
+    availableLocalTitle: string
     availableSubtitle: string
     availableToAgents: string
     cancelConnection: string
@@ -315,7 +317,9 @@ export const en: ConnectionsCopy = {
     accounts: 'Accounts',
     addAnAccount: '+ Add an account',
     addAnotherAccount: '+ Add another account',
-    availableSubtitle: 'Pause for all agents; stay signed in.',
+    availableLocalSubtitle: "When off, this agent stops seeing the server's tools. It stays installed and configured.",
+    availableLocalTitle: 'Available to this agent',
+    availableSubtitle: "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
     availableToAgents: 'Available to agents',
     cancelConnection: 'Cancel connection',
     changeAfterConnect: 'You can change these after you connect.',

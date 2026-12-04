@@ -578,8 +578,8 @@
 }
 
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-title {
-  max-width: 70%;
-  flex-shrink: 0;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   color: var(--portal-text-primary);
   font-weight: var(--portal-weight-medium);
@@ -588,8 +588,8 @@
 }
 
 :root[data-shell='portal'] [data-slot='aui_thread-content'] [data-tool-summary] .tool-summary-count {
-  min-width: 1px;
-  flex: 1 0 0;
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   color: var(--portal-text-secondary);
   font-weight: var(--portal-weight-regular);
@@ -649,13 +649,21 @@
   background-color: var(--portal-raw-ink-2);
 }
 
+/* DisclosureRow wraps the toggle in its own flex container, so the chain is
+   row > padding wrapper > disclosure row > toggle. The earlier `> div > button`
+   skipped that container and matched nothing, leaving the toggle at Tailwind's
+   `max-w-fit`: the row hugged its content and the duration/chevron stopped
+   mid-card with empty space to their right. Same contract for an open row — its
+   header is the same toggle and must claim the card's width too. */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-tool-steps]
-  > [data-tool-row]:not([data-tool-open])
+  > [data-tool-row]
   > div
-  > button {
+  > [data-slot='disclosure-row']
+  > [data-slot='disclosure-row-toggle'] {
+  flex: 1 1 auto;
   width: 100%;
   max-width: none;
   align-items: center;
@@ -666,9 +674,10 @@
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-tool-steps]
-  > [data-tool-row]:not([data-tool-open])
+  > [data-tool-row]
   > div
-  > button
+  > [data-slot='disclosure-row']
+  > [data-slot='disclosure-row-toggle']
   > span:first-child {
   flex: 1 1 auto;
   min-width: 0;
@@ -678,9 +687,10 @@
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-tool-steps]
-  > [data-tool-row]:not([data-tool-open])
+  > [data-tool-row]
   > div
-  > button
+  > [data-slot='disclosure-row']
+  > [data-slot='disclosure-row-toggle']
   > span:first-child
   > span {
   width: 100%;
@@ -691,7 +701,7 @@
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-tool-steps]
-  > [data-tool-row]:not([data-tool-open])
+  > [data-tool-row]
   [data-slot='tool-glyph'] {
   width: 1rem;
   height: 1rem;
@@ -702,10 +712,10 @@
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-tool-steps]
-  > [data-tool-row]:not([data-tool-open])
+  > [data-tool-row]
   [data-slot='tool-title'] {
-  flex-shrink: 0;
-  max-width: 70%;
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--portal-text-primary);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-medium);
@@ -715,7 +725,7 @@
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-tool-steps]
-  > [data-tool-row]:not([data-tool-open])
+  > [data-tool-row]
   [data-slot='tool-title']
   > span {
   color: inherit;
@@ -726,10 +736,10 @@
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-tool-steps]
-  > [data-tool-row]:not([data-tool-open])
+  > [data-tool-row]
   [data-slot='tool-meta'] {
-  min-width: 1px;
-  flex: 1 0 0;
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   color: var(--portal-text-secondary);
   font-size: var(--portal-type-meta-size);
@@ -741,7 +751,7 @@
 :root[data-shell='portal']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-tool-steps]
-  > [data-tool-row]:not([data-tool-open])
+  > [data-tool-row]
   [data-slot='tool-duration'] {
   margin-inline-start: auto;
   flex-shrink: 0;
@@ -791,21 +801,77 @@
   [data-slot='aui_thread-content']
   [data-tool-count='1']
   [data-tool-row]:not([data-tool-open])
-  > div {
+  > div
+  > [data-slot='disclosure-row'] {
   align-items: center;
   gap: 0.5rem;
 }
 
-:root[data-shell='portal'] [data-tool-count='1'] [data-tool-row]:not([data-tool-open]) > div > button {
-  flex: 1;
+/* Same wrapper as the step rows: the toggle lives inside `data-disclosure-row`,
+   not directly under the block's wrapper div. The previous `> div > button`
+   selector never matched, so a standalone row also kept `max-w-fit` and its
+   label/duration stopped short of the card's right edge. */
+:root[data-shell='portal']
+  [data-tool-count='1']
+  [data-tool-row]
+  > div
+  > [data-slot='disclosure-row']
+  > [data-slot='disclosure-row-toggle'] {
+  flex: 1 1 auto;
+  width: 100%;
   max-width: none;
+  min-width: 0;
+}
+
+/* The standalone toggle also wraps its label in a `min-w-0` flex column, which
+   still hugged its content: the title never claimed the free width and the
+   duration/caret stopped mid-card. Step rows already expand that wrapper and
+   its inner span; standalone rows need the same pair now that they share the
+   card layout. */
+:root[data-shell='portal']
+  [data-tool-count='1']
+  [data-tool-row]
+  > div
+  > [data-slot='disclosure-row']
+  > [data-slot='disclosure-row-toggle']
+  > span:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 :root[data-shell='portal']
   [data-tool-count='1']
-  [data-tool-row]:not([data-tool-open])
+  [data-tool-row]
   > div
-  > button
+  > [data-slot='disclosure-row']
+  > [data-slot='disclosure-row-toggle']
+  > span:first-child
+  > span {
+  width: 100%;
+}
+
+:root[data-shell='portal']
+  [data-tool-count='1']
+  [data-tool-row]
+  [data-slot='tool-title'] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+:root[data-shell='portal']
+  [data-tool-count='1']
+  [data-tool-row]
+  [data-slot='tool-duration'] {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+
+:root[data-shell='portal']
+  [data-tool-count='1']
+  [data-tool-row]
+  > div
+  > [data-slot='disclosure-row']
+  > [data-slot='disclosure-row-toggle']
   > span:last-child:not(:first-child) {
   margin-inline-start: auto;
 }

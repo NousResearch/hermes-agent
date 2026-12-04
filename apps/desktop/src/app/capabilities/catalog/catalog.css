@@ -59,7 +59,7 @@
 
 /* Only allocate the masked conic-gradient border layer on hovered/focused cards: keeping an
    always-present mask-composite pseudo-element on every card forces dozens of masked layers and
-   jank while scrolling the Plugins & Skills discovery page. */
+   jank while scrolling the Hermes Market discovery page. */
 [data-catalog-card]:is(:hover, :focus-within)::after {
   background: conic-gradient(from var(--catalog-arc), transparent 0deg, var(--color-primary) 60deg, transparent 130deg);
   border-radius: inherit;
@@ -89,4 +89,23 @@
   [data-catalog-card] {
     transition: none;
   }
+}
+
+/* The redesign has no pointer aura: its cards are flat collection surfaces with one hairline, and
+   hover only steps the edge (library-card's rule). Classic keeps the gradient and the sweep. */
+:root[data-shell='portal'] [data-catalog-card] {
+  border-color: var(--portal-stroke-hairline);
+  background: var(--portal-surface-card);
+  transition: none;
+}
+/* Editorial artwork keeps its brand wash, on the redesign's card surface instead of Classic's. */
+:root[data-shell='portal'] [data-catalog-card][data-catalog-editorial-art] {
+  background: color-mix(in srgb, var(--color-primary) 28%, var(--portal-surface-card));
+}
+:root[data-shell='portal'] [data-catalog-card]:is(:hover, :focus-within) {
+  border-color: var(--portal-stroke-control);
+  box-shadow: none;
+}
+:root[data-shell='portal'] [data-catalog-card]::after {
+  content: none;
 }

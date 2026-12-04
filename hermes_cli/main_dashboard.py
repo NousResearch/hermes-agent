@@ -479,6 +479,22 @@ def _respawnable_command_for_current_install(argv: list[str]) -> list[str]:
     return list(argv)
 
 
+def _popen_outliving_update(command: list[str], **popen_kwargs) -> subprocess.Popen:
+    """``popen_detached`` for a restarted backend, saying so when Windows keeps it inside the update's job
+    (the job refuses breakaway): it may then stop when the window or session that ran the update ends."""
+    from hermes_cli import _subprocess_compat as compat
+    if not compat.IS_WINDOWS:
+        return compat.popen_detached(command, **popen_kwargs)
+    try:
+        return subprocess.Popen(command, **popen_kwargs, creationflags=compat.windows_detach_flags())  # detached-spawn: ok — outside the update's job
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 5:
+            raise
+    print(f"    ⚠ Windows kept the restarted dashboard inside this update's job: it may stop when this window "
+          f"closes; start it again with: {subprocess.list2cmdline(command)}")
+    return subprocess.Popen(command, **popen_kwargs, creationflags=compat.windows_detach_flags_without_breakaway())
+
+
 def _respawn_dashboard_processes(commands: list[list[str]]) -> list[list[str]]:
     """Respawn manually-started dashboards after ``hermes update``, detached, logging to
     ``logs/dashboard-restart.log``; returns the argvs that failed to spawn. Callers pre-filter via
@@ -486,7 +502,6 @@ def _respawn_dashboard_processes(commands: list[list[str]]) -> list[list[str]]:
 
     See #78821.
     """
-    from hermes_cli._subprocess_compat import popen_detached
     from hermes_constants import get_hermes_home
     respawned: list[list[str]] = []
     spawned: list[tuple[list[str], list[str], subprocess.Popen]] = []
@@ -505,7 +520,7 @@ def _respawn_dashboard_processes(commands: list[list[str]]) -> list[list[str]]:
             with open(log_path, "ab") as log_f:
                 # Outlives this update: on Windows a bare start_new_session leaves it on the update's
                 # console and job, so it died with them.
-                proc = popen_detached(
+                proc = _popen_outliving_update(
                     command, stdin=subprocess.DEVNULL, stdout=log_f, stderr=subprocess.STDOUT, close_fds=True)
             spawned.append((original, command, proc))
         except (OSError, ValueError) as exc:

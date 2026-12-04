@@ -112,7 +112,9 @@ export function parseTicketsProbe(stdout: string): GatewayTicketsProbe | null {
 }
 
 function profileArgs(profile: string): string {
-  const pinned = backendProfileArg(profile)
+  // connection-config resolves the default profile to ''. Unlike `serve`, `gateway attach` and
+  // `tickets --serve` follow the CLI's saved active_profile, so the default is named explicitly.
+  const pinned = String(profile || '').trim() ? backendProfileArg(profile) : 'default'
 
   // backendProfileArg only passes a profile slug, so it needs no quoting.
   return pinned ? ` --profile ${pinned}` : ''

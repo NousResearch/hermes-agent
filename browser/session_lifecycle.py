@@ -126,8 +126,43 @@ def _close_cloud_session(session_info: dict[str, Any]) -> None:
         logger.warning("Could not close cloud browser session: %s", e)
 
 
+def _supervisor_endpoint_shared(cache_key: str, cdp_url: str) -> bool:
+    """Whether another live session is served by the same browser endpoint (shared profile / sidecar)."""
+    bs = _bs()
+    with bs._cleanup_lock:
+        return any(other != cache_key and str(info.get("cdp_url") or "") == cdp_url
+                   for other, info in bs._active_sessions.items())
+
+
+def _stop_endpoint_supervisor(cache_key: str, session_info: dict[str, Any]) -> None:
+    """Stop the supervisor driving this session's ENDPOINT, unless another live session still uses it.
+
+    A supervisor is registered under the exact id it was started with, and that id is not the cache key: a
+    cloud / CDP session registers under the cache key, a local launcher Chromium is attached by
+    ``browser_exec`` under the tool call's bare task id (so ``<task>@<home>`` and ``::local`` keys never
+    match), and a named session (``bu-named-<name>``) is driven by the agent session's supervisor, which no
+    key arithmetic reaches at all. Matching on the released endpoint covers every shape; a miss leaves the
+    supervisor dialling a dead port (5 WARNINGs + a terminal line per reap)."""
+    cdp_url = str(session_info.get("cdp_url") or "")
+    if not cdp_url or _supervisor_endpoint_shared(cache_key, cdp_url):
+        return
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    _best_effort("CDP supervisor endpoint stop", lambda: SUPERVISOR_REGISTRY.stop_endpoint(cdp_url))
+
+
+def _stop_session_supervisors(cache_key: str) -> None:
+    """Stop the supervisors a session key owns by NAME: its exact key, and its owner task id (a local
+    browser is attached under the bare task id while the cache key carries ``@<home>`` / ``::local``)."""
+    from browser.session_cdp import stop_cdp_supervisor
+    stop_cdp_supervisor(cache_key)  # close our WebSocket BEFORE the backend tears the endpoint down
+    owner = _bs().owner_task_id(cache_key)
+    if owner and owner != cache_key:
+        stop_cdp_supervisor(owner)
+
+
 def release_session_backend(cache_key: str, session_info: dict[str, Any]) -> None:
     """Release ``session_info``'s browser BY OBJECT (an unpublished session releases through this alone)."""
+    _stop_endpoint_supervisor(cache_key, session_info)  # our WebSocket first: the endpoint is about to go
     _close_cloud_session(session_info)
     features = session_info.get("features") or {}
     if features.get("lightpanda"):
@@ -146,11 +181,12 @@ def release_session_backend(cache_key: str, session_info: dict[str, Any]) -> Non
 
 def cleanup_single_session(cache_key: str) -> None:
     """Tear down one session by its exact key."""
-    from browser.session_cdp import stop_cdp_supervisor
-    stop_cdp_supervisor(cache_key)  # close our WebSocket BEFORE the backend tears the endpoint down
     bs = _bs()
     with bs._cleanup_lock:
-        session_info = bs._active_sessions.pop(cache_key, None)
+        session_info = bs._active_sessions.get(cache_key)
+    _stop_session_supervisors(cache_key)  # closes our WebSocket first
+    with bs._cleanup_lock:
+        session_info = bs._active_sessions.pop(cache_key, None) or session_info
     _forget_session_tracking(cache_key)
     if session_info:
         release_session_backend(cache_key, session_info)
@@ -283,11 +319,10 @@ def _human_holds_shared_browser(cache_key: str) -> bool:
 
 def _force_reap(cache_key: str) -> None:
     """Janitor last resort after repeated failures (#100738): drop the record, release the backend."""
-    from browser.session_cdp import stop_cdp_supervisor
-    stop_cdp_supervisor(cache_key)
     bs = _bs()
     with bs._cleanup_lock:
         session_info = bs._active_sessions.get(cache_key)
+    _stop_session_supervisors(cache_key)  # same key reach as a normal teardown; release stops by endpoint
     _forget_session_tracking(cache_key, session=True)  # untracked even if the release below fails
     if session_info:
         release_session_backend(cache_key, session_info)

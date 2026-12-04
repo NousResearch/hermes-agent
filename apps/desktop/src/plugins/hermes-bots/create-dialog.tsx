@@ -1044,7 +1044,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
       }
     } catch (err) {
       setBusy(false)
-      setError(err instanceof Error ? err.message : String(err))
+      setError(sdk.errorPageText(err) ?? (err instanceof Error ? err.message : String(err)))
     }
   }
 
@@ -1296,7 +1296,8 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             </div>
           ) : null}
           {error ? (
-            <div className="rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-sm text-(--ui-accent)">
+            // The body is unselectable app-wide; an error is text the user copies into a report.
+            <div className="max-h-40 select-text overflow-y-auto rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-sm wrap-anywhere text-(--ui-accent)">
               {error}
             </div>
           ) : null}

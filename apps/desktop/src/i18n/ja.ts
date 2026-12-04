@@ -164,6 +164,10 @@ export const jaOverrides = {
       methodNotAllowed:
         'デスクトップバックエンドがそのリクエストを拒否しました (405 Method Not Allowed)。Hermes Desktop を再起動してください。',
       microphonePermission: 'マイクのアクセス許可が拒否されました。',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'サーバーがエラーを返しました。もう一度お試しください。'
+          : `サーバーがエラーを返しました (${status})。もう一度お試しください。`,
       openaiRejectedApiKey: 'OpenAI が API キーを拒否しました。',
       openaiTtsNeedsKey: 'OpenAI TTS には VOICE_TOOLS_OPENAI_KEY または OPENAI_API_KEY が必要です。',
       codeSkewRestartRequired:

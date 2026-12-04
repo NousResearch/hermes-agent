@@ -1761,6 +1761,9 @@ export { CHAT_EMPTY_AREA, type ChatEmptyContribution, type ChatEmptyProps } from
  *  selection copy where an insecure origin has no Clipboard API. Never call
  *  `navigator.clipboard.writeText` directly. */
 export { writeClipboardText } from '@/lib/clipboard'
+/** One short sentence for a request a proxy answered with an HTML error page, else null: show
+ *  it instead of the page's markup wherever an error's text is shown inline. */
+export { errorPageText } from '@/lib/error-page-text'
 /** THE confirm flow for guarded model switches — when a gateway model-switch
  *  RPC answers `confirm_required` (data-policy / expensive-model guard),
  *  route it through this shared applier instead of forking a per-surface

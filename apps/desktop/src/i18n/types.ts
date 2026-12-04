@@ -466,6 +466,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       gatewayAuthFailed: string
       methodNotAllowed: string
       microphonePermission: string
+      errorPage: (status: null | number) => string
       openaiRejectedApiKey: string
       openaiTtsNeedsKey: string
       codeSkewRestartRequired: string

@@ -9,44 +9,44 @@ lefthook: "sh -c 'if test -f scripts/run-lefthook; then exec sh scripts/run-left
 # `env -u GIT_DIR`: git exports GIT_DIR to hooks in a linked worktree, and with it set
 # `--show-toplevel` answers the job's cwd (apps/desktop/), not the checkout.
 templates:
-  just: sh "$(env -u GIT_DIR git rev-parse --show-toplevel)/scripts/hook-just"
+  just: sh '$(env -u GIT_DIR git rev-parse --show-toplevel)/scripts/hook-just'
 
 pre-commit:
   jobs:
     - name: lint python
-      glob: "*.py" # glob filter
-      run: "{just} ruff {staged_files}"
+      glob: '*.py' # glob filter
+      run: '{just} ruff {staged_files}'
 
     - name: move shims
-      glob: "*.py"
-      run: "{just} check --only shims"
+      glob: '*.py'
+      run: '{just} check --only shims'
 
     - name: lint web
       root: web/
-      glob: "web/**/*.{js,ts,tsx}"
-      run: "{just} eslint {staged_files}"
+      glob: 'web/**/*.{js,ts,tsx}'
+      run: '{just} eslint {staged_files}'
 
     - name: lint bootstrap installer
       root: apps/bootstrap-installer/
-      glob: "*.{js,ts,tsx}"
-      run: "{just} eslint {staged_files}"
+      glob: '*.{js,ts,tsx}'
+      run: '{just} eslint {staged_files}'
 
     - name: lint desktop app
       root: apps/desktop/
-      glob: "*.{js,ts,tsx}"
-      run: "{just} eslint {staged_files}"
+      glob: '*.{js,ts,tsx}'
+      run: '{just} eslint {staged_files}'
 
     - name: lint tui
       root: ui-tui/
-      glob: "*.{js,ts,tsx}"
-      run: "{just} eslint {staged_files}"
+      glob: '*.{js,ts,tsx}'
+      run: '{just} eslint {staged_files}'
 
     - name: lint shared
       root: apps/shared/
-      glob: "*.{js,ts,tsx}"
-      run: "{just} eslint {staged_files}"
+      glob: '*.{js,ts,tsx}'
+      run: '{just} eslint {staged_files}'
 
     - name: lint tests
       root: tests-js/
-      glob: "*.{js,ts,tsx}"
-      run: "{just} eslint {staged_files}"
+      glob: '*.{js,ts,tsx}'
+      run: '{just} eslint {staged_files}'

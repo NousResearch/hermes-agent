@@ -309,7 +309,9 @@ async function expectOneFillInOpenDisclosure(page: Page) {
     window.location.hash = '#/settings?tab=notifications'
   })
 
-  const disclosure = page.locator('.global-settings-disclosure').first()
+  // Global Settings' own pane: the agent pages' Advanced panels (the previous page here) render
+  // outside it, so a disclosure left over from them never answers.
+  const disclosure = page.locator('[data-slot="overlay-main"] .global-settings-disclosure').first()
 
   await disclosure.waitFor({ state: 'visible', timeout: 15_000 })
 

@@ -13,11 +13,12 @@ import {
 import { providerDisplayNames } from '@hermes/shared/provider-names'
 import { REASONING_EFFORTS } from '@hermes/shared/reasoning-effort'
 import { TUI_SESSION_MODEL_FLAG } from '@hermes/shared/slash-input'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import type { GatewayClient } from '../gatewayClient.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
+import { runModelAuthHandoff } from '../lib/modelAuthHandoff.js'
 import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import type { Theme } from '../theme.js'
 
@@ -129,6 +130,11 @@ export function ModelPicker({
   const [keyInput, setKeyInput] = useState('')
   const [keySaving, setKeySaving] = useState(false)
   const [keyError, setKeyError] = useState('')
+  const [authRunning, setAuthRunning] = useState(false)
+  const [authError, setAuthError] = useState('')
+  // Bumped when an auth handoff finishes: reloads the catalog so the provider
+  // that just authenticated shows up as selectable in this picker.
+  const [refreshTick, setRefreshTick] = useState(0)
   // Type-to-filter query, scoped per stage (cleared on stage change).
   const [filter, setFilter] = useState('')
   const T = useT()
@@ -151,9 +157,10 @@ export function ModelPicker({
     (allowPersistGlobal ? M.persist.toggleHint : M.persist.onlySuffix)
 
   useEffect(() => {
+    setLoading(true)
     gw.request<ModelOptionsResult>('model.options', {
       ...(sessionId ? { session_id: sessionId } : {}),
-      ...(initialRefresh ? { refresh: true } : {}),
+      ...(initialRefresh || refreshTick > 0 ? { refresh: true } : {}),
       // The TUI picker shows the full provider universe with setup
       // affordances ("paste KEY to activate"), so opt into unconfigured
       // rows — the backend now defaults to the configured subset for
@@ -188,7 +195,7 @@ export function ModelPicker({
         setErr(rpcErrorMessage(e))
         setLoading(false)
       })
-  }, [gw, initialRefresh, sessionId])
+  }, [gw, initialRefresh, sessionId, refreshTick])
 
   const names = useMemo(() => providerDisplayNames(providers), [providers])
 
@@ -290,6 +297,12 @@ export function ModelPicker({
 
   // health: allow CC -- usage-window plans: the cursor starts on the current model inside its section; this key handler was over target on main
   useInput((ch, key) => {
+    // The wizard owns the terminal while it runs; forwarding keys here would
+    // fight it for stdin.
+    if (authRunning) {
+      return
+    }
+
     // Key entry stage handles its own input
     if (stage === 'key') {
       if (keySaving) {
@@ -502,9 +515,31 @@ export function ModelPicker({
             setKeyInput('')
             setKeyError('')
             setFilter('')
+
+            return
           }
 
-          // Other auth types: no-op (warning shown tells them to run hermes model)
+          // OAuth, device code, and api_key providers with no known env var are
+          // configured by the canonical model wizard, which needs the terminal.
+          // Suspend Ink for it, then reload so the provider that just
+          // authenticated is selectable without leaving the session.
+          setAuthRunning(true)
+          setAuthError('')
+          void runModelAuthHandoff()
+            .then(result => {
+              if (result.error) {
+                throw new Error(result.error)
+              }
+
+              if (result.code !== 0) {
+                throw new Error(`hermes model exited with code ${String(result.code)}`)
+              }
+
+              setRefreshTick(n => n + 1)
+            })
+            .catch((e: unknown) => setAuthError(rpcErrorMessage(e)))
+            .finally(() => setAuthRunning(false))
+
           return
         }
 
@@ -716,6 +751,13 @@ export function ModelPicker({
     })
 
     const { items, offset } = windowItems(rows, providerIdx, VISIBLE)
+    const providerNotice = authError
+      ? M.provider.authError(authError)
+      : authRunning
+        ? M.provider.authRunning
+        : provider?.warning
+          ? M.provider.warning(provider.warning)
+          : ' '
     const noMatches = !!filter.trim() && rows.length === 0
 
     return (
@@ -735,7 +777,7 @@ export function ModelPicker({
           {filter ? `${C.filter(filter)}▎` : M.provider.filterHint}
         </Text>
         <Text color={t.color.label} wrap="truncate-end">
-          {provider?.warning ? M.provider.warning(provider.warning) : ' '}
+          {providerNotice}
         </Text>
         <Text color={t.color.muted} wrap="truncate-end">
           {offset > 0 ? C.moreAbove(offset) : ' '}

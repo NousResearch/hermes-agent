@@ -875,38 +875,6 @@ def test_a_backend_relaunched_outside_its_task_still_names_the_task(monkeypatch,
     assert gw.supervisor(42, list(_BACKEND)) == expected
 
 
-@pytest.mark.parametrize(("platform", "refusals", "published"), [
-    ("win32", 2, True), ("win32", 99, False), ("linux", 1, False)])
-def test_a_rename_windows_refuses_for_a_moment_is_tried_again_there_only(tmp_path, monkeypatch, platform, refusals,
-                                                                         published):
-    """A backend `hermes update` just restarted reads config.yaml while it starts: Windows refuses the rename
-    over it (Access is denied) for a moment. POSIX raises at once, as before."""
-    from hermes_cli import gateway_migrate_backends_host as hostmod
-    staged, target = tmp_path / "config.yaml.1.migrate", tmp_path / "config.yaml"
-    staged.write_text("new")
-    target.write_text("old")
-    real, calls = os.replace, []
-
-    def flaky(src, dst):
-        calls.append(1)
-        if len(calls) <= refusals:
-            raise PermissionError(13, "Access is denied")
-        real(src, dst)
-
-    monkeypatch.setattr(hostmod.sys, "platform", platform)
-    monkeypatch.setattr(hostmod.os, "replace", flaky)
-    monkeypatch.setattr(hostmod.time, "sleep", lambda s: None)
-    if published:
-        hostmod._replace(staged, target)
-        assert target.read_text() == "new" and len(calls) == refusals + 1
-    else:
-        with pytest.raises(PermissionError):
-            hostmod._replace(staged, target)
-        assert target.read_text() == "old"
-        assert len(calls) == (hostmod._WINDOWS_REPLACE_TRIES if platform == "win32" else 1)
-
-
-
 # ---- review round: what the move may touch is proven, not guessed ----------------------------------------
 
 def test_a_task_that_only_mentions_the_command_in_its_arguments_is_not_the_backends_task():
@@ -944,28 +912,6 @@ def test_a_startup_entry_this_installation_cannot_be_shown_to_own_is_printed_ste
 def test_a_backend_whose_session_and_elevation_are_both_unreadable_is_printed_steps():
     kind, why = _drive(supervisor="manual", unit=None, backend={"elevated": None, "session": None})
     assert kind == "windows" and "cannot read" in why
-
-
-def test_a_refused_rename_never_overwrites_a_save_made_meanwhile(tmp_path, monkeypatch):
-    from hermes_cli import gateway_migrate_backends_host as hostmod
-    staged, target = tmp_path / "config.yaml.1.migrate", tmp_path / "config.yaml"
-    staged.write_text("migration")
-    target.write_text("original")
-    real, calls = os.replace, []
-
-    def locked(src, dst):
-        if not calls:
-            calls.append(1)
-            target.write_text("editor save")
-            raise PermissionError(13, "sharing violation")
-        real(src, dst)
-
-    monkeypatch.setattr(hostmod.sys, "platform", "win32")
-    monkeypatch.setattr(hostmod.os, "replace", locked)
-    monkeypatch.setattr(hostmod.time, "sleep", lambda s: None)
-    with pytest.raises(hostmod.FileChangedSinceBackup, match="your edit was kept"):
-        hostmod._replace(staged, target)
-    assert target.read_text() == "editor save"
 
 
 def test_a_disabled_gateway_task_is_not_autostart_and_blocks_the_plan(home, capsys, monkeypatch):

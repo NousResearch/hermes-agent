@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import pytest
 
-from hermes_cli import plugins_cmd
+from hermes_cli import plugins_admission, plugins_cmd
 from hermes_cli.config import load_config, save_config
 from hermes_cli.plugins_discovery import collect_directory_manifests, gate_manifest
+from plugins.plugin_loader import read_plugin_choice
 
 
 def _write_plugin(root, rel, name, extra=""):
@@ -56,6 +57,114 @@ def _commit_plugin_selection_without_building_an_environment(monkeypatch):
 def _lists():
     plugins = load_config().get("plugins") or {}
     return set(plugins.get("enabled") or []), set(plugins.get("disabled") or [])
+
+
+@pytest.fixture
+def flat_alias_plugin(home):
+    return _write_plugin(home / "plugins", "dir-alias-plugin", "manifest-alias-plugin")
+
+
+def test_alias_gap_cli_enable_clears_flat_directory_name(flat_alias_plugin):
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": ["manifest-alias-plugin"], "disabled": ["dir-alias-plugin"]}
+    save_config(cfg)
+    assert read_plugin_choice().is_disabled(flat_alias_plugin, "dir-alias-plugin")
+
+    plugins_cmd.cmd_enable("manifest-alias-plugin")
+
+    assert _lists() == ({"manifest-alias-plugin"}, set())
+    assert not read_plugin_choice().is_disabled(flat_alias_plugin, "dir-alias-plugin")
+
+
+def test_alias_gap_cli_disable_clears_flat_directory_name(flat_alias_plugin):
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": ["dir-alias-plugin", "manifest-alias-plugin"], "disabled": []}
+    save_config(cfg)
+
+    plugins_cmd.cmd_disable("manifest-alias-plugin")
+
+    assert _lists() == (set(), {"manifest-alias-plugin"})
+
+
+def test_alias_gap_entrypoint_target_is_not_an_alias():
+    entries = [("ep", "1.0", "", "entrypoint", "pkg.mod:register", "ep")]
+    assert plugins_cmd._plugin_aliases("ep", entries=entries) == {"ep"}
+
+
+@pytest.fixture
+def colliding_alias_plugins(home):
+    _write_plugin(home / "plugins", "foo", "bar")
+    _write_plugin(home / "plugins", "other-foo", "foo")
+
+
+def test_alias_gap_cli_enable_preserves_other_plugin_key(colliding_alias_plugins, monkeypatch):
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": ["foo"], "disabled": ["foo"]}
+    save_config(cfg)
+    settled = set()
+    admit = plugins_admission.admit_plugin_set_change
+
+    def capture_admission(enabled, disabled, **kwargs):
+        settled.update(kwargs["settled"])
+        return admit(enabled, disabled, **kwargs)
+
+    monkeypatch.setattr(plugins_admission, "admit_plugin_set_change", capture_admission)
+    plugins_cmd.cmd_enable("bar")
+
+    assert (_lists(), settled) == (({"bar", "foo"}, {"foo"}), {"bar"})
+
+
+def test_alias_gap_cli_disable_preserves_other_plugin_key(colliding_alias_plugins):
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": ["bar", "foo"], "disabled": []}
+    save_config(cfg)
+
+    plugins_cmd.cmd_disable("bar")
+
+    assert _lists() == ({"foo"}, {"bar"})
+
+
+def test_alias_gap_direct_enable_clears_and_settles_legacy_spellings(home, monkeypatch):
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": [], "disabled": ["qqbot", "platforms/qqbot"]}
+    save_config(cfg)
+    settled = set()
+    admit = plugins_admission.admit_plugin_set_change
+
+    def capture_admission(enabled, disabled, **kwargs):
+        settled.update(kwargs["settled"])
+        return admit(enabled, disabled, **kwargs)
+
+    monkeypatch.setattr(plugins_admission, "admit_plugin_set_change", capture_admission)
+    plugins_cmd._set_plugin_enabled("qqbot-platform", enable=True)
+
+    assert _lists() == ({"qqbot-platform"}, set())
+    assert {"qqbot-platform", "qqbot", "platforms/qqbot"} <= settled
+
+
+@pytest.mark.parametrize("unless_disabled", [True, False])
+def test_alias_gap_direct_enable_respects_flat_directory_name(flat_alias_plugin, unless_disabled):
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": [], "disabled": ["dir-alias-plugin"]}
+    save_config(cfg)
+
+    result = plugins_cmd._set_plugin_enabled(
+        "manifest-alias-plugin", enable=True, unless_disabled=unless_disabled
+    )
+
+    assert result is (not unless_disabled)
+    expected = (set(), {"dir-alias-plugin"}) if unless_disabled else ({"manifest-alias-plugin"}, set())
+    assert _lists() == expected
+
+
+def test_alias_gap_direct_disable_clears_legacy_spellings(home):
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": ["qqbot", "platforms/qqbot"], "disabled": []}
+    save_config(cfg)
+
+    plugins_cmd._set_plugin_enabled("qqbot-platform", enable=False)
+
+    assert _lists() == (set(), {"qqbot-platform"})
 
 
 def test_disable_bundled_platform_by_manifest_name_gates_the_loader(home):

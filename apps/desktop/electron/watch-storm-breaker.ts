@@ -21,73 +21,79 @@
  *   events forward directly on the underlying `fs.watch` handle.
  */
 
-import fs from 'node:fs'
+import fs from "node:fs";
 
-export const WATCH_STORM_MAX_EVENTS = 1000
-export const WATCH_STORM_WINDOW_MS = 1000
-export const WATCH_STORM_POLL_MS = 5000
-export const DARWIN_WATCH_POLL_MS = 1000
+export const WATCH_STORM_MAX_EVENTS = 1000;
+export const WATCH_STORM_WINDOW_MS = 1000;
+export const WATCH_STORM_POLL_MS = 5000;
+export const DARWIN_WATCH_POLL_MS = 1000;
 
 export async function fileWatchSnapshot(filePath: string): Promise<string> {
-  const stat = await fs.promises.stat(filePath)
+  const stat = await fs.promises.stat(filePath);
 
-  return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`
+  return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
 }
 
 export async function dirWatchSnapshot(watchDir: string): Promise<string> {
-  const [stat, entries] = await Promise.all([fs.promises.stat(watchDir), fs.promises.readdir(watchDir)])
+  const [stat, entries] = await Promise.all([
+    fs.promises.stat(watchDir),
+    fs.promises.readdir(watchDir),
+  ]);
 
-  return `${stat.mtimeMs}:${stat.ctimeMs}\0${entries.sort().join('\0')}`
+  return `${stat.mtimeMs}:${stat.ctimeMs}\0${entries.sort().join("\0")}`;
 }
 
-export type WatchListener = (eventType: string, filename: string | Buffer | null) => void
+export type WatchListener = (
+  eventType: string,
+  filename: string | Buffer | null,
+) => void;
 
 export interface ClosableWatcher {
-  close(): void
+  close(): void;
 }
 
 export interface GuardedWatchOptions {
   /** Platform as data (process.platform in production) so tests can pick. */
-  platform: string
+  platform: string;
   /** Create the underlying watcher (fs.watch in production). */
-  watch: (listener: WatchListener) => ClosableWatcher
+  watch: (listener: WatchListener) => ClosableWatcher;
   /** Forwarded for every event while in watch mode. */
-  onEvent: WatchListener
+  onEvent: WatchListener;
   /** Cheap fingerprint of the watched target, compared between polls. */
-  snapshot: () => string | Promise<string>
+  snapshot: () => string | Promise<string>;
   /** Pre-captured baseline for poll-only mode so edits right after start are never absorbed. */
-  initialSnapshot?: string | null
+  initialSnapshot?: string | null;
   /** Called in poll mode when the snapshot changed since the last poll. */
-  onPollChange: () => void
+  onPollChange: () => void;
   /** Called once when the win32 storm breaker trips (logging). */
-  onTrip?: (info: { events: number; windowMs: number }) => void
-  now?: () => number
-  setInterval?: (fn: () => void, ms: number) => unknown
-  clearInterval?: (handle: unknown) => void
-  maxEvents?: number
-  windowMs?: number
-  pollMs?: number
+  onTrip?: (info: { events: number; windowMs: number }) => void;
+  now?: () => number;
+  setInterval?: (fn: () => void, ms: number) => unknown;
+  clearInterval?: (handle: unknown) => void;
+  maxEvents?: number;
+  windowMs?: number;
+  pollMs?: number;
 }
 
 export interface GuardedWatch {
-  close(): void
-  mode(): 'watch' | 'poll' | 'closed'
+  close(): void;
+  mode(): "watch" | "poll" | "closed";
 }
 
 export function stormBreakerArmed(platform: string): boolean {
-  return platform === 'win32'
+  return platform === "win32";
 }
 
 export function prefersPollingWatch(platform: string): boolean {
-  return platform === 'darwin'
+  return platform === "darwin";
 }
 
 function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
   return (
     value !== null &&
-    (typeof value === 'object' || typeof value === 'function') &&
-    typeof (value as PromiseLike<T>).then === 'function'
-  )
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as PromiseLike<T>).then === "function"
+  );
 }
 
 /**
@@ -95,157 +101,164 @@ function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
  * from the empty string, which is the valid snapshot of an empty directory, so
  * an empty directory vanishing still compares as a change.
  */
-function readSnapshot(snapshot: () => string | Promise<string>, onValue: (value: string | null) => void): boolean {
-  let result: string | Promise<string>
+function readSnapshot(
+  snapshot: () => string | Promise<string>,
+  onValue: (value: string | null) => void,
+): boolean {
+  let result: string | Promise<string>;
 
   try {
-    result = snapshot()
+    result = snapshot();
   } catch {
-    onValue(null)
+    onValue(null);
 
-    return false
+    return false;
   }
 
   if (isPromiseLike<string>(result)) {
     Promise.resolve(result).then(
-      value => onValue(value),
-      () => onValue(null)
-    )
+      (value) => onValue(value),
+      () => onValue(null),
+    );
 
-    return true
+    return true;
   }
 
-  onValue(result)
+  onValue(result);
 
-  return false
+  return false;
 }
 
 export function guardedWatch(options: GuardedWatchOptions): GuardedWatch {
-  const now = options.now ?? Date.now
-  const startInterval = options.setInterval ?? ((fn, ms) => setInterval(fn, ms))
-  const stopInterval = options.clearInterval ?? (handle => clearInterval(handle as ReturnType<typeof setInterval>))
-  const maxEvents = options.maxEvents ?? WATCH_STORM_MAX_EVENTS
-  const windowMs = options.windowMs ?? WATCH_STORM_WINDOW_MS
-  const armed = stormBreakerArmed(options.platform)
-  const pollOnly = prefersPollingWatch(options.platform)
+  const now = options.now ?? Date.now;
+  const startInterval =
+    options.setInterval ?? ((fn, ms) => setInterval(fn, ms));
+  const stopInterval =
+    options.clearInterval ??
+    ((handle) => clearInterval(handle as ReturnType<typeof setInterval>));
+  const maxEvents = options.maxEvents ?? WATCH_STORM_MAX_EVENTS;
+  const windowMs = options.windowMs ?? WATCH_STORM_WINDOW_MS;
+  const armed = stormBreakerArmed(options.platform);
+  const pollOnly = prefersPollingWatch(options.platform);
 
-  let state: 'watch' | 'poll' | 'closed' = pollOnly ? 'poll' : 'watch'
-  let windowStart = now()
-  let count = 0
-  let pollHandle: unknown = null
-  let watcher: ClosableWatcher | null = null
+  let state: "watch" | "poll" | "closed" = pollOnly ? "poll" : "watch";
+  let windowStart = now();
+  let count = 0;
+  let pollHandle: unknown = null;
+  let watcher: ClosableWatcher | null = null;
 
   const startPolling = (intervalMs: number, emitOnAsyncBaseline = false) => {
-    state = 'poll'
-    let last: string | null = options.initialSnapshot !== undefined ? options.initialSnapshot : null
-    let baselineReady = options.initialSnapshot !== undefined
-    let inFlight = false
-    let baselinePending = false
+    state = "poll";
+    let last: string | null =
+      options.initialSnapshot !== undefined ? options.initialSnapshot : null;
+    let baselineReady = options.initialSnapshot !== undefined;
+    let inFlight = false;
+    let baselinePending = false;
 
     if (!baselineReady) {
-      baselinePending = readSnapshot(options.snapshot, value => {
-        inFlight = false
+      baselinePending = readSnapshot(options.snapshot, (value) => {
+        inFlight = false;
 
-        if (state === 'closed') {
-          return
+        if (state === "closed") {
+          return;
         }
 
-        last = value
-        baselineReady = true
+        last = value;
+        baselineReady = true;
 
         if (emitOnAsyncBaseline && baselinePending) {
-          options.onPollChange()
+          options.onPollChange();
         }
-      })
+      });
 
       if (baselinePending) {
-        inFlight = true
+        inFlight = true;
       }
     }
 
     pollHandle = startInterval(() => {
-      if (state === 'closed' || inFlight || !baselineReady) {
-        return
+      if (state === "closed" || inFlight || !baselineReady) {
+        return;
       }
 
-      const pending = readSnapshot(options.snapshot, next => {
-        inFlight = false
+      const pending = readSnapshot(options.snapshot, (next) => {
+        inFlight = false;
 
-        if (state === 'closed') {
-          return
+        if (state === "closed") {
+          return;
         }
 
         if (next !== last) {
-          last = next
-          options.onPollChange()
+          last = next;
+          options.onPollChange();
         }
-      })
+      });
 
       if (pending) {
-        inFlight = true
+        inFlight = true;
       }
-    }, intervalMs)
-  }
+    }, intervalMs);
+  };
 
   const trip = () => {
-    watcher?.close()
-    watcher = null
-    const pollMs = options.pollMs ?? WATCH_STORM_POLL_MS
-    options.onTrip?.({ events: count, windowMs })
+    watcher?.close();
+    watcher = null;
+    const pollMs = options.pollMs ?? WATCH_STORM_POLL_MS;
+    options.onTrip?.({ events: count, windowMs });
     // Emit once if the baseline snapshot resolves asynchronously so a target
     // write landing between trip() and baseline resolution is never absorbed.
-    startPolling(pollMs, true)
-  }
+    startPolling(pollMs, true);
+  };
 
   if (pollOnly) {
-    startPolling(options.pollMs ?? DARWIN_WATCH_POLL_MS)
+    startPolling(options.pollMs ?? DARWIN_WATCH_POLL_MS);
   } else {
     watcher = options.watch((eventType, filename) => {
-      if (state !== 'watch') {
-        return
+      if (state !== "watch") {
+        return;
       }
 
       if (armed) {
-        const t = now()
+        const t = now();
 
         if (t - windowStart >= windowMs) {
-          windowStart = t
-          count = 0
+          windowStart = t;
+          count = 0;
         }
 
-        count += 1
+        count += 1;
 
         if (count > maxEvents) {
           // Trip first so the baseline snapshot is taken before the consumer
           // reacts, then forward this event: it may be the one change the
           // consumer cares about (a target-file write after 1000 sibling
           // events), and the poll baseline already includes it.
-          trip()
-          options.onEvent(eventType, filename)
+          trip();
+          options.onEvent(eventType, filename);
 
-          return
+          return;
         }
       }
 
-      options.onEvent(eventType, filename)
-    })
+      options.onEvent(eventType, filename);
+    });
   }
 
   return {
     close() {
-      if (state === 'closed') {
-        return
+      if (state === "closed") {
+        return;
       }
 
-      state = 'closed'
-      watcher?.close()
-      watcher = null
+      state = "closed";
+      watcher?.close();
+      watcher = null;
 
       if (pollHandle !== null) {
-        stopInterval(pollHandle)
-        pollHandle = null
+        stopInterval(pollHandle);
+        pollHandle = null;
       }
     },
-    mode: () => state
-  }
+    mode: () => state,
+  };
 }

@@ -822,7 +822,7 @@ def _provider_has_credentials(pid: str) -> bool:
         return False
 
 
-def list_available_providers() -> list[dict[str, str]]:
+def list_available_providers() -> list[dict[str, Any]]:
     """``{id, label, aliases, authenticated}`` per listed provider (shared with ``hermes model`` / ``/model``)."""
     from hermes_cli.models_catalog_static import listed_canonical_providers
     aliases_for: dict[str, list[str]] = {}

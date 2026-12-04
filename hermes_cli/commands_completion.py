@@ -21,7 +21,7 @@ from hermes_cli.commands import COMMANDS, SUBCOMMANDS
 
 # (config-file signature, personalities) memo for /personality completion.
 _personalities_memo: Optional[
-    tuple[tuple[Optional[str], Optional[int], Optional[int]], dict[str, Any]]
+    tuple[tuple[Any, ...], dict[str, Any]]
 ] = None
 
 

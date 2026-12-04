@@ -860,7 +860,7 @@ def _radio_numbered_fallback(
     idx = _read_numbered_choice(color(f"  Choice [default {selected + 1}]: ", Colors.DIM))
     if idx is _NAV_ABORT:
         return cancel_returns
-    return idx if idx is not None and 0 <= idx < len(items) else selected
+    return idx if isinstance(idx, int) and 0 <= idx < len(items) else selected
 
 
 def curses_single_select(

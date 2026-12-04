@@ -3,6 +3,7 @@ per-turn agent config, first-use build, resume preload + recap. ``cli.py`` helpe
 imported lazily inside each method (import cycle)."""
 
 from __future__ import annotations
+from typing import Any
 
 import sys
 
@@ -748,7 +749,8 @@ class CLIAgentSetupMixin:
             # extraction into this mixin a ``global`` here would bind *this module's* namespace, leaving
             # ``cli._active_agent_ref`` None forever — so memory shutdown never ran on /exit (#49287).
             import cli as _cli
-            _cli._active_agent_ref = self.agent
+            _cli_mod: Any = _cli
+            _cli_mod._active_agent_ref = self.agent
             self.agent.control_update_callback = self._mark_automation_stale
             from hermes_cli.gateway_tools_notify import paint_viewer_turn
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)

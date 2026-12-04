@@ -1149,6 +1149,8 @@ class GoalManager:
         return self._state
 
     def _pause_state(self, reason: str) -> None:
+        if self._state is None:
+            return
         self._state.status = "paused"
         self._state.paused_reason = reason
         self._save()
@@ -1161,12 +1163,13 @@ class GoalManager:
         goal = (goal or "").strip()
         if not goal:
             raise ValueError("goal text is empty")
-        self._state = GoalState(
+        state = GoalState(
             goal=goal, status="active", turns_used=0, created_at=time.time(), last_turn_at=0.0,
             max_turns=int(max_turns) if max_turns else self.default_max_turns,
             contract=contract if contract is not None else GoalContract(),
         )
-        return self._save()
+        self._state = state
+        return self._save() or state
 
     def set_contract(self, contract: GoalContract) -> Optional[GoalState]:
         """Attach or replace the completion contract on the active goal."""
@@ -1355,7 +1358,7 @@ class GoalManager:
             setattr(state, k, v)
         state.waiting_reason = (reason or "").strip() or None
         state.waiting_since = time.time()
-        return self._save()
+        return self._save() or state
 
     def wait_on(self, pid: int, reason: str = "") -> GoalState:
         """Park the goal loop until a background PID exits (no turn burned, no judge call). For a

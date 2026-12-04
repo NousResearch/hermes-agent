@@ -53,6 +53,7 @@ __all__ = [
     "StoreQuarantined",
     "StoreReplaced",
     "StoreUnavailable",
+    "TopicSegmentationUnavailable",
     "TransientStoreError",
     "TurnLeaseLost",
     "UnknownExecution",
@@ -210,6 +211,14 @@ class SessionLedgered(_SessionConflict, RuntimeError):
     """A session with gateway admission or worker history cannot be moved between stores (offline profile repair)."""
 
     default_message = "{session_id} has gateway admission/worker history; not moved"
+
+
+class TopicSegmentationUnavailable(PersistenceError, RuntimeError):
+    """A topic verb ran against a store or session that carries no topic support (opt-in
+    feature, or a stand-in client without the topic surface). Fail closed: the caller
+    disables segmentation for the turn/session rather than silently degrading."""
+
+    default_message = "topic segmentation is not available for session {session_id}"
 
 
 

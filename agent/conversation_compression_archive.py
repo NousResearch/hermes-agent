@@ -95,6 +95,7 @@ def commit_compaction(
         return None if messages is None else tuple(held_message(m) for m in messages if isinstance(m, dict))
 
     watermark, covered_ids = kwargs.get("watermark"), kwargs.get("covered_ids")
+    topic_id = kwargs.get("topic_id")
     result = persistence.messages.compact(
         SessionId(session_id), [NewMessage.from_live(m) for m in compacted_messages],
         watermark=None if watermark is None else Watermark(MessageId(int(watermark)) if watermark else None),
@@ -102,7 +103,8 @@ def commit_compaction(
         model_config_patch=kwargs.get("model_config_patch"), carried=held("carried_messages") or (),
         coverage=None if covered_ids is None else HeldCoverage(
             covered_ids=tuple(MessageId(int(i)) for i in covered_ids), unresolved=held("unresolved_held") or ()),
-        held_for_cas=held("held_for_cas"))
+        held_for_cas=held("held_for_cas"),
+        topic_id=None if topic_id is None else MessageId(int(topic_id)))
     stamp_live(compacted_messages, result)
 
 

@@ -176,6 +176,7 @@ class NewMessage:
     unnamed_durable_rows: int = 0
     absorbed_row_ids: tuple[MessageId, ...] = ()
     restored_from_store: bool = False
+    topic_id: Optional[MessageId] = None
 
     def __post_init__(self) -> None:
         if not self.role:
@@ -213,7 +214,8 @@ class NewMessage:
             token_count=get("token_count"), data_use=tuple(get("data_use") or ()),
             merged_durable_rows=_count(get("_merged_durable_rows")), unnamed_durable_rows=_count(get("_unnamed_durable_rows")),
             absorbed_row_ids=tuple(MessageId(i) for i in absorbed_ids if _count(i)) if isinstance(absorbed_ids, (list, tuple)) else (),
-            restored_from_store=get("_restored_from_store") is True)
+            restored_from_store=get("_restored_from_store") is True,
+            topic_id=MessageId(topic) if isinstance(topic := get("_topic_id"), int) and not isinstance(topic, bool) and topic > 0 else None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -529,6 +531,7 @@ class ConversationRequest:
     include_lineage: bool = False
     repair_alternation: bool = False
     include_row_ids: bool = False
+    topic_id: Optional[MessageId] = None
 
 
 # Replay dict keys after role, content and the born-durable marker, in emission order, with the record field each maps to.
@@ -536,6 +539,7 @@ class ConversationRequest:
 _CONVERSATION_KEYS: tuple[tuple[str, str], ...] = (
     ("_db_row_snapshot", "db_row_snapshot"),
     ("_row_id", "row_id"),
+    ("_topic_id", "topic_id"),
     ("message_uid", "message_uid"),
     ("_tool_call_uids", "tool_call_uids"),
     ("_absorbed_message_uids", "absorbed_message_uids"),
@@ -585,6 +589,7 @@ _TO_WIRE: dict[str, Callable[[Any], Any]] = {
 }
 _FROM_WIRE: dict[str, Callable[[Any], Any]] = {
     "_row_id": lambda v: MessageId(int(v)),
+    "_topic_id": lambda v: MessageId(int(v)),
     "tool_calls": tuple,
     "_absorbed_row_ids": lambda ids: tuple(MessageId(int(v)) for v in ids),
     "_absorbed_message_uids": tuple,
@@ -605,6 +610,7 @@ class ConversationMessage:
     content: JsonValue
     db_row_snapshot: Optional[str] = None
     row_id: Optional[MessageId] = None
+    topic_id: Optional[MessageId] = None
     message_uid: Optional[str] = None
     tool_call_uids: Optional[JsonValue] = None
     tool_call_uid: Optional[str] = None
@@ -995,7 +1001,7 @@ class MessageRepository(Protocol):
         """Take a safety-refused turn out of the model context while its user row stays in the display projection. The target is ``boundary_row_id`` when it is an active ``user`` row of the session, else the newest user-originated turn (``False`` when there is none). In one write, under the transcript write guards of ``rewind_user_turn`` and pinned to the active ids read before it (``RewindRefused`` on a change), the target and every later active row are rewound (a composite carrier's handoff scaffold becomes the new head, ``rewind_count`` and the counters move as a rewind's), and the target row is shown again as compacted history with display kind ``CONTENT_REFUSED_DISPLAY_KIND`` and ``{"notice": notice}`` under ``CONTENT_REFUSED_METADATA_KEY`` in its display metadata. Returns True when a turn was retained."""
         ...
 
-    def compact(self, session_id: SessionId, replacement: Sequence[NewMessage], *, watermark: Optional[Watermark] = None, carried_tail_count: int = 0, lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None, carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None, held_for_cas: Optional[Sequence[HeldMessage]] = None) -> CompactionResult:
+    def compact(self, session_id: SessionId, replacement: Sequence[NewMessage], *, watermark: Optional[Watermark] = None, carried_tail_count: int = 0, lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None, carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None, held_for_cas: Optional[Sequence[HeldMessage]] = None, topic_id: Optional[MessageId] = None) -> CompactionResult:
         """Archive the active rows and insert ``replacement`` as the live transcript in one transaction, cloning rows newer than ``watermark`` (or outside a ``coverage`` proof that holds) after it and merging ``model_config_patch``. With ``lock_holder`` the compression lock on the session must be live and name that holder (an expired lock is lost, never renewed), else ``CompressionInProgress``; ``None`` compacts unfenced. A rewritten ``held_for_cas`` row raises ``HeldRowRewritten``; both refusals come before any row moves.
 
         A row that would be cloned but that a replacement message already carries is not cloned. The replacement must name the row (``repair_target``, else ``message_uid``, with the row's role, content, tool call id and tool calls) and replay as it (its ``api_content`` and reasoning sidecars); that row is rewound, and the positional rewind of the carried tail's originals takes one row fewer for each of the last ``carried_tail_count`` replacement messages that carries a row. A replacement still unclaimed that names the row (``repair_target`` with the row's uid, else the uid alone, the uid on no other row of the tail and no active row outside it) claims it weakly when the compressor's rewrite explains the difference: image parts replaced by text parts, or, for a copy carrying the row's current ``db_row_snapshot``, the row's text kept as whole lines inside a longer text. A weakly claimed row is archived as compacted history instead of rewound. Each replacement claims at most one row; anything unproven is cloned.

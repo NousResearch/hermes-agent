@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Iterator, Optional, Sequence
 
-from persistence import ProfileScope, RowVisibility
+from persistence import ProfileScope, RowVisibility, TopicSegmentationUnavailable
 from session_rules.media import ARCHIVE_POINTER_MARKERS
 from persistence.conversation.messages import (
     CONTENT_JSON_PREFIX,
@@ -100,6 +100,26 @@ class MessageReadsMixin(MessageBase):
     def active_watermark(self, session_id: SessionId) -> Watermark:
         ids = self.active_message_ids(session_id)
         return Watermark(last_active=ids[-1] if ids else None)
+
+    # ── topic segmentation (opt-in; the reference store carries no topic state) ──
+
+    def get_topics(self, session_id: SessionId) -> tuple[dict[str, Any], ...]:
+        return ()
+
+    def get_active_topic(self, session_id: SessionId) -> Optional[dict[str, Any]]:
+        return None
+
+    def ensure_topic(self, session_id: SessionId, title: str) -> dict[str, Any]:
+        raise TopicSegmentationUnavailable(session_id)
+
+    def activate_topic(self, session_id: SessionId, *, topic_id: Optional[MessageId] = None,
+                       title: Optional[str] = None, summary: Optional[str] = None,
+                       message_ids: Sequence[MessageId] = (), turn_lease_holder: Optional[str] = None) -> dict[str, Any]:
+        raise TopicSegmentationUnavailable(session_id)
+
+    def retract_turn_messages(self, session_id: SessionId, message_ids: Sequence[MessageId], *,
+                              turn_lease_holder: Optional[str] = None) -> int:
+        return 0
 
     def count_all(self) -> int:
         # A deleted session's transcript goes with it: the sessions reference retires the id and leaves this namespace alone.

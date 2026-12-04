@@ -211,6 +211,7 @@ def _db_flush_row(agent, msg: dict, is_current_turn_user: bool) -> dict[str, Any
         # Load-bearing for restart drain-window recovery dedup.
         "platform_message_id": msg.get("platform_message_id") or msg.get("message_id"),
         "observed": bool(msg.get("observed")),
+        "topic_id": msg.get("_topic_id") if msg.get("_topic_id") is not None else getattr(agent, "_active_topic_id", None),
     }
     if isinstance(msg.get("_row_id"), int):
         row["_row_id"] = msg["_row_id"]
@@ -295,6 +296,14 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
     store_uids = _db_flush_store_uids(agent)
     for msg_idx in range(_db_flush_scan_start(agent, messages), len(messages)):
         msg = messages[msg_idx]
+        # Before selection, only the accepted user input may be crash-persisted.
+        # Even an exact-id retraction can fail; never put a candidate assistant
+        # (or its tool/interim chain) in a store that a new process can reopen.
+        if (getattr(agent, "_topic_segmentation_enabled", False)
+                and not getattr(agent, "_topic_turn_publication_allowed", False)
+                and (not isinstance(ov_idx, int) or msg_idx != ov_idx or
+                     not isinstance(msg, dict) or msg.get("role") != "user")):
+            continue
         # Append-only flush: a mid-turn persist of scaffolding would commit a synthetic turn the end-of-turn
         # drop cannot un-write. Skip regardless of position.
         if not isinstance(msg, dict) or _is_ephemeral_scaffolding(msg):
@@ -343,7 +352,8 @@ def _new_message(row: dict[str, Any]) -> NewMessage:
         db_row_snapshot=row.get(DB_ROW_SNAPSHOT), message_uid=row.get(MESSAGE_UID),
         absorbed_message_uids=tuple(row.get(ABSORBED_MESSAGE_UIDS) or ()), tool_call_uids=row.get(TOOL_CALL_UIDS),
         tool_call_uid=row.get(TOOL_CALL_UID), token_count=row["token_count"],
-        restored_from_store=row.get(RESTORED_FROM_STORE) is True)
+        restored_from_store=row.get(RESTORED_FROM_STORE) is True,
+        topic_id=row.get("topic_id"))
 
 
 def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[dict], messages: list[dict]) -> None:

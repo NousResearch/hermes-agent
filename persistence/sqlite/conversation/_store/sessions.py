@@ -243,6 +243,8 @@ def _delete_delegate_children(conn, parent_ids: list[str], *, media_root: str) -
     for chunk in _id_chunks(ids):
         ph = _session_ids_placeholders(chunk)
         conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
+        from persistence.sqlite.conversation._store.topics import rehome_or_delete_session_topics
+        rehome_or_delete_session_topics(conn, chunk)
         # FK safety: orphan any untagged stragglers pointing at a doomed row.
         conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({ph})", chunk)
         conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
@@ -1747,9 +1749,11 @@ def delete_session(
         from persistence.sqlite.conversation._store.retirement import retire_sessions
         retire_sessions(conn, scope, media_root=media_root)
         delegate_ids = _delete_delegate_children(conn, scope, media_root=media_root)
+        from persistence.sqlite.conversation._store.topics import rehome_or_delete_session_topics
         for sid in scope:  # orphan remaining children (branches) so FK is satisfied
             conn.execute("UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id = ?", (sid,))
             conn.execute("DELETE FROM messages WHERE session_id = ?", (sid,))
+            rehome_or_delete_session_topics(conn, [sid])
         conn.executemany("DELETE FROM sessions WHERE id = ?", [(sid,) for sid in scope])
         _delete_unreferenced_system_prompts(conn)
         removed_ids.extend([session_id, *sorted(set(scope) - {session_id}), *sorted(delegate_ids)])
@@ -1769,6 +1773,8 @@ def discard_unadmitted_session(holder: StoreHolder, session_id: str, *, media_ro
             "SELECT 1 FROM worker_executions WHERE session_id=? LIMIT 1", (session_id, session_id)).fetchone():
             return None
         conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+        from persistence.sqlite.conversation._store.topics import rehome_or_delete_session_topics
+        rehome_or_delete_session_topics(conn, [session_id])
         cur = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         return (session_id,) if cur.rowcount > 0 else ()
     result = holder._execute_write(_do)
@@ -1809,6 +1815,8 @@ def delete_session_if_empty(holder: StoreHolder, session_id: str, sessions_dir: 
         # a user delete: its fence ages out at the horizon (an untitled row is never a Bot Chat).
         from persistence.sqlite.conversation._store.retirement import retire_sessions
         retire_sessions(conn, [session_id], expiring=[session_id], media_root=media_root)
+        from persistence.sqlite.conversation._store.topics import rehome_or_delete_session_topics
+        rehome_or_delete_session_topics(conn, [session_id])
         conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         _delete_unreferenced_system_prompts(conn)
         return True
@@ -1888,6 +1896,8 @@ def delete_sessions(
                 f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({ph})", chunk,
             )
             conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
+            from persistence.sqlite.conversation._store.topics import rehome_or_delete_session_topics
+            rehome_or_delete_session_topics(conn, chunk)
             conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
         _delete_unreferenced_system_prompts(conn)
         removed_ids.extend([*expanded, *delegate_ids])
@@ -1928,6 +1938,8 @@ def delete_empty_sessions(holder: StoreHolder, sessions_dir: Optional[Path] = No
             # DELETE FROM messages: a row inserted between the SELECT and here
             # would otherwise dangle (clean FK state).
             conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
+            from persistence.sqlite.conversation._store.topics import rehome_or_delete_session_topics
+            rehome_or_delete_session_topics(conn, chunk)
             conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
             removed_ids.extend(chunk)
         _delete_unreferenced_system_prompts(conn)

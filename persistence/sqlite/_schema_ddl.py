@@ -84,6 +84,7 @@ def _ephemeral_child_sql(alias: str = "s") -> str:
 # idempotent). The bump only records that the declared shape changed; a new table or column needs no bump.
 # v33: data-only — re-tag delegate subagent rows that lost ``_delegate_from`` (see _run_data_migrations).
 # v34: data-only — adopt markerless subagent rows a user asked to hand off (same place).
+# session_topics / messages.topic_id (topic segmentation) ride the same declarative catch-up: no bump.
 SCHEMA_VERSION = 34
 
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the
@@ -251,7 +252,23 @@ CREATE TABLE IF NOT EXISTS messages (
     message_uid TEXT,
     absorbed_message_uids TEXT,
     tool_call_uids TEXT,
-    tool_call_uid TEXT
+    tool_call_uid TEXT,
+    topic_id INTEGER REFERENCES session_topics(id) ON DELETE SET NULL
+);
+
+-- ``session_id`` is the compression-lineage root, not necessarily the row
+-- that currently receives messages.  It intentionally has no FK: a retained
+-- compression child may still reference the conversation's topics after the
+-- archived root is pruned.
+CREATE TABLE IF NOT EXISTS session_topics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    normalized_title TEXT,
+    summary TEXT,
+    state TEXT NOT NULL DEFAULT 'active',
+    created_at REAL NOT NULL,
+    last_active_at REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS session_model_usage (
@@ -556,6 +573,10 @@ BEGIN
 END;
 CREATE INDEX IF NOT EXISTS idx_messages_session_active
     ON messages(session_id, active, timestamp);
+CREATE INDEX IF NOT EXISTS idx_messages_topic_active
+    ON messages(topic_id, active, id);
+CREATE INDEX IF NOT EXISTS idx_session_topics_conversation
+    ON session_topics(session_id, state, last_active_at DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_display_page
     ON messages(session_id, display_order, active DESC, id DESC)
     WHERE active = 1 OR compacted = 1;

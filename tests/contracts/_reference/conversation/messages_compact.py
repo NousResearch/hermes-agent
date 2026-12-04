@@ -379,7 +379,8 @@ class MessageCompactMixin(MessageBase):
     def compact(self, session_id: SessionId, replacement: Sequence[NewMessage], *, watermark: Optional[Watermark] = None,
                 carried_tail_count: int = 0, lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None,
                 carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None,
-                held_for_cas: Optional[Sequence[HeldMessage]] = None) -> CompactionResult:
+                held_for_cas: Optional[Sequence[HeldMessage]] = None,
+                topic_id: Optional[MessageId] = None) -> CompactionResult:
         scope = self._backend.scope
         verify_lease(self._backend, scope, session_id, lock_holder)
         if model_config_patch is not None and str(session_id) not in self._sessions(scope):

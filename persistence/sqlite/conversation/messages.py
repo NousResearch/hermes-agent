@@ -49,6 +49,7 @@ from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_displa
 from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
+from ._store import topics as _topics_module
 from ._store.transcript_repair import _active_logical_message_row, transcript_row_snapshot
 from ._errors import refusals
 from ._store import stored_reads, timeline
@@ -140,6 +141,8 @@ def _message_dict(message: NewMessage) -> dict[str, Any]:
         msg["_absorbed_row_ids"] = [int(i) for i in message.absorbed_row_ids]
     if message.restored_from_store:
         msg[RESTORED_FROM_STORE] = True
+    if message.topic_id is not None:
+        msg["_topic_id"] = int(message.topic_id)
     return msg
 
 
@@ -285,6 +288,7 @@ class SQLiteMessageRepository:
                turn_lease_holder: Optional[str] = None, turn_lease_ttl_seconds: float = 300.0) -> MessageId:
         holder = self._store.holder()
         msg = _message_dict(message)
+        topic_id = msg.pop("_topic_id", None)
         with _refusals(holder, session_id):
             return MessageId(append_message(holder,
                 session_id, message.role, content=message.content, tool_name=message.tool_name,
@@ -297,7 +301,7 @@ class SQLiteMessageRepository:
                 timestamp=message.timestamp, api_content=message.api_content, display_kind=message.display_kind,
                 display_metadata=msg.get("display_metadata"),
                 turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds,
-                message_uid=message.message_uid))
+                message_uid=message.message_uid, topic_id=topic_id))
 
     def append_batch(self, session_id: SessionId, messages: Sequence[NewMessage], *,
                      turn_lease_holder: Optional[str] = None,
@@ -378,7 +382,8 @@ class SQLiteMessageRepository:
                 watermark: Optional[Watermark] = None, carried_tail_count: int = 0,
                 lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None,
                 carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None,
-                held_for_cas: Optional[Sequence[HeldMessage]] = None) -> CompactionResult:
+                held_for_cas: Optional[Sequence[HeldMessage]] = None,
+                topic_id: Optional[MessageId] = None) -> CompactionResult:
         holder = self._store.holder()
         dicts = [_message_dict(m) for m in replacement]
         with _refusals(holder, session_id):
@@ -389,7 +394,8 @@ class SQLiteMessageRepository:
                 carried_messages=[_held_dict(m) for m in carried] or None,
                 covered_ids=None if coverage is None else [int(i) for i in coverage.covered_ids],
                 unresolved_held=None if coverage is None else [_held_dict(m) for m in coverage.unresolved],
-                held_for_cas=None if held_for_cas is None else [_held_dict(m) for m in held_for_cas])
+                held_for_cas=None if held_for_cas is None else [_held_dict(m) for m in held_for_cas],
+                topic_id=None if topic_id is None else int(topic_id))
         return CompactionResult(active_count=active, rows=tuple(_stamp(m, {}) for m in dicts))
 
     def rewrite_pruned_rows(self, session_id: SessionId, changes: Sequence[PrunedRowChange], *,
@@ -513,6 +519,39 @@ class SQLiteMessageRepository:
             last = get_active_message_watermark(holder, session_id)
         return Watermark(MessageId(last) if last else None)
 
+    # ── topic segmentation (opt-in) ──
+
+    def get_topics(self, session_id: SessionId) -> tuple[dict[str, Any], ...]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return tuple(_topics_module.get_topics(holder, session_id))
+
+    def get_active_topic(self, session_id: SessionId) -> Optional[dict[str, Any]]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return _topics_module.get_active_topic(holder, session_id)
+
+    def ensure_topic(self, session_id: SessionId, title: str) -> dict[str, Any]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return _topics_module.ensure_session_topic(holder, session_id, title)
+
+    def activate_topic(self, session_id: SessionId, *, topic_id: Optional[MessageId] = None,
+                       title: Optional[str] = None, summary: Optional[str] = None,
+                       message_ids: Sequence[MessageId] = (), turn_lease_holder: Optional[str] = None) -> dict[str, Any]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return _topics_module.activate_topic_for_messages(holder, session_id,
+                topic_id=None if topic_id is None else int(topic_id), title=title, summary=summary,
+                message_ids=[int(i) for i in message_ids], turn_lease_holder=turn_lease_holder)
+
+    def retract_turn_messages(self, session_id: SessionId, message_ids: Sequence[MessageId], *,
+                              turn_lease_holder: Optional[str] = None) -> int:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return _topics_module.retract_topic_turn_messages(holder, session_id,
+                [int(i) for i in message_ids], turn_lease_holder=turn_lease_holder)
+
     def count_all(self) -> int:
         holder = self._store.holder()
         with _refusals(holder):
@@ -537,7 +576,8 @@ class SQLiteMessageRepository:
             messages = get_messages_as_conversation(holder,
                 session_id, include_ancestors=request.include_lineage,
                 include_inactive=request.view is TranscriptView.ALL, repair_alternation=request.repair_alternation,
-                include_row_ids=request.include_row_ids, include_compacted=request.view is TranscriptView.DISPLAY)
+                include_row_ids=request.include_row_ids, include_compacted=request.view is TranscriptView.DISPLAY,
+                topic_id=None if request.topic_id is None else int(request.topic_id))
         return _conversation(messages)
 
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:

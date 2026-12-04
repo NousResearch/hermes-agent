@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-03T09:08:46Z",
+  "updated_at": "2026-12-03T15:16:39Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -151,6 +151,10 @@
         },
         {
           "id": "xiaomi/mimo-v2.6-pro-ultraspeed",
+          "description": ""
+        },
+        {
+          "id": "tencent/hy4",
           "description": ""
         },
         {
@@ -310,6 +314,9 @@
         },
         {
           "id": "xiaomi/mimo-v2.6-pro-ultraspeed"
+        },
+        {
+          "id": "tencent/hy4"
         },
         {
           "id": "tencent/hy4-preview"

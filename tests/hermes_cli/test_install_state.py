@@ -37,7 +37,10 @@ def _state_db(home: Path, *messages: dict) -> None:
 
 USE = {
     Evidence.ONBOARDING_DONE: lambda r: (r / "config.yaml").write_text("onboarding:\n  run: false\n", encoding="utf-8"),
+    # A real root carries a home marker; the profile-path confinement refuses a profiles/
+    # parent that has none. The marker alone is not "use" evidence.
     Evidence.NAMED_PROFILE: lambda r: ((r / "profiles" / "work").mkdir(parents=True),
+                                       (r / "config.yaml").write_text("{}\n", encoding="utf-8"),
                                        (r / "profiles" / "work" / "config.yaml").write_text("{}\n", encoding="utf-8")),
     Evidence.PROVIDER_CONFIG: lambda r: (r / "config.yaml").write_text("model:\n  provider: openrouter\n", encoding="utf-8"),
     Evidence.PROVIDER_KEY: lambda r: (r / ".env").write_text("OPENROUTER_API_KEY=sk-test\n", encoding="utf-8"),

@@ -111,6 +111,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
         with:
+          ref: ${{ inputs.commit || github.sha }}
           sparse-checkout: |
             .github/actions/detect-changes
             scripts/ci/classify_changes.py
@@ -397,6 +398,8 @@ jobs:
           ref: ${{ inputs.commit || github.sha }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
+        with:
+          ref: ${{ inputs.commit || github.sha }}
       - name: Evaluate job results
         id: evaluate
         # Shared with the stable orchestrator (scripts/ci/required_results.py

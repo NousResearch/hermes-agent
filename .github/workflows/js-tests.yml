@@ -32,6 +32,8 @@ jobs:
           ref: ${{ inputs.commit }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
+        with:
+          ref: ${{ inputs.commit || github.sha }}
       - name: Set up the locked JS build toolchain
         id: node
         uses: ./.github/actions/setup-pm

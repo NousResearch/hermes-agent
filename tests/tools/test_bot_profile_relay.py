@@ -8,6 +8,10 @@ from tools.message_agent_tool import message_agent_tool
 
 def test_named_sender_uses_own_remote_roster_and_outbox(tmp_path, monkeypatch):
     root = tmp_path / 'state'
+    root.mkdir()
+    # A Hermes home carries a marker; the profile-path confinement refuses a profiles root
+    # whose parent has none.
+    (root / 'config.yaml').touch()
     sender = root / 'profiles' / 'sender'
     sender.mkdir(parents=True)
     (sender / 'profile.yaml').write_text('ui_meta:\n  hermes-bots:\n    shape: cloud\n')

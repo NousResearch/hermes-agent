@@ -103,11 +103,9 @@ def _agent_stale_thinking_on_wire(agent: Any) -> bool:
     """Whether the active route replays stale thinking text; ``True`` (conservative full
     charge) when route facts are unavailable."""
     try:
-        from agent.message_sanitization import stale_thinking_reaches_wire
+        from agent.message_sanitization import agent_stale_thinking_reaches_wire
 
-        return stale_thinking_reaches_wire(
-            *(_str_attr(agent, k) for k in ("api_mode", "provider", "model", "base_url"))
-        )
+        return agent_stale_thinking_reaches_wire(agent)
     except Exception:
         return True
 

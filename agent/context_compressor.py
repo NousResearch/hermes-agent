@@ -2762,6 +2762,9 @@ class ContextCompressor(
         self._session_db: Any = None
         self._persistence: Any = None
         self._session_id: str = ""
+        # Agent-bound evaluator answering 'does stale thinking reach the wire?'.
+        # Bound by agent_init; None => the compressor's own route facts.
+        self._stale_thinking_on_wire_provider: Optional[Callable[[], bool]] = None
         # Per-session state (also reset by /new, /reset and session end).
         self._reset_session_compaction_state()
         # Terminal summary failures (access/quota, network, empty content, finish_reason=length): compress()
@@ -4487,6 +4490,12 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     def _stale_thinking_on_wire(self) -> bool:
         """Whether the route replays stale thinking every turn; tail walks and preflight MUST agree or compaction loops."""
+        provider = getattr(self, "_stale_thinking_on_wire_provider", None)
+        if callable(provider):
+            try:
+                return bool(provider())
+            except Exception:
+                return True
         try:
             from agent.message_sanitization import stale_thinking_reaches_wire
             return stale_thinking_reaches_wire(

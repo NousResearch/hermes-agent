@@ -9,16 +9,19 @@ isolation guarantees intact:
   never precedes a deeper subdirectory file and pytest never drops a
   subdirectory ``conftest.py``.
 * **Strict quarantine:** Process-signal/hang files (``ISOLATED_FILES``) and
-  files calling ``importlib.reload(`` / ``_reset_modules(`` run in isolated
-  per-file subprocesses.
+  files that import or call ``importlib.reload`` (including ``from importlib
+  import reload``, aliased imports, and ``getattr(importlib, "reload")``) or
+  ``_reset_modules`` run in isolated per-file subprocesses.
 * **Exact per-file durations:** Each pooled worker writes a lightweight JSON
   report (``HERMES_TEST_POOLED_REPORT``, read by ``tests/_fixtures/pooled_hooks.py``)
   so ``test_durations.json`` stays accurate for LPT slicing and timeout scaling.
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -67,6 +70,58 @@ def _is_killed_or_timed_out(rc: int) -> bool:
     return rc < 0 or rc == 124 or rc > 128
 
 
+_RELOAD_FALLBACK_RE = re.compile(
+    r"\bimportlib\.reload\s*\("
+    r"|\bfrom\s+importlib\s+import\s*\([^)]*\breload\b"
+    r"|\bfrom\s+importlib\s+import\b[^\n;]*\breload\b"
+    r"|\bgetattr\s*\(\s*importlib\s*,\s*['\"]reload['\"]"
+    r"|\b_reset_modules\s*\("
+)
+
+
+def _uses_module_reload(text: str) -> bool:
+    """Detect module-reloading patterns across importlib forms and _reset_modules."""
+    if "reload" not in text and "_reset_modules" not in text:
+        return False
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return bool(_RELOAD_FALLBACK_RE.search(text))
+
+    importlib_aliases: set[str] = {"importlib"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "importlib":
+                    importlib_aliases.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            if any(alias.name in ("reload", "*") for alias in node.names):
+                return True
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if isinstance(fn, ast.Attribute):
+            if fn.attr == "_reset_modules":
+                return True
+            if fn.attr == "reload" and isinstance(fn.value, ast.Name) and fn.value.id in importlib_aliases:
+                return True
+        elif isinstance(fn, ast.Name):
+            if fn.id == "_reset_modules":
+                return True
+            if (
+                fn.id == "getattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in importlib_aliases
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value == "reload"
+            ):
+                return True
+    return False
+
+
 def needs_isolation(path: Path, repo_root: Path) -> bool:
     """True when *path* must run in its own subprocess rather than a pooled batch."""
     rel = _rel_posix(path, repo_root)
@@ -76,7 +131,7 @@ def needs_isolation(path: Path, repo_root: Path) -> bool:
         text = path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return False
-    return ("importlib.reload(" in text) or ("_reset_modules(" in text)
+    return _uses_module_reload(text)
 
 
 def sort_batch_for_pytest(batch: list[Path], repo_root: Path) -> list[Path]:

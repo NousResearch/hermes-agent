@@ -41,18 +41,31 @@ def test_plan_pooled_batches_quarantines_isolated_and_reload_mutators(tmp_path):
     reloader.parent.mkdir(parents=True, exist_ok=True)
     reloader.write_text("import importlib\ndef test_r(): importlib.reload(importlib)\n", encoding="utf-8")
 
+    from_reloader = tmp_path / "tests" / "agent" / "test_from_reloader.py"
+    from_reloader.write_text("from importlib import reload\ndef test_fr(): reload(object)\n", encoding="utf-8")
+
+    alias_reloader = tmp_path / "tests" / "agent" / "test_alias_reloader.py"
+    alias_reloader.write_text("import importlib as il\ndef test_ar(): il.reload(il)\n", encoding="utf-8")
+
+    getattr_reloader = tmp_path / "tests" / "agent" / "test_getattr_reloader.py"
+    getattr_reloader.write_text("import importlib\ndef test_gr(): getattr(importlib, 'reload')(importlib)\n", encoding="utf-8")
+
     normal_a = tmp_path / "tests" / "agent" / "test_normal_a.py"
     normal_b = tmp_path / "tests" / "agent" / "test_normal_b.py"
     normal_a.write_text("def test_a(): assert True\n", encoding="utf-8")
     normal_b.write_text("def test_b(): assert True\n", encoding="utf-8")
 
     isolated, batches = plan_pooled_batches(
-        [quarantined, reloader, normal_a, normal_b], {}, tmp_path, batch_size=10,
+        [quarantined, reloader, from_reloader, alias_reloader, getattr_reloader, normal_a, normal_b],
+        {}, tmp_path, batch_size=10,
     )
     iso_rels = {p.relative_to(tmp_path).as_posix() for p in isolated}
     assert iso_rels == {
         quarantined.relative_to(tmp_path).as_posix(),
         "tests/agent/test_reloader.py",
+        "tests/agent/test_from_reloader.py",
+        "tests/agent/test_alias_reloader.py",
+        "tests/agent/test_getattr_reloader.py",
     }
     assert len(batches) == 1
     assert {p.name for p in batches[0]} == {"test_normal_a.py", "test_normal_b.py"}

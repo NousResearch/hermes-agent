@@ -388,7 +388,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   shield: 'shield',
   'sign-in': 'login',
   smiley: 'smile',
-  'sort-precedence': 'sort-horizontal', // catalog sort menu, row 2 of the Plugins & skills header
+  'sort-precedence': 'sort-horizontal', // catalog sort menu, row 2 of the Hermes Market header
   sparkle: 'sparkle', // capability banners (895:14662)
   'split-horizontal': 'proportions',
   'star-empty': 'star',

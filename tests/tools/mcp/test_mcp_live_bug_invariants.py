@@ -468,6 +468,16 @@ def test_server_spec_separates_transport_identity_from_view_policy_and_isolates_
     assert spec_policy.view_policy.tool_policy.mode is ToolFilterMode.ALLOW
     assert spec_base.transport_identity != spec_transport.transport_identity
 
+    # Fail-closed trust normalization + scalar tool filters + resources/prompts view-policy diff.
+    assert ServerSpec.from_config("demo", {**base, "trust": False}).view_policy.trust == "untrusted"
+    assert ServerSpec.from_config("demo", {**base, "trust": ""}).view_policy.trust == "untrusted"
+    assert ServerSpec.from_config("demo", {**base, "trust": None}).view_policy.trust == "full"
+    scalar_spec = ServerSpec.from_config("demo", {**base, "tools": {"include": "list_items"}})
+    assert scalar_spec.view_policy.tool_policy.mode is ToolFilterMode.ALLOW
+    assert scalar_spec.view_policy.tool_policy.patterns == ("list_items",)
+    res_spec = ServerSpec.from_config("demo", {**base, "tools": {**base["tools"], "resources": False}})
+    assert res_spec.view_policy != spec_base.view_policy
+
     home_a = tmp_path / "profile-a"
     home_b = tmp_path / "profile-b"
     home_a.mkdir()
@@ -477,3 +487,37 @@ def test_server_spec_separates_transport_identity_from_view_policy_and_isolates_
     assert mgr_a is get_mcp_manager(home_a)
     assert mgr_a is not mgr_b
     assert mgr_a.scope_key != mgr_b.scope_key
+
+    # Launch-profile MCPManager.connected_names() and shutdown() stay strictly isolated from scoped profiles.
+    from tools.mcp import client as _core
+    from tools.mcp import runtime as _runtime
+
+    with _core._lock:
+        saved_servers = dict(_core._servers)
+        saved_scopes = dict(_core._server_scope_keys)
+    shutdown_calls: list[tuple[object, object]] = []
+    orig_shutdown = _runtime.shutdown_mcp_servers
+    try:
+        with _core._lock:
+            _core._servers.clear()
+            _core._server_scope_keys.clear()
+            _core._servers["launch_only"] = object()
+            _core._server_scope_keys["launch_only"] = None
+            _core._servers[("other-scope", "other_only")] = object()
+            _core._server_scope_keys[("other-scope", "other_only")] = "other-scope"
+        assert _runtime.owned_mcp_server_names(None) == {"launch_only"}
+        assert _runtime.owned_mcp_server_names("other-scope") == {"other_only"}
+
+        _runtime.shutdown_mcp_servers = lambda *, scope=None, names=None, timeout=15.0: shutdown_calls.append(
+            (scope, names)
+        )
+        launch_mgr = get_mcp_manager()
+        launch_mgr.shutdown()
+        assert shutdown_calls == [(None, {"launch_only"})]
+    finally:
+        _runtime.shutdown_mcp_servers = orig_shutdown
+        with _core._lock:
+            _core._servers.clear()
+            _core._servers.update(saved_servers)
+            _core._server_scope_keys.clear()
+            _core._server_scope_keys.update(saved_scopes)

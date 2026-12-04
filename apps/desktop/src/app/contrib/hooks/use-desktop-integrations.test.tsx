@@ -334,6 +334,11 @@ describe('useDesktopIntegrations', () => {
         window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'delegate-child')
       })
 
+      // The per-test reset leaves the URL alone, and later restore tests read the live hash.
+      afterEach(() => {
+        window.history.replaceState(null, '', '/')
+      })
+
       it('restores the resolved parent when nothing happened on `/` meanwhile', async () => {
         const settleLookup = deferLookup()
 
@@ -368,6 +373,18 @@ describe('useDesktopIntegrations', () => {
           routedSessionId: 'other-session',
           sessions
         })
+        await settleLookup()
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('does not hijack a route a direct hash write opened before the route effect ran', async () => {
+        const settleLookup = deferLookup()
+
+        render({ creatingSessionRef: { current: false }, profileReady: true, sessions })
+        // Tour steps and settings deep links assign location.hash; HashRouter re-renders this
+        // hook only on the next event, so the lookup can settle while the props still say `/`.
+        window.location.hash = '#/other-session'
         await settleLookup()
 
         expect(navigate).not.toHaveBeenCalled()

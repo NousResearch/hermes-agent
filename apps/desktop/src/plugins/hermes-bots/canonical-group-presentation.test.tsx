@@ -1,6 +1,6 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ComponentProps, ReactNode } from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@hermes/plugin-sdk', async () => {
   const { Streamdown } = await import('streamdown')
@@ -11,7 +11,10 @@ vi.mock('@hermes/plugin-sdk', async () => {
   const MessageTextContent = ({ media = true, previewOnly = false, text }: { media?: boolean; previewOnly?: boolean; text: string }) =>
     <div data-media={String(media)} data-preview-only={String(previewOnly)} data-testid="message-text"><Streamdown>{text}</Streamdown></div>
 
-  return { ...await (await import('./group-test-utils')).pluginSdkMock({}), MessageTextContent, Streamdown, relativeTime, useI18n: () => ({ locale: 'en', t: en }),
+  // The real one-to-one tool rows, so a group reply's tool record renders as a chat's would.
+  const { ToolRecordRows } = await import('@/components/assistant-ui/tool/record-rows')
+
+  return { ...await (await import('./group-test-utils')).pluginSdkMock({}), MessageTextContent, Streamdown, ToolRecordRows, relativeTime, useI18n: () => ({ locale: 'en', t: en }),
     Button: (props: ComponentProps<'button'>) => <button {...props} />,
     Codicon: () => <span />, Tip: ({ children }: { children: ReactNode }) => <>{children}</> }
 })
@@ -20,6 +23,10 @@ vi.mock('./canonical-group-labels', async () => {
 
   return { useCanonicalGroupLabels: () => ({ ...CANONICAL_GROUP_LOCALES.en, download: 'Download' }) }
 })
+
+import { stubThreadEnvironment, stubThreadViewportSize } from '@/components/assistant-ui/test-utils'
+import { setInterfaceMode } from '@/store/interface-mode'
+import { $portalShell, $shellChoice } from '@/store/shell-variant'
 
 import { CanonicalGroupHistory } from './canonical-group-history'
 import type { CanonicalGroupEvent } from './canonical-group-history'
@@ -164,4 +171,57 @@ it('aligns user bubbles right (with composer-human-message) and bots left with a
   expect(botRow.querySelector('[data-avatar="ops:28"]')).not.toBeNull()
   expect(botRow.textContent).toContain('Ops Bot')
   expect(botRow.textContent).toContain('@ops')
+})
+
+describe('a reply\'s tool record', () => {
+  const reply = { seq: 2, event_id: 'dmessage:1', room_id: 'room-one', kind: 'message.member', actor: { kind: 'member', id: 'reviewer' },
+    created_at: 1792152001, payload: { text: 'Checked the notes.' } }
+
+  // Exactly what the gateway publishes: which tools ran, the outcome and the duration, nothing argument-derived.
+  const record = { seq: 3, event_id: 'dtools:1', kind: 'turn.tools', actor: { kind: 'gateway', id: 'owner' }, created_at: 1792152001,
+    payload: { message_event_id: 'dmessage:1', member_id: 'reviewer', tools: [
+      { name: 'read_file', status: 'ok', duration_s: 0.4 },
+      { name: 'web_search', status: 'error', duration_s: 1.2 }] } }
+
+  const members = [{ member_id: 'reviewer', profile: 'reviewer', handle: 'review', display_name: 'Code Reviewer' }]
+  const toolRows = (container: HTMLElement) => [...container.querySelectorAll('[data-room-message] [data-tool-row]')]
+
+  beforeAll(() => { stubThreadEnvironment(); stubThreadViewportSize() })
+  afterEach(() => { setInterfaceMode('advanced'); $shellChoice.set(null) })
+
+  it('shows each tool the member ran under its reply in the redesigned shell\'s Advanced mode', () => {
+    $shellChoice.set(true)
+    setInterfaceMode('advanced')
+    const { container } = render(<CanonicalGroupHistory binding={binding} events={[reply, record]} members={members} />)
+    const message = container.querySelector('[data-room-message]')!
+
+    // The chat's own run summary, collapsed as in a one-to-one chat; opening it lists every call.
+    const summary = screen.getByRole('button', { name: /Explored 1 file, searched 1 query, 1 tool call failed/ })
+    expect(message.contains(summary)).toBe(true)
+    fireEvent.click(summary)
+    expect(toolRows(container)).toHaveLength(2)
+    expect(message.textContent).toContain('Checked the notes.')
+    // The record is its reply's detail, never a row of its own.
+    expect(container.querySelectorAll('[data-room-message]')).toHaveLength(1)
+  })
+
+  it('keeps a log without records, Simple mode and the classic shell exactly as before', () => {
+    $shellChoice.set(true)
+    setInterfaceMode('advanced')
+    const plain = render(<CanonicalGroupHistory binding={binding} events={[reply]} members={members} />)
+    const html = plain.container.innerHTML
+    expect(toolRows(plain.container)).toHaveLength(0)
+    plain.unmount()
+
+    setInterfaceMode('simple')
+    const simple = render(<CanonicalGroupHistory binding={binding} events={[reply, record]} members={members} />)
+    expect(simple.container.innerHTML).toBe(html)
+    simple.unmount()
+
+    $shellChoice.set(false)
+    setInterfaceMode('advanced')
+    expect($portalShell.get()).toBe(false)
+    const classic = render(<CanonicalGroupHistory binding={binding} events={[reply, record]} members={members} />)
+    expect(classic.container.innerHTML).toBe(html)
+  })
 })

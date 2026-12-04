@@ -111,6 +111,25 @@ describe('item index', () => {
     expect(getSessionMessages).not.toHaveBeenCalled()
   })
 
+  it('lists a file the agent made once, however many chats and spellings name it (#164214)', async () => {
+    getSessionMessages.mockImplementation(async (id: string) => ({
+      session_id: id,
+      messages: [
+        {
+          role: 'tool',
+          tool_name: 'write_file',
+          timestamp: id === 'made' ? 500 : 600,
+          content: JSON.stringify({ files_modified: [id === 'made' ? '/work/poem.md' : '/work/drafts/../poem.md'] })
+        },
+        { role: 'assistant', timestamp: 700, content: 'Saved it to /work//poem.md' }
+      ]
+    }))
+    serveList([row('made'), row('again')])
+    await refreshItemIndex()
+
+    expect(values()).toEqual([expect.stringMatching(/^\/work\/.*poem\.md$/)])
+  })
+
   it('drops a deleted chat, and another window cannot write it back', async () => {
     serveList([row('keep'), row('gone')])
     await refreshItemIndex()

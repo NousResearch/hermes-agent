@@ -63,6 +63,12 @@ const PRODUCER_TOOL_ARTIFACT_KEY_RE =
 
 const SCREENSHOT_PATH_RE = /Screenshot path:\s*([^\r\n<>]+)/gi
 
+// A bare path in prose or shell output is something the agent made only when its line says so before
+// it ("Saved to /x/report.pdf", "wrote: /x/a.png"). Paths it read, listed, grepped or appended to are
+// working files, not results for the user (#164214).
+const CREATION_CUE_RE =
+  /\b(?:creat(?:e|ed|es|ing)|wr(?:ote|itten)|sav(?:e|ed|es|ing)|generat(?:e|ed|es|ing)|export(?:ed|s|ing)?|render(?:ed|s|ing)?|produc(?:e|ed|es|ing)|output)\b/i
+
 // A pushValue callback plus whether the value is an explicit delivery the
 // author asserted as an artifact (a raw `MEDIA:` tag), as opposed to a path
 // scraped heuristically out of prose or a tool payload.
@@ -339,13 +345,14 @@ function collectStringValues(
   }
 }
 
-function collectArtifactsFromText(text: string, pushValue: PushValue): void {
-  collectMediaValues(text, pushValue)
+/** Whether the line holding `text[index]` announces a creation before that point. */
+function createdAt(text: string, index: number): boolean {
+  return CREATION_CUE_RE.test(text.slice(text.lastIndexOf('\n', index - 1) + 1, index))
+}
 
-  for (const match of text.matchAll(MARKDOWN_IMAGE_RE)) {
-    pushValue(match[2] || '')
-  }
-
+/** Markdown links to a file or web page. A `#media:` link or a web URL is a delivery; a plain local
+ *  path counts only as `collectArtifactsFromText` counts a bare one. */
+function collectMarkdownLinks(text: string, pushValue: PushValue, produced: boolean): void {
   for (const match of text.matchAll(MARKDOWN_LINK_RE)) {
     const start = match.index ?? 0
 
@@ -353,12 +360,27 @@ function collectArtifactsFromText(text: string, pushValue: PushValue): void {
       continue
     }
 
-    const value = decodeMediaHrefValue(match[2] || '')
+    const href = match[2] || ''
+    const value = decodeMediaHrefValue(href)
+    const delivered = value !== href || /^https?:\/\//i.test(value)
 
-    if (looksLikeArtifact(value)) {
+    if (looksLikeArtifact(value) && (delivered || produced || createdAt(text, start))) {
       pushValue(value)
     }
   }
+}
+
+/** `produced`: the text is a producer tool's own report, so every path in it is that tool's output.
+ *  Elsewhere a bare local path or a markdown link to one counts only when `createdAt` says it was made;
+ *  MEDIA tags, `#media:` links, embedded images and web links stay as they are. */
+function collectArtifactsFromText(text: string, pushValue: PushValue, produced = false): void {
+  collectMediaValues(text, pushValue)
+
+  for (const match of text.matchAll(MARKDOWN_IMAGE_RE)) {
+    pushValue(match[2] || '')
+  }
+
+  collectMarkdownLinks(text, pushValue, produced)
 
   for (const match of text.matchAll(URL_RE)) {
     const value = match[0] || ''
@@ -368,12 +390,12 @@ function collectArtifactsFromText(text: string, pushValue: PushValue): void {
     }
   }
 
-  for (const match of text.matchAll(PATH_RE)) {
-    pushValue(match[2] || '')
-  }
-
-  for (const match of text.matchAll(WINDOWS_PATH_RE)) {
-    pushValue(match[2] || '')
+  for (const re of [PATH_RE, WINDOWS_PATH_RE]) {
+    for (const match of text.matchAll(re)) {
+      if (produced || createdAt(text, match.index ?? 0)) {
+        pushValue(match[2] || '')
+      }
+    }
   }
 }
 
@@ -440,7 +462,7 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
   const terminalTool = isTerminalTool(name)
 
   if (text && (producerTool || terminalTool)) {
-    collectArtifactsFromText(text, pushValue)
+    collectArtifactsFromText(text, pushValue, producerTool)
   }
 
   if (name === 'browser_vision' && text) {
@@ -484,8 +506,14 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
         // then resolves existence through the media ladder
         // (`artifactImageSrc` → `resolveMediaDisplaySrc`), so a candidate
         // whose file no longer exists is resolved to its fallback rather
-        // than surfaced as a broken artifact.
-        if (value) {
+        // than surfaced as a broken artifact. A bare path in it counts only
+        // where its line says it was made (`createdAt`); a result field that
+        // is one path (`path`) is the command's own report of its output.
+        const single = normalizeValue(value)
+
+        if (segments.at(-1)?.toLowerCase() === 'path' && isArtifactFilePath(single)) {
+          pushValue(single)
+        } else if (value) {
           collectArtifactsFromText(value, pushValue)
         }
 
@@ -501,6 +529,43 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
       }
     })
   }
+}
+
+/** The file a record names, whatever its spelling: `file://` URLs, doubled slashes and `.`/`..`
+ *  segments resolve, and Windows paths compare without case or slash direction. Web links and
+ *  unresolvable (`~`, relative) paths stay as written. The Library lists one row per identity. */
+export function artifactIdentity(value: string): string {
+  let path = value
+
+  if (/^file:\/\//i.test(path)) {
+    try {
+      path = decodeURIComponent(new URL(path).pathname).replace(/^\/([A-Za-z]:\/)/, '$1')
+    } catch {
+      return value
+    }
+  }
+
+  const windows = isWindowsPath(path)
+
+  if (!windows && !path.startsWith('/')) {
+    return path
+  }
+
+  const [root = '', ...rest] = (windows ? path.replace(/\\/g, '/') : path).split('/')
+  const parts: string[] = []
+
+  for (const part of rest) {
+    if (part === '..') {
+      parts.pop()
+    } else if (part && part !== '.') {
+      parts.push(part)
+    }
+  }
+
+  // A UNC share (`\\host\share`) keeps its leading double slash.
+  const resolved = `${path.startsWith('\\\\') ? '/' : ''}${root}/${parts.join('/')}`
+
+  return windows ? resolved.toLowerCase() : resolved
 }
 
 export function collectArtifactsForSession(session: SessionInfo, messages: SessionMessage[]): ArtifactRecord[] {
@@ -519,7 +584,7 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
         return
       }
 
-      const key = `${session.id}:${value}`
+      const key = `${session.id}:${artifactIdentity(value)}`
 
       if (found.has(key)) {
         return

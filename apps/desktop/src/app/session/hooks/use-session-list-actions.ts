@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 
+import { ambientOwnerConnectionId } from '@/api/client'
 import { getApiRequestConnection, listAllProfileSessions, listSidebarSessions, type SessionInfo } from '@/hermes'
 import { sameCronSignature } from '@/lib/session-signatures'
 import {
@@ -23,7 +24,6 @@ import {
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
 import {
-  $connection,
   $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
@@ -144,17 +144,21 @@ function dropRemovalRaced(sessions: SessionInfo[], snapshot: SessionTombstoneGen
 // in-flight first turns (message_count 0), pinned rows aged off the page, the
 // actively-viewed chat (its "working" flag clears a beat before the aggregator
 // sees the persisted row), and sessions whose turn just settled (same race, but
-// for a chat the user has already navigated away from). Pass `scope` to only
+// for a chat the user has already navigated away from). `listProfile` is the
+// profile the page lists ('all' = the unified view). Pass `scope` to only
 // keep the active row when it belongs to the profile being paged.
-function sessionsToKeep(scope?: string): Set<string> {
+function sessionsToKeep(listProfile: string, scope?: string): Set<string> {
   // A gateway PICK is a live activation: the outgoing backend keeps its socket
   // and its turns stay busy in the mirror (the fleet rail reports them there).
-  // This page belongs to the ACTIVE backend, so a row that is busy on another
-  // one is not "live, not listed yet" — it is that backend's conversation.
-  // Keeping it paints it into this sidebar as if it lived here; the turn
-  // itself is untouched either way, only the row is dropped. The same goes
-  // for a turn there that finished a beat before this page landed.
-  const foreign = new Set(sessionIdsOutsideSource($connection.get()?.connectionId))
+  // A scoped page belongs to the backend it was fetched from, so a row that is
+  // busy on another one is not "live, not listed yet" — it is that backend's
+  // conversation. Keeping it paints it into this sidebar as if it lived here;
+  // the turn itself is untouched either way, only the row is dropped. The same
+  // goes for a turn there that finished a beat before this page landed. The
+  // unified view lists every connected gateway's chats, so there every live
+  // row is this list's own. The source is the fetch's own request scope
+  // (`'local'` for the local pool), which switches ahead of `$connection`.
+  const foreign = new Set(listProfile === 'all' ? [] : sessionIdsOutsideSource(ambientOwnerConnectionId()))
   const local = (id: string) => !foreign.has(id)
 
   const keep = new Set<string>([
@@ -447,7 +451,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         ...mergeSessionPage(
           prev.filter(inPlatform),
           carryForwardFailedProfileSessions(prev.filter(inPlatform), incoming, result.errors),
-          sessionsToKeep()
+          sessionsToKeep(displayProfile)
         )
       ])
 
@@ -624,7 +628,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             // (a stale previous slice can still hold the doomed row through
             // the keep set once the tombstone prune has cleared membership).
             const next = keepLandedPortalMemberships(
-              dropRemovalRaced(mergeSessionPage(previous, incoming, sessionsToKeep()), removalSnapshot),
+              dropRemovalRaced(mergeSessionPage(previous, incoming, sessionsToKeep(sessionProfile)), removalSnapshot),
               membershipEpoch
             )
 

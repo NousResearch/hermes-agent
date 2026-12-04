@@ -363,6 +363,12 @@ The data-migration chain stamps `schema_version` once, at its end, and not at al
 
 Declarative column adds use `ALTER TABLE ADD COLUMN` wrapped in try/except to handle the column-already-exists case (idempotent).
 
+### A `messages` table without the key on `id`
+
+A store created before `messages.id INTEGER PRIMARY KEY AUTOINCREMENT` was declared, or left by JSONL→SQLite conversion tooling (`id TEXT`), keeps a keyless column: `CREATE TABLE IF NOT EXISTS` and `ADD COLUMN` never re-declare one, and SQLite cannot ALTER a primary key. `_INSERT_MESSAGE_SQL` binds no `id` (the key's rowid alias assigns one), so every row appended on such a store was stored with a NULL `id`, and each read that names rows by id raised `int() argument must be ... not 'NoneType'`; a compaction commit that raises discards the summary the provider had already paid for (#143402).
+
+The next writable open rebuilds the table (`heal_messages_id_pk`). It is detected from `PRAGMA table_info`, like the other primary-key repairs, so it needs no `schema_version` bump. It is SQLite's table-rebuild procedure in one write transaction: every row keeps its number (a stored id keeps its value and the row's number follows it), both search indexes are regenerated from the rebuilt table, and the table's indexes and triggers are re-created as they were. A peer process opening the same store meanwhile is kept out by the write lock (its open's lock-patience loop retries it) and then finds the key already there; a rebuild cut short rolls back whole. It renews the startup watchdog's lease while it runs, so a long rebuild on a large store is not mistaken for a hung start. The open holds the write lock for its duration (about 12 s on a 19,730-row, 508 MB store). A table the rebuild cannot copy (an id that is no integer) is left as it is and the open proceeds on it. Downgrading to a release without the rebuild is unsupported.
+
 
 ## Write Contention Handling
 

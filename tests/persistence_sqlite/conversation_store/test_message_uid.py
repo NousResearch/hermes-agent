@@ -141,10 +141,11 @@ class TestMintAndRestore:
         assert done == "1"
 
     def test_a_jsonl_converted_store_with_text_ids_opens_and_backfills(self, tmp_path, monkeypatch):
-        """``_reconcile_columns`` adds the declared columns but never rebuilds the key, so a converted store
-        keeps ``id TEXT`` with no PRIMARY KEY: ``MAX(id)`` is a str and an ``id`` range compares as text.
-        The walk keys on rowid, so the open does not raise and every row is minted, whatever its id sorts
-        like (#141467)."""
+        """A converted store opens on ``id TEXT`` with no PRIMARY KEY (``_reconcile_columns`` adds columns,
+        never rebuilds the key): ``MAX(id)`` is a str and an ``id`` range compares as text, so the walk
+        keys on rowid (#141467). The open first rebuilds the table into the declared key (#143402): each
+        stored id keeps its value as an integer, the row's number follows it, and the walk, started over
+        because those numbers moved, still mints every row."""
         import sqlite3
 
         from persistence.sqlite import _schema
@@ -160,7 +161,7 @@ class TestMintAndRestore:
             done = handle.get_meta("message_uid_backfill")
         finally:
             handle.close()
-        assert [r[0] for r in rows] == ["11022", "11023", "5078"]
+        assert [r[0] for r in rows] == [5078, 11022, 11023]
         assert all(UID_RE.match(u) for _, u in rows) and len({u for _, u in rows}) == 3
         assert done == "1"
 

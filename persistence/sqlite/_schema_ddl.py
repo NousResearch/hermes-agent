@@ -16,6 +16,11 @@ def _sql_literal(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
+def _q(ident: str) -> str:
+    """Double-quote an SQL identifier."""
+    return '"' + ident.replace('"', '""') + '"'
+
+
 # ``display_metadata = <this>`` merges a JSON object parameter into the column (its keys win, a null value
 # removes a key): a row-addressed rewrite must not wipe a key another writer added meanwhile (a reaction).
 _MERGE_DISPLAY_META = "json_patch(CASE WHEN json_valid(display_metadata) THEN display_metadata ELSE '{}' END, COALESCE(?, '{}'))"
@@ -907,6 +912,10 @@ FTS_STALE_KEY = "fts_stale"
 
 # Durable diagnostic for stale FTS recovery blocked across process restarts.
 FTS_REBUILD_DEFERRAL_KEY = "fts_rebuild_deferral"
+
+# The message_uid backfill: "1" once every legacy row is minted; the cursor is the highest rowid it has walked.
+MESSAGE_UID_BACKFILL_DONE = "message_uid_backfill"
+MESSAGE_UID_BACKFILL_CURSOR = "message_uid_backfill_id"
 
 
 # ── Legacy (v22 / inline-content) FTS DDL ──────────────────────────────

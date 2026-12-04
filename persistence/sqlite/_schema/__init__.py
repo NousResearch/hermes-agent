@@ -1,5 +1,7 @@
 """The SQLite backend's state.db schema: ``_init_schema``, column reconciliation, the data-migration ladder
-and the FTS setup the open and write paths run, over the DDL in ``_schema_ddl``.
+and the FTS setup the open and write paths run, over the DDL in ``_schema_ddl``. ``fts_tables`` holds the search-index
+tables' lowest-level operations (which this runtime can serve, how each is regenerated from ``messages``) and
+``messages_pk`` the rebuild that gives ``messages`` its declared key.
 
 The functions that touch the store take its holder first (``holder``), which provides the connection, the
 write lock and the ``state_meta`` accessors they call.
@@ -32,17 +34,24 @@ from persistence.sqlite._state.common import (
 from persistence.sqlite._state.holders import _read_proc_argv
 from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
-from ._schema_ddl import (
+from .._schema_ddl import (
     DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
+    MESSAGE_UID_BACKFILL_CURSOR as _MESSAGE_UID_BACKFILL_CURSOR,
+    MESSAGE_UID_BACKFILL_DONE as _MESSAGE_UID_BACKFILL_DONE,
     FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
     SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _non_continuation_child_sql, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
     SESSIONS_LIST_REVISION_SQL,
-    _ephemeral_child_sql, _sql_json_extract, base_index_recognised, base_source_view_is_stale,
+    _ephemeral_child_sql, _q, _sql_json_extract, base_index_recognised, base_source_view_is_stale,
     fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
 )
+from .fts_tables import (
+    _CLEAR_REBUILD_MARKERS_SQL, _db_has_legacy_inline_fts, _fts_table_probe, _is_fts5_unavailable_error,
+    _is_trigram_unavailable_error, _rebuild_fts_indexes, _warn_fts5_unavailable, _warn_trigram_unavailable,
+)
+from .messages_pk import heal_messages_id_pk
 
 if TYPE_CHECKING:
-    from ._holder import StoreHolder
+    from .._holder import StoreHolder
 
 try:  # Hard dependency, but tolerate scaffold-phase imports before pip install.
     import psutil
@@ -98,8 +107,6 @@ _FTS_HOLDER_FUTILE_SECONDS = 1800.0
 _FTS_STALE_RETRY_SECONDS = 60.0
 _FTS_STALE_RETRY_MAX_SECONDS = 3600.0
 # message_uid legacy backfill: rows per UPDATE (short write-lock holds) and the extra time one open may spend.
-_MESSAGE_UID_BACKFILL_DONE = "message_uid_backfill"
-_MESSAGE_UID_BACKFILL_CURSOR = "message_uid_backfill_id"
 _MESSAGE_UID_BACKFILL_CHUNK = 2000
 _MESSAGE_UID_BACKFILL_BUDGET_S = 1.0
 
@@ -119,9 +126,6 @@ _FTS_BASE_TRIGGERS = tuple(n for n in _FTS_TRIGGERS if n not in _FTS_TRIGRAM_TRI
 
 # (base DDL, trigram DDL) keyed by "legacy inline layout?" — v23 external-content vs pre-v23 inline.
 _FTS_DDL = {False: (FTS_SQL, FTS_TRIGRAM_SQL), True: (LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL)}
-_LEGACY_INLINE_CONCAT_SQL = (
-    "COALESCE(content, '') || ' ' || COALESCE(tool_name, '') || ' ' || COALESCE(tool_calls, '') "
-)
 _SESSION_MODEL_USAGE_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_session_model_usage_session ON session_model_usage(session_id)",
     "CREATE INDEX IF NOT EXISTS idx_session_model_usage_model ON session_model_usage(model)",
@@ -192,7 +196,6 @@ _STALE_KEY_UPSERT_SQL = (
 _STATE_META_UPSERT_SQL = (
     "INSERT INTO state_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
 )
-_CLEAR_REBUILD_MARKERS_SQL = "DELETE FROM state_meta WHERE key IN ('fts_rebuild_high_water', 'fts_rebuild_progress')"
 # FTS_STORAGE_VERSION < 3 truncated tool rows only above a moving state_meta mark; the aligned
 # projection truncates by role alone, so the retired marker is dropped with the realign.
 _DROP_RETIRED_TOOL_HIGH_WATER_SQL = "DELETE FROM state_meta WHERE key = 'fts_tool_full_content_high_water'"
@@ -210,11 +213,6 @@ def _legacy_inline_reinsert_sql(table: str, indent: int, *, delete_first: bool =
         f"{pad}       COALESCE(tool_calls, '')\n"
         f"{pad}FROM messages;\n{pad[:-4]}"
     )
-
-
-def _q(ident: str) -> str:
-    """Double-quote an SQL identifier."""
-    return '"' + ident.replace('"', '""') + '"'
 
 
 def schema_read_probe_statements(home: Path) -> tuple:
@@ -518,54 +516,6 @@ def _migrate_trigram_cron_exclusion(holder: StoreHolder, cursor: sqlite3.Cursor)
         lambda: cursor.execute("INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('rebuild')"),
     )
     return True
-
-
-def _rebuild_fts_indexes(cursor: sqlite3.Cursor, *, legacy: bool = False, include_trigram: bool = True) -> None:
-    """v23+ external-content 'rebuild'. It indexes EVERY row, so the deferred-backfill
-    markers are cleared or the worker would re-insert covered rows (duplicates).
-    ``legacy`` (pre-v23 inline layout) has no external-content 'rebuild' source, so it
-    DELETEs + reinserts the concatenated content the legacy triggers produced."""
-    tables = ("messages_fts", "messages_fts_trigram") if include_trigram else ("messages_fts",)
-    for tbl in tables:
-        if legacy:
-            cursor.execute(f"DELETE FROM {tbl}")
-            cursor.execute(f"INSERT INTO {tbl}(rowid, content) SELECT id, {_LEGACY_INLINE_CONCAT_SQL}FROM messages")
-        else:
-            cursor.execute(f"INSERT INTO {tbl}({tbl}) VALUES('rebuild')")
-    if not legacy:
-        cursor.execute(_CLEAR_REBUILD_MARKERS_SQL)
-
-
-def _fts_table_probe(holder: StoreHolder, cursor: sqlite3.Cursor, table_name: str) -> Optional[bool]:
-    """True = queryable, False = absent, None = FTS module/tokenizer missing or content
-    undecodable (index degraded, store accessible). Invalid UTF-8 surfaces as a bare
-    UnicodeDecodeError on some builds and OperationalError("Could not decode to UTF-8")
-    on others; both are caught so the probe never raises into init/recovery flows.
-    Anything else (malformed schema, corrupt vtable) re-raises."""
-    try:
-        cursor.execute(f"SELECT * FROM {table_name} LIMIT 0")
-        return True
-    except UnicodeDecodeError as exc:
-        decode_exc = exc
-    except sqlite3.OperationalError as exc:
-        if _is_fts5_unavailable_error(exc):
-            # A missing trigram tokenizer only affects trigram search; only a missing
-            # FTS5 module disables FTS entirely.
-            if _is_trigram_unavailable_error(exc):
-                _warn_trigram_unavailable(holder, exc)
-            else:
-                _warn_fts5_unavailable(holder, exc)
-            return None
-        if "no such table" in str(exc).lower():
-            return False
-        if "decode to utf-8" not in str(exc).lower():
-            raise
-        decode_exc = exc
-    logger.warning(
-        "%s probe encountered invalid UTF-8 in FTS content; "
-        "search may return incomplete results until FTS is rebuilt: %s", table_name, decode_exc,
-    )
-    return None
 
 
 # ── Stale-FTS recovery ─────────────────────────────────────────────────
@@ -1139,6 +1089,10 @@ def _init_schema(holder: StoreHolder):
         # Existing FTS triggers would still fire though this runtime cannot read their
         # targets. Drop only the triggers; a future FTS5 runtime recreates them.
         _drop_fts_triggers(cursor)
+    # Last of the table-shape repairs, and before anything names a row by messages.id: the search triggers a stale
+    # or FTS5-less runtime just dropped are not re-created (the FTS setup below restores what it can serve), and the
+    # search views and triggers the rebuild leaves behind read a keyed table.
+    heal_messages_id_pk(holder, cursor)
 
     row = cursor.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
     if row is None:
@@ -1346,9 +1300,11 @@ def _advance_message_uid_backfill(holder: StoreHolder, cursor: sqlite3.Cursor) -
     simply has no uid, which every reader already treats as "no identity yet".
 
     The walk is keyed on ``rowid``, not ``id``: on the declared table ``id INTEGER PRIMARY KEY`` is the
-    rowid alias (same plan), but a store converted from JSONL still carries ``id TEXT`` with no PRIMARY
-    KEY (``_reconcile_columns`` adds columns, never rebuilds the key), where ``MAX(id)`` is a str and an
-    ``id`` range compares lexicographically (#141467)."""
+    rowid alias (same plan), but a store converted from JSONL opens on ``id TEXT`` with no PRIMARY KEY
+    (``_reconcile_columns`` adds columns, never rebuilds the key), where ``MAX(id)`` is a str and an
+    ``id`` range compares lexicographically (#141467). The keyless table is rebuilt into the declared key
+    earlier in the same open (#143402), which moves rows whose rowid then follows a stored id, so that
+    rebuild starts an unfinished walk over."""
     if _meta_row(cursor, _MESSAGE_UID_BACKFILL_DONE) is not None:
         return
     row = _meta_row(cursor, _MESSAGE_UID_BACKFILL_CURSOR)
@@ -1572,34 +1528,6 @@ def _backfill_gateway_metadata_from_sessions_json(holder: StoreHolder, cursor: s
         )
 
 
-def _is_fts5_unavailable_error(exc: sqlite3.OperationalError) -> bool:
-    """No FTS5 module, or an optional tokenizer missing (same capability-error shape)."""
-    err = str(exc).lower()
-    return ("no such module" in err and "fts5" in err) or _is_trigram_unavailable_error(exc)
-
-
-def _is_trigram_unavailable_error(exc: sqlite3.OperationalError) -> bool:
-    """Only the trigram tokenizer is missing (it needs SQLite >= 3.34): "this one index can't be served",
-    never "disable FTS"."""
-    return "no such tokenizer: trigram" in str(exc).lower()
-
-
-def _db_has_legacy_inline_fts(cursor: sqlite3.Cursor) -> bool:
-    """messages_fts exists in ANY pre-v23 shape: every legacy shape lacks
-    tool_name, so "stored CREATE lacks tool_name" catches them all. False when absent.
-
-    v23's messages_fts is external-content over THREE real columns (content, tool_name, tool_calls).
-    Every pre-v23 shape lacks the tool_name/tool_calls columns — whether the old inline single-column
-    form (v11..v22) or the even older external-content single-column form (v10-era, pre-#16751). We
-    therefore detect "needs optimize" as "the stored CREATE lacks the tool_name column", which is the
-    precise v23 marker and correctly catches BOTH legacy variants.
-    """
-    row = cursor.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'"
-    ).fetchone()
-    return row is not None and "tool_name" not in (row[0] or "")
-
-
 def _db_has_trigram_tool_calls_projection(cursor: sqlite3.Cursor) -> bool:
     """True when the trigram vtable still includes the tool_calls payload (FTS_STORAGE_VERSION 1)."""
     row = cursor.execute(
@@ -1611,35 +1539,6 @@ def _db_has_trigram_tool_calls_projection(cursor: sqlite3.Cursor) -> bool:
 def _db_needs_fts_storage_upgrade(cursor: sqlite3.Cursor) -> bool:
     """True when optimize-storage has layout work: a stored FTS vtable differs from what this code creates."""
     return bool(fts_layout_drift(cursor))
-
-
-def _warn_trigram_unavailable(holder: StoreHolder, exc: sqlite3.OperationalError) -> None:
-    """Log once that the trigram tokenizer is missing; base FTS5 stays enabled."""
-    if getattr(holder, "_trigram_unavailable_warned", False):  # attr is lazily created here
-        return
-    holder._trigram_unavailable_warned = True
-    logger.info(
-        "SQLite trigram tokenizer unavailable for %s "
-        "(requires SQLite >= 3.34, this build is %s); "
-        "CJK/substring search will fall back to LIKE: %s",
-        holder.db_path,
-        sqlite3.sqlite_version,
-        exc,
-    )
-
-
-def _warn_fts5_unavailable(holder: StoreHolder, exc: sqlite3.OperationalError) -> None:
-    holder._fts_enabled = False
-    if holder._fts_unavailable_warned:
-        return
-    holder._fts_unavailable_warned = True
-    logger.warning(
-        "SQLite FTS5 unavailable for %s; full-text session search "
-        "disabled. Run `hermes update` to rebuild the venv with a "
-        "current Python (managed uv guarantees FTS5). (underlying error: %s)",
-        holder.db_path,
-        exc,
-    )
 
 
 def _drop_fts_triggers(cursor: sqlite3.Cursor) -> None:
@@ -1910,7 +1809,7 @@ def _reap_inactive_orphan_desktop_holders(
     if not sys.platform.startswith("linux") or psutil is None:
         return []
     try:
-        from ._dashboard_procs import _is_ephemeral_port_zero_backend
+        from .._dashboard_procs import _is_ephemeral_port_zero_backend
     except Exception:  # health: allow BLE001 -- without the argv test the reaper signals nothing
         return []
     now = time.time()

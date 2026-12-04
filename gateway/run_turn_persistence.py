@@ -221,9 +221,15 @@ class GatewayTurnPersistenceMixin:
             await settle_local_reply_for_runner(self, agent_result, _intentional_silence)
             captured = execution_result.get()
             if captured is not None and isinstance(captured.get("result"), dict):
-                captured["result"].update(silenced=bool(_intentional_silence),
-                                          final_response='' if _intentional_silence else response,
-                                          pre_transform_response=None)
+                receipt = captured["result"]
+                receipt['silenced'] = bool(_intentional_silence)
+                if _intentional_silence:
+                    receipt.update(final_response='', pre_transform_response=None)
+                elif self._silence_allowed_for_source(
+                    _silence_source, _silence_kind, _silence_reply_expected, agent_result,
+                ):
+                    # Only eligible receipts drop a closing marker; keep their transform origin.
+                    receipt['final_response'] = strip_trailing_silence_marker(receipt.get('final_response'))
         return response, _intentional_silence, agent_messages
 
     # reasoning_style → (header catalog key, per-line quote prefix for blank / non-blank lines)

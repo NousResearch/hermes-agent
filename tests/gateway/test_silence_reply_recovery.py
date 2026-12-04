@@ -98,17 +98,21 @@ async def test_queued_first_response_keeps_one_local_disposition(case, tmp_path,
                               source=source, persist_user_display_kind=None if case == 'human' else 'internal_notification',
                               reply_expected=True if case == 'human' else None, _status_thread_metadata={},
                               event_message_id=None, inbound_message_id=None, run_generation=None)
-    raw = {'final_response': '[SILENT]', 'messages': [], 'api_calls': 1, 'completed': case not in ('partial', 'error')}
+    raw = {'final_response': '[SILENT]', 'messages': [], 'api_calls': 1,
+           'pre_transform_response': 'Original reply.', 'completed': case not in ('partial', 'error')}
     if case in ('partial', 'error'):
         raw[case] = True if case == 'partial' else 'fixture error'
     response = dict(raw)
     try:
         await runner._run_agent_deliver_first_response(context, object(), response, raw, None)
         assert raw['silenced'] is (case == 'silent')
-        assert '[SILENT]' not in raw['final_response']
         if case == 'silent':
             assert sent == [] and raw['final_response'] == ''
+            assert raw['pre_transform_response'] is None
         else:
+            # Non-silent receipts keep the raw CLI fields; only delivery gets fallback copy.
+            assert raw['final_response'] == '[SILENT]'
+            assert raw['pre_transform_response'] == 'Original reply.'
             assert sent and sent[0] and '[SILENT]' not in sent[0]
             if case == 'human':
                 assert 'needed a reply' in sent[0]

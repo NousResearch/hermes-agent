@@ -37,7 +37,14 @@ async def settle_queued_local_reply(runner, context, result, text, original, can
         text = _normalize_empty_agent_response(result, '', history_len=0)
     await settle_local_reply_for_runner(runner, result, silent)
     if isinstance(original, dict):
-        original.update(silenced=silent, final_response='' if silent else text, pre_transform_response=None)
+        original['silenced'] = silent
+        if silent:
+            original.update(final_response='', pre_transform_response=None)
+        elif runner._silence_allowed_for_source(
+            context.source, context.persist_user_display_kind, context.reply_expected, result,
+        ):
+            from gateway.response_filters import strip_trailing_silence_marker
+            original['final_response'] = strip_trailing_silence_marker(original.get('final_response'))
     return silent, text
 
 

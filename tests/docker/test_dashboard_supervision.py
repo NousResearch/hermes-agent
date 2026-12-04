@@ -72,9 +72,14 @@ def test_standalone_dashboard_refusal_exit_reaches_the_s6_slot(monkeypatch, caps
     assert _run_sh(FINISH, str(exit_info.value.code), "0", env={"HERMES_DASHBOARD": "1"}) == finish_rc
 
 
-def _slot_run(tmp_path, status_rc: int) -> tuple[int, int, list[str], str]:
+_SERVING = "⚠ install out of sync (pnpm: not installed or outdated)\nServing at http://127.0.0.1:9119"
+
+
+def _slot_run(tmp_path, status_rc: int, status_text: str = _SERVING,
+              answers: bool = True) -> tuple[int, int, list[str], str]:
     """The shipped run/finish scripts with the slot already decided ``webapp``, a stand-in ``hermes``
-    (``webapp --status`` exits *status_rc*), non-root, no s6 and no Python helper."""
+    (``webapp --status`` prints *status_text* and exits *status_rc*), non-root, no s6, and a stand-in
+    Python whose helper says the address *answers* HTTP (every other helper step fails)."""
     if shutil.which("sh") is None:
         pytest.skip("requires a POSIX sh to exercise the shipped s6 script")
     mark, trace = tmp_path / "serve", tmp_path / "trace"
@@ -82,15 +87,17 @@ def _slot_run(tmp_path, status_rc: int) -> tuple[int, int, list[str], str]:
     bins = tmp_path / "bin"
     bins.mkdir()
     for name, body in {"id": "echo 10000", "sleep": ":",
-                       "hermes": f'echo "$*" >> "$TRACE"; case "$1" in dashboard) exit 0;; esac; exit {status_rc}'}.items():
+                       "hermes": f'echo "$*" >> "$TRACE"; case "$1" in dashboard) exit 0;; esac; '
+                                 f'printf "%s\\n" "$STATUS_TEXT"; exit {status_rc}',
+                       "py": f'case " $* " in *" serving "*) exit {0 if answers else 1};; esac; exit 1'}.items():
         (bins / name).write_text("#!/bin/sh\n" + body + "\n")
         (bins / name).chmod(0o755)
     env = {"PATH": f"{bins}:/usr/bin:/bin", "TRACE": str(trace), "HOME": str(tmp_path),
-           "HERMES_DASHBOARD": "1"}
+           "HERMES_DASHBOARD": "1", "STATUS_TEXT": status_text}
 
     def run(name, *args):
         text = (FINISH.parent / name).read_text().replace("/opt/data", str(tmp_path)).replace(
-            "/run/hermes-dashboard/serve", str(mark)).replace("/opt/hermes/.venv/bin/python", "/bin/false")
+            "/run/hermes-dashboard/serve", str(mark)).replace("/opt/hermes/.venv/bin/python", str(bins / "py"))
         return subprocess.run(["sh", "-c", text, name, *args], env=env, capture_output=True, text=True,
                               timeout=30, check=False)
     ran = run("run")
@@ -109,6 +116,24 @@ def test_slot_falls_back_to_the_dashboard_when_the_webapp_never_serves(tmp_path)
     """The address is never left dark: no Webapp within the wait -> the old dashboard, and a crash of
     it keeps restarting (finish 0), with the reason on stderr."""
     rc, finish_rc, calls, err = _slot_run(tmp_path, status_rc=1)
+    assert any(c.startswith("dashboard ") for c in calls), calls
+    assert (rc, finish_rc) == (0, 0)
+    assert "starting `hermes dashboard` as before" in err
+    assert (tmp_path / "serve").read_text() == "dashboard\n"
+
+
+@pytest.mark.parametrize(
+    ("status_text", "answers"),
+    [("Unavailable: could not store the Webapp's browser credential in /opt/data/webapp/session-token "
+      "(Permission denied)", True),
+     (_SERVING, False)],
+    ids=["status-unavailable-exits-0", "serving-but-nothing-answers"],
+)
+def test_slot_parks_only_when_the_webapp_serves_the_address(tmp_path, status_text, answers):
+    """`hermes webapp --status` exits 0 for every state it reports; the slot must not take that as
+    serving. An unavailable Webapp, or a status that says serving while nothing answers at the
+    address, ends in the old dashboard like a gateway that never serves."""
+    rc, finish_rc, calls, err = _slot_run(tmp_path, status_rc=0, status_text=status_text, answers=answers)
     assert any(c.startswith("dashboard ") for c in calls), calls
     assert (rc, finish_rc) == (0, 0)
     assert "starting `hermes dashboard` as before" in err

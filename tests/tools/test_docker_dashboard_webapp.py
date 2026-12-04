@@ -216,3 +216,32 @@ def test_without_a_slot_start_the_state_is_untouched(helper, home):
     _state(home, gateway_state="running")
     helper.forget_slot_start(home)
     assert json.loads((home / "gateway_state.json").read_text()) == {"gateway_state": "running"}
+
+
+def test_serving_needs_an_answer_other_than_the_startup_503(helper):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    code = {"value": 503}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(code["value"])
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert helper.serving("127.0.0.1", port) is False  # gateway still starting
+        code["value"] = 401
+        assert helper.serving("0.0.0.0", port) is True  # a gated answer is an answer
+        code["value"] = 200
+        assert helper.serving("127.0.0.1", port) is True
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert helper.serving("127.0.0.1", port) is False  # nothing answers

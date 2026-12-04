@@ -22,7 +22,8 @@ Three steps, run by ``docker/dashboard-webapp-setup.sh`` from ``02-reconcile-pro
     ``webapp``, and record the outcome (``webapp`` or ``dashboard``) in *DECISION* for the slot.
 
 The slot itself (``docker/s6-rc.d/dashboard/run``) uses ``start-gateway`` (start the gateway's s6 slot
-without recording operator intent), ``port-free`` and ``remove`` when the Webapp never serves; setup
+without recording operator intent), ``serving`` (the address answers), and ``port-free`` and ``remove``
+when the Webapp never serves; setup
 runs ``forget`` first, so a gateway only the slot started does not boot once ``HERMES_DASHBOARD`` is gone.
 """
 from __future__ import annotations
@@ -226,6 +227,21 @@ def port_free(host: str, port: int) -> bool:
         return True
 
 
+def serving(host: str, port: int) -> bool:
+    """Whether the address answers HTTP, other than the gateway's 503 while it is still starting."""
+    import urllib.error
+    import urllib.request
+    dial = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+    url = f"http://{f'[{dial}]' if ':' in dial else dial}:{port}/api/status"
+    try:
+        with urllib.request.urlopen(url, timeout=5):
+            return True
+    except urllib.error.HTTPError as exc:
+        return exc.code != 503
+    except OSError:
+        return False
+
+
 def _checked(decision: dict) -> dict:
     """The plan's values again, as root: a plain host, a port, an http(s) URL with no spaces or quotes."""
     host, port, url = decision.get("host"), decision.get("port"), decision.get("public_url", "")
@@ -286,11 +302,13 @@ def main(argv: list[str]) -> int:
         return 0
     if len(argv) >= 3 and argv[0] == "port-free":
         return 0 if port_free(argv[1], int(argv[2])) else 1
+    if len(argv) >= 3 and argv[0] == "serving":
+        return 0 if serving(argv[1], int(argv[2])) else 1
     if len(argv) >= 3 and argv[0] == "apply":
         print(apply(Path(argv[1]), Path(argv[2]), sys.stdin.read()), file=sys.stderr)
         return 0
     print("usage: dashboard_webapp.py remove OVERLAY | plan OVERLAY | apply OVERLAY DECISION | forget HOME | "
-          "start-gateway HOME SERVICE | port-free HOST PORT", file=sys.stderr)
+          "start-gateway HOME SERVICE | port-free HOST PORT | serving HOST PORT", file=sys.stderr)
     return 2
 
 

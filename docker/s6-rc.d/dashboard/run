@@ -57,8 +57,16 @@ if [ "$(cat "$DECISION" 2>/dev/null)" = webapp ]; then
         2>/dev/null; then
         as_hermes "$PY" -I "$HELPER" start-gateway /opt/data "$GATEWAY_SLOT" || true
     fi
+    # Serving means the status says so AND the address answers (a 503 while
+    # the gateway starts is "not yet"): `webapp --status` exits 0 for every
+    # state it reports, including unavailable.
+    serving() {
+        status=$(as_hermes hermes webapp --status 2>&1) || return 1
+        printf '%s\n' "$status" | grep -q '^Serving at ' || return 1
+        "$PY" -I "$HELPER" serving "$dash_host" "$dash_port"
+    }
     tries=0
-    until status=$(as_hermes hermes webapp --status 2>&1) || [ "$tries" -ge 30 ]; do
+    until serving || [ "$tries" -ge 30 ]; do
         tries=$((tries + 1))
         sleep 2
     done

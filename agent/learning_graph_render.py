@@ -124,7 +124,8 @@ def rgb_to_hex(c: tuple) -> str:
 
 
 def mix_rgb(a: tuple, b: tuple, t: float) -> tuple[int, int, int]:
-    return tuple(round(_lerp(a[i], b[i], _clamp(t, 0.0, 1.0))) for i in range(3))  # type: ignore[return-value]
+    k = _clamp(t, 0.0, 1.0)
+    return (round(_lerp(a[0], b[0], k)), round(_lerp(a[1], b[1], k)), round(_lerp(a[2], b[2], k)))
 
 
 def _rgb_to_hsl(c: tuple) -> tuple[float, float, float]:
@@ -149,7 +150,8 @@ def _hsl_to_rgb(h: float, s: float, light: float) -> tuple[int, int, int]:
     hue = ((h % 360) + 360) % 360
     c = (1 - abs(2 * light - 1)) * s
     x, m = c * (1 - abs(((hue / 60) % 2) - 1)), light - c / 2
-    return tuple(round((v + m) * 255) for v in _HUE_SEXTANTS[min(int(hue // 60), 5)](c, x))  # type: ignore[return-value]
+    r, g, b = _HUE_SEXTANTS[min(int(hue // 60), 5)](c, x)
+    return (round((r + m) * 255), round((g + m) * 255), round((b + m) * 255))
 
 
 def derive_palette(primary_hex: str, *, dark: bool = True) -> dict[str, str]:

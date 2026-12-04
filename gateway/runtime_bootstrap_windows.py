@@ -52,7 +52,7 @@ def _sid_text(sid) -> str:
     if not convert(sid, ctypes.byref(text)):
         raise PermissionError('cannot encode bootstrap peer identity')
     try:
-        return text.value
+        return text.value or ''
     finally:
         _api(k, 'LocalFree', ctypes.c_void_p, [ctypes.c_void_p])(ctypes.cast(text, ctypes.c_void_p))
 

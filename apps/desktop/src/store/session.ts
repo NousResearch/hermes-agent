@@ -658,8 +658,7 @@ export function mergeSessionPage(
     JSON.stringify([session.connection_id?.trim() || 'local', profileKeyOf(session)])
   const identity = (session: SessionInfo) => `${ownerKeyOf(session)}::${session.id}`
 
-  const lineageIdentity = (session: SessionInfo) =>
-    `${ownerKeyOf(session)}::${session._lineage_root_id ?? session.id}`
+  const lineageIdentity = (session: SessionInfo) => `${ownerKeyOf(session)}::${session._lineage_root_id ?? session.id}`
 
   // Carry a known title onto a row that arrives title-less, so a freshly
   // submitted session (e.g. a branch draft) holds its placeholder instead of
@@ -766,7 +765,9 @@ export function mergeSessionPage(
       !session.hidden &&
       !tombstoned(session) &&
       !incomingIds.has(identity(session)) &&
-      !(session.connection_id?.trim() ? incomingUntaggedProfileIds.has(profileIdentity(session)) : incomingTaggedProfileIds.has(profileIdentity(session))) &&
+      !(session.connection_id?.trim()
+        ? incomingUntaggedProfileIds.has(profileIdentity(session))
+        : incomingTaggedProfileIds.has(profileIdentity(session))) &&
       !incomingLineageKeys.has(lineageIdentity(session)) &&
       !incomingLineageIdMembers.has(identity(session)) &&
       (keep.has(session.id) || (session._lineage_root_id != null && keep.has(session._lineage_root_id)))
@@ -1031,7 +1032,6 @@ export function messagingListServerForFetch(
     profile: profile && profile !== 'all' ? profile : null
   }
 }
-
 
 /** Keep a non-primary list's connection on messaging rows that arrived without
  *  one. Does not invent a profile and does not tag the primary pool — a bare

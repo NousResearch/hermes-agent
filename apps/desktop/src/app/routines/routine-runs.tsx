@@ -110,7 +110,9 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
           </tbody>
         </table>
       )}
-      {more && <MoreRuns loading={loadingMore} onReach={() => setLimit(current => Math.min(current + RUNS_BATCH, RUNS_CAP))} />}
+      {more && (
+        <MoreRuns loading={loadingMore} onReach={() => setLimit(current => Math.min(current + RUNS_BATCH, RUNS_CAP))} />
+      )}
       {!more && list.length >= RUNS_CAP && <p className="routines-runs-note">{copy.newestRuns(RUNS_CAP)}</p>}
     </section>
   )
@@ -180,7 +182,10 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
   const opens = isCronRunRow(run) && Boolean(onOpenSession)
   const failed = chip === 'failed' || chip === 'delivery' || chip === 'missed'
   // A run with no chat behind it says what went wrong in place.
-  const reason = failed && !opens ? plainRunError(outputRunStatus(run)?.reason ?? run.preview ?? '', copy, agentLabel(job.profile ?? '')) : ''
+  const reason =
+    failed && !opens
+      ? plainRunError(outputRunStatus(run)?.reason ?? run.preview ?? '', copy, agentLabel(job.profile ?? ''))
+      : ''
 
   const action = opens ? (
     <Button onClick={() => onOpenSession && openCronRun(run, onOpenSession)} size="sm" variant="secondary">

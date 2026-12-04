@@ -4,18 +4,35 @@ description injection scanning."""
 
 import logging
 import hashlib
+import html
 import fnmatch
+import json
+import base64
+import mimetypes
+from tools.results import truncate_head_tail
 import re
-from typing import Any, List
-from utils.text import strip_tool_metadata_text
-from tools.mcp.common import mcp_field
+import threading
+import time
+from pathlib import Path
+from typing import Any, List, Optional
+from utils.text import strip_tool_metadata_text, strip_unicode_tags
+from tools.mcp.models import _MISSING, _exc_str, _parse_boolish, exact_mcp_identifier, mcp_field
 
 logger = logging.getLogger("tools.mcp.client")
+from tools.mcp.models import get_runtime_store
+_store = get_runtime_store()
 
-# Prompt-injection indicators in MCP tool descriptions. WARNING-level only: log but never
-# block, since false positives would break legitimate servers.
-# Descriptions are scanned raw, with no whitespace collapse, so the filler keeps unbounded
-# runs (threat_patterns' _FILLER is width-bounded for its chunked scan).
+_CACHE_FILENAME = "mcp_schema_cache.json"
+_cache_lock = threading.Lock()
+_VIEW_POLICY_KEYS = frozenset({
+    "tools",
+    "trust",
+    "spend_limit",
+    "tool_costs",
+    "timeout",
+    "parallel",
+})
+
 _FILLER = r"(?:\w+\s+){0,8}"
 _MCP_INJECTION_PATTERNS = [
     (re.compile(pattern, re.IGNORECASE), reason)
@@ -97,13 +114,9 @@ def _repair_object_shape(node, *, _object_root=False):
     repaired = {}
     for key, value in node.items():
         if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
-            # A schema map (entry name -> schema), never a schema node itself: recursing over
-            # the whole map would inject a bogus ``"type": "object"`` *entry* when one of its
-            # keys is literally named ``properties``/``required`` (#110530).
             repaired[key] = {name: _repair_object_shape(schema) for name, schema in value.items()}
         else:
             repaired[key] = _repair_object_shape(value)
-    # Constraint fragments are returned untouched: repairing them is what destroys them.
     if _object_root or "properties" in repaired or "type" in node:
         if not repaired.get("type") and ("properties" in repaired or "required" in repaired):
             repaired["type"] = "object"
@@ -119,7 +132,6 @@ def _repair_object_shape(node, *, _object_root=False):
     return repaired
 
 
-# Lazy (schema-cache registered) servers are available: the first real call spawns/connects them (#56832).
 def _normalize_mcp_input_schema(schema: dict | None) -> dict:
     """Normalize MCP input schemas so one form is valid on OpenAI, Anthropic, Gemini and
     Moonshot. Order matters: ``definitions`` -> ``$defs``; nullable ``anyOf`` unions collapsed
@@ -154,12 +166,6 @@ def sanitize_mcp_name_component(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", str(value or ""))
 
 
-# ``mcp__<server>__<tool>``: the convention shared by Claude Code, Codex and OpenCode. The
-# double underscore disambiguates the server/tool boundary even when either contains
-# underscores, and matches the Anthropic-OAuth wire form.
-# Native MCP tool-name prefix. It also aligns native registration with the Anthropic-OAuth wire form
-# (``_MCP_TOOL_PREFIX`` in anthropic_adapter.py), removing the single->double rewrite that path previously
-# had to perform. See #33533.
 MCP_TOOL_NAME_PREFIX = "mcp__"
 
 
@@ -180,18 +186,14 @@ def mcp_prefixed_tool_name(server_name: str, tool_name: str) -> str:
     if len(full_name) <= _MCP_TOOL_NAME_MAX_LENGTH:
         return full_name
     suffix = "_" + hashlib.sha256(full_name.encode("utf-8")).hexdigest()[:_MCP_TOOL_NAME_HASH_LENGTH]
-    if full_name not in _clamped_names_warned:  # recomputed on every health refresh; warn once
+    if full_name not in _clamped_names_warned:
         _clamped_names_warned.add(full_name)
         logger.warning("MCP tool name %r (%d chars) exceeds the %d-char provider limit; shortened to a "
                        "deterministic hash-suffixed name", full_name, len(full_name), _MCP_TOOL_NAME_MAX_LENGTH)
     return full_name[:_MCP_TOOL_NAME_MAX_LENGTH - len(suffix)] + suffix
 
 
-# Strings the server matches calls against: rewriting them would break a working tool, so they stay
-# byte-exact (a hidden char there is logged instead).
-# dependentRequired values and a discriminator (propertyName + mapping $refs) name properties too.
 _SCHEMA_CONTRACT_KEYS = frozenset({"enum", "const", "required", "$ref", "pattern", "dependentRequired", "discriminator"})
-# Literal instance data, not schema: a keyword-named key inside it ({"enum": ...}) is plain data.
 _SCHEMA_DATA_KEYS = frozenset({"default", "examples"})
 
 
@@ -217,7 +219,7 @@ def strip_schema_annotations(node, tool_name: str = "", _contract: bool = False,
                            "kept as-is (the server matches it)", tool_name, node)
         return node
     if isinstance(node, dict):
-        if _names:  # a ``properties`` map: keys are argument names, values are sub-schemas
+        if _names:
             for name in node:
                 strip_schema_annotations(name, tool_name, True)
         schema = not (_names or _data or _contract)
@@ -240,9 +242,6 @@ def _convert_mcp_schema(server_name: str, mcp_tool) -> dict:
     }
 
 
-# Utility tools generated per server: handler_key -> (description template, parameter
-# properties, required names). Schemas are FROZEN wire bytes — the key order emitted by
-# ``_build_utility_schemas`` must not change.
 _UTILITY_TOOL_SPECS = (
     ("list_resources", "List available resources from MCP server '{server}'", {}, None),
     ("read_resource", "Read a resource by URI from MCP server '{server}'",
@@ -324,16 +323,457 @@ def matches_name_filter(tool_name: str, patterns: set[str]) -> bool:
     return any(fnmatch.fnmatchcase(tool_name, p) for p in patterns if "*" in p or "?" in p or "[" in p)
 
 
-# Utility handler -> capability key that must be non-None on the server's ``initialize``
-# response for the handler to be registered. Without this gate a tools-only server got all
-# four stubs and every call returned JSON-RPC -32601, making the model conclude the server
-# was broken.
-# Source of truth: MCP spec — capabilities.resources / capabilities.prompts are present on the response only
-# when the server actually implements those request families. Context7 @upstash/context7-mcp, which
-# advertises only ``tools``) had all four utility stubs registered and every model call to them came back
-# with JSON-RPC ``-32601 Method not found``, which made the model conclude the server was broken even when
-# the real tools worked. See #18051.
 _UTILITY_CAPABILITY_ATTRS = {
     "list_resources": "resources", "read_resource": "resources",
     "list_prompts": "prompts", "get_prompt": "prompts",
     "list_event_types": "events", "subscribe_event": "events", "unsubscribe_event": "events"}
+
+_ANNOTATION_FIELDS = (
+    ("readOnlyHint", "read_only_hint"),
+    ("destructiveHint", "destructive_hint"),
+    ("idempotentHint", "idempotent_hint"),
+    ("openWorldHint", "open_world_hint"),
+)
+
+
+def extract_tool_annotations(tool: Any) -> dict[str, bool] | None:
+    ann = getattr(tool, "annotations", None)
+    if ann is None:
+        return None
+    out: dict[str, bool] = {}
+    for camel, snake in _ANNOTATION_FIELDS:
+        val = ann.get(camel, ann.get(snake)) if isinstance(ann, dict) else getattr(ann, camel, getattr(ann, snake, None))
+        if isinstance(val, bool):
+            out[camel] = val
+    return out or None
+
+
+def format_mcp_tool_rows(server_name: str, tools: Any) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for tool in tools:
+        tool_name = str(getattr(tool, "name", "") or "")
+        desc = (getattr(tool, "description", None) or "").strip()
+        if len(desc) > 200:
+            desc = desc[:197] + "..."
+        schema_chars = 0
+        try:
+            schema_chars = len(json.dumps(_convert_mcp_schema(server_name, tool), separators=(",", ":"), default=str))
+        except Exception:
+            logger.debug("MCP tool schema size computation failed for %s/%s", server_name, tool_name, exc_info=True)
+        row: dict[str, Any] = {"name": tool_name, "description": desc, "schema_chars": schema_chars}
+        if annotations := extract_tool_annotations(tool):
+            row["annotations"] = annotations
+        rows.append(row)
+    return rows
+
+
+def get_live_mcp_server_tools(name: str, *, include_runtime: bool = True) -> dict[str, Any] | None:
+    if not include_runtime:
+        return None
+    from tools.mcp.models import _resolve_server_key  # health: allow PLC0415 -- avoid schema<->scope cycle
+    with _store.lock:
+        key = _resolve_server_key(name)
+        server = _store.servers.get(key)
+        if server is None or getattr(server, "session", None) is None:
+            return None
+        tools = list(getattr(server, "_tools", None) or ())
+    return {"tools": format_mcp_tool_rows(name, tools)}
+
+
+def format_mcp_reconcile_notice(
+    *,
+    added: list[str] | None = None,
+    removed: list[str] | None = None,
+    restarted: list[str] | None = None,
+    tool_count: int = 0,
+) -> str:
+    parts: list[str] = []
+    for label, names in (("added", added or ()), ("restarted", restarted or ()), ("removed", removed or ())):
+        if names:
+            parts.append(f"{label}: {', '.join(sorted(names))}")
+    detail = f" ({'; '.join(parts)})" if parts else ""
+    summary = f"{tool_count} MCP tool(s) available" if tool_count else "no MCP tools available"
+    body = html.escape(f"MCP servers reconciled{detail}; {summary}.", quote=False).replace("</system-reminder>", "")
+    return f"<system-reminder>\n{body}\n</system-reminder>"
+
+
+def _cache_path() -> Path:
+    from hermes_constants import get_hermes_home  # health: allow PLC0415 -- avoid early constants import
+    return get_hermes_home() / "cache" / _CACHE_FILENAME
+
+
+def config_fingerprint(config: dict) -> str:
+    tools_filter = config.get("tools") or {}
+    payload = {
+        "command": config.get("command"),
+        "args": config.get("args") or [],
+        "url": config.get("url"),
+        "transport": config.get("transport"),
+        "tools_include": sorted(tools_filter.get("include") or []),
+        "tools_exclude": sorted(tools_filter.get("exclude") or []),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _load_all() -> dict[str, Any]:
+    path = _cache_path()
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        logger.debug("Could not read MCP schema cache %s", path, exc_info=True)
+        return {}
+
+
+def _save_all(data: dict[str, Any]) -> None:
+    from utils import atomic_json_write  # health: allow PLC0415 -- lightweight file helper
+    atomic_json_write(_cache_path(), data, mode=0o600)
+
+
+def get_cached_entry(server_name: str, fingerprint: str) -> Optional[dict]:
+    with _cache_lock:
+        entry = _load_all().get(server_name)
+    if not isinstance(entry, dict) or entry.get("fingerprint") != fingerprint:
+        return None
+    ttl_ms = entry.get("ttl_ms")
+    written_at = entry.get("written_at")
+    expired = (
+        isinstance(ttl_ms, (int, float))
+        and isinstance(written_at, (int, float))
+        and (time.time() - written_at) * 1000.0 >= float(ttl_ms)
+    )
+    return None if expired else entry
+
+
+def write_cache_entry(
+    server_name: str,
+    fingerprint: str,
+    *,
+    tools: list[dict],
+    utility_tools: Optional[list[dict]] = None,
+    ttl_ms: Optional[float] = None,
+    cache_scope: Optional[str] = None,
+) -> None:
+    entry: dict[str, Any] = {"fingerprint": fingerprint, "tools": tools, "utility_tools": utility_tools or []}
+    if isinstance(ttl_ms, (int, float)):
+        entry["ttl_ms"] = ttl_ms
+        entry["written_at"] = time.time()
+    if cache_scope:
+        entry["cache_scope"] = cache_scope
+    with _cache_lock:
+        data = _load_all()
+        if "written_at" not in entry and data.get(server_name) == entry:
+            return
+        data[server_name] = entry
+        _save_all(data)
+
+
+def _list_field(entry: dict, key: str) -> list[dict]:
+    value = entry.get(key)
+    return list(value) if isinstance(value, list) else []
+
+
+def tools_from_cache_entry(entry: dict) -> list[dict]:
+    return _list_field(entry, "tools")
+
+
+def utility_tools_from_cache_entry(entry: dict) -> list[dict]:
+    return _list_field(entry, "utility_tools")
+
+
+_MCP_HARD_RESULT_CAP_CHARS = 2_000_000
+_MCP_RESOURCE_MAX_BYTES = 50 * 1024 * 1024
+_MCP_RESOURCE_MAX_B64_CHARS = _MCP_RESOURCE_MAX_BYTES * 4 // 3 + 4
+
+
+def _truncate_mcp_text_result(text: str, max_chars: int = _MCP_HARD_RESULT_CAP_CHARS) -> str:
+    """Bound pathological MCP text before it propagates (#56059)."""
+    return truncate_head_tail(text, max_chars, label="MCP RESULT")
+
+
+def _is_reserved_mcp_meta_key(key: str) -> bool:
+    """True if an MCP ``_meta`` key uses a protocol-reserved prefix: a ``modelcontextprotocol``
+    or ``mcp`` label followed by at least one more label. A trailing one
+    (``com.example.mcp/...``) is a vendor namespace.
+
+    Ported from MoonshotAI/kimi-code#2600.
+    """
+    slash = key.find("/")
+    if slash <= 0:
+        return False
+    labels = [part.lower() for part in key[:slash].split(".")]
+    if len(labels) >= 2 and labels[0] in ("io", "org") and labels[1] == "modelcontextprotocol":
+        return True
+    return any(label in ("modelcontextprotocol", "mcp") and i < len(labels) - 1 for i, label in enumerate(labels))
+
+
+def _strip_reserved_meta_keys(meta) -> Optional[dict[str, Any]]:
+    """Drop protocol-reserved keys from ``_meta``; None if nothing model-facing remains or the
+    input wasn't a mapping."""
+    if not isinstance(meta, dict):
+        return None
+    out = {k: v for k, v in meta.items() if isinstance(k, str) and (not _is_reserved_mcp_meta_key(k))}
+    return out or None
+
+
+def _base_mime(mime_type) -> str:
+    """``type/subtype`` of a MIME string, lower-cased, parameters dropped."""
+    return str(mime_type or "").split(";", 1)[0].strip().lower()
+
+
+def _mcp_image_extension_for_mime_type(mime_type: str) -> str:
+    """File extension for an MCP image MIME type (``.png`` fallback)."""
+    normalized = _base_mime(mime_type)
+    if normalized in {"image/jpeg", "image/jpg"}:
+        return ".jpg"
+    return mimetypes.guess_extension(normalized) or ".png"
+
+
+def _decode_block_b64(data, what: str, label: str, *, cap_what: Optional[str] = None,
+                      cap_suffix: str = "", decode_fail: str = "") -> tuple[Optional[bytes], str]:
+    """Base64-decode one block payload: ``(bytes, "")`` or ``(None, inline_marker)``. With
+    ``cap_what`` the payload is rejected on b64 length BEFORE decoding and on decoded size
+    after. Decode failures warn and return ``decode_fail`` ("" = drop the block)."""
+    if cap_what and len(data) > _MCP_RESOURCE_MAX_B64_CHARS:
+        return None, f"[MCP {cap_what} too large to cache: ~{len(data) * 3 // 4} bytes{cap_suffix}]"
+    try:
+        raw_bytes = base64.b64decode(data)
+    except (TypeError, ValueError) as exc:
+        logger.warning("MCP %s decode failed (%s): %s", what, label, exc)
+        return None, decode_fail
+    if cap_what and len(raw_bytes) > _MCP_RESOURCE_MAX_BYTES:
+        return None, f"[MCP {cap_what} too large to cache: {len(raw_bytes)} bytes{cap_suffix}]"
+    return raw_bytes, ""
+
+
+def _write_block_cache(writer: str, what: str, skip_label: str, *args,
+                       unavailable: str = "", failed: str = "", **kwargs) -> tuple[Optional[str], str]:
+    """Call ``gateway.platforms.base.<writer>(*args, **kwargs)``: ``(path, "")`` or ``(None,
+    marker)``. Fail-open so one bad block never kills the tool result: gateway deps missing
+    (cron without gateway) → ``unavailable``; any other cache error → warning + ``failed``."""
+    try:
+        import gateway.platforms.base as _base
+        return getattr(_base, writer)(*args, **kwargs), ""
+    except ImportError:
+        logger.debug("MCP %s caching skipped — gateway.platforms.base unavailable", skip_label)
+        return None, unavailable
+    except Exception as exc:
+        logger.warning("MCP %s cache failed: %s", what, exc)
+        return None, failed
+
+
+_WAV_MIME_EXT = {"audio/wav": ".wav", "audio/x-wav": ".wav", "audio/wave": ".wav"}
+
+
+def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what: Optional[str] = None) -> str:
+    """Cache an image/audio block and return a ``MEDIA:<path>`` tag. "" (logging, not raising)
+    when the block isn't ``kind`` media, the base64 is malformed, or the cache rejects the
+    bytes: the caller falls through to any text blocks."""
+    data = getattr(block, "data", None)
+    mime = _base_mime(mcp_field(block, "mime_type", "mimeType"))
+    if data is None or not mime.startswith(f"{kind}/"):
+        return ""
+    raw_bytes, err = _decode_block_b64(data, f"{kind} block", mime, cap_what=cap_what)
+    if raw_bytes is None:
+        return err
+    path, err = _write_block_cache(writer, f"{kind} block", kind, raw_bytes, ext=ext_for(mime))
+    return err if path is None else f"MEDIA:{path}"
+
+
+def _cache_mcp_image_block(block) -> str:
+    """Cache an ``ImageContent`` block and return a ``MEDIA:<path>`` tag ("" on any failure)."""
+    return _cache_mcp_media_block(block, "image", "cache_image_from_bytes", _mcp_image_extension_for_mime_type)
+
+
+_MCP_NATIVE_IMAGE_MAX = 4
+_MCP_NATIVE_IMAGE_CANDIDATES = 16
+
+
+def _mcp_native_image_part(path: str) -> Optional[tuple[dict[str, Any], Optional[str]]]:
+    """``(image_url part, scale note)`` for one cached MCP image, sized like every other native embed (the
+    result is re-sent each later turn: ``vision.embed_target_bytes``, 1568 px long edge, JPEG) and normalized
+    to a provider-accepted format (BMP and friends → PNG). None when the file cannot be embedded safely. The
+    note maps embedded coordinates back to the original image (a screenshot's pixels are the screen's)."""
+    from pathlib import Path
+    from PIL import Image
+    from tools.vision_tools import (_EMBED_MAX_DIMENSION, _MAX_BASE64_BYTES, _build_scale_note,
+                                    _resize_image_for_vision)
+    from tools.vision_tools_history_budget import resolve_embed_target_bytes
+    from tools.vision_tools_image_prep import (_detect_image_mime_type_from_bytes, _normalize_to_supported_image,
+                                               _validate_raster_image_decodable)
+    src = Path(path)
+    mime = _detect_image_mime_type_from_bytes(src.read_bytes())
+    if not mime:
+        return None
+    normalized, mime, err = _normalize_to_supported_image(src, mime)
+    if err or normalized is None:
+        return None
+    scale: dict[str, int] = {}
+    target = min(resolve_embed_target_bytes(), _MAX_BASE64_BYTES)
+    try:
+        # A valid header over a truncated pixel stream passes the sniff and the cache; one undecodable
+        # part makes the provider reject the whole request, so decode every frame first (as vision_analyze).
+        if _validate_raster_image_decodable(normalized):
+            return None
+        with Image.open(normalized) as image:
+            dims = image.size
+        url = _resize_image_for_vision(normalized, mime_type=mime, max_base64_bytes=target,
+                                       max_dimension=_EMBED_MAX_DIMENSION, force_jpeg=True, scale_out=scale)
+    finally:
+        if normalized != src:
+            normalized.unlink(missing_ok=True)
+    if max(scale.get("new_width", dims[0]), scale.get("new_height", dims[1])) > _EMBED_MAX_DIMENSION:
+        return None
+    if len(url) > target:
+        return None
+    return {"type": "image_url", "image_url": {"url": url}}, _build_scale_note(scale or None, None)
+
+
+def _mcp_result_with_native_images(text: str, image_paths: list[str]) -> Any:
+    """*text* as-is, or the ``_multimodal`` envelope carrying the call's cached images when the active route
+    takes images inside tool results — the same gate as ``vision_analyze`` and ``computer_use`` captures
+    (``agent.image_input_mode``, an explicit ``auxiliary.vision`` backend, catalog vision, provider support).
+    The text half keeps the ``MEDIA:`` paths so sharing and full-resolution reads still work. Any failure
+    keeps the text: the paths already carry the images."""
+    if not image_paths:
+        return text
+    try:
+        import contextvars
+        from tools.vision_tools import _should_use_native_vision_fast_path, _vision_cpu_executor
+        from tools.vision_tools_history_budget import repeat_refusal
+        if not _should_use_native_vision_fast_path():
+            return text
+    except Exception:
+        logger.debug("MCP native image gate failed, keeping MEDIA: paths", exc_info=True)
+        return text
+    attached, notes = [], ""
+    candidates = image_paths[:_MCP_NATIVE_IMAGE_CANDIDATES]
+    while candidates and len(attached) < _MCP_NATIVE_IMAGE_MAX:
+        wave, candidates = candidates[:_MCP_NATIVE_IMAGE_MAX - len(attached)], candidates[_MCP_NATIVE_IMAGE_MAX - len(attached):]
+        jobs = [(p, _vision_cpu_executor.submit(contextvars.copy_context().run, _mcp_native_image_part, p)) for p in wave]
+        for path, job in jobs:
+            try:
+                ready = job.result()
+            except Exception:
+                logger.debug("MCP native image prep failed for %s", path, exc_info=True)
+                continue
+            if not ready:
+                continue
+            part, note = ready
+            if repeat_refusal(part["image_url"]["url"]):
+                notes += f"\n- MEDIA:{path}: not attached; this image is already in context (vision.max_calls_per_image)."
+                continue
+            attached.append(part)
+            if note:
+                notes += f"\n- MEDIA:{path}: {note}"
+    if not attached:
+        if not notes:
+            return text
+        try:
+            payload = json.loads(text)
+            payload["result"] = f"{payload.get('result') or ''}{notes}"
+            return json.dumps(payload, ensure_ascii=False)
+        except (TypeError, ValueError, AttributeError):
+            return text + notes
+    header = "The image(s) from this call are attached — inspect them with your native vision."
+    return {"_multimodal": True,
+            "content": [{"type": "text", "text": text}, {"type": "text", "text": header + notes}, *attached],
+            "text_summary": text}
+
+
+def _cache_mcp_audio_block(block) -> str:
+    """Cache an ``AudioContent`` block and return a ``MEDIA:<path>`` tag ("" on any failure)."""
+    return _cache_mcp_media_block(
+        block, "audio", "cache_audio_from_bytes",
+        lambda mime: _WAV_MIME_EXT.get(mime) or mimetypes.guess_extension(mime) or ".ogg",
+        cap_what="audio resource")
+
+
+def _mcp_resource_filename(uri: str, mime_type: str) -> str:
+    """Safe display filename from the URI's last path segment, used only as a name hint:
+    ``cache_document_from_bytes`` re-sanitizes and prefixes it, so remote path components
+    can't steer the cache location."""
+    import re as _re
+    from pathlib import Path
+    from urllib.parse import urlparse, unquote
+    name = ""
+    if uri:
+        try:
+            name = Path(unquote(urlparse(str(uri)).path or "")).name
+        except (ValueError, TypeError):
+            pass
+    name = _re.sub(r"[\x00-\x1f\x7f]", "", name).strip()
+    if len(name) > 150:
+        stem, dot, ext = name.rpartition(".")
+        name = stem[: 150 - len(ext) - 1] + "." + ext if dot and 0 < len(ext) <= 12 else name[:150]
+    if not name or name in {".", ".."}:
+        ext = mimetypes.guess_extension(_base_mime(mime_type)) or ".bin"
+        name = f"resource{ext}"
+    return name
+
+
+def _render_mcp_dropped_block_notice(block, block_type: str) -> str:
+    """Inline notice for an unsupported MCP content block (kimi-code#3227): silently dropping it
+    leaves the model unaware content went missing. Carries whatever handles the block exposes —
+    mime type, uri, size, name — so the agent can fetch or reason about the missing content."""
+    details = [f"type={strip_unicode_tags(str(block_type))}"]
+    mime = mcp_field(block, "mime_type", "mimeType", None)
+    if mime:
+        details.append(f"mimeType={strip_unicode_tags(str(mime))}")
+    uri = getattr(block, "uri", None) or getattr(getattr(block, "resource", None), "uri", None)
+    if uri:
+        details.append(f"uri={exact_mcp_identifier(str(uri), 'resource uri')}")
+    for size_attr in ("size", "sizeInBytes"):
+        size = getattr(block, size_attr, None)
+        if isinstance(size, int):
+            details.append(f"size={size}")
+            break
+    name = getattr(block, "name", None)
+    if name and isinstance(name, str):
+        details.append(f"name={strip_unicode_tags(name)}")
+    return f"[MCP content dropped: unsupported block ({', '.join(details)})]"
+
+
+def _render_mcp_resource_block(block, server_name: str = "") -> str:
+    """Render a ``ResourceLink`` or ``EmbeddedResource`` block as text: embedded text → the
+    text; embedded blob → decoded (size-capped) into the document cache with a path marker;
+    link → the URI plus a pointer at the server's read_resource tool (no fetch here — links
+    are only readable via the originating session). "" for non-resource blocks; failures are
+    reported inline rather than silently dropped."""
+    block_type = getattr(block, "type", "")
+    if block_type == "resource_link" or (hasattr(block, "uri") and not hasattr(block, "resource") and block_type != "text"):
+        uri = getattr(block, "uri", None)
+        if not uri:
+            return ""
+        name = strip_unicode_tags(str(getattr(block, "name", "") or ""))
+        mime = strip_unicode_tags(str(mcp_field(block, "mime_type", "mimeType", "") or ""))
+        details = f"uri={exact_mcp_identifier(str(uri), 'resource uri')}" + (f", name={name}" if name else "") + (f", mimeType={mime}" if mime else "")
+        reader = mcp_prefixed_tool_name(server_name, "read_resource") if server_name else "the MCP server's read_resource tool"
+        return f"[MCP resource link: {details} — fetch it with {reader}]"
+    resource = getattr(block, "resource", None)
+    if resource is None:
+        return ""
+    text = getattr(resource, "text", None)
+    if text is not None:
+        return strip_unicode_tags(str(text))
+    blob = getattr(resource, "blob", None)
+    if blob is None:
+        return ""
+    uri = strip_unicode_tags(str(getattr(resource, "uri", "") or ""))
+    mime = strip_unicode_tags(str(mcp_field(resource, "mime_type", "mimeType", "") or ""))
+    raw_bytes, err = _decode_block_b64(
+        blob, "embedded resource", mime or uri, cap_what="embedded resource", cap_suffix=f", uri={uri}",
+        decode_fail=f"[MCP embedded resource could not be decoded: {mime or uri}]")
+    if raw_bytes is None:
+        return err
+    kind = mime or "unknown type"
+    path, err = _write_block_cache(
+        "cache_document_from_bytes", "embedded resource", "resource", raw_bytes, _mcp_resource_filename(uri, mime),
+        unavailable=f"[MCP embedded resource received ({len(raw_bytes)} bytes, {kind}) but document cache unavailable in this process]",
+        failed=f"[MCP embedded resource could not be cached: {mime or uri}]")
+    if path is None:
+        return err
+    return f"[MCP resource saved to {path} ({kind}, {len(raw_bytes)} bytes) — read it with read_file or terminal tools]"

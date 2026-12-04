@@ -5,6 +5,7 @@ import { leaveIntroOnLayout } from '@/components/onboarding/first-run/intro'
 import { toolCallOwnerMessageId } from '@/lib/chat-messages'
 import { connectorText, recordOf } from '@/lib/connector-tools'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
+import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
 import { recordPreviewArtifact, reofferPreviewArtifact } from '@/store/preview-status'
@@ -97,6 +98,21 @@ export function handleToolProgressEvent({ deps, event, payload, sessionId }: Gat
   }
 
   return true
+}
+
+const BACKGROUND_PROCESS_TOOLS = new Set(['delegate_task', 'process', 'process_manage', 'terminal'])
+
+function toolMayAffectBackgroundProcesses(payload: GatewayEventContext['payload']): boolean {
+  const name = typeof payload?.name === 'string' ? payload.name.trim() : ''
+
+  // A deferred `tool_call` runs one inner tool; read it as the backend does
+  // (`calls` before the legacy `name`).
+  const ran =
+    name === 'tool_call'
+      ? effectiveToolCall({ args: payload?.args ?? payload?.arguments, toolName: name }).toolName
+      : name
+
+  return BACKGROUND_PROCESS_TOOLS.has(ran ?? '')
 }
 
 /** A finished turn retires its live tool progress even if a tool.complete went missing. Runs for every
@@ -195,11 +211,12 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
       // message.complete.
       updateSessionState(sessionId, state => (state.needsInput ? { ...state, needsInput: false } : state))
 
-      // terminal/process tool calls are the only things that spawn or reap
-      // background processes — sync the composer status stack right after,
-      // even on an interrupted turn (idempotent re-sync; the 5s poll may be
-      // unarmed when no running row is on screen yet, #81114).
-      if (payload?.name === 'terminal' || payload?.name === 'process') {
+      // Tools that spawn, manage, or hand off background processes (terminal,
+      // process_manage, deferred tool_call wrappers, and delegate_task) — sync
+      // the composer status stack right after, even on an interrupted turn
+      // (idempotent re-sync; the 5s poll may be unarmed when no running row is
+      // on screen yet, #81114).
+      if (toolMayAffectBackgroundProcesses(payload)) {
         void refreshBackgroundProcesses(sessionId)
       }
     }
@@ -243,6 +260,12 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
         event.type === 'subagent.spawn_requested' || event.type === 'subagent.start',
         event.type
       )
+
+      // A finished subagent may have handed off a running background process
+      // (or had its own background processes reaped at teardown).
+      if (acceptWhileInterrupted) {
+        void refreshBackgroundProcesses(sessionId)
+      }
     }
 
     return true

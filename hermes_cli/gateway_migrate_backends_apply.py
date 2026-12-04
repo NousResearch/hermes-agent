@@ -26,10 +26,13 @@ import os
 import shlex
 import stat
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Optional
 
+from hermes_cli.config import atomic_config_replace
+from hermes_cli.gateway_migrate import set_multiplex_flag
 from hermes_cli.gateway_migrate_backends_plan import (
     _LEGACY_ENV_DROPIN, _SECRET_KEY, APPLY_STEPS, EXIT_BLOCKED, EXIT_OK, EXIT_UNSUPPORTED, EXIT_USAGE, BackendPlan,
     _forceable, build_plan, format_address, format_plan, is_system_launchd, manual_steps, parse_address,
@@ -131,6 +134,8 @@ class Run:
 
     def __init__(self, host, data: dict):
         self.host, self.data = host, data
+        #: config.yaml's bytes as this run wrote them (in memory only), for :func:`note_gateway_config_write`.
+        self.config_as_written: Optional[bytes] = None
 
     def save(self) -> None:
         write_manifest(self.host.home, self.data)
@@ -372,6 +377,8 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
         print(f"  ✓ .env: {', '.join(sorted(writes))} (mode 600; values not shown)")
     written["config.yaml"] = _written(run, host.set_config, plan.config_writes(), "config", "config.yaml",
                                       nothing_yet=not writes)
+    run.config_as_written = _bytes_if(Path(host.home) / "config.yaml", written["config.yaml"])
+    run.save()
     print(f"  ✓ config.yaml: {', '.join(plan.config_writes())}")
     run.step("write_config", "done")
     run.step("gateway_service")
@@ -430,6 +437,7 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
 
     if not _wait(host, VERIFY_SECONDS, ok):
         raise StepFailed(f"verification failed after {VERIFY_SECONDS:.0f}s: {why[0]}")
+    _note_gateway_write(run)
     run.step("verify", "done")
     return stopped_at
 
@@ -571,6 +579,8 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
         logger.warning("backend migration step %s failed; rolling back", failed, exc_info=True)
         run.step(failed, "failed", f"{failed} failed: {exc}")
         print(f"  ✗ {failed} failed: {exc}")
+        if _entered(run.data, "start_gateway"):
+            _note_gateway_write(run)  # this run started the gateway: its first-start write is part of the move
         print("  ↩ Rolling back...")
         code = rollback(host, run, reason=f"{failed} failed: {exc}")
         if isinstance(exc, ChangedDuringRun) and exc.nothing_written and code == EXIT_ROLLED_BACK:
@@ -661,15 +671,78 @@ def _put_back_checked(home: Path, m: dict, key: str, name: str) -> None:
     if now != "unreadable" and now == _backup_digest(m, key):
         return  # already as before the migration (an earlier, interrupted rollback put it back)
     recorded = m.get("files_after_apply")
-    if isinstance(recorded, dict) and recorded.get(name, False) == _backup_digest(m, key):
-        return  # the migration never wrote it (its record still holds the backup's digest): nothing to undo
+    if isinstance(recorded, dict) and recorded.get(name, False) == _backup_digest(m, key) and \
+            now not in _accepted_digests(m, name) - {recorded.get(name)}:
+        # The migration never changed it (its record still holds the backup's digest), and neither did the
+        # gateway it started: nothing to undo.
+        return
     if isinstance(recorded, dict) and recorded.get(name) == "writing":
         raise StepFailed(f"the migration stopped while writing {target}, so it may hold the migration's changes; "
                          f"it was not written back")
-    if now == "unreadable" or not isinstance(recorded, dict) or name not in recorded or now != recorded[name]:
+    if now == "unreadable" or not isinstance(recorded, dict) or name not in recorded or \
+            (now != recorded[name] and now not in _accepted_digests(m, name)):
         raise StepFailed(f"{target} changed since the migration wrote it, so it was not written back and your "
                          f"edits were kept; merge them with {backup or 'nothing (it did not exist before)'} by hand")
     _restore_file(home, name, backup, backups.get(f"{key}_mode"))
+
+
+def _accepted_digests(m: dict, name: str) -> set:
+    """The digests of *name* a rollback or ``--restore`` may write the backup over: as the move wrote it,
+    and for config.yaml also as the gateway the move started rewrote it (recorded by the move's own run,
+    :func:`note_gateway_config_write`). Nothing is replayed here: a later change is the user's."""
+    accepted = {(m.get("files_after_apply") or {}).get(name)}
+    if name == "config.yaml" and isinstance(gateway := m.get("gateway_config_write"), str):
+        accepted.add(gateway)
+    return accepted - {None, "writing", "unreadable"}
+
+
+def _bytes_if(path: Path, digest: Optional[str]) -> Optional[bytes]:
+    """*path*'s bytes when they still hash to *digest* (nobody else wrote it since), else None."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    return data if hashlib.sha256(data).hexdigest() == digest else None
+
+
+def _replayed_multiplex_write(data: bytes) -> Optional[str]:
+    """sha256 of *data* after the gateway's ``gateway.multiplex_profiles: true`` write, else None.
+
+    The gateway's own writer (``gateway_migrate.set_multiplex_flag``) on a copy in a fresh temporary
+    directory, published with ``atomic_config_replace`` instead of ``_write_user_config`` (no Hermes-home
+    skeleton or metrics side effects): nothing is created in any Hermes home. A copy that cannot be read,
+    parsed or written proves nothing (None)."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="hermes-multiplex-replay-") as scratch:
+            copy = Path(scratch) / "config.yaml"
+            copy.write_bytes(data)
+            set_multiplex_flag(copy, True, atomic_config_replace)
+            return hashlib.sha256(copy.read_bytes()).hexdigest()  # config-reader: ok — a private scratch copy, no Hermes home's config
+    except (OSError, RuntimeError, ValueError, TypeError):  # a refused read or write, an unwritable copy
+        logger.debug("could not replay the gateway's multiplex write", exc_info=True)
+        return None
+
+
+def note_gateway_config_write(home: Path, m: dict, as_written: Optional[bytes]) -> bool:
+    """Record the gateway's own first-start write of config.yaml as part of this move. Called only by the
+    move's own run, right after the gateway it started: with a second profile that gateway settles
+    ``gateway.multiplex_profiles`` and writes ``true`` (``persist_resolved_default``) after the move recorded
+    the file. The change is the gateway's only when replaying that write on *as_written* (the file as this
+    run wrote it) gives the current bytes exactly; then the new digest is recorded beside the move's own
+    (``gateway_config_write``). True when recorded (the caller saves the manifest)."""
+    recorded = (m.get("files_after_apply") or {}).get("config.yaml")
+    if as_written is None or not isinstance(recorded, str) or hashlib.sha256(as_written).hexdigest() != recorded:
+        return False
+    now = _file_digest(Path(home) / "config.yaml")
+    if now in (None, "unreadable", recorded) or _replayed_multiplex_write(as_written) != now:
+        return False
+    m["gateway_config_write"] = now
+    return True
+
+
+def _note_gateway_write(run: Run) -> None:
+    if note_gateway_config_write(run.host.home, run.data, run.config_as_written):
+        run.save()
 
 
 def _restore_files_problem(home: Path, m: dict) -> Optional[str]:
@@ -688,7 +761,8 @@ def _restore_files_problem(home: Path, m: dict) -> Optional[str]:
         return ("this migration did not record config.yaml and .env as it left them, so a restore cannot "
                 "tell whether they were edited since")
     now = _file_digests(home)
-    changed = [name for _k, name in _RESTORED_FILES if now[name] != recorded[name] or now[name] == "unreadable"]
+    changed = [name for _k, name in _RESTORED_FILES
+               if now[name] == "unreadable" or (now[name] != recorded[name] and now[name] not in _accepted_digests(m, name))]
     if changed:
         return f"{' and '.join(str(Path(home) / n) for n in changed)} changed since the migration"
     return None
@@ -1162,6 +1236,10 @@ def _manual_close_step(m: dict, hermes: str, raw_home: Optional[str]) -> str:
             else "once those steps are done")
     if m.get("state") == "done":
         return f"# {when}, move {record} aside to close the migration record"
+    if not _old_never_stopped(m) and rec.get("was_active", True):
+        # The steps above start the old backend again, and `--restore` would first finish this rollback,
+        # which never starts the old backend beside a listener it cannot identify: it would refuse.
+        return f"# {when}, move {record} aside to close the failed migration record"
     return (f"# {when}, run `{hermes} gateway migrate --backends --restore` to verify recovery and close the "
             f"failed migration record (or move {record} aside)")
 

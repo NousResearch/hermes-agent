@@ -44,7 +44,6 @@ vi.mock('./screen-open', () => ({ openBotScreen: vi.fn() }))
 import { host } from '@hermes/plugin-sdk'
 
 // Exercise the real event bus in this integration test, not a copied dispatcher.
-// eslint-disable-next-line no-restricted-imports
 import { emitGatewayEvent } from '../../contrib/events'
 
 import { $lastRoster } from './data'

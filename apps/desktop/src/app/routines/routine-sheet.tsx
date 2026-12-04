@@ -5,7 +5,14 @@ import { useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  useSheetExitPayload
+} from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
 import { type AutomationBlueprint, createCronJob, type CronJob, getAutomationBlueprints, updateCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -59,15 +66,10 @@ export function RoutineSheet({ onDelete, source }: RoutineSheetProps) {
   const open = sheet.mode === 'create' || editing !== null
   // Opened by a store write, not a Radix trigger: remember what had focus so closing returns there.
   const opener = useRef<HTMLElement | null>(null)
-  const [retained, setRetained] = useState<ActiveRoutineSheet | null>(null)
   const liveKey = editing ? `edit:${editing.id}` : sheet.mode === 'create' ? `create:${sheet.profile ?? ''}` : null
-  const live: ActiveRoutineSheet | null = open && liveKey ? { job: editing, key: liveKey, sheet } : null
-
-  if (live && (retained?.key !== live.key || retained.job !== live.job || retained.sheet !== live.sheet)) {
-    setRetained(live)
-  }
-
-  const active = live ?? retained
+  const { payload: active, release } = useSheetExitPayload<ActiveRoutineSheet>(
+    open && liveKey ? { job: editing, key: liveKey, sheet } : null
+  )
 
   return (
     <Sheet onOpenChange={next => !next && closeRoutineSheet()} open={open}>
@@ -83,7 +85,7 @@ export function RoutineSheet({ onDelete, source }: RoutineSheetProps) {
 
           opener.current = null
         }}
-        onExitComplete={() => setRetained(null)}
+        onExitComplete={release}
         onOpenAutoFocus={() => {
           opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
         }}

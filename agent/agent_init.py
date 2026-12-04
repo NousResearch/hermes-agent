@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.context_compressor import ContextCompressor
+from agent.context_floor import enforce_minimum_context
 from agent.agent_init_fallback import bind_init_fallback_runtime, _init_fallback_chain, walk_init_fallback_chain
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
 from agent.agent_runtime_helpers import _ra
@@ -31,7 +32,6 @@ from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
-from agent.process_transport import is_local_server
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
 from agent.agent_init_compression_notice import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
@@ -1865,47 +1865,6 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     agent.compression_idle_compact_after_seconds = cs.idle_compact_after_seconds
 
 
-def _enforce_minimum_context(agent):
-    # Reject windows below the 64K floor needed for reliable tool-calling; an explicit
-    # positive model.context_length on LM Studio is allowed below the floor.
-    _ctx = getattr(agent.context_compressor, "context_length", 0)
-    # A local Ollama server serves num_ctx, not the GGUF's advertised window: a Modelfile or
-    # model.ollama_num_ctx at 64K+ is a usable window even when the metadata says 40K (#100437).
-    # Only a local endpoint can honour num_ctx, so a stale override never admits a hosted model.
-    if agent._ollama_num_ctx and is_local_server(agent.base_url, agent.provider):
-        _ctx = max(_ctx or 0, agent._ollama_num_ctx)
-    _allow_lmstudio_explicit_below_floor = (
-        str(agent.provider or "").strip().lower() == "lmstudio"
-        and isinstance(agent._config_context_length, int)
-        and not isinstance(agent._config_context_length, bool)
-        and agent._config_context_length > 0
-    )
-    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH and not _allow_lmstudio_explicit_below_floor:
-        floor_k = MINIMUM_CONTEXT_LENGTH // 1000
-        if is_local_server(agent.base_url, agent.provider):
-            # Any OpenAI-compatible local server (llama.cpp, vLLM, Ollama, ...) — the window is the
-            # server's runtime setting, not the model's; never assume Ollama here (#87075).
-            remedy = (
-                f"Your local server is serving a {_ctx:,}-token window.  Start it with at least "
-                f"{floor_k}K context (llama.cpp: -c {MINIMUM_CONTEXT_LENGTH}; vLLM: --max-model-len; "
-                f"Ollama: OLLAMA_CONTEXT_LENGTH={MINIMUM_CONTEXT_LENGTH} or a Modelfile num_ctx), "
-                f"or set model.ollama_num_ctx in config.yaml to the window it really serves "
-                f"(at least {floor_k}K)."
-            )
-        else:
-            remedy = (
-                f"Choose a model with at least {floor_k}K context.  If your server "
-                f"reports a window smaller than the model's true window, set "
-                f"model.context_length in config.yaml to the real value "
-                f"(this must be at least {floor_k}K)."
-            )
-        raise ValueError(
-            f"Model {agent.model} has a context window of {_ctx:,} tokens, "
-            f"which is below the minimum {MINIMUM_CONTEXT_LENGTH:,} required "
-            f"by Hermes Agent.  {remedy}"
-        )
-
-
 def _warn_nonagentic_hermes_model(agent):
     # Nous Hermes 3/4 are chat models, not tool-call-tuned. cli.py show_banner() already
     # warns on the CLI, so skip platform=="cli"; non-quiet non-CLI surfaces still get it.
@@ -2164,7 +2123,7 @@ def init_agent(
     _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db,
                           persistence=persistence)
     _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length)
-    _enforce_minimum_context(agent)
+    enforce_minimum_context(agent)
     _warn_nonagentic_hermes_model(agent)
     _inject_context_engine_tools(agent)
     _init_usage_state(agent)

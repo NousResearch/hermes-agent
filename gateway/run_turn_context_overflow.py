@@ -81,6 +81,12 @@ def is_context_overflow_exception(error: Exception, history: list, last_prompt_t
     text = ""
     try:
         text = str(error or "")
+        # A typed refusal that names its own cause is never an overflow: the SERVER's window is
+        # below the floor, so the conversation is not too long and compressing it cannot help.
+        # The message says "context window", which the pattern list below would otherwise claim.
+        from agent.context_floor import MinimumContextWindowError
+        if isinstance(error, MinimumContextWindowError):
+            return False
         output_cap = is_output_cap_error(text) or parse_available_output_tokens_from_error(text) is not None
         if output_cap and not any(p in text.lower() for p in _EXPLICIT_INPUT_OVERFLOW_PHRASES):
             return False

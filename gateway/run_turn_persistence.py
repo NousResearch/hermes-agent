@@ -852,6 +852,17 @@ class GatewayTurnPersistenceMixin:
         status_code = getattr(e, "status_code", None)
         from gateway.run_turn_context_overflow import is_content_policy_exception, is_context_overflow_exception
         last_prompt_tokens = getattr(session_entry, "last_prompt_tokens", 0)
+        # A below-floor context window is a route misconfiguration, not a long conversation:
+        # answer with the copy that names the real fix and keeps the user's message.
+        from agent.context_floor import MinimumContextWindowError
+        if isinstance(e, MinimumContextWindowError):
+            from agent.turn_failure_copy import site_copy
+            from gateway.session_results import record_unexecuted_failure
+            reply = site_copy(
+                "context_window_too_small", model=e.model, window=e.window,
+                minimum=e.minimum, remedy=e.remedy,
+            )
+            return record_unexecuted_failure(reply, "context_window_too_small")
         if is_context_overflow_exception(e, prepared.history, last_prompt_tokens):
             # Context overflow / payload too large: a deterministic rejection (#107567), and the same
             # no-grow rule as the persist path (#1630) — nothing is written into an oversized session.

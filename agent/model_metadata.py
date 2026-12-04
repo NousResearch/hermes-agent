@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 import hermes_yaml as yaml
 
 from agent import model_metadata_http
+from agent.context_floor import MINIMUM_CONTEXT_LENGTH  # the floor; see agent/context_floor.py
 from agent.model_metadata_cache import _write_context_cache, locked_context_cache, validate_cached_context_length
 from agent.context_default_record import mark_context_defaulted, records_context_defaults
 from agent.model_metadata_llamacpp import llamacpp_context
@@ -279,8 +280,6 @@ def _warn_context_length_fallback(model: str, base_url: str) -> None:
                        "Set model.context_length in config.yaml to override.", model, base_url or "default", f"{DEFAULT_FALLBACK_CONTEXT:,}")
 
 
-# Sessions, model switches and cron jobs reject models below this (too little working memory).
-MINIMUM_CONTEXT_LENGTH = 64_000
 # In-process (model, base_url) -> (result, monotonic_ts) memo for local probes: one
 # startup resolves the same model several times (banner, /model, compressor). Never persisted.
 _LOCAL_CTX_PROBE_TTL_SECONDS = 30.0

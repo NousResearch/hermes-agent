@@ -27,6 +27,8 @@ _TURN_ERROR_CODE_COPY: dict[str, tuple[str, str]] = {
     "server_error": ("The model provider had an internal error", "Wait a moment, then /retry."),
     "timeout": ("The model provider did not answer in time", "Try /retry; if it keeps happening, switch with /model."),
     "context_overflow": ("The conversation is too long for this model", "Run /compress, then /retry."),
+    "context_window_too_small": ("This model's context window is too small for Hermes",
+                                  "Raise the server's context window, or switch to a model with a bigger one (/model)."),
     "payload_too_large": ("The request was too large for this model", "Run /compress, then /retry."),
     "model_not_found": ("The model provider does not know this model", "Pick another model with /model."),
     "content_policy_blocked": ("The model provider refused this request (content policy)", "Rephrase and send again."),

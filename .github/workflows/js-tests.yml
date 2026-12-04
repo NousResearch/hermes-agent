@@ -153,34 +153,6 @@ jobs:
             echo "base=" >> "$GITHUB_OUTPUT"
           fi
 
-      # The typecheck scripts keep tsc --incremental state in each package's
-      # .cache/checks. tsc's buildinfo hashes each input and its compiler
-      # options, so the cache key carries what decides module resolution without
-      # being a checked source file: the lockfile (TypeScript or @types bump)
-      # and every package manifest / tsconfig. Restores never cross either hash,
-      # so a change to one starts cold. Main saves, every run restores; each
-      # shard caches its own packages.
-      - name: Key the typecheck caches
-        id: check-cache-key
-        env:
-          SHARD: ${{ matrix.shard }}
-          LOCKFILE: ${{ hashFiles('pnpm-lock.yaml') }}
-          # tsc reuses a file's diagnostics while the set of files it imports is unchanged, so an exports
-          # or paths edit that swaps two targets it already imports keeps a stale pass: key on what resolves.
-          RESOLUTION: ${{ hashFiles('package.json', 'apps/*/package.json', 'apps/*/tsconfig*.json', 'tests-js/package.json', 'tests-js/tsconfig*.json', 'ui-tui/package.json', 'ui-tui/tsconfig*.json', 'ui-tui/packages/*/package.json', 'ui-tui/packages/*/tsconfig*.json', 'web/package.json', 'web/tsconfig*.json') }}
-        run: echo "prefix=js-check-caches-${RUNNER_OS}-shard${SHARD}-${LOCKFILE}-${RESOLUTION}" >> "$GITHUB_OUTPUT"
-      - name: Restore typecheck caches
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            apps/*/.cache/checks
-            tests-js/.cache/checks
-            ui-tui/.cache/checks
-            web/.cache/checks
-          key: ${{ steps.check-cache-key.outputs.prefix }}-${{ github.sha }}
-          restore-keys: |
-            ${{ steps.check-cache-key.outputs.prefix }}-
-
       # Every check runs at the same time. The step fails only after all of
       # them finish. There are two reasons this is not ``pnpm -r run check``.
       #
@@ -202,16 +174,6 @@ jobs:
         env:
           OXLINT_WARN_BASE: ${{ steps.lint-base.outputs.base }}
         run: just check-js-ci --shard "${{ matrix.shard }}/${{ strategy.job-total }}"
-      - name: Save typecheck caches (main only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            apps/*/.cache/checks
-            tests-js/.cache/checks
-            ui-tui/.cache/checks
-            web/.cache/checks
-          key: ${{ steps.check-cache-key.outputs.prefix }}-${{ github.sha }}
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when

@@ -13,7 +13,7 @@
     "lint:fix": "oxlint --fix .",
     "fix": "pnpm run lint:fix",
     "preview": "vite preview",
-    "typecheck": "tsc -b . --noEmit",
+    "typecheck": "node ../scripts/build/run-tsrs.mjs -b . --noEmit",
     "test": "vitest run",
     "check": "pnpm run typecheck && pnpm run test && pnpm run lint"
   },

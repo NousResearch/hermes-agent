@@ -25,14 +25,21 @@ vi.mock('@/store/sidebar-archive', () => ({
   loadArchivedSessions: vi.fn()
 }))
 
+type GatewayRequestMock = <T = unknown>(
+  method: string,
+  params?: Record<string, unknown>,
+  timeoutMs?: number,
+  signal?: AbortSignal
+) => Promise<T>
+
 const noop = () => undefined
-const requestGateway = async () => ({ sessions: [] })
+const requestGateway: GatewayRequestMock = async () => ({ sessions: [] }) as never
 
 function render(
   activeGatewayProfile: string,
   activeConnectionId: string,
   refreshSessions: () => Promise<void>,
-  gatewayRequest = requestGateway,
+  gatewayRequest: GatewayRequestMock = requestGateway,
   refreshCurrentModel = noop
 ) {
   return renderHook(
@@ -51,7 +58,8 @@ function render(
         refreshHermesConfig: noop,
         refreshMessagingSessions: noop,
         refreshSessions,
-        requestGateway: gatewayRequest
+        requestGateway: gatewayRequest,
+        updateSessionState: vi.fn()
       })
     },
     { initialProps: { connectionId: activeConnectionId, profile: activeGatewayProfile } }
@@ -96,7 +104,7 @@ describe('useBackgroundSync profile-scoped session refresh', () => {
     })
 
     const request = vi.fn(() => pending)
-    render('default', 'local', async () => undefined, request)
+    render('default', 'local', async () => undefined, request as GatewayRequestMock)
     await act(async () => undefined)
 
     for (let tick = 1; tick <= 8; tick += 1) {
@@ -161,7 +169,7 @@ describe('useBackgroundSync live-status poll with no session open', () => {
   async function polledParams(connection: HermesConnection | null) {
     $connection.set(connection)
     const request = vi.fn(async (_method: string, _params?: Record<string, unknown>) => ({ sessions: [] }))
-    render('research', 'local', async () => undefined, request as typeof requestGateway)
+    render('research', 'local', async () => undefined, request as GatewayRequestMock)
     await act(async () => undefined)
 
     return request.mock.calls.filter(([method]) => method === 'session.active_list').map(([, params]) => params)
@@ -213,7 +221,7 @@ describe('useBackgroundSync live-status poll with no session open', () => {
 
       const request = vi.fn(async (_method: string, _params?: Record<string, unknown>) => ({ sessions: [] }))
       $connection.set(await desktop.getConnection('research'))
-      render('research', 'local', async () => undefined, request as typeof requestGateway)
+      render('research', 'local', async () => undefined, request as GatewayRequestMock)
       await act(async () => undefined)
 
       $connection.set(await desktop.getConnection())
@@ -257,7 +265,7 @@ describe('useBackgroundSync live-status poll with no session open', () => {
     it('keeps naming the picked profile after a reconnect republishes the primary local descriptor', async () => {
       const request = vi.fn(async (_method: string, _params?: Record<string, unknown>) => ({ sessions: [] }))
       $connection.set(await getConnection('research'))
-      render('research', 'local', async () => undefined, request as typeof requestGateway)
+      render('research', 'local', async () => undefined, request as GatewayRequestMock)
       await act(async () => undefined)
 
       $connection.set(await getConnection())
@@ -283,9 +291,10 @@ describe('useBackgroundSync keeps a quiet working turn live', () => {
   // backend is the only witness that the turn is still running.
   const LONG_TOOL_MS = LIVE_TURN_EVENT_SILENCE_MS * 4
 
-  const working = async () => ({
-    sessions: [{ id: 'rt-quiet', last_active: Date.now() / 1000, session_key: 's-quiet', status: 'working' }]
-  })
+  const working: GatewayRequestMock = async () =>
+    ({
+      sessions: [{ id: 'rt-quiet', last_active: Date.now() / 1000, session_key: 's-quiet', status: 'working' }]
+    }) as never
 
   function startQuietTurn() {
     publishSessionState('rt-quiet', {
@@ -350,7 +359,7 @@ describe('useBackgroundSync keeps a quiet working turn live', () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(false)
     startQuietTurn()
     const request = vi.fn(working)
-    render('default', 'local', async () => undefined, request)
+    render('default', 'local', async () => undefined, request as GatewayRequestMock)
     await act(async () => undefined)
     request.mockImplementation(async () => {
       throw new Error('Hermes gateway unavailable')
@@ -369,9 +378,9 @@ describe('useBackgroundSync keeps a quiet working turn live', () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(false)
     startQuietTurn()
     const request = vi.fn(working)
-    render('default', 'local', async () => undefined, request)
+    render('default', 'local', async () => undefined, request as GatewayRequestMock)
     await act(async () => undefined)
-    request.mockImplementation(async () => ({ sessions: [] }))
+    request.mockImplementation(async () => ({ sessions: [] }) as never)
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(LIVE_TURN_EVENT_SILENCE_MS)

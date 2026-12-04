@@ -25,7 +25,8 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
       'Tous les agents de cet appareil et des machines connectées. Ouvrez-en un pour voir et modifier ses réglages.',
     libraryDescription: 'Les images, fichiers et liens créés par vos agents, réunis depuis toutes vos discussions.',
     messagingDescription: 'Parlez à vos agents depuis vos messageries habituelles et choisissez qui peut leur écrire.',
-    schedulesDescription: 'Les tâches que vos agents exécutent selon un horaire. Modifiez une routine dans les réglages de son agent.',
+    schedulesDescription:
+      'Les tâches que vos agents exécutent selon un horaire. Modifiez une routine dans les réglages de son agent.',
     webhooksTitle: 'Webhooks'
   },
   de: {
@@ -34,7 +35,8 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
     libraryDescription: 'Bilder, Dateien und Links, die deine Agenten erstellt haben, aus allen Chats gesammelt.',
     messagingDescription:
       'Erreiche deine Agenten über die Chat-Apps, die du schon nutzt, und lege fest, wer mit ihnen schreiben darf.',
-    schedulesDescription: 'Aufgaben, die deine Agenten nach Zeitplan ausführen. Was eine Routine tut, änderst du in den Einstellungen ihres Agenten.',
+    schedulesDescription:
+      'Aufgaben, die deine Agenten nach Zeitplan ausführen. Was eine Routine tut, änderst du in den Einstellungen ihres Agenten.',
     webhooksTitle: 'Webhooks'
   },
   es: {
@@ -42,14 +44,16 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
       'Todos los agentes de este dispositivo y de las máquinas que conectes. Abre uno para ver y cambiar sus ajustes.',
     libraryDescription: 'Imágenes, archivos y enlaces que crearon tus agentes, reunidos de todos tus chats.',
     messagingDescription: 'Habla con tus agentes desde las apps de chat que ya usas y elige quién puede escribirles.',
-    schedulesDescription: 'Tareas que tus agentes ejecutan según un horario. Cambia lo que hace una rutina en los ajustes de su agente.',
+    schedulesDescription:
+      'Tareas que tus agentes ejecutan según un horario. Cambia lo que hace una rutina en los ajustes de su agente.',
     webhooksTitle: 'Webhooks'
   },
   ja: {
     agentsDescription: 'このデバイスと接続したマシン上のすべてのエージェント。開くと設定を確認・変更できます。',
     libraryDescription: 'エージェントが作成した画像・ファイル・リンクを、すべてのチャットから集めて表示します。',
     messagingDescription: '使い慣れたチャットアプリからエージェントに話しかけ、誰がやり取りできるかを選べます。',
-    schedulesDescription: 'エージェントがスケジュールどおりに実行するタスクです。内容はエージェントの設定で変更します。',
+    schedulesDescription:
+      'エージェントがスケジュールどおりに実行するタスクです。内容はエージェントの設定で変更します。',
     webhooksTitle: 'Webhook'
   },
   zh: {
@@ -71,7 +75,8 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
       'Все агенты на этом устройстве и на подключённых компьютерах. Откройте агента, чтобы посмотреть и изменить его настройки.',
     libraryDescription: 'Изображения, файлы и ссылки, созданные вашими агентами, собранные из всех чатов.',
     messagingDescription: 'Пишите агентам из привычных мессенджеров и выбирайте, кто может с ними общаться.',
-    schedulesDescription: 'Задачи, которые ваши агенты выполняют по расписанию. Что делает задача, меняется в настройках её агента.',
+    schedulesDescription:
+      'Задачи, которые ваши агенты выполняют по расписанию. Что делает задача, меняется в настройках её агента.',
     webhooksTitle: 'Вебхуки'
   },
   ar: {

@@ -18,15 +18,7 @@ import { useI18n } from '@/i18n'
 import { reestablishCloudAgentSession } from '@/lib/cloud-agent-session'
 import { ExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
-import {
-  AlertCircle,
-  Check,
-  FileText,
-  Globe,
-  Loader2,
-  LogIn,
-  RefreshCw
-} from '@/lib/icons'
+import { AlertCircle, Check, FileText, Globe, Loader2, LogIn, RefreshCw } from '@/lib/icons'
 import { coerceRemoteUrlScheme } from '@/lib/remote-url'
 import { cn } from '@/lib/utils'
 import {

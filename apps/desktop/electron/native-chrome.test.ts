@@ -61,8 +61,8 @@ describe('nativeChromeGeometry (HADESK-303)', () => {
     expect(nativeChromeGeometry({ buttonPosition: pos, platform: 'mac', titlebarHeight: 60, zoomFactor: 0 })).toEqual(
       nativeChromeGeometry({ buttonPosition: pos, platform: 'mac', titlebarHeight: 60, zoomFactor: 1 })
     )
-    expect(nativeChromeGeometry({ buttonPosition: pos, platform: 'mac', titlebarHeight: 60, zoomFactor: Number.NaN })).toEqual(
-      nativeChromeGeometry({ buttonPosition: pos, platform: 'mac', titlebarHeight: 60, zoomFactor: 1 })
-    )
+    expect(
+      nativeChromeGeometry({ buttonPosition: pos, platform: 'mac', titlebarHeight: 60, zoomFactor: Number.NaN })
+    ).toEqual(nativeChromeGeometry({ buttonPosition: pos, platform: 'mac', titlebarHeight: 60, zoomFactor: 1 }))
   })
 })

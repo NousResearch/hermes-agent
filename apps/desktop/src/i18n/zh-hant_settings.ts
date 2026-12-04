@@ -1185,6 +1185,8 @@ export const zhHantSettings = {
       moaAggregator: '聚合模型',
       moaAggregatorBilled: '執行模型 · 整個運行在此計費',
       moaReferenceHint: '默認每輪僅建議一次',
+      moaNotConnected: '未連接',
+      moaOpenProviders: '開啟提供方',
       tasks: {
         vision: { label: '視覺', hint: '圖片分析' },
         compression: { label: '壓縮', hint: '上下文壓縮' },

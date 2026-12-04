@@ -204,7 +204,7 @@ describe('ProvidersSettings', () => {
     fireEvent.click(await screen.findByText('Nous Portal'))
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', owner)
     // The agent page draws the same account rows on the redesign's card as global Settings.
-    expect(document.querySelector('.global-settings-card')?.textContent).toContain('Nous Portal')
+    expect(screen.getByText('Nous Portal').closest('.global-settings-card')).toBeTruthy()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Nous Portal' }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
@@ -307,11 +307,11 @@ describe('ProvidersSettings', () => {
     getEnvVars.mockResolvedValue({})
 
     try {
-      render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="local" />)
+      const { container } = render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="local" />)
 
       expect(await screen.findByTestId('local-models-pane')).toBeTruthy()
       expect(screen.queryByRole('button', { name: 'Add key' })).toBeNull()
-      expect(document.querySelector('.provider-keys-card')).toBeNull()
+      expect(container.querySelector('.provider-keys-card')).toBeNull()
     } finally {
       $localModelsEnabled.set(false)
     }

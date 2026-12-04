@@ -31,7 +31,7 @@ describe('portal message bubble transparency', () => {
       /background-color:\s*color-mix\(\s*in srgb,\s*var\(--portal-conversation-fill\)\s*var\(--user-bubble-keep,\s*100%\),\s*transparent\s*\)/
     )
     expect(bubble).toMatch(
-      /border-color:\s*color-mix\(\s*in srgb,\s*var\(--dt-user-bubble-border\)\s*calc\(100% - var\(--user-bubble-keep,\s*100%\)\),\s*transparent\s*\)/
+      /border-color:\s*color-mix\(\s*in srgb,\s*var\(--portal-stroke-control\)\s*calc\(100% - var\(--user-bubble-keep,\s*100%\)\),\s*transparent\s*\)/
     )
     expect(bubble).not.toMatch(/background-color:\s*var\(--portal-conversation-fill\)/)
   })

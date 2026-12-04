@@ -232,10 +232,12 @@
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
-/* A disclosure body that holds whole rows lets them run to the card's edges. */
-.global-settings-disclosure-body > .global-settings-card {
+/* A disclosure body that holds whole rows lets them run to the card's edges. Every depth flattens
+   (SettingsGroup wrappers included) so Agent Settings' nested cards start from the disclosure
+   surface, not a second border, tint or radius. */
+.global-settings-disclosure-body .global-settings-card {
   margin-inline: -1rem;
-  border-inline: 0;
+  border: 0;
   border-radius: 0;
   background: transparent;
 }
@@ -1078,11 +1080,7 @@
   padding-inline: var(--portal-settings-inset);
 }
 
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  .portal-provider-list
-  .arc-border {
+:root[data-shell='portal'] .portal-provider-list .arc-border {
   display: none;
 }
 

@@ -160,7 +160,7 @@ function RedesignCustomEndpoints({
             {endpoints.length ? (
               endpoints.map(endpoint => (
                 <div
-                  className="grid gap-3 global-settings-card-body sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+                  className="grid gap-3 global-settings-card-body py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
                   key={endpoint.id}
                 >
                   <button
@@ -222,7 +222,7 @@ function RedesignCustomEndpoints({
 
         <SettingsGroup title={form.id ? ce.editTitle : ce.addTitle}>
           <SettingsCard>
-            <div className="grid gap-3 global-settings-card-body">
+            <div className="grid gap-3 global-settings-card-body py-4">
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="grid gap-1.5 text-xs text-muted-foreground">
                   {ce.fields.name}

@@ -319,7 +319,7 @@
   /* Invisible at 0% transparency, full outline at 100% — the setting promises exactly that. */
   border-color: color-mix(
     in srgb,
-    var(--dt-user-bubble-border) calc(100% - var(--user-bubble-keep, 100%)),
+    var(--portal-stroke-control) calc(100% - var(--user-bubble-keep, 100%)),
     transparent
   );
   border-radius: var(--portal-radius-surface);
@@ -334,7 +334,7 @@
 }
 
 :root[data-shell='portal'] .composer-human-message:hover {
-  border-color: var(--ui-stroke-tertiary);
+  border-color: var(--portal-stroke-strong);
 }
 
 :root[data-shell='portal'] .composer-human-message:focus-visible {

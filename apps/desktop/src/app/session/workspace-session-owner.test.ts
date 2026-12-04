@@ -1,11 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $newChatProfile, $newChatRoute, resolveNewChatOwnerRoute } from '@/store/profile'
-import { $currentBranch, $newChatWorkspaceTarget, setCurrentBranch, setNewChatWorkspaceTarget } from '@/store/session'
+import {
+  $currentBranch,
+  $newChatWorkspaceTarget,
+  rotateFreshDraftKey,
+  setCurrentBranch,
+  setNewChatWorkspaceTarget
+} from '@/store/session'
 
 import { startWorkspaceSession } from './workspace-session-target'
 
-const requestGatewayForAgent = vi.hoisted(() => vi.fn())
+const { ensureGatewayAgent, requestGatewayForAgent } = vi.hoisted(() => ({
+  ensureGatewayAgent: vi.fn(async (_connectionId: string, _profile: string, _options: { signal?: AbortSignal }) => {}),
+  requestGatewayForAgent: vi.fn()
+}))
+
+vi.mock('@/store/profile', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ensureGatewayAgent
+}))
 
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -41,6 +55,11 @@ describe('startWorkspaceSession for a project another gateway owns', () => {
 
     expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'studio', profile: 'research' })
     expect($newChatWorkspaceTarget.get()).toBe('/code/app')
+    expect(ensureGatewayAgent).toHaveBeenCalledWith(
+      'studio',
+      'research',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
     expect(requestGatewayForAgent).toHaveBeenCalledWith('studio', 'research', 'config.get', {
       key: 'project',
       cwd: '/code/app',
@@ -50,5 +69,30 @@ describe('startWorkspaceSession for a project another gateway owns', () => {
     expect(requestGateway).not.toHaveBeenCalled()
     expect(followActiveSessionCwd).not.toHaveBeenCalled()
     expect(onExplicitWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('cancels a pending project activation when a newer draft replaces it', async () => {
+    let finish: () => void = () => undefined
+    ensureGatewayAgent.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          finish = resolve
+        })
+    )
+    requestGatewayForAgent.mockResolvedValue({})
+
+    startWorkspaceSession({
+      activeSessionIdRef: { current: null },
+      owner: { connectionId: 'studio', profile: 'research' },
+      path: '/code/app',
+      requestGateway: vi.fn(),
+      startFreshSessionDraft: options => setNewChatWorkspaceTarget(options?.workspaceTarget)
+    })
+
+    const signal = ensureGatewayAgent.mock.calls[0]?.[2].signal
+    expect(signal?.aborted).toBe(false)
+    rotateFreshDraftKey()
+    expect(signal?.aborted).toBe(true)
+    finish()
   })
 })

@@ -1,0 +1,23 @@
+name: weeny-cloud
+title: Weeny Cloud
+repo: https://github.com/weeny-cloud/hermes-plugin
+sha: 267a408bb58665f5709071f28c7331f47a37dc08
+version: "0.1.0"
+maintainer: weeny-cloud
+tier: community
+category: platform
+requires_hermes: ">=0.23.6"
+docs_url: https://weeny.cloud/docs
+description: >-
+  Deploy and operate apps on your Weeny Cloud Linux server through Hermes.
+  Uses Weeny's hosted MCP server at https://weeny.cloud/mcp. The native
+  Hermes connection signs in with OAuth and is configured as untrusted so
+  Hermes prompts before tool calls. The remote tools can run commands as
+  root, deploy apps, and manage server resources on the signed-in account.
+known_issues:
+  - The portable connection requires the native OAuth configuration in the README before its tools are available.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

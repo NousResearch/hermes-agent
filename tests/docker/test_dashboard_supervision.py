@@ -124,6 +124,17 @@ def test_slot_never_records_the_operators_gateway_start(tmp_path):
     assert "gateway start" not in calls
 
 
+@pytest.mark.parametrize("custom", [False, True], ids=["default-home", "HERMES_HOME"])
+def test_slot_marks_the_gateway_start_in_the_home_the_container_uses(tmp_path, custom):
+    """Container start plans, reconciles and forgets the slot's marker in ``HERMES_HOME``; the slot
+    must leave the marker in that same home, or a gateway it started comes back without
+    HERMES_DASHBOARD. Its reading of the container's command uses that home too."""
+    home = tmp_path / "elsewhere" if custom else tmp_path  # _slot_run maps /opt/data to tmp_path
+    _rc, _finish_rc, calls, _err = _slot_run(tmp_path, status_rc=0, env={"HERMES_HOME": str(home)} if custom else None)
+    assert [c.split(" start-gateway ")[1].split()[0] for c in calls if " start-gateway " in c] == [str(home)]
+    assert [c.split()[-1] for c in calls if "container_boot" in c] == [str(home)]
+
+
 def test_slot_falls_back_to_the_dashboard_when_the_webapp_never_serves(tmp_path):
     """The address is never left dark: no Webapp within the wait -> the old dashboard, and a crash of
     it keeps restarting (finish 0), with the reason on stderr."""

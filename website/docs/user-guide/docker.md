@@ -293,7 +293,7 @@ docker exec hermes hermes config set webapp.public_url https://dashboard.example
 
 ### The `dashboard` slot (`HERMES_DASHBOARD=1`)
 
-Pulling an image with this change moves the slot by itself: recreate the container with the same `docker run` line or Compose file, and the gateway serves the Webapp at the dashboard's address (see [Running the dashboard](#running-the-dashboard)). The overlay does not edit the `config.yaml` in the data volume; the one file the slot writes there is `webapp/dashboard-slot-started-gateway`, when it starts the gateway itself (the container's command is not the gateway). The steps above for the public address are not needed. Check it, then open the old address in a browser (the public `https://` one when there is one) and sign in:
+Pulling an image with this change moves the slot by itself: recreate the container with the same `docker run` line or Compose file, and the gateway serves the Webapp at the dashboard's address (see [Running the dashboard](#running-the-dashboard)). The overlay does not edit the `config.yaml` in the data volume; the one file the slot writes there is `webapp/dashboard-slot-started-gateway`, when it starts the gateway itself (the container's command is not the gateway). With a custom `HERMES_HOME` (an absolute path), that file is in that home, beside the gateway's own state. The steps above for the public address are not needed. Check it, then open the old address in a browser (the public `https://` one when there is one) and sign in:
 
 ```sh
 docker logs hermes 2>&1 | grep '^\[dashboard\]'

@@ -63,15 +63,18 @@ DECISION=/run/hermes-dashboard/serve
 PY=/opt/hermes/.venv/bin/python
 HELPER=/opt/hermes/docker/dashboard_webapp.py
 GATEWAY_SLOT=/run/hermes-service/gateway-default
+# The home container start planned, reconciled and cleared the marker in
+# (docker/dashboard-webapp-setup.sh, hermes_cli.container_boot).
+HERMES_DATA="${HERMES_HOME:-/opt/data}"
 if [ "$(cat "$DECISION" 2>/dev/null)" = webapp ]; then
     as_hermes() { if [ "$(id -u)" = 0 ]; then s6-setuidgid hermes "$@"; else "$@"; fi; }
     foreground=
     if as_hermes "$PY" -c \
-        'import sys; from hermes_cli.container_boot import _foreground_gateway_profile as f, _read_container_argv as a; from pathlib import Path; sys.exit(f(a(), Path("/opt/data")) is None)' \
-        2>/dev/null; then
+        'import sys; from hermes_cli.container_boot import _foreground_gateway_profile as f, _read_container_argv as a; from pathlib import Path; sys.exit(f(a(), Path(sys.argv[1])) is None)' \
+        "$HERMES_DATA" 2>/dev/null; then
         foreground=1
     else
-        as_hermes "$PY" -I "$HELPER" start-gateway /opt/data "$GATEWAY_SLOT" || true
+        as_hermes "$PY" -I "$HELPER" start-gateway "$HERMES_DATA" "$GATEWAY_SLOT" || true
     fi
     # Serving means the status says so AND the address answers (a 503 while
     # the gateway starts is "not yet"): `webapp --status` exits 0 for every

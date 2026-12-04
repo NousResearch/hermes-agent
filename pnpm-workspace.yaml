@@ -35,13 +35,16 @@ minimumReleaseAge: 20160
 minimumReleaseAgeExclude:
   - electron@44.10.2  # CVE-2026-111497 (Node2Shell, CISA KEV): 44.9.3 bundles vulnerable Node 24.22.0; 44.10.2 bundles 24.22.2
   - pele@1.13.0  # the desktop diagram swap was parity-checked on it (math labels need 1.8.0+)
+  - cross-spawn@7.1.2  # CVE-2026-137198 (Windows argument injection): the lock holds 7.0.6, and every dependent asks for ^7
+  - dompurify@3.5.1  # CVE-2026-144292 (SAFE_FOR_TEMPLATES bypass): everything below 3.5.0 lets a nested <form> reassemble {{…}} on reparse
 
 overrides:
   '@electron/osx-sign>isbinaryfile': 5.0.7
   lodash: 4.18.1
   protobufjs: '^8.7.1'
   brace-expansion: 5.0.12
-  dompurify: 3.4.18
+  cross-spawn: 7.1.2
+  dompurify: 3.5.1
   katex: 0.19.0
   ip-address: 10.7.4
   nanoid@^3: 3.3.20

@@ -187,3 +187,46 @@ def test_another_installations_startup_entry_beside_the_task_is_never_named_for_
     assert (sup, unit, path) == ("scheduled-task", "Hermes Dashboard", None)
     item = BackendItem(supervisor=sup, running=True, argv=list(_BACKEND), unit=unit, unit_path=path)
     assert not any("other.cmd" in step for step in gw.manual_steps("0.0.0.0", 9119, item, home=r"C:\h"))
+
+
+def _beside_the_task(tmp_path, monkeypatch, name, text):
+    """A backend its task starts, with one Startup-folder entry *name* (*text*) beside it."""
+    startup = tmp_path / "Startup"
+    startup.mkdir()
+    (startup / name).write_text(text)
+    monkeypatch.setattr(gw, "startup_dirs", lambda: [startup])
+    monkeypatch.setattr(gw, "_on_path", lambda name: r"C:\B\hermes.exe")
+    monkeypatch.setattr(gw, "_schedule_service_pid", lambda: None)
+    monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "<xml/>")
+    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv: [("Hermes Dashboard", True)])
+    sup, unit, path = gw.supervisor(42, list(_BACKEND))
+    return BackendItem(supervisor=sup, running=True, argv=list(_BACKEND), unit=unit, unit_path=path)
+
+
+def _task_host(home):
+    host = WindowsHost(home)
+    host.task_writable = True  # this user may disable the task: only the entry beside it is judged
+    return host
+
+
+def test_an_unowned_startup_entry_for_this_home_beside_the_task_is_printed_steps(home, monkeypatch, tmp_path):
+    """An entry that sets HERMES_HOME to this home and runs this backend's command, which this installation
+    cannot show it owns: the move would leave it, and it would start the old backend beside the gateway at
+    the next sign-in. Refused, named, and never moved by the printed steps."""
+    item = _beside_the_task(tmp_path, monkeypatch, "mine.cmd", f'set "HERMES_HOME={home}"\r\n"{_EXE}" {_ARGS}\r\n')
+    assert item.unit_path is None
+    kind, why = gw.drive_kind(item, _task_host(home))
+    entry = str(tmp_path / "Startup" / "mine.cmd")
+    assert kind == "windows" and "Hermes Dashboard" in why and entry in why and "by hand" in why
+    assert not any(step.startswith("move ") and entry in step
+                   for step in gw.manual_steps("0.0.0.0", 9119, item, home=str(home)))
+
+
+@pytest.mark.parametrize(("name", "text"), [
+    ("other-home.cmd", 'set "HERMES_HOME=C:\\other\\home"\r\n"{exe}" {args}\r\n'),  # another home
+    ("other-install.cmd", "C:\\B\\hermes.exe {args}\r\n"),  # another installation's hermes.exe
+])
+def test_a_startup_entry_clearly_for_another_home_or_install_leaves_the_task_move(home, monkeypatch, tmp_path,
+                                                                                    name, text):
+    item = _beside_the_task(tmp_path, monkeypatch, name, text.format(exe=_EXE, args=_ARGS))
+    assert gw.drive_kind(item, _task_host(home)) == ("scheduled-task", None)

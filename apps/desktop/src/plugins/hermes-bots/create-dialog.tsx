@@ -122,6 +122,8 @@ export function singleFlight<T>(ref: { current: null | Promise<T> }, start: () =
 
 /** The clone source's capability catalog, staged before the profile exists. */
 interface CapabilityCatalog {
+  /** The machine + clone source this catalog was read for (`capsKey`). */
+  key: string
   mcp: CapabilityEntry[]
   /** Catalog plugins (and the connectors they ship) to install once Create made the profile. */
   plugins: CapabilityEntry[]
@@ -663,6 +665,8 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
     targetLabel
   } = useCreateDialogTarget(open)
   const [capKind, setCapKind] = useState('skills')
+  const capsKeyRef = useRef('')
+  const capsLoadRef = useRef<null | string>(null)
   const [caps, setCaps] = useState<CapabilityCatalog | null>(null)
   const [capsFailed, setCapsFailed] = useState(false)
 
@@ -717,7 +721,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
     setTargetConnection('')
     setBusy(false)
     setError(null)
-    createdRef.current = flightRef.current = draftReceiptRef.current = null
+    createdRef.current = flightRef.current = draftReceiptRef.current = capsLoadRef.current = null
   }
 
   // Capability catalog for the tabs: the profile doesn't exist yet, so show
@@ -727,17 +731,44 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   // switched must not key the preview (or the describe call) either.
   const capSource = cloneFrom === '__none__' || remoteTarget ? 'default' : cloneFrom
 
+  // One catalog load per machine + clone source: a second door (Advanced,
+  // then a tab) shares the pending one, and a reply for a key the dialog has
+  // left (machine or clone change, reset) never replaces newer picks.
+  const capsKey = `${createTarget}\u0000${capSource}`
+  capsKeyRef.current = capsKey
+
   const ensureCaps = () => {
-    if ((caps && caps.source === capSource) || capsFailed) {
+    if ((caps && caps.key === capsKey) || capsFailed || capsLoadRef.current === capsKey) {
       return
     }
 
+    const key = capsKey
+    const stale = () => {
+      if (capsLoadRef.current !== key || capsKeyRef.current !== key) {
+        if (capsLoadRef.current === key) {
+          capsLoadRef.current = null
+        }
+
+        return true
+      }
+
+      capsLoadRef.current = null
+
+      return false
+    }
+
+    capsLoadRef.current = key
     Promise.all([
       requestForTarget<ProfileDescribeResponse>('profiles.describe', { name: capSource }),
       loadStagedPlugins(requestForTarget)
     ])
       .then(([res, plugins]) => {
+        if (stale()) {
+          return
+        }
+
         setCaps({
+          key,
           source: capSource,
           skills: res.skills || [],
           toolsets: res.toolsets || [],
@@ -745,7 +776,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
           plugins
         })
       })
-      .catch(() => setCapsFailed(true))
+      .catch(() => !stale() && setCapsFailed(true))
   }
 
   const toggleCap = (kind: CapabilityKind, name: string, enabled: boolean) => {

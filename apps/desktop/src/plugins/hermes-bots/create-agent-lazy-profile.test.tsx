@@ -9,7 +9,7 @@
  *    every later open after a create or cancel silently started fresh.
  */
 
-import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { controlUnder, createAgentHarness } from './create-agent-test-utils'
@@ -199,6 +199,31 @@ describe('materializing the draft profile', () => {
         'profiles.create',
         expect.objectContaining({ clone_from: null, name: 'inbox-triage' })
       )
+    )
+  })
+
+  it('shares one pending catalog read across doors, so a late reply cannot reset picks made meanwhile', async () => {
+    const base = mocks.request.getMockImplementation()!
+    const replies: (() => void)[] = []
+    mocks.request.mockImplementation((method: string, params?: unknown) =>
+      method === 'profiles.describe'
+        ? new Promise(resolve => {
+            replies.push(() => resolve({ mcp_servers: [], skills: [{ enabled: true, name: 'arxiv' }], toolsets: [] }))
+          })
+        : base(method, params)
+    )
+    // renderDialog opens Advanced (the first door); the Skills tab is the second.
+    await renderDialog(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Skills' }))
+    await new Promise(resolve => setTimeout(resolve, 50))
+
+    expect(replies).toHaveLength(1)
+    await act(async () => replies[0]())
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'arxiv' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
+
+    await waitFor(() =>
+      expect(mocks.request).toHaveBeenCalledWith('profiles.configure', expect.objectContaining({ disabled_skills: ['arxiv'] }))
     )
   })
 

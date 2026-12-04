@@ -179,15 +179,19 @@ _INTEGRATION = f"pytestmark = [{_GATE}, pytest.mark.integration]\n"
     (f"pytestmark = [{_GATE}, pytest.mark.integration]\n", True),
     (f"pytestmark = ({_GATE}, pytest.mark.integration(reason='e2e'))\n", True),
     (f"from pytest import mark\npytestmark = [{_GATE}, mark.integration]\n", True),
-    (f"pytestmark = [{_GATE}]\npytestmark += [pytest.mark.integration]\n", True),
-    (f"pytestmark = [{_GATE}, pytest.mark.integration]\npytestmark += [pytest.mark.slow]\n", True),
+    (f"pytestmark: list = [{_GATE}, pytest.mark.integration]\n", True),
     # Some test can still be selected: the file must stay listed.
     (f"pytestmark = {_GATE}\n\n@pytest.mark.integration\ndef test_live(): pass\n", False),
     (f"pytestmark = [{_GATE}, pytest.mark.integration]\npytestmark = [{_GATE}]\n", False),
     (f"pytestmark = [{_GATE}, pytest.mark.integration] if LIVE else [{_GATE}]\n", False),
     (f"pytestmark = [{_GATE}, pytest.mark.skipif(True, reason='integration')]\n", False),
     (f"def helper():\n    pytestmark = [{_GATE}, pytest.mark.integration]\n", False),
-    # pytestmark rebound in a form the scan does not model: keep the file (fail-open).
+    # pytestmark referenced again in any form: keep the file (fail-open), even
+    # where the mark would survive (``+=``), since the scan does not model it.
+    (f"{_INTEGRATION}pytestmark.pop()\n", False),
+    (f"{_INTEGRATION}pytestmark.remove(pytestmark[1])\n", False),
+    (f"{_INTEGRATION}_marks = pytestmark\n_marks.clear()\n", False),
+    (f"{_INTEGRATION}pytestmark += [pytest.mark.slow]\n", False),
     (f"{_INTEGRATION}if not LIVE:\n    pytestmark = [{_GATE}]\n", False),
     (f"{_INTEGRATION}try:\n    import live_backend\nexcept ImportError:\n    pytestmark = [{_GATE}]\n", False),
     (f"{_INTEGRATION}pytestmark, X = [{_GATE}], 1\n", False),

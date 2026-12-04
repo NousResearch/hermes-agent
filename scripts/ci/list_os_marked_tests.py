@@ -116,29 +116,28 @@ def _marks_integration(value: ast.expr) -> bool:
     return _is_integration_mark(value)
 
 
-def _plain_binding_targets(node: ast.stmt) -> list[ast.expr]:
-    """Targets of a top-level ``pytestmark =`` / ``+=`` / ``: T =`` the scan models; else []."""
-    if isinstance(node, ast.Assign):
-        targets = node.targets
-    elif isinstance(node, ast.AugAssign) or (isinstance(node, ast.AnnAssign) and node.value):
-        targets = [node.target]
+def _sole_assignment_value(node: ast.stmt) -> ast.expr | None:
+    """The value of a top-level ``pytestmark = ...`` / ``pytestmark: T = ...``; else None."""
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        target, value = node.targets[0], node.value
+    elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        target, value = node.target, node.value
     else:
-        return []
-    if not all(isinstance(t, ast.Name) for t in targets):
-        return []
-    return targets if any(t.id == _PYTESTMARK for t in targets) else []
+        return None
+    return value if isinstance(target, ast.Name) and target.id == _PYTESTMARK else None
 
 
-def _touches_pytestmark(node: ast.AST) -> bool:
-    """Whether *node* may bind, rebind or delete ``pytestmark`` (over-approximated).
+def _references_pytestmark(node: ast.AST) -> bool:
+    """Whether *node* names ``pytestmark`` in any way (over-approximated).
 
-    Catches stores inside compound statements, functions and classes (``global``
-    included), tuple and starred targets, ``del``, imports, attribute stores
-    (``module.pytestmark``) and the string ``"pytestmark"`` (``globals()[...]``,
-    ``setattr``).
+    Reads count too: ``pytestmark.pop()`` or an alias can remove the mark
+    without rebinding the name. Also catches stores inside compound
+    statements, functions and classes, tuple and starred targets, ``del``,
+    imports, attributes (``module.pytestmark``) and the string
+    ``"pytestmark"`` (``globals()[...]``, ``setattr``).
     """
     if isinstance(node, ast.Name):
-        return node.id == _PYTESTMARK and not isinstance(node.ctx, ast.Load)
+        return node.id == _PYTESTMARK
     if isinstance(node, ast.Attribute):
         return node.attr == _PYTESTMARK
     if isinstance(node, ast.Constant):
@@ -154,27 +153,21 @@ def _touches_pytestmark(node: ast.AST) -> bool:
 def module_marked_integration(text: str) -> bool:
     """True only when every test of the module certainly carries ``mark.integration``.
 
-    Fail-open: the file is dropped only if every binding of ``pytestmark``
-    anywhere in it is a plain top-level statement modelled here, and the
-    last ``=`` (or a later ``+=``) applies the mark unconditionally. A plain
-    ``=`` replaces the marks, ``+=`` only adds, and marks never come off a
-    test. Anything else touching the name (a rebinding under ``if``/``try``,
-    a tuple target, ``globals()``...) keeps the file listed, as does an
-    unparseable file (its pytest run reports the error).
+    Fail-open: the file is dropped only when ``pytestmark`` appears exactly
+    once in it, as a top-level ``pytestmark = ...`` whose value applies the
+    mark unconditionally. Any other reference (``+=``, ``.pop()``, a
+    rebinding under ``if``/``try``, a tuple target, ``globals()``...) keeps
+    the file listed, as does an unparseable file (its pytest run reports the
+    error).
     """
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return False
-    plain = [node for node in tree.body if _plain_binding_targets(node)]
-    modelled = {id(t) for node in plain for t in _plain_binding_targets(node)}
-    if any(_touches_pytestmark(n) and id(n) not in modelled for n in ast.walk(tree)):
+    if sum(_references_pytestmark(n) for n in ast.walk(tree)) != 1:
         return False
-    marked = False
-    for node in plain:
-        added = _marks_integration(node.value)
-        marked = (marked or added) if isinstance(node, ast.AugAssign) else added
-    return marked
+    values = [v for node in tree.body if (v := _sole_assignment_value(node)) is not None]
+    return len(values) == 1 and _marks_integration(values[0])
 
 
 def find_marked_files(

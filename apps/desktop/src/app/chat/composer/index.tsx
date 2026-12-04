@@ -86,6 +86,7 @@ import { useMiddlewareSubmit } from './hooks/use-middleware-submit'
 import { useSlashCompletions } from './hooks/use-slash-completions'
 import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
+import { inImeSettleWindow, isImeSettleKey } from './ime-settle'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
@@ -243,6 +244,11 @@ export function ChatBar({
   // engine writes it — an explicit shared handle, not a back-reference.
   const queueEditRef = useRef<QueueEditState | null>(null)
   const composingRef = useRef(false) // true during IME composition (CJK input)
+  // When the last composition start/update/end landed. Read by the keydown
+  // guard below: after a composition the IME is still using Space/arrows/digits
+  // to pick a character, and those keys must not reach the composer's own
+  // bindings (see ./ime-settle).
+  const lastCompositionEventAtRef = useRef(0)
   // The blur-close timer must not outlive the composer: an unmounted editor's
   // deferred closeTrigger() would setState after teardown (vitest reported it as
   // an unhandled "window is not defined" from paste-url-is-text.test.tsx).
@@ -702,6 +708,22 @@ export function ChatBar({
     // "this Enter is an IME commit, not a user send".  If we let it through,
     // the message fires before the committed text is fully in the DOM.
     if (event.key === 'Enter' && event.keyCode === 229) {
+      return
+    }
+
+    // A candidate pick is not a shortcut. Right after a composition the IME —
+    // or a remote-desktop injector standing in for one — is still using
+    // Space/arrows/digits to choose a character, and those keys arrive here with
+    // `isComposing` already false (see ./ime-settle). Claiming them here would
+    // chip the typed text, recall history, or move the trigger highlight from
+    // under the candidate list. Decline, and let the platform insert the key.
+    if (
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      isImeSettleKey(event.key) &&
+      inImeSettleWindow(performance.now(), lastCompositionEventAtRef.current)
+    ) {
       return
     }
 
@@ -1197,6 +1219,7 @@ export function ChatBar({
         }}
         onCompositionEnd={event => {
           composingRef.current = false
+          lastCompositionEventAtRef.current = performance.now()
 
           // The input events fired *during* composition were skipped (they
           // carried uncommitted preedit text), and Chromium does NOT reliably
@@ -1209,10 +1232,21 @@ export function ChatBar({
         }}
         onCompositionStart={event => {
           composingRef.current = true
+          lastCompositionEventAtRef.current = performance.now()
 
           // Input events are skipped for the rest of the composition, so
           // nothing else would clear the empty marker until it ends — and the
           // hint would sit behind the preedit text the whole time (#75960).
+          beginComposerComposition(event.currentTarget)
+        }}
+        onCompositionUpdate={event => {
+          // Re-assert rather than toggle: a keydown that arrived with
+          // `isComposing` false can have cleared composingRef mid-composition
+          // (see the self-heal in handleEditorKeyDown), and Chromium does not
+          // guarantee start→update ordering across every IME. Each update also
+          // renews the settle window so a long candidate list keeps its keys.
+          composingRef.current = true
+          lastCompositionEventAtRef.current = performance.now()
           beginComposerComposition(event.currentTarget)
         }}
         onCut={handleCut}

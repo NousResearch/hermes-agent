@@ -36,13 +36,7 @@ import sys
 from pathlib import Path
 
 HEADER = "# Written by the Hermes image at container start for HERMES_DASHBOARD. Do not edit.\n"
-_TRUE = {"1", "true", "TRUE", "True", "yes", "YES", "Yes"}
 _HOME = "/opt/data"
-
-
-def enabled(env=os.environ) -> bool:
-    """``HERMES_DASHBOARD`` as the slot's run script reads it."""
-    return env.get("HERMES_DASHBOARD", "") in _TRUE
 
 
 def ours(path: Path) -> bool:

@@ -186,6 +186,10 @@ export const jaOverrides = {
       disabledMessage: name => `${name} MCP を無効にしました。機能 → MCP からいつでも再有効化できます。`,
       disableFailed: name => `${name} MCP を無効にできませんでした。`
     },
+    configIssues: {
+      title: 'config.yaml に問題があります',
+      message: (count: number) => `config.yaml に ${count} 件の問題が見つかりました。修正するまで該当の設定は無視される場合があります。`
+    },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs STT には ELEVENLABS_API_KEY が必要です。',
       elevenLabsRejectedKey: 'ElevenLabs が API キーを拒否しました (401)。',

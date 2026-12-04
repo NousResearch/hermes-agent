@@ -474,6 +474,10 @@ export const deOverrides = {
         `${name} MCP deaktiviert. Sie können es jederzeit unter Fähigkeiten → MCP wieder aktivieren.`,
       disableFailed: name => `${name} MCP konnte nicht deaktiviert werden.`
     },
+    configIssues: {
+      title: 'Probleme in config.yaml',
+      message: (count: number) => `Hermes hat ${count} ${count === 1 ? 'Problem' : 'Probleme'} in config.yaml gefunden. Diese Einstellungen werden bis zur Korrektur eventuell ignoriert.`
+    },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs-STT braucht ELEVENLABS_API_KEY.',
       elevenLabsRejectedKey: 'ElevenLabs hat den API-Key abgelehnt (401).',

@@ -62,7 +62,16 @@ const WINDOW_RESET_KEYS = [
   'visualViewport'
 ] as const
 
-const DOCUMENT_RESET_KEYS = ['activeElement', 'execCommand', 'fonts', 'hasFocus', 'hidden', 'visibilityState'] as const
+const DOCUMENT_RESET_KEYS = [
+  'activeElement',
+  'elementFromPoint',
+  'elementsFromPoint',
+  'execCommand',
+  'fonts',
+  'hasFocus',
+  'hidden',
+  'visibilityState'
+] as const
 
 const NAVIGATOR_RESET_KEYS = [
   'clipboard',
@@ -100,13 +109,17 @@ const HTML_ELEMENT_PROTO_KEYS = [
   'clientWidth',
   'currentCSSZoom',
   'focus',
+  'getBoundingClientRect',
+  'hasPointerCapture',
   'isContentEditable',
   'offsetHeight',
   'offsetWidth',
+  'releasePointerCapture',
   'scrollHeight',
   'scrollIntoView',
   'scrollTo',
-  'scrollWidth'
+  'scrollWidth',
+  'setPointerCapture'
 ] as const
 
 const URL_STATIC_KEYS = ['createObjectURL', 'revokeObjectURL'] as const
@@ -389,6 +402,17 @@ export function captureBaselineDomState(): void {
 
     const flushRafFrame = (): void => {
       rafTimer = null
+
+      // If jsdom has already torn down at worker exit, drop queued callbacks instead of
+      // letting a trailing rAF tick (e.g. composer rich-editor) throw ReferenceError: window.
+      // Do NOT clear pendingRafs at file boundaries while jsdom is live: externalized
+      // singletons like motion/react latch their frame-loop flag on a scheduled rAF.
+      if (typeof window === 'undefined') {
+        pendingRafs.clear()
+
+        return
+      }
+
       const frameIds = [...pendingRafs.keys()]
       const now = performance.now()
       let firstError: unknown

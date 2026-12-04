@@ -30,6 +30,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
+from pm.filesystem import is_junction
 from scripts.ci.check_dockerfile_downloads import matches_dockerfile
 from scripts.code_health import gitio
 from scripts.code_health.ruff_runner import resolve_ruff
@@ -463,13 +464,17 @@ def _symlink_path(target: Path, link: Path, *, is_dir: bool) -> None:
         raise
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or is_junction(path)
+
+
 def _mirror_nm_entry(entry: Path, dest: Path, repo_resolved: Path, repo_nm: Path, tree_dir: Path) -> None:
-    if dest.exists() or dest.is_symlink():
+    if dest.exists() or _is_link(dest):
         return
     resolved = entry.resolve()
-    # Workspace links (e.g. @hermes/shared -> apps/shared) must point into the snapshot tree so
-    # typecheck evaluates the pushed commit's workspace code rather than the live checkout's.
-    if entry.is_symlink():
+    # Workspace links (including Windows directory junctions, e.g. @hermes/shared -> apps/shared)
+    # must point into the snapshot tree so typecheck evaluates the pushed commit's code.
+    if _is_link(entry):
         try:
             rel = resolved.relative_to(repo_resolved)
         except ValueError:
@@ -496,7 +501,7 @@ def _link_node_modules_into_snapshot(repo: Path, tree_dir: Path) -> None:
         dst_nm = ws_dir / "node_modules"
         dst_nm.mkdir(exist_ok=True)
         for entry in src_nm.iterdir():
-            if entry.name.startswith("@") and entry.is_dir() and not entry.is_symlink():
+            if entry.name.startswith("@") and entry.is_dir() and not _is_link(entry):
                 scope_dst = dst_nm / entry.name
                 scope_dst.mkdir(exist_ok=True)
                 for scoped in entry.iterdir():

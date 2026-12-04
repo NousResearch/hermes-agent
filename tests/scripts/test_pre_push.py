@@ -273,6 +273,19 @@ def test_snapshot_fallback_runs_js_lane_isolated_from_dirty_or_other_checkout(tm
     assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 1
     assert any(label == "typecheck (desktop)" for label, _, _, _ in observed)
 
+    # Windows directory junctions (where is_symlink() is False) must also redirect into the snapshot.
+    snap = tmp_path / "junction-snap"
+    (snap / "apps/shared").mkdir(parents=True)
+    (snap / "apps/desktop/node_modules/@hermes").mkdir(parents=True)
+    dest = snap / "apps/desktop/node_modules/@hermes/shared"
+    entry = repo / "apps/desktop/node_modules/@hermes/shared"
+    monkeypatch.setattr(Path, "is_symlink", lambda _self: False)
+    monkeypatch.setattr(pre_push, "is_junction", lambda p: p == entry)
+    pre_push._mirror_nm_entry(
+        entry, dest, repo.resolve(), (repo / "node_modules").resolve(), snap
+    )
+    assert dest.resolve() == (snap / "apps/shared").resolve()
+
 
 def test_guards_reuse_real_selectors_for_extensionless_shebangs_and_suffix_dockerfiles(tmp_path):
     repo = _init_repo(tmp_path)
@@ -385,3 +398,20 @@ def test_empty_stdin_does_nothing_and_head_other_uses_snapshot(tmp_path, monkeyp
 
     # Combining --files with --head != HEAD must be rejected cleanly (exit 2).
     assert pre_push.main(["--repo", str(repo), "--base", base, "--head", clean_sha, "--files", "pkg/a.py"]) == 2
+
+
+def test_desktop_design_tokens_skips_gitignored_files(tmp_path):
+    from scripts import check_desktop_design_tokens as ddt
+
+    repo = _init_repo(tmp_path)
+    (repo / ".gitignore").write_text("apps/desktop/src/tmp/\n", encoding="utf-8")
+    (repo / "apps/desktop/src/tmp").mkdir(parents=True)
+    (repo / "apps/desktop/src/tmp/scratch.ts").write_text(
+        'export const bad = "var(--portal-missing-token)";\n', encoding="utf-8"
+    )
+    (repo / "apps/desktop/src/ok.ts").write_text("export const ok = 1;\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore", "apps/desktop/src/ok.ts")
+    _git(repo, "commit", "-q", "-m", "track ok.ts and ignore tmp/")
+
+    _, refs = ddt.references(repo / "apps/desktop/src")
+    assert "--portal-missing-token" not in refs

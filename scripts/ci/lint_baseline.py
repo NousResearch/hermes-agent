@@ -468,15 +468,66 @@ def _effective_gate_options(
     return True, rules, prefixes
 
 
+def _write_and_run_diff(
+    repo: Path,
+    out_dir: Path,
+    *,
+    head_ruff: str,
+    head_ty: str,
+    base_ruff: str,
+    base_ty: str,
+    renames: dict[str, str],
+    base_ref: str,
+    head_ref: str,
+    note: str = "",
+    fail_on_new_ty: bool = False,
+    ignore_rules: list[str] | tuple[str, ...] = (),
+    exclude_prefixes: list[str] | tuple[str, ...] = (),
+) -> tuple[int, Path, Path]:
+    """Write base/head report JSON + rename map under ``out_dir`` and invoke ``scripts/lint_diff.py``."""
+    head_dir = out_dir / "head"
+    base_dir = out_dir / "base"
+    head_dir.mkdir(parents=True, exist_ok=True)
+    base_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = out_dir / "summary.md"
+
+    _atomic_write_text(head_dir / "ruff.json", head_ruff)
+    _atomic_write_text(head_dir / "ty.json", head_ty)
+    _atomic_write_text(base_dir / "ruff.json", base_ruff)
+    _atomic_write_text(base_dir / "ty.json", base_ty)
+    renames_path = out_dir / "renames.json"
+    _atomic_write_text(renames_path, json.dumps(renames))
+
+    diff_cmd = [
+        sys.executable,
+        str(_lint_diff_script(repo)),
+        "--base-ruff", str(base_dir / "ruff.json"),
+        "--head-ruff", str(head_dir / "ruff.json"),
+        "--base-ty", str(base_dir / "ty.json"),
+        "--head-ty", str(head_dir / "ty.json"),
+        "--base-ref", base_ref,
+        "--head-ref", head_ref,
+        "--rename-map", str(renames_path),
+        "--output", str(summary_path),
+    ]
+    if note:
+        diff_cmd.extend(["--note", note])
+    if fail_on_new_ty:
+        diff_cmd.append("--fail-on-new-ty")
+    for rule in ignore_rules:
+        diff_cmd.extend(["--ty-ignore-rule", rule])
+    for prefix in exclude_prefixes:
+        diff_cmd.extend(["--ty-exclude-prefix", prefix])
+    proc = subprocess.run(diff_cmd, cwd=repo, check=False, timeout=120)
+    return proc.returncode, head_dir, base_dir
+
+
 def cmd_diff(args: argparse.Namespace) -> int:
     repo = args.repo.resolve()
     base_sha = _resolve_sha(repo, args.base_sha)
     head_sha = _resolve_sha(repo, "HEAD")
     out_dir = args.out_dir.resolve()
-    head_dir = out_dir / "head"
-    base_dir = out_dir / "base"
-    head_dir.mkdir(parents=True, exist_ok=True)
-    base_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / "summary.md"
 
     fail_ty, ignore_rules, exclude_prefixes = _effective_gate_options(
@@ -500,39 +551,27 @@ def cmd_diff(args: argparse.Namespace) -> int:
         print(f"lint_baseline diff failed: {exc}", file=sys.stderr)
         return 2
 
-    _atomic_write_text(head_dir / "ruff.json", head_ruff)
-    _atomic_write_text(head_dir / "ty.json", head_ty)
-    _atomic_write_text(base_dir / "ruff.json", base_ruff)
-    _atomic_write_text(base_dir / "ty.json", base_ty)
-    renames_path = out_dir / "renames.json"
-    _atomic_write_text(renames_path, json.dumps(renames))
-
-    diff_cmd = [
-        sys.executable,
-        str(_lint_diff_script(repo)),
-        "--base-ruff", str(base_dir / "ruff.json"),
-        "--head-ruff", str(head_dir / "ruff.json"),
-        "--base-ty", str(base_dir / "ty.json"),
-        "--head-ty", str(head_dir / "ty.json"),
-        "--base-ref", args.base_ref,
-        "--head-ref", args.head_ref,
-        "--note", note,
-        "--rename-map", str(renames_path),
-        "--output", str(summary_path),
-    ]
-    if fail_ty:
-        diff_cmd.append("--fail-on-new-ty")
-    for rule in ignore_rules:
-        diff_cmd.extend(["--ty-ignore-rule", rule])
-    for prefix in exclude_prefixes:
-        diff_cmd.extend(["--ty-exclude-prefix", prefix])
-    proc = subprocess.run(diff_cmd, cwd=repo, check=False, timeout=120)
+    rc, head_dir, base_dir = _write_and_run_diff(
+        repo,
+        out_dir,
+        head_ruff=head_ruff,
+        head_ty=head_ty,
+        base_ruff=base_ruff,
+        base_ty=base_ty,
+        renames=renames,
+        base_ref=args.base_ref,
+        head_ref=args.head_ref,
+        note=note,
+        fail_on_new_ty=fail_ty,
+        ignore_rules=ignore_rules,
+        exclude_prefixes=exclude_prefixes,
+    )
     print(note)
     print(f"HEAD ruff: {(head_dir / 'ruff.json').stat().st_size} bytes")
     print(f"HEAD ty:   {(head_dir / 'ty.json').stat().st_size} bytes")
     print(f"base ruff: {(base_dir / 'ruff.json').stat().st_size} bytes")
     print(f"base ty:   {(base_dir / 'ty.json').stat().st_size} bytes")
-    return proc.returncode
+    return rc
 
 
 def cmd_ty_gate(args: argparse.Namespace) -> int:
@@ -551,32 +590,23 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
         f_base = pool.submit(_run_ty, wt, None, ty_cmd)
         head_ty, base_ty = f_head.result(), f_base.result()
     with tempfile.TemporaryDirectory(prefix="hermes-ty-gate-") as tmp:
-        td = Path(tmp)
-        _atomic_write_text(td / "empty.json", "[]")
-        _atomic_write_text(td / "base_ty.json", base_ty)
-        _atomic_write_text(td / "head_ty.json", head_ty)
-        _atomic_write_text(td / "renames.json", json.dumps(renames))
-        diff_cmd = [
-            sys.executable,
-            str(_lint_diff_script(repo)),
-            "--base-ruff", str(td / "empty.json"),
-            "--head-ruff", str(td / "empty.json"),
-            "--base-ty", str(td / "base_ty.json"),
-            "--head-ty", str(td / "head_ty.json"),
-            "--base-ref", base_sha[:12],
-            "--head-ref", args.head or "working-tree",
-            "--rename-map", str(td / "renames.json"),
-            "--output", str(td / "summary.md"),
-            "--fail-on-new-ty",
-        ]
-        for rule in DEFAULT_TY_IGNORE_RULES:
-            diff_cmd.extend(["--ty-ignore-rule", rule])
-        for prefix in DEFAULT_TY_EXCLUDE_PREFIXES:
-            diff_cmd.extend(["--ty-exclude-prefix", prefix])
-        proc = subprocess.run(diff_cmd, cwd=repo, check=False, timeout=120)
-        if proc.returncode == 0:
+        rc, _, _ = _write_and_run_diff(
+            repo,
+            Path(tmp),
+            head_ruff="[]",
+            head_ty=head_ty,
+            base_ruff="[]",
+            base_ty=base_ty,
+            renames=renames,
+            base_ref=base_sha[:12],
+            head_ref=args.head or "working-tree",
+            fail_on_new_ty=True,
+            ignore_rules=DEFAULT_TY_IGNORE_RULES,
+            exclude_prefixes=DEFAULT_TY_EXCLUDE_PREFIXES,
+        )
+        if rc == 0:
             print(f"ty gate: 0 new blocking type errors vs {base_sha[:12]} (ok)")
-        return proc.returncode
+        return rc
 
 
 def main(argv: list[str] | None = None) -> int:

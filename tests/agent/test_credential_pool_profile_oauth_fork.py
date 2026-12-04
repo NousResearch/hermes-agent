@@ -486,10 +486,10 @@ def test_classic_mode_persist_is_unchanged(fleet):
 
 @pytest.mark.parametrize("profile,err,refused", [
     ("forge", errno.EACCES, "create"), (None, errno.ENOSPC, "create"),
-    ("forge", errno.EACCES, "singleton"), (None, errno.ENOSPC, "fsync")])
+    ("forge", errno.EACCES, "singleton"), (None, errno.EACCES, "singleton"), (None, errno.ENOSPC, "fsync")])
 def test_refresh_never_spends_a_token_the_owning_store_cannot_save(fleet, monkeypatch, tmp_path, profile, err, refused):
     """#162931 / #151973: no refresh POST when a file the rotation saves cannot be staged: root's store (for a
-    borrowed row), the singleton a borrowed hermes_pkce rotation also writes, or a disk that takes the file only."""
+    borrowed row), the singleton a hermes_pkce rotation also writes, or a disk that takes the file only."""
     from agent.credential_pool import load_pool
 
     home, refused_dir = (_profile(fleet, profile) if profile else fleet["root"]), fleet["root"]
@@ -500,10 +500,10 @@ def test_refresh_never_spends_a_token_the_owning_store_cannot_save(fleet, monkey
         row = store["credential_pool"]["anthropic"][0]
         row["source"] = "hermes_pkce"
         (fleet["root"] / "auth.json").write_text(json.dumps(store))
-        (fleet["root"] / ".anthropic_oauth.json").write_text(json.dumps(
+        (refused_dir / ".anthropic_oauth.json").write_text(json.dumps(
             {"accessToken": row["access_token"], "refreshToken": row["refresh_token"], "expiresAt": row["expires_at_ms"]}))
-        monkeypatch.setattr("agent.anthropic_credentials._root_hermes_oauth_file",
-                            lambda: refused_dir / ".anthropic_oauth.json")
+        for name in ("_root_hermes_oauth_file", "_get_hermes_oauth_file"):  # borrowed / own row's singleton
+            monkeypatch.setattr(f"agent.anthropic_credentials.{name}", lambda: refused_dir / ".anthropic_oauth.json")
     before, mkstemp, fsync = fleet["rows"](fleet["root"]), tempfile.mkstemp, os.fsync
 
     def no_create(*a, **kw):

@@ -3,7 +3,7 @@ import type { RedesignOverlay } from './types'
 // Simplified Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: '例行任务完成后，结果会出现在这里。',
+    emptyDesc: '此收件箱显示此智能体的例行任务发送到这里的结果。可在“例行任务”中查看例行任务的投递设置和最近运行。',
     newResultsTitle: (count: number) => `${count} 条新的例行任务结果`
   },
   sharedMetrics: {

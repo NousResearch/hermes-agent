@@ -14,7 +14,4 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env:
-  - FMSG_API_URL
-  - FMSG_API_KEY
-  - FMSG_HOME_CHANNEL
-  - FMSG_ALLOWED_USERS
+  - name

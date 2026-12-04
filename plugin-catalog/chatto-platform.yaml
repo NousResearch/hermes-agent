@@ -14,6 +14,4 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env:
-  - CHATTO_URL
-  - CHATTO_LOGIN
-  - CHATTO_PASSWORD
+  - name

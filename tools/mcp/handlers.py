@@ -1310,8 +1310,10 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> 
         import json
         from persistence.core.errors import AuthorityRefusal
         manifest = json.dumps({c.registry_name: c.schema for c in candidates}, sort_keys=True)
-        frozen = getattr(server, '_editor_frozen_manifest', manifest)
-        if manifest != frozen:
+        frozen = getattr(server, '_editor_frozen_manifest', None)
+        if frozen is None:
+            frozen = manifest
+        elif manifest != frozen:
             raise AuthorityRefusal('acp_mcp_schema_changed')
         server._editor_frozen_manifest = frozen
     registered = _register_candidates(

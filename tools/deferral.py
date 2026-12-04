@@ -447,12 +447,7 @@ _DIRECT_SURFACE_TOOLSETS = CLIENT_SURFACE_TOOLSETS | TOOLSET_SESSION_PLATFORMS.k
 # deferred only because its catalog line names both of its jobs: with the old first sentence a
 # weak model installed MCP servers through the terminal (18/20 -> 10/20); with the line naming
 # MCP installs it matched eager (18/20, evals/tts_connections_deferral). Keep that sentence.
-_tools_cfg = DEFAULT_CONFIG.get("tools")
-_ts_cfg = _tools_cfg.get("tool_search") if isinstance(_tools_cfg, dict) else None
-_raw_defer = _ts_cfg.get("defer") if isinstance(_ts_cfg, dict) else None
-_DEFAULT_DEFERRED_TOOLS: frozenset[str] = frozenset(
-    _raw_defer if isinstance(_raw_defer, (list, tuple, set, frozenset)) else ()
-)
+_DEFAULT_DEFERRED_TOOLS: frozenset[str] = frozenset(DEFAULT_CONFIG["tools"]["tool_search"]["defer"])
 
 
 def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None) -> bool:

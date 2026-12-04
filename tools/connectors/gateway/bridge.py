@@ -229,7 +229,7 @@ def run_remote(
 
 
 
-def _execute_with_files(client: Any, planned: Sequence[Any], task_id: Optional[str]) -> list[dict[str, Any]]:
+def _execute_with_files(client: Any, planned: Sequence[Any], task_id: Optional[str]) -> list[Optional[dict[str, Any]]]:
     """Execute ``planned`` with every file input staged first and every returned file saved.
 
     A call whose file input is refused or fails to stage gets that error as its result and is never
@@ -250,4 +250,4 @@ def _execute_with_files(client: Any, planned: Sequence[Any], task_id: Optional[s
         remote = client.execute([plan for _, plan in runnable], **return_to_args())
         for (slot, _), result in zip(runnable, remote or ()):
             results[slot] = save_outputs(client, result)
-    return [r if r is not None else {} for r in results]
+    return results

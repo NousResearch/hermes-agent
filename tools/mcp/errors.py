@@ -456,7 +456,10 @@ def _make_redirect_header_stripper(httpx_mod, original_url, *, strict: bool = Fa
         client = httpx_mod.AsyncClient(**kwargs)
         base_build = getattr(type(client), "_build_redirect_request", None)
         if base_build is None:
-            return client
+            raise RuntimeError(
+                "httpx AsyncClient has no _build_redirect_request hook; "
+                "refusing to return client without redirect credential stripping"
+            )
 
         def _build_redirect_request(request, response):
             next_request = base_build(client, request, response)

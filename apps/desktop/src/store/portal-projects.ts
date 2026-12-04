@@ -87,15 +87,18 @@ function sanitizePortalProject(value: unknown): PortalProject | null {
     ...(raw.archived === true ? { archived: true } : {})
   }
 }
+
 function parseAgentProjects(value: unknown): AgentPortalProjects | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return null
   }
 
   const raw = value as Record<string, unknown>
+
   const projects = Array.isArray(raw.projects)
     ? raw.projects.map(sanitizePortalProject).filter((project): project is PortalProject => project !== null)
     : []
+
   const validIds = new Set(projects.map(project => project.id))
   const sessionProject: Record<string, string> = {}
 
@@ -218,6 +221,7 @@ export function claimPendingPortalProjectSession(owner: AgentSidebarOwner, sessi
 
   return true
 }
+
 export function openPortalCreateProjectDialog(request: PortalCreateProjectRequest): void {
   $portalCreateProjectDialog.set(request)
 }
@@ -358,6 +362,7 @@ export function legacyPortalProjectImportCandidates(
   const activeBackendIds = new Set(
     entry.projects.filter(project => project.backend && !project.archived).map(project => project.id)
   )
+
   const candidates: LegacyPortalImportCandidate[] = []
 
   for (const [sessionId, projectId] of Object.entries(entry.sessionProject)) {
@@ -371,10 +376,7 @@ export function legacyPortalProjectImportCandidates(
 
 /** Remove settled legacy `localStorage` `sessionProject` entries for one owner without touching
  *  other local-only projects or unsettled entries. */
-export function clearLegacyPortalSessionProjectEntries(
-  owner: AgentSidebarOwner,
-  sessionIds: Iterable<string>
-): void {
+export function clearLegacyPortalSessionProjectEntries(owner: AgentSidebarOwner, sessionIds: Iterable<string>): void {
   const drop = new Set(sessionIds)
 
   if (drop.size === 0) {
@@ -481,10 +483,12 @@ export function applyBackendProjectTreeCounts(
     const key = `${prefix}${node.id}`
     seenKeys.add(key)
     const sessionIds = Array.isArray(node.sessionIds) ? node.sessionIds.filter(Boolean) : []
+
     const sessionCount =
       typeof node.sessionCount === 'number' && Number.isFinite(node.sessionCount)
         ? Math.max(0, node.sessionCount)
         : sessionIds.length
+
     const prev = current[key]
 
     if (prev) {
@@ -649,6 +653,7 @@ export function mergePortalProjectView(params: {
     removedIds,
     searching
   } = params
+
   if (!project.backend || searching) {
     return {
       count: loadedProjectSessions.length,
@@ -756,6 +761,7 @@ export function mergePortalProjectView(params: {
   }
 
   const overflow = Math.max(0, backendEntry.sessionCount - backendEntry.sessionIds.length)
+
   return {
     count: countedIds.size + overflow,
     failed: backendEntry.failed,
@@ -854,7 +860,10 @@ function resolveExplicitPortalProject(
   return undefined
 }
 
-function matchActiveFolderPortalProject(projects: readonly PortalProject[], rawCwd: string | null | undefined): string | null {
+function matchActiveFolderPortalProject(
+  projects: readonly PortalProject[],
+  rawCwd: string | null | undefined
+): string | null {
   const cwd = rawCwd?.trim()
 
   if (!cwd) {
@@ -917,6 +926,7 @@ export function projectInfoToPortalProject(project: BackendProjectRecord): Porta
   const folders = (project.folders ?? [])
     .map(folder => folder.path?.trim())
     .filter((folder): folder is string => Boolean(folder))
+
   const primary = project.primary_path?.trim() || folders[0] || null
 
   if (primary && !folders.includes(primary)) {
@@ -999,6 +1009,7 @@ export function mergeBackendPortalProjects(
 
   updateAgentEntry(owner, next)
 }
+
 export function upsertPortalProject(
   owner: AgentSidebarOwner,
   project: PortalProject,
@@ -1007,9 +1018,11 @@ export function upsertPortalProject(
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
   const previousProjectId = moveSessionId ? entry.sessionProject[moveSessionId] : undefined
   const exists = entry.projects.some(existing => existing.id === project.id)
+
   const projects = exists
     ? entry.projects.map(existing => (existing.id === project.id ? project : existing))
     : [...entry.projects, project]
+
   const sessionProject = moveSessionId ? { ...entry.sessionProject, [moveSessionId]: project.id } : entry.sessionProject
 
   updateAgentEntry(owner, { projects, sessionProject })
@@ -1039,6 +1052,7 @@ export function patchPortalProject(
 
   return true
 }
+
 function updateAgentEntry(owner: AgentSidebarOwner, next: AgentPortalProjects): void {
   const key = agentSidebarKey(owner)
   const current = $portalAgentProjects.get()
@@ -1076,6 +1090,7 @@ export function createPortalProject(
 
   const id = `pp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
   const trimmedFolder = folder?.trim() || null
+
   const project: PortalProject = {
     createdAt: Date.now(),
     ...(trimmedFolder ? { folders: [trimmedFolder], path: trimmedFolder } : {}),

@@ -94,6 +94,7 @@ export function useMcpProbes({
 
       void runProbe(serverName, { useCache: true })
     }
+
     for (const pluginServer of pluginServers) {
       if (!pluginServer.enabled || probesRef.current[pluginServer.name] !== undefined) {
         continue

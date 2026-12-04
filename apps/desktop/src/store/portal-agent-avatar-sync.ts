@@ -63,6 +63,7 @@ interface ProfilesConfigureResult {
 const CAS_ATTEMPTS = 3
 /** Monotonic write fence per agent key so an older in-flight read never clobbers a newer local edit. */
 const appearanceWriteEpoch = new Map<string, number>()
+
 /** The roster backfill draws the classic SVG face at 160x160; uploads are 256. */
 function isBackfilledAvatarPng(dataUrl: null | string | undefined): boolean {
   if (!dataUrl || !dataUrl.startsWith('data:image/png;base64,')) {
@@ -201,6 +202,7 @@ export async function syncProfileAvatarFromGateway(owner: PortalAgentOwner): Pro
   }
 
   const meta = serverBotMeta(row)
+
   const local = resolvePortalAgentAvatar(
     profile,
     $portalAgentAvatars.get(),
@@ -453,7 +455,8 @@ export async function persistPortalAgentAppearance(
     return
   }
 
-  const shouldClearStaleAvatar = !flags.imageChanged && fields.imageKind === 'shape' && Boolean(reconciledRow.has_avatar)
+  const shouldClearStaleAvatar =
+    !flags.imageChanged && fields.imageKind === 'shape' && Boolean(reconciledRow.has_avatar)
 
   if (!flags.imageChanged && !shouldClearStaleAvatar) {
     return

@@ -550,6 +550,63 @@ def test_pool_selection_keeps_probe_rotated_tokens_when_quota_restored(tmp_path,
     assert disk["credential_pool"]["openai-codex"][0]["refresh_token"] == "rf-new"
 
 
+@pytest.mark.parametrize("source", ["manual:device_code", "device_code"])
+def test_pool_instances_probing_one_cooling_row_spend_its_refresh_token_once(tmp_path, monkeypatch, source):
+    """Direct integrations load a pool per request, so N instances (or processes) probe the same expired cooling
+    row at once. The pre-probe refresh spends a single-use token: it must run under the store lock and re-read
+    the row, or every instance POSTs it and OpenAI answers ``refresh_token_reused`` (the login is lost).
+
+    A ``device_code`` row is the ``hermes auth`` singleton: the winner writes the renewed pair there too, and the
+    other instances adopting it must keep the 429 cooldown, not treat a token rotation as a re-login."""
+    import threading
+
+    now = time.time()
+    hermes_home = tmp_path / "hermes"
+    store = _expired_jwt_pool_store(now)
+    row = store["credential_pool"]["openai-codex"][0]
+    row["source"] = source
+    if source == "device_code":
+        store["providers"]["openai-codex"] = {"auth_mode": "chatgpt", "tokens": {
+            "access_token": row["access_token"], "refresh_token": row["refresh_token"]}}
+    _write_auth_store(hermes_home, store)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    spent: list = []
+
+    def _slow_refresh(access_token, refresh_token, **kw):
+        spent.append(refresh_token)
+        # health: allow HX013 -- the token endpoint's round trip is the window the peer instances race into
+        time.sleep(0.2)
+        return {"access_token": _jwt({"exp": now + 3600, "n": len(spent)}), "refresh_token": f"rf-{len(spent)}"}
+
+    monkeypatch.setattr(auth_codex, "refresh_codex_oauth_pure", _slow_refresh)
+    monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", _slow_refresh)
+    _patch_expiry_aware_httpx(monkeypatch, _StubResponse(200, _usage_payload(0.0, 100.0)))
+    from agent.credential_pool import load_pool
+
+    pools = [load_pool("openai-codex") for _ in range(4)]
+    barrier = threading.Barrier(len(pools))
+    results: list = []
+
+    def _select(pool):
+        barrier.wait()
+        try:
+            results.append(pool.select())
+        except BaseException as exc:  # surfaced by the assertion below, not lost in the thread
+            results.append(exc)
+
+    threads = [threading.Thread(target=_select, args=(pool,)) for pool in pools]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+
+    assert not any(thread.is_alive() for thread in threads)
+    assert results == [None] * len(pools)  # every selector finished; the 100%-used login stays benched
+    assert spent == ["rf-old"]
+    row = json.loads((hermes_home / "auth.json").read_text())["credential_pool"]["openai-codex"][0]
+    assert (row["refresh_token"], row["last_status"]) == ("rf-1", "exhausted")  # rotated, cooldown kept
+
+
 def test_pool_selection_throttles_failing_pre_probe_refresh(tmp_path, monkeypatch):
     """Regression control: a frozen entry whose refresh keeps failing (revoked grant, network
     down) must not POST to the token endpoint on every selection — at most one attempt per

@@ -88,6 +88,11 @@ export interface OAuthProviderStatus {
    *  token exists — so this is the only way to tell the two apart. */
   free_tier?: boolean
   has_refresh_token?: boolean
+  /** A named profile reads this login from the default profile through its
+   *  root fallback. The default profile owns it: disconnecting here would sign
+   *  every profile out, so the account card offers a per-profile sign-in
+   *  instead of a remove action. */
+  inherited?: boolean
   last_refresh?: null | string
   logged_in: boolean
   source?: null | string
@@ -606,6 +611,11 @@ export interface SessionCreateResponse {
   stored_session_id?: string
 }
 
+export type ProjectMembershipEdit =
+  | { state: 'assigned'; project_id: string }
+  | { state: 'detached' }
+  | { state: 'auto' }
+
 export interface SessionInfo {
   archived?: boolean
   cwd?: null | string
@@ -619,6 +629,10 @@ export interface SessionInfo {
    *  groups by this instead of probing git in the GUI. Null for non-git
    *  workspaces and not-yet-backfilled rows. */
   git_repo_root?: null | string
+  /** Explicit tri-state project membership (`sessions.project_id`):
+   *  `null` = folder-infer, `""` = explicitly detached (loose / Home),
+   *  non-empty string = explicit project id, `undefined` = older backend predating the column. */
+  project_id?: null | string
   ended_at: null | number
   id: string
   /** Original root id of a compression chain, when this entry is a projected
@@ -650,6 +664,8 @@ export interface SessionInfo {
    *  long tool call and is false for a zombie whose process died (#88443).
    *  Undefined against older backends and for non-cron rows. */
   scheduler_owned?: boolean
+  /** Cron run rows only: the scheduler execution this run session belongs to. */
+  cron_execution_id?: null | string
   last_active: number
   message_count: number
   model: null | string
@@ -1088,117 +1104,6 @@ export interface AnalyticsTotals {
   total_output: null | number
   total_reasoning: null | number
   total_sessions: number
-}
-
-export interface CronJob {
-  /** Missed-run policy: true runs one catch-up, false skips; null/absent follows the default. */
-  catch_up?: boolean | null
-  deliver?: null | string
-  enabled: boolean
-  id: string
-  last_error?: null | string
-  last_run_at?: null | string
-  /** The job's newest ledger attempt (``cron.jobs.list_jobs``); claimed/running = a run in flight. */
-  latest_execution?: CronJobExecution | null
-  /** The newest claimed/running attempt under a live owner, even when a newer refused row is latest. */
-  live_execution?: CronJobExecution | null
-  model?: null | string
-  name?: null | string
-  next_run_at?: null | string
-  no_agent?: boolean
-  prompt?: null | string
-  provider?: null | string
-  schedule?: CronJobSchedule
-  schedule_display?: null | string
-  script?: null | string
-  state?: null | string
-}
-
-export interface CronJobExecution {
-  claimed_at?: null | string
-  error?: null | string
-  id: string
-  status: string
-}
-
-/** POST /api/cron/jobs/{id}/cancel: ``cancelled`` is false when no run was in flight. */
-export interface CronCancelResult {
-  cancelled: boolean
-  detail?: string
-  execution_id?: null | string
-  job_id: string
-}
-
-export interface CronJobCreatePayload {
-  catch_up?: boolean
-  deliver?: string
-  model?: string
-  name?: string
-  prompt: string
-  provider?: string
-  repeat?: number
-  schedule: string
-}
-
-export interface CronJobSchedule {
-  display?: string
-  expr?: string
-  kind?: string
-}
-
-export interface CronJobUpdates {
-  catch_up?: boolean | null
-  deliver?: string
-  enabled?: boolean
-  model?: null | string
-  name?: string
-  prompt?: string
-  provider?: null | string
-  schedule?: string
-}
-
-// A cron delivery target from GET /api/cron/delivery-targets — the single
-// source of truth (cron.scheduler.cron_delivery_targets) for where a cron job
-// can auto-deliver. Only 'local' plus configured gateway platforms appear; a
-// configured platform without a cron home channel comes back with
-// home_target_set=false so the UI can flag it.
-export interface CronDeliveryTarget {
-  home_env_var: null | string
-  home_target_set: boolean
-  id: string
-  name: string
-}
-
-// Automation Blueprints — parameterized cron templates with typed slots. The
-// backend (cron/blueprint_catalog.py) is the single source of truth; the
-// desktop renders each slot as a form field, then instantiates a real cron job
-// via the same create_job path as everything else. Shapes mirror the JSON from
-// GET /api/cron/blueprints (blueprint_catalog_entry).
-export interface AutomationBlueprintField {
-  name: string
-  type: 'enum' | 'text' | 'time' | 'weekdays'
-  label: string
-  default: null | string
-  options: string[]
-  optional: boolean
-  /** When false, options are suggestions — any value is accepted. */
-  strict?: boolean
-  help: string
-}
-
-export interface AutomationBlueprint {
-  key: string
-  title: string
-  description: string
-  category: string
-  tags: string[]
-  fields: AutomationBlueprintField[]
-  command: string
-  appUrl: string
-  /** Where it comes from; absent on backends that predate plugin blueprints. */
-  source?: 'builtin' | 'plugin'
-  /** The registering plugin's name when source is 'plugin' (key is `<plugin>:<key>`). */
-  plugin?: null | string
 }
 
 export interface ProfileCreatePayload {
@@ -1901,43 +1806,6 @@ export interface McpServerTestResponse {
   ok: boolean
   error?: string
   tools: { name: string; description: string }[]
-}
-
-/** One Nous-approved MCP catalog entry from `GET /api/mcp/catalog`. */
-export interface McpCatalogEntry {
-  name: string
-  description: string
-  connector_slug?: string | null
-  source: string
-  transport: string
-  auth_type: string
-  required_env: { name: string; prompt: string; required: boolean }[]
-  command: string | null
-  args: string[]
-  url: string | null
-  install_url: string | null
-  install_ref: string | null
-  bootstrap: string[]
-  default_enabled: string[] | null
-  post_install: string
-  /** Composer-suggestion triggers (present when the manifest declares a
-   *  `suggest` block; null/absent on entries without one and on older
-   *  backends that predate the field). */
-  suggest?: {
-    keywords: string[]
-    hosts: string[]
-    applications?: string[]
-    examples?: string[]
-    requires_app?: boolean
-  } | null
-  needs_install: boolean
-  installed: boolean
-  enabled: boolean
-}
-
-export interface McpCatalogResponse {
-  entries: McpCatalogEntry[]
-  diagnostics: { name: string; kind: string; message: string }[]
 }
 
 export type MemoryProviderStatus = 'missing' | 'needs_config' | 'ready' | 'unavailable'

@@ -206,13 +206,29 @@ The pool handles different errors differently:
 
 | Error | Behavior | Cooldown |
 |-------|----------|----------|
-| **429 Rate Limit** | Retry same key once (transient). Second consecutive 429 rotates to next key; a usage-limit or rejected Claude plan-window 429 rotates at once (see below) | 1 hour, or the provider's reset |
+| **429 Rate Limit** | Retry same key once (transient). Second consecutive 429 rotates to next key; a usage-limit or rejected Claude plan-window 429 rotates at once (see below) | By kind: the provider's reset, 1 hour for a spent allowance, 30s–5 min for a throttle (see below) |
 | **402 Billing/Quota** | Immediately rotate to next key | 1 hour |
 | **401 Auth Expired** | Try refreshing the OAuth token first. Rotate only if refresh fails | 5 minutes |
-| **400 Codex model entitlement** (`The '<model>' model is not supported when using Codex with a ChatGPT account.`) | Bench this key for the rejected model only and rotate to the next key; other models keep using the key. Other 400s never rotate | Until `hermes auth reset` (per model; an entitlement is a plan property, not a window) |
+| **400 Codex model entitlement** (`The '<model>' model is not supported when using Codex with a ChatGPT account.`) | Bench this key for the rejected model only and rotate to the next key; other models keep using the key. Other 400s never rotate | Until `hermes auth reset` or a re-login with a new token (per model; an entitlement is a plan property, not a window). A caller that names no model still sees the key as available |
 | **All keys exhausted** | Fall through to `fallback_model` if configured | — |
 
-Provider-supplied `reset_at` timestamps override these default cooldowns.
+### How long a rate-limited key sits out
+
+Every rate limit that benches a key is sorted into one of three kinds, from the response itself
+(headers, body fields and the error text), and the kind is saved with the cooldown in `auth.json` so
+a restart or another Hermes process keeps the same timer:
+
+| Kind | What the provider said | Cooldown |
+|------|------------------------|----------|
+| **Reset given** | A time the limit reopens: a `Retry-After`, `x-ratelimit-reset*` or `anthropic-ratelimit-*-reset` header, a body field (`resets_at`, `resets_in_seconds`, OpenRouter's `metadata.headers.X-RateLimit-Reset`), or text such as `resets in 8 hours`, `try again in 2h 13m`, `Please retry in 33.5s`, `reset after 3s`, `resets at 3:00 PM` | Until that time |
+| **Allowance spent** | Usage, credit, quota or spend wording (`usage limit reached`, `You exceeded your current quota`, a `402`) and no time | 1 hour |
+| **Throttle** | A plain `429` (`Rate limit exceeded`, `Too many requests`) with no allowance wording and no time, an overload (`Overloaded`) when one benches the key, and a Claude 429 whose `anthropic-ratelimit-unified-status` is `allowed` | 30 seconds, then 2 minutes, then 5 minutes for each repeat on the same key; a key with no throttle for 15 minutes starts over at 30 seconds |
+
+A short burst therefore no longer drains a multi-key pool for an hour, while a key whose allowance is
+really spent stays out until it resets. A pool's only key never sits out a throttle for more than 60
+seconds, since there is nothing to rotate to.
+
+Provider-supplied `reset_at` timestamps override these default cooldowns; a per-model 429 cooldown never runs longer than 8 days, and a per-model usage allowance no longer than 32 days. `hermes auth list` prints every active per-model cooldown under its credential.
 
 The `has_retried_429` flag resets on every successful API call, so a single transient 429 doesn't trigger rotation.
 
@@ -289,6 +305,8 @@ Custom endpoint pools are stored in `auth.json` under `credential_pool` with a `
   }
 }
 ```
+
+A custom endpoint named like a built-in provider (`OpenRouter`, `zai`) doesn't take over that name: `hermes auth add OpenRouter` still targets the built-in `openrouter` pool, and prints a note that `custom:openrouter` is the spelling for the custom endpoint.
 
 A key added for a custom endpoint (`hermes auth add`, or the dashboard's credential pool) records the endpoint address it was entered for, and is only ever sent to that origin (scheme, host and port). If you change the endpoint's address, its pooled keys stay behind: the Desktop and dashboard editors ask for the new address's key (or an explicit blank for none) rather than reuse them. Keys added before addresses were recorded are bound to the endpoint's address the first time they are used. A built-in provider's keys (for example `DEEPSEEK_API_KEY` for a `providers.deepseek` entry) serve the entry only on that provider's own address, unless the entry names the variable as its `key_env` (for example `key_env: DEEPSEEK_API_KEY`); Hermes logs one warning per entry when it withholds them. This also covers a delegated subagent (`delegation.provider: deepseek`) and auxiliary tasks on that entry. A key added to a built-in provider's pool without an address belongs to that provider's own address, never to a same-named entry's. An origin is scheme, host and port only: two endpoints on the same host that differ only by path (`https://gw.example/tenantA/v1` and `https://gw.example/tenantB/v1`) count as one origin, so their pooled keys can serve each other.
 

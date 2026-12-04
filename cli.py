@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 os.environ["HERMES_QUIET"] = "1"  # suppress our modules' startup chatter
 
 
+from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
 from hermes_cli.cli_commands_mixin import CLICommandsMixin
 from hermes_cli.cli_billing_mixin import CLIBillingMixin
@@ -145,10 +146,8 @@ from hermes_cli.cli_config_load import (
     _AUXILIARY_TASK_ENV,
     _CWD_PLACEHOLDERS,
     _TERMINAL_ENV_MAPPINGS,
-    _cli_config_defaults,
     _init_logging_and_display_from_config,
     _load_prefill_messages,
-    _merge_file_config,
     _mirror_config_to_env,
     _parse_reasoning_config,
     _parse_service_tier_config,
@@ -778,16 +777,19 @@ def save_config_value(key_path: str, value: any) -> bool:
     """
     config_path = get_hermes_home() / 'config.yaml'
 
+    from hermes_cli.config_backend import ConfigIgnoredError, write_config_key
     try:
         from hermes_constants import mkdir_under_hermes_home
         mkdir_under_hermes_home(config_path.parent)
-        from hermes_cli.config_backend import write_config_key
         write_config_key(config_path, key_path, value)
         try:  # owner-only: config files contain API keys
             os.chmod(config_path, 0o600)
         except (OSError, NotImplementedError):
             pass
         return True
+    except ConfigIgnoredError as e:
+        print(f"  {e}")
+        return False
     except Exception as e:
         logger.error("Failed to save config: %s", e)
         return False
@@ -846,8 +848,9 @@ class _SeededQueryMessage:
 
 
 def _should_seed_interactive(query, image, quiet: bool, oneshot: bool) -> bool:
-    """``-q`` seeds an interactive session only on a real TTY without ``--oneshot``/``-Q`` (automation answers and exits)."""
-    if not (query or image) or oneshot or quiet:
+    """``-q`` seeds an interactive session only on a real TTY without ``--oneshot``/``-Q`` (automation answers and exits).
+    A ``-q`` a Hermes turn ran stays single-query even under a pty: its turn is that turn's request."""
+    if not (query or image) or oneshot or quiet or launched_by_hermes_turn():
         return False
     try:
         return bool(sys.stdin.isatty() and sys.stdout.isatty())

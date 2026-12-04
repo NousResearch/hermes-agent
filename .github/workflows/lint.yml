@@ -58,6 +58,7 @@ jobs:
         if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           # Full history: the diff's merge base + base worktree, and the ratchet's HEAD^1 (the
           # merge commit's first parent, the base branch tip).
           fetch-depth: 0
@@ -132,6 +133,13 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
         run: just check --only os-marker-fakes
 
+      # The desktop redesign keeps its design values in apps/desktop/src/app/redesign/tokens/:
+      # redesign CSS that restates one may only shrink per file, an undefined --portal-* token or
+      # stale DESIGN.md token tables fail. Frontend-only change, so not gated on inputs.python.
+      - name: Desktop redesign design tokens
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: just check --only desktop-design-tokens
+
       # Files at old module paths that shipped updaters still reach after a move are generated from
       # hermes_agent/compat/{moves,required_names}.py and must match the generator byte for byte.
       - name: Keep the move shims in sync with their generator
@@ -196,7 +204,7 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         uses: ./.github/actions/retry
         with:
-          command: python -m scripts.ci.python_packages "$(python -m scripts.code_health --print-pins)" ${{ inputs.event_name == 'pull_request' && inputs.python && 'ty==0.0.89' || '' }}
+          command: python -m scripts.ci.python_packages "$(python -m scripts.code_health --print-pins)" ${{ inputs.event_name == 'pull_request' && inputs.python && 'ty==1.1.0' || '' }}
 
       # ── Blocking ruff (python lane) ────────────────────────────────────────────────────────
 

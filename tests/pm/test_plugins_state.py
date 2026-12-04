@@ -17,6 +17,9 @@ def homes(tmp_path, monkeypatch):
     profile_home = tmp_path / "profiles" / "work"
     default_home.mkdir(parents=True)
     profile_home.mkdir(parents=True)
+    # ``tmp_path/profiles`` is a Hermes profiles root only when its parent carries a home marker;
+    # without one the profile-path confinement refuses this synthetic root.
+    (tmp_path / "config.yaml").touch()
 
     import hermes_constants
 

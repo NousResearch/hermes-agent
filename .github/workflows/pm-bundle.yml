@@ -70,7 +70,7 @@ jobs:
         target: >-
           ${{ (github.event_name == 'pull_request' || github.event_name == 'push')
               && fromJSON('[{"label":"linux-x64","runner":"ubuntu-24.04"}]')
-              || fromJSON('[{"label":"linux-x64","runner":"blacksmith-32vcpu-ubuntu-2404"},{"label":"linux-arm64","runner":"blacksmith-32vcpu-ubuntu-2404-arm"},{"label":"darwin-arm64","runner":"blacksmith-12vcpu-macos-15"},{"label":"win32-x64","runner":"blacksmith-32vcpu-windows-2025"},{"label":"win32-arm64","runner":"windows-latest-32-arm-core"}]') }}
+              || fromJSON('[{"label":"linux-x64","runner":"blacksmith-8vcpu-ubuntu-2404"},{"label":"linux-arm64","runner":"blacksmith-8vcpu-ubuntu-2404-arm"},{"label":"darwin-arm64","runner":"blacksmith-12vcpu-macos-15"},{"label":"win32-x64","runner":"blacksmith-8vcpu-windows-2025"},{"label":"win32-arm64","runner":"windows-latest-8-core-arm"}]') }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}

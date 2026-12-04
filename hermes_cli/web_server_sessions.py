@@ -152,10 +152,21 @@ def _mutate_offline_store(profile, actor, params):
             if epoch is None:
                 # The reservation held here is the ownership lock begin_epoch requires.
                 epoch = store.runtime.begin_epoch(instance_id='dashboard-offline')
+            command = parse_mutation(params['operation'], params['payload'])
+            if (params['operation'] == 'sidebar' and 'project_membership' in params['payload']
+                    and not store.runtime.has_mutation_receipt(actor.subject, params['session_id'], params['request_id'])):
+                from persistence.authority.runtime import parse_project_membership
+                membership = parse_project_membership(params['payload']['project_membership'])
+                if membership.state == 'assigned':
+                    from hermes_cli.projects_db import is_active_project_id
+                    if not is_active_project_id(store.scope.profile_dir, membership.project_id):
+                        from persistence.core.errors import AuthorityRefusal
+                        raise AuthorityRefusal('invalid_project', field='project_id',
+                                               detail=f'unknown or archived project: {membership.project_id}')
             outcome = store.runtime.mutate(
                 epoch, principal_id=actor.subject, session_id=params['session_id'],
                 request_id=params['request_id'], expected_revision=params['expected_revision'],
-                command=parse_mutation(params['operation'], params['payload']),
+                command=command,
                 expected_generation=params.get('expected_generation'), history=history,
                 media_root=str(native_inputs_root()) if params['operation'] == 'delete' else None, owner=owner_rule())
             if outcome.gone is not None:
@@ -245,7 +256,8 @@ async def _mutate_via_gateway_owner(profile, actor, params):
 # (AuthorityRefusal) and the owner forward (GatewayClientError): a storage failure is a
 # server fault (503), never a session conflict.
 _MUTATION_REFUSAL_STATUS = {'permission_denied': 403, 'profile_mismatch': 403, 'not_found': 404,
-                            'invalid_params': 400, 'runtime_draining': 503, 'storage_unavailable': 503}
+                            'invalid_params': 400, 'invalid_project': 422, 'runtime_draining': 503,
+                            'storage_unavailable': 503}
 
 
 async def _mutate_session_request(request, profile, session_id, *, request_id,

@@ -9,12 +9,11 @@ must match regardless of host OS (a Linux-hosted Hermes can still drive a
 Windows box over SSH).
 """
 
-import time
-
 import pytest
 
 from approval import gate as approval
 from approval.gate import detect_dangerous_command, detect_hardline_command
+from tests.fixtures.linear_time import assert_linear
 
 
 def _is_dangerous(cmd: str) -> bool:
@@ -219,16 +218,15 @@ class TestPowerShellPositionalScriptAndAbbreviatedSwitches:
         assert not _is_dangerous(cmd), cmd
 
 
-    @pytest.mark.parametrize("command", [
-        'echo "' + "wmic shadowcopy " * 2000 + 'list"; echo ok',
-        'echo "' + "ssh -x " * 2000 + 'cat"; echo ok',
-        "; ssh -x" * 3000,
-        "\n ssh -x" * 3000,
-    ])
-    def test_repeated_launcher_words_scan_in_linear_time(self, command):
-        start = time.perf_counter()
-        assert not _is_dangerous(command)
-        assert time.perf_counter() - start < 2, command[:30]
+    @pytest.mark.parametrize("build, n", [
+        (lambda n: 'echo "' + "wmic shadowcopy " * n + 'list"; echo ok', 2000),
+        (lambda n: 'echo "' + "ssh -x " * n + 'cat"; echo ok', 2000),
+        (lambda n: "; ssh -x" * n, 3000),
+        (lambda n: "\n ssh -x" * n, 3000),
+    ], ids=["quoted-wmic", "quoted-ssh", "semicolon-ssh", "newline-ssh"])
+    def test_repeated_launcher_words_scan_in_linear_time(self, build, n):
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert not assert_linear(_is_dangerous, build, n)
 
 
 class TestDriveLetterRoots:
@@ -315,15 +313,14 @@ class TestDriveLetterRoots:
     def test_quoted_subdirectory_segments_are_not_hardline(self, cmd):
         assert detect_hardline_command(cmd) == (False, None), cmd
 
-    @pytest.mark.parametrize("cmd", [
-        "rm -rf \"/\"" + "'/'" * 1300 + "x",
-        "rm -rf \"/\"" + "'./" * 1300 + "x",
-        "rm -rf \"C:\"" + "\"/." * 1300 + "x",
-    ])
-    def test_quoted_collapse_tail_scans_in_linear_time(self, cmd):
-        start = time.perf_counter()
-        assert detect_hardline_command(cmd) == (False, None)
-        assert time.perf_counter() - start < 2, cmd[:30]
+    @pytest.mark.parametrize("build", [
+        lambda n: "rm -rf \"/\"" + "'/'" * n + "x",
+        lambda n: "rm -rf \"/\"" + "'./" * n + "x",
+        lambda n: "rm -rf \"C:\"" + "\"/." * n + "x",
+    ], ids=["quoted-slash", "quoted-dot-slash", "drive-dot"])
+    def test_quoted_collapse_tail_scans_in_linear_time(self, build):
+        # Growth rate, not a wall-clock budget: see tests/fixtures/linear_time.py.
+        assert assert_linear(detect_hardline_command, build, 1300) == (False, None)
 
     @pytest.mark.parametrize("cmd", ["rm -r C:\\* -Include *.tmp", "rm -r C:/ -Include:*.log -Force"])
     def test_rm_alias_with_narrowing_include_stays_approvable(self, cmd):

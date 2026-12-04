@@ -1,5 +1,6 @@
 """Credential selection for ``CredentialPool``: ``select`` (rotates and counts), ``choose`` plus
-``commit`` (the same choice, recorded only once the key is used) and ``peek`` (reads only)."""
+``commit`` (the same choice, recorded only once the key is used), ``peek`` (reads only), and the Codex
+early-reopen quota probe that may lift a cooldown during selection."""
 from __future__ import annotations
 
 import contextlib
@@ -7,13 +8,15 @@ import logging
 import random
 import threading
 from dataclasses import replace
-from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING
+from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
     from agent.credential_pool import PooledCredential
 
 # The pool's own logger: rotation lines read as one subsystem in the log.
 logger = logging.getLogger("agent.credential_pool")
+# A refresh POST's result: the rotated entry, or None when the POST rotated nothing (the quota probe's refresh).
+_Rotated = TypeVar("_Rotated", "PooledCredential", "Optional[PooledCredential]")
 
 # Maps a row's stored base URL to the URL a client built from it calls (MiniMax rows store
 # ``/anthropic``; a chat-completions client calls the ``/v1`` sibling).
@@ -110,8 +113,9 @@ class CredentialPoolSelectionMixin:
             raise
         return stores
 
-    def _post_outside_pool_lock(self, entry: PooledCredential, post: Callable[[], PooledCredential]) -> PooledCredential:
-        """Run a refresh POST (``post`` returns the rotated entry) without the pool lock this refresh took.
+    def _post_outside_pool_lock(self, entry: PooledCredential, post: Callable[[], _Rotated], *,
+                                clear_status: bool = True) -> _Rotated:
+        """Run a refresh POST (``post`` returns the rotated entry, None for no rotation) without the pool lock it took.
 
         Pool consumers keep working during the POST. Afterwards the pool lock is only tried: if a holder is waiting for
         the store locks, the new pair is saved without the pool lock first (the spent token must never be the one on
@@ -129,17 +133,23 @@ class CredentialPoolSelectionMixin:
             self._regain_pool_lock(state)
             raise
         if not self._lock.acquire(blocking=False):
-            from agent.credential_pool import _MARK_OK, logger, persist_pool_entries
-            saved = replace(rotated, **_MARK_OK)
-            try:
-                persist_pool_entries(self.provider, [saved.to_dict()], status_cleared_ids=[saved.id],
-                                     token_bases={saved.id: (entry.access_token, entry.refresh_token)})
-                self._sync_device_code_entry_to_auth_store(saved, spent=entry.refresh_token)
-            except OSError as exc:  # disk full, a lock timeout: the caller keeps the pair and saves it again
-                logger.warning("%s pool: saving a rotated pair before retaking the pool lock failed: %s",
-                               self.provider, exc)
+            if rotated is not None:
+                self._save_rotation_unlocked(entry, rotated, clear_status=clear_status)
             self._regain_pool_lock(state)
         return rotated
+
+    def _save_rotation_unlocked(self, entry: PooledCredential, rotated: PooledCredential, *,
+                                clear_status: bool) -> None:
+        """Save a POST's rotated pair before the pool lock is back; ``clear_status`` lifts the row's status too."""
+        from agent.credential_pool import _MARK_OK, persist_pool_entries
+        saved = replace(rotated, **_MARK_OK) if clear_status else rotated
+        try:
+            persist_pool_entries(self.provider, [saved.to_dict()], status_cleared_ids=[saved.id] if clear_status else None,
+                                 token_bases={saved.id: (entry.access_token, entry.refresh_token)})
+            self._sync_device_code_entry_to_auth_store(saved, spent=entry.refresh_token)
+        except OSError as exc:  # disk full, a lock timeout: the caller keeps the pair and saves it again
+            logger.warning("%s pool: saving a rotated pair before retaking the pool lock failed: %s",
+                           self.provider, exc)
 
     def _regain_pool_lock(self, state: threading.local) -> None:
         """Retake the pool lock released for a POST: drop the store locks, wait for it holding nothing, retake them."""
@@ -148,6 +158,76 @@ class CredentialPoolSelectionMixin:
         state.stores.close()
         self._lock.acquire()
         state.stores = self._enter_store_locks(state.timeout)
+
+    # ---- the Codex early-reopen quota probe (#43747) ----------------------
+
+    def _codex_quota_probe_eligible(self, entry: PooledCredential) -> bool:
+        """A Codex row in a 429/quota-shaped cooldown, the only kind the early-reopen probe asks about."""
+        from agent.credential_pool import STATUS_EXHAUSTED
+        from hermes_cli import auth as auth_mod
+        return (self.provider == "openai-codex" and entry.last_status == STATUS_EXHAUSTED
+                and auth_mod._is_codex_rate_limit_shaped(
+                    entry.last_error_code, entry.last_error_reason, entry.last_error_message, entry.failure_reason))
+
+    def _codex_probe_needs_grant(self, entry: PooledCredential) -> bool:
+        """The probe would ask with an expired token: rotate the row's grant first (#89415).
+
+        An exhausted row is skipped by the refresh chain, so its stored token has usually expired by probe time and
+        the usage endpoint answers 401 -> None -> cooldown kept. The rotation spends a single-use refresh token, so
+        it is deferred to ``_refresh_cooling_codex_grant`` outside the pool lock, never POSTed here.
+        """
+        from hermes_cli.auth_codex import _codex_probe_refresh_due
+        return self._codex_quota_probe_eligible(entry) and _codex_probe_refresh_due(
+            entry.access_token, entry.refresh_token)
+
+    def _codex_quota_restored_upstream(self, entry: PooledCredential) -> bool:
+        """Live-check whether an exhausted Codex entry's quota reset early.
+
+        A Codex 429 persists a ``last_error_reset_at`` that can be days out (weekly windows), but the window can
+        reopen before then (redeemed reset, plan upgrade, OpenAI reset). The probe is throttled per token (5 min),
+        so it is safe on the hot selection path. It never refreshes: an expired token goes through
+        ``_refresh_cooling_codex_grant`` first.
+        """
+        from hermes_cli import auth as auth_mod
+        from hermes_cli.auth_codex import _codex_pool_route_base_url
+        if not self._codex_quota_probe_eligible(entry) or not entry.access_token:
+            return False
+        # The row keeps the canonical URL; a gateway key belongs to its route host (#121486). Both calls absorb
+        # their own failures (an unreadable config, a network error) and answer "not restored".
+        return bool(auth_mod._probe_codex_quota_restored(
+            entry.access_token, base_url=_codex_pool_route_base_url(entry.base_url)))
+
+    def _refresh_cooling_codex_grant(self, entry: PooledCredential) -> None:
+        """Rotate a quota-cooling Codex row's expired grant for the probe, keeping its cooldown.
+
+        The ``_refresh_entry`` transaction: store locks, re-read the row, POST outside the pool lock, compare-and-swap
+        write-back. Pool instances and processes probing one row then spend its single-use refresh token once; the
+        others re-read the rotated pair and skip the POST. A failed POST reserves the probe throttle instead of
+        benching the row (``_refresh_expired_codex_probe_token``).
+        """
+        from agent.credential_pool import STATUS_EXHAUSTED
+        from hermes_cli import auth as auth_mod
+        from hermes_cli.auth_codex import _codex_probe_refresh_due
+        try:
+            with self._refresh_locked(self._single_use_refresh_lock_timeout()):
+                synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
+                if synced.last_status != STATUS_EXHAUSTED or not _codex_probe_refresh_due(
+                        synced.access_token, synced.refresh_token):
+                    return  # a peer rotated (or lifted) it, or the throttle holds
+
+                def post() -> Optional[PooledCredential]:
+                    fresh = auth_mod._refresh_expired_codex_probe_token(synced.access_token, synced.refresh_token)
+                    return replace(synced, access_token=fresh["access_token"], refresh_token=fresh["refresh_token"],
+                                   last_refresh=fresh.get("last_refresh") or synced.last_refresh) if fresh else None
+                rotated = self._post_outside_pool_lock(synced, post, clear_status=False)
+                if rotated is not None:
+                    # Onto the live row: a failure recorded on it during the POST outranks this pre-POST copy.
+                    live = self._find(lambda e: e.id == synced.id) or synced
+                    self._commit_rotation(synced, replace(
+                        live, access_token=rotated.access_token, refresh_token=rotated.refresh_token,
+                        last_refresh=rotated.last_refresh), clear_status=False)
+        except (TimeoutError, OSError):  # a busy store or a failed save: the probe is optional, the request is not
+            logger.debug("%s pool: renewing a cooling row for the quota probe failed", self.provider, exc_info=True)
 
     def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool) -> None:
         seen = self._store_seen
@@ -163,7 +243,12 @@ class CredentialPoolSelectionMixin:
         from agent.credential_pool import PooledCredential
         from hermes_cli import auth as auth_mod
         rows = auth_mod._entry_ids(written)
+        read_fingerprints = getattr(self._persisted_token_pairs, "fingerprints", {})
         self._persisted_token_pairs = auth_mod._token_pairs_by_id(written)
+        for entry in self._entries:  # the store kept a peer's newer key: this pool still holds the one it read
+            if entry.id in read_fingerprints and entry.extra.get("secret_fingerprint") != (
+                    self._persisted_token_pairs.fingerprints.get(entry.id)):
+                self._persisted_token_pairs.fingerprints[entry.id] = read_fingerprints[entry.id]
         if self._store_seen is not None:
             self._store_seen = seen_in_store(written)
         for entry in self._entries:
@@ -239,17 +324,25 @@ class CredentialPoolSelectionMixin:
         while True:
             # Every pass re-reads the live rows: a row removed or benched during the refresh is never returned.
             with self._lock:
-                available = [e for e in self._available_entries(clear_expired=True, model=model)[0]
-                             if e.id not in tried]
+                listed, pending = self._available_entries(clear_expired=True, model=model)
+                available = [e for e in listed if e.id not in tried]
                 entry = self._strategy_pick(available) if available else None
-                if entry is None:
+                # Nothing usable: a cooling Codex row whose expired token the quota probe needs renewed may have
+                # reopened, so renew it (outside the lock) and look again.
+                renew = [] if entry else [e for e in pending if e.id not in tried and e.id not in refreshed_ids]
+                if entry is None and not renew:
                     self._current_id = None
                     self._log_no_available_entries()
                     return None
-                if entry.id in refreshed_ids or not (refreshes and self._entry_needs_refresh(entry)):
+                if entry is not None and (
+                        entry.id in refreshed_ids or not (refreshes and self._entry_needs_refresh(entry))):
                     self._last_no_entries_log_at = None
                     entry = self._record_pick(entry, available)
                     break
+            if entry is None:
+                self._refresh_pending_entries(renew)
+                refreshed_ids.update(e.id for e in renew)
+                continue
             if self._refresh_entry(entry, force=False) is None:
                 tried.add(entry.id)
             refreshed_ids.add(entry.id)
@@ -347,15 +440,61 @@ class CredentialPoolSelectionMixin:
             available = _serving(self._available_entries(model=model)[0], endpoint_url)
             return next((e for e in available if current and e.id == current.id), next(iter(available), None))
 
+    def reclaim(self, credential_id: str, *, model: Optional[str] = None) -> Optional[PooledCredential]:
+        """Entry *credential_id* once its cooldown has lifted (cleared and token-refreshed the way ``select`` would), else
+        ``None``. Never bumps ``request_count`` or round-robin order: a live session asking "may I go back?" every turn is
+        not a request. Answered from rows brought in line with the store, like ``select``'s pick, so a login another
+        process removed (``hermes auth remove``) or benched since this pool loaded is never handed back."""
+        with self._lock:
+            pending = self._available_entries(clear_expired=True, refresh=True, model=model)[1]
+        if any(e.id == credential_id for e in pending):
+            self._refresh_pending_entries([e for e in pending if e.id == credential_id])
+        with self._lock, self._store_synced():
+            available = self._available_entries(clear_expired=True, refresh=True, model=model)[0]
+        return next((e for e in available if e.id == credential_id), None)
+
 
 
 def _health(row: dict[str, Any]) -> tuple:
-    return row.get("last_status"), row.get("last_status_at"), row.get("status_cleared_at")
+    cooldowns = row.get("model_cooldowns")  # a model-only 429 changes nothing else on the row
+    return (row.get("last_status"), row.get("last_status_at"), row.get("status_cleared_at"),
+            tuple(sorted(cooldowns.items())) if isinstance(cooldowns, dict) else None)
+
+
+def persisted_row(rows, entry_id: str) -> dict[str, Any]:
+    """The row *entry_id* among stored pool *rows* (``read_credential_pool(provider)``), or ``{}``."""
+    return next((row for row in rows if isinstance(row, dict) and row.get("id") == entry_id), {})
+
+
+class TokenBases(dict):
+    """Row id -> token pair a pool last read from the store, plus ``fingerprints``: row id -> the borrowed-secret
+    fingerprint it read (those rows store no token), the version its next write is compared against."""
+
+    def __init__(self, pairs: dict[str, tuple[Any, Any]], fingerprints: dict[str, str]) -> None:
+        super().__init__(pairs)
+        self.fingerprints = fingerprints
 
 
 def seen_in_store(rows) -> dict[str, tuple]:
     """``_store_seen`` for the store *rows* a pool was loaded from or wrote."""
     return {row["id"]: _health(row) for row in rows if isinstance(row, dict) and row.get("id")}
+
+
+# Row ``extra`` keys that size a status's cooldown (the verdict, its kind and repeat count): they travel with
+# the status, or another process's adopted 30s throttle bench would read as the kindless hour.
+POOL_STATUS_EXTRA_FIELDS = ("failure_reason", "cooldown_kind", "transient_strikes", "transient_at")
+
+
+def with_disk_status(row: dict[str, Any], disk_entry: dict[str, Any]) -> dict[str, Any]:
+    """*row* with *disk_entry*'s status and the extra keys sizing it (absent on disk: dropped, not nulled)."""
+    from hermes_cli.auth import _POOL_STATUS_FIELDS
+    merged = {**row, **{f: disk_entry.get(f) for f in _POOL_STATUS_FIELDS}}
+    for field in POOL_STATUS_EXTRA_FIELDS:
+        if field in disk_entry:
+            merged[field] = disk_entry[field]
+        else:
+            merged.pop(field, None)
+    return merged
 
 
 def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *, health: bool) -> PooledCredential:
@@ -370,7 +509,18 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         status = {f: merged.get(f) for f in _POOL_STATUS_FIELDS}
         status["last_status_at"] = _parse_absolute_timestamp(status["last_status_at"])
         if (status["last_status"], status["last_status_at"]) != (entry.last_status, entry.last_status_at):
-            updates = status
+            sizing = {f: merged[f] for f in POOL_STATUS_EXTRA_FIELDS if f in merged}
+            updates = {**status, "extra": {**{k: v for k, v in entry.extra.items() if k not in POOL_STATUS_EXTRA_FIELDS},
+                                           **sizing}}
+        # Model cooldowns are health too: another pool's model-only 429 benches the model here as well, and a
+        # `hermes auth reset` run elsewhere cleared this pool's (#148937), which a later write must not put back.
+        cooldowns = merged.get("model_cooldowns") or None
+        if cooldowns != (entry.model_cooldowns or None):
+            updates["model_cooldowns"] = cooldowns
+            updates["model_cooldown_kinds"] = merged.get("model_cooldown_kinds") or None
+        cleared = _parse_absolute_timestamp(row.get("status_cleared_at"))
+        if cleared and cleared > (entry.status_cleared_at or 0.0):
+            updates["status_cleared_at"] = cleared
     if int(row.get("request_count") or 0) > entry.request_count:  # counts only grow: never write older ones back
         updates["request_count"] = int(row["request_count"])
     if counters:

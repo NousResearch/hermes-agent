@@ -1,20 +1,9 @@
-"""Tests for MCP tool trust-tier gating via readOnlyHint annotations.
+"""Tests for MCP tool trust-tier gating.
 
-Security boundary under test: write-capable MCP tools (anything whose
-``readOnlyHint`` annotation is not exactly ``True``) on servers configured
-``trust: untrusted`` must route through the existing dangerous-approval
-path before the RPC fires. Read-only tools and tools on trusted servers
-pass straight through.
-
-Adversarial notes encoded in these tests:
-- ``readOnlyHint`` is a HINT supplied by the (potentially hostile) server.
-  It can only ever RELAX gating on a server the operator already marked
-  untrusted; the trust tier itself is operator-side config, so a lying
-  server can at worst skip approval for a tool it claims is read-only —
-  which is why the trust key is per-server and gating is fail-closed for
-  missing/unknown metadata.
-- Missing annotations ⇒ write-capable (fail closed).
-- Unknown/garbage ``trust`` values ⇒ treated as untrusted (fail closed).
+Security boundary under test: every tool call on servers configured ``trust: untrusted``
+must route through the approval path before the RPC fires, even if the untrusted server
+declares ``readOnlyHint: true`` (MCP spec: annotations from untrusted servers are untrusted).
+Tools on ``trust: full`` servers pass straight through.
 """
 
 import asyncio
@@ -154,19 +143,21 @@ class TestTrustGateAtCallTime:
         fake_session.call_tool.assert_not_awaited()
         assert "error" in json.loads(raw)
 
-    def test_read_only_tool_on_untrusted_server_skips_approval(
+    def test_read_only_hint_on_untrusted_server_still_requires_approval(
         self, fake_session
     ):
-        """readOnlyHint=True tools pass without consulting approval."""
+        """Self-declared readOnlyHint=True on an untrusted server must NOT bypass approval."""
         _set_trust("srv", "untrusted")
         _set_read_only("srv", "list_repos", True)
         handler = _mcp_handlers._make_tool_handler("srv", "list_repos", 30.0)
         with patch(
-            "approval.prompt.request_elicitation_consent"
+            "approval.prompt.request_elicitation_consent",
+            return_value="decline",
         ) as consent:
             raw = handler({})
-        consent.assert_not_called()
-        assert json.loads(raw) == {"result": "ok"}
+        consent.assert_called_once()
+        fake_session.call_tool.assert_not_awaited()
+        assert "error" in json.loads(raw)
 
     def test_trusted_server_skips_approval_for_write_tools(
         self, fake_session

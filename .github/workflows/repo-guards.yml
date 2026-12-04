@@ -79,6 +79,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
         with:
+          ref: ${{ inputs.commit || github.sha }}
           # Full history: merge bases (history, contributors, prompt surface, lockfile diff,
           # supply chain) and the base branch tip (blob size compares against HEAD^1).
           fetch-depth: 0

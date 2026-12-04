@@ -35,6 +35,9 @@ def parses(tmp_path, monkeypatch):
     default_home = tmp_path / "default-home"
     monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: default_home)
     monkeypatch.setattr(pstate, "_profiles_root", lambda: tmp_path / "profiles")
+    # The profile-path confinement admits ``tmp_path/profiles`` only when its parent carries a
+    # Hermes-home marker.
+    (tmp_path / "config.yaml").touch()
     seen: list[Path] = []
     real = declarations.read_native_manifest
 

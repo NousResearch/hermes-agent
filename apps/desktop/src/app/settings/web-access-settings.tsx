@@ -22,7 +22,7 @@ import { useI18n } from '@/i18n'
 import type { WebAccessTranslations } from '@/i18n/types_gateway_host'
 import { ExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
-import { Globe, Loader2, Network } from '@/lib/icons'
+import { AlertTriangle, Globe, Loader2, Network } from '@/lib/icons'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 
@@ -37,6 +37,8 @@ const RESTART_TIMEOUT_MS = 90_000
 const STATUS_POLL_MS = 10_000
 // While a Start builds and registers, the status names its step: read it often enough to follow.
 const START_PROGRESS_POLL_MS = 1000
+// Hermes has one owner: why a sign-in that admits several accounts warrants a warning, and what to do instead.
+const ONE_OWNER_DOCS_URL = 'https://hermes-agent.nousresearch.com/docs/user-guide/features/web-dashboard#one-owner-per-hermes'
 
 /**
  * The config says what the gateway serves from its next start; the gateway says what it serves now.
@@ -349,8 +351,40 @@ function WebAccessForm({ queryKey, readAt, status, w }: FormProps): ReactElement
           description={stage ? <StartProgress elapsed={elapsed} stage={stage} w={w} /> : describe(phase, status, w)}
           title={phase === 'serving' ? <ExternalLink href={url} native showExternalIcon>{url}</ExternalLink> : url || w.title}
         />
+        <MultiAccountNotice status={status} w={w} />
       </SettingsSection>
     </SettingsContent>
+  )
+}
+
+type MultiAccountProps = { status: WebAccessStatus; w: WebAccessTranslations }
+
+/** The served sign-in can let in more than one account, and every one of them acts as the owner. It
+ *  follows what the gateway serves now, so a saved Stop a running chat held off keeps the warning. */
+function MultiAccountNotice({ status, w }: MultiAccountProps): ReactElement | null {
+  const providers = status.gateway.multi_account_sign_in ?? []
+
+  if (status.gateway.state !== 'serving' || providers.length === 0) {
+    return null
+  }
+
+  return (
+    <ListRow
+      description={
+        <>
+          {w.multiAccount(providers.join(', '))}{' '}
+          <ExternalLink href={ONE_OWNER_DOCS_URL} showExternalIcon>
+            {w.multiAccountDocs}
+          </ExternalLink>
+        </>
+      }
+      title={
+        <Pill tone="warn">
+          <AlertTriangle />
+          {w.multiAccountDocs}
+        </Pill>
+      }
+    />
   )
 }
 

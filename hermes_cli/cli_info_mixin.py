@@ -1108,23 +1108,16 @@ class CLIInfoMixin:
                 if enabled_override is not None:
                     self.enabled_toolsets = enabled_override
 
-            # Tell the model tools changed — appended at the END so the prefix cache survives.
-            change_parts = [
-                f"{label} servers: {', '.join(sorted(names))}" for label, names in diff.items() if names
-            ]
-            tool_summary = f"{len(new_tools)} MCP tool(s) now available" if new_tools else "No MCP tools available"
-            change_detail = ". ".join(change_parts) + ". " if change_parts else ""
-            self.conversation_history.append({
-                "role": "user",
-                "content": f"[IMPORTANT: MCP servers have been reloaded. {change_detail}{tool_summary}. The tool list for this conversation has been updated accordingly.]",
-            })
-
-            # Persist now so the session log reflects the refreshed tools list (best-effort).
+            from agent.plugin_live_notes import queue_plugin_notice
+            from tools.mcp.schema import format_mcp_reconcile_notice
+            notice = format_mcp_reconcile_notice(
+                added=list(diff.get("Added") or ()),
+                removed=list(diff.get("Removed") or ()),
+                restarted=list(diff.get("Reconnected") or ()),
+                tool_count=len(new_tools),
+            )
             if self.agent is not None:
-                try:
-                    self.agent._persist_session(self.conversation_history, self.conversation_history)
-                except Exception:
-                    pass
+                queue_plugin_notice(self.agent, "mcp:reconcile", notice)
 
             print(f"  {t('cli.reload_mcp.agent_updated', count=str(len(self.agent.tools if self.agent else [])))}")
         except Exception as e:

@@ -38,8 +38,8 @@ minimumReleaseAgeExclude:
   # Both are already pinned in pnpm-lock.yaml and rejected only by the 14-day freshness
   # cutoff (`just js-install` -> ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION), which makes the
   # JS & TS lane red on every push. Remove each line once the version passes the cutoff.
-  - path-scurry@3.0.3  # in the lock via glob; published 2026-11-29
-  - ws@8.23.1  # in the lock via engine.io/socket.io; published 2026-11-27
+  - path-scurry@3.0.3  # upstream reconcile shipped it; drops once the lockfile adopts a 14-day-old resolution
+  - ws@8.23.1  # upstream reconcile shipped it (ink's range); drops once the lockfile adopts a 14-day-old resolution
 
 overrides:
   'minimatch@9': 11.0.1

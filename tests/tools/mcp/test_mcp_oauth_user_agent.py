@@ -12,7 +12,7 @@ all and a WAF-fronted authorization server answered 403 (#115329).
 The tests drive the REAL provider classes' request builders end to end: the
 ``httpx.Request`` the SDK would send is what gets inspected, not a mocked
 constructor call. The device-flow test additionally observes the headers on a
-real socket, because that path (``tools.mcp.oauth_device``) sends its own token
+real socket, because that path (``tools.mcp.auth.flows``) sends its own token
 request instead of yielding it into the SDK's auth flow.
 """
 
@@ -109,7 +109,7 @@ def _build_provider_via(builder, monkeypatch, tmp_path, cfg):
 
 
 def _manager_builder(server_name, server_url, cfg):
-    from tools.mcp.oauth_manager import MCPOAuthManager, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import MCPOAuthManager, reset_manager_for_tests
 
     reset_manager_for_tests()
     return MCPOAuthManager().get_or_build_provider(server_name, server_url, cfg)
@@ -239,15 +239,15 @@ def test_device_flow_token_poll_carries_a_user_agent_on_the_wire(
 ):
     """Every request of an unconfigured device login reaches the server with a User-Agent.
 
-    ``tools.mcp.oauth_device._authorize`` builds its token poll by hand and sends it with
+    ``tools.mcp.auth.flows._authorize`` builds its token poll by hand and sends it with
     ``client.send()`` — the one token request that never passes through the SDK auth flow's
     default-UA stamp, so it left the socket header-less (#115329).
     """
     from mcp.shared.auth import OAuthClientInformationFull
 
     from tools.mcp.oauth import _build_client_metadata
-    from tools.mcp.oauth_device import _authorize
-    from tools.mcp.oauth_manager import HermesMCPOAuthProvider
+    from tools.mcp.auth.device import _authorize
+    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider
     from tools.mcp.oauth_provider import prepare_oauth_config
     from tools.mcp.client import sdk_httpx
 

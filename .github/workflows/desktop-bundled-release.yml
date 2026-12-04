@@ -572,16 +572,40 @@ jobs:
             ${{ github.workspace }}/.cache/desktop-inputs/pnpm/store
           key: win32-assembly-v1-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
 
+      # Verified Authenticode signatures of loose payload binaries, keyed by
+      # unsigned bytes + signing policy (apps/desktop/scripts/payload-sign-cache.mjs).
+      # L1 uses Blacksmith/GitHub cache (content-addressed, saved only on new
+      # entries); L2 restores any entries evicted from L1 from R2.
       - name: Restore verified payload signatures
         id: payload-signatures
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.cache/electron-builder-payload-signatures
-          # Release runs save additions. Content and signing policy select entries.
-          key: payload-signatures-v1-${{ runner.os }}-${{ matrix.target.label }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: payload-signatures-v1-${{ matrix.target.label }}
           restore-keys: |
+            payload-signatures-v1-${{ matrix.target.label }}-
             payload-signatures-v1-${{ runner.os }}-${{ matrix.target.label }}-
-            payload-signatures-v1-${{ runner.os }}-
+
+      # The step holds the production R2 writer, so it runs only where the save
+      # may: never on a runner building an unreviewed commit or channel claim.
+      - name: Restore verified payload signatures from R2
+        if: ${{ inputs.skip-signed != true && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && inputs.disposable_run == '' && inputs.disposable_channel == '' && vars.CLOUDFLARE_R2_BUCKET != '' }}
+        shell: bash
+        env:
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+        run: |
+          # A release can build a commit cut before this helper existed.
+          if [ ! -f scripts/releases/signature_cache.py ]; then
+            echo "::notice::the admitted commit predates the R2 signature cache; skipping"
+            exit 0
+          fi
+          python -m scripts.releases.signature_cache restore \
+            --target "${{ matrix.target.label }}" \
+            --dir "$GITHUB_WORKSPACE/.cache/electron-builder-payload-signatures" \
+            --best-effort
 
       # Downloadable artifacts (commit builds, candidates, published tags,
       # channels) must be Authenticode-signed. Without the Azure Trusted
@@ -669,13 +693,33 @@ jobs:
         working-directory: apps/desktop
         run: node node_modules/vitest/vitest.mjs run --project electron scripts/payload-sign-cache.test.mjs scripts/batch-sign-binaries.test.mjs
 
-      # Commit jobs share these steps but have read-only cache tokens.
+      # Commit/channel/disposable jobs never write to the shared signature caches.
+      # L1 saves only when this build added new entries; L2 uploads only the delta.
       - name: Save verified payload signatures
-        if: inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.')
+        if: ${{ success() && inputs.skip-signed != true && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && (inputs.upload_release == true || inputs.release-phase == 'candidate') && hashFiles('.cache/electron-builder-payload-signatures/**') != '' && steps.payload-signatures.outputs.cache-matched-key != format('payload-signatures-v1-{0}-{1}', matrix.target.label, hashFiles('.cache/electron-builder-payload-signatures/**')) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.cache/electron-builder-payload-signatures
-          key: ${{ steps.payload-signatures.outputs.cache-primary-key }}
+          key: payload-signatures-v1-${{ matrix.target.label }}-${{ hashFiles('.cache/electron-builder-payload-signatures/**') }}
+
+      - name: Save verified payload signatures to R2
+        if: ${{ success() && inputs.skip-signed != true && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && (inputs.upload_release == true || inputs.release-phase == 'candidate') && inputs.disposable_run == '' && inputs.disposable_channel == '' && vars.CLOUDFLARE_R2_BUCKET != '' }}
+        shell: bash
+        env:
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+        run: |
+          # A release can build a commit cut before this helper existed.
+          if [ ! -f scripts/releases/signature_cache.py ]; then
+            echo "::notice::the admitted commit predates the R2 signature cache; skipping"
+            exit 0
+          fi
+          python -m scripts.releases.signature_cache save \
+            --target "${{ matrix.target.label }}" \
+            --dir "$GITHUB_WORKSPACE/.cache/electron-builder-payload-signatures" \
+            --best-effort
 
       - name: Audit bundle architecture
         shell: bash
@@ -1217,6 +1261,26 @@ jobs:
           sudo pfctl -E
           sudo pfctl -a com.apple/hermes-no-quic -sr
 
+      # Holds the production R2 writer: trusted release builds only, like the save.
+      - name: Restore verified macOS payload signatures from R2
+        if: ${{ inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && inputs.disposable_run == '' && inputs.disposable_channel == '' && vars.CLOUDFLARE_R2_BUCKET != '' }}
+        shell: bash
+        env:
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+        run: |
+          # A release can build a commit cut before this helper existed.
+          if [ ! -f scripts/releases/signature_cache.py ]; then
+            echo "::notice::the admitted commit predates the R2 signature cache; skipping"
+            exit 0
+          fi
+          python -m scripts.releases.signature_cache restore \
+            --target "${{ matrix.target.label }}" \
+            --dir "$GITHUB_WORKSPACE/.cache/mac-payload-signatures" \
+            --best-effort
+
       - name: Build and package
         shell: bash
         timeout-minutes: 330
@@ -1279,6 +1343,25 @@ jobs:
         with:
           path: ${{ github.workspace }}/.cache/mac-payload-signatures
           key: mac-signatures-v1-${{ matrix.target.label }}-${{ hashFiles('.cache/mac-payload-signatures/**') }}
+
+      - name: Save verified macOS payload signatures to R2
+        if: ${{ success() && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && (inputs.upload_release == true || inputs.release-phase == 'candidate') && inputs.disposable_run == '' && inputs.disposable_channel == '' && vars.CLOUDFLARE_R2_BUCKET != '' }}
+        shell: bash
+        env:
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+        run: |
+          # A release can build a commit cut before this helper existed.
+          if [ ! -f scripts/releases/signature_cache.py ]; then
+            echo "::notice::the admitted commit predates the R2 signature cache; skipping"
+            exit 0
+          fi
+          python -m scripts.releases.signature_cache save \
+            --target "${{ matrix.target.label }}" \
+            --dir "$GITHUB_WORKSPACE/.cache/mac-payload-signatures" \
+            --best-effort
 
       - name: Rename the feed yml per arch
         # A commit build has no feed (product identity channel null), so there is no yml to rename.
@@ -2308,151 +2391,6 @@ jobs:
           python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
             --name termux --root termux-build --include 'deb/*.deb' --include 'apt/**/*' --include 'metadata-*.json'
 
-  publish-win32-updater:
-    name: Publish the tested Windows canary bundle
-    needs: [validate, assemble-win32-bundle, smoke-win32-arm64, smoke-win32-x64]
-    if: >-
-      !cancelled() && inputs.build_commit == '' && inputs.channel == '' && inputs.upload_release == true
-      && inputs.release-phase == ''
-      && needs.validate.outputs.win32-arm64 == 'true' && needs.validate.outputs.win32-x64 == 'true'
-      && needs.validate.outputs.win32-bundle == 'true'
-      && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
-      && needs.assemble-win32-bundle.result == 'success'
-      && needs.smoke-win32-arm64.result == 'success' && needs.smoke-win32-x64.result == 'success'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    environment: release-signing
-    timeout-minutes: 15
-    concurrency:
-      group: win32-updater-feed-canary
-      cancel-in-progress: false
-    env:
-      HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
-      HERMES_DESKTOP_VARIANT: bundled
-      RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
-      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
-      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
-      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
-      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
-      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
-    steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
-        with:
-          ref: ${{ needs.validate.outputs.sha }}
-      - uses: ./.github/actions/setup-pm
-        with:
-          toolchain: all
-          cache-python: false
-          cache-node: false
-      - name: Retrieve the tested universal bundle
-        shell: bash
-        run: |
-          python -m scripts.releases.handoff fetch --tag "$HERMES_PAYLOAD_TAG" --commit "$RELEASE_COMMIT" \
-            --name windows-universal --root staged --include 'HermesBundled-*-win.msixbundle'
-      - name: Publish identical tested bytes without rebuilding
-        shell: bash
-        run: |
-          node --input-type=module -e '
-            import identity from "./apps/desktop/product-identity.cjs";
-            import { appIdentity, OUT_OF_STORE_PUBLISHER } from "./scripts/msix-shared.mjs";
-            const build = appIdentity(process.cwd() + "/apps/desktop");
-            console.log(JSON.stringify({identity: identity.msixAppIdWithOrg, publisher: OUT_OF_STORE_PUBLISHER, version: build.version}));
-          ' > staged/expected-identity.json
-          python - <<'PY'
-          import json, os, re
-          from pathlib import Path
-          from scripts.bundles.release_artifacts import main, single
-          expected = json.loads(Path('staged/expected-identity.json').read_text(encoding='utf-8'))
-          bundle = single(Path('staged').glob('HermesBundled-*-win.msixbundle'))
-          # The handoff binds the assembly filename and bytes. Never recompute
-          # its revision against stable tags that can change after native smoke.
-          match = re.fullmatch(r'HermesBundled-(\d+\.\d+\.\d+\.\d+)-win\.msixbundle', bundle.name)
-          if not match:
-              raise ValueError('Missing assembly version in receipt-bound bundle name')
-          version = match[1]
-          if (any(str(int(part)) != part or int(part) > 65535 for part in version.split('.'))
-                  or version != expected['version']):
-              raise ValueError('Assembly version differs from the admitted build identity')
-          # publish-appinstaller compares this version to the baked envelope.
-          main(['publish-appinstaller', '--root', 'staged', '--bundle', str(bundle),
-                '--tag', os.environ['HERMES_PAYLOAD_TAG'], '--variant', 'bundled',
-                '--identity', expected['identity'], '--publisher', expected['publisher'],
-                '--version', version])
-          PY
-
-  # ── macOS updater channel (REAL) ───────────────────────────────────────────
-  # Turns the arm64 feed yml (arm64-stable-mac.yml / arm64-canary-mac.yml)
-  # into releases/darwin/<channel>/<channel>-mac.yml via
-  # scripts/releases/r2.py finalize. The binaries were staged by the build
-  # leg (releases/tag/<tag>/); the feed POINTER is written here, last, only
-  # after the darwin leg and its smoke are green — a failed leg can never
-  # publish the channel. The concurrency group is scoped to the channel so two
-  # dispatches for the same channel serialize their feed writes (r2-release
-  # finalize also refuses backward publication); stable and canary still
-  # publish in parallel by design (distinct feed files).
-
-  publish-darwin-updater:
-    name: Publish the macOS updater feed
-    needs: [validate, build-darwin-arm64, smoke-darwin-arm64]
-    if: >-
-      !cancelled() && inputs.build_commit == '' && inputs.channel == '' && inputs.upload_release == true
-      && inputs.release-phase == ''
-      && needs.validate.outputs.darwin-arm64 == 'true'
-      && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
-      && needs.build-darwin-arm64.result == 'success'
-      && needs.smoke-darwin-arm64.result == 'success'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    environment: release-signing
-    timeout-minutes: 15
-    concurrency:
-      group: darwin-updater-feed-${{ needs.validate.outputs.channel }}
-      cancel-in-progress: false
-    env:
-      HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
-      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
-      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
-      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
-      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
-      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
-    steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
-        with:
-          # Privileged job: pin to the SHA validate admitted, not the tag.
-          ref: ${{ needs.validate.outputs.sha }}
-
-      - uses: ./.github/actions/setup-pm
-        with:
-          cache-python: false
-
-      - name: Retrieve macOS feed inputs from R2
-        shell: bash
-        env:
-          RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
-        run: |
-          python -m scripts.releases.handoff fetch --tag "$HERMES_PAYLOAD_TAG" --commit "$RELEASE_COMMIT" \
-            --name darwin-arm64 --root staged --include '*-mac.yml'
-
-      - name: Assert the arm64 feed is present
-        shell: bash
-        # finalize validates *-mac.yml (feed-side); here we fail fast if the
-        # leg never produced its yml.
-        run: |
-          shopt -s nullglob
-          ymls=(staged/*-mac.yml)
-          if [ ${#ymls[@]} -ne 1 ] || [ "$(basename "${ymls[0]}" | cut -d- -f1)" != arm64 ]; then
-            echo "::error::expected exactly the arm64 feed yml in the staged artifacts, found ${#ymls[@]}: ${ymls[*]}"
-            exit 1
-          fi
-          echo "staged feed: ${ymls[*]}"
-
-      - name: Finalize the macOS updater feeds
-        # Writes releases/darwin/<channel>/<channel>-mac.yml pointing at the
-        # already-staged /releases/tag/<tag>/ binaries. Immutable objects
-        # referenced by the feed are verified before the pointer uploads
-        # (feed-side); the pointer upload is the last write of the run.
-        shell: bash
-        run: |
-          python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.r2 finalize --tag "$HERMES_PAYLOAD_TAG" --dir staged
-
   termux-deb-commit:
     name: Build the termux .deb (aarch64, commit)
     # Read-only cache token, no GHCR push permission, and no APT GPG signing key:
@@ -2540,89 +2478,6 @@ jobs:
           path: termux-build/deb/*.deb
           if-no-files-found: error
           retention-days: 7
-
-  builds-pending:
-    name: Mark the builds table as in progress
-    needs: validate
-    # Pairs with builds-table: a pending page nothing finalizes must not be written.
-    if: >-
-      inputs.build_commit == '' && inputs.upload_release == true
-      && (needs.validate.outputs.all-jobs == 'true' || needs.validate.outputs.canary-table-selected == 'true')
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
-        with:
-          ref: ${{ needs.validate.outputs.sha }}
-      - name: Render the placeholder
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if ! gh release view "$HERMES_PAYLOAD_TAG" >/dev/null 2>&1; then
-            echo "::error::no release exists for $HERMES_PAYLOAD_TAG — cannot mark the builds table"
-            exit 1
-          fi
-          python3 scripts/render-builds-table.py \
-            --tag "$HERMES_PAYLOAD_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pending-run-url "$RUN_URL"
-
-  builds-table:
-    name: Render the release builds table
-    needs:
-      [
-        validate,
-        build-win32-x64,
-        build-win32-arm64,
-        build-darwin-arm64,
-        assemble-win32-bundle,
-        smoke-darwin-arm64,
-        smoke-win32-arm64,
-        smoke-win32-x64,
-        publish-win32-updater,
-        publish-darwin-updater,
-        termux-deb
-      ]
-    # Failed builds still get a per-tag diagnostic page. The renderer only
-    # advances the channel landing page when every prerequisite succeeded.
-    if: |
-      always() && inputs.build_commit == '' && inputs.channel == '' && inputs.upload_release == true && inputs.release-phase == ''
-      && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
-      && (needs.validate.outputs.all-jobs == 'true' || needs.validate.outputs.canary-table-selected == 'true')
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    environment: release-signing
-    steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
-        with:
-          # Privileged job: pin to the SHA validate admitted. A bare checkout
-          # here would land on the dispatch branch, not the release bytes.
-          ref: ${{ needs.validate.outputs.sha }}
-      - name: Render
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
-          RELEASE_NEEDS: ${{ toJSON(needs) }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
-          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
-          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
-          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
-          CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
-        run: |
-          python3 scripts/render-builds-table.py \
-            --tag "$HERMES_PAYLOAD_TAG" --repo "$GITHUB_REPOSITORY" --run-url "$RUN_URL"
-
-      # publish-canary consumes this job's result even when rendering succeeds for a failed build.
-      - name: Preserve release success gate
-        env:
-          RELEASE_NEEDS: ${{ toJSON(needs) }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          from scripts.releases.stable import require_success
-          needs = json.loads(os.environ['RELEASE_NEEDS'])
-          require_success(needs, list(needs))
-          PY
 
   stage-commit-termux:
     name: stage termux commit claim

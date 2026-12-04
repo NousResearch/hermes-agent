@@ -125,6 +125,7 @@ export {
   type UsageTone,
   usageTone
 } from './plan-usage'
+export { PORTAL_SHELL_RELEASE_ENABLED } from './portal-shell-flag'
 export {
   DEFAULT_REASONING_EFFORT,
   isReasoningEffort,
@@ -139,7 +140,7 @@ export {
   reconnectBackoffDelayMs,
   type ReconnectBackoffOptions
 } from './reconnect-backoff'
-export { randomUuid } from './session-http-mutations'
+export { isDefinitiveSessionMutationRejection, randomUuid } from './session-http-mutations'
 export { skillInvocationText } from './skill-scaffold'
 export {
   type HermesSkin,

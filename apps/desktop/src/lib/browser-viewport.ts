@@ -4,7 +4,7 @@ import { atom } from 'nanostores'
  *  scale) from the width's unfocused baseline to treat a viewport shrink while
  *  focused in a text field as a raised virtual keyboard — safely above mobile URL-bar jitter (~56–90px) and below the
  *  smallest phone/tablet on-screen keyboard (~220px). */
-export const VIRTUAL_KEYBOARD_DROP_MIN_PX = 140
+const VIRTUAL_KEYBOARD_DROP_MIN_PX = 140
 
 /** Maximum height shrink while unfocused that still counts as mobile URL-bar
  *  chrome rather than a desktop window resize. */

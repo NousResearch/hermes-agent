@@ -495,7 +495,6 @@ def test_banner_and_shared_metrics_read_root_channel_from_named_profile(official
 
 def test_doctor_checks_root_records_and_warns_on_ignored_profile_installs(official_checkout, monkeypatch, capsys):
     from hermes_cli import update_channel
-    from hermes_cli.doctor import Finding
     from hermes_cli.doctor_config import _check_channel_record_hygiene
     from hermes_cli.update_channel import install_id
 
@@ -521,8 +520,7 @@ def test_doctor_checks_root_records_and_warns_on_ignored_profile_installs(offici
     _write_yaml(worker_cfg, _install_config(env.repo, "stable"))
     worker_before = worker_cfg.read_bytes()
 
-    finding = Finding()
-    _check_channel_record_hygiene(finding)
+    _check_channel_record_hygiene()
     out = capsys.readouterr().out
 
     # Reports stale entry from root config.yaml
@@ -531,7 +529,6 @@ def test_doctor_checks_root_records_and_warns_on_ignored_profile_installs(offici
     assert "ignored" in out.lower()
     assert "hermes update --set-channel stable" in out
     assert "update.installs" in out or "update:" in out
-    assert any("hermes update --set-channel stable" in item for item in finding.manual_issues)
     assert worker_cfg.read_bytes() == worker_before
 
 
@@ -539,7 +536,6 @@ def test_doctor_offers_set_channel_only_for_the_running_checkout(official_checko
     """A profile record for another checkout must not suggest a bare command: run here, it
     would set THIS checkout's channel."""
     from hermes_cli import update_channel
-    from hermes_cli.doctor import Finding
     from hermes_cli.doctor_config import _check_channel_record_hygiene
 
     env = official_checkout
@@ -552,20 +548,40 @@ def test_doctor_offers_set_channel_only_for_the_running_checkout(official_checko
         update_channel.install_id(other): {"path": str(other), "channel": "main"},
     }}})
 
-    finding = Finding()
-    _check_channel_record_hygiene(finding)
+    _check_channel_record_hygiene()
     out = capsys.readouterr().out
 
     assert "`hermes update --set-channel stable`" in out
     assert "`hermes update --set-channel main`" not in out
-    other_issue = next(i for i in finding.manual_issues if update_channel.install_id(other) in i)
-    assert str(other) in other_issue and "that checkout" in other_issue
+    other_line = next(line for line in out.splitlines() if update_channel.install_id(other) in line)
+    assert str(other) in other_line and "that checkout" in other_line
 
     # A record with no channel still says which checkout it names.
     _write_yaml(env.worker / "config.yaml", {"update": {"installs": {
         update_channel.install_id(other): {"path": str(other)}}}})
     _check_channel_record_hygiene()
     assert str(other) in capsys.readouterr().out
+
+
+def test_ignored_profile_record_warns_without_changing_doctors_exit_status(official_checkout, monkeypatch, capsys):
+    """Clones made before channels moved to the root copied its records verbatim, so most hits are
+    harmless duplicates: they warn, and add no issue (doctor exits 1 on any issue)."""
+    from hermes_cli import doctor, update_channel
+    from hermes_cli.doctor_config import _check_config_drift
+
+    env = official_checkout
+    monkeypatch.setattr(update_channel, "install_root", lambda: env.repo)
+    monkeypatch.setattr(doctor, "HERMES_HOME", env.worker)
+    _write_yaml(env.root / "config.yaml", _install_config(env.repo, "main"))
+
+    _write_yaml(env.worker / "config.yaml", {"display": {"skin": "default"}})
+    clean = _check_config_drift(False)
+    capsys.readouterr()
+    _write_yaml(env.worker / "config.yaml", {"display": {"skin": "default"}, **_install_config(env.repo, "main")})
+    copied = _check_config_drift(False)
+
+    assert "Ignored profile channel record" in capsys.readouterr().out
+    assert (copied.issues, copied.manual_issues) == (clean.issues, clean.manual_issues)
 
 
 def test_doctor_never_calls_root_records_reached_through_a_profile_symlink_ignored(official_checkout, monkeypatch, capsys):

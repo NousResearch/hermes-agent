@@ -705,8 +705,11 @@ _CONFIG_DRIFT_STEPS = (
 )
 
 
-def _warn_ignored_profile_channel_records(f: Finding | None) -> None:
-    """Warn (read-only) when a named profile's config.yaml contains ignored ``update.installs``."""
+def _warn_ignored_profile_channel_records() -> None:
+    """Warn (read-only) when a named profile's config.yaml contains ignored ``update.installs``.
+
+    A warning, never an issue: clones made before channels moved to the root copied its records
+    verbatim, so most hits are harmless duplicates that must not turn doctor's exit status red."""
     from hermes_cli.config import require_readable_config_before_write
     from hermes_cli.config_backend import supports_file_tooling
     from hermes_cli.update_channel import _install_records, channel_config_path, install_id
@@ -745,11 +748,9 @@ def _warn_ignored_profile_channel_records(f: Finding | None) -> None:
             f"Remove `update.installs` (or `update:`) from {profile_cfg_path} to clear this warning.)"
         )
         check_warn(f"Ignored profile channel record: {sha16}", detail)
-        if f is not None:
-            f.manual_issues.append(f"Ignored profile channel record {sha16}: {detail.strip('()')}")
 
 
-def _check_channel_record_hygiene(f: Finding | None = None) -> None:
+def _check_channel_record_hygiene() -> None:
     """Report stale ``update.installs.<sha16>`` records in root config.yaml.
 
     Same report-don't-delete posture as the state sweep. Three shapes
@@ -782,7 +783,7 @@ def _check_channel_record_hygiene(f: Finding | None = None) -> None:
                 f"also drops its recorded channel; the install then follows the default channel)"
             )
         check_warn(f"Stale channel record: {sha16}", detail)
-    _warn_ignored_profile_channel_records(f)
+    _warn_ignored_profile_channel_records()
 
 
 @doctor_check()
@@ -801,7 +802,7 @@ def _check_config_drift(should_fix: bool, f: Finding) -> None:
             step(f, should_fix, config_path)
     # Stale per-install update-channel records (update.installs.<sha16>):
     # report-don't-delete, same posture as the state sweep.
-    _check_channel_record_hygiene(f)
+    _check_channel_record_hygiene()
 
 
 @doctor_check("xAI retirement check skipped", "({e})")

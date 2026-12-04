@@ -1180,6 +1180,9 @@ export const esOverrides = {
         showReasoning: 'Bloques de razonamiento'
       },
       desktop: {
+        composer: {
+          enterSends: 'Enviar con Enter'
+        },
         repoScanEnabled: 'Detección automática de repositorios',
         repoScanRoots: 'Carpetas de búsqueda de repositorios',
         repoScanExcludePaths: 'Rutas de repositorio excluidas'
@@ -1355,6 +1358,10 @@ export const esOverrides = {
         showReasoning: 'Muestra secciones de razonamiento cuando el backend las proporcione.'
       },
       desktop: {
+        composer: {
+          enterSends:
+            'Desactivado: Enter inserta una nueva línea, Cmd/Ctrl+Enter envía o pone en cola, y Shift+Enter redirige una respuesta en curso.'
+        },
         repoScanEnabled: 'Busca repositorios Git en carpetas locales para mostrarlos en Proyectos.',
         repoScanRoots: 'Carpetas que se buscarán. Déjalo vacío para buscar en tu directorio de inicio.',
         repoScanExcludePaths:

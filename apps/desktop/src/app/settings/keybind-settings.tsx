@@ -12,12 +12,13 @@ import {
   $offeredKeybindActions,
   KEYBIND_CATEGORIES,
   KEYBIND_PANEL_ACTION,
-  KEYBIND_READONLY,
   type KeybindActionMeta,
-  type KeybindReadonly
+  type KeybindReadonly,
+  readonlyKeybindsFor
 } from '@/lib/keybinds/actions'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { arraysEqual } from '@/lib/storage'
+import { $composerEnterSends } from '@/store/composer-prefs'
 import {
   $bindings,
   $capture,
@@ -70,10 +71,12 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
   const redesign = usePortalShell()
   const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
   const bindings = useStore($bindings)
+  const enterSends = useStore($composerEnterSends)
   const k = t.keybinds
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
   // Live list: follows contributed actions and availability (e.g. a shell flip).
   const allActions = useStore($offeredKeybindActions)
+  const readonlyList = useMemo(() => readonlyKeybindsFor(enterSends), [enterSends])
   const primaryActions = redesign ? allActions.filter(action => action.id === 'nav.commandPalette') : []
   const actionList = allActions.filter(action => !primaryActions.includes(action))
   const [query, setQuery] = useState('')
@@ -122,12 +125,12 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
 
     const lower = query.toLowerCase()
 
-    return KEYBIND_READONLY.filter(shortcut => {
+    return readonlyList.filter(shortcut => {
       const label = k.actions[shortcut.id] ?? shortcut.id
 
       return label.toLowerCase().includes(lower) || shortcut.id.includes(lower)
     })
-  }, [isSearching, query, k.actions])
+  }, [isSearching, query, k.actions, readonlyList])
 
   return (
     <SettingsContent>
@@ -202,7 +205,7 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
                     action => action.category === category && action.id !== KEYBIND_PANEL_ACTION
                   )
 
-                  const readonly = KEYBIND_READONLY.filter(shortcut => shortcut.category === category)
+                  const readonly = readonlyList.filter(shortcut => shortcut.category === category)
 
                   if (actions.length === 0 && readonly.length === 0) {
                     return null

@@ -1178,6 +1178,9 @@ export const deOverrides = {
         showReasoning: 'Denkblöcke'
       },
       desktop: {
+        composer: {
+          enterSends: 'Mit Enter senden'
+        },
         repoScanEnabled: 'Automatische Repository-Erkennung',
         repoScanRoots: 'Repository-Erkennungs-Wurzeln',
         repoScanExcludePaths: 'Ausgeschlossene Repository-Pfade'
@@ -1352,6 +1355,10 @@ export const deOverrides = {
         showReasoning: 'Denkabschnitte anzeigen, wenn das Backend sie liefert.'
       },
       desktop: {
+        composer: {
+          enterSends:
+            'Ausgeschaltet: Enter fügt eine neue Zeile ein, Cmd/Strg+Enter sendet oder reiht ein, und Shift+Enter steuert eine laufende Antwort.'
+        },
         repoScanEnabled: 'Lokale Ordner nach Git-Repositories durchsuchen, die in Projekten angezeigt werden.',
         repoScanRoots: 'Zu durchsuchende Ordner. Leer lassen, um Ihr Home-Verzeichnis zu durchsuchen.',
         repoScanExcludePaths: 'Ordner und deren Unterordner, die bei der Repository-Erkennung übersprungen werden.'

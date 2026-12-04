@@ -557,9 +557,12 @@ export const arSettings = {
       'delegation.maxConcurrentChildren': 'الوكلاء الفرعيون المتوازيون',
       'delegation.childTimeoutSeconds': 'مهلة الوكيل الفرعي',
       'delegation.reasoningEffort': 'جهد تفكير الوكيل الفرعي',
-      'updates.nonInteractiveLocalChanges': 'تغييرات التحديث داخل التطبيق'
+      'updates.nonInteractiveLocalChanges': 'تغييرات التحديث داخل التطبيق',
+      'desktop.composer.enterSends': 'الإرسال بمفتاح Enter'
     },
     fieldDescriptions: {
+      'desktop.composer.enterSends':
+        'عند الإيقاف: Enter يضيف سطراً جديداً، وCmd/Ctrl+Enter يرسل أو يضيف إلى قائمة الانتظار، وShift+Enter يوجّه رداً قيد التشغيل.',
       model: 'يستخدم في المحادثات الجديدة ما لم تختر نموذجاً مختلفاً من محرر الرسائل.',
       modelContextLength: 'اتركه 0 لاستخدام نافذة السياق المكتشفة للنموذج المحدد.',
       fallbackProviders: 'إدخالات احتياطية بصيغة provider:model لتجربتها إذا فشل النموذج الافتراضي.',

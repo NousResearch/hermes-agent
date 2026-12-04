@@ -64,6 +64,16 @@ export interface SheetMotionSession {
   isActive: () => boolean
 }
 
+/** The line, footer and wipe reveal. It outlives the panel's enter: a close mid-reveal freezes it where it
+ *  is, a reopen mid-exit plays it on, and only a finished close or a fresh open drops it. */
+export interface SheetReveal {
+  cancel: () => void
+  hold: () => void
+  resume: () => void
+}
+
+const DRAWN_CLOSE_ICON: CloseIconMotionState = { opacity: 1, strokeOffsets: [0, 0] }
+
 export function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
 }
@@ -133,7 +143,7 @@ export function readSheetMotionState(sheet: HTMLElement, overlay: HTMLElement | 
 
 export function readCloseIconState(closeIcon: CloseIconElements | null): CloseIconMotionState {
   if (!closeIcon?.svg) {
-    return { opacity: 1, strokeOffsets: [0, 0] }
+    return DRAWN_CLOSE_ICON
   }
 
   const svgOpacity = Number.parseFloat(getComputedStyle(closeIcon.svg).opacity)
@@ -253,16 +263,50 @@ function createSession(animations: Animation[], onCleanup?: () => void): SheetMo
   }
 }
 
+function closeIconDrawn(state: CloseIconMotionState): boolean {
+  return state.opacity >= 1 && state.strokeOffsets.every(offset => offset <= 0)
+}
+
+/** Animate the × from `from` to `to`, so every open and close picks it up exactly where it is. */
+function animateCloseIcon(
+  animations: Animation[],
+  closeIcon: CloseIconElements,
+  from: CloseIconMotionState,
+  to: CloseIconMotionState,
+  options: KeyframeAnimationOptions,
+  strokeGapMs = 0
+) {
+  runAnimation(animations, closeIcon.svg, [{ opacity: from.opacity }, { opacity: to.opacity }], options)
+
+  closeIcon.strokes.forEach((stroke, index) => {
+    runAnimation(
+      animations,
+      stroke,
+      [{ strokeDashoffset: from.strokeOffsets[index] }, { strokeDashoffset: to.strokeOffsets[index] }],
+      { ...options, delay: (options.delay ?? 0) + index * strokeGapMs }
+    )
+  })
+}
+
 export interface StartSheetEnterOptions {
   closeIcon: CloseIconElements | null
   content: HTMLElement
+  /** The panel's live state when the open interrupts an exit; null for a fresh open from off-screen. */
   from: SheetMotionState | null
+  /** The ×'s live state when the open interrupts an exit. */
+  fromClose: CloseIconMotionState | null
   overlay: HTMLElement | null
 }
 
-export function startSheetEnter({ closeIcon, content, from, overlay }: StartSheetEnterOptions): SheetMotionSession {
+/** The panel, scrim and ×. The lines and wipe are `startSheetReveal`'s, so they survive an interruption. */
+export function startSheetEnter({
+  closeIcon,
+  content,
+  from,
+  fromClose,
+  overlay
+}: StartSheetEnterOptions): SheetMotionSession {
   const animations: Animation[] = []
-  const { footer, lines, scroll } = collectSheetRevealTargets(content)
 
   const sheetFrom: Keyframe = from
     ? { opacity: from.opacity, transform: `translateX(${from.tx}px)` }
@@ -281,22 +325,34 @@ export function startSheetEnter({ closeIcon, content, from, overlay }: StartShee
   })
 
   if (closeIcon?.svg) {
-    runAnimation(animations, closeIcon.svg, [{ opacity: 0 }, { opacity: 1 }], {
-      delay: SHEET_CLOSE_ENTER_DELAY_MS,
-      duration: SHEET_CLOSE_ENTER_MS,
-      easing: 'ease-out',
-      fill: 'backwards'
-    })
+    if (!from) {
+      const hidden: CloseIconMotionState = {
+        opacity: 0,
+        strokeOffsets: [SHEET_CLOSE_STROKE_LENGTH, SHEET_CLOSE_STROKE_LENGTH]
+      }
 
-    closeIcon.strokes.forEach((stroke, index) => {
-      runAnimation(animations, stroke, [{ strokeDashoffset: SHEET_CLOSE_STROKE_LENGTH }, { strokeDashoffset: 0 }], {
-        delay: SHEET_CLOSE_ENTER_DELAY_MS + index * SHEET_CLOSE_ENTER_STROKE_GAP_MS,
+      animateCloseIcon(
+        animations,
+        closeIcon,
+        hidden,
+        DRAWN_CLOSE_ICON,
+        { delay: SHEET_CLOSE_ENTER_DELAY_MS, duration: SHEET_CLOSE_ENTER_MS, easing: 'ease-out', fill: 'backwards' },
+        SHEET_CLOSE_ENTER_STROKE_GAP_MS
+      )
+    } else if (fromClose && !closeIconDrawn(fromClose)) {
+      animateCloseIcon(animations, closeIcon, fromClose, DRAWN_CLOSE_ICON, {
         duration: SHEET_CLOSE_ENTER_MS,
-        easing: 'ease-out',
-        fill: 'backwards'
+        easing: 'ease-out'
       })
-    })
+    }
   }
+
+  return createSession(animations)
+}
+
+export function startSheetReveal(content: HTMLElement): SheetReveal {
+  const animations: Animation[] = []
+  const { footer, lines, scroll } = collectSheetRevealTargets(content)
 
   const animateLine = (element: HTMLElement, index: number, delay: number) => {
     element.style.setProperty('--sheet-reveal-index', String(index))
@@ -349,7 +405,30 @@ export function startSheetEnter({ closeIcon, content, from, overlay }: StartShee
     }
   }
 
-  return createSession(animations, clearWipe)
+  const session = createSession(animations, clearWipe)
+  // Only what was still running: play() on a finished animation would rewind it to hidden.
+  let held: Animation[] = []
+
+  return {
+    cancel: () => {
+      held = []
+      session.cancel()
+    },
+    hold: () => {
+      held = animations.filter(animation => animation.playState === 'running')
+
+      for (const animation of held) {
+        animation.pause()
+      }
+    },
+    resume: () => {
+      for (const animation of held) {
+        animation.play()
+      }
+
+      held = []
+    }
+  }
 }
 
 export interface StartSheetExitOptions {
@@ -385,29 +464,31 @@ export function startSheetExit({
   }
 
   const lead = viaCloseButton ? SHEET_CLOSE_BUTTON_LEAD_MS : 0
+  const closeFrom = fromClose ?? DRAWN_CLOSE_ICON
 
-  if (viaCloseButton && closeIcon?.svg) {
-    const startOpacity = fromClose?.opacity ?? 1
-    runAnimation(animations, closeIcon.svg, [{ opacity: startOpacity }, { opacity: 0 }], {
+  if (closeIcon?.svg && viaCloseButton) {
+    runAnimation(animations, closeIcon.svg, [{ opacity: closeFrom.opacity }, { opacity: 0 }], {
       duration: SHEET_CLOSE_EXIT_FADE_MS,
       easing: 'ease-in',
       fill: 'forwards'
     })
 
     closeIcon.strokes.forEach((stroke, index) => {
-      const startOffset = fromClose?.strokeOffsets[index] ?? 0
       runAnimation(
         animations,
         stroke,
-        [{ strokeDashoffset: startOffset }, { strokeDashoffset: SHEET_CLOSE_STROKE_LENGTH }],
+        [{ strokeDashoffset: closeFrom.strokeOffsets[index] }, { strokeDashoffset: SHEET_CLOSE_STROKE_LENGTH }],
         {
           delay: index * SHEET_CLOSE_EXIT_STROKE_GAP_MS,
           duration: SHEET_CLOSE_EXIT_STROKE_MS,
           easing: 'ease-in',
-          fill: 'forwards'
+          fill: 'both'
         }
       )
     })
+  } else if (closeIcon?.svg && !closeIconDrawn(closeFrom)) {
+    // Escape or the scrim mid-draw: keep the × as drawn so far instead of snapping it complete.
+    animateCloseIcon(animations, closeIcon, closeFrom, closeFrom, { duration: SHEET_EXIT_MS, fill: 'forwards' })
   }
 
   const width = content.offsetWidth || content.getBoundingClientRect().width

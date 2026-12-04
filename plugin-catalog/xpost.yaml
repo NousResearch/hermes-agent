@@ -1,8 +1,8 @@
 name: xpost
 title: xpost
 repo: https://github.com/xpost-to/xpost-agent
-sha: 393e71520891b0eb56a5073381341e97f52eeba3
-version: "1.0.4"
+sha: b4b5e65a2e3f0fa6879a29244a8692b9c4b1f5f1
+version: "1.0.5"
 description: "Post all your social media from Hermes: draft, schedule, publish and check posts on X, Instagram, LinkedIn, Facebook, TikTok, YouTube, Threads, Bluesky and Pinterest through xpost's hosted MCP server (Streamable HTTP at https://xpost.to/api/mcp, OAuth sign-in with dynamic client registration, no keys in config). Bundles the xpost workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — every tool call goes to xpost's hosted server (xpost.to) and acts on the user's xpost account; the tool set is served by that server at runtime and is not covered by the pinned sha. Creating a post sends it to the user's connected social accounts, now or at the time given, unless the user's project holds agent posts for approval; tools can also edit, delete and take down posts and retry deliveries. Sign-in is Hermes's native MCP OAuth (`hermes mcp login xpost`). The package marks the server untrusted, so Hermes asks before every tool call and refuses them in unattended runs. No telemetry."
 maintainer: xpost
 tier: community

@@ -215,13 +215,9 @@ export function isLocale(value: unknown): value is Locale {
   return isBundledLocale(value) || isRegisteredLocale(value)
 }
 
-/** Alias table first (`zh-TW` → `zh-hant`), then any registered id as-is
- *  (lowercased, `_` → `-`), else English. */
-export function normalizeLocale(value: unknown): Locale {
-  if (typeof value !== 'string') {
-    return DEFAULT_LOCALE
-  }
-
+/** Exact alias, a registered id, or the bundled base language of a regional tag
+ *  (`es-VE` → `es`). A registered pack stays exact: `pl_PL` → null. */
+function resolveLocaleValue(value: string): Locale | null {
   const alias = LOCALE_ALIASES[normalize(value)]
 
   if (alias) {
@@ -230,31 +226,36 @@ export function normalizeLocale(value: unknown): Locale {
 
   const id = normalizeLocaleId(value)
 
-  return isRegisteredLocale(id) ? id : DEFAULT_LOCALE
+  if (isRegisteredLocale(id)) {
+    return id
+  }
+
+  // `base !== id` keeps a bare id out (it is not a config value), and the alias
+  // table holds words like `spanish` — only a real bundled language may absorb
+  // a region, so `spanish-foo` does not become Spanish.
+  const base = id.split('-')[0]
+
+  return base && base !== id && isBundledLocale(base) ? base : null
+}
+
+/** Alias table first (`zh-TW` → `zh-hant`), then any registered id as-is
+ *  (lowercased, `_` → `-`), then the language the region falls back to, else
+ *  English. */
+export function normalizeLocale(value: unknown): Locale {
+  if (typeof value !== 'string') {
+    return DEFAULT_LOCALE
+  }
+
+  return resolveLocaleValue(value) ?? DEFAULT_LOCALE
 }
 
 export function isSupportedLocaleValue(value: unknown): boolean {
-  return (
-    typeof value === 'string' &&
-    (LOCALE_ALIASES[normalize(value)] != null || isRegisteredLocale(normalizeLocaleId(value)))
-  )
+  return typeof value === 'string' && resolveLocaleValue(value) != null
 }
 
 /** OS tags can include regions absent from the picker aliases, such as ru-UA. */
 export function osPreferredLocale(tag: string | null | undefined): Locale | null {
-  if (!tag) {
-    return null
-  }
-
-  const exact = LOCALE_ALIASES[normalize(tag)]
-
-  if (exact) {
-    return exact
-  }
-
-  const base = tag.split(/[-_]/)[0]
-
-  return (base && LOCALE_ALIASES[normalize(base)]) || null
+  return tag ? resolveLocaleValue(tag) : null
 }
 
 /** An explicit choice must win even when it differs from the OS language. */

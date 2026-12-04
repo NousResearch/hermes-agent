@@ -158,14 +158,11 @@ async def test_a_turn_claim_waits_for_the_compaction_holding_the_claim_gate(make
 
 
 @pytest.mark.asyncio
-async def test_a_slow_summary_neither_delays_another_chat_nor_holds_up_housekeeping(make_runner):
+async def test_a_slow_summary_neither_delays_another_chat_nor_holds_up_the_scan(make_runner):
     """A summary may run for minutes: the next due chat starts at once (it would otherwise go cold
-    before its turn) and ``_session_housekeeping`` returns to its other sweeps."""
+    before its turn) and the scan returns to its cadence."""
     entries = {"slow": _entry("slow", "s-slow", _source("c1")), "fast": _entry("fast", "s-fast", _source("c2"))}
     runner = make_runner(entries, ["slow", "fast"])
-    runner._sweep_idle_cached_agents = lambda: 0
-    runner._sweep_agent_cache_under_pressure = lambda: None
-    runner._last_session_store_prune_ts = float("inf")
     never = asyncio.Event()
 
     async def compress(source, entry, history, request, *, trigger=None):
@@ -174,7 +171,7 @@ async def test_a_slow_summary_neither_delays_another_chat_nor_holds_up_housekeep
             await never.wait()
     runner._run_manual_compression = compress
 
-    await asyncio.wait_for(runner._session_housekeeping(), timeout=5)
+    await asyncio.wait_for(runner._compact_idle_sessions_before_cache_expiry(), timeout=5)
     await async_wait_until(lambda: sorted(runner.compacted) == ["s-fast", "s-slow"], timeout=5)
     # The slow chat's job is still in flight: the next pass never compacts it a second time.
     await asyncio.wait_for(runner._compact_idle_sessions_before_cache_expiry(), timeout=5)
@@ -297,3 +294,71 @@ async def test_cold_claim_offloads_instead_of_requesting_a_summary(make_runner, 
     await _compact_and_settle(runner)
     assert offloads == [(True, True, "s1")]
     assert runner.compacted == []
+
+
+@pytest.mark.asyncio
+async def test_the_edge_watcher_looks_again_before_the_last_keep_alive_runs_out(make_runner, monkeypatch):
+    """The edge is due when the next keep-alive would have gone out, ~50 s before a 5m entry ends: the
+    gateway must look again inside that margin, or the chat is summarised after its cache died and a
+    message in between pays the whole cold prompt (the 300 s housekeeping pass compacted 7 min late)."""
+    import gateway.run_watchers as watchers
+    from agent.prompt_cache_lifecycle.warmer import cache_warming_delay_s
+
+    runner = make_runner({"k1": _entry("k1", "s1", _source())}, ["k1"])
+    edge = runner._agent_cache["k1"][0]._prompt_cache_warmer
+    edge.action, runner._running, sleeps = None, True, []  # keep-alives still running on the first scan
+
+    async def sleep(_runner, seconds):
+        sleeps.append(seconds)
+        edge.action = "compact"  # the budget ran out during this wait
+        await asyncio.sleep(0)
+    monkeypatch.setattr(watchers, "_interruptible_sleep", sleep)
+
+    async def compress(source, entry, history, request, *, trigger=None):
+        runner.compacted.append(trigger)
+        runner._running = False
+    runner._run_manual_compression = compress
+
+    await asyncio.wait_for(runner._cache_edge_watcher(), timeout=5)
+    await asyncio.gather(*getattr(runner, "_background_tasks", ()), return_exceptions=True)
+    assert runner.compacted == ["cache_expiry"]
+    assert sleeps and max(sleeps) < 300 - (cache_warming_delay_s(300) or 300)
+
+
+def test_an_off_turn_compaction_moves_the_viewers_context_meter():
+    """The cache edge compacts with no viewer turn running: the frame it publishes must move the
+    attached CLI's bar to the compacted size (and cold), priced with the session's own tools, or the
+    bar keeps showing the old 481K."""
+    from agent.conversation_compression_manual import estimate_request_tokens
+    from gateway.session_usage import publish_compacted_context
+    from hermes_cli.gateway_agent import GatewayAgent
+    from hermes_cli.gateway_connection import GatewayConnection
+    from tui_gateway.contracts.events import SessionUsagePayload
+
+    published = []
+    live = LiveSession(_source(), "k1")
+    live.event_stream = SimpleNamespace(publish=lambda sid, payload, *, event_type: published.append(
+        (sid, payload, event_type)))
+    window = SimpleNamespace(context_length=1_000_000)
+    own = SimpleNamespace(_cached_system_prompt="s" * 8000, tools=None, context_compressor=window)
+    throwaway = SimpleNamespace(_cached_system_prompt="", tools=[{"name": "t" * 40_000}], context_compressor=window)
+    authority = SimpleNamespace(sessions={"root": live}, profile_id="default", agent=lambda ref: own)
+    runner = SimpleNamespace(_cache_expiry_route=lambda key: (authority, None, "root"))
+    compacted = [{"role": "user", "content": "summary " * 500}, {"role": "assistant", "content": "ok"}]
+
+    publish_compacted_context(runner, "k1", throwaway, compacted)
+    publish_compacted_context(runner, "k1", throwaway, compacted)  # a second compaction counts again
+
+    (sid, payload, kind), second = published[0], published[1][1]
+    assert (sid, kind) == ("root", "session.usage")
+    SessionUsagePayload.model_validate(payload)
+    viewer = GatewayAgent(connection=GatewayConnection(connect=None), session_id="local-viewer")
+    viewer.context_compressor.last_prompt_tokens, viewer.prompt_cache_warm_until = 481_213, 9e9
+    repaints = []
+    viewer.usage_update_callback = lambda: repaints.append(viewer.context_compressor.last_prompt_tokens)
+    viewer.apply_session_usage(payload)
+    assert viewer.context_compressor.last_prompt_tokens == estimate_request_tokens(own, compacted)
+    assert repaints == [estimate_request_tokens(own, compacted)]  # the idle bar redraws with it
+    assert viewer.context_compressor.context_length == 1_000_000
+    assert viewer.prompt_cache_warm_until == 0.0
+    assert (payload["compression_count"], second["compression_count"]) == (1, 2)

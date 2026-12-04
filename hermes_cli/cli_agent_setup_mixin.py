@@ -752,6 +752,7 @@ class CLIAgentSetupMixin:
             self.agent.control_update_callback = self._mark_automation_stale
             from hermes_cli.gateway_tools_notify import paint_viewer_turn
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
+            self.agent.usage_update_callback = lambda: self._invalidate(min_interval=0)
             # Seed the agent's once-per-lifecycle auto_load cache with the bytes the preload
             # thread rendered, so the shared prompt path never re-reads config or skill files.
             _auto_result = getattr(self, "_auto_load_skills_result", None)

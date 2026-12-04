@@ -282,6 +282,16 @@ def startup_dirs() -> list[Path]:
     return dirs
 
 
+def _in_all_users_startup(path: str) -> bool:
+    """Whether the Startup-folder entry *path* is in the all-users folder (``%PROGRAMDATA%``), not this user's."""
+    import ntpath
+    folder = os.environ.get("PROGRAMDATA")
+    if not folder:
+        return False
+    common = ntpath.normcase(ntpath.join(folder, r"Microsoft\Windows\Start Menu\Programs\StartUp"))
+    return ntpath.normcase(ntpath.dirname(path)) == common
+
+
 def lnk_command(raw: bytes) -> Optional[list[str]]:
     """``[target, *arguments]`` of a Shell Link (``.lnk``) file's bytes, or None when they are not one.
     Reads the header's flags, the LinkInfo's local base path and the StringData (MS-SHLLINK 2.1-2.4)."""
@@ -485,6 +495,10 @@ def drive_kind(item, host) -> tuple[str, Optional[str]]:
     if sup == "startup-folder" and not item.unit_path:
         return "windows", ("More than one Startup-folder entry starts exactly this command, so the move cannot "
                            "tell which one starts this backend.")
+    if sup == "startup-folder" and _in_all_users_startup(item.unit_path):
+        return "windows", (f"The Startup-folder entry {item.unit_path} is in the all-users Startup folder: this "
+                           f"user cannot move it, and moving it would change sign-in for every user of this "
+                           f"computer. Move it from an administrator window, with the steps below.")
     store = host.windows_store_autostart()
     if store:
         return "windows", store

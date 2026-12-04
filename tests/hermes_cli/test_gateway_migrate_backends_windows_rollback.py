@@ -5,12 +5,14 @@ process table are fakes passed in as data; nothing here changes the machine.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from hermes_cli import gateway_migrate_backends_apply as engine
 from hermes_cli import gateway_migrate_backends_windows as gw
 from hermes_cli.gateway_migrate_backends import BackendItem
-from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost, _args
+from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost, _args, _files
 from tests.hermes_cli.test_gateway_migrate_backends_windows import (  # the fixtures are used by name
     _ARGS, _BACKEND, _EXE, WindowsHost, _moved, _standard_root, home,
 )
@@ -119,3 +121,20 @@ def test_a_task_and_a_startup_entry_that_both_start_the_backend_are_printed_step
     steps = gw.manual_steps("0.0.0.0", 9119, item, home=r"C:\h")
     assert 'schtasks /Change /TN "Hermes Dashboard" /DISABLE' in steps
     assert any(s.startswith("move ") and str(entry) in s for s in steps)
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_startup_entry_in_the_all_users_folder_is_printed_steps_and_nothing_stops(home, capsys, monkeypatch, dry_run):
+    """A standard user cannot move an entry out of the all-users Startup folder (and moving it would change
+    sign-in for every user): refused before the old backend is stopped, not after the park fails."""
+    monkeypatch.setenv("PROGRAMDATA", r"C:\ProgramData")
+    entry = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\Hermes Dashboard.lnk"
+    host = WindowsHost(home)
+    host.supervisor_name = "startup-folder"
+    real_backends = host.backends
+    host.backends = lambda: [dataclasses.replace(i, unit_path=entry) for i in real_backends()]
+    before = _files(home)
+    code = engine.cmd_apply(host, _args(dry_run=dry_run))
+    out = " ".join(capsys.readouterr().out.split())
+    assert code == engine.EXIT_UNSUPPORTED and host.calls == [] and _files(home) == before, out
+    assert "all-users Startup folder" in out and f'move "{entry}"' in out

@@ -667,10 +667,14 @@ class EmailAdapter(BasePlatformAdapter):
                                            log_message="[Email] Could not schedule sender authorization")
             return fut is not None and fut.result()
 
-        messages = await asyncio.to_thread(self._fetch_new_messages, gate)
-        # Dispatch partial results BEFORE escalating a failure — a mid-batch exception returns what was fetched (already marked seen).
+        messages, fetched_uids = await asyncio.to_thread(self._fetch_new_messages, gate)
+        # Dispatch partial results BEFORE escalating a failure — a mid-batch exception returns what was fetched what was fetched.
         for msg_data in messages:
             await self._dispatch_message(msg_data)
+        # Seen only after dispatch: fetched-but-undelivered mail must stay unread,
+        # or a failure silently consumes the only signal that nobody has looked at it.
+        if fetched_uids:
+            await asyncio.to_thread(self._mark_uids_seen, fetched_uids)
         if self._last_fetch_failed:
             # The IMAP check itself failed (not an empty inbox): route through the fatal-error hook so the gateway's
             # reconnect/backoff re-establishes the mailbox. The handler runs detached (gateway/run.py), so awaiting it is safe.
@@ -679,6 +683,20 @@ class EmailAdapter(BasePlatformAdapter):
             self._last_fetch_failed = False
             self._set_fatal_error("email_imap_fetch_failed", self._last_fetch_error or "IMAP fetch failed", retryable=True)
             await self._notify_fatal_error()
+
+    def _mark_uids_seen(self, uids: list[Any]) -> None:
+        """Flag messages seen after they were dispatched, not when they were read."""
+        if not uids:
+            return
+        try:
+            with self._inbox() as imap:
+                for uid in uids:
+                    status, _ = imap.uid("store", uid, "+FLAGS.SILENT", r"(\Seen)")
+                    if status != "OK":
+                        logger.warning("[Email] Could not mark UID %s seen after dispatch", uid)
+        except Exception as exc:
+            # Delivery already happened; a flag-write failure must not read as a lost message.
+            logger.warning("[Email] Post-dispatch seen-mark batch failed: %s", exc)
 
     def _mark_uid_consumed(self, imap: imaplib.IMAP4, uid: Any) -> None:
         """Remember a rejected UID and mark it seen without fetching its MIME body."""
@@ -689,8 +707,13 @@ class EmailAdapter(BasePlatformAdapter):
             logger.warning("[Email] Could not mark rejected UID %s seen", uid)
 
     def _fetch_new_messages(self, preauthorize: Callable[[dict[str, Any]], bool]) -> list[dict[str, Any]]:
-        """Fetch unseen messages; bounded headers pass *preauthorize* before RFC822 is requested."""
+        """Fetch unseen messages; bounded headers pass *preauthorize* before the MIME body.
+
+        Returns (dispatchable messages, uids actually fetched); the caller marks the second
+        list seen only once the first has been dispatched.
+        """
         results = []
+        fetched: list[Any] = []
         try:
             with self._inbox() as imap:
                 status, data = imap.uid("search", None, "UNSEEN")
@@ -714,13 +737,18 @@ class EmailAdapter(BasePlatformAdapter):
                     if not accepted:
                         self._mark_uid_consumed(imap, uid)
                         continue
-                    status, msg_data = imap.uid("fetch", uid, "(RFC822)")
+                    # BODY.PEEK[] rather than RFC822: an RFC822 fetch implicitly sets \Seen
+                    # at read time, so mail that was fetched but never delivered (dispatch
+                    # crash, adapter death mid-batch) silently lost the only signal a human
+                    # has that nobody looked at it. The caller flags it seen after dispatch.
+                    status, msg_data = imap.uid("fetch", uid, "(BODY.PEEK[])")
                     if status != "OK":
                         continue  # transient per-UID refusal: leave unseen so the next poll retries
                     # Mark seen once a response arrived (even malformed) so garbage is skipped once, not retried forever —
                     # but NOT before the fetch: a connection failure must leave the rest of the batch eligible for the next poll.
                     self._seen_uids.add(uid)
                     self._trim_seen_uids()
+                    fetched.append(uid)
                     if (raw_email := _imap_payload(msg_data)) is None:
                         logger.warning("[Email] Unexpected IMAP response structure for UID %s, skipping", uid)
                         continue
@@ -740,7 +768,7 @@ class EmailAdapter(BasePlatformAdapter):
             self._last_fetch_failed, self._last_fetch_error = True, str(e)
         # Keep the reconnect snapshot current so a mid-outage adapter recreation does not re-dispatch messages already processed.
         self._seen_uids_snapshot[self._address] = set(self._seen_uids)
-        return results
+        return results, fetched
 
     def _message_metadata(self, uid: bytes, msg: email_lib.message.Message) -> Optional[dict[str, Any]]:
         """Parse sender-facing headers and authentication without touching the MIME body."""

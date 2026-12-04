@@ -1134,9 +1134,11 @@ class GoalManager:
 
     # --- mutation -----------------------------------------------------
 
-    def _save(self) -> Optional[GoalState]:
-        save_goal(self.session_id, self._state)
-        return self._state
+    def _save(self) -> GoalState:
+        state = self._state
+        assert state is not None
+        save_goal(self.session_id, state)
+        return state
 
     def _require_goal(self) -> GoalState:
         if self._state is None or not self.has_goal():
@@ -1163,13 +1165,12 @@ class GoalManager:
         goal = (goal or "").strip()
         if not goal:
             raise ValueError("goal text is empty")
-        state = GoalState(
+        self._state = GoalState(
             goal=goal, status="active", turns_used=0, created_at=time.time(), last_turn_at=0.0,
             max_turns=int(max_turns) if max_turns else self.default_max_turns,
             contract=contract if contract is not None else GoalContract(),
         )
-        self._state = state
-        return self._save() or state
+        return self._save()
 
     def set_contract(self, contract: GoalContract) -> Optional[GoalState]:
         """Attach or replace the completion contract on the active goal."""
@@ -1358,7 +1359,7 @@ class GoalManager:
             setattr(state, k, v)
         state.waiting_reason = (reason or "").strip() or None
         state.waiting_since = time.time()
-        return self._save() or state
+        return self._save()
 
     def wait_on(self, pid: int, reason: str = "") -> GoalState:
         """Park the goal loop until a background PID exits (no turn burned, no judge call). For a

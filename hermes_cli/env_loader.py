@@ -1485,8 +1485,8 @@ def _record_secret_source_writes(home_key: str, report, supplied: set[str], envi
         # Re-applied over our own earlier write: the pre-source value is the one recorded then.
         prior = earlier[2] if earlier is not None and earlier[1] == before else before
         pub = _published_value(name, staged)
-        if pub is not None:
-            writes[name] = (applied.source, pub, prior)
+        assert pub is not None
+        writes[name] = (applied.source, pub, prior)
         if os.environ[name] == writes[name][1]:
             held.append(name)
     if writes:

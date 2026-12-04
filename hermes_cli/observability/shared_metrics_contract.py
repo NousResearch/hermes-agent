@@ -849,7 +849,7 @@ _LEGACY_MODEL_FAMILIES = frozenset({
     "unknown",
 })
 
-_COUNTER_DIMENSION_VALUES: dict[str, dict[str, Any]] = {
+_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues | _AdapterPlatforms]] = {
     CLIENT_ACTIVE_METRIC: {},
     # Retained only so pre-v2 pending rows remain packageable.
     LEGACY_MODEL_CALL_METRIC: {

@@ -1,3 +1,5 @@
+import { BACKEND_BOOT_WAIT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
+
 import { GATEWAY_TICKET_PURPOSES, type GatewayEndpoint, type GatewayTicketPurpose } from './local-gateway'
 /**
  * Desktop's SSH connection to the remote host's own Hermes gateway: the host commands
@@ -33,18 +35,26 @@ export const GATEWAY_TICKETS_PROTOCOL = 1
  *  create/rename/delete grants and the host-scoped socket ticket), from the one list. */
 export const REQUIRED_TICKET_PURPOSES = GATEWAY_TICKET_PURPOSES
 // Probe budget. The first `hermes` call after an update prepares the install and has been seen to
-// take about 50-60 s, so one attempt gets 75 s. Every attempt together must still end inside the
-// boot wait (DEFAULT_BACKEND_READY_TIMEOUT_MS, which the renderer's BACKEND_BOOT_WAIT_TIMEOUT_MS
-// matches): otherwise a host that never answers shows the startup screen's generic timeout instead
-// of the probe's own error. ssh-gateway-attach.test.ts asserts that relationship.
+// take about 50-60 s, so one attempt gets 75 s. Every attempt shares the connect deadline below.
 export const PROBE_TIMEOUT_MS = 75_000
 export const PROBE_ATTEMPTS = 2
 /** The remote watchdog kills a hung CLI this long after the budget. */
 export const PROBE_REMOTE_MARGIN_MS = 5_000
 /** The local bound sits past the remote watchdog, so a hung CLI ends as a killed run there. */
 export const PROBE_LOCAL_MARGIN_MS = 8_000
-/** The connect before the probe, and the error's way to the screen. */
-export const PROBE_STARTUP_HEADROOM_MS = 10_000
+/** An attempt with less than this left of the deadline is not started. */
+const PROBE_MIN_ATTEMPT_MS = 10_000
+
+/** The SSH connect and platform check before the attach flow, and the error's way to the screen. */
+export const SSH_GATEWAY_CONNECT_HEADROOM_MS = 15_000
+/**
+ * One deadline for the whole attach flow (probe attempts, attach, forward, ticket hello). Its
+ * callers wait for the boot (main and renderer share one constant) or a source switch's dial; the
+ * flow ends inside the shorter of them, so a slow host shows its own error rather than a caller's
+ * generic timeout followed by a connect that lands anyway.
+ */
+export const SSH_GATEWAY_CONNECT_DEADLINE_MS =
+  Math.min(BACKEND_BOOT_WAIT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS) - SSH_GATEWAY_CONNECT_HEADROOM_MS
 
 /** The longest one probe attempt can take locally. */
 export function probeAttemptBoundMs(timeoutMs: number): number {
@@ -53,7 +63,13 @@ export function probeAttemptBoundMs(timeoutMs: number): number {
 
 /** `attach --start` may prepare Hermes after an update before its gateway answers. */
 export const ATTACH_TIMEOUT_MS = 90_000
-const ATTACH_WAIT_SECONDS = 75
+/** The remote `--timeout` is the local bound less this, so the verdict arrives before it. */
+const ATTACH_REMOTE_MARGIN_MS = 15_000
+/** Attach is not started with less than this left. */
+const ATTACH_MIN_MS = ATTACH_REMOTE_MARGIN_MS + 5_000
+/** What the flow keeps after attach: the forward (DEFAULT_FORWARD_TIMEOUT_MS, 15 s) and the ticket
+ *  command's hello (20 s). */
+export const ATTACH_FOLLOW_UP_RESERVE_MS = 35_000
 const EXIT_MARKER = '__HERMES_DESKTOP_EXIT='
 
 export const SERVICE_SESSION_NOT_RUNNING =
@@ -177,17 +193,28 @@ export async function probeSshGateway(
   {
     timeoutMs = PROBE_TIMEOUT_MS,
     attempts = PROBE_ATTEMPTS,
-    assertCurrent
-  }: { timeoutMs?: number; attempts?: number; assertCurrent?: () => void } = {}
+    assertCurrent,
+    deadlineAt = Infinity,
+    now = Date.now
+  }: { timeoutMs?: number; attempts?: number; assertCurrent?: () => void; deadlineAt?: number; now?: () => number } = {}
 ): Promise<GatewayTicketsProbe | null> {
   let reason = ''
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
     assertCurrent?.()
+    // Each attempt, bounded locally, ends by the deadline; one too short to answer is not run.
+    const budget = Math.min(timeoutMs, deadlineAt - now() - PROBE_LOCAL_MARGIN_MS)
+
+    if (budget < PROBE_MIN_ATTEMPT_MS) {
+      reason = reason ? `${reason}; no time was left to retry` : 'no time was left to run it'
+
+      break
+    }
+
     let outcome: ProbeOutcome
 
     try {
-      outcome = classifyProbeOutput(await ssh.exec(probeCommand(hermes, timeoutMs), { timeoutMs: probeAttemptBoundMs(timeoutMs) }))
+      outcome = classifyProbeOutput(await ssh.exec(probeCommand(hermes, budget), { timeoutMs: probeAttemptBoundMs(budget) }))
     } catch (error: any) {
       if (error?.kind === 'superseded') {
         throw error
@@ -214,11 +241,13 @@ export async function probeSshGateway(
   )
 }
 
-export function attachCommand(hermes: RemoteHermesCommand, profile: string, start: boolean): string {
+export function attachCommand(hermes: RemoteHermesCommand, profile: string, start: boolean, timeoutMs = ATTACH_TIMEOUT_MS): string {
+  const waitSeconds = Math.max(1, Math.floor((timeoutMs - ATTACH_REMOTE_MARGIN_MS) / 1000))
+
   // stdout carries the verdict even when attach exits non-zero; the marker keeps that code
   // without turning a refusal into a transport failure.
   return (
-    `${hermes}${profileArgs(profile)} gateway attach${start ? ' --start' : ''} --json --timeout ${ATTACH_WAIT_SECONDS} 2>/dev/null; ` +
+    `${hermes}${profileArgs(profile)} gateway attach${start ? ' --start' : ''} --json --timeout ${waitSeconds} 2>/dev/null; ` +
     `echo "${EXIT_MARKER}$?"`
   )
 }
@@ -283,7 +312,7 @@ export async function attachSshGateway(
   let stdout: string
 
   try {
-    stdout = await ssh.exec(attachCommand(hermes, profile, start), { timeoutMs })
+    stdout = await ssh.exec(attachCommand(hermes, profile, start, timeoutMs), { timeoutMs })
   } catch (cause: any) {
     throw attachError(`Could not run hermes gateway attach: ${cause?.message || cause}`, 'gateway-attach-retry', { cause })
   }
@@ -408,6 +437,9 @@ export interface ConnectSshGatewayDeps {
   rememberLog?: (message: string) => void
   assertCurrent?: () => void
   attachTimeoutMs?: number
+  /** When the whole flow must have ended (default: SSH_GATEWAY_CONNECT_DEADLINE_MS from now). */
+  deadlineAt?: number
+  now?: () => number
 }
 
 /**
@@ -417,7 +449,11 @@ export interface ConnectSshGatewayDeps {
  */
 export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<null | SshGatewayConnection> {
   const log = (message: string) => deps.rememberLog?.(`[ssh-gateway] ${message}`)
-  const probe = deps.probe === undefined ? await probeSshGateway(deps.ssh, deps.hermes, { assertCurrent: deps.assertCurrent }) : deps.probe
+  const now = deps.now ?? Date.now
+  const deadlineAt = deps.deadlineAt ?? now() + SSH_GATEWAY_CONNECT_DEADLINE_MS
+
+  const probe =
+    deps.probe === undefined ? await probeSshGateway(deps.ssh, deps.hermes, { assertCurrent: deps.assertCurrent, deadlineAt, now }) : deps.probe
 
   if (!probe) {
     log('host has no usable hermes gateway tickets; keeping the private serve path')
@@ -432,7 +468,14 @@ export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<nu
     log('SSH login is in the Windows service session: attaching only, never starting')
   }
 
-  const { endpoint } = await attachSshGateway(deps.ssh, deps.hermes, { profile: deps.profile, start, timeoutMs: deps.attachTimeoutMs })
+  // Attach gets what is left of the deadline after keeping room for the forward and the hello.
+  const attachTimeoutMs = Math.min(deps.attachTimeoutMs ?? ATTACH_TIMEOUT_MS, deadlineAt - now() - ATTACH_FOLLOW_UP_RESERVE_MS)
+
+  if (attachTimeoutMs < ATTACH_MIN_MS) {
+    throw attachError('Hermes on this host took too long to answer before Desktop could attach. Retry the connection.', 'gateway-attach-retry')
+  }
+
+  const { endpoint } = await attachSshGateway(deps.ssh, deps.hermes, { profile: deps.profile, start, timeoutMs: attachTimeoutMs })
   deps.assertCurrent?.()
   // The forward targets the address the gateway listens on: an IPv6 loopback (`[::1]`, already
   // bracketed as `ssh -L` takes it) is not reachable through 127.0.0.1.
@@ -485,11 +528,13 @@ export async function connectPosixSshGateway(
   deps: Omit<ConnectSshGatewayDeps, 'hermes' | 'ssh'> & { ssh: any; remoteHermesPath?: string }
 ): Promise<null | PosixSshGatewayResult> {
   const { ssh } = deps
+  // The deadline covers the lookups below too.
+  const deadlineAt = deps.deadlineAt ?? (deps.now ?? Date.now)() + SSH_GATEWAY_CONNECT_DEADLINE_MS
   const hermesHome = await probeRemoteHermesHome(ssh)
   await assertRemoteInstallUpdateClear(ssh, hermesHome)
   const hermesPath = await locateHermes(ssh, deps.remoteHermesPath || '')
   await assertRemoteInstallUpdateClear(ssh, hermesHome, hermesPath)
-  const gateway = await connectSshGateway({ ...deps, ssh, hermes: expandRemotePath(hermesPath) })
+  const gateway = await connectSshGateway({ ...deps, ssh, hermes: expandRemotePath(hermesPath), deadlineAt })
 
   if (!gateway) {
     return null

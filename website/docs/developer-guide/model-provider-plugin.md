@@ -292,7 +292,7 @@ meaning says otherwise.
 | `prepare_messages()` | Message preprocessing after codex sanitization, before the developer-role swap | pass-through |
 | `build_extra_body()` | Provider-specific `extra_body` fields | `{}` |
 | `default_reasoning_config()` | Reasoning config sent when `agent.reasoning_effort` is unset | `None` |
-| `build_api_kwargs_extras()` | `(extra_body_additions, top_level_kwargs)` split | `({}, {})` |
+| `build_api_kwargs_extras()` | `(extra_body_additions, top_level_kwargs)` split | `({}, {})`; an `external_process` profile returns the user's effort as top-level `reasoning_effort` |
 | `build_client_kwargs_extras()` | OpenAI-client kwargs defaults (explicit settings win; no I/O) | `{}` |
 | `default_vision_model()` | Provider's default vision model id | `None` |
 | `get_model_context_length()` | Provider-qualified context bound; explicit user overrides win | `None` |

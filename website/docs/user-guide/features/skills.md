@@ -754,6 +754,7 @@ hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
 | `url` | `https://sharethis.chat/SKILL.md` | Direct HTTP(S) URL to `SKILL.md` plus explicitly referenced support files. Name resolution: frontmatter → URL slug → interactive prompt → `--name` flag. |
 | `github` | `openai/skills/k8s` | Direct GitHub repo/path installs and custom taps. |
 | `clawhub`, `lobehub`, `browse-sh` | Source-specific identifiers | Community or marketplace integrations. |
+| `ss33` | `ss33:skillstore33/social-lead-gen-process-plan-75200755143` | Skill Store 33. Live search is opt-in (see Skill Store 33 below). |
 
 ### Integrated hubs and registries
 
@@ -901,6 +902,21 @@ hermes skills install https://example.com/SKILL.md --name sharethis-chat
 ```
 
 Trust level is always `community` — the same security scan runs as for every other source. The URL is stored as the install identifier, so `hermes skills update` re-fetches from the same URL automatically when you want to refresh.
+
+#### 9. Skill Store 33 (`ss33`)
+
+[Skill Store 33](https://ss33.ai/) is a third-party skill store; search results are tagged `verified` when SS33 has tested the skill. The Hermes skills index lists SS33's own verified, first-party skills (publisher `skillstore33`); searching the index sends nothing to SS33.
+
+- Site: [ss33.ai](https://ss33.ai/)
+- Hermes source id: `ss33`
+- Trust level: `community`
+
+```bash
+hermes skills search "react accessibility" --source ss33
+hermes skills install ss33:skillstore33/social-lead-gen-process-plan-75200755143
+```
+
+Live search sends your query to SS33, so general searches skip it unless you opt in with `skills.ss33_search: true` in `config.yaml`; `--source ss33` always searches it. Without an account, SS33 allows a few searches a minute per address; when it refuses one, the search says so and continues with the other sources. An `SS33_API_KEY` in `~/.hermes/.env` ([get one](https://ss33.ai/skills/account)) raises the limit. Identifiers use the form `ss33:<publisher>/<skill>`. An install needs the store to return the skill and every supporting file its `SKILL.md` references; Hermes refuses the install otherwise.
 
 ### Security scanning and `--force`
 

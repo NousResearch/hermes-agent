@@ -88,6 +88,7 @@ UNIFIED_SOURCE_LABELS = {
     "lobehub": "LobeHub",
     "well-known": "Well-Known",
     "github": "GitHub",  # default for non-named GitHub taps
+    "ss33": "Skill Store 33",
 }
 
 # Repo-specific labels for the unified index's "github" source. Lets us

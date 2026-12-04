@@ -14,11 +14,14 @@ import json
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from hermes_cli.config import load_config_readonly
 from tools.skills_hub_clawhub import ClawHubSource
 from tools.skills_hub_github import GitHubAuth, GitHubSource, _filter_results_by_provider, _provider_filter_of
 from tools.skills_hub_models import SkillMeta, SkillSource, TRUST_RANK, _dedupe_by_trust, hub
 from tools.skills_hub_official import HermesIndexSource, OptionalSkillSource
 from tools.skills_hub_skillssh import SkillsShSource
+from tools.skills_hub_ss33 import SS33Source
 from tools.skills_hub_sources import BrowseShSource, LobeHubSource, UrlSource, WellKnownSkillSource
 
 # Log-record parity with the origin module.
@@ -101,6 +104,7 @@ def create_source_router(auth: Optional[GitHubAuth] = None) -> list[SkillSource]
     from tools.skills_hub import TapsManager
     if auth is None:
         auth = GitHubAuth()
+    skills_config = load_config_readonly().get("skills") or {}
     return [
         OptionalSkillSource(auth=auth),   # official optional skills (highest priority)
         HermesIndexSource(auth=auth),     # centralized index (search + resolved install paths)
@@ -110,6 +114,7 @@ def create_source_router(auth: Optional[GitHubAuth] = None) -> list[SkillSource]
         GitHubSource(auth=auth, extra_taps=TapsManager().list_taps()),
         ClawHubSource(),
         LobeHubSource(),
+        SS33Source(search_by_default=isinstance(skills_config, dict) and skills_config.get("ss33_search") is True),
         BrowseShSource(),                 # browse.sh site-specific browser skills
     ]
 
@@ -129,6 +134,11 @@ def _search_one_source(
         return src.source_id(), []
 
 
+def search_notices(sources: list[SkillSource]) -> list[str]:
+    """Notices the last search left on its sources (e.g. a rate limit), for the caller to show."""
+    return [notice for src in sources if (notice := getattr(src, "search_notice", ""))]
+
+
 def _select_active_sources(sources: list[SkillSource], source_filter: str) -> list[SkillSource]:
     """Sources to query for ``source_filter``.
 
@@ -136,7 +146,8 @@ def _select_active_sources(sources: list[SkillSource], source_filter: str) -> li
     in the index/github source under ``extra.provider`` — so it selects like
     "all". Mixed-provider sources narrow before their top-N cut; the walker
     cuts every source's results. "official" is always queried alongside an
-    explicit source filter.
+    explicit source filter. Opt-in sources (``search_by_default`` False) are
+    queried only when named.
     """
     effective = "all" if _provider_filter_of(source_filter) else source_filter
     index_available = effective == "all" and any(
@@ -146,6 +157,8 @@ def _select_active_sources(sources: list[SkillSource], source_filter: str) -> li
     for src in sources:
         sid = src.source_id()
         if effective != "all" and sid != effective and sid != "official":
+            continue
+        if sid != effective and not getattr(src, "search_by_default", True):
             continue
         if index_available and sid in _API_SOURCE_IDS:
             continue

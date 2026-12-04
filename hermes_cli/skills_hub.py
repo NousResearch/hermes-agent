@@ -259,6 +259,13 @@ def _resolve_source_meta_and_bundle(identifier: str, sources):
     """(meta, bundle, source) from ONE adapter — mixing skills.sh metadata with a ClawHub zip of
     a same-named skill once showed the wrong SKILL.md. Falls back to the first meta-only hit.
     """
+    owner = next((src for src in sources
+                  if getattr(src, "IDENTIFIER_PREFIX", "")
+                  and identifier.startswith(src.IDENTIFIER_PREFIX)), None)
+    if owner is not None:
+        meta, bundle = _try(owner.resolve, identifier) or (None, None)
+        return meta, bundle, owner
+
     first_meta = None
     first_meta_source = None
     for src in sources:
@@ -354,7 +361,7 @@ def _prompt_for_category(c: Console, existing: list[str]) -> str:
 def do_search(query: str, source: str = "all", limit: int = 10, console: Optional[Console] = None,
               as_json: bool = False) -> None:
     """Search registries -> Rich table, or a clean JSON array (``as_json``) for scripting."""
-    from tools.skills_hub_search import unified_search
+    from tools.skills_hub_search import search_notices, unified_search
     c = console or _console
     sources = _sources()
     if as_json:
@@ -366,6 +373,8 @@ def do_search(query: str, source: str = "all", limit: int = 10, console: Optiona
     c.print(f"\n[bold]Searching for:[/] {query}")
     with c.status("[bold]Searching registries..."):
         results = unified_search(query, sources, source_filter=source, limit=limit)
+    for notice in search_notices(sources):
+        c.print(f"[yellow]⚠ {notice}[/]")
     if not results:
         c.print("[dim]No skills found matching your query.[/]\n")
         return
@@ -801,10 +810,12 @@ def _registry_prefixes() -> tuple:
     from tools.skills_hub_clawhub import ClawHubSource
     from tools.skills_hub_official import OptionalSkillSource
     from tools.skills_hub_skillssh import SkillsShSource
+    from tools.skills_hub_ss33 import SS33Source
     from tools.skills_hub_sources import BrowseShSource, LobeHubSource, UrlSource, WellKnownSkillSource
 
     return (
         *((f"{cls.SOURCE_ID}/", cls.SOURCE_ID) for cls in (OptionalSkillSource, ClawHubSource, LobeHubSource, BrowseShSource)),
+        (SS33Source.IDENTIFIER_PREFIX, SS33Source.SOURCE_ID),
         *((prefix, SkillsShSource.SOURCE_ID) for prefix in SkillsShSource._ID_PREFIX_ALIASES),
         (f"{WellKnownSkillSource.SOURCE_ID}:", WellKnownSkillSource.SOURCE_ID),
         ("http://", UrlSource.SOURCE_ID), ("https://", UrlSource.SOURCE_ID),
@@ -1754,7 +1765,7 @@ _SLASH_ACTIONS = {
 
 # Actions that need at least one argument -> usage lines printed when called bare.
 _SLASH_USAGE = {
-    "search": ("[bold red]Usage:[/] /skills search <query> [--source skills-sh|github|official|nvidia|openai|anthropic|huggingface] [--limit N] [--json]\n",),
+    "search": ("[bold red]Usage:[/] /skills search <query> [--source skills-sh|github|official|ss33|nvidia|openai|anthropic|huggingface] [--limit N] [--json]\n",),
     "install": ("[bold red]Usage:[/] /skills install <identifier-or-url> [--name <name>] [--category <cat>] [--force] [--now]\n",),
     "inspect": ("[bold red]Usage:[/] /skills inspect <identifier>\n",),
     "uninstall": ("[bold red]Usage:[/] /skills uninstall <name> [--now]\n",),

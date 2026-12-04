@@ -151,11 +151,13 @@ def search(query: str, kind: Optional[str], *, installer: Any = None) -> dict[st
     from hermes_constants import get_hermes_home, profile_name_for_home
 
     rows: list[dict[str, Any]] = []
+    notices: list[str] = []
     if kind in (None, "plugin"):
         rows += _plugin_rows(query)
     if kind in (None, "skill") and query.strip():
-        rows += _skill_rows(query)
-    return {"results": rows, "installed_in": profile_name_for_home(get_hermes_home())}
+        rows += _skill_rows(query, notices)
+    result = {"results": rows, "installed_in": profile_name_for_home(get_hermes_home())}
+    return {**result, "notices": notices} if notices else result
 
 
 def _plugin_rows(query: str) -> list[dict[str, Any]]:
@@ -177,13 +179,18 @@ def _plugin_rows(query: str) -> list[dict[str, Any]]:
             for e in filter_entries(load_catalog_live(), query)[:SEARCH_LIMIT]]
 
 
-def _skill_rows(query: str) -> list[dict[str, Any]]:
+def _skill_rows(query: str, notices: Optional[list[str]] = None) -> list[dict[str, Any]]:
+    """Hub search rows; ``notices`` (when given) collects why a source returned nothing (a rate limit)."""
     from tools.skills_hub import HubLockFile, installed_entry
     from tools.skills_hub_github import GitHubAuth
     from tools.skills_hub_search import create_source_router, unified_search
 
     installed = HubLockFile().by_identifier()
-    return [{"id": r.identifier, "kind": "skill", "display": r.name,
-             "tier": "official" if r.source == "official" else "community", "platforms": [],
-             "installed": installed_entry(installed, r.identifier, r.source) is not None}
-            for r in unified_search(query, create_source_router(GitHubAuth()), limit=SEARCH_LIMIT)]
+    sources = create_source_router(GitHubAuth())
+    rows = [{"id": r.identifier, "kind": "skill", "display": r.name,
+            "tier": "official" if r.source == "official" else "community", "platforms": [],
+            "installed": installed_entry(installed, r.identifier, r.source) is not None}
+            for r in unified_search(query, sources, limit=SEARCH_LIMIT)]
+    if notices is not None:
+        notices.extend(notice for src in sources if (notice := getattr(src, "search_notice", "")))
+    return rows

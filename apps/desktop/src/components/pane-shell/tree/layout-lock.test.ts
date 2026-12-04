@@ -1,0 +1,173 @@
+/**
+ * "All chats use this layout" — the layout editor's checkbox.
+ *
+ * The default is per SCOPE: Advanced and Simple (and the classic and redesigned
+ * shells) each keep their own arrangement, so switching mode or shell is how a
+ * chat came back to a different layout. With the box checked one arrangement is
+ * in force everywhere: a scope switch re-applies it instead of restoring that
+ * scope's own tree, and a preset picked in the editor re-pins it.
+ */
+
+import { beforeEach, expect, it, vi } from 'vitest'
+
+import type { LayoutNode } from './model'
+
+beforeEach(() => {
+  window.localStorage.clear()
+  // Pins the classic shell, whose layout keeps the keys asserted here.
+  window.localStorage.setItem('hermes.desktop.agentShell.v1', 'false')
+  vi.resetModules()
+})
+
+async function boot() {
+  const mode = await import('@/store/interface-mode')
+  const panes = await import('@/store/panes')
+  const layout = await import('@/store/layout')
+  const tree = await import('./store')
+  const model = await import('./model')
+  const lock = await import('./layout-lock')
+  const { registry } = await import('@/contrib/registry')
+  const presets = await import('./presets')
+  const { registerLayoutPresets, DEFAULT_TREE, BASIC_TREE } = await import('@/app/contrib/layout-presets')
+  const terminal = await import('@/app/right-sidebar/store')
+  const { bindLayoutSides } = await import('@/app/contrib/layout-sides')
+
+  for (const [id, placement] of [
+    ['sessions', 'left'],
+    ['workspace', 'main'],
+    ['files', 'right'],
+    ['review', 'right'],
+    ['terminal', 'bottom']
+  ] as const) {
+    registry.register({ id, area: 'panes', data: { placement }, render: () => null })
+  }
+
+  registerLayoutPresets()
+  tree.declareDefaultTree(DEFAULT_TREE, BASIC_TREE)
+  tree.watchContributedPanes()
+  bindLayoutSides()
+  tree.bindPaneVisibility(
+    'files',
+    layout.$fileBrowserOpen,
+    () => layout.setFileBrowserOpen(false),
+    () => layout.setFileBrowserOpen(true)
+  )
+  tree.bindToolPaneCollapse(
+    'terminal',
+    terminal.$terminalTakeover,
+    () => terminal.setTerminalTakeover(false),
+    () => terminal.setTerminalTakeover(true),
+    mode.$showsAdvancedChrome
+  )
+
+  const apply = (id: string) => {
+    const preset = registry.getArea('layouts').find(p => p.id === id)!
+
+    presets.applyLayoutPreset(id, preset.data as LayoutNode)
+  }
+
+  // The lock re-applies on a microtask (a scope restore holds its write guard
+  // while it publishes), so every scope switch is followed by a drain.
+  const settle = async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+
+  lock.bindLayoutLock()
+  await settle()
+
+  return { apply, layout, lock, mode, model, registry, presets, settle, tree }
+}
+
+it('a mode switch is per scope by default, so a chat can come back to another layout', async () => {
+  const { apply, mode, tree } = await boot()
+
+  mode.setInterfaceMode('advanced')
+  apply('focus')
+
+  mode.setInterfaceMode('simple')
+
+  // Simple kept (and restored) its own arrangement — the behaviour the checkbox changes.
+  expect(tree.$activePresetId.get()).toBe('sidebar-left')
+})
+
+it('pins the arrangement on screen and keeps it through a mode switch', async () => {
+  const { apply, lock, mode, settle, tree } = await boot()
+
+  mode.setInterfaceMode('advanced')
+  apply('focus')
+
+  const pinned = structuredClone(tree.$layoutTree.get())
+  expect(lock.lockLayoutToCurrent()).toBe(true)
+  expect(lock.$layoutLock.get()).toMatchObject({ enabled: true, presetId: 'focus' })
+
+  mode.setInterfaceMode('simple')
+  await settle()
+
+  expect(tree.$activePresetId.get()).toBe('focus')
+  expect(tree.$layoutTree.get()).toEqual(pinned)
+})
+
+it('re-pins when another preset is picked while the box is checked', async () => {
+  const { apply, lock, mode, settle, tree } = await boot()
+
+  mode.setInterfaceMode('advanced')
+  lock.lockLayoutToCurrent()
+  apply('quad')
+
+  expect(lock.$layoutLock.get()).toMatchObject({ enabled: true, presetId: 'quad' })
+
+  mode.setInterfaceMode('simple')
+  await settle()
+
+  expect(tree.$activePresetId.get()).toBe('quad')
+})
+
+it('is still off after unlock: each scope arranges itself again', async () => {
+  const { apply, lock, mode, settle, tree } = await boot()
+
+  mode.setInterfaceMode('advanced')
+  apply('focus')
+  lock.lockLayoutToCurrent()
+
+  mode.setInterfaceMode('simple')
+  await settle()
+  expect(tree.$activePresetId.get()).toBe('focus')
+
+  lock.disableLayoutLock()
+  expect(lock.$layoutLock.get().enabled).toBe(false)
+
+  // Simple can be arranged on its own again without touching Advanced.
+  apply('sidebar-right')
+  mode.setInterfaceMode('advanced')
+  await settle()
+
+  expect(tree.$activePresetId.get()).toBe('focus')
+
+  mode.setInterfaceMode('simple')
+  await settle()
+  expect(tree.$activePresetId.get()).toBe('sidebar-right')
+})
+
+it('opens the next window on the pinned arrangement', async () => {
+  let app = await boot()
+
+  app.mode.setInterfaceMode('advanced')
+  app.apply('quad')
+  app.lock.lockLayoutToCurrent()
+  const pinned = structuredClone(app.tree.$layoutTree.get())
+
+  vi.resetModules()
+  app = await boot()
+
+  expect(app.tree.$activePresetId.get()).toBe('quad')
+  expect(app.tree.$layoutTree.get()).toEqual(pinned)
+})
+
+it('ignores a stored record it cannot use instead of taking the window down', async () => {
+  window.localStorage.setItem('hermes.desktop.layoutLock.v1', '{"enabled":true,"tree":{"type":"nope"}}')
+
+  const { lock } = await boot()
+
+  expect(lock.$layoutLock.get()).toEqual({ enabled: false, presetId: null, resting: [], tree: null })
+})

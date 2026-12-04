@@ -3363,6 +3363,9 @@ export const jaOverrides = {
     missingPane: paneId => `ペインが見つかりません: ${paneId}`,
     editTitle: 'レイアウト',
     editHint: 'レイアウトを選ぶか、ペインをゾーン間へドラッグ。',
+    allChats: 'すべてのチャットでこのレイアウトを使用',
+    allChatsHint:
+      'すべてのチャットとボットチャットがこの配置を保ちます。モード・シェル・チャットを切り替えても変わりません。',
     reset: 'リセット',
     templates: 'テンプレート',
     custom: 'カスタム',

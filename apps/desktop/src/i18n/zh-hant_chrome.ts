@@ -544,6 +544,8 @@ export const zhHantChrome = {
     missingPane: paneId => `缺少面板：${paneId}`,
     editTitle: '版面配置',
     editHint: '選擇一個版面配置，或在區域之間拖曳面板。',
+    allChats: '所有聊天使用此版面配置',
+    allChatsHint: '每個聊天與機器人聊天都維持此排列：切換模式、介面或聊天時不再改變。',
     reset: '重設',
     templates: '範本',
     custom: '自訂',

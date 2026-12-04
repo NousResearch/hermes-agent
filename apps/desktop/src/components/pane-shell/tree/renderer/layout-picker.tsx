@@ -12,6 +12,7 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
 import { Input } from '@/components/ui/input'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -27,6 +28,7 @@ import {
   shownInMode
 } from '@/store/interface-mode'
 
+import { $layoutLock, disableLayoutLock, lockLayoutToCurrent } from '../layout-lock'
 import type { LayoutNode } from '../model'
 import { isLayoutNode } from '../model'
 import {
@@ -162,6 +164,7 @@ export function LayoutPicker() {
   const { t } = useI18n()
   const presets = useContributions(LAYOUTS_AREA)
   const mode = useStore($interfaceMode)
+  const lock = useStore($layoutLock)
   const [name, setName] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -202,6 +205,29 @@ export function LayoutPicker() {
           {templates.map(preset => (
             <PresetCard key={`${preset.source ?? 'core'}:${preset.id}`} preset={preset} />
           ))}
+        </div>
+      </section>
+
+      {/* One arrangement for every chat: the pick above becomes the whole app's
+          layout — a mode, shell or chat switch stops changing it. */}
+      <section className="flex flex-col gap-1">
+        <div className="flex items-start gap-2">
+          <Checkbox
+            checked={lock.enabled}
+            className="mt-0.5 border-(--ui-stroke-secondary)"
+            id="layout-all-chats"
+            onCheckedChange={checked => {
+              if (checked === true) {
+                lockLayoutToCurrent()
+              } else {
+                disableLayoutLock()
+              }
+            }}
+          />
+          <label className="flex min-w-0 cursor-pointer flex-col gap-0.5" htmlFor="layout-all-chats">
+            <span className="text-[0.68rem] font-medium text-foreground">{t.zones.allChats}</span>
+            <span className="text-[0.62rem] leading-snug text-(--ui-text-tertiary)">{t.zones.allChatsHint}</span>
+          </label>
         </div>
       </section>
 

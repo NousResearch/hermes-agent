@@ -368,13 +368,14 @@ recovery rather than replacing the accepted candidate.
 
 Versioned objects (archives under `releases/tag/`, versioned Windows packages,
 Termux pool and by-hash files, and `upstream/sha256/` mirrors) are uploaded
-with `Cache-Control: public, max-age=31536000, immutable`. Pages, feeds,
-channel records and unversioned aliases are `no-store` (`cache_control_for` in
-`scripts/releases/r2.py`). Deleting a versioned object from R2 therefore does
-not take it off its public URL: a CDN edge can keep serving its copy for up to
-a year. To stop a published artifact downloading, purge its URL at the CDN as
-well. Canary and commit-build pruning needs no purge, because it deletes only
-objects that no feed or live canary pointer references. Tagless commit builds
+with `Cache-Control: public, max-age=31536000, immutable`. Pages, mutable
+feeds, channel records and unversioned aliases are `no-store`
+(`cache_control_for` in `scripts/releases/r2.py`). Deleting a versioned object
+from R2 therefore does not take it off its public URL: a CDN edge can keep
+serving its copy for up to a year. To stop a published artifact downloading,
+purge its URL at the CDN as well. Canary and commit-build pruning needs no
+purge, because it keeps every object the live channel feeds and the live
+canary pointer reference. Tagless commit artifacts
 under `releases/commit/<sha>/` get no cache header: they are keyed by SHA
 alone, so a rebuild after pruning can put different bytes at the same URL.
 

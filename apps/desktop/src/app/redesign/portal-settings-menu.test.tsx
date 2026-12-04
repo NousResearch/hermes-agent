@@ -49,7 +49,7 @@ it('keeps the profile deep link and only offers organization actions for an acti
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
   const menu = screen.getByRole('menu', { name: 'Settings' })
   expect(within(menu).queryByRole('menuitem', { name: /Organization — Members/ })).toBeNull()
-  fireEvent.click(within(menu).getByRole('menuitem', { name: 'Profile' }))
+  fireEvent.click(within(menu).getByRole('menuitem', { name: 'AI Collaborator' }))
   expect(screen.getByRole('status').textContent).toBe('/settings?tab=profile')
 })
 

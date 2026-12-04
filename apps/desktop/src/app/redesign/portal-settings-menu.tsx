@@ -193,7 +193,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
                 role="menuitem"
                 type="button"
               >
-                <span className="truncate">{t.settings.nav.profile}</span>
+                <span className="truncate">{t.settings.identity.aiCollaborator}</span>
               </button>
               {/* Account & Plan hidden for now */}
               {REDESIGN_SETTINGS_SECTIONS.filter(section => section !== 'billing').map(section => {

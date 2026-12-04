@@ -384,7 +384,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             active: activeView === 'profile',
             icon: User,
             id: 'profile',
-            label: t.settings.nav.profile,
+            label: t.settings.identity.aiCollaborator,
             onSelect: () => setActiveView('profile')
           },
           ...SECTIONS.flatMap(s => {

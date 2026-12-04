@@ -101,22 +101,23 @@ def test_line_cap_skipped_for_path_and_count_modes(giant_dir, engine, output_mod
     assert env.max_stdout < STDOUT_CEILING
 
 
-@pytest.mark.parametrize("engine", ["rg", "grep"])
-def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path, engine):
+def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
     """A long line previewed its first 500 chars, so a match further in (minified bundle,
-    JSON dump) was invisible. The preview is centred on the match; past rg's 2000-column cut
-    a follow-up fetches just that window, still without the whole line crossing the transport."""
-    if shutil.which(engine) is None:
-        pytest.skip(f"{engine} not installed")
+    JSON dump) was invisible. rg now cuts the window around the match, past its 2000-column
+    line cut too, without the whole line crossing the transport."""
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
     (tmp_path / "bundle.js").write_text("q" * 1200 + "needle()" + "z" * 300 + "\n", encoding="utf-8")
     (tmp_path / "dump.json").write_text('{"k": "' + "x" * GIANT + 'needle' + "y" * 1000 + '"}', encoding="utf-8")
-    ops, env = _ops(tmp_path, engine)
+    ops, env = _ops(tmp_path, "rg")
 
     result = ops.search("needle", path=str(tmp_path), target="content")
 
     previews = {os.path.basename(m.path): m.content for m in result.matches}
-    assert "needle" in previews["bundle.js"]
-    if engine == "rg":  # the grep fallback has no column-aware follow-up
-        assert "needle" in previews["dump.json"]
+    assert "needle" in previews["bundle.js"] and "needle" in previews["dump.json"]
     assert all(len(c) <= 500 for c in previews.values())
     assert env.max_stdout < STDOUT_CEILING
+    # Only rg evaluates the pattern: a backtracking-hostile one must not hang in Python.
+    (tmp_path / "bundle.js").write_text("a" * 2000 + "!needle\n", encoding="utf-8")
+    hostile = ops.search(r"(a+)+$|needle", path=str(tmp_path / "bundle.js"), target="content")
+    assert "needle" in hostile.matches[0].content

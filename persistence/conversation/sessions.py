@@ -518,6 +518,8 @@ class SessionQuery:
     local_created_sources: Optional[tuple[str, ...]] = None
     #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
+    #: Only rows explicitly filed in this project (stored ``project_id`` equal to it); folder inference is not consulted.
+    project_id: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -893,8 +895,12 @@ class SessionRepository(Protocol):
         model_config: Optional[Mapping[str, JsonValue]] = None,
         system_prompt: Optional[str] = None,
         title: Optional[str] = None,
+        project_id: Optional[str] = None,
+        cwd: Optional[str] = None,
+        git_branch: Optional[str] = None,
+        git_repo_root: Optional[str] = None,
     ) -> SessionRecord:
-        """Insert a bare row only if the id is new and not retired, with the sanitized title (no title source; ``created_source`` and ``profile_name`` unset), in one transaction; returns the row. An existing row raises :class:`SessionExists`, a retired id ``RetiredSessionError('session_deleted')``, a held title :class:`TitleConflict` (nothing kept), an oversized title ``ValueError``."""
+        """Insert a bare row only if the id is new and not retired, with the sanitized title (no title source; ``created_source`` and ``profile_name`` unset) and the given project membership and workspace (``cwd`` and its git fields), in one transaction; returns the row. An existing row raises :class:`SessionExists`, a retired id ``RetiredSessionError('session_deleted')``, a held title :class:`TitleConflict` (nothing kept), an oversized title ``ValueError``."""
         ...
 
     def end(self, session_id: SessionId, reason: str) -> None:

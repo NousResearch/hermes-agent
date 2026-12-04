@@ -171,3 +171,55 @@ async def test_recovered_native_reply_is_sent_only_after_its_outcome_commits(tmp
     else:
         assert status == 'terminal' and sent == [('model reply', 'terminal')]
     assert receipt.admission_id not in authority.pending_deliveries
+
+
+@pytest.mark.asyncio
+async def test_full_disk_ends_the_turn_for_its_viewers_and_settles_once_space_returns(tmp_path, monkeypatch):
+    """Every write fails on a full disk, the unknown fence's stamp too. The viewer still gets the
+    reply's terminal frame at once, saying it is not saved; once space returns the exact result
+    commits, the FIFO moves on with no /discard, and the head is never completed twice."""
+    from gateway import session_results
+    from gateway import session_settlement_recovery as recovery
+    from persistence.core.errors import DiskFull
+    db, authority = _authority(tmp_path, monkeypatch)
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    monkeypatch.setattr(recovery, '_SETTLE_RETRY_DELAYS_S', (0.01, 0.01), raising=False)
+    monkeypatch.setattr(recovery, '_FULL_DISK_RETRY_S', 0.02, raising=False)
+    calls, frames = [], []
+    authority.sessions['s'].event_stream.observers.add(frames.append)
+    async def execute(owner, ref, row):
+        calls.append(row['request_id'])
+        owner.pending_results[row['admission_id']] = {
+            'result': {'final_response': row['request_id'] + ' done', 'completed': True}, 'usage': {}}
+        return row['request_id'] + ' done'
+    monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
+    original, disk = session_results.finish_result, {'full': True}
+    def finish(*args, **kwargs):
+        if disk['full']:
+            raise DiskFull('database or disk is full')
+        return original(*args, **kwargs)
+    def stamp(*args):
+        raise DiskFull('database or disk is full')
+    monkeypatch.setattr(session_results, 'finish_result', finish)
+    monkeypatch.setattr(recovery, '_mark_unknown', stamp)  # the unknown fence cannot write either
+    def completions():
+        return [f['params']['payload'] for f in frames if f['params']['type'] == 'message.complete']
+    with db:
+        head = await authority.submit(ACTOR, Submission('head', REF, {'text': 'head'}, 'queue'))
+        follower = await authority.submit(ACTOR, Submission('follower', REF, {'text': 'follower'}, 'queue'))
+        drain = asyncio.create_task(authority._drain(REF))
+        for _ in range(250):
+            if completions() or drain.done():
+                break
+            await asyncio.sleep(0.02)
+        shown, = completions()
+        assert (shown['admission_id'], shown['text'], shown['status']) == (head.admission_id, 'head done', 'complete')
+        assert shown['failure_reason'] == 'disk_full' and 'not saved' in shown['warning']
+        assert authority.persistence.admissions.get(admission_id=head.admission_id).status == 'started'
+        disk['full'] = False
+        await asyncio.wait_for(drain, 5)
+        row = authority.persistence.admissions.get(admission_id=head.admission_id)
+        assert (row.status, row.outcome) == ('terminal', 'completed')
+        assert authority.persistence.admissions.get(admission_id=follower.admission_id).status == 'terminal'
+    assert calls == ['head', 'follower'], 'a settlement retry must never re-run inference'
+    assert [c['text'] for c in completions()] == ['head done', 'follower done']

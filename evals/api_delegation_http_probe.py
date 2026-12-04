@@ -34,7 +34,7 @@ async def probe():
     adapter = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": "fixture-api-key"}))
     captured = []
 
-    def create_agent(**kwargs):
+    def create_agent(*_args, **kwargs):
         agent = MagicMock()
         agent.session_id = kwargs.get("session_id")
         agent.session_prompt_tokens = agent.session_completion_tokens = agent.session_total_tokens = 0

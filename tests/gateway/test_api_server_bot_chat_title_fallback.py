@@ -16,7 +16,7 @@ _ROW_FIELDS = (
     'source', 'user_id', 'model', 'title', 'started_at', 'ended_at', 'end_reason', 'message_count', 'tool_call_count',
     'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens',
     'estimated_cost_usd', 'actual_cost_usd', 'api_call_count', 'parent_session_id', 'pinned', 'archived', 'hidden',
-    'system_prompt')
+    'system_prompt', 'project_id')
 
 
 class FakeStore:

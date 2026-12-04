@@ -20,8 +20,9 @@
 
 /* Keyboard-only 1-tap settings icon trigger: hidden while the resting summary row is visible,
    revealed automatically when the summary row collapses under short viewport / virtual keyboard.
-   The Git strip steps aside there too; the drawer grip stays (it is absolutely positioned, so it
-   costs no height, and it is the only way to open the compact drawer's queue and task controls). */
+   The Git strip steps aside there too. The drawer grip stays while the status stack has something
+   (it is absolutely positioned, so it costs no height, and it is the only way to open the compact
+   drawer's queue and task controls); with only the hidden Git strip behind it, it would open nothing. */
 :root[data-shell='portal']
   [data-redesigned-composer][data-compact-composer]
   [data-slot='composer-compact-keyboard-trigger'] {
@@ -35,7 +36,10 @@
     display: inline-flex;
   }
 
-  :root[data-shell='portal'] [data-redesigned-composer][data-compact-composer] .coding-status-bar {
+  :root[data-shell='portal'] [data-redesigned-composer][data-compact-composer] .coding-status-bar,
+  :root[data-shell='portal']
+    [data-redesigned-composer][data-compact-composer]:not(:has([data-slot='composer-status-stack']))
+    [data-slot='status-drawer-toggle'] {
     display: none;
   }
 }
@@ -48,7 +52,10 @@
 
 :root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
   [data-redesigned-composer][data-compact-composer]
-  .coding-status-bar {
+  .coding-status-bar,
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer][data-compact-composer]:not(:has([data-slot='composer-status-stack']))
+  [data-slot='status-drawer-toggle'] {
   display: none;
 }
 

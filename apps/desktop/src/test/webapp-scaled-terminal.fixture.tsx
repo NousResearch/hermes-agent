@@ -40,7 +40,6 @@ const AGENT_LINES = Array.from(
 
 const dataListeners = new Map<string, Set<(data: string) => void>>()
 let lastPtySize = { cols: 80, rows: 24 }
-const selectionsAdded: Array<{ label?: string; text: string }> = []
 
 const terminalApi = {
   attach: async (id: string) => {
@@ -89,7 +88,6 @@ Object.assign(window, {
   },
   setTestZoom: zoom.setPercent,
   getLastPtySize: () => lastPtySize,
-  getSelectionsAdded: () => selectionsAdded,
   switchToTerminalKind: (kind: 'user' | 'agent') => {
     const match = $terminals.get().find(entry => entry.kind === kind)
 
@@ -125,11 +123,7 @@ function ScaledTerminalStage() {
         <TerminalSlot className="relative flex min-h-0 min-w-0 flex-1 flex-col" />
         <footer className="h-[28px] shrink-0 border-t border-border bg-card" />
       </main>
-      <PersistentTerminal
-        onAddSelectionToChat={(text, label) => {
-          selectionsAdded.push({ label, text })
-        }}
-      />
+      <PersistentTerminal onAddSelectionToChat={() => undefined} />
     </div>
   )
 }

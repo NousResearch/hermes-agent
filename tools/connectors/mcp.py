@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from hermes_cli.mcp_config import _get_mcp_servers
 from hermes_constants import hermes_home_key
@@ -122,7 +122,7 @@ class _Runner:
         self.op_id: Optional[str] = None
         self.work: dict[str, _Work] = {}
 
-    def run(self, table: dict[str, Callable], operation: ConnectionOperation, target: Target) -> None:
+    def run(self, table: Mapping[str, Callable[..., Any]], operation: ConnectionOperation, target: Target) -> None:
         table[self.action](self, operation, target)
 
     def prepare(self, operation: ConnectionOperation) -> None:

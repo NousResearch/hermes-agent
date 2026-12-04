@@ -1027,7 +1027,7 @@ def _restore_server_toolset_alias(key) -> None:
         registry.register_toolset_alias(server_name, f"mcp-{server_name}")
 
 
-def _remove_server_scope(key, scope: str) -> None:
+def _remove_server_scope(key, scope: Optional[str]) -> None:
     """Remove one profile's MCP overlay for a shared live connection."""
     from tools.registry import registry
 
@@ -1051,7 +1051,7 @@ def _remove_server_scope(key, scope: str) -> None:
     _restore_server_toolset_alias(key)
 
 
-def _detach_lapsed_adoption(key, scope: str, admitted: str | None) -> bool:
+def _detach_lapsed_adoption(key, scope: Optional[str], admitted: str | None) -> bool:
     """Drop *scope*'s adoption of *key* after a dispatch saw the connection's identity differ from
     *admitted*, unless discovery re-judged it meanwhile: re-admitted under a new digest, already
     detached, or this scope now has its own connection for the name (the overlay cleanup is by

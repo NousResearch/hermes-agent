@@ -109,7 +109,8 @@ def connector_describe(
             return ConnectorLeg()
         client = client_factory() if client_factory else _default_client_factory(call)
         response = client.schemas(request_slugs) or {}
-        schemas = response.get("schemas") if isinstance(response.get("schemas"), dict) else {}
+        raw_schemas = response.get("schemas")
+        schemas: dict[str, Any] = raw_schemas if isinstance(raw_schemas, dict) else {}
         tools: dict[str, Any] = {}
         for composed, candidates in wanted.items():
             schema = next(
@@ -249,4 +250,4 @@ def _execute_with_files(client: Any, planned: Sequence[Any], task_id: Optional[s
         remote = client.execute([plan for _, plan in runnable], **return_to_args())
         for (slot, _), result in zip(runnable, remote or ()):
             results[slot] = save_outputs(client, result)
-    return results
+    return [r if r is not None else {} for r in results]

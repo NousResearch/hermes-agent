@@ -10,6 +10,7 @@ import math
 import os
 import re
 import stat
+import sys
 import time
 from functools import partialmethod
 from pathlib import Path
@@ -102,7 +103,7 @@ async def acquire_refresh_fence(path: Path, *, timeout: float = _REFRESH_FENCE_T
             try:
                 if fcntl is not None:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                elif msvcrt is not None:
+                elif sys.platform == "win32" and msvcrt is not None:
                     msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                 else:  # pragma: no cover - no advisory locking primitive
                     raise RefreshFenceTimeout(
@@ -132,7 +133,7 @@ def release_refresh_fence(fd: int) -> None:
     try:
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_UN)
-        elif msvcrt is not None:
+        elif sys.platform == "win32" and msvcrt is not None:
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
     except OSError:
         pass
@@ -280,10 +281,11 @@ class HermesTokenStorage:
         except (ValueError, TypeError, KeyError) as exc:
             # A pydantic ValidationError's str() echoes the raw input (the token material); log
             # only which fields failed.
-            detail = exc
-            if hasattr(exc, "errors"):
+            detail: Any = exc
+            errors_fn = getattr(exc, "errors", None)
+            if callable(errors_fn):
                 detail = "validation failed for " + ", ".join(
-                    ".".join(map(str, e.get("loc", ()))) for e in exc.errors(include_input=False))
+                    ".".join(map(str, e.get("loc", ()))) for e in errors_fn(include_input=False))
             logger.warning("Corrupt %s at %s -- ignoring: %s", label, path, detail)
             return None
 

@@ -283,7 +283,7 @@
   padding: 0;
   border: 0;
   background: none;
-  color: var(--portal-breadcrumb-link-ink);
+  color: inherit;
   cursor: pointer;
   font: inherit;
   text-align: start;
@@ -291,6 +291,7 @@
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link:hover {
+  color: var(--portal-breadcrumb-link-ink);
   text-decoration: underline;
   text-underline-offset: 0.125rem;
 }

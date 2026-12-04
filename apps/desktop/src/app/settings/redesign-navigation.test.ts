@@ -205,3 +205,12 @@ it('keeps Providers and Tools & Keys as top-level pages, with no breadcrumb', ()
   expect(subpage.headerGroup?.label).toBe('config:model')
   expect(subpage.headerChild?.label).toBe('config:model:main')
 })
+
+it('draws Advanced as one page under Advanced, with no breadcrumb on any of its tabs', () => {
+  const runtime = group('config:advanced:runtime', undefined, true)
+  const advanced = group('config:advanced', [runtime], true)
+
+  const page = settingsNavigationPresentation([advanced], true, 'config:advanced', 'runtime')
+  expect(page.headerGroup?.label).toBe('config:advanced')
+  expect(page.headerChild).toBeUndefined()
+})

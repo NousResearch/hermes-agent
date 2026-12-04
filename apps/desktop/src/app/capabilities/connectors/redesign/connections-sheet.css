@@ -241,7 +241,7 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 1.75rem;
+  gap: var(--portal-page-header-gap);
   width: 100%;
   min-height: 0;
   padding-block: calc(var(--titlebar-height) + var(--portal-page-top-breadcrumb)) var(--portal-page-end-space);

@@ -98,6 +98,7 @@
 :where(:root[data-shell='portal']) .page-frame-skeleton-breadcrumb {
   width: 7rem;
   height: var(--portal-breadcrumb-line);
+  margin-bottom: var(--portal-breadcrumb-gap);
 }
 
 :where(:root[data-shell='portal']) .page-frame-skeleton-title {

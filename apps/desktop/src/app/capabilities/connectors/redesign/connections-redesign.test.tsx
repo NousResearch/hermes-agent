@@ -310,6 +310,30 @@ describe('ConnectionsView directory', () => {
     expect(screen.queryByRole('dialog', { name: 'Slack' })).toBeNull()
   })
 
+  it('reopens the app sheet from the app crumb and closes the tools page', () => {
+    renderDirectory()
+
+    fireEvent.click(within(sectionFor('Connected')).getByRole('button', { name: 'Manage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review all 4' }))
+    expect(screen.getByRole('heading', { level: 1, name: 'Slack Tools' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Slack' }))
+
+    expect(screen.getByRole('dialog', { name: 'Slack' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { level: 1, name: 'Slack Tools' })).toBeNull()
+  })
+
+  it('returns to Connections from the tools root without reopening the app drawer', () => {
+    renderDirectory()
+
+    fireEvent.click(within(sectionFor('Connected')).getByRole('button', { name: 'Manage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review all 4' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Connections' }))
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Connected' })).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'Slack' })).toBeNull()
+  })
+
   it('filters by status and category, shows the matching count, and clears chips', async () => {
     renderDirectory()
 

@@ -35,3 +35,15 @@ it('renders parent steps as links and the current page as plain text, separated 
   expect(separators).toEqual(['›', '›'])
   expect(container.querySelectorAll('nav')).toHaveLength(1)
 })
+
+it('marks only the terminal step as the current page', () => {
+  render(
+    <PageBreadcrumb
+      items={[{ label: 'Settings' }, { label: 'Model', onClick: () => {} }, { label: 'Main model' }]}
+      label="Settings"
+    />
+  )
+
+  const current = screen.getAllByRole('navigation')[0].querySelectorAll('[aria-current="page"]')
+  expect([...current].map(node => node.textContent)).toEqual(['Main model'])
+})

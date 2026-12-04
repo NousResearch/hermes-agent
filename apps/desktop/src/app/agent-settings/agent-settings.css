@@ -111,11 +111,6 @@
   background-color: var(--portal-surface-elevated);
 }
 
-/* The description row is held for every agent (one 14px line at 1.4 and its 6px gap), so the tab
-   bar lands at one y whether the agent is the default (which fills it) or not. */
-:root[data-shell='portal'] .agent-management .portal-page-header-title {
-  grid-template-rows: auto auto minmax(1.6rem, auto);
-}
 
 /* The description line, after the default-agent chip when there is one (HADESK-387). */
 .agent-management-description {

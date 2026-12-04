@@ -35,7 +35,7 @@ export function PageBreadcrumb({ items, label }: PageBreadcrumbProps) {
               </span>
             )}
             {last || !item.onClick ? (
-              <span aria-current="page" className="portal-page-breadcrumb-current">
+              <span aria-current={last ? 'page' : undefined} className="portal-page-breadcrumb-current">
                 {item.label}
               </span>
             ) : (

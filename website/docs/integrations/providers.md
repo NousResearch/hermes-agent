@@ -503,7 +503,8 @@ runs Hermes' own device-code sign-in against `auth.qwen.ai` (writing a CLI-compa
 `~/.qwen/subscription_credentials.json`, so the CLI reuses it too). That shared login is the
 provider's singleton credential.
 
-To keep a second account warm as a relay, register an additional independent account:
+To keep a second account warm as a relay, register an additional independent account — either
+choose **Add another account (keep existing)** when picking Qwen Plus in `hermes model`, or run:
 
 ```bash
 # Registers a NEW independent Qwen Plus account as its own credential-pool entry, with its own

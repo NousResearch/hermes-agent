@@ -314,3 +314,72 @@ def test_pure_refresh_missing_refresh_token_is_terminal():
         aqs.refresh_qwen_subscription_oauth_pure("at", "  ")
     assert ei.value.code == "qwen_subscription_refresh_token_missing"
     assert auth_mod._is_terminal_qwen_subscription_refresh_error(ei.value) is True
+
+
+# ---------------------------------------------------------------------------
+# (f) `hermes model` offers Add another account (keep existing), not only replace
+# ---------------------------------------------------------------------------
+
+def test_model_flow_add_option_registers_independent_account_keeps_singleton(tmp_path, monkeypatch, singleton_path):
+    """Choosing "Add another account" in the `hermes model` Qwen Plus flow mints an independent
+    pool entry through the same path as `hermes auth add`, keeping the prior entry and the CLI
+    singleton (shared file byte-identical), and still completes the model pick."""
+    from hermes_cli import model_setup_flows as flows
+
+    home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    singleton_before = _write_singleton(singleton_path)
+    _write_pool(home, [_row("prior", "prior-at", "prior-rt")])
+
+    new_access = "new-at"
+    new_refresh = "new-rt"
+
+    def fake_device_login(**kwargs):
+        assert kwargs["write_shared_file"] is False
+        return {"provider": "qwen-subscription", "base_url": QWEN_SUBSCRIPTION_BASE_URL,
+                "api_key": new_access, "refresh_token": new_refresh, "source": "device_code",
+                "expires_at_ms": _ms(3600), "auth_file": str(singleton_path)}
+
+    monkeypatch.setattr(
+        "hermes_cli.auth_qwen_subscription._qwen_subscription_device_code_login", fake_device_login)
+    monkeypatch.setattr("hermes_cli.auth.get_qwen_subscription_auth_status", lambda: {"logged_in": True})
+    monkeypatch.setattr("hermes_cli.model_setup_flows_common._prompt_auth_credentials_choice",
+                        lambda _title, **_kw: "add")
+    monkeypatch.setattr("hermes_cli.auth.resolve_qwen_subscription_runtime_credentials",
+                        lambda **kw: {"api_key": new_access, "base_url": QWEN_SUBSCRIPTION_BASE_URL})
+    monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *a, **k: ["qwen4-max"])
+    monkeypatch.setattr("hermes_cli.auth._prompt_model_selection", lambda models, **kw: models[0])
+    activated = {}
+    monkeypatch.setattr(flows, "_activate_provider_model", lambda *a, **k: activated.update(args=a))
+
+    flows._model_flow_qwen_subscription({}, current_model="")
+
+    from agent.credential_pool import load_pool
+    entries = load_pool("qwen-subscription").entries()
+    manual = [e for e in entries if e.source == "manual:device_code"]
+    assert {e.access_token for e in manual} == {"prior-at", new_access}
+    assert any(e.refresh_token == new_refresh for e in manual)
+    assert singleton_path.read_bytes() == singleton_before
+    assert activated["args"][1] == "qwen-subscription"
+
+
+def test_auth_credentials_choice_offers_add_only_when_allowed(monkeypatch):
+    from hermes_cli import model_setup_flows_common as common
+    monkeypatch.setattr("hermes_cli.setup._curses_prompt_choice", lambda *a, **k: -1)
+    answers = iter(["2", "2"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    # With allow_add the second choice is "add"; without it the second choice stays "reauth".
+    assert common._prompt_auth_credentials_choice("Credentials:", allow_add=True) == "add"
+    assert common._prompt_auth_credentials_choice("Credentials:", allow_add=False) == "reauth"
+
+
+def test_oauth_gate_add_choice_runs_add_fn_not_login(monkeypatch):
+    import argparse
+    from hermes_cli import model_setup_flows_common as common
+    calls = []
+    monkeypatch.setattr(common, "_prompt_auth_credentials_choice", lambda _title, **kw: "add")
+    ok = common._oauth_gate(
+        True, "Qwen Plus", lambda *a, **k: calls.append("login"), argparse.Namespace(),
+        add_fn=lambda *a, **k: calls.append("add"))
+    assert ok is True
+    assert calls == ["add"]

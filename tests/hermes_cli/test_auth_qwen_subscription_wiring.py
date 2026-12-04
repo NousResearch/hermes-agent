@@ -123,7 +123,7 @@ def test_model_flow_logged_in_uses_cached_models(sub_path, tmp_path, monkeypatch
     from hermes_cli import model_setup_flows as flows
 
     monkeypatch.setattr("hermes_cli.auth.get_qwen_subscription_auth_status", lambda: {"logged_in": True})
-    monkeypatch.setattr("hermes_cli.model_setup_flows_common._prompt_auth_credentials_choice", lambda _title: "use")
+    monkeypatch.setattr("hermes_cli.model_setup_flows_common._prompt_auth_credentials_choice", lambda _title, **_kw: "use")
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *a, **k: None)
     picked = {}
     monkeypatch.setattr("hermes_cli.auth._prompt_model_selection",
@@ -167,7 +167,7 @@ def test_model_flow_refresh_failure_stops(sub_path, tmp_path, monkeypatch, capsy
     from hermes_cli import model_setup_flows as flows
 
     monkeypatch.setattr("hermes_cli.auth.get_qwen_subscription_auth_status", lambda: {"logged_in": True})
-    monkeypatch.setattr("hermes_cli.model_setup_flows_common._prompt_auth_credentials_choice", lambda _title: "use")
+    monkeypatch.setattr("hermes_cli.model_setup_flows_common._prompt_auth_credentials_choice", lambda _title, **_kw: "use")
 
     def boom(**kwargs):
         raise auth_mod.AuthError("Qwen Plus refresh rejected.", provider="qwen-subscription",

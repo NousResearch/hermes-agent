@@ -436,8 +436,19 @@ def _model_flow_qwen_oauth(_config, current_model="", *, args=None):
     return _model_flow_qwen_subscription(_config, current_model, args=args)
 
 
+def _add_qwen_subscription_account(args, _pconfig=None) -> None:
+    """``hermes model`` add option: register an independent Qwen Plus account through the same path
+    as ``hermes auth add qwen-subscription`` (a fresh device flow with ``write_shared_file=False``),
+    keeping the existing CLI singleton and every prior pool entry. Failures propagate to
+    ``_run_login``, which prints the sign-in failure copy and the ``hermes auth add`` retry command."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH, load_pool
+    from hermes_cli.auth_commands import _add_credential
+    _add_credential(args, "qwen-subscription", load_pool("qwen-subscription"), AUTH_TYPE_OAUTH)
+
+
 def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
-    """Qwen Plus subscription provider: reuse the Qwen CLI login (or sign in), then pick model."""
+    """Qwen Plus subscription provider: reuse the Qwen CLI login, add another independent account,
+    or sign in, then pick model."""
     from hermes_cli.auth import (
         AuthError, get_qwen_subscription_auth_status, resolve_qwen_subscription_runtime_credentials,
         _prompt_model_selection, _login_qwen_subscription, qwen_subscription_cached_models,
@@ -447,7 +458,8 @@ def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
     login_args = argparse.Namespace(no_browser=bool(getattr(args, "no_browser", False)), timeout=getattr(args, "timeout", None))
     if not _oauth_gate(
         bool(get_qwen_subscription_auth_status().get("logged_in")), "Qwen Plus (Qwen CLI login)",
-        _login_qwen_subscription, login_args, PROVIDER_REGISTRY["qwen-subscription"], fresh_name="Qwen Plus"):
+        _login_qwen_subscription, login_args, PROVIDER_REGISTRY["qwen-subscription"], fresh_name="Qwen Plus",
+        add_fn=_add_qwen_subscription_account):
         return
 
     try:

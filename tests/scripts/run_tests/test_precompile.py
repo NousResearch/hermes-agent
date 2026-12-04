@@ -1,4 +1,4 @@
-"""scripts/run_tests_precompile.py: which sources run_tests.sh pre-compiles, and that a failure is visible."""
+"""scripts/run_tests/precompile.py: which sources run_tests.sh pre-compiles, and that a failure is visible."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "run_tests_precompile.py"
+_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "run_tests" / "precompile.py"
 
 
 def _load():

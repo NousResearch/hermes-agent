@@ -301,7 +301,7 @@ CASES = {
         _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True),
     ),
     "bytecode precompile step → same lanes as the runner": (
-        ["scripts/run_tests_precompile.py"],
+        ["scripts/run_tests/precompile.py"],
         _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True),
     ),
     # Supply-chain lanes

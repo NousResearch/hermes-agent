@@ -379,10 +379,10 @@ cd "$REPO_ROOT"
 # Pre-building the bytecode cache once here (instead of each subprocess
 # compiling on first import) avoids redundant work across ~2000 processes.
 # Uses git to list tracked .py files (skips venv, node_modules, etc); which
-# ones and why a pool reading stdin: scripts/run_tests_precompile.py.
+# ones and why a pool reading stdin: scripts/run_tests/precompile.py.
 # A failure only costs speed (children compile on import), so it warns.
 echo "▶ pre-compiling bytecode cache"
-git ls-files -z '*.py' | "$PYTHON" scripts/run_tests_precompile.py \
+git ls-files -z '*.py' | "$PYTHON" scripts/run_tests/precompile.py \
   || echo "⚠ pre-compiling failed (exit $?); each test process compiles on import instead" >&2
 
 echo "▶ launching test runner"

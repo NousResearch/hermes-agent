@@ -213,6 +213,29 @@ describe('browser visible viewport', () => {
     expect(document.activeElement).toBe(editor)
   })
 
+  it('measures the keyboard drop before the UI scale, so a 175% Webapp still signals a 220px keyboard (HADESK-368)', () => {
+    vi.stubGlobal('navigator', { ...navigator, maxTouchPoints: 5 })
+    vi.stubGlobal('innerWidth', 412)
+    vi.stubGlobal('innerHeight', 860)
+    viewport.height = 860
+    document.documentElement.style.zoom = '1.75'
+    const editor = document.createElement('textarea')
+    root.append(editor)
+    dispose = installBrowserViewport()
+    editor.focus()
+
+    vi.stubGlobal('innerHeight', 640)
+    resize(640)
+    expect(document.documentElement.getAttribute('data-virtual-keyboard')).toBe('open')
+
+    // A URL-bar-sized drop at the same scale is still not a keyboard.
+    vi.stubGlobal('innerHeight', 860)
+    resize(860)
+    vi.stubGlobal('innerHeight', 770)
+    resize(770)
+    expect(document.documentElement.getAttribute('data-virtual-keyboard')).toBeNull()
+  })
+
   it('signals short viewport and virtual keyboard on resizes-visual and iOS focus-zoom without triggering on pinch-zoom (HADESK-368)', () => {
     vi.stubGlobal('navigator', { ...navigator, maxTouchPoints: 5 })
     vi.stubGlobal('innerWidth', 390)

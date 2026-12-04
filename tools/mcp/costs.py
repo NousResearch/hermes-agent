@@ -136,7 +136,7 @@ _unscoped_moved_to: Optional[str] = None  # set once the process starts multiple
 
 
 def rekey_unscoped(scope: str) -> None:
-    """Follow ``tools.mcp.scope.rekey_unscoped_connections``: a process that starts multiplexing moves its
+    """Follow ``tools.mcp.state.rekey_unscoped_connections``: a process that starts multiplexing moves its
     bare-name policies under ``(scope, name)``, and the chats' totals must move with them. A charge built
     before the move (booked or refunded after it) resolves to the moved key too."""
     global _unscoped_moved_to
@@ -228,7 +228,7 @@ class Charge:
 
 def pending_charge(policy_key: Any, server_name: str, tool_name: str, session_key: str) -> Optional[Charge]:
     """The charge a call to *tool_name* would add, or None for an undeclared/zero-cost tool."""
-    from tools.mcp.common import _core
+    from tools.mcp.state import _core
     policy = _core._server_cost_policies.get(policy_key)
     if policy is None:
         return None

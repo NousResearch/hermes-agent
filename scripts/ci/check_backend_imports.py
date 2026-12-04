@@ -63,12 +63,13 @@ def _names_backend(name: str | None) -> bool:
     return bool(name) and (name == _BACKEND or name.startswith(_BACKEND + "."))
 
 
-def backend_import_lines(source: str) -> list[int]:
+def backend_import_lines(source: str, *, tree: ast.Module | None = None) -> list[int]:
     """Line numbers of the backend imports in ``source``."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return []
+    if tree is None:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
     lines = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -88,7 +89,7 @@ def backend_import_lines(source: str) -> list[int]:
     return sorted(set(lines))
 
 
-def find_backend_imports(root: Path) -> list[tuple[str, int]]:
+def find_backend_imports(root: Path, *, read_text=None, parse_ast=None) -> list[tuple[str, int]]:
     """``(path, line)`` of every backend import outside the storage layer, allowed files excepted."""
     root = root.resolve()
     if not root.is_dir():
@@ -104,22 +105,24 @@ def find_backend_imports(root: Path) -> list[tuple[str, int]]:
             if rel.startswith(_OWNERS) or rel in _ALLOWED:
                 continue
             try:
-                source = path.read_text(encoding="utf-8-sig")
+                source = read_text(path) if read_text is not None else path.read_text(encoding="utf-8-sig")
             except (OSError, UnicodeDecodeError):
                 continue
-            if "sqlite" not in source:
+            if source is None or "sqlite" not in source:
                 continue
-            offenders.extend((rel, line) for line in backend_import_lines(source))
+            tree = parse_ast(path) if parse_ast is not None else None
+            offenders.extend((rel, line) for line in backend_import_lines(source, tree=tree))
     return offenders
 
 
-def home_read_lines(source: str) -> list[tuple[int, str]]:
+def home_read_lines(source: str, *, tree: ast.Module | None = None) -> list[tuple[int, str]]:
     """``(line, name)`` of each home reader ``source`` imports or reads as an attribute, and ``(line, "hermes_state")``
     of each import of the stand-in."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return []
+    if tree is None:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
     found = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -133,7 +136,7 @@ def home_read_lines(source: str) -> list[tuple[int, str]]:
     return sorted(found)
 
 
-def find_backend_home_reads(root: Path) -> tuple[list[tuple[str, int, str]], set[tuple[str, str]]]:
+def find_backend_home_reads(root: Path, *, read_text=None, parse_ast=None) -> tuple[list[tuple[str, int, str]], set[tuple[str, str]]]:
     """``(path, line, name)`` of every unlisted home read and stand-in import in the backend, and the listed reads
     present."""
     root = root.resolve()
@@ -141,15 +144,48 @@ def find_backend_home_reads(root: Path) -> tuple[list[tuple[str, int, str]], set
     for path in sorted((root / _BACKEND_DIR).rglob("*.py")):
         rel = path.relative_to(root).as_posix()
         try:
-            source = path.read_text(encoding="utf-8-sig")
+            source = read_text(path) if read_text is not None else path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError):
             continue
-        for line, name in home_read_lines(source):
+        if source is None:
+            continue
+        tree = parse_ast(path) if parse_ast is not None else None
+        for line, name in home_read_lines(source, tree=tree):
             if (rel, name) in _HOME_READS:
                 listed.add((rel, name))
             else:
                 offenders.append((rel, line, name))
     return offenders, listed
+
+
+def run_check(root: Path, *, read_text=None, parse_ast=None) -> tuple[int, str]:
+    offenders = find_backend_imports(root, read_text=read_text, parse_ast=parse_ast)
+    home_reads, listed = find_backend_home_reads(root, read_text=read_text, parse_ast=parse_ast)
+    lines: list[str] = []
+    for rel in sorted(_ALLOWED):
+        if not (root / rel).exists():
+            lines.append(f"note: {rel} is gone; drop its entry from _ALLOWED in scripts/ci/check_backend_imports.py")
+    if (root / _BACKEND_DIR).is_dir():
+        for rel, name in sorted(set(_HOME_READS) - listed):
+            lines.append(
+                f"note: {rel} no longer reads {name}; drop its entry from _HOME_READS in "
+                "scripts/ci/check_backend_imports.py"
+            )
+    if offenders:
+        lines.append(f"::error::{_BACKEND} is imported outside the storage layer")
+        lines.extend(f"  {rel}:{line}" for rel, line in offenders)
+        lines.append("Open storage through persistence_assembly (open_persistence, open_persistence_reader,"
+                     " open_store_admin) and use the contracts in persistence/.")
+    if home_reads:
+        lines.append("::error::the SQLite backend reads the process or task home, or imports hermes_state, where "
+                     "_HOME_READS lists no reason")
+        lines.extend(f"  {rel}:{line} {name}" for rel, line, name in home_reads)
+        lines.append("A store reads beside its own profile folder (its ProfileScope); a process-home read the backend"
+                     " needs goes in _HOME_READS with its reason.")
+    if offenders or home_reads:
+        return 1, "\n".join(lines)
+    lines.append(f"No {_BACKEND} imports outside persistence/ and persistence_assembly.py, and no unlisted home read in it.")
+    return 0, "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -158,34 +194,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="repository root to inspect (default: this checkout)")
     args = parser.parse_args(argv)
     try:
-        offenders = find_backend_imports(args.root)
+        rc, output = run_check(args.root)
     except ValueError as exc:
         parser.error(str(exc))
-    home_reads, listed = find_backend_home_reads(args.root)
-    for rel in sorted(_ALLOWED):
-        if not (args.root / rel).exists():
-            print(f"note: {rel} is gone; drop its entry from _ALLOWED in scripts/ci/check_backend_imports.py")
-    if (args.root / _BACKEND_DIR).is_dir():
-        for rel, name in sorted(set(_HOME_READS) - listed):
-            print(f"note: {rel} no longer reads {name}; drop its entry from _HOME_READS in "
-                  "scripts/ci/check_backend_imports.py")
-    if offenders:
-        print(f"::error::{_BACKEND} is imported outside the storage layer")
-        for rel, line in offenders:
-            print(f"  {rel}:{line}")
-        print("Open storage through persistence_assembly (open_persistence, open_persistence_reader,"
-              " open_store_admin) and use the contracts in persistence/.")
-    if home_reads:
-        print("::error::the SQLite backend reads the process or task home, or imports hermes_state, where "
-              "_HOME_READS lists no reason")
-        for rel, line, name in home_reads:
-            print(f"  {rel}:{line} {name}")
-        print("A store reads beside its own profile folder (its ProfileScope); a process-home read the backend"
-              " needs goes in _HOME_READS with its reason.")
-    if offenders or home_reads:
-        return 1
-    print(f"No {_BACKEND} imports outside persistence/ and persistence_assembly.py, and no unlisted home read in it.")
-    return 0
+    print(output)
+    return rc
 
 
 if __name__ == "__main__":

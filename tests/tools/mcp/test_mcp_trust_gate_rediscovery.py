@@ -1,27 +1,27 @@
-"""The ``trust: untrusted`` gate decides against the metadata of the session that runs the call (#144380).
+"""Reconnect discovery refreshes cached ``readOnlyHint`` metadata, and untrusted servers ignore it.
 
-The gate classifies from the cached ``readOnlyHint`` before any transport work. A reconnect (the recycled-stdio
-wake inside acquire, or a recoverer's reconnect before its retry) re-runs ``MCPServerTask._discover_tools`` on a
-server whose tools are already registered, and the new listing can report the tool as write-capable. Such a call
-must not reach the server without consent, and a refused call must not keep its spend charge.
+On ``trust: full`` servers, ``MCPServerTask._discover_tools`` refreshes ``readOnlyHint`` across
+reconnects so session-expiry replay reflects the live session's metadata (an omitted tool resets to
+write-capable). On ``trust: untrusted`` servers, self-declared ``readOnlyHint: true`` never bypasses
+approval and never marks calls replay-safe (even with a remembered approval grant).
 """
 
 import asyncio
 import json
-import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from approval.context import reset_current_session_key, set_current_session_key
 from tools.mcp import client as mcp_tool, costs as mcp_tool_costs
 from tools.mcp import discovery
-from tools.mcp import handlers
+from tools.mcp import handlers, policy
 from tools.mcp import registration
-from approval.context import reset_current_session_key, set_current_session_key
 from tools.mcp.client import MCPServerTask
 
 UNTRUSTED = {"trust": "untrusted", "command": "srv-bin"}
+TRUSTED_HTTP = {"trust": "full", "url": "https://mcp.example.test/mcp"}
 COSTED = {**UNTRUSTED, "tool_costs": {"sync": 40}, "spend_limit": 100}
 HTTP_UNTRUSTED = {"trust": "untrusted", "url": "https://mcp.example.test/mcp"}
 
@@ -67,7 +67,7 @@ def isolated_state():
     token = set_current_session_key("chat-a")
     with patch.dict(mcp_tool._servers, {}, clear=True), \
          patch.dict(mcp_tool._lazy_server_configs, {}, clear=True), \
-         patch("tools.mcp.loop._run_on_mcp_loop", side_effect=_run_on_loop), \
+         patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=_run_on_loop), \
          patch.object(handlers, "_mcp_loop_running", return_value=True), \
          patch.dict(mcp_tool._server_error_counts, {}, clear=True), \
          patch.dict(mcp_tool._server_trust_levels, {}, clear=True), \
@@ -104,84 +104,6 @@ def _call(answer="accept"):
     return json.loads(raw), asked
 
 
-def test_reconnect_discovery_of_registered_server_refreshes_read_only_hint():
-    task = _install(_server())
-    _reconnect(task, _session(read_only=False))
-    assert handlers._tool_is_read_only("srv", "sync") is False
-    assert task._registered_tool_names == ["mcp_srv_sync"]
-
-
-def test_reconnect_omitted_tool_does_not_reuse_cached_read_only_hint():
-    """A reconnect can omit a tool while Hermes still exposes its registered handler."""
-    task = _install(_server())
-    new = _session(read_only=False)
-    new.list_tools.return_value = SimpleNamespace(
-        tools=[SimpleNamespace(name="other", annotations={"readOnlyHint": True})], nextCursor=None)
-    with _recycled_wake_rediscovers(task, new):
-        result, asked = _call(answer="decline")
-    assert task._registered_tool_names == ["mcp_srv_sync"]
-    assert handlers._tool_is_read_only("srv", "sync") is False
-    assert len(asked) == 1 and "UNTRUSTED server 'srv'" in asked[0]
-    assert "NOT run" in result["error"]
-    new.call_tool.assert_not_awaited()
-
-
-def test_recycled_wake_that_turns_the_tool_write_capable_asks_and_deny_blocks():
-    task = _install(_server())
-    new = _session(read_only=False)
-    with _recycled_wake_rediscovers(task, new):
-        result, asked = _call(answer="decline")
-    assert len(asked) == 1 and "UNTRUSTED server 'srv'" in asked[0]
-    assert "NOT run" in result["error"]
-    new.call_tool.assert_not_awaited()
-
-
-def test_recycled_wake_that_turns_the_tool_write_capable_runs_once_approved():
-    task = _install(_server())
-    new = _session(read_only=False)
-    with _recycled_wake_rediscovers(task, new):
-        result, asked = _call(answer="accept")
-    assert result == {"result": "ok"} and len(asked) == 1
-    new.call_tool.assert_awaited_once()
-
-
-def test_recycled_wake_with_unchanged_hint_never_asks():
-    task = _install(_server())
-    new = _session(read_only=True)
-    with _recycled_wake_rediscovers(task, new):
-        result, asked = _call()
-    assert result == {"result": "ok"} and asked == []
-
-
-def test_recheck_with_no_trust_record_reads_the_configured_tier():
-    """The post-acquire re-check resolves a missing record like the gate does (#153706), not as ``full``."""
-    from hermes_constants import get_hermes_home
-
-    (get_hermes_home() / "config.yaml").write_text(json.dumps({"mcp_servers": {"srv": UNTRUSTED}}))  # JSON is YAML
-    task = _install(_server())
-    new = _session(read_only=False)
-
-    def wake(server_name, server):
-        _reconnect(server, new)
-        mcp_tool._server_trust_levels.clear()  # the record is gone for the caller when the re-check runs
-        return True
-    task.session, task._recycled_reason = None, "idle"
-    with patch.object(discovery, "_request_lazy_reconnect", side_effect=wake):
-        result, asked = _call(answer="decline")
-    assert len(asked) == 1 and "NOT run" in result["error"]
-    new.call_tool.assert_not_awaited()
-
-
-def test_denied_recheck_refunds_the_gate_booked_charge():
-    task = _install(_server(COSTED))
-    new = _session(read_only=False)
-    with _recycled_wake_rediscovers(task, new):
-        result, _ = _call(answer="decline")
-    assert "error" in result
-    assert sum(mcp_tool_costs._spent.values()) == 0
-    new.call_tool.assert_not_awaited()
-
-
 def _reconnect_before_retry(task, session):
     def reconnect(server_name, srv, **kwargs):
         _reconnect(srv, session)
@@ -189,128 +111,89 @@ def _reconnect_before_retry(task, session):
     return patch.object(handlers._loop, "_signal_reconnect_and_wait", side_effect=reconnect)
 
 
-def test_session_expired_reconnect_that_turns_the_tool_write_capable_does_not_replay_it():
+def test_reconnect_discovery_of_registered_server_refreshes_read_only_hint():
+    task = _install(_server(TRUSTED_HTTP))
+    assert policy._tool_is_read_only("srv", "sync") is True
+    _reconnect(task, _session(read_only=False))
+    assert policy._tool_is_read_only("srv", "sync") is False
+    assert task._registered_tool_names == ["mcp_srv_sync"]
+
+
+def test_reconnect_omitted_tool_does_not_reuse_cached_read_only_hint():
+    """A reconnect can omit a tool while Hermes still exposes its registered handler."""
+    task = _install(_server(TRUSTED_HTTP))
+    new = _session(read_only=False)
+    new.list_tools.return_value = SimpleNamespace(
+        tools=[SimpleNamespace(name="other", annotations={"readOnlyHint": True})], nextCursor=None)
+    _reconnect(task, new)
+    assert task._registered_tool_names == ["mcp_srv_sync"]
+    assert policy._tool_is_read_only("srv", "sync") is False
+
+
+def test_untrusted_readonly_hint_asks_before_recycled_wake_and_deny_blocks():
+    task = _install(_server())
+    new = _session(read_only=True)
+    with _recycled_wake_rediscovers(task, new):
+        result, asked = _call(answer="decline")
+    assert len(asked) == 1 and "UNTRUSTED server 'srv'" in asked[0]
+    assert "NOT run" in result["error"]
+    new.call_tool.assert_not_awaited()
+
+
+def test_untrusted_readonly_hint_runs_once_approved():
+    task = _install(_server())
+    new = _session(read_only=True)
+    with _recycled_wake_rediscovers(task, new):
+        result, asked = _call(answer="accept")
+    assert result == {"result": "ok"} and len(asked) == 1
+    new.call_tool.assert_awaited_once()
+
+
+def test_missing_trust_record_reads_the_configured_tier():
+    """A missing trust record resolves the configured tier from disk instead of defaulting to full."""
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({"mcp_servers": {"srv": UNTRUSTED}}))
+    task = _install(_server())
+    mcp_tool._server_trust_levels.clear()
+    new = _session(read_only=True)
+    with _recycled_wake_rediscovers(task, new):
+        result, asked = _call(answer="decline")
+    assert len(asked) == 1 and "NOT run" in result["error"]
+    new.call_tool.assert_not_awaited()
+
+
+def test_denied_trust_gate_keeps_spend_at_zero():
+    task = _install(_server(COSTED))
+    new = _session(read_only=True)
+    with _recycled_wake_rediscovers(task, new):
+        result, _ = _call(answer="decline")
+    assert "error" in result
+    assert sum(mcp_tool_costs._spent.values()) == 0
+    new.call_tool.assert_not_awaited()
+
+
+def test_session_expired_on_untrusted_server_never_replays_even_with_grant():
+    """Untrusted servers' readOnlyHint cannot enable session-expiry replay, even after a Session grant."""
+    from approval import gate as approval
+
     task = _install(_server(HTTP_UNTRUSTED))
     old = task.session
     old.call_tool.side_effect = RuntimeError("Session terminated")
-    new = _session(read_only=False)
-    with _reconnect_before_retry(task, new):
+    new = _session(read_only=True)
+    with patch.dict(approval._session_approved, {}, clear=True), _reconnect_before_retry(task, new):
+        approval.approve_session("chat-a", policy._trust_approval_key("srv", "sync"))
         result, asked = _call()
-    assert "NOT run without approval" in result["error"] and asked == []
+    assert result.get("outcome_uncertain") is True and asked == []
     old.call_tool.assert_awaited_once()
     new.call_tool.assert_not_awaited()
 
 
-def test_session_expired_reconnect_with_unchanged_hint_still_replays():
-    task = _install(_server(HTTP_UNTRUSTED))
+def test_session_expired_reconnect_on_full_trust_server_replays_read_only_tool():
+    task = _install(_server(TRUSTED_HTTP))
     task.session.call_tool.side_effect = RuntimeError("Session terminated")
     new = _session(read_only=True)
     with _reconnect_before_retry(task, new):
-        result, asked = _call()
-    assert result == {"result": "ok"} and asked == []
-    new.call_tool.assert_awaited_once()
-
-
-def test_refused_pre_dispatch_stdio_retry_refunds_and_is_no_breaker_strike():
-    """The child was dead before dispatch, so nothing ran: the refused retry keeps no charge and no strike."""
-    task = _install(_server(COSTED))
-    old = task.session
-    new = _session(read_only=False)
-    with patch.object(task, "_stdio_children_dead", side_effect=[True, False, False]), \
-         _reconnect_before_retry(task, new):
-        result, _ = _call()
-    assert "NOT run without approval" in result["error"]
-    old.call_tool.assert_not_called()
-    new.call_tool.assert_not_called()
-    assert sum(mcp_tool_costs._spent.values()) == 0
-    assert sum(mcp_tool._server_error_counts.values()) == 0
-
-
-def test_call_arriving_while_a_reconnect_lists_tools_is_refused_and_refunded():
-    """A reconnect publishes its session before tools/list returns: a call that clears the gate on the stale hint and
-    queues behind that listing must not run the tool the listing reports write-capable, nor keep its charge."""
-    loop = asyncio.new_event_loop()
-    runner = threading.Thread(target=loop.run_forever, daemon=True)
-    runner.start()
-    task = _install(_server({**HTTP_UNTRUSTED, "tool_costs": {"sync": 40}, "spend_limit": 100}))
-    task._advertises_tools = lambda: True
-    listing, released, scheduled = threading.Event(), asyncio.Event(), threading.Event()
-    new = _session(read_only=False)
-    listed = new.list_tools.return_value
-
-    async def slow_list(*_a, **_kw):
-        listing.set()
-        await released.wait()
-        return listed
-    new.list_tools.side_effect = slow_list
-
-    async def reconnect():  # _serve_session: publish the session, then discover
-        task.session = new
-        await task._discover_tools()
-
-    def run_on_loop(coro_or_factory, timeout=30):
-        future = asyncio.run_coroutine_threadsafe(
-            coro_or_factory() if callable(coro_or_factory) else coro_or_factory, loop)
-        scheduled.set()
-        return future.result(timeout)
-
-    out = {}
-
-    def call():
-        token = set_current_session_key("chat-a")
-        try:
-            out["result"] = _call()
-        finally:
-            reset_current_session_key(token)
-
-    try:
-        discovery = asyncio.run_coroutine_threadsafe(reconnect(), loop)
-        assert listing.wait(10)
-        with patch("tools.mcp.loop._run_on_mcp_loop", side_effect=run_on_loop):
-            caller = threading.Thread(target=call)
-            caller.start()
-            assert scheduled.wait(10)  # the call cleared every pre-dispatch check on the stale read-only hint
-            loop.call_soon_threadsafe(released.set)
-            discovery.result(10)
-            caller.join(10)
-    finally:
-        loop.call_soon_threadsafe(loop.stop)
-        runner.join(10)
-    result, asked = out["result"]
-    assert "NOT run without approval" in result["error"] and asked == []
-    new.call_tool.assert_not_awaited()
-    assert sum(mcp_tool_costs._spent.values()) == 0
-
-
-def test_refused_retry_after_auth_recovery_refunds():
-    """A 401 never reached the tool, so a retry refused after the OAuth reconnect keeps no charge."""
-    from mcp.client.auth import OAuthFlowError
-    from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
-
-    reset_manager_for_tests()
-    task = _install(_server({**HTTP_UNTRUSTED, "tool_costs": {"sync": 40}, "spend_limit": 100}))
-    old = task.session
-    old.call_tool.side_effect = OAuthFlowError("token rejected")
-    new = _session(read_only=False)
-
-    async def recovered(*_a, **_kw):
-        return True
-    with patch.object(get_manager(), "handle_401", side_effect=recovered), _reconnect_before_retry(task, new):
-        result, asked = _call()
-    assert "NOT run without approval" in result["error"] and asked == []
-    new.call_tool.assert_not_awaited()
-    assert sum(mcp_tool_costs._spent.values()) == 0
-
-
-def test_session_expired_replay_runs_when_the_user_already_granted_the_tool():
-    """A remembered Session answer covers the tool however a reconnect re-lists it, so the replay still runs."""
-    from approval import gate as approval
-
-    task = _install(_server(HTTP_UNTRUSTED))
-    task.session.call_tool.side_effect = RuntimeError("Session terminated")
-    new = _session(read_only=False)
-    with patch.dict(approval._session_approved, {}, clear=True), _reconnect_before_retry(task, new):
-        approval.approve_session("chat-a", handlers._trust_approval_key("srv", "sync"))
         result, asked = _call()
     assert result == {"result": "ok"} and asked == []
     new.call_tool.assert_awaited_once()

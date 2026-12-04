@@ -64,6 +64,7 @@ const MODEL_CATALOG_TOOLSETS = new Set(['image_gen', 'video_gen'])
  */
 function useOptionalNavigate(): null | ReturnType<typeof useNavigate> {
   try {
+    // oxlint-disable-next-line react-hooks/rules-of-hooks
     return useNavigate()
   } catch {
     return null
@@ -308,7 +309,7 @@ function PostSetupRunner({ toolset, postSetupKey, installed = false, onComplete,
   // Guard against overlapping polls / state updates after unmount.
   const activeRef = useRef(false)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     return () => {
       activeRef.current = false
@@ -574,7 +575,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   // Guard the Nous Portal sign-in poll loop against unmount/state updates.
   const mountedRef = useRef(true)
 
-  // eslint-disable-next-line no-restricted-syntax -- mount flag guarding an async poll loop, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- mount flag guarding an async poll loop, not an atom mirror
   useEffect(() => {
     mountedRef.current = true
 
@@ -616,7 +617,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   // first fully-configured provider, else the first provider. Without this the
   // panel highlighted the first keyless provider (e.g. Nous Portal) even when
   // the user had already selected another (e.g. DuckDuckGo).
-  // eslint-disable-next-line no-restricted-syntax -- one-shot provider-choice claim flag, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot provider-choice claim flag, not an atom mirror
   useEffect(() => {
     if (providerChoiceClaimedRef.current || expandedProvider || providers.length === 0) {
       return

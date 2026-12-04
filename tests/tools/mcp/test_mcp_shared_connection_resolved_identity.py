@@ -95,7 +95,7 @@ def two_profile_homes(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(default_home))
     monkeypatch.setenv("NO_PROXY", "*")
     yield {"default": default_home, "worker": worker_home}
-    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     shutdown_mcp_servers()
 
 

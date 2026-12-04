@@ -738,7 +738,6 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-raw-badge-red` | `#b42318` | ″ |  |
 | `--portal-raw-badge-red-tint` | `#fdecec` | ″ |  |
 | `--portal-raw-badge-amber-deep` | `#5c3b00` | ″ |  |
-| `--portal-raw-badge-amber-ink` | `#ffe0a3` | ″ |  |
 | `--portal-raw-amber` | `#f2c230` | ″ |  |
 | `--portal-raw-badge-amber` | `#8a4b00` | ″ |  |
 | `--portal-raw-badge-amber-tint` | `#fff4e0` | ″ |  |
@@ -827,7 +826,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-badge-error-fill` | `var(--portal-raw-badge-red)` | `var(--portal-raw-badge-red-tint)` |  |
 | `--portal-badge-error-ink` | `var(--portal-raw-pure-white)` | `var(--portal-raw-badge-red)` |  |
 | `--portal-badge-warn-fill` | `var(--portal-raw-badge-amber-deep)` | `var(--portal-raw-badge-amber-tint)` |  |
-| `--portal-badge-warn-ink` | `var(--portal-raw-badge-amber-ink)` | `var(--portal-raw-badge-amber)` |  |
+| `--portal-badge-warn-ink` | `var(--portal-status-attention)` | ″ |  |
 | `--portal-badge-neutral-fill` | `var(--portal-raw-badge-neutral-strong)` | `var(--portal-raw-badge-neutral-tint)` |  |
 | `--portal-badge-neutral-ink` | `var(--portal-raw-badge-neutral-ink)` | `var(--portal-raw-badge-neutral-ink-strong)` |  |
 | `--portal-badge-waiting-fill` | `var(--portal-badge-warn-fill)` | ″ |  |
@@ -904,7 +903,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-nav-brand-ink` | `color-mix(in srgb, var(--ui-base) 98%, transparent)` | ″ | Global nav sidebar (HADESK-265 / Figma 2660:22050). |
 | `--portal-nav-ink` | `color-mix(in srgb, var(--ui-base) 72%, transparent)` | ″ |  |
 | `--portal-nav-ink-active` | `color-mix(in srgb, var(--ui-base) 90%, transparent)` | ″ |  |
-| `--portal-nav-count-ink` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | ″ |  |
+| `--portal-nav-count-ink` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | `color-mix(in srgb, var(--ui-base) 63%, transparent)` | Counts need AA on the light canvas and on the 10% selected fill (HADESK-326): 63% clears 4.5:1 on both; dark keeps the 60% default. |
 | `--portal-nav-fill-hover` | `var(--portal-raw-ink-5)` | ″ |  |
 | `--portal-nav-fill-selected` | `var(--portal-raw-ink-10)` | ″ |  |
 | `--portal-nav-handle-hover` | `color-mix(in srgb, var(--portal-surface-brand) 60%, transparent)` | ″ |  |
@@ -935,14 +934,16 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-settings-row-label-line` | `1.4` | ″ |  |
 | `--portal-settings-section-line` | `1.25rem` | ″ | Section heads: Nous/Compact SemiBold on a 20px line, at the UI step (Figma's 13 drawn at 14). |
 | `--portal-settings-meta-font` | `var(--portal-font-body)` | ″ |  |
-| `--portal-weight-extralight` | `200` | ″ | Weights: Display ExtraLight 200 and Light 300, Body Regular 400, UI Medium 500, SemiBold 600. |
+| `--portal-weight-display` | `400` | ″ | Weights (HADESK-332): Oswald display headers stay Regular 400; Mona Sans shifts up one step (400 -> 500, 500 -> 600, 600/700 unchanged) for legibility on dark surfaces. |
 | `--portal-weight-light` | `300` | ″ |  |
-| `--portal-weight-regular` | `400` | ″ |  |
-| `--portal-weight-medium` | `500` | ″ |  |
+| `--portal-weight-regular` | `500` | ″ |  |
+| `--portal-weight-medium` | `600` | ″ |  |
 | `--portal-weight-semibold` | `600` | ″ |  |
-| `--portal-tracking-title` | `-3px` | ″ | Tracking per role: page titles take -3px, other display titles tighten a hair, small UI opens up, captions and chips open most. |
-| `--portal-tracking-overview` | `-0.03em` | ″ |  |
-| `--portal-tracking-display` | `-0.01em` | ″ |  |
+| `--font-weight-normal` | `500` | ″ |  |
+| `--font-weight-medium` | `600` | ″ |  |
+| `--portal-tracking-title` | `-1px` | ″ | Tracking per role: display headers take -1px (HADESK-332), small UI opens up, captions and chips open most. |
+| `--portal-tracking-overview` | `-1px` | ″ |  |
+| `--portal-tracking-display` | `-1px` | ″ |  |
 | `--portal-tracking-ui` | `0.01em` | ″ |  |
 | `--portal-tracking-chip` | `0.04em` | ″ |  |
 | `--portal-tracking-caption` | `0.06em` | ″ |  |
@@ -958,7 +959,6 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-rail-button` | `2.5rem` | ″ |  |
 | `--portal-rail-glyph` | `1.25rem` | ″ |  |
 | `--portal-rail-gap` | `0.5rem` | ″ |  |
-| `--portal-rail-bottom` | `2.5rem` | ″ |  |
 | `--portal-chrome-glyph` | `1.25rem` | ″ | The band's and developer rail's chrome glyphs: 20px, the size the global rail's destinations carried before their buttons grew. |
 | `--portal-rail-popover-offset` | `calc( (var(--portal-rail-width) - var(--portal-rail-button)) / 2 + var(--portal-space-tight) )` | ″ | A rail menu or popover opens one tight gap past the rail's edge, whatever the rail button's size (44px, the touch target too): the distance from the button's end to the rail's, plus that gap. |
 | `--portal-panel-reveal-width` | `2.75rem` | ″ | The way back to a folded sidebar or page panel in Simple mode (1061:7816): a 44×40 floating button at the stage's top-leading corner, clear of the band. Advanced keeps it in the band. |
@@ -1174,7 +1174,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-label-size` | `var(--portal-type-ui-size)` | ″ |  |
 | `--portal-sidebar-label-line` | `1rem` | ″ |  |
 | `--portal-sidebar-label-glyph` | `1rem` | ″ |  |
-| `--portal-sidebar-row-weight` | `600` | ″ | Row titles: Nous/Compact SemiBold at 20px line (16292:15538). |
+| `--portal-sidebar-row-weight` | `500` | ″ | Row titles: Nous/Compact at 20px line (16292:15538) — Medium 500 at rest, SemiBold 600 when open (HADESK-332). |
 | `--portal-sidebar-row-line` | `1.25rem` | ″ |  |
 | `--portal-sidebar-hover` | `var(--portal-raw-ink-4)` | ″ |  |
 | `--portal-sidebar-press` | `color-mix(in srgb, var(--ui-base) 7%, transparent)` | ″ |  |

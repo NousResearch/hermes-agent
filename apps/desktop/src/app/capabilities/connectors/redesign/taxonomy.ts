@@ -506,9 +506,9 @@ export function connectionRank(card: ConnectorCardModel): number {
 
 export type ConnectionCtaKind = 'add' | 'connect' | 'manage'
 
-/** Connected hosted account, or an installed local server. */
+/** Connected hosted account, or a configured/plugin local server. */
 export function isConnectedCard(card: ConnectorCardModel): boolean {
-  return card.ways.hosted?.connected === true || card.ways.local?.installed === true
+  return card.ways.hosted?.connected === true || card.ways.local !== null
 }
 
 /** `Manage` when connected, `Add` when no sign-in is needed, `Connect` otherwise. */
@@ -521,7 +521,7 @@ export function cardCtaKind(card: ConnectorCardModel): ConnectionCtaKind {
     return 'add'
   }
 
-  return card.ways.local?.authType === 'none' ? 'add' : 'connect'
+  return 'connect'
 }
 
 const SUGGESTED_SLUGS = {

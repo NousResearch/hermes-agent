@@ -6,7 +6,7 @@ fingerprint keying, read/write round-trip, and invalidation behavior.
 
 import pytest
 
-import tools.mcp.schema_cache as msc
+import tools.mcp.schema as msc
 from tools.mcp import registration as _mcp_registration
 
 

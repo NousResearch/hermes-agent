@@ -80,6 +80,8 @@ const parseRecord = (source: string | null): UnknownRecord | null => {
   }
 }
 
+const MAX_CUSTOM_CSS_CHARS = 32_768
+
 const text = (value: unknown): string | null => {
   if (typeof value !== 'string') {
     return null
@@ -88,6 +90,16 @@ const text = (value: unknown): string | null => {
   const trimmed = value.trim()
 
   return trimmed && trimmed.length <= 128 ? trimmed : null
+}
+
+const customCssText = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') {
+    return undefined
+  }
+
+  const trimmed = value.trim()
+
+  return trimmed ? trimmed.slice(0, MAX_CUSTOM_CSS_CHARS) : undefined
 }
 
 const stringMap = (value: unknown): SkinColors | undefined => {
@@ -132,6 +144,7 @@ function skinFromFile(filePath: string, configuredName: string): HermesSkin | nu
   const colors = stringMap(parsed.colors)
   const darkColors = stringMap(parsed.dark_colors)
   const lightColors = stringMap(parsed.light_colors)
+  const customCSS = customCssText(parsed.customCSS)
 
   return {
     name,
@@ -140,7 +153,8 @@ function skinFromFile(filePath: string, configuredName: string): HermesSkin | nu
     // here because custom YAMLs are allowed to only override one token.
     colors: { ...DEFAULT_SKIN_COLORS, ...colors },
     ...(darkColors ? { dark_colors: darkColors } : {}),
-    ...(lightColors ? { light_colors: lightColors } : {})
+    ...(lightColors ? { light_colors: lightColors } : {}),
+    ...(customCSS ? { customCSS } : {})
   }
 }
 

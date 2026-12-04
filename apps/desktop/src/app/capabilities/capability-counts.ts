@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
 
-import type { ProfileScope } from '@/hermes'
+import { type ProfileScope } from '@/hermes'
 import { getServers, serverEnabled } from '@/lib/mcp-servers'
 import {
   $agentPlugins,
@@ -16,7 +16,11 @@ import { $gatewayState } from '@/store/session'
 import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { useSettingsGatewayRequest } from '../settings/settings-owner-request'
 
-import { useConnectorsListQuery } from './connectors/data/queries'
+import { joinLocalServers } from './connectors/data/join'
+import { useConnectorsListQuery, usePluginServers } from './connectors/data/queries'
+import { deriveCards } from './connectors/derive'
+import { isConnectedCard } from './connectors/redesign/taxonomy'
+import type { HostedConnectorInput, LocalServerInput } from './connectors/types'
 
 // Tab and sub-nav counts for the two capabilities whose lists are not one query (Skills and Tools
 // count their own list queries). Each reads the same cache or store its page reads, so a count never
@@ -29,10 +33,13 @@ export interface CapabilityCount {
   retry: () => void
 }
 
-/** Connectors that are on for this agent: signed-in hosted apps plus its enabled MCP servers. */
+/** Connectors listed under Connected for this agent — derived from the same `deriveCards` +
+ *  `isConnectedCard` predicate as the Connections page so badge and list never drift. */
 export function useConnectorsCount(scope: ProfileScope, enabled = true): CapabilityCount {
   const list = useConnectorsListQuery(scope, enabled)
   const config = useHermesConfigRecord(scope ?? undefined, enabled)
+  const pluginServers = usePluginServers(scope, enabled)
+
   const retry = () => {
     void list.refetch()
     void config.refetch()
@@ -45,11 +52,31 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true): Capabil
   if (!config.data || (!list.data && list.failureCount === 0)) {
     return { failed: false, retry }
   }
-  const hosted =
-    !list.data || list.data.available === false ? 0 : list.data.connectors.filter(row => row.connected).length
-  const servers = Object.values(getServers(config.data)).filter(serverEnabled).length
 
-  return { value: hosted + servers, failed: false, retry }
+  const hosted: HostedConnectorInput[] =
+    !list.data || list.data.available === false
+      ? []
+      : list.data.connectors.map((row, index) => ({
+          connected: row.connected,
+          enabled: row.enabled !== false,
+          slug: row.connector || `hosted-${index}`
+        }))
+
+  const rawServers = getServers(config.data)
+  const localStatus: Record<string, 'ok' | 'off'> = {}
+
+  for (const [name, entry] of Object.entries(rawServers)) {
+    localStatus[name] = serverEnabled(entry) ? 'ok' : 'off'
+  }
+
+  const configServers: LocalServerInput[] = joinLocalServers({
+    servers: rawServers,
+    status: localStatus
+  })
+
+  const cards = deriveCards({ hosted, local: [...configServers, ...pluginServers] })
+
+  return { value: cards.filter(isConnectedCard).length, failed: false, retry }
 }
 
 const profileName = (scope: ProfileScope): null | string =>

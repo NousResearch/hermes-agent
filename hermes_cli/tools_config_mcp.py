@@ -83,7 +83,7 @@ def _configure_mcp_tools_interactive(config: dict):
         _print_info("No MCP servers configured.")
         return
 
-    from tools.mcp.common import mcp_server_enabled
+    from tools.mcp.state import mcp_server_enabled
 
     enabled_names = [k for k, v in mcp_servers.items() if isinstance(v, dict) and mcp_server_enabled(v)]
     if not enabled_names:

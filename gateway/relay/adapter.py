@@ -259,12 +259,11 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
                     or self._chat_platform(chat_id))
         return super().warning_notifications_enabled(platform)
 
-    def _descriptor_for_chat(self, chat_id: str) -> CapabilityDescriptor:
-        """The descriptor governing a specific chat. Platform caps genuinely differ
-        (Discord 2000 / Telegram 4096 / Slack 39000), so the primary's scalar cap
-        either fragments needlessly or over-sends into a platform 400. Falls back to
-        the scalar when the chat's platform is unknown (never saw inbound)."""
-        per_platform = self._negotiated_descriptor(self._platform_by_chat.get(str(chat_id)))
+    def _descriptor_for_chat(self, chat_id: str, platform: Optional[str] = None) -> CapabilityDescriptor:
+        """The descriptor governing a specific chat (caps AND supported_ops are per platform:
+        Discord 2000 / Telegram 4096 / Slack 39000). ``platform`` is an explicit target (cron);
+        else the chat's inbound platform; else the scalar (chat never seen inbound)."""
+        per_platform = self._negotiated_descriptor(platform or self._platform_by_chat.get(str(chat_id)))
         return per_platform if per_platform is not None else self.descriptor
 
     def max_message_length_for_chat(self, chat_id: str) -> int:
@@ -443,7 +442,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         a lost ack too, unless ``surface_ambiguous`` (a fallback there would re-send).
         """
         op = action["op"]
-        if self._transport is None or not self.descriptor.supports_op(op):
+        if self._transport is None or not self._descriptor_for_chat(chat_id, platform).supports_op(op):
             return None
         try:
             result = await self._transport.send_outbound(
@@ -1564,7 +1563,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         # Op-gated so a legacy connector (which would only answer "unsupported op")
         # gets the same local fallback without a round trip.
-        if self._transport is None or not self.descriptor.supports_op("get_chat_info"):
+        if self._transport is None or not self._descriptor_for_chat(chat_id).supports_op("get_chat_info"):
             return {"name": chat_id, "type": "dm"}
         return await self._transport.get_chat_info(chat_id)
 
@@ -1645,15 +1644,17 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,
     ) -> Optional[SendResult | _MediaNotDelivered]:
-        """Egress one media object via the connector's ``send_media`` op. ``source`` is
-        a LOCAL path (uploaded to /relay/media first — the connector cannot reach our
-        filesystem) or an already-public URL (passed through). None when the lane is
-        unavailable (op not advertised, no transport, no media client) so each caller
-        falls back to its pre-media behaviour; ``_MediaNotDelivered`` when the lane was
-        there but a LOCAL file never reached the platform (upload failed after its
-        retries, connector decline/transport failure): the caller still falls back, but
-        reports the send failed (``_send_local_media``)."""
-        if self._transport is None or not self.descriptor.supports_op("send_media"):
+        """Send media via the connector, re-hosting local files before egress.
+
+        None allows the legacy fallback when the lane is unavailable.
+        _MediaNotDelivered keeps a failed local attachment distinct from that fallback.
+        """
+        media_metadata = dict(metadata or {})
+        # Cron knows the destination even before the inbound chat cache is warm.
+        platform = media_metadata.pop("_relay_logical_platform", None)
+        if platform and not self.fronts_platform(platform):
+            return SendResult(success=False, error=f"relay does not front platform {platform}")
+        if self._transport is None or not self._descriptor_for_chat(chat_id, platform).supports_op("send_media"):
             return None
         source_url = source
         if source_is_path:
@@ -1664,9 +1665,6 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             if not uploaded:
                 return _MediaNotDelivered(f"relay media upload failed: {why}")
             source_url = uploaded
-        # Same Slack thread-anchor contract as the text lane: media frames go through
-        # the connector's Slack sender too (threadTs() reads metadata only).
-        media_metadata: dict[str, Any] = dict(metadata or {})
         effective_reply_to = self._prepare_slack_egress(chat_id, reply_to, media_metadata)
         action: dict[str, Any] = {
             "op": "send_media",
@@ -1679,8 +1677,9 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         }
         if filename:
             action["filename"] = filename
-        # Capacity decline -> caller's fallback notice; AUTHORIZATION decline never degrades.
-        result = await self._gated_op(chat_id, action, surface_declines=True, surface_ambiguous=True)
+        result = await self._gated_op(
+            chat_id, action, platform=platform, surface_declines=True, surface_ambiguous=True,
+        )
         if result is None:
             return _MediaNotDelivered("connector did not deliver the attachment") if source_is_path else None
         if result.get("ambiguous"):  # ack lost: possibly delivered (as cron's live-send timeout); no notice/re-send
@@ -1928,7 +1927,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         positional (c0..cN / other) — choice text is arbitrary UTF-8 and would blow
         the 64-byte callback budget. Open-ended clarifies and unavailable lanes fall
         back to base."""
-        if choices and self.descriptor.supports_op("prompt"):
+        if choices and self._descriptor_for_chat(chat_id).supports_op("prompt"):
             # Clipped button labels are unreadable (#78115): long options go in full in the text.
             text, numbered = clarify_text_with_choices(f"❓ {question}", choices, max_label_cols=48,
                 limit=self.max_message_length_for_chat(chat_id), len_fn=self.message_len_fn_for_chat(chat_id))

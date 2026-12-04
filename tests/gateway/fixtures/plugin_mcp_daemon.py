@@ -10,7 +10,7 @@ import runpy
 from types import SimpleNamespace
 
 from tools.mcp import client as mcp_tool
-from tools.mcp.loop import _ensure_mcp_loop
+from tools.mcp.runtime import _ensure_mcp_loop
 
 
 class _Session:

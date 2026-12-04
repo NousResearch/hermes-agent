@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
+from tools.mcp import policy
 
 
 def _tool():
@@ -91,7 +92,7 @@ def test_same_named_server_with_other_credentials_is_a_separate_connection(two_p
     # B's differently-authenticated 'x' is a connect candidate, not shadowed by A's ledger entries.
     assert "x" in disc._select_new_servers({"x": cfg_b})
     assert not disc._connect_cooldown_active("y")
-    assert handlers._check_circuit_breaker("x") is None
+    assert policy._check_circuit_breaker("x") is None
 
     # One server's identity resolver raising refuses adoption of that server only: discovery for
     # B's scope survives and A's healthy same-identity connection is still adopted.
@@ -203,7 +204,7 @@ def test_same_named_server_with_other_mtls_identity_is_a_separate_connection(two
 
 def test_owner_reload_reregisters_profiles_that_adopted_its_connection(two_profiles):
     import tools.mcp.client as core
-    from tools.mcp import discovery as disc, lifecycle
+    from tools.mcp import discovery as disc, runtime as lifecycle
     from tools.mcp import registration as reg
     from tools.registry import registry
 
@@ -219,7 +220,7 @@ def test_owner_reload_reregisters_profiles_that_adopted_its_connection(two_profi
 
     # Owner A: scoped shutdown (no MCP loop here, so emulate the task teardown), then rediscovery.
     two_profiles("a")
-    with patch.object(lifecycle._loop, "_stop_mcp_loop", lambda **_kw: False):
+    with patch.object(lifecycle, "_stop_mcp_loop", lambda **_kw: False):
         lifecycle.shutdown_mcp_servers(scope=scope_a)
     for tool_name in list(srv_a._registered_tool_names):
         reg._deregister_mcp_tool_all_scopes(srv_a, tool_name)
@@ -266,10 +267,10 @@ def test_untrusted_adopter_of_a_full_profiles_connection_keeps_its_own_trust_gat
 
     two_profiles("b")
     assert reg.register_connected_into_current_scope({"x": cfg_b}) == 1
-    assert handlers._trust_gate_check("x", "t") is not None and asked
+    assert policy._trust_gate_check("x", "t") is not None and asked
 
     two_profiles("a")
-    assert handlers._trust_gate_check("x", "t") is None and len(asked) == 1
+    assert policy._trust_gate_check("x", "t") is None and len(asked) == 1
 
 
 def test_parallel_safe_opt_in_is_per_profile(two_profiles):
@@ -302,7 +303,7 @@ def test_served_profile_without_multiplex_flag_gets_its_own_connection(two_profi
     import tools.mcp.client as core
     from tools.mcp import discovery as disc
     from tools.mcp import registration as reg
-    from tools.mcp.scope import _resolve_server_key, _server_key
+    from tools.mcp.state import _resolve_server_key, _server_key
     from tools.registry import registry
 
     monkeypatch.setattr("agent.secret_scope.is_multiplex_active", lambda: False)
@@ -359,7 +360,8 @@ def test_launch_profile_pruning_a_server_keeps_served_profiles_same_named_connec
     names={"x"})``. ``scope=None`` must mean *the unscoped owner* there, not *every owner* —
     otherwise the dashboard's own profile silently tears down profile B's ``(B, "x")``."""
     import tools.mcp.client as core
-    from tools.mcp import discovery as disc, lifecycle, loop
+    from tools.mcp import discovery as disc, runtime as lifecycle
+    loop = lifecycle
 
     monkeypatch.setattr("agent.secret_scope.is_multiplex_active", lambda: False)
     cfg = {"url": "https://mcp.example/x", "headers": {"Authorization": "Bearer shared"}}
@@ -405,7 +407,7 @@ def test_adopter_scope_setup_failure_leaks_no_override_and_continues(two_profile
     remaining adopters still get their re-registration pass."""
     import agent.secret_scope as ss
     import tools.mcp.client as core
-    from tools.mcp import discovery as disc, lifecycle
+    from tools.mcp import discovery as disc, runtime as lifecycle
 
     core._orphaned_adopters.update({"/nonexistent/bad-home": {"x"}, "/nonexistent/good-home": {"x"}})
 

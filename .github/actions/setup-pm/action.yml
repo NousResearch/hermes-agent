@@ -80,10 +80,10 @@ outputs:
     value: ${{ steps.install.outputs.just-path }}
   python-path:
     description: Interpreter for subsequent steps, including requested extras.
-    value: ${{ steps.dependencies.outputs.python-path || steps.install.outputs.python-path }}
+    value: ${{ steps.dependencies.outputs.python-path || steps.dependencies-warm.outputs.python-path || steps.install.outputs.python-path }}
   venv:
     description: Dependency environment; isolated test environment for dev, otherwise PM-selected runtime.
-    value: ${{ steps.dependencies.outputs.venv }}
+    value: ${{ steps.dependencies.outputs.venv || steps.dependencies-warm.outputs.venv }}
   target:
     description: Native PM target, independent of the bootstrap interpreter architecture.
     value: ${{ steps.prepare.outputs.target }}
@@ -224,9 +224,38 @@ runs:
         restore-keys: |
           node-cache-${{ runner.os }}-${{ steps.prepare.outputs.arch }}-${{ inputs.node-package-manager }}-
 
+    # On Windows ARM64 with an exact uv cache hit, every wheel in the locked
+    # test environment is already built; try installing without provisioning
+    # MSVC/vcpkg/Rust first, and fall back to setup-windows-build-deps if any
+    # sdist still needs compilation.
+    - name: Install cached Python test dependencies without native build tools
+      id: dependencies-warm
+      if: >-
+        runner.os == 'Windows' && runner.arch == 'ARM64' &&
+        inputs.test-environment == 'true' &&
+        (steps.python-cache.outputs.cache-hit == 'true' || steps.python-cache-restore.outputs.cache-hit == 'true')
+      continue-on-error: true
+      shell: bash
+      env:
+        _PM_ACTION: ${{ github.action_path }}
+        _PM_TOOLCHAIN: ${{ inputs.toolchain }}
+        _PM_EXTRAS: ${{ inputs.extras }}
+      run: |
+        "$HERMES_PYTHON" -S "$_PM_ACTION/../../../scripts/ci/setup_toolchain.py" dependencies \
+          --toolchain "$_PM_TOOLCHAIN" --extras "$_PM_EXTRAS" --home "$HERMES_HOME" \
+          --test-environment --skip-native-build
+
+    - name: Set up native ARM64 build dependencies
+      if: >-
+        runner.os == 'Windows' && runner.arch == 'ARM64' &&
+        inputs.toolchain != 'node' &&
+        (inputs.extras != '' || inputs.test-environment == 'true') &&
+        steps.dependencies-warm.outcome != 'success'
+      uses: ./.github/actions/setup-windows-build-deps
+
     - name: Install the requested Python dependencies through PM
       id: dependencies
-      if: inputs.extras != '' || inputs.test-environment == 'true'
+      if: (inputs.extras != '' || inputs.test-environment == 'true') && steps.dependencies-warm.outcome != 'success'
       shell: bash
       env:
         _PM_ACTION: ${{ github.action_path }}

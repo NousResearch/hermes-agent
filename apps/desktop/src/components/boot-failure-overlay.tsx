@@ -18,6 +18,7 @@ import { ChevronLeft, ExternalLink, FileText, Loader2, LogIn, RefreshCw, Sliders
 import { $desktopBoot, triggerInPlaceBootRetry } from '@/store/boot'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
+import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
 import { classifyLocalBootFailure, type LocalBootFailureCopy, localBootFailureCopy } from './boot-failure-cause'
 import { BootFailureModal } from './boot-failure-modal'
@@ -445,6 +446,8 @@ export function BootFailureOverlay() {
         connected = true
       } else {
         await desktop?.oauthLogoutConnectionConfig?.(remoteReauth.url)
+        // Re-authenticating may land a different account on this gateway.
+        clearAllSidebarSnapshots()
 
         const result: DesktopOauthLoginResult | undefined = await desktop?.oauthLoginConnectionConfig(remoteReauth.url)
         connected = result?.connected === true

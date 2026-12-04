@@ -418,7 +418,7 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
   const selectedJob = useMemo(() => pickSchedule(visibleJobs, selectedJobId), [visibleJobs, selectedJobId])
 
   // Scroll a sidebar-opened job into view once its list row is mounted.
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const target = pendingScrollRef.current
 

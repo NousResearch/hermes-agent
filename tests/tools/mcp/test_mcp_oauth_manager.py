@@ -18,8 +18,8 @@ pytest.importorskip(
 
 def test_manager_isolates_same_named_servers_by_profile_home(tmp_path, monkeypatch):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.mcp.oauth import HermesTokenStorage
-    from tools.mcp.oauth_manager import MCPOAuthManager
+    from tools.mcp.auth import HermesTokenStorage
+    from tools.mcp.auth.coordinator import MCPOAuthManager
 
     profile_a = tmp_path / "profile-a"
     profile_b = tmp_path / "profile-b"
@@ -51,7 +51,7 @@ def test_manager_isolates_same_named_servers_by_profile_home(tmp_path, monkeypat
 
 
 def test_manager_restore_entry_preserves_newer_concurrent_entry(tmp_path, monkeypatch):
-    from tools.mcp.oauth_manager import MCPOAuthManager
+    from tools.mcp.auth.coordinator import MCPOAuthManager
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     _set_interactive_stdin(monkeypatch)
@@ -68,7 +68,7 @@ def test_manager_restore_entry_preserves_newer_concurrent_entry(tmp_path, monkey
 def _set_interactive_stdin(monkeypatch, *, is_tty: bool = True) -> None:
     mock_stdin = MagicMock()
     mock_stdin.isatty.return_value = is_tty
-    monkeypatch.setattr("tools.mcp.oauth.sys.stdin", mock_stdin)
+    monkeypatch.setattr("tools.mcp.auth.callback.sys.stdin", mock_stdin)
 
 
 
@@ -78,7 +78,7 @@ async def test_first_observation_401_still_allows_in_place_refresh(tmp_path, mon
     """A 401 on the first disk observation seeds the baseline but must still
     report refreshable when the SDK can refresh in place (GH#39551)."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp.oauth_manager import MCPOAuthManager, _ProviderEntry
+    from tools.mcp.auth.coordinator import MCPOAuthManager, _ProviderEntry
 
     token_dir = tmp_path / "mcp-tokens"
     token_dir.mkdir(parents=True)
@@ -110,7 +110,7 @@ async def test_external_login_after_absent_tokens_file_forces_reload(tmp_path, m
     """Provider built before login (no file, no in-memory tokens) must reload
     once another process writes the tokens file (GH#39551 review)."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp.oauth_manager import MCPOAuthManager, _ProviderEntry
+    from tools.mcp.auth.coordinator import MCPOAuthManager, _ProviderEntry
 
     class _Ctx:
         current_tokens = None
@@ -146,7 +146,7 @@ async def test_handle_401_dedup_survives_even_if_task_reference_dropped(tmp_path
     import gc
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp.oauth_manager import MCPOAuthManager, _ProviderEntry
+    from tools.mcp.auth.coordinator import MCPOAuthManager, _ProviderEntry
 
     mgr = MCPOAuthManager()
 
@@ -200,7 +200,7 @@ def _fake_response(status, url, body):
 
 
 def _provider_with_token_endpoint(tmp_path, oauth_config, token_endpoint, monkeypatch):
-    from tools.mcp.oauth_manager import MCPOAuthManager, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import MCPOAuthManager, reset_manager_for_tests
     reset_manager_for_tests()
     # Provider construction fails fast in a non-interactive environment with no
     # cached tokens (mcp_oauth_manager.py guard). The hermetic test env has no
@@ -299,7 +299,7 @@ async def test_manager_provider_token_exchange_includes_dcr_secret(tmp_path, mon
     from urllib.parse import parse_qs
 
     from mcp.shared.auth import OAuthClientInformationFull
-    from tools.mcp.oauth_manager import MCPOAuthManager, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import MCPOAuthManager, reset_manager_for_tests
 
     reset_manager_for_tests()
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -388,7 +388,7 @@ async def test_manager_malformed_201_refresh_response_clears_tokens(
         "https://idp.example.com/oauth/token",
         b'{"refresh_token": "refresh-secret"}',
     )
-    with caplog.at_level(logging.WARNING, logger="tools.mcp.oauth_manager"):
+    with caplog.at_level(logging.WARNING, logger="tools.mcp.auth.coordinator"):
         result = await provider._handle_refresh_response(response)
 
     assert result is False
@@ -723,24 +723,28 @@ async def test_refresh_fails_closed_while_a_peer_holds_the_fence(tmp_path, monke
     """A fence held elsewhere past the deadline aborts the refresh: no POST, tokens kept."""
     import functools
 
-    from tools.mcp import oauth as mcp_oauth
+    from tools.mcp import auth as mcp_oauth
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     endpoint = "https://idp.example.com/oauth/token"
     provider = _fenced_provider(tmp_path, monkeypatch, endpoint)
     await provider.context.storage.set_tokens(_token("A1", "R1"))
+    import tools.mcp.auth.storage as mcp_oauth_storage
+
     monkeypatch.setattr(
-        mcp_oauth, "acquire_refresh_fence", functools.partial(mcp_oauth.acquire_refresh_fence, timeout=0.2)
+        mcp_oauth_storage,
+        "acquire_refresh_fence",
+        functools.partial(mcp_oauth_storage.acquire_refresh_fence, timeout=0.2),
     )
 
     sent = []
 
-    peer_fd = await mcp_oauth.acquire_refresh_fence(provider.context.storage._tokens_path())
+    peer_fd = await mcp_oauth_storage.acquire_refresh_fence(provider.context.storage._tokens_path())
     try:
-        with pytest.raises(mcp_oauth.RefreshFenceTimeout):
+        with pytest.raises(mcp_oauth_storage.RefreshFenceTimeout):
             await _drive_flow(provider, sent.append)
     finally:
-        mcp_oauth.release_refresh_fence(peer_fd)
+        mcp_oauth_storage.release_refresh_fence(peer_fd)
 
     assert sent == []
     assert provider.context.current_tokens.refresh_token == "R1"
@@ -810,7 +814,7 @@ async def test_refresh_restarts_flow_when_disk_pair_is_from_another_issuer(tmp_p
     (401 -> full auth) instead of building a POST from the foreign grant or
     raising OAuthTokenError, and it must not keep the fence.
     """
-    from tools.mcp.oauth_provider import _RefreshCompletedByPeer
+    from tools.mcp.auth.provider import _RefreshCompletedByPeer
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     endpoint = "https://idp.example.com/oauth/token"
@@ -832,20 +836,19 @@ async def test_refresh_fence_surfaces_non_contention_lock_errors_immediately(tmp
     """A lock syscall failing for a reason other than contention must not spin to the deadline."""
     import errno
 
-    from tools.mcp import oauth as mcp_oauth
-
-    if mcp_oauth.fcntl is None:
+    from tools.mcp.auth import storage as mcp_oauth_storage
+    if mcp_oauth_storage.fcntl is None:
         pytest.skip("flock-based fence only")
 
     def broken_flock(fd, op):
-        if op & mcp_oauth.fcntl.LOCK_UN:
+        if op & mcp_oauth_storage.fcntl.LOCK_UN:
             return
         raise OSError(errno.ENOLCK, "No locks available")
 
-    monkeypatch.setattr(mcp_oauth.fcntl, "flock", broken_flock)
+    monkeypatch.setattr(mcp_oauth_storage.fcntl, "flock", broken_flock)
     started = time.monotonic()
-    with pytest.raises(mcp_oauth.RefreshFenceTimeout):
-        await mcp_oauth.acquire_refresh_fence(tmp_path / "srv.json", timeout=5.0)
+    with pytest.raises(mcp_oauth_storage.RefreshFenceTimeout):
+        await mcp_oauth_storage.acquire_refresh_fence(tmp_path / "srv.json", timeout=5.0)
     assert time.monotonic() - started < 1.0, "must fail fast, not wait out the deadline"
 
 
@@ -871,3 +874,42 @@ async def test_refresh_400_recovery_rejects_disk_pair_from_another_issuer(tmp_pa
     assert recovered is False
     assert provider.context.current_tokens is None
     assert (await storage.get_tokens()).refresh_token is None, "foreign refresh token must not survive on disk"
+
+
+def test_manager_invalidates_cached_provider_when_oauth_config_changes(tmp_path, monkeypatch):
+    from tools.mcp.auth.coordinator import MCPOAuthManager
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    mgr = MCPOAuthManager()
+    built: list[dict | None] = []
+
+    def _fake_build(self, server_name, entry, home_key):
+        built.append(entry.oauth_config)
+        return SimpleNamespace(_hermes_home=home_key, cfg=entry.oauth_config)
+
+    monkeypatch.setattr(MCPOAuthManager, "_build_provider", _fake_build)
+    first = mgr.get_or_build_provider("linear", "https://mcp.linear.app/mcp", {"client_id": "a"})
+    same = mgr.get_or_build_provider("linear", "https://mcp.linear.app/mcp", {"client_id": "a"})
+    rebuilt = mgr.get_or_build_provider("linear", "https://mcp.linear.app/mcp", {"client_id": "b"})
+
+    assert same is first
+    assert rebuilt is not first
+    assert len(built) == 2
+
+
+@pytest.mark.asyncio
+async def test_manager_close_drops_entries_and_resolves_pending_401_futures(tmp_path, monkeypatch):
+    from tools.mcp.auth.coordinator import MCPOAuthManager, _ProviderEntry
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    mgr = MCPOAuthManager()
+    loop = asyncio.get_running_loop()
+    fut = loop.create_future()
+    entry = _ProviderEntry(server_url="https://mcp.example/mcp", oauth_config=None)
+    entry.pending_401["tok"] = fut
+    mgr._entries[mgr._key("srv")] = entry
+
+    mgr.close()
+
+    assert mgr._entries == {}
+    assert fut.done() and fut.result() is False

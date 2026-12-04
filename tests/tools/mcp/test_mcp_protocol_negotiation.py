@@ -64,32 +64,33 @@ def _run(coro):
 
 
 class TestAutoMode:
-    def test_handshake_first_no_discover_on_success(self):
-        s = _Session(init="INIT_RESULT")
+    def test_discover_first_no_handshake_on_success(self):
+        s = _Session(init="INIT_RESULT", disc="DISC_RESULT")
+        out = _run(_task()._negotiate_session(s, 5))
+        assert out == "DISC_RESULT"
+        assert s.calls == ["discover"]
+
+    def test_falls_back_to_handshake_on_discover_rejection(self):
+        s = _Session(init="INIT_RESULT", disc=_Err(-32601, "Method not found: server/discover"))
         out = _run(_task()._negotiate_session(s, 5))
         assert out == "INIT_RESULT"
-        assert s.calls == ["initialize"]
+        assert s.calls == ["discover", "initialize"]
 
-    def test_falls_back_to_discover_on_unsupported_protocol_version(self):
-        s = _Session(init=_Err(_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION), disc="DISC_RESULT")
+    def test_falls_back_to_handshake_on_unsupported_protocol_version(self):
+        s = _Session(init="INIT_RESULT", disc=_Err(_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION))
         out = _run(_task()._negotiate_session(s, 5))
-        assert out == "DISC_RESULT"
-        assert s.calls == ["initialize", "discover"]
+        assert out == "INIT_RESULT"
+        assert s.calls == ["discover", "initialize"]
 
-    def test_falls_back_on_method_not_found(self):
-        s = _Session(init=_Err(-32601, "Method not found: initialize"), disc="DISC_RESULT")
-        out = _run(_task()._negotiate_session(s, 5))
-        assert out == "DISC_RESULT"
-
-    def test_unrelated_error_propagates_without_discover(self):
-        s = _Session(init=_Err(-32000, "borked"))
+    def test_both_failing_propagates_fallback_error(self):
+        s = _Session(init=_Err(-32000, "borked"), disc=_Err(-32601))
         with pytest.raises(_Err):
             _run(_task()._negotiate_session(s, 5))
-        assert s.calls == ["initialize"]
+        assert s.calls == ["discover", "initialize"]
 
     def test_timeout_propagates_not_swallowed(self):
         class _Hang(_Session):
-            async def initialize(self):
+            async def discover(self):
                 await asyncio.sleep(30)
 
         with pytest.raises(asyncio.TimeoutError):
@@ -116,9 +117,10 @@ class TestExplicitModes:
         assert s.calls == ["initialize"]
 
     def test_unknown_mode_treated_as_auto(self):
-        s = _Session(init="INIT_RESULT")
+        s = _Session(init="INIT_RESULT", disc="DISC_RESULT")
         out = _run(_task("bogus")._negotiate_session(s, 5))
-        assert out == "INIT_RESULT"
+        assert out == "DISC_RESULT"
+        assert s.calls == ["discover"]
 
     def test_legacy_sdk_session_without_discover_reraises(self):
         # mcp 1.x ClientSession has no .discover(): the auto fallback must
@@ -175,13 +177,13 @@ class TestModernVersionEchoedToLegacyHandshake:
         s = _EchoingStatelessSession(disc=_Err(-32603, "Server returned an error response"))
         out = _run(_task()._negotiate_session(s, 5))
         assert out.capabilities.tools is not None
-        assert s.calls == ["initialize", "discover", ("send_request", "initialize"), "adopt",
+        assert s.calls == ["discover", "initialize", ("send_request", "initialize"), "adopt",
                            ("notify", "notifications/initialized")]
         assert s.adopted.protocol_version == _core.LATEST_HANDSHAKE_VERSION  # later requests stay legacy-shaped
 
     def test_genuine_unsupported_version_error_never_re_handshakes(self):
         s = _Session(init=_Err(_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION, "unsupported protocol version"),
                      disc=_Err(-32603, "Server returned an error response"))
-        with pytest.raises(_Err, match="Server returned an error response"):
+        with pytest.raises(_Err, match="unsupported protocol version"):
             _run(_task()._negotiate_session(s, 5))
-        assert s.calls == ["initialize", "discover"]
+        assert s.calls == ["discover", "initialize"]

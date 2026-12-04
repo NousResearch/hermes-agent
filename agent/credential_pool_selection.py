@@ -480,6 +480,23 @@ def seen_in_store(rows) -> dict[str, tuple]:
     return {row["id"]: _health(row) for row in rows if isinstance(row, dict) and row.get("id")}
 
 
+# Row ``extra`` keys that size a status's cooldown (the verdict, its kind and repeat count): they travel with
+# the status, or another process's adopted 30s throttle bench would read as the kindless hour.
+POOL_STATUS_EXTRA_FIELDS = ("failure_reason", "cooldown_kind", "transient_strikes", "transient_at")
+
+
+def with_disk_status(row: dict[str, Any], disk_entry: dict[str, Any]) -> dict[str, Any]:
+    """*row* with *disk_entry*'s status and the extra keys sizing it (absent on disk: dropped, not nulled)."""
+    from hermes_cli.auth import _POOL_STATUS_FIELDS
+    merged = {**row, **{f: disk_entry.get(f) for f in _POOL_STATUS_FIELDS}}
+    for field in POOL_STATUS_EXTRA_FIELDS:
+        if field in disk_entry:
+            merged[field] = disk_entry[field]
+        else:
+            merged.pop(field, None)
+    return merged
+
+
 def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *, health: bool) -> PooledCredential:
     """*entry* with the store *row*'s health when another process changed it (``health``) and its observation is the
     newer one, the larger use count, and with ``counters`` its place in the order (a plain write keeps its own
@@ -492,7 +509,9 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         status = {f: merged.get(f) for f in _POOL_STATUS_FIELDS}
         status["last_status_at"] = _parse_absolute_timestamp(status["last_status_at"])
         if (status["last_status"], status["last_status_at"]) != (entry.last_status, entry.last_status_at):
-            updates = status
+            sizing = {f: merged[f] for f in POOL_STATUS_EXTRA_FIELDS if f in merged}
+            updates = {**status, "extra": {**{k: v for k, v in entry.extra.items() if k not in POOL_STATUS_EXTRA_FIELDS},
+                                           **sizing}}
         # Model cooldowns are health too: another pool's model-only 429 benches the model here as well, and a
         # `hermes auth reset` run elsewhere cleared this pool's (#148937), which a later write must not put back.
         cooldowns = merged.get("model_cooldowns") or None

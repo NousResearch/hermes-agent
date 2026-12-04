@@ -3,6 +3,7 @@
 ``ClientLifecycleMixin`` owns task cleanup, the shared primary client, per-request client caches
 (owner-thread close vs stranger-thread abort), credential rotation and route-derived headers.
 """
+import functools
 import logging
 import threading
 import time
@@ -95,6 +96,23 @@ def _follow_swap(agent: Any, old_key: Any, new_key: Any) -> None:
     cc = getattr(agent, "context_compressor", None)
     if getattr(cc, "api_key", None) == old_key and callable(adopt := getattr(cc, "adopt_main_credential", None)):
         adopt(agent)
+
+
+def credential_refresh_lock(agent: Any) -> threading.RLock:
+    """The agent's credential-refresh lock: one refresh of its key at a time across the turn thread and the
+    prompt-cache keep-alive's timer thread, so neither adopts, swaps or force-renews the credential while the
+    other is halfway through (a second forced Nous refresh would redeem the rotating grant again). Created
+    on first use (``setdefault`` is atomic), so agents built without ``__init__`` get one too."""
+    return vars(agent).setdefault("_credential_lock", threading.RLock())
+
+
+def _credential_locked(method):
+    """Run a credential-refresh method under :func:`credential_refresh_lock`."""
+    @functools.wraps(method)
+    def locked(self, *args, **kwargs):
+        with credential_refresh_lock(self):
+            return method(self, *args, **kwargs)
+    return locked
 
 
 def _blank_key(key: Any) -> bool:
@@ -684,6 +702,7 @@ class ClientLifecycleMixin:
             return False
         return self._adopt_openai_credentials(api_key, base_url, reason=f"{self.provider}_credential_refresh")
 
+    @_credential_locked
     def _try_refresh_nous_client_credentials(self, *, force: bool = True, require_account: str | None = None) -> bool:
         # Portal serves anthropic/* on the native Messages route, so either client kind may hold the expiring JWT.
         if self.provider != "nous" or self.api_mode not in ("chat_completions", "anthropic_messages"):
@@ -765,6 +784,15 @@ class ClientLifecycleMixin:
             logger.debug("Nous key pre-expiry adoption failed", exc_info=True)
             return False
 
+
+    def _refresh_request_credentials(self) -> None:
+        """The credential step the turn loop takes before each main-model request, for a sender outside
+        the loop (the prompt-cache keep-alive): adopt a Nous key about to expire (every loop iteration
+        does) and re-resolve a rotating Anthropic credential (every Messages request client does). Each
+        rebuilds ``client`` / ``_anthropic_client`` when it adopts a new credential."""
+        self._adopt_nous_key_before_expiry()
+        if self.api_mode == "anthropic_messages":
+            self._try_refresh_anthropic_client_credentials()
 
     def _resolve_env_credentials(self) -> Optional[tuple]:
         """Current ``.env``-sourced ``(api_key, base_url, default_base)`` for this provider, or ``None``.
@@ -925,6 +953,7 @@ class ClientLifecycleMixin:
         force-refresh the credential that issued the rejected token (#149065). A bound pool already forced its row."""
         return self._refresh_anthropic_client_credentials(after_401=True)
 
+    @_credential_locked
     def _refresh_anthropic_client_credentials(self, *, after_401: bool) -> bool:
         # Only native Anthropic rotates OAuth tokens; other anthropic_messages providers (MiniMax, Alibaba, ...)
         # and Azure use static keys — a refresh would pick up the ~/.claude OAuth token and break auth.
@@ -954,8 +983,8 @@ class ClientLifecycleMixin:
         # A pool-bound agent renews only its own row: the global resolver below walks env vars,
         # Claude Code credentials and the pool's first row, so it would send another account's token
         # while errors were still attributed to the bound row.
-        pool = getattr(self, "_credential_pool", None)
-        if pool is not None and getattr(pool, "provider", None) == "anthropic":
+        pool = self._bound_anthropic_pool()
+        if pool is not None:
             return not after_401 and self._refresh_bound_anthropic_pool_entry(pool)
         from agent.anthropic_credentials import refresh_anthropic_token_for_failed_key, resolve_anthropic_token
         launch_key = getattr(self, "_launch_api_key", None)
@@ -1045,6 +1074,29 @@ class ClientLifecycleMixin:
         # same-turn `auto` aux calls (approvals, goal judge, plugin llm) would still send the revoked token.
         from agent.auxiliary_key_rotation import rotate_runtime_main_api_key
         rotate_runtime_main_api_key(old_token, new_token)
+
+    def _bound_anthropic_pool(self):
+        """The Anthropic credential pool this agent is bound to, or ``None``: a bound agent's credential
+        is one pool row, renewed and rotated only through the pool."""
+        pool = getattr(self, "_credential_pool", None)
+        return pool if pool is not None and getattr(pool, "provider", None) == "anthropic" else None
+
+    def _refresh_rejected_bound_anthropic_row(self) -> bool:
+        """The bound pool row's token was rejected before its local expiry: force-refresh that row
+        (``try_refresh_matching``, the turn's pool recovery's renewal) and adopt it, never rotating to or
+        benching another row. For a sender outside the turn's pool recovery (the prompt-cache keep-alive)."""
+        pool = self._bound_anthropic_pool()
+        if pool is None or self.provider != "anthropic":
+            return False
+        key_hint = getattr(self, "api_key", None) or None
+        entry = pool.try_refresh_matching(api_key_hint=key_hint, credential_id=getattr(self, "_credential_pool_entry_id", None))
+        if entry is None or not entry.runtime_api_key or entry.runtime_api_key == key_hint:
+            return False
+        old_token = str(self._anthropic_api_key or "")
+        if not self._swap_credential(entry):
+            return False
+        self._move_anthropic_token_holders(old_token, entry.runtime_api_key)
+        return True
 
     def _refresh_bound_anthropic_pool_entry(self, pool) -> bool:
         """Credential refresh (pre-request and the one-shot 401 retry) for a pool-bound agent: renew

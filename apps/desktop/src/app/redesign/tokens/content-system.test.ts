@@ -56,9 +56,12 @@ describe('the content system (LB-08)', () => {
     expect(declarations(type, '--portal-settings-meta-font')).toEqual(['var(--portal-font-body)'])
   })
 
-  it('draws page titles at Oswald ExtraLight with -3px tracking', () => {
-    expect(declarations(type, '--portal-weight-extralight')).toEqual(['200'])
-    expect(declarations(type, '--portal-tracking-title')).toEqual(['-3px'])
+  it('draws page titles at Oswald Regular (400) with -1px tracking and bumps Mona Sans baseline to 500/600 (HADESK-332)', () => {
+    expect(declarations(type, '--portal-weight-display')).toEqual(['400'])
+    expect(declarations(type, '--portal-weight-regular')).toEqual(['500'])
+    expect(declarations(type, '--portal-weight-medium')).toEqual(['600'])
+    expect(declarations(type, '--portal-weight-semibold')).toEqual(['600'])
+    expect(declarations(type, '--portal-tracking-title')).toEqual(['-1px'])
     expect(declarations(type, '--portal-settings-h1-tracking')).toEqual(['var(--portal-tracking-title)'])
   })
 

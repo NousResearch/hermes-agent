@@ -73,13 +73,13 @@ def test_prepare_agent_startup_backgrounds_blocking_mcp_for_rl(monkeypatch):
         types.SimpleNamespace(register_from_config=lambda *_a, **_k: None),
     )
     # Stub mcp_oauth so the background thread doesn't pay the real (cold,
-    # ~0.75s) ``tools.mcp.oauth`` import before calling discovery. This test
+    # ~0.75s) ``tools.mcp.auth`` import before calling discovery. This test
     # asserts the *backgrounding contract* (main thread returns fast, discovery
     # runs off-thread), not OAuth suppression — the unrelated import latency
     # would otherwise blow the polling deadline on a loaded CI runner.
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp.oauth",
+        "tools.mcp.auth",
         types.SimpleNamespace(suppress_interactive_oauth=lambda: nullcontext()),
     )
     monkeypatch.setitem(
@@ -192,7 +192,7 @@ def test_background_mcp_discovery_suppresses_interactive_oauth(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp.oauth",
+        "tools.mcp.auth",
         types.SimpleNamespace(
             suppress_interactive_oauth=lambda: SuppressInteractiveOAuth(),
         ),
@@ -229,7 +229,7 @@ def test_background_mcp_discovery_propagates_profile_secret_scope(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp.oauth",
+        "tools.mcp.auth",
         types.SimpleNamespace(suppress_interactive_oauth=lambda: nullcontext()),
     )
     monkeypatch.setitem(
@@ -296,7 +296,7 @@ def _install_retry_stubs(monkeypatch, *, connected: bool, calls: dict, status: s
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp.oauth",
+        "tools.mcp.auth",
         types.SimpleNamespace(suppress_interactive_oauth=lambda: nullcontext()),
     )
     monkeypatch.setitem(
@@ -345,7 +345,7 @@ def test_discover_mcp_tools_spawns_only_allowed_servers(monkeypatch):
     from tools.mcp import client as mcp_tool
     from tools.mcp import config as _mcp_config
     from tools.mcp import discovery as _mcp_discovery
-    from tools.mcp import loop as _mcp_loop
+    from tools.mcp import runtime as _mcp_loop
 
     servers = {
         "code-mcp": {"command": "true"},
@@ -399,7 +399,7 @@ def test_background_discovery_honors_server_filter(monkeypatch, _reset_mcp_serve
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp.oauth",
+        "tools.mcp.auth",
         types.SimpleNamespace(suppress_interactive_oauth=nullcontext),
     )
     mcp_startup.set_mcp_server_filter("terminal,code-mcp")

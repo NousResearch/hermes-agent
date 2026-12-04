@@ -28,7 +28,7 @@ import { categoryLabel, conflictDifference, toolDisplayName, UNCATEGORISED } fro
 import type { ConnectorCardModel, ToolRowModel, ToolsEditorPhase, ToolsEditorStatus } from '../types'
 import { type ToolsEditor, useToolsEditor } from '../use-tools-editor'
 
-import { useLocalTools } from './connection-sheet-parts'
+import { canReauthenticateLocal, useLocalTools } from './connection-sheet-parts'
 import { ConnectionToolsToolbar } from './connection-tools-filter'
 import { type ConnectionsCopy, useConnectionsCopy } from './connections-copy'
 import {
@@ -54,6 +54,7 @@ export interface ConnectionToolsPageProps {
   hosted: HostedConnectorsView
   onBack: () => void
   onDisconnect: () => void
+  onOpenPlugins?: (plugin: string) => void
   onReconnect: () => void
   onRemoveLocalServer?: () => void
   profile: ProfileScope
@@ -68,7 +69,7 @@ function useConnectionToolsSource(
 ) {
   const revision = memberRevision(hosted.policy)
   const hostedConnected = card.ways.hosted?.connected === true
-  const localInstalled = card.ways.local?.installed === true
+  const localInstalled = card.ways.local !== null
   const localMode = !hostedConnected && localInstalled
   const name = localServerName(card)
   const tools = useConnectorTools(profile, localMode ? null : card.slug, hosted.listSlugs.has(card.slug))
@@ -93,7 +94,7 @@ function useConnectionToolsSource(
 
   const connected = hostedConnected || localInstalled
   const canEdit = localMode
-    ? card.plugin === undefined && agentControls
+    ? agentControls
     : connected && agentControls && !hosted.rulesFailed && revision !== undefined
 
   return { canEdit, connected, editor, localMode, name, rows, saver, tools }
@@ -106,6 +107,7 @@ export function ConnectionToolsPage({
   hosted,
   onBack,
   onDisconnect,
+  onOpenPlugins,
   onReconnect,
   onRemoveLocalServer,
   profile
@@ -135,7 +137,7 @@ export function ConnectionToolsPage({
 
   const refreshTools = () => {
     if (localMode) {
-      void controller.runProbe(name)
+      void controller.runProbe(name, { refresh: true })
 
       return
     }
@@ -143,7 +145,9 @@ export function ConnectionToolsPage({
     tools.refresh()
   }
 
+  const canReconnectLocal = localMode && canReauthenticateLocal(controller.servers[name], card.ways.local)
   const reconnect = localMode ? () => void controller.authenticate(name) : onReconnect
+  const openPlugins = plugin && onOpenPlugins ? () => onOpenPlugins(plugin) : undefined
 
   return (
     <section className="conn-tools-page" data-slot="connection-tools-page">
@@ -157,9 +161,11 @@ export function ConnectionToolsPage({
           {connected ? <StatusLabel tone="ok">{copy.card.connected}</StatusLabel> : null}
           {connected ? (
             <ToolsMenu
+              canReconnect={canReconnectLocal}
               copy={copy}
               local={localMode}
               onDisconnect={onDisconnect}
+              onOpenPlugins={openPlugins}
               onReconnect={reconnect}
               onRefresh={refreshTools}
               onRemove={onRemoveLocalServer}
@@ -215,23 +221,29 @@ function isReadyPhase(phase: ToolsEditorPhase): phase is 'conflict' | 'ready' | 
 }
 
 function ToolsMenu({
+  canReconnect,
   copy,
   local,
   onDisconnect,
+  onOpenPlugins,
   onReconnect,
   onRefresh,
   onRemove,
   plugin
 }: {
+  canReconnect?: boolean
   copy: ConnectionsCopy
   local: boolean
   onDisconnect: () => void
+  onOpenPlugins?: () => void
   onReconnect: () => void
   onRefresh: () => void
   onRemove?: () => void
   plugin?: string
 }) {
+  const { t } = useI18n()
   const canRemove = local ? plugin === undefined && onRemove !== undefined : true
+  const showReconnect = !local || canReconnect === true
 
   return (
     <DropdownMenu>
@@ -241,8 +253,11 @@ function ToolsMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {local ? null : <DropdownMenuItem onSelect={onReconnect}>{copy.card.reconnect}</DropdownMenuItem>}
+        {showReconnect ? <DropdownMenuItem onSelect={onReconnect}>{copy.card.reconnect}</DropdownMenuItem> : null}
         <DropdownMenuItem onSelect={() => onRefresh()}>{copy.card.refreshTools}</DropdownMenuItem>
+        {onOpenPlugins ? (
+          <DropdownMenuItem onSelect={onOpenPlugins}>{t.connectorsPage.dialog.openPlugins}</DropdownMenuItem>
+        ) : null}
         {canRemove ? (
           <>
             <DropdownMenuSeparator />
@@ -631,6 +646,14 @@ function ToolsSaveBar({
             >
               {strings.conflictSave}
             </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {editor.saveFailed && editor.phase !== 'conflict' ? (
+        <div className="conn-conflict-bar" role="alert">
+          <div className="conn-conflict-copy">
+            <p className="conn-conflict-title">{strings.saveFailed}</p>
           </div>
         </div>
       ) : null}

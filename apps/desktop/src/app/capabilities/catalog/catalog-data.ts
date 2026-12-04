@@ -86,6 +86,10 @@ function webUrl(value: unknown): string | null {
 export const catalogLabel = (value: string) =>
   value.includes('.') ? value : value.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
 
+/** The author line beside the source badge: empty when there is no author or it would only repeat the badge. */
+export const catalogAuthor = ({ author, source }: Pick<CatalogEntry, 'author' | 'source'>) =>
+  author.toLowerCase() === catalogLabel(source).toLowerCase() ? '' : author
+
 const isoDate = (value: unknown) => (Number.isFinite(Date.parse(text(value))) ? text(value) : undefined)
 
 /** Where an entry points: install id, source/docs links, artwork. */

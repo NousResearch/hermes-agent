@@ -207,6 +207,24 @@ const PxSidebarRight: ComponentType<SVGProps<SVGSVGElement>> = props =>
     })
   )
 
+/** The set's MessageText bubble with a plus in place of its lines: the sidebar's New group chat
+ *  action, distinct from the New agent "+" beside it, on the same 24×24 2px grid. */
+const PxMessagePlus: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M20 2H4v2h16zm0 14H6v2h14zm2-12h-2v12h2zM4 4H2v18h2zm2 14H4v2h2zM16 8H8v2h8zM13 5h-2v8h2z'
+    })
+  )
+
 export const PIXEL_ICONS = {
   'a-arrow-up': PxAArrowUp,
   algorithm: PxAlgorithm,
@@ -324,6 +342,7 @@ export const PIXEL_ICONS = {
   'map-pin': PxMapPin,
   menu: PxMenu,
   message: PxMessage,
+  'message-plus': PxMessagePlus,
   'message-text': PxMessageText,
   mic: PxMic,
   'mic-off': PxMicOff,

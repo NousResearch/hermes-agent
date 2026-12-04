@@ -15,7 +15,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
-from tools.mcp.common import _env_ref_name, _prepend_path
+from tools.mcp.state import _env_ref_name, _prepend_path
 
 logger = logging.getLogger("tools.mcp.client")
 
@@ -711,9 +711,12 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
     from tools.mcp.costs import CONFIG_KEYS
     carried_keys = (*CONFIG_KEYS, "trust")
     try:
+        from hermes_cli.config import load_config  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
+        from hermes_cli.mcp_config import apply_portable_server_overrides  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
         discover_plugins()
         portable = _render_portable_mcp_servers(get_plugin_manager().get_portable_mcp_servers())
+        user_cfg = load_config() if portable else {}
         # A native entry replaces the package's command, which never spawns: only its budget is merged, so
         # only the budget is checked (a suspicious unused command must not strip the replacement's limits).
         replaced = {n: c for n, c in portable.items() if n in safe_servers and n not in rejected}
@@ -736,9 +739,29 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
                 else:
                     logger.warning("Portable MCP server '%s' conflicts with native config; skipping", name)
             else:
-                safe_servers[name] = cfg
+                safe_servers[name] = apply_portable_server_overrides(name, cfg, user_cfg)
     except Exception:
         logger.debug("Failed to load portable MCP servers", exc_info=True)
+
+
+_DEPRECATED_TIMING_KNOBS = ("connect_timeout", "keepalive_interval")
+_warned_deprecated_knobs: set[tuple[str, str]] = set()
+
+
+def _warn_deprecated_timing_knobs(name: str, cfg: dict) -> None:
+    found: list[str] = [k for k in _DEPRECATED_TIMING_KNOBS if k in cfg]
+    oauth_cfg = cfg.get("oauth")
+    if isinstance(oauth_cfg, dict) and "timeout" in oauth_cfg:
+        found.append("oauth.timeout")
+    for key in found:
+        marker = (name, key)
+        if marker not in _warned_deprecated_knobs:
+            _warned_deprecated_knobs.add(marker)
+            logger.warning(
+                "MCP server '%s': '%s' is deprecated and will be removed in a future release (internal defaults are recommended)",
+                name,
+                key,
+            )
 
 
 def _load_mcp_config() -> dict[str, dict]:
@@ -769,6 +792,7 @@ def _load_mcp_config() -> dict[str, dict]:
         for name, interpolated in kept.items():
             if isinstance(interpolated, dict):
                 _warn_hidden_whitespace(name, interpolated)
+                _warn_deprecated_timing_knobs(name, interpolated)
                 safe_servers[name] = interpolated
         # A same-name package must not revive a server whose native budget was rejected (a mistyped
         # tighter limit would fall back to the package's looser one while the server keeps spending).

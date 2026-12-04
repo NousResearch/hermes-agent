@@ -50,9 +50,9 @@ class TestProbeMcpServerTools:
         with patch("tools.mcp.client._MCP_AVAILABLE", True), \
              patch("tools.mcp.config._load_mcp_config", return_value=config), \
              patch("tools.mcp.discovery._connect_server", side_effect=fake_connect), \
-             patch("tools.mcp.loop._ensure_mcp_loop"), \
-             patch("tools.mcp.loop._run_on_mcp_loop") as mock_run, \
-             patch("tools.mcp.loop._stop_mcp_loop"):
+             patch("tools.mcp.runtime._ensure_mcp_loop"), \
+             patch("tools.mcp.runtime._run_on_mcp_loop") as mock_run, \
+             patch("tools.mcp.runtime._stop_mcp_loop"):
 
             def run_coro(coro_or_factory, timeout=120):
                 coro = coro_or_factory() if callable(coro_or_factory) else coro_or_factory
@@ -91,9 +91,9 @@ class TestProbeMcpServerTools:
         with patch("tools.mcp.client._MCP_AVAILABLE", True), \
              patch("tools.mcp.config._load_mcp_config", return_value=config), \
              patch("tools.mcp.discovery._connect_server", side_effect=fake_connect), \
-             patch("tools.mcp.loop._ensure_mcp_loop"), \
-             patch("tools.mcp.loop._run_on_mcp_loop") as mock_run, \
-             patch("tools.mcp.loop._stop_mcp_loop"):
+             patch("tools.mcp.runtime._ensure_mcp_loop"), \
+             patch("tools.mcp.runtime._run_on_mcp_loop") as mock_run, \
+             patch("tools.mcp.runtime._stop_mcp_loop"):
 
             def run_coro(coro_or_factory, timeout=120):
                 coro = coro_or_factory() if callable(coro_or_factory) else coro_or_factory

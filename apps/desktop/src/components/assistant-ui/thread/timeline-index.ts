@@ -121,6 +121,48 @@ function promptBefore(entries: readonly TimelineEntry[], rowId: number): number 
 const marksReach = (entries: readonly TimelineEntry[], rowId: number) =>
   entries.some(entry => entry.rowId !== undefined && entry.rowId >= rowId)
 
+export interface WindowMarks {
+  /** The last of the window's user rows that the index lists as a prompt. */
+  last: number | null
+  /** The mark after `last`, in the index's own order. */
+  next: number | null
+  /** Whether the index had loaded every mark when it answered. */
+  complete: boolean
+}
+
+/**
+ * The prompt marks a history window ends on, for paging past it. `rowIds` are
+ * the window's user rows, oldest first. Only a row the index lists can anchor
+ * an around-read (a background notice renders as a user row but is not a
+ * prompt), and the next mark is taken in the index's order, not by comparing
+ * ids, which compaction leaves out of display order.
+ */
+export async function windowMarks(id: string, scope: ProfileScope, rowIds: readonly number[]): Promise<WindowMarks> {
+  const held = new Set(rowIds)
+  let marks: WindowMarks = { last: null, next: null, complete: false }
+  let known = -1
+
+  for (let page = 0; page < MAX_INDEX_PAGES_PER_LOOKUP && held.size > 0; page++) {
+    const index = await fetchTimelineIndex(id, scope, Math.max(...held) + 1)
+    const at = index.entries.findLastIndex(entry => entry.rowId !== undefined && held.has(entry.rowId))
+
+    marks = {
+      last: at < 0 ? null : (index.entries[at].rowId ?? null),
+      next: at < 0 ? null : (index.entries[at + 1]?.rowId ?? null),
+      complete: index.complete
+    }
+
+    // A complete index that gained nothing has no more marks to load.
+    if (marks.next !== null || (index.complete && index.entries.length === known)) {
+      return marks
+    }
+
+    known = index.entries.length
+  }
+
+  return marks
+}
+
 /**
  * The prompt mark immediately before `rowId` on the shared timeline range — the
  * same marks the rail draws, so "Show earlier" and the rail page one range

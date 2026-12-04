@@ -7,6 +7,7 @@ any dependency from that environment has been imported.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -252,6 +253,27 @@ def cli_command_name(project_root: Path) -> str:
     """
     command = _payload_hermes_command(Path(project_root).resolve())
     return command.name.removesuffix(".exe") if command else "hermes"
+
+
+def own_cli_command_name() -> str:
+    """``cli_command_name`` of the install this process runs from, and ``hermes`` when its manifest
+    names a launcher that cannot be resolved: status, discovery and ensure read it, and must keep
+    matching the stable names whatever the manifest holds."""
+    from hermes_cli._startup_fast import project_root_str
+
+    try:
+        return cli_command_name(Path(project_root_str()))
+    except (RuntimeError, ValueError, OSError):
+        return "hermes"
+
+
+@functools.cache
+def cli_launcher_names() -> frozenset[str]:
+    """Lowercased file names that start THIS install's CLI: ``hermes``/``hermes.exe``, and a desktop
+    channel build's qualified launcher (``hermes-canary.exe``), which a Microsoft Store install's
+    sign-in launcher runs through its app execution alias (#154335). Read once per process."""
+    name = own_cli_command_name().lower()
+    return frozenset({"hermes", "hermes.exe", name, f"{name}.exe"})
 
 
 def base_venv(project_root: Path) -> Path:

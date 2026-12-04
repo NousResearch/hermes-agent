@@ -2013,6 +2013,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     #: getUpdates round-trip). Same ``retrying`` platform_state the runner
     #: uses for queued reconnects, so readers see "not delivering" (#101391).
     DEGRADED_STATUS_MESSAGE = "connected but not yet confirmed active; recovering in background"
+    #: ``error_code`` published with it; an adapter whose degraded state has a named cause sets one.
+    DEGRADED_STATUS_CODE: Optional[str] = None
 
     @property
     def send_path_degraded(self) -> bool:
@@ -2039,12 +2041,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _mark_degraded(self) -> None:
         """Publish ``retrying`` for a running adapter whose delivery path is unproven."""
-        self._write_runtime_status_safe(
-            "connected_degraded",
-            platform_state="retrying",
-            error_code=None,
-            error_message=self.DEGRADED_STATUS_MESSAGE,
-        )
+        self._write_runtime_status_safe("connected_degraded", platform_state="retrying",
+                                        error_code=self.DEGRADED_STATUS_CODE, error_message=self.DEGRADED_STATUS_MESSAGE)
 
     def _mark_disconnected(self) -> None:
         self._running = False

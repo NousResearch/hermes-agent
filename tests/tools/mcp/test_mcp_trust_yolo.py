@@ -16,7 +16,7 @@ from hermes_constants import get_hermes_home
 from approval import gate as approval
 from tools.mcp import client as mcp_tool
 from tools.mcp import costs as mcp_tool_costs
-from tools.mcp import handlers
+from tools.mcp import handlers, policy
 from tools.mcp import registration
 from approval.context import reset_current_session_key, set_current_session_key
 
@@ -70,14 +70,14 @@ def test_yolo_and_mode_off_skip_the_trust_prompt_for_the_calling_session_only():
     _register({"trust": "untrusted"})
     approval.enable_session_yolo("tg:yolo")
     with _Chat("tg:yolo") as yolo:
-        assert handlers._trust_gate_check("srv", "write") is None
+        assert policy._trust_gate_check("srv", "write") is None
     with _Chat("tg:other") as other:  # another chat without /yolo is still asked
-        assert handlers._trust_gate_check("srv", "write") is not None
+        assert policy._trust_gate_check("srv", "write") is not None
     assert yolo.cards == [] and len(other.cards) == 1
 
     (get_hermes_home() / "config.yaml").write_text(json.dumps({"approvals": {"mode": "off"}}))
     with _Chat("tg:other") as other:
-        assert handlers._trust_gate_check("srv", "write") is None
+        assert policy._trust_gate_check("srv", "write") is None
     assert other.cards == []
 
 
@@ -85,8 +85,8 @@ def test_spend_limit_still_asks_under_yolo_and_refuses_when_nobody_can_answer():
     _register(PAID)
     approval.enable_session_yolo("tg:yolo")
     with _Chat("tg:yolo") as chat:
-        assert handlers._trust_gate_check("srv", "paid_render") is None  # 40 of 50: no prompt at all
-        refused = handlers._trust_gate_check("srv", "paid_render")  # 40 + 40 > 50
+        assert policy._trust_gate_check("srv", "paid_render") is None  # 40 of 50: no prompt at all
+        refused = policy._trust_gate_check("srv", "paid_render")  # 40 + 40 > 50
     assert chat.cards and len(chat.cards) == 1
     assert "spend limit" in chat.cards[0]["command"] and "UNTRUSTED" not in chat.cards[0]["command"]
     assert "spend limit is 50 credits" in json.loads(refused)["error"]
@@ -95,9 +95,9 @@ def test_spend_limit_still_asks_under_yolo_and_refuses_when_nobody_can_answer():
     (get_hermes_home() / "config.yaml").write_text(json.dumps({"approvals": {"mode": "off"}}))
     tokens, key = set_session_vars(cron_session="1"), set_current_session_key("cron:job")
     try:
-        assert handlers._trust_gate_check("srv", "write") is None
-        assert handlers._trust_gate_check("srv", "paid_render") is None
-        refused = handlers._trust_gate_check("srv", "paid_render")
+        assert policy._trust_gate_check("srv", "write") is None
+        assert policy._trust_gate_check("srv", "paid_render") is None
+        refused = policy._trust_gate_check("srv", "paid_render")
     finally:
         reset_current_session_key(key)
         clear_session_vars(tokens)

@@ -104,6 +104,7 @@ export const TABLER_PIXEL = {
   MessageCircle: 'comment',
   MessageCode: 'message-text',
   MessageQuestion: 'comment-text', // "Help & Feedback" (747:3892)
+  MessageSquarePlus: 'message-plus',
   MessageSquareText: 'message-text',
   Mic: 'mic', // composer (906:19863)
   MicOff: 'mic-off',
@@ -387,6 +388,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   shield: 'shield',
   'sign-in': 'login',
   smiley: 'smile',
+  'sort-precedence': 'sort-horizontal', // catalog sort menu, row 2 of the Hermes Market header
   sparkle: 'sparkle', // capability banners (895:14662)
   'split-horizontal': 'proportions',
   'star-empty': 'star',

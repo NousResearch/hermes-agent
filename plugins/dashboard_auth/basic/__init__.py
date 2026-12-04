@@ -153,6 +153,7 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
     name = "basic"
     display_name = "Username & Password"
     supports_password = True
+    single_account = True  # one configured username
     # Used refresh tokens stay valid (stateless, no reuse detection), so the gate's replay cache
     # would only let a cached rotation outlive a logout: every replay goes to the sid check.
     refresh_reuse_detection = False

@@ -169,6 +169,7 @@ def main() -> int:
     ap.add_argument("--head-ty", type=Path, required=True)
     ap.add_argument("--base-ref", default="base")
     ap.add_argument("--head-ref", default="HEAD")
+    ap.add_argument("--note", default="", help="Optional mode note included in the summary")
     ap.add_argument(
         "--output", type=Path, help="Write summary to this file instead of stdout"
     )
@@ -189,6 +190,8 @@ def main() -> int:
 
     buf: list[str] = []
     buf.append(f"# 🔎 Lint report: `{args.head_ref}` vs `{args.base_ref}`\n")
+    if args.note:
+        buf.append(f"_{args.note}_\n")
     buf.append(_tool_report("ruff", base_ruff, head_ruff, base_ruff_avail))
     buf.append(_tool_report("ty (type checker)", base_ty, head_ty, base_ty_avail))
     buf.append(

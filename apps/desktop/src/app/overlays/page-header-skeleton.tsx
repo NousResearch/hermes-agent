@@ -41,7 +41,7 @@ export function usePageFrame(kind: PageFrameKind): PageFrame {
   const frames: Record<PageFrameKind, PageFrame> = {
     agent: { panel: t.simplifiedAgents.agents, leading: true, eyebrow: true, tabs: 'segmented', hero: 'tide' },
     agents: { title: t.profiles.title, description: copy.agentsDescription },
-    capabilities: { title: t.sidebar.nav.capabilities, tabs: true },
+    capabilities: { title: 'Hermes Market', tabs: true },
     library: { title: t.simplifiedAgents.library, description: copy.libraryDescription, tabs: true },
     messaging: { title: t.sidebar.nav.messaging, description: copy.messagingDescription },
     page: {},

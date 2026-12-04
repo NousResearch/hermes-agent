@@ -12,7 +12,7 @@ def test_self_probe_revival_runs_with_interactive_oauth_suppressed(monkeypatch, 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
     from tools.mcp import client as mcp_tool
-    from tools.mcp.oauth import _is_interactive, force_interactive_oauth
+    from tools.mcp.auth import _is_interactive, force_interactive_oauth
     from tools.mcp.client import MCPServerTask
 
     monkeypatch.setattr(mcp_tool, "_MAX_INITIAL_CONNECT_RETRIES", 0)

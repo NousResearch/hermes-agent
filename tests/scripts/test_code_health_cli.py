@@ -7,6 +7,8 @@ they would in a clone, against tiny trees that keep every check fast.
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -24,17 +26,24 @@ from scripts.code_health import cli
 from scripts.code_health.config import ENFORCEMENT
 
 REPO = Path(__file__).resolve().parents[2]
-_GUARD_SCRIPTS = (
-    "scripts/check-windows-footguns.py", "scripts/check_bash_shebangs.py",
-    "scripts/check_no_tmp_literals.py", "scripts/check_detached_spawns.py", "scripts/install_root_lint.py",
-    "scripts/check_config_yaml_writers.py", "scripts/check_config_yaml_readers.py",
-    "scripts/check_profile_create_entry.py", "scripts/ci/check_os_marker_fakes.py", "scripts/check-case-collisions.py",
-    "scripts/ci/check_lazy_deps_imports.py", "scripts/ci/check_profile_archive_boundary.py",
-    "scripts/ci/check_agents_md_size.py", "scripts/ci/check_blob_size.py", "scripts/ci/check_line_endings.py",
-    "scripts/check_desktop_design_tokens.py",
-    "scripts/ci/check_dockerfile_downloads.py", "scripts/check_tool_discovery.py",
-    "scripts/check_packaged_imports.py", "scripts/ci/check_backend_imports.py",
-)
+
+
+def _load_guard_scripts() -> tuple[str, ...]:
+    loader = importlib.machinery.SourceFileLoader("_scripts_check_mod", str(REPO / "scripts/check"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = mod
+    try:
+        loader.exec_module(mod)
+    finally:
+        sys.modules.pop(loader.name, None)
+    scripts = {argv[0] for argv in (*mod._GUARDS.values(), *mod._DIFF_GUARDS.values())}
+    scripts.discard("scripts/move/generate_shims.py")
+    return tuple(sorted(scripts))
+
+
+_GUARD_SCRIPTS = _load_guard_scripts()
 _SUPPORT = ("scripts/ci/profile_scope_patterns.json", "scripts/install_root_lint_baseline.json", "agent/subdirectory_hints.py",
             *_GUARD_SCRIPTS)
 # The config guards fail when a tree they scan is missing, so the fixture carries an empty stand-in.
@@ -476,3 +485,171 @@ def test_tooling_failure_exits_2_without_a_traceback(tmp_path, monkeypatch, caps
     assert cli.main(["--base", base, "--head", "HEAD"]) == 2
     err = capsys.readouterr().err
     assert err.startswith("code health:") and "npm" in err
+
+
+# --- single-process concurrent guard runner ---------------------------------------------------
+
+
+def test_single_process_guard_runner_reports_every_failing_guard_and_gha_annotations(tmp_path):
+    repo = _engine_repo(tmp_path)
+    _write(repo, {
+        "unshipped_pkg/__init__.py": "VALUE = 1\n",
+        "agent/bad_guards.py": (
+            "import os\n"
+            "import yaml\n"
+            "import unshipped_pkg\n"
+            "def f(config_path):\n"
+            "    os.kill(1, 0)\n"
+            "    yaml.safe_dump(config_path, {})\n"
+        ),
+    })
+    _git(repo, "add", "unshipped_pkg/__init__.py", "agent/bad_guards.py")
+    env = {**_env(), "GITHUB_ACTIONS": "true"}
+    proc = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only",
+               "footguns,config-writers,packaged-imports", env=env)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "FAILED: footguns, config-writers, packaged-imports" in proc.stdout, proc.stdout
+    assert "::group::footguns (failed)" in proc.stdout
+    assert "[os.kill(pid, 0)]" in proc.stdout
+    assert "::error title=scripts/check (footguns)::" in proc.stdout
+    assert "PyYAML dump of a config path" in proc.stdout
+    assert "unshipped_pkg" in proc.stdout
+
+
+def test_single_process_guard_runner_passes_clean_repo_with_gha_groups(tmp_path):
+    repo = _engine_repo(tmp_path)
+    env = {**_env(), "GITHUB_ACTIONS": "true"}
+    proc = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only",
+               "footguns,detached-spawns,config-writers,config-readers,packaged-imports", env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "5 checks, ok" in proc.stdout
+    assert "::group::footguns (ok)" in proc.stdout
+    assert "::error" not in proc.stdout
+
+
+def test_single_process_guard_runner_isolates_crashing_guard_from_siblings(tmp_path):
+    repo = _engine_repo(tmp_path)
+    _write(repo, {
+        "scripts/install_root_lint_baseline.json": "{not valid json",
+        "agent/bad_footgun.py": "import os\nos.kill(1, 0)\n",
+    })
+    _git(repo, "add", "scripts/install_root_lint_baseline.json", "agent/bad_footgun.py")
+    proc = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only", "footguns,install-root")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "FAILED: footguns, install-root" in proc.stdout, proc.stdout
+    assert "[os.kill(pid, 0)]" in proc.stdout
+    assert "JSONDecodeError" in proc.stdout
+
+
+def test_single_process_guard_runner_fails_closed_on_missing_or_unparseable_source(tmp_path):
+    repo = _engine_repo(tmp_path)
+    _write(repo, {
+        "unshipped_pkg/__init__.py": "VALUE = 1\n",
+        "agent/tracked_missing.py": "import os\n",
+    })
+    _git(repo, "add", "unshipped_pkg/__init__.py", "agent/tracked_missing.py")
+    # Remove the tracked file from disk without staging deletion: packaged-imports must fail closed.
+    (repo / "agent/tracked_missing.py").unlink()
+    proc = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only", "packaged-imports,footguns")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "FAILED: packaged-imports" in proc.stdout, proc.stdout
+    assert "FileNotFoundError" in proc.stdout
+
+    # Restore valid file and plant syntax errors that pass each fail-closed guard's prefilter.
+    _write(repo, {
+        "agent/tracked_missing.py": "import unshipped_pkg\ndef broken(:\n",
+        "agent/broken_sys_path.py": "import sys\n(sys).path.insert(0, '/x'\n",
+    })
+    _git(repo, "add", "agent/tracked_missing.py", "agent/broken_sys_path.py")
+    proc2 = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only", "packaged-imports,install-root")
+    assert proc2.returncode == 1, proc2.stdout + proc2.stderr
+    assert "FAILED: install-root, packaged-imports" in proc2.stdout or (
+        "FAILED: packaged-imports, install-root" in proc2.stdout
+    ), proc2.stdout
+    assert "SyntaxError" in proc2.stdout
+
+
+def test_single_process_guards_preserve_strict_parse_nfkc_unicode_and_preload_isolation(tmp_path):
+    """Covers NFKC identifier normalization, strict SyntaxError without prefilter substrings,
+    Unicode re.IGNORECASE matching in footguns, and per-guard isolation when git index is unreadable."""
+    repo = _engine_repo(tmp_path)
+    _write(repo, {
+        "unshipped_pkg/__init__.py": "VALUE = 1\n",
+        # Fullwidth Unicode identifiers NFKC-normalize in AST to safe_dump and unshipped_pkg;
+        # U+017F 'ſ' matches 's' under re.IGNORECASE even though 'ſ'.lower() != 's'.
+        "agent/unicode_cases.py": (
+            "import yaml\n"
+            "import \uff55\uff4e\uff53\uff48\uff49\uff50\uff50\uff45\uff44_pkg\n"
+            "def f(config_path):\n"
+            "    yaml.\uff53\uff41\uff46\uff45_\uff44\uff55\uff4d\uff50(config_path, {})\n"
+            "    open(config_path, 'w', encoding='utf-8-\u017fig')\n"
+        ),
+        # Malformed file with none of the prefilter substrings must still fail strict AST guards.
+        "agent/broken_no_keywords.py": "def broken(:\n",
+    })
+    _git(repo, "add", "unshipped_pkg/__init__.py", "agent/unicode_cases.py", "agent/broken_no_keywords.py")
+
+    proc = _sh(
+        repo, sys.executable, str(repo / "scripts/check"), "--only",
+        "footguns,config-writers,install-root,packaged-imports",
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    for guard in ("footguns", "config-writers", "install-root", "packaged-imports"):
+        assert guard in proc.stdout.split("FAILED:")[1], proc.stdout
+    assert "write with encoding='utf-8-sig'" in proc.stdout, proc.stdout
+    assert "PyYAML dump of a config path" in proc.stdout, proc.stdout
+    assert "SyntaxError" in proc.stdout, proc.stdout
+
+    # Remove the syntax error and verify packaged-imports reports the NFKC-normalized unshipped import.
+    _git(repo, "rm", "-f", "-q", "agent/broken_no_keywords.py")
+    proc_nfkc = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only", "packaged-imports")
+    assert proc_nfkc.returncode == 1 and "unshipped_pkg" in proc_nfkc.stdout, proc_nfkc.stdout
+
+    # Corrupt .git/index so shared preload's `git ls-files` fails: footguns must still report its finding
+    # while git-dependent packaged-imports fails inside its own guard boundary.
+    (repo / ".git" / "index").write_bytes(b"corrupt-index-bytes")
+    proc_corrupt = _sh(repo, sys.executable, str(repo / "scripts/check"), "--only", "footguns,packaged-imports")
+    assert proc_corrupt.returncode == 1, proc_corrupt.stdout + proc_corrupt.stderr
+    assert "footguns" in proc_corrupt.stdout.split("FAILED:")[1], proc_corrupt.stdout
+    assert "packaged-imports" in proc_corrupt.stdout.split("FAILED:")[1], proc_corrupt.stdout
+    assert "write with encoding='utf-8-sig'" in proc_corrupt.stdout, proc_corrupt.stdout
+
+
+def test_sequential_guard_runner_enforces_timeout_and_restores_gc(tmp_path, monkeypatch):
+    """Sequential fallback must enforce the guard timeout budget and restore GC state on exit."""
+    import gc
+    import threading
+    import time
+
+    from scripts.code_health import guard_runner
+
+    release = threading.Event()
+    started = threading.Event()
+
+    def _hanging_guard(_root, _index):
+        started.set()
+        release.wait(10.0)
+        return 0, "done"
+
+    def _fast_guard(_root, _index):
+        return 0, "ok"
+
+    monkeypatch.setattr(guard_runner, "_can_fork_parallel", lambda _count: False)
+    monkeypatch.setattr(guard_runner, "_GUARD_TIMEOUT_S", 0.2)
+    monkeypatch.setitem(guard_runner.IN_PROCESS_GUARDS, "_test_hang", _hanging_guard)
+    monkeypatch.setitem(guard_runner.IN_PROCESS_GUARDS, "_test_after", _fast_guard)
+
+    gc_before = gc.isenabled()
+    try:
+        t0 = time.monotonic()
+        results = guard_runner.run_guards(["_test_hang", "_test_after"], tmp_path)
+        elapsed = time.monotonic() - t0
+        assert started.is_set()
+        assert elapsed < 2.0, f"sequential runner hung for {elapsed:.2f}s"
+        assert results["_test_hang"][0] == 1
+        assert "timed out" in results["_test_hang"][1]
+        assert results["_test_after"][0] == 1
+        assert "timed out" in results["_test_after"][1]
+        assert gc.isenabled() == gc_before
+    finally:
+        release.set()

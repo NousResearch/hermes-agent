@@ -175,7 +175,7 @@
   --portal-badge-error-fill: var(--portal-raw-badge-red);
   --portal-badge-error-ink: var(--portal-raw-pure-white);
   --portal-badge-warn-fill: var(--portal-raw-badge-amber-deep);
-  --portal-badge-warn-ink: var(--portal-raw-badge-amber-ink);
+  --portal-badge-warn-ink: var(--portal-status-attention);
   --portal-badge-neutral-fill: var(--portal-raw-badge-neutral-strong);
   --portal-badge-neutral-ink: var(--portal-raw-badge-neutral-ink);
   --portal-badge-waiting-fill: var(--portal-badge-warn-fill);
@@ -348,6 +348,9 @@
   --portal-rail-fill-hover: var(--portal-raw-ink-7);
   --portal-rail-fill-selected: var(--portal-raw-ink-10);
   --portal-rail-ink: var(--portal-raw-ink-60);
+  /* Counts need AA on the light canvas and on the 10% selected fill (HADESK-326): 63% clears 4.5:1
+     on both; dark keeps the 60% default. */
+  --portal-nav-count-ink: color-mix(in srgb, var(--ui-base) 63%, transparent);
   /* Light's band tiles are white .20 on #f2f2f2 (16292:25930), the glyph black .80 at .6. */
   --portal-surface-chrome: color-mix(in srgb, var(--portal-raw-pure-white) 20%, transparent);
   --portal-surface-chrome-hover: var(--portal-raw-ink-5);
@@ -366,7 +369,6 @@
   --portal-badge-error-fill: var(--portal-raw-badge-red-tint);
   --portal-badge-error-ink: var(--portal-raw-badge-red);
   --portal-badge-warn-fill: var(--portal-raw-badge-amber-tint);
-  --portal-badge-warn-ink: var(--portal-raw-badge-amber);
   --portal-badge-neutral-fill: var(--portal-raw-badge-neutral-tint);
   --portal-badge-neutral-ink: var(--portal-raw-badge-neutral-ink-strong);
   --portal-composer-fill: color-mix(in srgb, var(--portal-raw-pure-white) 98%, var(--ui-chat-surface-background));

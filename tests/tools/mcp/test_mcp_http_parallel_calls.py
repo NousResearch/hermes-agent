@@ -33,6 +33,7 @@ class _HttpPair:
         self.pair = asyncio.Event()
         self.release = asyncio.Event()
         self.hold = False
+        self.pair_wait = 2.0
         self.loop = None
         server = MCPServer("parallel-probe")
 
@@ -48,7 +49,7 @@ class _HttpPair:
                     await self.release.wait()
                 else:
                     try:
-                        await asyncio.wait_for(self.pair.wait(), 2)
+                        await asyncio.wait_for(self.pair.wait(), self.pair_wait)
                     except TimeoutError:
                         pass  # serial controls must also finish successfully
                 await ctx.report_progress(1, 1, label)
@@ -85,7 +86,7 @@ class _HttpPair:
 @pytest.fixture
 def connected(request):
     from tools.mcp import client as core
-    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     from tools.registry import registry
 
     transport = getattr(request, "param", "http")
@@ -94,7 +95,7 @@ def connected(request):
 
     def connect(*, opt_in=True, elicitation=False, sampling=False, tool_search="auto"):
         cfg = {"url": http.url, "elicitation": {"enabled": elicitation},
-               "sampling": {"enabled": sampling}, "keepalive_interval": 0}
+               "sampling": {"enabled": sampling}, "keepalive_interval": 0, "skip_preflight": True}
         if transport == "sse":
             cfg["transport"] = "sse"
         if opt_in is not None:
@@ -105,7 +106,7 @@ def connected(request):
         from tools.mcp.discovery import discover_mcp_tools
         names = discover_mcp_tools()
         assert "mcp__parallel_probe__probe" in names, names
-        from tools.mcp.scope import _resolve_server_key
+        from tools.mcp.state import _resolve_server_key
         return core._servers[_resolve_server_key("parallel-probe")], lambda args: registry.dispatch("mcp__parallel_probe__probe", args)
 
     yield http, connect
@@ -139,6 +140,7 @@ def test_opted_in_streamable_http_calls_overlap_on_server(connected):
 ])
 def test_serial_controls_preserve_results(connected, options):
     http, connect = connected
+    http.pair_wait = 0.25  # serial control: peak == 1 cannot flake from runner delay
     server, handler = connect(**options)
     assert _pair(handler) == [{"result": "answer:a"}, {"result": "answer:b"}]
     assert http.peak == 1
@@ -180,6 +182,7 @@ def test_agent_batch_reaches_same_server_in_parallel(connected, bridge):
 @pytest.mark.parametrize("connected", ["sse", "fallback"], indirect=True)
 def test_legacy_sse_remains_serial(connected):
     http, connect = connected
+    http.pair_wait = 0.25  # serial control: peak == 1 cannot flake from runner delay
     server, handler = connect()
     assert _pair(handler) == [{"result": "answer:a"}, {"result": "answer:b"}]
     assert http.peak == 1
@@ -190,7 +193,7 @@ def test_legacy_sse_remains_serial(connected):
 def test_adopted_connection_uses_callers_parallel_policy(connected, tmp_path, monkeypatch, owner_parallel):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from tools.mcp import client as core
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.state import _resolve_server_key
 
     http, connect = connected
     monkeypatch.setattr("agent.secret_scope._MULTIPLEX_ACTIVE", True)
@@ -212,10 +215,12 @@ def test_adopted_connection_uses_callers_parallel_policy(connected, tmp_path, mo
         adopted, handler = connect(opt_in=not owner_parallel)
         assert adopted is owner
         assert _resolve_server_key("parallel-probe") == owner_key
+        http.pair_wait = 0.25 if owner_parallel else 2.0
         assert _pair(handler) == [{"result": "answer:a"}, {"result": "answer:b"}]
         assert http.peak == (1 if owner_parallel else 2)
     with profile("owner"):
         http.peak = 0
+        http.pair_wait = 2.0 if owner_parallel else 0.25
         assert _pair(handler) == [{"result": "answer:a"}, {"result": "answer:b"}]
         assert http.peak == (2 if owner_parallel else 1)
     assert len(core._servers) == 1
@@ -242,6 +247,7 @@ def test_serial_elicitation_keeps_each_callers_context_and_callback(connected, m
     from tools import terminal_tool
 
     http, connect = connected
+    http.pair_wait = 0.25  # serial control: peak == 1 cannot flake from runner delay
     server, handler = connect(elicitation=True)
     marker = contextvars.ContextVar("caller-marker")
     seen = []
@@ -278,7 +284,7 @@ def test_serial_elicitation_keeps_each_callers_context_and_callback(connected, m
 @pytest.mark.parametrize("event", ["reconnect", "shutdown"])
 def test_lifecycle_settles_all_overlapping_http_calls(connected, event):
     from tools.mcp import client as core
-    from tools.mcp.loop import _run_on_mcp_loop
+    from tools.mcp.runtime import _run_on_mcp_loop
 
     http, connect = connected
     server, handler = connect()
@@ -305,6 +311,52 @@ def test_lifecycle_settles_all_overlapping_http_calls(connected, event):
         http.hold = False
         assert json.loads(handler({"label": "after"})) == {"result": "answer:after"}
     assert core._mcp_loop.is_running()
+
+
+def test_a_call_during_reconnect_teardown_waits_for_the_fresh_session(connected, monkeypatch):
+    """The closing session's transport exit can take seconds; a call arriving meanwhile must not be
+    dispatched on it, but wait for the session the reconnect publishes."""
+    from tools.mcp import client as core
+    from tools.mcp import runtime as mcp_loop
+
+    _, connect = connected
+    assert core._ensure_mcp_sdk()
+    tearing_down, release, held = threading.Event(), threading.Event(), [None]
+
+    class _HeldTeardown(core.ClientSession):
+        async def __aexit__(self, *exc):
+            out = await super().__aexit__(*exc)
+            if self is held[0]:
+                tearing_down.set()
+                await asyncio.to_thread(release.wait, 15)
+            return out
+
+    monkeypatch.setattr(core, "ClientSession", _HeldTeardown)
+    server, handler = connect()
+    closing = held[0] = server.session
+    parked = threading.Event()
+    real_wait = mcp_loop._wait_for_server_session_ready
+
+    def wait_ready(srv, **kwargs):
+        parked.set()
+        return real_wait(srv, **kwargs)
+
+    monkeypatch.setattr(mcp_loop, "_wait_for_server_session_ready", wait_ready)
+
+    async def reconnect():
+        server._reconnect_event.set()
+
+    mcp_loop._run_on_mcp_loop(reconnect)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            assert tearing_down.wait(10), "reconnect teardown never started"
+            future = pool.submit(handler, {"label": "after"})
+            wait_until(lambda: parked.is_set() or future.done(), timeout=10,
+                       what="the call to wait for a session or finish")
+        finally:
+            release.set()
+        assert json.loads(future.result(15)) == {"result": "answer:after"}
+    assert server.session is not closing
 
 
 def test_overlapping_timeout_cleans_up_every_call(connected):
@@ -352,7 +404,7 @@ server.run("stdio")
 
 def test_opted_in_stdio_keeps_the_single_stream_serial(tmp_path):
     from tools.mcp.discovery import discover_mcp_tools
-    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     from tools.registry import registry
 
     script = tmp_path / "serial_probe.py"

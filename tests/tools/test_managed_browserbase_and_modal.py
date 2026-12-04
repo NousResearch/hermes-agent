@@ -57,13 +57,15 @@ def _restore_tool_and_agent_modules():
         or name.startswith("terminal_backends.")
         or name == "agent"
         or name.startswith("agent.")
+        or name == "plugins"
+        or name.startswith("plugins.")
         or name.startswith("browser.")
         or name.startswith("approval.")
     }
     try:
         yield
     finally:
-        _reset_modules(("tools", "terminal_backends", "agent", "browser.", "approval."))
+        _reset_modules(("tools", "terminal_backends", "agent", "plugins", "browser.", "approval."))
         sys.modules.update(original_modules)
 
 

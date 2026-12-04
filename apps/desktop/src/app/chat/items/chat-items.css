@@ -4,9 +4,12 @@
 .chat-items-pane {
   display: flex;
   height: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 0;
   flex-direction: column;
   gap: 0.75rem;
+  overflow-x: hidden;
   padding: 1.25rem 1.25rem 0;
   color: var(--portal-text-primary);
 }
@@ -50,7 +53,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
-  font-weight: var(--portal-weight-regular);
+  font-weight: var(--portal-weight-display);
 }
 
 .chat-items-body {
@@ -182,6 +185,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-display);
 }
 
 .chat-items-trailing {

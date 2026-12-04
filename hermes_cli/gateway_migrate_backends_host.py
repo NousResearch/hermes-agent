@@ -887,22 +887,23 @@ class SystemHost:
             self._require(_systemctl("user", ["start", rec["unit"]], timeout=90), f"start {rec['unit']}")
 
     def stray_gateway(self, pid: int) -> dict:
-        """``{"pid", "start_time", "idle_exit", "chats", "unit"}`` for this home's gateway *pid* running outside its
-        service. ``idle_exit``: it was started to end itself once idle (a chat client's own start,
+        """``{"pid", "start_time", "idle_exit", "chats", "unit", "parent"}`` for this home's gateway *pid* running
+        outside its service. ``idle_exit``: it was started to end itself once idle (a chat client's own start,
         ``gateway_runtime_start.spawn_unmanaged_gateway``); ``chats``: the active agents its runtime record
-        names, None when that record is not this process's; ``unit``: the systemd service whose cgroup it is in."""
+        names, None when that record is not this process's; ``unit``: the systemd service whose cgroup it is in;
+        ``parent``: the pid of the process that started it while that process lives, None when unreadable."""
         import psutil
         from gateway.status import parse_active_agents, read_runtime_status
-        try:
-            argv = psutil.Process(pid).cmdline()
-        except (psutil.Error, OSError):
-            argv = []
+        argv, parent = [], None
+        with contextlib.suppress(psutil.Error, OSError):
+            process = psutil.Process(pid)
+            argv, parent = process.cmdline(), process.ppid()
         from hermes_cli.update_cmd_posix_pause import _pid_cgroup
         record = read_runtime_status(self.home / "gateway_state.json") or {}
         chats = parse_active_agents(record.get("active_agents")) if record.get("pid") == pid else None
         units = [part for part in (_pid_cgroup(pid) or "").split("/") if part.endswith(".service")]
         return {"pid": pid, "start_time": self.start_time(pid), "idle_exit": "--idle-exit" in argv, "chats": chats,
-                "unit": units[-1] if units else None}
+                "unit": units[-1] if units else None, "parent": parent}
 
     def stop_stray_gateway(self) -> Optional[int]:
         """Stop this home's gateway when it runs outside its service (``gateway.stop_profile_gateway``: a planned

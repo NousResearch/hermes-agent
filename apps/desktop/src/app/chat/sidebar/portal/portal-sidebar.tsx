@@ -58,7 +58,7 @@ import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
 import { sessionRowKey } from '../simplified-session-identity'
 import { SimplifiedSessionList } from '../simplified-session-list'
 import { useAgentSidebar } from '../use-agent-sidebar'
-import { agentKey, agentOwner } from '../use-simplified-agents'
+import { agentKey, agentOwner, sessionAgentLabeler } from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
 import { arrangeAgentChats } from './agent-chat-order'
@@ -498,6 +498,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
   const chatOrder = useStore($portalAgentChatOrder)
   const compactDensity = useStore($portalDensity) === 'compact'
+  const pinnedAgentLabel = useMemo(() => sessionAgentLabeler(agents.agents, agents.owner), [agents])
   // Session-only stepped expansion (+10 per click) so one lookup never permanently blows up the sidebar.
   const [extraChatsByAgent, setExtraChatsByAgent] = useState<Record<string, number>>({})
   const allProjects = useStore($portalAgentProjects)
@@ -703,6 +704,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           {pinned.length > 0 ? (
             <SimplifiedPinnedSessions
               {...shared}
+              agentLabel={pinnedAgentLabel}
               onReorder={
                 ordering === 'updated' || ordering === 'manual'
                   ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row)))
@@ -901,6 +903,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               keybindActionId: 'session.new'
             })
           }}
+          onSplit={props.onNewSessionSplit}
           sessions={all}
         />
         <SidebarStorageCorruptNotice />

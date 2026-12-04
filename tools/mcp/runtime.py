@@ -11,7 +11,7 @@ import os
 import signal as _signal
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -440,7 +440,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
         if not wildcard:
             for key in selected:
                 for adopter in _store.tool_scopes.get(key, ()):
-                    if adopter != scope:
+                    if adopter is not None and adopter != scope:
                         _store.orphaned_adopters.setdefault(adopter, set()).add(_key_name(key))
 
     def clear_selected_status():
@@ -787,7 +787,7 @@ def live_mcp_servers_in_scope(names: Iterable[str], scope: Optional[str]) -> lis
 
 
 @contextmanager
-def capture_connected_servers(sink: list[Any]) -> Iterator[None]:
+def capture_connected_servers(sink: list[Any]) -> Generator[None, None, None]:
     token = _models._connect_server_claim.set(sink.append)
     try:
         yield

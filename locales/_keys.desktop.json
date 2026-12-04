@@ -4345,6 +4345,7 @@
     "settings.plugins.installModal.reviewRepository",
     "settings.plugins.installModal.reviewedByNous",
     "settings.plugins.installModal.reviewedPin",
+    "settings.plugins.installModal.runInBackground",
     "settings.plugins.installModal.securityIntro",
     "settings.plugins.installModal.selectComponent",
     "settings.plugins.installModal.serverNotConnected",

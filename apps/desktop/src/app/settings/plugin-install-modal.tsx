@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
@@ -44,11 +44,17 @@ import { usePluginProbe } from './use-plugin-probe'
 
 const CAPTION = 'text-[length:var(--conversation-caption-font-size)]'
 
-/** Close the dialog and land on the inventory (Capabilities → Plugins), unless the caller keeps the user in place. */
-function finishInstall(request: PluginInstallRequest, navigate: (to: string) => void): void {
+/** Close the dialog and land on the inventory (Capabilities → Plugins), unless the caller keeps the user in place
+ *  or the user sent the install to the background and went on with something else. A request another pick
+ *  replaced since is not this install's to close. */
+function finishInstall(request: PluginInstallRequest, navigate: (to: string) => void, background: boolean): void {
+  if ($pluginInstallRequest.get()?.repo !== request.repo) {
+    return
+  }
+
   closePluginInstallRequest()
 
-  if (!request.stayAfterInstall) {
+  if (!request.stayAfterInstall && !background) {
     navigate('/capabilities?tab=plugins')
   }
 }
@@ -163,26 +169,43 @@ export function PluginInstallModal() {
   const m = t.settings.plugins.installModal
   const navigate = useNavigate()
   const onSettings = useLocation().pathname.startsWith(SETTINGS_ROUTE)
-  // Lifted so the dialog cannot be dismissed mid-install.
-  const [installing, setInstalling] = useState(false)
+  // Lifted so a running install, sent to the background, never sends the user off Settings. Held per
+  // repository: a pick opened while another install runs in the background starts idle.
+  const [installingRepo, setInstallingRepo] = useState<null | string>(null)
 
   useEffect(() => {
-    if (request && onSettings) {
+    if (request && onSettings && installingRepo === null) {
       navigate(NEW_CHAT_ROUTE)
     }
-  }, [request, onSettings, navigate])
+  }, [request, onSettings, installingRepo, navigate])
+
+  // The install view owns its dialog: it stays mounted (and its install keeps running) while the dialog is
+  // hidden in the background.
+  if (request?.repo) {
+    const repo = request.repo
+
+    return (
+      <InstallView
+        installing={installingRepo === repo}
+        key={repo}
+        onInstallingChange={running => setInstallingRepo(held => (running ? repo : held === repo ? null : held))}
+        request={request}
+        shown={!onSettings}
+      />
+    )
+  }
 
   return (
     <Dialog
       onOpenChange={next => {
-        if (!next && !installing) {
+        if (!next) {
           closePluginInstallRequest()
         }
       }}
       open={request !== null && !onSettings}
     >
-      <DialogContent className="max-w-lg" onOpenAutoFocus={request?.repo ? preventCloseButtonAutoFocus : undefined}>
-        {request && !request.repo && (
+      <DialogContent className="max-w-lg">
+        {request && (
           <>
             <DialogHeader>
               <DialogTitle>{m.title}</DialogTitle>
@@ -190,14 +213,6 @@ export function PluginInstallModal() {
             </DialogHeader>
             <RepositoryEntry request={request} />
           </>
-        )}
-        {request?.repo && (
-          <InstallView
-            installing={installing}
-            key={request.repo}
-            onInstallingChange={setInstalling}
-            request={request}
-          />
         )}
       </DialogContent>
     </Dialog>
@@ -279,18 +294,22 @@ interface InstallFooterProps {
   confirmUnreviewed: boolean
   failed: boolean
   installing: boolean
+  /** Hide the dialog while the install keeps running. */
+  onBackground: () => void
   onInstall: () => void
   onInstallAnyway: () => void
   onRetry: () => void
   retryable: boolean
 }
 
-/** Cancel, then Install (one loader while it runs) or, after a failure, Retry — unless retrying cannot help. */
+/** Cancel, then Install (one loader while it runs, beside "Run in background") or, after a failure, Retry —
+ *  unless retrying cannot help. */
 function InstallFooter({
   canInstall,
   confirmUnreviewed,
   failed,
   installing,
+  onBackground,
   onInstall,
   onInstallAnyway,
   onRetry,
@@ -304,6 +323,11 @@ function InstallFooter({
       <Button disabled={installing} onClick={closePluginInstallRequest} variant="outline">
         {t.common.cancel}
       </Button>
+      {installing && (
+        <Button onClick={onBackground} variant="outline">
+          {m.runInBackground}
+        </Button>
+      )}
       {confirmUnreviewed && !installing ? (
         <Button onClick={onInstallAnyway}>{m.installAnyway}</Button>
       ) : failed ? (
@@ -430,13 +454,30 @@ interface InstallViewProps {
   request: PluginInstallRequest
   installing: boolean
   onInstallingChange: (installing: boolean) => void
+  /** False on Settings, where the dialog does not open. */
+  shown: boolean
 }
 
-function InstallView({ request, installing, onInstallingChange }: InstallViewProps) {
+/** A running install the user sent to the background: the dialog hides, the install keeps going, and its
+ *  toasts report it. An outcome that needs the user (a failure, a source that moved) brings the dialog back. */
+function useBackgroundInstall() {
+  const [background, setBackground] = useState(false)
+  const backgroundRef = useRef(false)
+
+  const setBoth = useCallback((next: boolean) => {
+    backgroundRef.current = next
+    setBackground(next)
+  }, [])
+
+  return { background, backgroundRef, setBackground: setBoth }
+}
+
+function InstallView({ request, installing, onInstallingChange, shown }: InstallViewProps) {
   const { t } = useI18n()
   const m = t.settings.plugins.installModal
   const { requestGateway } = useGatewayRequest()
   const navigate = useNavigate()
+  const { background, backgroundRef, setBackground } = useBackgroundInstall()
   const remote = useStore($connection)?.mode === 'remote'
   const activeProfile = useStore($activeGatewayProfile)
   const profiles = useStore($profiles)
@@ -523,7 +564,7 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
       )
 
       const settle: Record<InstallOutcome['status'], () => void> = {
-        done: () => finishInstall(request, navigate),
+        done: () => finishInstall(request, navigate, backgroundRef.current),
         uncertain: () => setInstallUncertain(true),
         // Never resend the commit the source left: drop that inspection and read the source again, so
         // Install waits on the new commit being on screen.
@@ -555,6 +596,8 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
       settle[outcome.status]()
     } finally {
       onInstallingChange(false)
+      // Anything but a finished install (which closed the dialog) needs the user: show it again.
+      setBackground(false)
     }
   }
 
@@ -578,57 +621,70 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
   })
 
   return (
-    <>
-      <InstallHeader line={line} probe={probe} request={request} />
+    <Dialog
+      onOpenChange={next => {
+        // Closing a running install sends it to the background (Cancel stays off: it cannot be stopped).
+        if (!next && installing) {
+          setBackground(true)
+        } else if (!next) {
+          closePluginInstallRequest()
+        }
+      }}
+      open={shown && !background}
+    >
+      <DialogContent className="max-w-lg" onOpenAutoFocus={preventCloseButtonAutoFocus}>
+        <InstallHeader line={line} probe={probe} request={request} />
 
-      <div className="space-y-3">
-        <ProbeWarnings copy={m} probe={probe} />
+        <div className="space-y-3">
+          <ProbeWarnings copy={m} probe={probe} />
 
-        <Disclosure label={m.advanced} onToggle={() => setAdvancedOpen(open => !open)} open={advancedOpen}>
-          <PluginInstallDetails
-            busy={installing}
+          <Disclosure label={m.advanced} onToggle={() => setAdvancedOpen(open => !open)} open={advancedOpen}>
+            <PluginInstallDetails
+              busy={installing}
+              copy={m}
+              force={force}
+              offerForce={Boolean(partial || installFailure?.canForce)}
+              onForceChange={setForce}
+              pin={{ value: pinRef, invalid: pinInvalid, onChange: setPinRef }}
+              probe={probe}
+              profile={{
+                value: targetProfile,
+                label: targetLabel,
+                options: targetInfo ? profiles : [...profiles, { name: targetProfile }],
+                onChange: setTargetProfile
+              }}
+              remote={remote}
+              request={request}
+            />
+          </Disclosure>
+
+          {failure && (
+            <p className={cn(CAPTION, 'text-destructive')} role="alert">
+              {failure}
+            </p>
+          )}
+          <SourceMovedNotice copy={m} failure={failure} probe={probe} request={request} shown={sourceMoved} />
+          <InstallNotices
+            confirmUnreviewed={confirmUnreviewed}
             copy={m}
-            force={force}
-            offerForce={Boolean(partial || installFailure?.canForce)}
-            onForceChange={setForce}
-            pin={{ value: pinRef, invalid: pinInvalid, onChange: setPinRef }}
-            probe={probe}
-            profile={{
-              value: targetProfile,
-              label: targetLabel,
-              options: targetInfo ? profiles : [...profiles, { name: targetProfile }],
-              onChange: setTargetProfile
-            }}
-            remote={remote}
-            request={request}
+            failure={failure}
+            partial={partial}
+            uncertain={installUncertain}
           />
-        </Disclosure>
+        </div>
 
-        {failure && (
-          <p className={cn(CAPTION, 'text-destructive')} role="alert">
-            {failure}
-          </p>
-        )}
-        <SourceMovedNotice copy={m} failure={failure} probe={probe} request={request} shown={sourceMoved} />
-        <InstallNotices
+        <InstallFooter
+          canInstall={canInstall}
           confirmUnreviewed={confirmUnreviewed}
-          copy={m}
-          failure={failure}
-          partial={partial}
-          uncertain={installUncertain}
+          failed={Boolean(failure)}
+          installing={installing}
+          onBackground={() => setBackground(true)}
+          onInstall={() => void install()}
+          onInstallAnyway={() => void install(true)}
+          onRetry={retry}
+          retryable={retryable}
         />
-      </div>
-
-      <InstallFooter
-        canInstall={canInstall}
-        confirmUnreviewed={confirmUnreviewed}
-        failed={Boolean(failure)}
-        installing={installing}
-        onInstall={() => void install()}
-        onInstallAnyway={() => void install(true)}
-        onRetry={retry}
-        retryable={retryable}
-      />
-    </>
+      </DialogContent>
+    </Dialog>
   )
 }

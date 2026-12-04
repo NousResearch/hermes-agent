@@ -624,7 +624,7 @@ _NON_TOOL_CALLING_PATTERNS = [
 
 # cachePoint allowlist — inverted policy vs tools: unknown models get NO cache markers (they reject
 # cachePoint). Claude only reaches build_converse_kwargs under bearer auth.
-_CACHE_POINT_PATTERNS = ["anthropic.claude", "amazon.nova"]
+_CACHE_POINT_PATTERNS = ["anthropic.claude", "amazon.nova", "amazon.ergo"]
 
 
 def _model_supports_tool_use(model_id: str) -> bool:
@@ -1414,25 +1414,54 @@ def claude_output_ceiling(model: str) -> Optional[int]:
     return _get_anthropic_max_output(model) if "claude" in (model or "").lower() else None
 
 
+# Converse output budgets for non-Claude models whose card states one, as (floor, ceiling). Bedrock's own
+# default is 4096, and a model that always reasons spends that on reasoning alone: Ergo-1.0 answered a hard
+# prompt with reasoningContent only and stopReason=max_tokens at both 4096 and 8192 (us-east-1, 2026-12-04).
+# Card: "Set an output limit of at least 8,192 tokens", "Max output tokens: 128K tokens (131,072)".
+# https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0-coding-tools.html
+_BEDROCK_OUTPUT_BUDGETS: dict[str, tuple[int, int]] = {"amazon.ergo-1": (8_192, 131_072)}
+
+
+def bedrock_output_budget(model: str) -> Optional[tuple[int, int]]:
+    """Card-stated ``(floor, ceiling)`` output budget for a Converse model id, else None."""
+    if _APPLICATION_PROFILE_ARN_RE.search(model or ""):
+        model = _inference_profile_model_cache.get(model, model)  # cache only: never a control-plane call
+    lowered = (model or "").lower()
+    matches = [key for key in _BEDROCK_OUTPUT_BUDGETS if key in lowered]
+    return _BEDROCK_OUTPUT_BUDGETS[max(matches, key=len)] if matches else None
+
+
+def converse_output_ceiling(model: str) -> Optional[int]:
+    """``maxTokens`` to send when the caller named no budget: Claude's ceiling, else a card-stated one."""
+    if ceiling := claude_output_ceiling(model):
+        return ceiling
+    budget = bedrock_output_budget(model)
+    return budget[1] if budget else None
+
+
 def build_converse_kwargs(
     model: str, messages: list[dict], tools: Optional[list[dict]] = None, max_tokens: Optional[int] = 4096,
     temperature: Optional[float] = None, top_p: Optional[float] = None,
     stop_sequences: Optional[list[str]] = None, guardrail_config: Optional[dict] = None,
     reasoning_config: Optional[dict] = None, prompt_cache: bool = True,
 ) -> dict[str, Any]:
-    """Build kwargs for ``bedrock-runtime.converse()`` / ``converse_stream()``. ``max_tokens=None`` sends
-    the Claude output ceiling for Claude models and omits ``maxTokens`` for every other vendor: an omitted
-    ``maxTokens`` is NOT "model maximum" on Converse — Bedrock applies its own 4096 default, and with
-    thinking billed as output that ends a Claude turn with ``stopReason=max_tokens``. cachePoint markers
-    go on system, tools and the second-newest message (survives as the tail grows — mirrors Anthropic
-    system_and_3), each only if the model supports caching and Bedrock has not rejected that placement.
-    ``reasoning_config`` becomes the model's ``additionalModelRequestFields`` reasoning switch (Claude
-    ``thinking``, Nova 2 ``reasoningConfig``)."""
+    """Build kwargs for ``bedrock-runtime.converse()`` / ``converse_stream()``. ``max_tokens=None`` sends the
+    model's own output ceiling (Claude's, or a card row from ``_BEDROCK_OUTPUT_BUDGETS``) and omits
+    ``maxTokens`` for every other vendor: an omitted ``maxTokens`` is NOT "model maximum" on Converse —
+    Bedrock applies its own 4096 default, and with thinking billed as output that ends a turn with
+    ``stopReason=max_tokens``. A named budget under a card's documented floor is raised to it, same reason.
+    cachePoint markers go on system, tools and the second-newest message (survives as the tail grows —
+    mirrors Anthropic system_and_3), each only if the model supports caching and Bedrock has not rejected
+    that placement. ``reasoning_config`` becomes the model's ``additionalModelRequestFields`` reasoning
+    switch (Claude ``thinking``, Nova 2 ``reasoningConfig``)."""
     from agent.anthropic_adapter import _forbids_sampling_params
     system_prompt, converse_messages = convert_messages_to_converse(messages, model=model)
     cache_at = {p for p in CACHE_POINT_PLACEMENTS if cache_point_allowed(model, p)} if prompt_cache and _model_supports_prompt_cache(model) else set()
     if max_tokens is None:
-        max_tokens = claude_output_ceiling(model)  # same ceiling the Messages wire sends; None off Claude
+        max_tokens = converse_output_ceiling(model)  # same ceiling the Messages wire sends; card row off Claude
+    elif (budget := bedrock_output_budget(model)) and max_tokens < budget[0]:
+        logger.debug("Raising maxTokens %s to the card floor %s for %s", max_tokens, budget[0], model)
+        max_tokens = budget[0]
     inference_config: dict[str, Any] = {} if max_tokens is None else {"maxTokens": max_tokens}
     kwargs: dict[str, Any] = {"modelId": model, "messages": converse_messages, "inferenceConfig": inference_config}
     if system_prompt:
@@ -1621,6 +1650,9 @@ BEDROCK_CONTEXT_LENGTHS: dict[str, int] = {
     # model_metadata rows are vendor-direct windows (often larger), so they get their own rows. A card above the
     # model_metadata row for the same id (MiniMax M2, DeepSeek V3.2, Nemotron 3, Qwen3 235B/Next/VL) waits for that
     # row first, as every entry here stays <= it; Llama 4 is #106492 (measured windows differ from the cards).
+    # Ergo-1.0's card states "Context window: 1M tokens"; the direct catalog row is the exact 1,048,576.
+    # https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
+    "amazon.ergo-1": 1_000_000,
     "amazon.nova-2-lite": 1_000_000, "ai21.jamba-1-5": 256_000,
     **dict.fromkeys(("google.gemma-4-26b", "google.gemma-4-31b"), 256_000),
     **dict.fromkeys(("minimax.minimax-m2.1", "minimax.minimax-m2.5"), 196_000),

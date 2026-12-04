@@ -920,8 +920,6 @@ async def _preflight_stdio_command(server_name: str, command: str, args: list) -
     return command, args
 
 
-# ---- Optional MCP SDK: availability probe now, symbol import on first use ----
-
 _MCP_AVAILABLE = _MCP_HTTP_AVAILABLE = _MCP_NEW_HTTP = _MCP_LEGACY_HTTP = False
 _MCP_SAMPLING_TYPES = _MCP_NOTIFICATION_TYPES = _MCP_ELICITATION_TYPES = False
 _MCP_MESSAGE_HANDLER_SUPPORTED = _MCP_LOGGING_CALLBACK_SUPPORTED = False
@@ -943,16 +941,10 @@ if not _MCP_AVAILABLE:
     logger.debug("mcp package not installed -- MCP tool support disabled")
 
 ClientSession: Any = None
-# True once the probe settled: every SDK import either loaded or is genuinely absent from this
-# SDK build. A transient failure (a concurrent import's _DeadlockError, a partially initialized
-# module, a dependency mid-swap during an update) leaves it False so the next call probes again.
 _MCP_SDK_IMPORT_ATTEMPTED = False
 _MCP_SDK_IMPORT_LOCK = threading.Lock()
-# The ClientSession the probe itself published; any other non-None value is a pre-installed mock.
 _MCP_SDK_PROBED_SESSION: Any = None
-# Why the HTTP transport did not load (shown in the "requires HTTP transport" error); None if it did.
 _MCP_HTTP_IMPORT_ERROR: Optional[str] = None
-# Why the core SDK import failed on the last probe (shown in connect errors); None if it loaded.
 _MCP_SDK_IMPORT_ERROR: Optional[str] = None
 # CPython raises this (a RuntimeError, not an ImportError) when two threads import modules of a
 # circular package such as ``mcp.client`` at once. It clears once the other thread finishes, so
@@ -960,9 +952,6 @@ _MCP_SDK_IMPORT_ERROR: Optional[str] = None
 _DeadlockError = getattr(getattr(importlib, "_bootstrap", None), "_DeadlockError", RuntimeError)
 _SDK_DEADLOCK_RETRIES, _SDK_DEADLOCK_RETRY_DELAY = 5, 0.02
 
-# Optional SDK type families (module, names, debug message when absent), bound in this order to
-# _MCP_SAMPLING_TYPES / _MCP_ELICITATION_TYPES / _MCP_NOTIFICATION_TYPES; an older SDK only
-# loses that feature, not MCP.
 _OPTIONAL_TYPE_FAMILIES = (
     ("mcp.types", ("CreateMessageResult", "CreateMessageResultWithTools", "ErrorData", "SamplingCapability",
                    "SamplingToolsCapability", "TextContent", "ToolUseContent"),
@@ -973,8 +962,6 @@ _OPTIONAL_TYPE_FAMILIES = (
                    "ResourceListChangedNotification"),
      "MCP notification types not available -- dynamic tool discovery disabled"),
 )
-# Bound by _ensure_mcp_sdk(); module __getattr__ (PEP 562) imports the SDK on first external
-# access so mock.patch("tools.mcp.client.stdio_client") sees a real original, never clobbered.
 _MCP_SDK_LAZY_SYMBOLS = frozenset(
     {"StdioServerParameters", "stdio_client", "streamablehttp_client", "streamable_http_client"}
     | {n for _mod, names, _msg in _OPTIONAL_TYPE_FAMILIES for n in names})
@@ -986,7 +973,7 @@ def __getattr__(name: str):
         try:
             return globals()[name]
         except KeyError:
-            pass  # SDK missing or symbol absent on this SDK build
+            pass
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -998,7 +985,7 @@ def _load_sdk_names(module: str, names: tuple) -> tuple[Optional[dict], Optional
     concurrent caller never observes a half-probed SDK. A racing import's ``_DeadlockError`` is
     retried briefly in place, since it clears as soon as the other thread finishes the module."""
     for attempt in range(_SDK_DEADLOCK_RETRIES + 1):
-        partial = None  # stays None when the import itself raised
+        partial = None
         try:
             mod = importlib.import_module(module)
             # Read before the lookups: a module still initializing may not have bound the name yet,
@@ -1012,9 +999,9 @@ def _load_sdk_names(module: str, names: tuple) -> tuple[Optional[dict], Optional
         except ModuleNotFoundError as exc:
             missing = exc.name
             return None, exc, missing is not None and (module == missing or module.startswith(missing + "."))
-        except AttributeError as exc:  # definitive only for a name missing from a finished module
+        except AttributeError as exc:
             return None, exc, partial is False
-        except ImportError as exc:  # partially initialized module / broken dependency: transient
+        except ImportError as exc:
             return None, exc, False
     return None, None, False  # pragma: no cover — the loop always returns
 
@@ -1040,8 +1027,6 @@ def _ensure_mcp_sdk() -> bool:
     with _MCP_SDK_IMPORT_LOCK:
         if _MCP_SDK_IMPORT_ATTEMPTED or (ClientSession is not None and ClientSession is not _MCP_SDK_PROBED_SESSION):
             return _MCP_AVAILABLE
-        # A re-probe (an earlier pass was unsettled) only ever upgrades: a value a previous pass
-        # bound stays bound even if this pass's import of it fails transiently.
         reprobe = ClientSession is not None
         settled = True
         bound: dict = {}
@@ -1065,7 +1050,7 @@ def _ensure_mcp_sdk() -> bool:
         if not (load("mcp", ("ClientSession", "StdioServerParameters"))
                 and load("mcp.client.stdio", ("stdio_client",))):
             if reprobe:
-                return True  # an earlier pass already bound a working core SDK
+                return True
             _MCP_SDK_IMPORT_ERROR = _describe_import_error(errors.get("mcp") or errors.get("mcp.client.stdio"))
             if settled:
                 logger.debug("mcp package not installed -- MCP tool support disabled")
@@ -1094,7 +1079,6 @@ def _ensure_mcp_sdk() -> bool:
                              (_MCP_SAMPLING_TYPES, _MCP_ELICITATION_TYPES, _MCP_NOTIFICATION_TYPES))]
         values, _exc, _definitive = _load_sdk_names("mcp.types", ("METHOD_NOT_FOUND",))
 
-        # Publish: flags first, then symbols, ClientSession last (it gates the mock fast path).
         _MCP_NEW_HTTP, _MCP_LEGACY_HTTP = new_http, legacy_http
         _MCP_HTTP_AVAILABLE, _MCP_HTTP_IMPORT_ERROR = new_http or legacy_http, http_error
         _MCP_SAMPLING_TYPES, _MCP_ELICITATION_TYPES, _MCP_NOTIFICATION_TYPES = type_families
@@ -1132,12 +1116,11 @@ def sdk_httpx():
     try:
         _transport = importlib.import_module("mcp.client.streamable_http")
         found = getattr(_transport, "httpx2", None) or getattr(_transport, "httpx", None)
-    except (ImportError, _DeadlockError):  # absent transport, or a racing import (a RuntimeError)
+    except (ImportError, _DeadlockError):
         found = None
     if found is not None:
-        _SDK_HTTPX_MOD = found  # only the SDK's own answer is cached
+        _SDK_HTTPX_MOD = found
         return found
-    # Fallback: not cached, so the SDK's own module wins once its transport imports.
     for fallback in ("httpx2", "httpx"):
         try:
             return importlib.import_module(fallback)
@@ -1157,26 +1140,6 @@ def _client_session_accepts(kwarg: str) -> bool:
         return False
 
 
-# MCP logging levels (RFC 5424 syslog severities) -> Python logging levels.
-# Port of anomalyco/opencode#34529's serverLog mapping.
-
-# ---- Reconnect / keepalive tuning ----
-
-# Parked servers (tools deregistered) self-probe on this cadence: nothing else can revive them.
-# Cap for the parked self-probe backoff: each consecutive still-failed probe doubles the wait from
-# _PARKED_RETRY_INTERVAL up to this ceiling, so a server whose failure is provably persistent (a
-# duplicate stdio instance holding a single-writer lock) stops re-spawning a doomed child forever.
-# Bounded wait for a respawned stdio child when a call finds it dead (gateway restarts kill
-# every MCP child); bounded so a broken server still parks via run()'s rapid-drop budget.
-# Remote clients MUST ping faster than the server's idle-session TTL (short-TTL servers need a
-# smaller configured ``keepalive_interval``); stdio only opts in explicitly because local pipes
-# have no remote session TTL. The floor stops a tiny interval busy-looping.
-# One bounded cancellation cycle at final shutdown so resistant tasks cannot hang exit.
-# JSON-RPC 2.0 "method not found" (server without optional ``ping``); _ensure_mcp_sdk()
-# overrides it from mcp.types once loaded.
-# nextCursor pagination cap so a forever-cursor cannot spin discovery (50 pages = thousands).
-
-
 async def _paginate_full_list(list_method, items_attr: str, server_name: str,
                               cache_meta_out: Optional[dict] = None):
     """Drain a paginated ``list_*`` call by following ``nextCursor``; ``cache_meta_out`` gets the
@@ -1188,13 +1151,12 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
             result = await list_method()
         else:
             # mcp 2.0 takes params=PaginatedRequestParams, 1.x takes cursor=.
-            # Inspect before awaiting: an internal TypeError is not a signature mismatch.
             import inspect
 
             try:
                 signature = inspect.signature(list_method)
             except (TypeError, ValueError):
-                accepts_params = True  # Opaque callables use the current SDK convention.
+                accepts_params = True
             else:
                 accepts_params = any(
                     p.kind == inspect.Parameter.VAR_KEYWORD
@@ -1202,7 +1164,7 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
                     for p in signature.parameters.values()
                 )
             if accepts_params:
-                import mcp.types as _types  # late: keeps the SDK import lazy
+                import mcp.types as _types
                 _params_cls = getattr(_types, "PaginatedRequestParams", None)
                 if _params_cls is not None:
                     result = await list_method(params=_params_cls(cursor=cursor))
@@ -1217,7 +1179,6 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
                     cache_meta_out[key] = hint
         items.extend(getattr(result, items_attr, None) or [])
         cursor = mcp_field(result, "next_cursor", "nextCursor")
-        # Cursor is an opaque string; anything else (incl. mocks) = last page.
         if not isinstance(cursor, str) or not cursor:
             break
     else:
@@ -1225,8 +1186,6 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
                        server_name, items_attr, _MCP_LIST_MAX_PAGES, len(items))
     return items
 
-
-# ---- Server task -- each MCP server lives in one long-lived asyncio Task ----
 
 class MCPServerTask(MCPConnectionLifecycle, MCPServerTransportMixin):
     def __init__(self, name: str):
@@ -1238,7 +1197,6 @@ class MCPServerTask(MCPConnectionLifecycle, MCPServerTransportMixin):
         self._task: Optional[asyncio.Task] = None
         self._ready = asyncio.Event()
         self._shutdown_event = asyncio.Event()
-        # Set -> _run_http/_run_stdio exit cleanly and run() re-enters the transport.
         self._reconnect_event = asyncio.Event()
         self._tools: list = []
         self._registered_tool_names: list[str] = []
@@ -1247,90 +1205,42 @@ class MCPServerTask(MCPConnectionLifecycle, MCPServerTransportMixin):
         self._sampling: Optional[SamplingHandler] = None
         self._elicitation: Optional[ElicitationHandler] = None
         self._reconnect_retries: int = 0
-        # Rapid-drop budget: a session is UNPROVEN until it survives a keepalive interval or a
-        # successful call; only a proven session clears the budget, so a post-handshake flapper
-        # still parks.
-        # Rapid-drop budget (#62212): a freshly (re)established session is UNPROVEN until it demonstrates
-        # real health — it survived at least one full keepalive interval (keepalive success path) or served
-        # at least one successful tool call. Only a proven session clears the reconnect budget; a transport
-        # that flaps right after the handshake keeps getting charged and still reaches the park instead of
-        # hot-cycling respawns forever.
         self._session_proven: bool = False
-        # Never cleared (unlike _ready): separates first-connect from reconnect failures.
         self._ever_connected: bool = False
-        # Latched when the Streamable HTTP -> SSE fallback connects: reconnects reuse SSE directly.
         self._sse_fallback: bool = False
         # Status/URL/body of the last HTTP rejection the Streamable HTTP client saw; names the real
         # cause when the SDK reports only ``Server returned an error response``.
         self._http_rejection: dict = {}
-        # True from park until proven healthy again; logs the revival once.
         self._was_parked: bool = False
-        # Why the server is parked (the revival_reason handed to _park), None once healthy again.
-        # Lets cron preflight tell a network-blip park (recovering) from a permanent-error park
-        # (revoked credentials, dead endpoint) that must not run the job tool-less forever.
         self._park_reason: Optional[str] = None
-        self._last_park_line: Optional[str] = None  # last park WARNING text; identical re-parks log at DEBUG
-        # (token storage, credential stamp) while parked on an OAuth failure; see _arm_auth_park.
+        self._last_park_line: Optional[str] = None
         self._auth_park: Optional[tuple] = None
-        # Digest of the connection inputs (URL, headers, auth mode, client certificate) a header-authenticated
-        # HTTP server got 401/403 with; while set,
-        # unattended park wakes are skipped as long as the inputs on disk are unchanged (see _arm_header_auth_park).
         self._header_auth_park: Optional[str] = None
-        self._sends_header_credentials = False  # whether the current HTTP attempt carries configured headers
-        # Digest of the resolved inputs the transport last connected with; a cross-profile adopter
-        # must resolve the same digest in its own scope. None until the transport publishes it.
+        self._sends_header_credentials = False
         self._resolved_identity: Optional[str] = None
-        # True when this stdio server must have exactly ONE live child system-wide (a single-writer
-        # datastore). A non-owner that finds the resource taken parks quietly instead of self-probing.
         self._single_instance: bool = False
-        # Consecutive park revivals that came back still-broken; drives the parked-probe backoff.
         self._parked_probe_failures: int = 0
-        # True while parked with no timed self-probe (single_instance conflict).
         self._park_quiet: bool = False
-        # In-flight RPC tasks so a deliberate teardown fails them fast; _reconnecting is True
-        # during that teardown so _track_inflight_rpc turns the cancel into a retryable error.
-        # In-flight RPC bookkeeping (#48069 salvage): user-visible requests registered while running so a
-        # reconnect/shutdown teardown can fail them fast instead of orphaning them on a dying transport.
         self._inflight_tasks: set = set()
         self._teardown_reasons: dict = {}
         self._reconnecting: bool = False
-        # Latched by races (teardown-vs-keepalive, auth-lock corruption).
-        # See #77765, #81051, #84132.
         self._suspect_reason: Optional[str] = None
-        # Teardown that failed in-flight calls => next reconnect is RACE RECOVERY, not a
-        # budget charge.
         self._teardown_race: bool = False
-        # One-time grace: auth/permanent failure on a PROVEN session gets one suspect+reconnect
-        # cycle before parking.
         self._permanent_grace_used: bool = False
-        # Children of the current stdio transport: in-flight calls fail FAST when one dies.
-        # PIDs of the stdio subprocess spawned for the current transport (captured in _run_stdio). Used to
-        # fail in-flight calls FAST when the child dies instead of waiting out the full tool timeout
-        # (#81995).
         self._stdio_child_pids: set[int] = set()
         self._auth_type: str = ""
         self._refresh_lock = asyncio.Lock()
-        # A stdio session is one JSON-RPC stream (a concurrent list_tools can wedge a tool
-        # call): serialize client-initiated RPCs per server (HTTP too, for ordering).
         self._rpc_lock = asyncio.Lock()
         self._pending_refresh_tasks: set[asyncio.Task] = set()
         # contextvars snapshot inside session.call_tool(): the SDK runs elicitation/create on a
         # task that does not inherit HERMES_SESSION_PLATFORM, so the callback replays this.
         self._pending_call_context: Optional[contextvars.Context] = None
-        # Same-call threading.local prompt callbacks (approval/sudo/vault) for the elicitation
-        # consent hop — asyncio.to_thread carries neither contextvars nor thread locals.
         self._pending_call_callbacks: tuple = ()
         self._lifecycle_started_at = self._last_tool_call_at = time.monotonic()
         self._idle_timeout_seconds = self._max_lifetime_seconds = self._recycled_reason = None
-        # Handshake InitializeResult: the server's REAL advertised capabilities.
-        # Captures the ``InitializeResult`` returned by ``await session.initialize()`` so downstream code
-        # can inspect the server's real advertised capabilities (``.capabilities.resources``,
-        # ``.capabilities.prompts``) instead of assuming every ``ClientSession`` method attribute
-        # corresponds to a supported server method. See #18051.
         self.initialize_result: Optional[Any] = None
         # SEP-2549 cache hints from the last tools/list (ttl_ms, cache_scope).
         self._list_cache_meta: dict = {}
-        # Latched when ``ping`` returns -32601; keepalives then use list_tools. Reset per connect.
         self._ping_unsupported: bool = False
 
     # Content types a real Streamable-HTTP endpoint may return on the initial POST/GET;

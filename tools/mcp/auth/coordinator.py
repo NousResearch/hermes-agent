@@ -45,8 +45,6 @@ _DISCOVERY_CONTEXT_LEAD = "Could not read authorization-server metadata"
 # endpoint, or the encoded placeholder itself).
 _ENTRA_TENANT_ENDPOINT_RE = re.compile(r"^https://login\.microsoftonline\.com/[^/]+/v2\.0/?$")
 
-# Set for the duration of an explicit browser login (``hermes mcp login``): a resource response that
-# succeeds without a token is answered as a 401 challenge so the SDK runs its authorization flow.
 _authorization_requested = contextvars.ContextVar("_mcp_oauth_authorization_requested", default=False)
 
 
@@ -117,7 +115,6 @@ def _with_discovery_context(exc: Exception, failures: list[str]):
     failure, since the 404 on the guessed ``/register`` URL is only its consequence (#113771)."""
     return type(exc)(f"{_DISCOVERY_CONTEXT_LEAD} ({'; '.join(failures)}); dynamic client registration "
                      f"then fell back to a guessed endpoint on the MCP host and failed: {exc}")
-
 
 
 class _RefreshCompletedByPeer(Exception):
@@ -212,7 +209,7 @@ class HermesProviderMixin:
                 result = result.model_copy(update={"iss": issuer})
             return result
 
-        _with_normalized_iss._hermes_redirect_iss = True  # type: ignore[attr-defined]
+        _with_normalized_iss._hermes_redirect_iss = True
         self.context.callback_handler = _with_normalized_iss
 
     async def _perform_authorization_code_grant(self):
@@ -265,7 +262,7 @@ class HermesProviderMixin:
             query.setdefault("prompt", "consent")
             await inner(urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)))
 
-        _with_offline_access._hermes_offline_access = True  # type: ignore[attr-defined]
+        _with_offline_access._hermes_offline_access = True
         self.context.redirect_handler = _with_offline_access
 
     async def _hermes_accept_origin_issued_metadata(self, response):
@@ -291,7 +288,7 @@ class HermesProviderMixin:
         req = getattr(response, "request", None)
         request_path = urlsplit(str(req.url)).path if req is not None else ""
         # The SDK's last discovery URL appends OIDC's suffix to a path issuer; Entra serves only that form.
-        advertised_server = getattr(getattr(self, "context", None), "auth_server_url", None)  # tests build via __new__
+        advertised_server = getattr(getattr(self, "context", None), "auth_server_url", None)
         oidc_appended = f"{str(advertised_server or '').rstrip('/')}/.well-known/openid-configuration"
         if not (any(request_path == base or request_path.startswith(f"{base}/") for base in _ASM_DISCOVERY_PATHS)
                 or (req is not None and str(req.url) == oidc_appended)):
@@ -361,7 +358,6 @@ class HermesProviderMixin:
         discovery failure is collected for the error message, an anonymous resource success may become
         a synthetic 401, and a metadata document may be accepted in a tolerated issuer shape."""
         if out is request and getattr(sent, "status_code", None) in (401, 403):
-            # Only the resource's own challenge is a scope demand; discovery errors are not.
             from mcp.client.auth.utils import extract_scope_from_www_auth  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
             self._hermes_challenge_scope = extract_scope_from_www_auth(sent)
         failure = _asm_discovery_failure(sent)
@@ -380,7 +376,7 @@ class HermesProviderMixin:
         — and travel through ``client.send()``, which never merges the client's default headers, so
         without a stamp the POST leaves with NO ``User-Agent`` at all and a WAF-fronted authorization
         server answers 403 (#115329)."""
-        ua = getattr(self, "_hermes_token_user_agent", None)  # tests build via __new__
+        ua = getattr(self, "_hermes_token_user_agent", None)
         if ua:
             request.headers["User-Agent"] = ua
         return stamp_default_user_agent(request)
@@ -401,8 +397,6 @@ class HermesProviderMixin:
         self._coerce_client_secret_post()
         return self._prepare_token_request(await super()._exchange_token_authorization_code(*args, **kwargs))
 
-    # Locked descriptor while this provider owns the refresh fence; cleared by
-    # _hermes_release_refresh_fence. Never shared across instances.
     _hermes_fence: int | None = None
 
     async def async_auth_flow(self, request):
@@ -449,7 +443,7 @@ class HermesProviderMixin:
                     if out is not request:
                         try:
                             out = self._hermes_pin_registration_scope(out)
-                        except OAuthFlowError as exc:  # thrown into the SDK flow so it unwinds and releases its lock
+                        except OAuthFlowError as exc:
                             thrown = exc
                             continue
                         stamp_default_user_agent(out)
@@ -487,27 +481,14 @@ class HermesProviderMixin:
         self._coerce_client_secret_post()
         await self._hermes_acquire_refresh_fence()
         try:
-            # Re-read under the fence: a peer may have rotated while we waited
-            # for it, in which case the token we were about to POST is dead.
-            # If disk already holds a different refresh token, the peer that held
-            # the fence before us won this generation; its value is the only one
-            # the provider will still accept, so install it even when its access
-            # token has already expired (the POST we build needs the new grant).
             candidate = await self._hermes_rotated_candidate()
             if candidate is not None:
                 if not self._hermes_install_disk_pair(candidate):
-                    # Issuer binding stripped the peer's refresh token: nothing
-                    # left to POST. Restart the flow so the SDK lands in 401 ->
-                    # full authorization instead of raising over a dead grant.
                     raise _RefreshCompletedByPeer
                 if self._hermes_live_ttl() and self.context.is_token_valid():
-                    # The peer's access token is live: presenting our copy of the
-                    # refresh token would only burn a generation on a single-use
-                    # provider. Skip the POST and let the flow restart.
                     raise _RefreshCompletedByPeer
             return self._prepare_token_request(await super()._refresh_token())
         except BaseException:
-            # Never hold the fence when no POST will follow.
             await self._hermes_release_refresh_fence()
             raise
 
@@ -634,11 +615,6 @@ class HermesProviderMixin:
     async def _hermes_handle_refresh_response(self, response) -> bool:
         if not (200 <= response.status_code < 300):
             self._hermes_logger.warning("Token refresh failed: %s", response.status_code)
-            # A writer outside the fence (interactive `hermes mcp login`, or a
-            # pre-fence Hermes sharing this HERMES_HOME) may have rotated the
-            # grant and persisted the replacement. Providers issuing single-use
-            # refresh tokens reject our stale copy with a 400. Re-read disk
-            # before destroying the session.
             if await self._hermes_reload_tokens_after_refresh_failure():
                 self._hermes_logger.info(
                     "Recovered a peer-rotated refresh token instead of clearing the session"
@@ -791,8 +767,6 @@ def _join_authorization_endpoint_query(
         if key != "resource" or value not in existing_resources
     ]
     encoded_generated = urlencode(generated_params)
-    # A single-value OAuth field (scope, state, client_id, ...) the endpoint already carries is replaced
-    # by the generated one, so the server never sees two; vendor fields keep their raw encoding.
     replaced = {key for key, _ in generated_params if key != "resource"}
     merged_query = "&".join(segment for segment in endpoint.query.split("&")
                             if segment and unquote(segment.split("=", 1)[0].replace("+", " ")) not in replaced)
@@ -890,7 +864,7 @@ def enforce_refresh_token_issuer(context: Any) -> None:
     if not isinstance(storage, HermesTokenStorage) or tokens is None or not getattr(tokens, "refresh_token", None):
         return
     current = _metadata_issuer(context)
-    if current is None:  # not discovered yet; the SDK's 401-branch discovery + _store_tokens stamp it later
+    if current is None:
         return
     stored = (storage.loaded_issuer or "").rstrip("/") or None
     if stored is None:
@@ -923,7 +897,6 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
         "oauth_flow": cfg.get("flow", "browser"),
         **_auth_flows.cimd_provider_kwargs(cfg),
     }
-
 
 
 try:
@@ -1142,7 +1115,7 @@ class HermesMCPOAuthProvider(HermesProviderMixin, *_SDK_BASES):
             f"client_secret), then run `hermes mcp login {name}`."
         )
 
-    async def async_auth_flow(self, request):  # type: ignore[override]
+    async def async_auth_flow(self, request):
         try:
             await get_manager().invalidate_if_disk_changed(self._hermes_server_name, hermes_home=self._hermes_home or None)
         except Exception as exc:

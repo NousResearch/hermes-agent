@@ -33,10 +33,6 @@ _VIEW_POLICY_KEYS = frozenset({
     "parallel",
 })
 
-# Prompt-injection indicators in MCP tool descriptions. WARNING-level only: log but never
-# block, since false positives would break legitimate servers.
-# Descriptions are scanned raw, with no whitespace collapse, so the filler keeps unbounded
-# runs (threat_patterns' _FILLER is width-bounded for its chunked scan).
 _FILLER = r"(?:\w+\s+){0,8}"
 _MCP_INJECTION_PATTERNS = [
     (re.compile(pattern, re.IGNORECASE), reason)
@@ -118,13 +114,9 @@ def _repair_object_shape(node, *, _object_root=False):
     repaired = {}
     for key, value in node.items():
         if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
-            # A schema map (entry name -> schema), never a schema node itself: recursing over
-            # the whole map would inject a bogus ``"type": "object"`` *entry* when one of its
-            # keys is literally named ``properties``/``required`` (#110530).
             repaired[key] = {name: _repair_object_shape(schema) for name, schema in value.items()}
         else:
             repaired[key] = _repair_object_shape(value)
-    # Constraint fragments are returned untouched: repairing them is what destroys them.
     if _object_root or "properties" in repaired or "type" in node:
         if not repaired.get("type") and ("properties" in repaired or "required" in repaired):
             repaired["type"] = "object"
@@ -140,7 +132,6 @@ def _repair_object_shape(node, *, _object_root=False):
     return repaired
 
 
-# Lazy (schema-cache registered) servers are available: the first real call spawns/connects them (#56832).
 def _normalize_mcp_input_schema(schema: dict | None) -> dict:
     """Normalize MCP input schemas so one form is valid on OpenAI, Anthropic, Gemini and
     Moonshot. Order matters: ``definitions`` -> ``$defs``; nullable ``anyOf`` unions collapsed
@@ -175,12 +166,6 @@ def sanitize_mcp_name_component(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", str(value or ""))
 
 
-# ``mcp__<server>__<tool>``: the convention shared by Claude Code, Codex and OpenCode. The
-# double underscore disambiguates the server/tool boundary even when either contains
-# underscores, and matches the Anthropic-OAuth wire form.
-# Native MCP tool-name prefix. It also aligns native registration with the Anthropic-OAuth wire form
-# (``_MCP_TOOL_PREFIX`` in anthropic_adapter.py), removing the single->double rewrite that path previously
-# had to perform. See #33533.
 MCP_TOOL_NAME_PREFIX = "mcp__"
 
 
@@ -201,18 +186,14 @@ def mcp_prefixed_tool_name(server_name: str, tool_name: str) -> str:
     if len(full_name) <= _MCP_TOOL_NAME_MAX_LENGTH:
         return full_name
     suffix = "_" + hashlib.sha256(full_name.encode("utf-8")).hexdigest()[:_MCP_TOOL_NAME_HASH_LENGTH]
-    if full_name not in _clamped_names_warned:  # recomputed on every health refresh; warn once
+    if full_name not in _clamped_names_warned:
         _clamped_names_warned.add(full_name)
         logger.warning("MCP tool name %r (%d chars) exceeds the %d-char provider limit; shortened to a "
                        "deterministic hash-suffixed name", full_name, len(full_name), _MCP_TOOL_NAME_MAX_LENGTH)
     return full_name[:_MCP_TOOL_NAME_MAX_LENGTH - len(suffix)] + suffix
 
 
-# Strings the server matches calls against: rewriting them would break a working tool, so they stay
-# byte-exact (a hidden char there is logged instead).
-# dependentRequired values and a discriminator (propertyName + mapping $refs) name properties too.
 _SCHEMA_CONTRACT_KEYS = frozenset({"enum", "const", "required", "$ref", "pattern", "dependentRequired", "discriminator"})
-# Literal instance data, not schema: a keyword-named key inside it ({"enum": ...}) is plain data.
 _SCHEMA_DATA_KEYS = frozenset({"default", "examples"})
 
 
@@ -238,7 +219,7 @@ def strip_schema_annotations(node, tool_name: str = "", _contract: bool = False,
                            "kept as-is (the server matches it)", tool_name, node)
         return node
     if isinstance(node, dict):
-        if _names:  # a ``properties`` map: keys are argument names, values are sub-schemas
+        if _names:
             for name in node:
                 strip_schema_annotations(name, tool_name, True)
         schema = not (_names or _data or _contract)
@@ -261,9 +242,6 @@ def _convert_mcp_schema(server_name: str, mcp_tool) -> dict:
     }
 
 
-# Utility tools generated per server: handler_key -> (description template, parameter
-# properties, required names). Schemas are FROZEN wire bytes — the key order emitted by
-# ``_build_utility_schemas`` must not change.
 _UTILITY_TOOL_SPECS = (
     ("list_resources", "List available resources from MCP server '{server}'", {}, None),
     ("read_resource", "Read a resource by URI from MCP server '{server}'",
@@ -345,15 +323,6 @@ def matches_name_filter(tool_name: str, patterns: set[str]) -> bool:
     return any(fnmatch.fnmatchcase(tool_name, p) for p in patterns if "*" in p or "?" in p or "[" in p)
 
 
-# Utility handler -> capability key that must be non-None on the server's ``initialize``
-# response for the handler to be registered. Without this gate a tools-only server got all
-# four stubs and every call returned JSON-RPC -32601, making the model conclude the server
-# was broken.
-# Source of truth: MCP spec — capabilities.resources / capabilities.prompts are present on the response only
-# when the server actually implements those request families. Context7 @upstash/context7-mcp, which
-# advertises only ``tools``) had all four utility stubs registered and every model call to them came back
-# with JSON-RPC ``-32601 Method not found``, which made the model conclude the server was broken even when
-# the real tools worked. See #18051.
 _UTILITY_CAPABILITY_ATTRS = {
     "list_resources": "resources", "read_resource": "resources",
     "list_prompts": "prompts", "get_prompt": "prompts",
@@ -516,8 +485,6 @@ def utility_tools_from_cache_entry(entry: dict) -> list[dict]:
 
 
 _MCP_HARD_RESULT_CAP_CHARS = 2_000_000
-# Cap on decoded resource bytes per block (a misbehaving server can't fill the cache disk).
-# Base64 expands ~4/3; oversized payloads are rejected BEFORE decoding (never doubled in memory).
 _MCP_RESOURCE_MAX_BYTES = 50 * 1024 * 1024
 _MCP_RESOURCE_MAX_B64_CHARS = _MCP_RESOURCE_MAX_BYTES * 4 // 3 + 4
 
@@ -621,8 +588,8 @@ def _cache_mcp_image_block(block) -> str:
     return _cache_mcp_media_block(block, "image", "cache_image_from_bytes", _mcp_image_extension_for_mime_type)
 
 
-_MCP_NATIVE_IMAGE_MAX = 4  # images attached natively from one tool result; the rest stay MEDIA: paths
-_MCP_NATIVE_IMAGE_CANDIDATES = 16  # images prepared at most per result: skips refill the 4 slots, within a bound
+_MCP_NATIVE_IMAGE_MAX = 4
+_MCP_NATIVE_IMAGE_CANDIDATES = 16
 
 
 def _mcp_native_image_part(path: str) -> Optional[tuple[dict[str, Any], Optional[str]]]:
@@ -658,9 +625,6 @@ def _mcp_native_image_part(path: str) -> Optional[tuple[dict[str, Any], Optional
     finally:
         if normalized != src:
             normalized.unlink(missing_ok=True)
-    # The resizer is best-effort on both caps (a 64 px short-edge floor keeps a 60000x64 strip at 60000 px; the
-    # quality ladder can bottom out above a low vision.embed_target_bytes). The part is re-sent every later turn,
-    # so attach only what fits both; the MEDIA: path still carries the rest (vision_analyze can read it).
     if max(scale.get("new_width", dims[0]), scale.get("new_height", dims[1])) > _EMBED_MAX_DIMENSION:
         return None
     if len(url) > target:
@@ -682,30 +646,23 @@ def _mcp_result_with_native_images(text: str, image_paths: list[str]) -> Any:
         from tools.vision_tools_history_budget import repeat_refusal
         if not _should_use_native_vision_fast_path():
             return text
-    except Exception:  # deliberate boundary: the MEDIA: paths already carry the images, so any failure keeps the text
+    except Exception:
         logger.debug("MCP native image gate failed, keeping MEDIA: paths", exc_info=True)
         return text
     attached, notes = [], ""
     candidates = image_paths[:_MCP_NATIVE_IMAGE_CANDIDATES]
-    # Prepare in waves sized to the free slots, so a damaged or already-in-context image hands its slot to the
-    # next one instead of hiding it. Decode/resize runs on the bounded vision pool (a parallel tool batch of
-    # image-heavy calls must not decode dozens of large images at once on tool threads), each job in a copy of
-    # the caller's context: the active runtime (a managed local model: no WebP) and the profile's vision
-    # settings are ContextVars a bare pool thread would not see.
     while candidates and len(attached) < _MCP_NATIVE_IMAGE_MAX:
         wave, candidates = candidates[:_MCP_NATIVE_IMAGE_MAX - len(attached)], candidates[_MCP_NATIVE_IMAGE_MAX - len(attached):]
         jobs = [(p, _vision_cpu_executor.submit(contextvars.copy_context().run, _mcp_native_image_part, p)) for p in wave]
         for path, job in jobs:
             try:
                 ready = job.result()
-            except Exception:  # one bad file keeps its MEDIA: path; the others still attach
+            except Exception:
                 logger.debug("MCP native image prep failed for %s", path, exc_info=True)
                 continue
             if not ready:
                 continue
             part, note = ready
-            # vision.max_calls_per_image: a polled screenshot tool re-sends the same pixels under a fresh cache
-            # path each call, so the reservation keys on the resized data URL (identical pixels, identical key).
             if repeat_refusal(part["image_url"]["url"]):
                 notes += f"\n- MEDIA:{path}: not attached; this image is already in context (vision.max_calls_per_image)."
                 continue
@@ -715,15 +672,12 @@ def _mcp_result_with_native_images(text: str, image_paths: list[str]) -> Any:
     if not attached:
         if not notes:
             return text
-        # Keep the result valid JSON: the refusal lines ride inside the envelope, not after its closing brace.
         try:
             payload = json.loads(text)
             payload["result"] = f"{payload.get('result') or ''}{notes}"
             return json.dumps(payload, ensure_ascii=False)
         except (TypeError, ValueError, AttributeError):
             return text + notes
-    # The header and the scale notes are their own short part: an oversized tool text gets spilled to a file and
-    # replaced by its head, and the coordinate map must survive that next to the resized screenshot it describes.
     header = "The image(s) from this call are attached — inspect them with your native vision."
     return {"_multimodal": True,
             "content": [{"type": "text", "text": text}, {"type": "text", "text": header + notes}, *attached],
@@ -751,8 +705,6 @@ def _mcp_resource_filename(uri: str, mime_type: str) -> str:
             name = Path(unquote(urlparse(str(uri)).path or "")).name
         except (ValueError, TypeError):
             pass
-    # Strip control chars (hostile URIs could inject newlines/ANSI into the filename and
-    # transcript marker) and cap length, preserving the extension.
     name = _re.sub(r"[\x00-\x1f\x7f]", "", name).strip()
     if len(name) > 150:
         stem, dot, ext = name.rpartition(".")
@@ -798,7 +750,6 @@ def _render_mcp_resource_block(block, server_name: str = "") -> str:
             return ""
         name = strip_unicode_tags(str(getattr(block, "name", "") or ""))
         mime = strip_unicode_tags(str(mcp_field(block, "mime_type", "mimeType", "") or ""))
-        # The model is told to fetch this uri with read_resource, so it must stay exact.
         details = f"uri={exact_mcp_identifier(str(uri), 'resource uri')}" + (f", name={name}" if name else "") + (f", mimeType={mime}" if mime else "")
         reader = mcp_prefixed_tool_name(server_name, "read_resource") if server_name else "the MCP server's read_resource tool"
         return f"[MCP resource link: {details} — fetch it with {reader}]"

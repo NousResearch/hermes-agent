@@ -304,7 +304,6 @@ def _strike(server_name: str, message: str, **extra) -> str:
 
 
 DEFAULT_UNIT = "credits"
-# Native ``mcp_servers.<name>`` keys; a portable package's ``costs`` maps to ``tool_costs``.
 CONFIG_KEYS = ("tool_costs", "spend_limit", "cost_unit")
 
 
@@ -318,7 +317,7 @@ class ToolCost:
 @dataclass(frozen=True)
 class CostPolicy:
     costs: Mapping[str, ToolCost]
-    limit: float  # 0 = no limit
+    limit: float
     unit: str
 
 
@@ -384,16 +383,9 @@ def _qty(amount: float, unit: str) -> str:
     return f"{_fmt(amount)} {unit[:-1] if amount == 1 and unit.endswith('s') else unit}"
 
 
-# Spend per (policy key, approval session key): the policy key carries the profile scope under a
-# multiplexer and the session key is the chat the approval system already isolates. In memory only and
-# never evicted: a forgotten total would hand a chat that already spent its limit a fresh budget.
 _lock = threading.Lock()
 _spent: dict[tuple, float] = {}
-# One budget prompt at a time per tally: a parallel call must see the total the previous approval booked,
-# and identical prompts would otherwise coalesce into one answer that releases several charges.
 _ask_locks: dict[tuple, threading.Lock] = {}
-# A cron run has no chat: its approval session key is "" for every job, so the scheduler binds the run's own
-# id here and each run gets its own tally instead of every job in the process sharing one.
 _run_key: ContextVar[str] = ContextVar("mcp_cost_run_key", default="")
 
 
@@ -416,7 +408,7 @@ def transfer_session(old_key: str, new_key: str) -> None:
             _spent[moved] = _spent.get(moved, 0.0) + _spent.pop(key)
 
 
-_unscoped_moved_to: Optional[str] = None  # set once the process starts multiplexing
+_unscoped_moved_to: Optional[str] = None
 
 
 def rekey_unscoped(scope: str) -> None:

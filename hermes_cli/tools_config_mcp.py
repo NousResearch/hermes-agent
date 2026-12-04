@@ -39,14 +39,9 @@ def _apply_mcp_checklist(server_name: str, tools_cfg: dict, tool_names: list[str
     exclude_mode = bool(exclude_set) and include_set is None
 
     if len(chosen) == len(tool_names) and not exclude_mode:
-        # All tools enabled — clear filters so tools the server adds later are auto-enabled.
         tools_cfg.pop("exclude", None)
         tools_cfg.pop("include", None)
     elif exclude_mode:
-        # Exclude-mode server (catalog default_excluded / hand-written tools.exclude): stay in exclude
-        # mode — do NOT demote the dynamic filter to a frozen include list. Unchecked tools become literal
-        # excludes; re-checked literals are dropped; glob patterns are preserved (they intentionally keep
-        # matching tools the vendor ships later).
         old_exclude = sorted(exclude_set or set())
         glob_entries = [p for p in old_exclude if "*" in p or "?" in p or "[" in p]
         literal_entries = {p for p in old_exclude if p not in glob_entries}
@@ -69,7 +64,7 @@ def _apply_mcp_checklist(server_name: str, tools_cfg: dict, tool_names: list[str
         tools_cfg.pop("include", None)
     else:
         tools_cfg["include"] = [tool_names[i] for i in sorted(chosen)]
-        tools_cfg.pop("exclude", None)  # include-mode now; drop any legacy exclude block
+        tools_cfg.pop("exclude", None)
 
 
 def _configure_mcp_tools_interactive(config: dict):
@@ -260,10 +255,9 @@ def _known_tool_platforms() -> set[str]:
     try:
         from hermes_cli.plugins import discover_plugins
         from gateway.platform_registry import platform_registry
-        discover_plugins()  # idempotent
+        discover_plugins()
         known.update(platform_registry.registered_names())
     except Exception:
-        # Plugin discovery is optional: keep the built-in path when a plugin is malformed or deps are missing.
         pass
     return known
 
@@ -278,7 +272,7 @@ def tools_disable_enable_command(args):
     config = load_config()
 
     from tools.toolsets import PLATFORMS
-    valid_platforms = PLATFORMS if platform in PLATFORMS else _known_tool_platforms()  # built-ins load no plugin
+    valid_platforms = PLATFORMS if platform in PLATFORMS else _known_tool_platforms()
     if platform not in valid_platforms:
         _print_error(f"Unknown platform '{platform}'. Valid: {', '.join(sorted(valid_platforms))}")
         return
@@ -297,7 +291,6 @@ def tools_disable_enable_command(args):
     unknown_toolsets = [t for t in toolset_targets if t not in valid_toolsets]
     for name in unknown_toolsets:
         _print_error(f"Unknown toolset '{name}'")
-    # Reject platform-scoped toolsets on platforms that don't allow them.
     restricted_targets = [t for t in toolset_targets
                           if t in valid_toolsets and not _toolset_allowed_for_platform(t, platform)]
     for name in restricted_targets:

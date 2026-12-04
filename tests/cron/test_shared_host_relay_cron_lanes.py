@@ -32,12 +32,14 @@ class _Relay:
     def __init__(self, fronts=("slack",)):
         self.fronts = set(fronts)
         self.sent = []
+        self.metadata = []
 
     def fronts_platform(self, platform):
         return getattr(platform, "value", platform) in self.fronts
 
     async def send_for_platform(self, platform, chat_id, content, metadata=None):
         self.sent.append((platform, chat_id, (metadata or {}).get("thread_id")))
+        self.metadata.append(dict(metadata or {}))
         return {"success": True, "message_id": "relayed"}
 
 
@@ -64,12 +66,13 @@ def host(tmp_path, monkeypatch):
     for var in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS"):
         monkeypatch.delenv(var, raising=False)
 
-    def write(*, routed=False, profile_cfg=None):
+    def write(*, routed=False, profile_cfg=None, root_platforms=None):
         gateway = {"multiplex_profiles": True}
         if routed:  # the operator also mapped the DM to alice locally (routes at the root)
             gateway["profile_routes"] = [
                 {"name": "alice-dm", "platform": "slack", "chat_id": DM, "profile": PROFILE}]
-        (root / "config.yaml").write_text(yaml.safe_dump({"gateway": gateway}), encoding="utf-8")
+        root_cfg = {"gateway": gateway, **({"platforms": root_platforms} if root_platforms else {})}
+        (root / "config.yaml").write_text(yaml.safe_dump(root_cfg), encoding="utf-8")
         if profile_cfg is not None:
             (home / "config.yaml").write_text(yaml.safe_dump(profile_cfg), encoding="utf-8")
         return root, home
@@ -240,3 +243,30 @@ def test_default_profile_manual_run_still_uses_the_primary_relay(host):
 
     assert error is None, error
     assert relay.sent == [(Platform.SLACK, DM, None)]
+
+
+def test_home_channel_delivery_uses_the_profiles_own_home_and_owner(host):
+    """Per-profile config isolation: a bare ``deliver: slack`` goes to the profile's OWN home channel
+    and carries its own owner discriminators to the connector, never the root profile's."""
+    from cron.scheduler_provider import profile_delivery_adapters
+
+    def home_block(chat_id, user_id, scope_id):
+        return {"slack": {"home_channel": {"platform": "slack", "chat_id": chat_id, "name": "home",
+                                           "user_id": user_id, "scope_id": scope_id}}}
+
+    _root, home = host(root_platforms=home_block("D0ROOT0001", "U0ROOT0001", "T0ROOT0001"),
+                       profile_cfg={"platforms": home_block(DM, "U0SAT0001", "T0SAT0001")})
+    relay = _Relay()
+
+    def run():
+        adapters = profile_delivery_adapters(
+            PROFILE, adapters={Platform.RELAY: relay}, default_profile="default",
+            profile_adapters={PROFILE: {}}, profile_bot_platforms={})
+        return _deliver(home, adapters, "slack")
+
+    error, _standalone = _in_scope(home, run)
+
+    assert error is None, error
+    assert relay.sent == [(Platform.SLACK, DM, None)]
+    assert {k: relay.metadata[0].get(k) for k in ("user_id", "scope_id")} == {
+        "user_id": "U0SAT0001", "scope_id": "T0SAT0001"}

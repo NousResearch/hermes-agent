@@ -1,6 +1,6 @@
 name: chat-backgrounds
 repo: https://github.com/samieshmil-blip/hermes-chat-backgrounds
-sha: 81f14087b04c157d137099350689624d893fe77b
+sha: 9882f7fb0419c1b5e2ad65d552eb338a8b292934
 description: >-
   Per-chat background colour for the Hermes desktop. Every chat wears its own
   session colour, mixed into the theme's field, and the chat in focus gets a
@@ -36,10 +36,10 @@ capabilities:
   provides_middleware: []
   requires_env: []
 screenshots:
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-chat-backgrounds/81f14087b04c157d137099350689624d893fe77b/docs/hero.png
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-chat-backgrounds/81f14087b04c157d137099350689624d893fe77b/docs/hero-light.png
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-chat-backgrounds/81f14087b04c157d137099350689624d893fe77b/docs/variants.png
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-chat-backgrounds/81f14087b04c157d137099350689624d893fe77b/docs/menu-session.png
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-chat-backgrounds/81f14087b04c157d137099350689624d893fe77b/docs/menu-tab.png
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-chat-backgrounds/81f14087b04c157d137099350689624d893fe77b/docs/picker.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-chat-backgrounds/9882f7fb0419c1b5e2ad65d552eb338a8b292934/docs/hero.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-chat-backgrounds/9882f7fb0419c1b5e2ad65d552eb338a8b292934/docs/hero-light.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-chat-backgrounds/9882f7fb0419c1b5e2ad65d552eb338a8b292934/docs/variants.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-chat-backgrounds/9882f7fb0419c1b5e2ad65d552eb338a8b292934/docs/menu-session.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-chat-backgrounds/9882f7fb0419c1b5e2ad65d552eb338a8b292934/docs/menu-tab.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-chat-backgrounds/9882f7fb0419c1b5e2ad65d552eb338a8b292934/docs/picker.png
 requires_hermes: ">=0.23.0"

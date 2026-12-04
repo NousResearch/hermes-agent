@@ -442,6 +442,20 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
     unbounded gather turns a config with many servers into a simultaneous
     N-process spawn burst (RAM/CPU spike, EMFILE risk) on every backend boot.
     """
+    stdio_specs = [
+        (cfg["command"], cfg.get("args", []))
+        for cfg in new_servers.values()
+        if isinstance(cfg, dict) and cfg.get("command")
+    ]
+    if len(stdio_specs) > 1:
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(_config.prefetch_packages_for_malware, stdio_specs),
+                timeout=_conn._OSV_MALWARE_CHECK_TIMEOUT_S,
+            )
+        except Exception:
+            logger.debug("OSV batch prefetch failed (per-server preflight will handle it)", exc_info=True)
+
     cap = _discovery_connect_concurrency()
     semaphore = asyncio.Semaphore(cap) if cap > 0 else None
 

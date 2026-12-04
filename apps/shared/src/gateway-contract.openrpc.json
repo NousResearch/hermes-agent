@@ -5697,7 +5697,7 @@
       },
       "ApprovalRespondParams": {
         "additionalProperties": false,
-        "description": "``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``\nresolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is\nwhy the user denied an ``access`` or ``network`` card; command approvals ignore it.",
+        "description": "``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``\nresolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason``\nis a deny's free text, relayed to the agent like /deny <reason>: why the user denied an\n``access`` or ``network`` card, or the CLI panel's deny-with-reason on a command.",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -8135,6 +8135,18 @@
           "choice": {
             "title": "Choice",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
           }
         },
         "required": [

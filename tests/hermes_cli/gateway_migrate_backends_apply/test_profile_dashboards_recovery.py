@@ -13,7 +13,7 @@ from hermes_cli import gateway_migrate_backends_apply as engine
 from hermes_cli.gateway_migrate_backends import BackendItem
 from hermes_cli.gateway_migrate_backends_host import DETACHED_UNIT_PREFIX, SystemHost
 from tests.hermes_cli.gateway_migrate_backends_apply.test_profile_dashboards import (
-    _SAME_ENV, ProfilesHost, _apply, _b2, _killed_after, _served_profile, _work_home,
+    _SAME_ENV, ProfilesHost, _apply, _b1, _b2, _killed_after, _served_profile, _work_home,
 )
 from tests.hermes_cli.test_gateway_migrate_backends_apply import Killed, _args, _plan
 
@@ -183,6 +183,47 @@ def test_a_config_template_is_resolved_in_each_processs_own_environment(home, ca
 
     assert code == engine.EXIT_OK
     assert out["plan"]["secondaries"][0]["retire"] is retire, out["plan"]["secondaries"][0]["reason"]
+
+
+_ONEPASSWORD = "secrets:\n  onepassword:\n    enabled: {}\n    override_existing: true\n"
+
+
+def _public_url(home):
+    """The moved home sets webapp.public_url, so the move's own secret-source check (the public URL) passes."""
+    with open(home / "config.yaml", "a", encoding="utf-8") as fh:
+        fh.write("webapp:\n  public_url: http://127.0.0.1:9119\n")
+
+
+@pytest.mark.parametrize(("where", "enabled", "retire"), [("owner", "true", False), ("profile", "true", False),
+                                                          ("owner", "false", True)])
+def test_an_enabled_external_secret_source_makes_the_sign_in_unknown(home, capsys, where, enabled, retire):
+    """A source (here 1Password, override_existing) is applied after .env when the process starts, and may
+    replace a sign-in key: what either side ends up with cannot be told without fetching it, so no retirement."""
+    host = _b2(home)
+    _public_url(home)
+    target = home if where == "owner" else home / "profiles" / "work"
+    with open(target / "config.yaml", "a", encoding="utf-8") as fh:
+        fh.write(_ONEPASSWORD.format(enabled))
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_OK
+    (entry,) = out["plan"]["secondaries"]
+    assert entry["retire"] is retire, entry["reason"]
+    if not retire:
+        assert any("Leaves profile work" in n for n in out["plan"]["notices"])
+
+
+def test_an_external_secret_source_of_the_shared_home_blocks_the_same_home_move(home, capsys):
+    host = _b1(home)
+    _public_url(home)
+    with open(home / "config.yaml", "a", encoding="utf-8") as fh:
+        fh.write(_ONEPASSWORD.format("true"))
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_BLOCKED and out["plan"]["secondaries"][0]["retire"] is False
+    assert any("More than one old backend" in b and "external secret source" in b for b in out["plan"]["blockers"])
 
 
 def test_the_owner_gateways_environment_is_read_from_the_owners_own_service(home, monkeypatch):

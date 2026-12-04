@@ -159,7 +159,10 @@ def signin_signature(home_host, launcher_env: Optional[dict], status: Optional[d
     ``/api/health`` says (sign-in required, provider names). None when anything of it cannot be read."""
     if launcher_env is None or status is None or status.get("health") == "missing":
         return None
+    from hermes_cli.gateway_migrate_backends_plan import secret_sources_enabled
     try:
+        if secret_sources_enabled(home_host.effective_config()):
+            return None  # it applies after the .env and may replace a sign-in key: never fetched here
         full = _process_env(home_host, launcher_env, carry)
         section = None if full is None else _dashboard_settings(home_host, full)
     except Exception:  # an unreadable .env or config.yaml: the sign-in is unknown
@@ -184,9 +187,12 @@ def _signin_problem(primary_signature: Optional[str], sec_host, env, status, add
         return None
     mine = signin_signature(sec_host, env, status)
     if mine is None:
-        return ("its sign-in settings cannot be read or resolved (launch environment, .env or config.yaml), so they "
-                "cannot be compared with the Webapp's")
-    if primary_signature is None or mine != primary_signature:
+        return ("its sign-in settings cannot be read or resolved (launch environment, .env, config.yaml or an "
+                "external secret source), so they cannot be compared with the Webapp's")
+    if primary_signature is None:
+        return ("the Webapp's sign-in settings cannot be read or resolved (the gateway's environment, .env, "
+                "config.yaml or an external secret source), so they cannot be compared with this dashboard's")
+    if mine != primary_signature:
         return ("its sign-in settings differ from the ones the Webapp will use (provider or credential), so its "
                 "users could not sign in the way they do now")
     return None

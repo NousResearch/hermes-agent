@@ -905,16 +905,23 @@ def _secret_source_address(item: Optional[BackendItem], host, keep_webapp: bool)
     return _target(host, old, keep_webapp)[0] if old is not None else None
 
 
+def secret_sources_enabled(cfg: dict) -> bool:
+    """Whether *cfg* enables an external secret source (``secrets:``), detected by shape as the ``.env``
+    loader does; one applies after the ``.env`` and may set or override any variable."""
+    secrets = cfg.get("secrets")
+    return isinstance(secrets, dict) and any(isinstance(v, dict) and v.get("enabled") is True
+                                             for v in secrets.values())
+
+
 def secret_source_blocker(host, *, address: Optional[tuple[str, int]] = None, nix: bool = False) -> Optional[str]:
     """An enabled external secret source (``secrets:``) may set or override HERMES_DASHBOARD_PUBLIC_URL
     after the ``.env`` loads, so which public URL the old backend serves cannot be told, unless
     ``webapp.public_url`` is already set (the plan then copies none)."""
     cfg = host.effective_config()
-    webapp, secrets = cfg.get("webapp"), cfg.get("secrets")
+    webapp = cfg.get("webapp")
     if isinstance(webapp, dict) and webapp.get("public_url"):
         return None
-    if not (isinstance(secrets, dict) and any(isinstance(v, dict) and v.get("enabled") is True
-                                                for v in secrets.values())):
+    if not secret_sources_enabled(cfg):
         return None
     from hermes_constants import get_managed_system
 

@@ -22,6 +22,7 @@ const SINGLE_RANGE_CONCURRENCY = 6
 const MAX_PREFETCH_RANGE_BYTES = 2 * 1024 * 1024
 const MAX_BLOCKMAP_DECOMPRESSED_BYTES = 32 * 1024 * 1024
 const BLOCKMAP_CACHE_DEADLINE_MS = 60_000
+const RANGE_IDLE_TIMEOUT_MS = 120_000
 const MAX_REDIRECTS = 10
 const COPY_CHUNK_BYTES = 256 * 1024
 
@@ -856,12 +857,16 @@ class MultipartRangeWriter extends Writable {
   }
 }
 
-/** A prefetched range: the same checks as streamSingleRangeDirect, collected in memory instead of written out. */
+/**
+ * A prefetched range: the same checks as streamSingleRangeDirect, collected in memory instead of written out.
+ * `noteActivity` hears each arriving chunk; progress is recorded only when the buffer is written in order.
+ */
 async function fetchSingleRangeBuffer(
   httpExecutor: RangeHttpExecutor,
   url: URL,
   op: DiffOperation,
   baseHeaders: OutgoingHttpHeaders,
+  noteActivity: () => void,
   cancellationToken: CancellationToken,
   activeRequests: Set<RangeHttpRequest>
 ): Promise<Buffer> {
@@ -875,7 +880,7 @@ async function fetchSingleRangeBuffer(
     async chunk => {
       chunks.push(chunk)
     },
-    () => undefined,
+    noteActivity,
     cancellationToken,
     activeRequests
   )
@@ -1075,6 +1080,7 @@ async function executeRemainingSingleRange(
   oldFd: fsp.FileHandle,
   writeOut: (chunk: Buffer) => Promise<void>,
   recordProgress: (bytes: number) => void,
+  noteActivity: () => void,
   cancellationToken: CancellationToken,
   activeRequests: Set<RangeHttpRequest>
 ): Promise<void> {
@@ -1097,7 +1103,15 @@ async function executeRemainingSingleRange(
       }
 
       prefetchCursor++
-      const promise = fetchSingleRangeBuffer(httpExecutor, url, op, baseHeaders, cancellationToken, activeRequests)
+      const promise = fetchSingleRangeBuffer(
+        httpExecutor,
+        url,
+        op,
+        baseHeaders,
+        noteActivity,
+        cancellationToken,
+        activeRequests
+      )
       // Attach a noop rejection handler so aborting mid-flight never surfaces an unhandled rejection.
       promise.catch(() => undefined)
       prefetched.set(idx, promise)
@@ -1301,7 +1315,25 @@ async function assembleDifferentialFile(params: {
   const activeRequests = new Set<RangeHttpRequest>()
   const recordProgress = createProgressTracker(params.downloadBytes, params.onProgress)
 
+  // electron-updater's request timeout never arms under Electron (it listens for Node's 'socket' event), so a range
+  // that stops sending would otherwise hold the attempt forever instead of reaching the full-download fallback.
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
+  let reportStall: (error: Error) => void = () => undefined
+  const stalled = new Promise<never>((_resolve, reject) => {
+    reportStall = reject
+  })
+  stalled.catch(() => undefined)
+
+  const noteActivity = (): void => {
+    clearTimeout(idleTimer)
+    idleTimer = setTimeout(
+      () => reportStall(new Error(`No differential download progress for ${RANGE_IDLE_TIMEOUT_MS / 1000} s`)),
+      RANGE_IDLE_TIMEOUT_MS
+    )
+  }
+
   const writeOut = async (chunk: Buffer): Promise<void> => {
+    noteActivity()
     hash.update(chunk)
     await writeWithBackpressure(outStream, chunk)
   }
@@ -1331,6 +1363,7 @@ async function assembleDifferentialFile(params: {
           oldFd,
           writeOut,
           recordProgress,
+          noteActivity,
           params.cancellationToken,
           activeRequests
         )
@@ -1366,6 +1399,7 @@ async function assembleDifferentialFile(params: {
               oldFd,
               writeOut,
               recordProgress,
+              noteActivity,
               params.cancellationToken,
               activeRequests
             )
@@ -1378,7 +1412,8 @@ async function assembleDifferentialFile(params: {
       }
     }
 
-    await Promise.race([run(), streamError])
+    noteActivity()
+    await Promise.race([run(), streamError, stalled])
     await new Promise<void>((resolve, reject) => {
       outStream.once('error', reject)
       outStream.end(() => resolve())
@@ -1394,6 +1429,7 @@ async function assembleDifferentialFile(params: {
       }
     }
   } finally {
+    clearTimeout(idleTimer)
     params.cancellationToken.removeListener('cancel', onCancel)
 
     for (const req of activeRequests) {

@@ -91,6 +91,23 @@ class NodeLoopbackHttpExecutor extends HttpExecutor {
   }
 }
 
+/** Keeps each range request by its Range header, so a test can read how many bytes its socket has taken in. */
+class RecordingLoopbackHttpExecutor extends NodeLoopbackHttpExecutor {
+  readonly requests = new Map<string, http.ClientRequest>()
+
+  createRequest(options: http.RequestOptions, callback: (response: http.IncomingMessage) => void): http.ClientRequest {
+    const request = super.createRequest(options, callback)
+    // The range code always passes a header object, never the raw [name, value] array form.
+    const range = (options.headers as http.OutgoingHttpHeaders | undefined)?.Range
+
+    if (typeof range === 'string') {
+      this.requests.set(range, request)
+    }
+
+    return request
+  }
+}
+
 interface SyntheticZip {
   bytes: Buffer
   blockMapGz: Buffer
@@ -837,10 +854,12 @@ describe('macOS differential range requests still waiting for headers', () => {
   // Block 0 changes so the first operation is a download: the loop is already waiting on it when the server sees it.
   function runSingleRangeDownload(
     cancellationToken: DownloadUpdateOptions['cancellationToken'],
-    logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    httpExecutor: NodeLoopbackHttpExecutor = new NodeLoopbackHttpExecutor(),
+    layout: { blocks: number; changed: Record<number, number> } = { blocks: 64, changed: { 0: 201, 22: 202, 51: 203 } }
   ): Promise<boolean> {
-    const oldZip = buildSyntheticZip(64, {}, blockSize)
-    const newZip = buildSyntheticZip(64, { 0: 201, 22: 202, 51: 203 }, blockSize)
+    const oldZip = buildSyntheticZip(layout.blocks, {}, blockSize)
+    const newZip = buildSyntheticZip(layout.blocks, layout.changed, blockSize)
     const cacheDir = path.join(dir, 'cache-held-range')
     const pendingCacheDir = path.join(cacheDir, 'pending')
     fs.mkdirSync(pendingCacheDir, { recursive: true })
@@ -864,7 +883,7 @@ describe('macOS differential range requests still waiting for headers', () => {
       appVersion: oldVer,
       previousBlockmapBaseUrlOverride: null,
       isUseMultipleRangeRequest: false,
-      httpExecutor: new NodeLoopbackHttpExecutor() as unknown as RangeHttpExecutor,
+      httpExecutor: httpExecutor as unknown as RangeHttpExecutor,
       logger
     })
   }
@@ -979,6 +998,106 @@ describe('macOS differential range requests still waiting for headers', () => {
     expect(outcome).toBe('true')
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('unparsable redirect Location'))
   })
+
+  it('falls back to the full download when a range stalls with no response', async () => {
+    let heldArrived = (): void => undefined
+    const held = new Promise<void>(resolve => {
+      heldArrived = resolve
+    })
+    let heldClosed = false
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    let outcome = 'still waiting'
+
+    singleRangeHook = (start, _req, res) => {
+      if (start !== 0) {
+        return false
+      }
+
+      res.on('close', () => {
+        heldClosed = true
+      })
+      heldArrived()
+
+      return true
+    }
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    try {
+      void runSingleRangeDownload(new CancellationToken(), logger).then(fallBack => {
+        outcome = String(fallBack)
+      })
+      await held
+      vi.advanceTimersByTime(2 * 60_000)
+      await vi.waitFor(() => expect(outcome).toBe('true'), { timeout: 2000, interval: 20 })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('No differential download progress'))
+    await vi.waitFor(() => expect(heldClosed).toBe(true), { timeout: 2000, interval: 20 })
+  })
+
+  it.each([
+    // A 4 KiB range is prefetched: its bytes are buffered, and nothing is written out until the whole range is in.
+    { path: 'prefetched', blocks: 64, changed: { 0: 201, 22: 202, 51: 203 }, rangeBytes: blockSize },
+    // A range over 2 MiB streams straight to the output, chunk by chunk.
+    {
+      path: 'streamed',
+      blocks: 1024,
+      changed: Object.fromEntries(Array.from({ length: 600 }, (_, i) => [i, 255])),
+      rangeBytes: 600 * blockSize
+    }
+  ])(
+    'keeps a slow $path range alive past the idle window while its bytes keep arriving',
+    async ({ blocks, changed, rangeBytes }) => {
+      const quarter = rangeBytes / 4
+      const executor = new RecordingLoopbackHttpExecutor()
+      const clientBytes = (): number => executor.requests.get(`bytes=0-${rangeBytes - 1}`)?.socket?.bytesRead ?? 0
+      let rangeRes: http.ServerResponse | null = null
+      let outcome = 'still waiting'
+
+      singleRangeHook = (start, _req, res) => {
+        if (start !== 0) {
+          return false
+        }
+
+        const whole = servedArtifacts.get(zipPath) as Buffer
+        res.writeHead(206, {
+          'Content-Length': String(rangeBytes),
+          'Content-Range': `bytes 0-${rangeBytes - 1}/${whole.length}`
+        })
+        res.write(whole.subarray(0, quarter))
+        rangeRes = res
+
+        return true
+      }
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      try {
+        void runSingleRangeDownload(new CancellationToken(), undefined, executor, { blocks, changed }).then(
+          fallBack => {
+            outcome = String(fallBack)
+          }
+        )
+        await vi.waitFor(() => expect(clientBytes()).toBeGreaterThan(quarter), { timeout: 2000, interval: 10 })
+        vi.advanceTimersByTime(100_000)
+
+        // A second piece arrives 100 s in; the idle window is 120 s, so only that arrival keeps the attempt alive at 200 s.
+        const before = clientBytes()
+        const whole = servedArtifacts.get(zipPath) as Buffer
+        ;(rangeRes as http.ServerResponse | null)?.write(whole.subarray(quarter, 2 * quarter))
+        await vi.waitFor(() => expect(clientBytes()).toBeGreaterThan(before), { timeout: 2000, interval: 10 })
+        vi.advanceTimersByTime(100_000)
+
+        ;(rangeRes as http.ServerResponse | null)?.end(whole.subarray(2 * quarter, rangeBytes))
+        await vi.waitFor(() => expect(outcome).toBe('false'), { timeout: 5000, interval: 20 })
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
 
   it('stops waiting for a blockmap to cache once its deadline passes, so a verified download is not held up', async () => {
     let heldArrived = (): void => undefined

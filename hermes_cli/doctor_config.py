@@ -730,13 +730,15 @@ def _warn_ignored_profile_channel_records(f: Finding | None) -> None:
     for sha16, record in records.items():
         record = record if isinstance(record, dict) else {}
         channel = record.get("channel")
-        if not (isinstance(channel, str) and channel.strip()):
-            reapply = ""
-        elif sha16 == here:
+        named = isinstance(channel, str) and channel.strip()
+        if sha16 != here:  # --set-channel sets the checkout it runs from: a bare command would retarget this one
+            reapply = f"It names the checkout at {record.get('path') or '<no path>'}" + (
+                f" on channel {channel}; set it there with that checkout's own `hermes update --set-channel` "
+                "if intended, and " if named else "; ")
+        elif named:
             reapply = f"Run `hermes update --set-channel {channel}` to apply it at the root if intended, and "
-        else:  # --set-channel sets the checkout it runs from, so a bare command here would retarget this one
-            reapply = (f"It names channel {channel} for the checkout at {record.get('path') or '<no path>'}; "
-                       "set it there with that checkout's own `hermes update --set-channel` if intended, and ")
+        else:
+            reapply = ""
         detail = (
             f"(update.installs.{sha16} in {profile_cfg_path} is ignored; update channels are "
             f"install-wide in {root_cfg_path}. {reapply}"

@@ -693,6 +693,12 @@ Slack supports both patterns: `@mention` required to start a conversation by def
 A **1:1 direct message** is a private conversation with one person, so it is mention-exempt. A **group DM (MPIM / multi-person DM)** is a *shared surface* — multiple people can see and trigger the bot — so it obeys the same operator controls as a channel: `require_mention`, `strict_mention`, `free_response_channels`, and `allowed_channels` all apply, and the bot only adds `:eyes:`/`:white_check_mark:` reactions when it is actually `@mentioned`. To let the bot respond freely in a specific group DM, add its channel ID (starts with `G`) to `free_response_channels`.
 :::
 
+A Python plugin can optionally supply an exact participation proof through
+[`slack_thread_wake`](../features/hooks.md#slack_thread_wake) when a thread reply would
+otherwise be dropped. This can recover bot replies sent outside the gateway and after a
+restart without creating fake sessions. It does not loosen channel, sender or mention
+gates, and does not require a visible reply. No plugin means no additional wake behavior.
+
 #### Which mention option do I want?
 
 The gating options compose — each answers a different question:

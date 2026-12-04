@@ -44,6 +44,7 @@
         "gateway.platforms.base",
         "gateway.platforms.event",
         "gateway.platforms.helpers",
+        "gateway.platforms.thread_wake:request_thread_wake",
         "gateway.status",
         "hermes_cli.auth_oauth_pkce_plugin",
         "hermes_cli.config",

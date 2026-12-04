@@ -2563,6 +2563,24 @@ class EmptyCompletionError(ValueError):
         )
 
 
+class CompletionBlockedReviewVerdictError(ValueError):
+    """``complete_task`` refused: a worker-owned completion closed a run that
+    was claimed from ``review`` without carrying the reviewer verdict. Only a
+    completion whose metadata declares ``review_outcome: "approved"`` (reviewers
+    only) may close such a card; ``force=True`` is the operator override. A
+    ``ValueError`` so tool error handlers treat it as recoverable."""
+
+    def __init__(self, task_id: str):
+        self.task_id = task_id
+        super().__init__(
+            f"completion blocked: {task_id} was claimed from review; a worker "
+            f"run cannot close a review card. Either call kanban_request_review "
+            f"to re-enter the review cycle, or complete with reviewer-verdict "
+            f"metadata {{\"review_outcome\": \"approved\", ...}} (reviewers "
+            f"only), or use force=True (operator override)."
+        )
+
+
 class ArtifactPreservationError(RuntimeError):
     """Raised when a declared scratch deliverable cannot be preserved."""
 
@@ -2617,7 +2635,14 @@ def complete_task(
     Completions from non-review statuses need evidence: a stripped ``result``
     or ``summary``, or a stripped result already stored on the card. Empty or
     whitespace-only evidence raises :class:`EmptyCompletionError` after an
-    auditable event. Approving a card out of ``review`` stays exempt.
+    auditable event. Approving a card out of ``review`` stays exempt: a
+    completion with no worker ownership (no ``expected_run_id``, no
+    ``worker_session_id``) may close a ``review`` card as before. A worker-owned
+    completion whose run was claimed from ``review`` (its ``claimed`` event
+    carries ``source_status: "review"``) is instead gated: it must declare the
+    reviewer verdict via ``metadata["review_outcome"] == "approved"`` (reviewers
+    only), else :class:`CompletionBlockedReviewVerdictError` after an auditable
+    ``completion_blocked_review_verdict`` event. ``force=True`` overrides.
     """
     now = int(time.time())
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
@@ -2633,6 +2658,17 @@ def complete_task(
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
     if acceptance is False:
         return False
+    # Review-completion gate: a worker-owned close of a run claimed from
+    # ``review`` needs the reviewer verdict. Audited in its own txn (like
+    # ``_gate_created_cards``) so the refusal survives the raise.
+    blocked_payload = _review_verdict_gate_payload(
+        conn, task_id, expected_run_id=expected_run_id, metadata=metadata,
+        summary_preview=_first_line(summary or result, 200) or None, force=force,
+    )
+    if blocked_payload is not None:
+        with write_txn(conn):
+            _append_event(conn, task_id, "completion_blocked_review_verdict", blocked_payload)
+        raise CompletionBlockedReviewVerdictError(task_id)
     with write_txn(conn):
         # Hard invariant even for human review approval: a parent may have
         # reopened while this task waited.
@@ -2765,6 +2801,42 @@ def _gate_empty_completion(
             },
         )
     raise EmptyCompletionError(task_id)
+
+
+def _review_verdict_gate_payload(
+    conn: sqlite3.Connection, task_id: str, *, expected_run_id: Optional[int],
+    metadata: Any, summary_preview: Optional[str], force: bool,
+) -> Optional[dict]:
+    """Block payload when a worker-owned completion closes a run claimed from
+    ``review`` without the reviewer verdict, else ``None``.
+
+    The ``claimed`` event (written by :func:`claim_review_task` with
+    ``source_status: "review"``) is the durable provenance that marks a run as
+    a reviewer — regardless of the task row's transient ``running`` status at
+    completion time. Worker ownership is ``expected_run_id`` (the worker tool
+    path) or a server-stamped ``worker_session_id`` in metadata; the manual
+    CLI / human approval path (neither present) stays exempt.
+    """
+    if force:
+        return None
+    has_session = isinstance(metadata, dict) and metadata.get("worker_session_id") is not None
+    if expected_run_id is None and not has_session:
+        return None  # human / manual approval path
+    run_id = expected_run_id if expected_run_id is not None else _current_run_id(conn, task_id)
+    if run_id is None:
+        return None
+    claimed = _latest_event(conn, task_id, "claimed", run_id)
+    payload = _json_dict(_row_get(claimed, "payload"))
+    if payload.get("source_status") != "review":
+        return None
+    if isinstance(metadata, dict) and metadata.get("review_outcome") == "approved":
+        return None
+    return {
+        "source_status": "review",
+        "has_worker_session_id": bool(has_session),
+        "has_expected_run_id": expected_run_id is not None,
+        "summary_preview": summary_preview,
+    }
 
 
 def _stage_completion_artifacts(

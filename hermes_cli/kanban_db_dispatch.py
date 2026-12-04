@@ -490,10 +490,8 @@ def reap_terminal_workers(conn: sqlite3.Connection, *, signal_fn=None) -> list[s
         try:
             _reap_terminal_worker_row(conn, row, host_prefix, signal_fn, reaped)
         except Exception:
-            _kb._log.debug(
-                "kanban dispatch: terminal worker reap failed for run %s (task %s)",
-                row["id"], row["task_id"], exc_info=True,
-            )
+            _kb._log.debug("kanban dispatch: terminal worker reap failed for run %s (task %s)",
+                           row["id"], row["task_id"], exc_info=True)
     _kbw.reap_deferred_scratch_workspaces(conn)
     return reaped
 

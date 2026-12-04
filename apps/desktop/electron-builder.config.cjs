@@ -372,6 +372,7 @@ function isMachO(file) {
   return MACHO_MAGICS.has(buf.readUInt32BE(0))
 }
 
+/** @returns {Pick<import("app-builder-lib").WindowsConfiguration, 'sign'>} */
 function windowsSigning() {
   if (!process.env.AZURE_SIGN_ENDPOINT || !process.env.AZURE_CLIENT_ID) {
     return {}

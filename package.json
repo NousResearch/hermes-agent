@@ -35,6 +35,7 @@
     "lefthook": "2.2.1",
     "oxlint": "1.94.0",
     "oxlint-tsgolint": "7.0.2007",
+    "tsrs": "7.1.0-beta.tsrs2",
     "typescript": "6.0.3"
   },
   "engines": {

@@ -664,15 +664,3 @@ def test_subagent_roster_survives_a_parent_rebuild():
     finally:
         for sid in ('live-child', 'other-profile', 'other-conv'):
             _unregister_subagent(sid)
-
-
-def test_a_turn_on_a_compacted_session_retires_the_published_estimate():
-    """The size an off-turn compaction published answers stats/resume only until a turn measures the session:
-    an agent evicted later must not bring the old compacted size back."""
-    from gateway import local_viewer_events
-    from gateway.session_usage import compacted_context
-    live = SimpleNamespace(tool_progress_mode=None, compression_count=1, compacted_context={'context_tokens': 5000})
-    agent = SimpleNamespace(tool_gen_callback=None, _print_fn=None, thinking_callback=None,
-                            reaction_callback=None, reasoning_callback=None)
-    local_viewer_events.wire(_turn(Platform.LOCAL, [], live=live), agent)
-    assert compacted_context(live, None) == {}

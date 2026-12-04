@@ -7,6 +7,7 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 
 import type { AppAdapter } from 'electron-updater/out/AppAdapter'
+import type { DownloadUpdateOptions } from 'electron-updater/out/AppUpdater'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { nativeUpdater } = await vi.hoisted(async () => {
@@ -26,7 +27,8 @@ vi.mock('electron', () => ({ autoUpdater: nativeUpdater }))
 
 const updaterRequire = createRequire(createRequire(import.meta.url).resolve('electron-updater/package.json'))
 const electronPath = updaterRequire.resolve('electron')
-const { HttpExecutor } = updaterRequire('builder-util-runtime') as {
+const { CancellationToken, HttpExecutor } = updaterRequire('builder-util-runtime') as {
+  CancellationToken: new () => DownloadUpdateOptions['cancellationToken']
   HttpExecutor: new () => {
     createRequest(options: http.RequestOptions, callback: (response: http.IncomingMessage) => void): http.ClientRequest
   }
@@ -57,7 +59,9 @@ import {
   extractPreviousTags,
   parseMultipartBoundary,
   partitionMultipartBatches,
-  resolveOldMacBlockMapUrl
+  type RangeHttpExecutor,
+  resolveOldMacBlockMapUrl,
+  runMacDifferentialDownload
 } from './mac-differential'
 
 class NodeLoopbackHttpExecutor extends HttpExecutor {
@@ -138,6 +142,8 @@ let stats: ServerStats
 let servedFeeds: Map<string, string>
 let servedArtifacts: Map<string, Buffer>
 let multiRangePolicy: MultiRangePolicy
+/** Answers a single-range request itself (returns true) instead of the default 206. */
+let singleRangeHook: ((start: number, req: http.IncomingMessage, res: http.ServerResponse) => boolean) | null
 let activeUpdaters: CanaryAwareMacUpdater[]
 
 function parseByteRanges(header: string, totalLength: number): Array<{ start: number; end: number }> | null {
@@ -294,6 +300,7 @@ beforeEach(async (): Promise<void> => {
   servedFeeds = new Map()
   servedArtifacts = new Map()
   multiRangePolicy = { kind: 'multipart', maxRanges: 499, maxHeaderBytes: 8192, leadingCrlf: true }
+  singleRangeHook = null
   activeUpdaters = []
   nativeUpdater.removeAllListeners()
   nativeUpdater.setFeedURL.mockClear()
@@ -370,6 +377,10 @@ beforeEach(async (): Promise<void> => {
 
     stats.maxRangesInOneRequest = Math.max(stats.maxRangesInOneRequest, ranges.length)
     stats.maxRangeHeaderBytes = Math.max(stats.maxRangeHeaderBytes, range.length)
+
+    if (ranges.length === 1 && singleRangeHook?.(ranges[0].start, req, res)) {
+      return
+    }
 
     if (ranges.length === 1) {
       const { start, end } = ranges[0]
@@ -805,6 +816,116 @@ describe('macOS differential .zip.blockmap updates across tag-scoped URLs and CD
     expect(stats.fullDownloads).toBe(0)
     expect(stats.blockMapRequests).toContain(`/releases/tag/${oldTag}/HermesBundled-${oldVer}-mac.zip.blockmap`)
     expect(fs.readFileSync(path.join(cacheDir, 'update.zip'))).toEqual(newZip.bytes)
+  })
+})
+
+describe('macOS differential range requests still waiting for headers', () => {
+  const oldVer = '0.23.6+canary.20261203T070141Z'
+  const newVer = '0.23.6+canary.20261204T064749Z'
+  const zipPath = `/releases/tag/canary.20261204T064749Z-v0.23.6/HermesBundled-${newVer}-mac.zip`
+  const blockSize = 4096
+
+  // Three changed blocks, each its own download range, so the single-range path prefetches all of them at once.
+  function runSingleRangeDownload(cancellationToken: DownloadUpdateOptions['cancellationToken']): Promise<boolean> {
+    const oldZip = buildSyntheticZip(64, {}, blockSize)
+    const newZip = buildSyntheticZip(64, { 4: 201, 22: 202, 51: 203 }, blockSize)
+    const cacheDir = path.join(dir, 'cache-held-range')
+    const pendingCacheDir = path.join(cacheDir, 'pending')
+    fs.mkdirSync(pendingCacheDir, { recursive: true })
+    fs.writeFileSync(path.join(cacheDir, 'update.zip'), oldZip.bytes)
+    fs.writeFileSync(path.join(cacheDir, 'current.blockmap'), oldZip.blockMapGz)
+    servedArtifacts.set(zipPath, newZip.bytes)
+    servedArtifacts.set(`${zipPath}.blockmap`, newZip.blockMapGz)
+    const url = new URL(`http://127.0.0.1:${port}${zipPath}`)
+
+    return runMacDifferentialDownload({
+      fileInfo: { url, info: { url: url.href, sha512: newZip.sha512, size: newZip.bytes.length } },
+      downloadUpdateOptions: {
+        requestHeaders: {},
+        cancellationToken,
+        updateInfoAndProvider: { info: { version: newVer } }
+      } as unknown as DownloadUpdateOptions,
+      installerPath: path.join(pendingCacheDir, 'update.zip'),
+      oldFilePath: path.join(cacheDir, 'update.zip'),
+      cacheDir,
+      pendingCacheDir,
+      appVersion: oldVer,
+      previousBlockmapBaseUrlOverride: null,
+      isUseMultipleRangeRequest: false,
+      httpExecutor: new NodeLoopbackHttpExecutor() as unknown as RangeHttpExecutor,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    })
+  }
+
+  it('stops a prefetched range that has no response yet when a sibling range fails', async () => {
+    let heldArrived = (): void => undefined
+    const held = new Promise<void>(resolve => {
+      heldArrived = resolve
+    })
+    let heldClosed = false
+
+    singleRangeHook = (start, req, res) => {
+      if (start === 51 * blockSize && !req.url?.includes('?moved')) {
+        // The held range arrives through a redirect, so the request that waits is one the client made itself.
+        res.writeHead(302, { Location: `${zipPath}?moved=1` })
+        res.end()
+
+        return true
+      }
+
+      if (start === 51 * blockSize) {
+        res.on('close', () => {
+          heldClosed = true
+        })
+        heldArrived()
+
+        return true
+      }
+
+      if (start === 4 * blockSize) {
+        // Fail the first range only once the third is waiting on the server, so it is in flight at the failure.
+        void held.then(() => {
+          res.writeHead(500)
+          res.end('range failed')
+        })
+
+        return true
+      }
+
+      return false
+    }
+
+    await expect(runSingleRangeDownload(new CancellationToken())).resolves.toBe(true)
+    await vi.waitFor(() => expect(heldClosed).toBe(true), { timeout: 2000, interval: 20 })
+  })
+
+  it('ends a cancelled download whose next range has no response yet', async () => {
+    const token = new CancellationToken()
+    let heldClosed = false
+
+    singleRangeHook = (start, _req, res) => {
+      if (start !== 4 * blockSize) {
+        return false
+      }
+
+      res.on('close', () => {
+        heldClosed = true
+      })
+      token.cancel()
+
+      return true
+    }
+
+    const outcome = await Promise.race([
+      runSingleRangeDownload(token).then(
+        () => 'resolved',
+        (error: unknown) => (error instanceof Error ? error.message : String(error))
+      ),
+      new Promise<string>(resolve => setTimeout(() => resolve('still waiting'), 2000))
+    ])
+
+    expect(outcome).toBe('Update download cancelled')
+    await vi.waitFor(() => expect(heldClosed).toBe(true), { timeout: 2000, interval: 20 })
   })
 })
 

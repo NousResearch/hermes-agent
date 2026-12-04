@@ -490,12 +490,17 @@ interface OpenedRangeResponse {
   statusCode: number
 }
 
+/**
+ * Opens one range request and registers it in `activeRequests` from creation, so cleanup and cancellation also stop
+ * requests still waiting for response headers. The caller removes a resolved request once it has read the body.
+ */
 function openRangeResponse(
   httpExecutor: RangeHttpExecutor,
   url: URL,
   rangeHeader: string,
   baseHeaders: OutgoingHttpHeaders,
   cancellationToken: CancellationToken,
+  activeRequests: Set<RangeHttpRequest>,
   redirectCount = 0
 ): Promise<OpenedRangeResponse> {
   if (cancellationToken.cancelled) {
@@ -505,15 +510,6 @@ function openRangeResponse(
   return new Promise<OpenedRangeResponse>((resolve, reject) => {
     let settled = false
     const options = buildRangeRequestOptions(url, rangeHeader, baseHeaders)
-
-    const fail = (error: Error): void => {
-      if (settled) {
-        return
-      }
-
-      settled = true
-      reject(error)
-    }
 
     const request = httpExecutor.createRequest(options, response => {
       if (settled) {
@@ -526,10 +522,10 @@ function openRangeResponse(
       const location = headerValue(response.headers, 'location')
 
       if (statusCode >= 300 && statusCode < 400 && location) {
-        abortResponse(request, response)
-
+        // Settle before aborting: this request's own abort event must not read as a failure of the redirect.
         if (redirectCount >= MAX_REDIRECTS) {
           fail(new Error(`Too many redirects (> ${MAX_REDIRECTS})`))
+          abortResponse(request, response)
 
           return
         }
@@ -538,16 +534,24 @@ function openRangeResponse(
 
         if (nextUrl.protocol !== 'https:' && !(url.protocol === 'http:' && nextUrl.protocol === 'http:')) {
           fail(new Error(`Refusing redirect to disallowed protocol "${nextUrl.protocol}"`))
+          abortResponse(request, response)
 
           return
         }
 
         const nextHeaders = isCrossOrigin(url, nextUrl) ? stripSensitiveHeaders(baseHeaders) : baseHeaders
         settled = true
-        openRangeResponse(httpExecutor, nextUrl, rangeHeader, nextHeaders, cancellationToken, redirectCount + 1).then(
-          resolve,
-          reject
-        )
+        activeRequests.delete(request)
+        abortResponse(request, response)
+        openRangeResponse(
+          httpExecutor,
+          nextUrl,
+          rangeHeader,
+          nextHeaders,
+          cancellationToken,
+          activeRequests,
+          redirectCount + 1
+        ).then(resolve, reject)
 
         return
       }
@@ -556,6 +560,21 @@ function openRangeResponse(
       resolve({ request, response, statusCode })
     })
 
+    const fail = (error: Error): void => {
+      if (settled) {
+        return
+      }
+
+      settled = true
+      activeRequests.delete(request)
+      reject(error)
+    }
+
+    activeRequests.add(request)
+    // Electron's net requests report abort() only through this event, never as an error.
+    request.on('abort', () => {
+      fail(new Error(cancellationToken.cancelled ? 'Update download cancelled' : 'Range request aborted'))
+    })
     request.on('redirect', () => {
       request.followRedirect?.()
     })
@@ -842,9 +861,9 @@ async function fetchSingleRangeBuffer(
     url,
     `bytes=${op.start}-${op.end - 1}`,
     baseHeaders,
-    cancellationToken
+    cancellationToken,
+    activeRequests
   )
-  activeRequests.add(opened.request)
 
   try {
     if (opened.statusCode !== 206) {
@@ -911,9 +930,9 @@ async function streamSingleRangeDirect(
     url,
     `bytes=${op.start}-${op.end - 1}`,
     baseHeaders,
-    cancellationToken
+    cancellationToken,
+    activeRequests
   )
-  activeRequests.add(opened.request)
 
   try {
     if (opened.statusCode !== 206) {
@@ -1014,8 +1033,14 @@ async function executeMultipartBatch(
     return
   }
 
-  const opened = await openRangeResponse(httpExecutor, url, batch.rangeHeader, baseHeaders, cancellationToken)
-  activeRequests.add(opened.request)
+  const opened = await openRangeResponse(
+    httpExecutor,
+    url,
+    batch.rangeHeader,
+    baseHeaders,
+    cancellationToken,
+    activeRequests
+  )
 
   try {
     const isRejectedStatus =

@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream'
 
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { BACKEND_BOOT_WAIT_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
+import { BACKEND_BOOT_WAIT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
 
 import { DEFAULT_BACKEND_READY_TIMEOUT_MS } from './backend-health'
 import { teardownSshState } from './connection-apply'
@@ -17,6 +17,8 @@ import {
   remoteTicketProfile
 } from './local-gateway'
 import {
+  ATTACH_FOLLOW_UP_RESERVE_MS,
+  ATTACH_TIMEOUT_MS,
   attachCommand,
   attachSshGateway,
   connectSshGateway,
@@ -26,7 +28,6 @@ import {
   PROBE_ATTEMPTS,
   PROBE_LOCAL_MARGIN_MS,
   PROBE_REMOTE_MARGIN_MS,
-  PROBE_STARTUP_HEADROOM_MS,
   PROBE_TIMEOUT_MS,
   probeAttemptBoundMs,
   probeCommand,
@@ -34,6 +35,8 @@ import {
   releaseSshGatewayState,
   REQUIRED_TICKET_PURPOSES,
   SERVICE_SESSION_NOT_RUNNING,
+  SSH_GATEWAY_CONNECT_DEADLINE_MS,
+  SSH_GATEWAY_CONNECT_HEADROOM_MS,
   sshGatewayConnectionDescriptor,
   ticketsServeCommand
 } from './ssh-gateway-attach'
@@ -207,16 +210,17 @@ describe('the version rule (probe)', () => {
     expect(PROBE_TIMEOUT_MS).toBeGreaterThanOrEqual(75_000)
   })
 
-  test('every probe attempt ends before the startup screen stops waiting', () => {
-    // A host that never answers must surface the probe's own error, not the startup screen's
-    // generic timeout: all attempts, each bounded locally past the remote watchdog, plus the
-    // connect before the probe, fit inside both the main-process and the renderer boot waits.
-    const worstCase = PROBE_ATTEMPTS * probeAttemptBoundMs(PROBE_TIMEOUT_MS) + PROBE_STARTUP_HEADROOM_MS
+  test('the connect deadline, plus the connect before it, ends inside every caller\'s wait', () => {
+    // A host that never answers must surface the attach flow's own error, not a caller's generic
+    // timeout: the boot waits (main and renderer share one constant) and a source switch's dial.
+    const worstCase = SSH_GATEWAY_CONNECT_DEADLINE_MS + SSH_GATEWAY_CONNECT_HEADROOM_MS
 
     expect(PROBE_LOCAL_MARGIN_MS).toBeGreaterThan(PROBE_REMOTE_MARGIN_MS)
     expect(worstCase).toBeLessThanOrEqual(DEFAULT_BACKEND_READY_TIMEOUT_MS)
-    // The renderer imports the same constant (src/lib/with-timeout.ts).
     expect(worstCase).toBeLessThanOrEqual(BACKEND_BOOT_WAIT_TIMEOUT_MS)
+    expect(worstCase).toBeLessThanOrEqual(SOURCE_SWITCH_DIAL_TIMEOUT_MS)
+    // A first probe that runs to its whole budget still leaves room for a second attempt.
+    expect(probeAttemptBoundMs(PROBE_TIMEOUT_MS) + probeAttemptBoundMs(10_000)).toBeLessThanOrEqual(SSH_GATEWAY_CONNECT_DEADLINE_MS)
   })
 
   test('each attempt is bounded by the same arithmetic the budget check uses', async () => {
@@ -359,6 +363,87 @@ describe('connectSshGateway', () => {
     const { deps: d, cancels } = deps(ssh)
     await expect(connectSshGateway(d)).rejects.toMatchObject({ kind: 'gateway-changed' })
     expect(cancels).toEqual([[51000, 47001, '127.0.0.1']])
+  })
+
+  // A host whose commands take `took` ms (null: hangs until the local bound) on a fake clock.
+  const timedSsh = (clock: { t: number }, took: (command: string) => null | number) => {
+    const ssh = fakeSsh(() => '')
+
+    ssh.exec = vi.fn(async (command: string, options?: { timeoutMs?: number }) => {
+      ssh.execs.push(command)
+      const bound = options?.timeoutMs ?? Infinity
+      const ms = took(command)
+
+      if (ms === null || ms >= bound) {
+        clock.t += bound
+
+        throw Object.assign(new Error('SSH timed out'), { kind: 'timeout' })
+      }
+
+      clock.t += ms
+
+      return command.includes('--probe') ? `${PROBE}\n__HERMES_DESKTOP_EXIT=0\n` : attachReply({ state: 'ready', endpoint: ENDPOINT })
+    })
+
+    return ssh
+  }
+
+  test('a host whose probe never answers fails with the probe\'s error by the connect deadline', async () => {
+    const clock = { t: 0 }
+    const ssh = timedSsh(clock, () => null)
+    const { deps: d, forwards } = deps(ssh, { now: () => clock.t })
+
+    await expect(connectSshGateway(d)).rejects.toMatchObject({ kind: 'gateway-probe-indeterminate' })
+    expect(ssh.execs).toHaveLength(PROBE_ATTEMPTS)
+    expect(clock.t).toBeLessThanOrEqual(SSH_GATEWAY_CONNECT_DEADLINE_MS)
+    expect(forwards).toHaveLength(0)
+  })
+
+  test('a retried probe gets only what is left of the one deadline', async () => {
+    // The first probe runs out its whole budget; the second would answer after 60 s.
+    const clock = { t: 0 }
+    let probes = 0
+    const ssh = timedSsh(clock, command => (command.includes('--probe') ? (++probes === 1 ? null : 60_000) : null))
+    const { deps: d } = deps(ssh, { now: () => clock.t })
+
+    await expect(connectSshGateway(d)).rejects.toMatchObject({ kind: 'gateway-probe-indeterminate' })
+    expect((ssh.exec.mock.calls[1] as unknown[])[1]).toEqual({ timeoutMs: SSH_GATEWAY_CONNECT_DEADLINE_MS - probeAttemptBoundMs(PROBE_TIMEOUT_MS) })
+    expect(clock.t).toBeLessThanOrEqual(SSH_GATEWAY_CONNECT_DEADLINE_MS)
+  })
+
+  test('a late probe answer that leaves no room to attach fails as a retry, not past the deadline', async () => {
+    const clock = { t: 0 }
+    let probes = 0
+    const ssh = timedSsh(clock, command => (command.includes('--probe') ? (++probes === 1 ? null : 20_000) : 1_000))
+    const { deps: d } = deps(ssh, { now: () => clock.t })
+
+    await expect(connectSshGateway(d)).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
+    // No attach was started that could outlast the deadline.
+    expect(ssh.execs.filter(command => command.includes('gateway attach'))).toHaveLength(0)
+    expect(clock.t).toBeLessThanOrEqual(SSH_GATEWAY_CONNECT_DEADLINE_MS)
+  })
+
+  test('attach gets the rest of the deadline, and its remote wait shrinks with it', async () => {
+    const clock = { t: 0 }
+    const ssh = timedSsh(clock, command => (command.includes('--probe') ? 5_000 : null))
+    const { deps: d } = deps(ssh, { now: () => clock.t })
+
+    await expect(connectSshGateway(d)).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
+    const attachBound = SSH_GATEWAY_CONNECT_DEADLINE_MS - 5_000 - ATTACH_FOLLOW_UP_RESERVE_MS
+    expect(attachBound).toBeLessThan(ATTACH_TIMEOUT_MS)
+    expect((ssh.exec.mock.calls[1] as unknown[])[1]).toEqual({ timeoutMs: attachBound })
+    expect(ssh.execs[1]).toContain(`--timeout ${Math.floor((attachBound - 15_000) / 1000)} `)
+    expect(clock.t + ATTACH_FOLLOW_UP_RESERVE_MS).toBeLessThanOrEqual(SSH_GATEWAY_CONNECT_DEADLINE_MS)
+  })
+
+  test('a cold first probe (about 60 s) still attaches inside the deadline', async () => {
+    const clock = { t: 0 }
+    const ssh = timedSsh(clock, command => (command.includes('--probe') ? 60_000 : 5_000))
+    const gateway = (await connectSshGateway(deps(ssh, { now: () => clock.t }).deps))!
+
+    expect(gateway.endpoint.instance_id).toBe('gw-1')
+    expect(clock.t).toBeLessThanOrEqual(SSH_GATEWAY_CONNECT_DEADLINE_MS - ATTACH_FOLLOW_UP_RESERVE_MS)
+    await gateway.detach()
   })
 
   test('an IPv6 loopback gateway is forwarded to, and released from, the address it advertised', async () => {

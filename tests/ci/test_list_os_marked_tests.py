@@ -210,6 +210,7 @@ _INTEGRATION = f"pytestmark = [{_GATE}, pytest.mark.integration]\n"
     (f"pytestmark = _marks = [{_GATE}, pytest.mark.integration]\n_marks.pop()\n", False),
     (f"pytestmark = [{_GATE}, marks.integration, cfg.marks.integration]\n", False),
     (f"pytestmark = [{_GATE}, other.mark.integration]\n", False),
+    (f"pytestmark = [{_GATE}, pytest.marks.integration]\n", False),
     (f"{_INTEGRATION}def broken(:\n", False),
 ])
 def test_skip_integration_modules_drops_only_files_whose_every_test_is_integration(

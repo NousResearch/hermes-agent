@@ -138,7 +138,7 @@ it('opens the 240px Settings popover menu with sections, Agent settings, System 
   expect(screen.getByText('System status body')).toBeTruthy()
 })
 
-it('collapses to 80px and expands back to remembered width via `[` shortcut (HADESK-265)', () => {
+it('collapses to 50px and expands back to remembered width via `[` shortcut (HADESK-265)', () => {
   document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
   mount('/')
   const nav = screen.getByRole('navigation')
@@ -147,7 +147,7 @@ it('collapses to 80px and expands back to remembered width via `[` shortcut (HAD
 
   fireEvent.keyDown(window, { key: '[' })
   expect(nav.getAttribute('data-collapsed')).toBe('true')
-  expect(nav.style.width).toBe('80px')
+  expect(nav.style.width).toBe('50px')
 
   fireEvent.keyDown(window, { key: '[' })
   expect(nav.getAttribute('data-collapsed')).toBe('false')
@@ -161,7 +161,7 @@ it('collapses and expands from the Hermes logo button', () => {
 
   fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
   expect(nav.getAttribute('data-collapsed')).toBe('true')
-  expect(nav.style.width).toBe('80px')
+  expect(nav.style.width).toBe('50px')
 
   fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }))
   expect(nav.getAttribute('data-collapsed')).toBe('false')
@@ -533,7 +533,7 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
 
     fireEvent.focus(handle)
     expect(handle.getAttribute('aria-valuetext')).toBe('Expanded, 200 pixels wide')
-    expect(handle.getAttribute('aria-valuemin')).toBe('80')
+    expect(handle.getAttribute('aria-valuemin')).toBe('50')
     expect(handle.getAttribute('aria-valuemax')).toBe('240')
     expect(handle.getAttribute('aria-controls')).toBe(nav.id)
     expect(handle.getAttribute('aria-orientation')).toBe('vertical')
@@ -546,7 +546,7 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     expect(nav.style.width).toBe('200px')
 
     fireEvent.keyDown(handle, { key: 'ArrowLeft' })
-    expect(nav.style.width).toBe('80px')
+    expect(nav.style.width).toBe('50px')
     expect(handle.getAttribute('aria-label')).toBe('Expand sidebar')
     expect(handle.getAttribute('aria-valuetext')).toBe('Collapsed')
 
@@ -554,7 +554,7 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     expect(nav.style.width).toBe('200px')
 
     fireEvent.keyDown(handle, { key: ' ' })
-    expect(nav.style.width).toBe('80px')
+    expect(nav.style.width).toBe('50px')
 
     fireEvent.keyDown(handle, { key: 'ArrowRight' })
     expect(nav.style.width).toBe('200px')
@@ -566,7 +566,7 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     const nav = screen.getByRole('navigation')
     const handle = startDrag()
     fireEvent.pointerUp(handle)
-    expect(nav.style.width).toBe('80px')
+    expect(nav.style.width).toBe('50px')
     expect(nav.getAttribute('data-collapsed')).toBe('true')
     expect(screen.getByText('Sidebar collapsed')).toBeTruthy()
   })

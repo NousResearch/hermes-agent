@@ -514,7 +514,7 @@ function useGlobalNavResize() {
     }
   }, [collapsed, effectiveWidth])
 
-  // `[` toggles the global nav sidebar between collapsed (80px) and remembered expanded width (§4).
+  // `[` toggles the global nav sidebar between collapsed (50px) and remembered expanded width (§4).
   // Capture phase runs ahead of chat type-to-focus in use-keybinds.ts so `[` works on Chat too.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -783,7 +783,7 @@ function useGlobalNavResize() {
 }
 
 /** The redesign's global nav sidebar (HADESK-265 / Figma 2660:22050, HADESK-326): a 200px default
- *  labelled sidebar that resizes 200–240px and collapses to an 80px icon strip, one row tree at
+ *  labelled sidebar that resizes 200–240px and collapses to an 50px icon strip, one row tree at
  *  every width so the glyphs and their labels interpolate instead of swapping. */
 export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: SimplifiedGlobalNavProps) {
   const { t } = useI18n()

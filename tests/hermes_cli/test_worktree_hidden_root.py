@@ -66,10 +66,10 @@ def test_branch_left_without_a_tree_keeps_its_unpushed_commits_restorable(repo):
     assert (Path(restored["path"]) / "work.txt").read_text() == "hermes-local000"
 
 
-def test_failed_add_cleanup_and_repack_leave_out_of_sight_trees_registered(repo, monkeypatch):
+def test_failed_add_and_repack_leave_out_of_sight_trees_registered(repo, monkeypatch):
     from hermes_cli import worktree_ops
 
-    wt, tip = _tree_with_commit(repo, "hermes-local000")
+    trees = [_tree_with_commit(repo, "hermes-local000"), _tree_with_commit(repo, "named")]
     away = _unmount(repo)
     for i in range(3):  # one pack per commit, so the repack branch of pack maintenance runs
         _git(repo, "commit", "-q", "--allow-empty", "-m", f"c{i}")
@@ -79,6 +79,8 @@ def test_failed_add_cleanup_and_repack_leave_out_of_sight_trees_registered(repo,
 
     worktree_ops._cleanup_failed_worktree_add(str(repo), repo / ".worktrees" / "hermes-new00000",
                                               "hermes/hermes-new00000")
+    # The launch path under the name of a tree that is out of sight: this add cannot succeed.
+    assert worktree_ops._setup_worktree(repo_root=str(repo), sync_base=False, name="named") is None
     worktree_ops._maintain_pack_health(str(repo))
     worktree_ops._prune_orphaned_branches(str(repo))
 
@@ -86,6 +88,7 @@ def test_failed_add_cleanup_and_repack_leave_out_of_sight_trees_registered(repo,
     away.rename(repo / ".worktrees")  # the disk is back
     listed = [Path(line[len("worktree "):]).resolve()
               for line in _git(repo, "worktree", "list", "--porcelain").splitlines() if line.startswith("worktree ")]
-    assert wt.resolve() in listed, "a tree whose directory was only out of sight lost its registration"
-    assert _git(wt, "rev-parse", "HEAD") == tip
-    assert _git(wt, "status", "--porcelain", "--branch") == "## hermes/hermes-local000"
+    for wt, tip in trees:
+        assert wt.resolve() in listed, "a tree whose directory was only out of sight lost its registration"
+        assert _git(wt, "rev-parse", "HEAD") == tip
+        assert _git(wt, "status", "--porcelain", "--branch") == f"## hermes/{wt.name}"

@@ -117,6 +117,12 @@ def _cleanup_failed_worktree_add(repo_root: str, wt_path: Path, branch_name: str
             # the same command drops this one admin entry. Never a blanket `worktree prune`: it
             # also drops every tree whose directory is merely absent (an unmounted disk).
             _git_quiet(["worktree", "remove", "--force", str(wt_path)], repo_root, timeout=15)
+        # The branch may predate this add (a tree name reused while its directory was away):
+        # delete it only when that drops no commit found nowhere else.
+        tip = _git_out(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch_name}"], repo_root, timeout=15,
+                       stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+        if not tip or _branches_holding_unique_commits(repo_root, {branch_name: tip}, ["HEAD"]) != set():
+            return
         # A ref update runs the repository's reference-transaction hook (core.hooksPath).
         _git_quiet(["branch", "-D", branch_name], repo_root, timeout=15,
                    stdin=subprocess.DEVNULL, env=noninteractive_git_env())
@@ -373,6 +379,17 @@ def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str
     return base_ref, base_label
 
 
+def _worktree_registered(repo_root: str, wt_path: Path) -> bool:
+    """Whether git lists a worktree at *wt_path* (its directory may be absent). Unknown = False."""
+    try:
+        listing = _git_out(["worktree", "list", "--porcelain"], repo_root) or ""
+    except (OSError, subprocess.SubprocessError):
+        return False
+    target = wt_path.resolve()
+    return any(Path(line[len("worktree "):]).resolve() == target
+               for line in listing.splitlines() if line.startswith("worktree "))
+
+
 def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
                     name: Optional[str] = None, retain_db=None) -> Optional[dict[str, str]]:
     """Create an isolated git worktree -> ``{path, branch, repo_root, base}``, or None on failure.
@@ -402,6 +419,11 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     if name and wt_path.exists():
         _cprint(f"\033[31m✗ Worktree already exists: {wt_path}\033[0m")
         print(f"  Pick a different name, or remove it with: git worktree remove {wt_path}")
+        return None
+    if name and _worktree_registered(repo_root, wt_path):
+        # Creating over it would fail, and the failed-add cleanup would then unregister that tree.
+        _cprint(f"\033[31m✗ Worktree is registered but its directory is missing: {wt_path}\033[0m")
+        print(f"  Is its disk mounted? If the tree is really gone, remove it with: git worktree remove {wt_path}")
         return None
 
     _ensure_worktrees_gitignored(repo_root)

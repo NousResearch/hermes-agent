@@ -8,6 +8,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -15,6 +16,7 @@ import {
   useState
 } from 'react'
 
+import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { Button } from '@/components/ui/button'
@@ -98,7 +100,8 @@ interface PageStickyBarProps extends Omit<ComponentProps<'div'>, 'title'> {
 
 let pageNavToggleMounts = 0
 
-/** True while a mounted PageStickyBar already supplies the compact page nav toggle. */
+/** True while the workspace page's PageStickyBar already supplies the compact page nav toggle.
+ *  Only bars inside the workspace pane count: a route tile stays mounted while hidden behind it. */
 export const $pageHasNavToggle = atom(false)
 
 /**
@@ -119,8 +122,13 @@ export function PageStickyBar({
 }: PageStickyBarProps) {
   const { t } = useI18n()
   const navOpen = useStore($openSheet) === 'nav'
+  const workspaceHosted = useContext(WorkspacePageHeaderHostContext)
 
   useLayoutEffect(() => {
+    if (!workspaceHosted) {
+      return
+    }
+
     pageNavToggleMounts += 1
     $pageHasNavToggle.set(true)
 
@@ -128,7 +136,7 @@ export function PageStickyBar({
       pageNavToggleMounts = Math.max(0, pageNavToggleMounts - 1)
       $pageHasNavToggle.set(pageNavToggleMounts > 0)
     }
-  }, [])
+  }, [workspaceHosted])
 
   return (
     <div

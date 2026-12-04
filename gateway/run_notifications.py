@@ -44,6 +44,12 @@ def _served_notice_target_key(profile: Optional[str], platform_value: str, chat_
         platform_value if profile is None else f"{profile}:{platform_value}", chat_id, thread_id)
 
 
+def _sender(profile: Optional[str], transport) -> Optional[str]:
+    """Whose bot a home notice leaves through, for the delivered-chat key: the process Relay is ONE
+    connector identity whichever served profile it carries; a native adapter is its profile's bot."""
+    return "relay" if transport.is_relay else profile
+
+
 def _safe_delivery_transport(platform, config, adapters, *, profile: Optional[str] = None):
     """``resolve_delivery_transport`` isolated to one target: ``None`` (logged) on failure.
 
@@ -555,8 +561,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         targets = list(self._served_home_channel_transports())
         # A chat already notified for ANOTHER profile is not notified again.
         notified_chats = {
-            _delivery_target_key(platform.value, home.chat_id, home.thread_id, profile=profile)
-            for profile, platform, _cfg, home, _transport in targets
+            _delivery_target_key(platform.value, home.chat_id, home.thread_id, profile=_sender(profile, transport))
+            for profile, platform, _cfg, home, transport in targets
             if _served_notice_target_key(profile, platform.value, home.chat_id, home.thread_id) in skipped
         }
         for profile, platform, platform_cfg, home, transport in targets:
@@ -569,7 +575,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             target = _served_notice_target_key(profile, platform.value, home.chat_id, home.thread_id)
             if target in skipped or target in delivered:
                 continue
-            chat = _delivery_target_key(platform.value, home.chat_id, home.thread_id, profile=profile)
+            chat = _delivery_target_key(platform.value, home.chat_id, home.thread_id, profile=_sender(profile, transport))
             if chat in notified_chats:
                 delivered.add(target)
                 continue

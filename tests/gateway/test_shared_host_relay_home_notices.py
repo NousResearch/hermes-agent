@@ -141,3 +141,70 @@ def test_standalone_launch_profile_transports_are_unchanged(shared_host):
     runner._profile_configs = {}
     assert [(p, home.chat_id, t.is_relay) for p, _platform, _cfg, home, t in runner._served_home_channel_transports()] \
         == [(None, ROOT_DM, True)]
+
+
+TG_DM = "5550001111"
+
+
+def _telegram_host(tmp_path, monkeypatch, *, root_cfg, worker_cfg):
+    from cron.scheduler_provider import _profile_cron_scope
+
+    root = tmp_path / "custom"
+    worker = root / "profiles" / "worker"
+    worker.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    (root / "config.yaml").write_text(yaml.safe_dump(root_cfg), encoding="utf-8")
+    (worker / "config.yaml").write_text(yaml.safe_dump(worker_cfg), encoding="utf-8")
+    runner = object.__new__(GatewayRunner)
+    runner._primary_profile_name = "default"
+    runner._profile_bot_platforms = {}
+    with _profile_cron_scope(root):
+        runner.config = load_gateway_config()
+    with _profile_cron_scope(worker):
+        runner._profile_configs = {"worker": load_gateway_config()}
+    return runner
+
+
+class _TelegramRelay(_Relay):
+    def fronts_platform(self, platform):
+        return getattr(platform, "value", platform) == "telegram"
+
+
+def _tg_home(chat_id=TG_DM, **extra):
+    return {"platforms": {"telegram": {**extra, "home_channel": {
+        "platform": "telegram", "chat_id": chat_id, "name": "home", "user_id": chat_id}}}}
+
+
+@pytest.mark.asyncio
+async def test_one_shared_relay_dm_gets_one_notice_and_settles_both_profiles(tmp_path, monkeypatch):
+    """Root and served profile name the same Telegram DM, and both reach it through the one process
+    Relay: one delivery identity, so one send, and both owed profile keys are discharged."""
+    monkeypatch.setenv("GATEWAY_RELAY_URL", "wss://connector.example/relay")
+    monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", "telegram")
+    runner = _telegram_host(tmp_path, monkeypatch, root_cfg=_tg_home(), worker_cfg=_tg_home())
+    relay = _TelegramRelay()
+    runner.adapters, runner._profile_adapters = {Platform.RELAY: relay}, {"worker": {}}
+
+    delivered = await runner._send_home_channel_startup_notifications()
+
+    assert [chat for _p, chat, *_ in relay.sent] == [TG_DM]
+    assert len(delivered) == 2
+    # A replay that already delivered the root's key owes the profile nothing more.
+    relay.sent.clear()
+    root_key = next(key for key in delivered if not str(key[0]).startswith("worker:"))
+    assert await runner._send_home_channel_startup_notifications(skip_targets={root_key}) == {
+        key for key in delivered if key != root_key}
+    assert relay.sent == []
+
+
+@pytest.mark.asyncio
+async def test_distinct_native_bots_still_each_notify_the_same_dm_id(tmp_path, monkeypatch):
+    """Preservation (#118233): the same positive chat id under two bot tokens is two conversations."""
+    monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
+    runner = _telegram_host(tmp_path, monkeypatch, root_cfg=_tg_home(enabled=True), worker_cfg=_tg_home(enabled=True))
+    root_bot, worker_bot = _Native(), _Native()
+    runner.adapters, runner._profile_adapters = {Platform.TELEGRAM: root_bot}, {"worker": {Platform.TELEGRAM: worker_bot}}
+
+    await runner._send_home_channel_startup_notifications()
+
+    assert (root_bot.sent, worker_bot.sent) == ([TG_DM], [TG_DM])

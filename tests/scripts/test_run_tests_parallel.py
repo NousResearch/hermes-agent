@@ -27,7 +27,7 @@ import subprocess
 import sys
 import textwrap
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -824,6 +824,94 @@ def test_slices_partition_the_suite_exactly_even_with_different_duration_caches(
     assert sorted(f for s in slices for f in s) == sorted(files)
 
 
+def test_slices_balance_on_the_committed_weights_identically_in_every_job(tmp_path, capsys) -> None:
+    """Heavy files that sorted round-robin would stack into one slice are spread, every job
+    computes the same partition whatever cache it restored, and every file runs exactly once."""
+    rtp = _load_runner("rtp_weights")
+    files = [tmp_path / f"tests/t_{i:03d}.py" for i in range(90)]
+    for f in files:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.touch()
+    heavy = files[::3][:6]  # t_000, t_003, ...: all slice 1 of 3 under round-robin
+    weights = {f"tests/{f.name}": 64 for f in heavy}
+    weights["tests/t_deleted.py"] = 128  # a stale entry must not break or skew anything
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "run_tests_slice_weights.json").write_text(json.dumps(weights), encoding="utf-8")
+    caches = [{f"tests/t_{i:03d}.py": float(90 - i) for i in range(90)}, {"tests/t_001.py": 900.0}, {}]
+
+    partitions = [
+        [rtp._slice_files(order, i, 3, cache, tmp_path) for i in (1, 2, 3)]
+        for order, cache in zip((files, list(reversed(files)), files[45:] + files[:45]), caches)
+    ]
+
+    assert partitions[0] == partitions[1] == partitions[2]
+    assert sorted(f for s in partitions[0] for f in s) == sorted(files)
+    assert [sum(f in heavy for f in s) for s in partitions[0]] == [2, 2, 2]
+    assert [len(s) for s in partitions[0]] == [30, 30, 30]  # unknown files share the default weight
+    assert "1 slice weights name files that no longer exist" in capsys.readouterr().out
+
+
+def test_slice_weights_regenerate_from_the_runners_own_progress_lines(tmp_path, capsys) -> None:
+    """--write-slice-weights reads what the runner prints per file (also with CI log prefixes):
+    median across runs, files under the floor dropped, the rest rounded to a power of two."""
+    rtp = _load_runner("rtp_regen")
+    root = tmp_path
+
+    def progress(walls: dict[str, float], rc: int) -> str:
+        for name, wall in walls.items():
+            rtp._print_progress(1, 10, root / name, rc, wall, root, 1, 0, {}, {"passed": 3, "skipped": 1}, wall)
+        return capsys.readouterr().out
+
+    # Each median picks its bucket apart from min/mean/max and floor/ceil; edge.py sits on the floor.
+    runs = [{"tests/slow.py": 100.0, "tests/mid.py": 7.0, "tests/edge.py": 8.0, "tests/fast.py": 1.5},
+            {"tests/slow.py": 190.0, "tests/mid.py": 23.0, "tests/edge.py": 8.0, "tests/fast.py": 9.0},
+            {"tests/slow.py": 900.0, "tests/mid.py": 20.0, "tests/edge.py": 8.0}]
+    logs = []
+    for i, walls in enumerate(runs):
+        text = progress(walls, rc=int(i == 1))  # run 1's files failed, so the runner printed ✗ for them
+        if i == 1:  # a GitHub job log: every line carries a timestamp
+            text = "".join(f"2026-12-03T13:25:07.3147735Z {line}\n" for line in text.splitlines())
+        logs.append(tmp_path / f"run{i}.log")
+        logs[-1].write_text(text, encoding="utf-8")
+    (root / "scripts").mkdir()
+
+    assert rtp._write_slice_weights([str(p) for p in logs], root) == 0
+
+    written = json.loads((root / "scripts" / "run_tests_slice_weights.json").read_text(encoding="utf-8"))
+    assert written == {"tests/edge.py": 8, "tests/mid.py": 16, "tests/slow.py": 256}
+    assert rtp._load_slice_weights(root) == written
+    (tmp_path / "empty.log").write_text("no progress lines here\n", encoding="utf-8")
+    assert rtp._write_slice_weights([str(tmp_path / "empty.log")], root) == 1  # keeps the weights it had
+    assert rtp._load_slice_weights(root) == written
+
+
+def test_slice_weights_preserve_spaces_in_progress_paths(tmp_path, capsys) -> None:
+    rtp = _load_runner("rtp_spaces")
+    name = "tests/regression fixtures/test_example.py"
+    rtp._print_progress(1, 1, tmp_path / name, 0, 17.0, tmp_path, 1, 0, {}, {"passed": 1}, 17.0)
+    assert rtp._slice_weights_from_logs([capsys.readouterr().out]) == {name: 16}
+
+
+def test_slice_weights_normalize_windows_progress_paths() -> None:
+    rtp = _load_runner("rtp_windows_progress")
+    log = r"[100.0% |     1/~1 | ✓1 | ✗0] ✓ tests\tools\test_example.py (1✓, 17.0s)"
+    assert rtp._slice_weights_from_logs([log]) == {"tests/tools/test_example.py": 16}
+
+
+def test_slice_weights_match_windows_paths_by_their_posix_form() -> None:
+    """The weights file holds POSIX paths; a Windows checkout looks files up by
+    backslash paths, so the weights must still reach them (Windows arm64 slices too)."""
+    rtp = _load_runner("rtp_winkeys")
+    root = PureWindowsPath(r"C:\work\hermes-agent")
+    files = [root / "tests" / "hermes_cli" / "test_x.py", root / "tests" / "test_y.py",
+             PureWindowsPath(r"D:\elsewhere\tests\test_z.py")]
+    weights = {"tests/hermes_cli/test_x.py": 64, "tests/test_gone.py": 8, "tests/test_z.py": 16}
+
+    assert rtp._slice_durations(files, weights, root) == {r"tests\hermes_cli\test_x.py": 64}
+    posix_root = PurePosixPath("/work/hermes-agent")
+    assert rtp._slice_durations([posix_root / "tests/hermes_cli/test_x.py"], weights, posix_root) == {
+        "tests/hermes_cli/test_x.py": 64}
+
 
 _FORK_PROBE = textwrap.dedent("""
     import atexit, json, multiprocessing, multiprocessing.util, os, sys, tempfile
@@ -923,6 +1011,20 @@ def test_no_file_in_the_opening_wave_sees_the_fork_server_knob(tmp_path: Path, m
     proc = _run_runner(probe_dir, "-j", "12", "--file-retries", "0")
     assert proc.returncode == 0, proc.stdout
     assert "fork server: on" in proc.stdout and "24 tests passed" in proc.stdout, proc.stdout
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("tail", [(), ("--", "--")], ids=["plain", "literal-double-dash"])
+def test_fork_server_files_still_run_under_w_error(tmp_path: Path, monkeypatch, tail) -> None:
+    """The server preloads anyio, which pytest then warns it cannot rewrite: -W error must not abort every file."""
+    probe_dir = tmp_path / "probe"
+    probe_dir.mkdir()
+    (probe_dir / "test_w_error.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD")  # autoload marks anyio for rewrite, as in a real run
+    monkeypatch.setenv("HERMES_TEST_FORKSERVER", "1")
+    proc = _run_runner(probe_dir, "--file-retries", "0", "-W", "error", *tail)
+    assert proc.returncode == 0, proc.stdout
+    assert "fork server: on" in proc.stdout and "1 tests passed" in proc.stdout, proc.stdout
 
 
 @pytest.mark.platforms("linux")

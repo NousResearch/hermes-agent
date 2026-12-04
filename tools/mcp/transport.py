@@ -310,6 +310,12 @@ class MCPServerTransportMixin:
         finally:
             if events_task is not None:
                 events_task.cancel()
+        if reason in ("reconnect", "shutdown"):
+            # Withdraw the closing session before its transport teardown runs, not after (run() clears
+            # it only once the exits return, which can take seconds): admission dispatches on any
+            # published session, so a call arriving in that window would land on the dead one instead
+            # of waiting for the fresh session. ``_ready`` stays set for _reconnect_or_reraise_group.
+            self.session = None
         if label and reason == "reconnect":
             logger.info("MCP server '%s': reconnect requested — tearing down %s session", self.name, label)
         return reason

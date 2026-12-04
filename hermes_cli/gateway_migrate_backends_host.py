@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import re
 import shlex
 import stat
@@ -337,11 +338,43 @@ def _staged_copy(path: Path, expect: Optional[str], *, private: bool = False):
             staged.with_name(f"{staged.name}.lock").unlink(missing_ok=True)  # the .env writer's lock file
 
 
+#: Windows refuses a rename over a file another process has open without delete sharing (a backend that
+#: `hermes update` just restarted reads config.yaml while it starts): Access is denied for a moment.
+_WINDOWS_REPLACE_TRIES = 10
+
+
+def _fingerprint(path: Path) -> Optional[str]:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def _replace(staged: Path, path: Path) -> None:
+    """``os.replace``; on Windows a refused rename is tried again for up to ~11 s (still one atomic rename).
+    The file is the one the staged copy was checked against (``_staged_copy``); before each retry it must still
+    be, or a save made while the rename was refused would be overwritten: the user's file is kept instead."""
+    before = _fingerprint(path) if sys.platform == "win32" else None
+    for attempt in range(1, _WINDOWS_REPLACE_TRIES + 1):
+        try:
+            os.replace(staged, path)
+            return
+        except PermissionError as exc:
+            if sys.platform != "win32" or attempt == _WINDOWS_REPLACE_TRIES:
+                raise
+            time.sleep(0.2 * attempt)
+            with contextlib.suppress(PermissionError):  # still held open: the next rename says so
+                if _fingerprint(path) != before:
+                    raise FileChangedSinceBackup(
+                        f"{path} changed while the migration was running (after its backup was taken), so the "
+                        f"migration did not write it and your edit was kept") from exc
+
+
 def _publish(staged: Path, path: Path) -> bytes:
     """Rename *staged* over *path*; returns the bytes published (read from the private copy before)."""
     from utils.files import fsync_directory
     data = staged.read_bytes()
-    os.replace(staged, path)
+    _replace(staged, path)
     fsync_directory(path.parent)
     fsync_directory(staged.parent)
     return data

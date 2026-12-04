@@ -341,6 +341,7 @@ export function useStatusbarItems({
 
   const { breakdown: contextBreakdown, loading: contextBreakdownLoading } = useContextBreakdown({
     busy,
+    compressions: currentUsage.compressions,
     enabled: !contextItemHidden,
     requestGateway,
     sessionId: activeSessionId

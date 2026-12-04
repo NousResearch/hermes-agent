@@ -50,6 +50,19 @@ _COUNTER_FROM_USAGE = {
 }
 
 
+def _stats_from_snapshot_usage(usage) -> dict | None:
+    """A snapshot's TUI-shaped ``usage`` (``gateway/session_usage.py::tui_usage``) as the session-cumulative
+    dict ``apply_session_usage`` installs; None when it carries no context reading."""
+    if not isinstance(usage, dict) or not isinstance(usage.get("context_used"), int):
+        return None
+    stats = {"last_prompt_tokens": usage["context_used"], "context_tokens": usage["context_used"],
+             "context_length": usage.get("context_max") or 0,
+             "context_source": usage.get("context_source") or "provider_usage"}
+    if isinstance(usage.get("compressions"), int):
+        stats["compression_count"] = usage["compressions"]
+    return stats
+
+
 class _CompressorView:
     """``agent.context_compressor`` as the status bar / banner read it (plain attributes)."""
 
@@ -88,6 +101,9 @@ class _Turn:
 
 class GatewayAgent:
     """Gateway-backed stand-in for ``run_agent.AIAgent`` (constructed at the same call site)."""
+
+    # A compaction this viewer did not run moved the figure past its transcript (``apply_session_usage``).
+    _usage_outran_transcript = False
 
     platform = "cli"
     _supports_active_turn_redirect = True
@@ -226,8 +242,7 @@ class GatewayAgent:
         self.prompt_cache_warm_until = state.cache_warm_until
         state.usage_listeners.append(self.apply_session_usage)
         state.request_listeners.append(self._on_request_withdrawn)
-        if state.usage:
-            self.apply_session_usage(state.usage)
+        self._adopt_attach_usage(state)
 
     # -- session-scope settings ------------------------------------------------------------------
     @property
@@ -418,8 +433,7 @@ class GatewayAgent:
         if self._on_request_withdrawn not in state.request_listeners:
             state.request_listeners.append(self._on_request_withdrawn)
         self._apply_info(state.info)
-        if state.usage:
-            self.apply_session_usage(state.usage)
+        self._adopt_attach_usage(state)
         self._sync_show_reasoning()
         notice = self._lost_turn_notice()
         if notice:
@@ -505,6 +519,11 @@ class GatewayAgent:
     def get_rate_limit_state(self):
         return self._rate_limit_state
 
+    def _adopt_attach_usage(self, state):
+        """The usage this viewer already heard: the latest frame, else the attach snapshot's reading
+        (``session.resume``'s ``info.usage``: a reopen after a background compaction shows its size)."""
+        self.apply_session_usage(state.usage or _stats_from_snapshot_usage(state.info.get("usage")))
+
     def apply_session_usage(self, usage):
         """Install one session-cumulative usage dict (the ``session.usage`` event / ``session.stats``
         result) on main's attributes. Plain assignments: the render thread reads them lock-free."""
@@ -533,12 +552,11 @@ class GatewayAgent:
                 None if source == "provider_usage" else compressor.last_prompt_tokens + 1)
         if isinstance(usage.get("context_tokens"), int):
             self._context_tokens = usage["context_tokens"]
-            if compacted:
-                # The figure prices the compacted context; this viewer's transcript is still the
-                # pre-compaction one, so an anchor over it would rebuild the old size.
-                self._turn_base_usage_anchor = None
-            else:
-                self._anchor_display()
+            # A compaction this viewer did not run: the figure prices the compacted context while this
+            # viewer's transcript is the pre-compaction one, so every re-read (stats refresh, a later
+            # frame) shows the figure as sent until this viewer's next turn result.
+            self._usage_outran_transcript = self._usage_outran_transcript or compacted
+            self._anchor_display()
         latency, tps = usage.get("avg_latency_s"), usage.get("tokens_per_s")
         if isinstance(latency, (int, float)) and latency > 0 and isinstance(tps, (int, float)):
             # The bar averages these deques (mean latency, sum/sum velocity): one aligned sample each.
@@ -1368,6 +1386,7 @@ class GatewayAgent:
         if not self._owns(turn):  # taken over during that read: the newer turn's state stays untouched
             return out
         self._session_messages = out["messages"]
+        self._usage_outran_transcript = False  # this turn's result is the transcript its usage priced
         calls = stored.get("api_calls")
         # An interrupted turn's own count includes the attempt Ctrl-C cut off (the agent counts a call
         # before the request goes out). Only a response prices the ask: fall back to the gateway's
@@ -1404,7 +1423,7 @@ class GatewayAgent:
         from agent.usage_anchor import capture_usage_anchor
         messages = self._session_messages if isinstance(self._session_messages, list) else []
         tokens = getattr(self, "_context_tokens", 0) or 0
-        if tokens <= 0 or not messages or self._generation is not None:
+        if tokens <= 0 or not messages or self._generation is not None or self._usage_outran_transcript:
             self._turn_base_usage_anchor = None  # mid-turn: the bar falls back to last_prompt_tokens
             return
         # Main anchors on the turn's FIRST response, priced over the transcript through the turn's ask.

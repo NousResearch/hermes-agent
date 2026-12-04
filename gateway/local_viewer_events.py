@@ -46,10 +46,7 @@ def wire(turn, agent) -> dict:
     owner = getattr(turn, "_approval_owner", None)
     if owner is not None:
         from gateway.session_usage import seed_compression_count
-        live = owner[0].sessions.get(owner[1])
-        seed_compression_count(live, agent)
-        if live is not None:
-            live.compacted_context = None  # this turn measures the session: its usage replaces the estimate
+        seed_compression_count(owner[0].sessions.get(owner[1]), agent)
     if show_reasoning(turn) or _config_default_launch():
         # A reasoning sink makes the agent ask the provider for reasoning; each delta re-checks the
         # session's display so /reasoning show|hide applies mid-turn.

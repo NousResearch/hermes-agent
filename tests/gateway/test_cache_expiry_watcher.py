@@ -346,14 +346,20 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     throwaway = SimpleNamespace(_cached_system_prompt="", tools=[{"name": "t" * 40_000}], context_compressor=window)
     other = LiveSession(_source(), "k1")  # the conversation a /resume mid-summary routed the key to
     other.event_stream = SimpleNamespace(publish=lambda *a, **k: published.append(("wrong chat", a)))
-    authority = SimpleNamespace(sessions={"root": live, "resumed": other}, profile_id="default",
+    # The stored transcript the size prices: its newest active row and the model calls the store counted.
+    stored = {"api_call_count": 12, "newest": 40}
+    persistence = SimpleNamespace(
+        lineage=SimpleNamespace(tip=lambda sid: sid),
+        sessions=SimpleNamespace(get=lambda sid: SimpleNamespace(as_session_row=lambda: stored)),
+        messages=SimpleNamespace(active_watermark=lambda sid: SimpleNamespace(last_active=stored["newest"])))
+    authority = SimpleNamespace(sessions={"root": live, "resumed": other}, profile_id="default", persistence=persistence,
                                 agent=lambda ref: own, logical_owner=lambda sid: {"s-old": "root"}.get(sid, sid))
     runner = SimpleNamespace(session_store=_Store({}), session_authority=authority,
                              _cache_expiry_route=lambda key: (authority, None, "resumed"))
     compacted = [{"role": "user", "content": "summary " * 500}, {"role": "assistant", "content": "ok"}]
 
-    publish_compacted_context(runner, "k1", "s-old", throwaway, compacted)
-    publish_compacted_context(runner, "k1", "s-old", throwaway, compacted)  # a second compaction counts again
+    publish_compacted_context(runner, "k1", "s-old", throwaway, compacted)()
+    publish_compacted_context(runner, "k1", "s-old", throwaway, compacted)()  # a second compaction counts again
 
     assert [entry[0] for entry in published] == ["root", "root"] and getattr(other, "compression_count", 0) == 0
     (sid, payload, kind), second = published[0], published[1][1]
@@ -377,6 +383,15 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     # What the status bar shows: the frame's figure, marked estimated, never re-derived over the old rows.
     assert anchored_context_tokens(viewer._session_messages, viewer._turn_base_usage_anchor) is None
     assert context_display_source(viewer.context_compressor) == "local_estimate"
+    viewer.apply_session_usage(dict(payload))  # an identical session.stats refresh, no message sent
+    assert anchored_context_tokens(viewer._session_messages, viewer._turn_base_usage_anchor) is None
+    # A viewer attaching later (a resume) paints the snapshot's compacted reading before any frame.
+    connection = GatewayConnection(connect=None)
+    connection.state("late-viewer").info = {"usage": {"context_used": 5_000, "context_max": 1_000_000,
+                                                      "context_source": "local_estimate", "compressions": 3}}
+    late = GatewayAgent(connection=connection, session_id="late-viewer")
+    assert (late.context_compressor.last_prompt_tokens, late.context_compressor.compression_count) == (5_000, 3)
+    assert context_display_source(late.context_compressor) == "local_estimate"
     assert viewer.context_compressor.context_length == 1_000_000
     assert viewer.prompt_cache_warm_until == 0.0
     assert (payload["compression_count"], second["compression_count"]) == (1, 2)
@@ -385,9 +400,19 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     released = SimpleNamespace(_cached_system_prompt="s" * 8000, tools=None, session_api_calls=12,
                                context_compressor=SimpleNamespace(context_length=1_000_000, compression_count=5))
     authority.agent = lambda ref: None
-    publish_compacted_context(runner, "k1", "s-old", throwaway, compacted, released)
+    send = publish_compacted_context(runner, "k1", "s-old", throwaway, compacted, released)
+    ref = SimpleNamespace(session_id="root")
+    # Recorded before the frame goes out (the caller sends it after evicting the old agent).
+    assert compacted_context(authority, ref, live, None)["context_tokens"] == estimate_request_tokens(released, compacted)
+    send()
     third = published[-1][1]
     assert (third["compression_count"], third["context_tokens"]) == (6, estimate_request_tokens(released, compacted))
-    # session.stats / a resume with no agent answer that size, not 0, until an agent measures again.
-    assert compacted_context(live, None)["context_tokens"] == third["context_tokens"]
-    assert compacted_context(live, released) == {}
+    # session.stats / a resume answer that size, not 0, only while it prices the stored transcript.
+    assert compacted_context(authority, ref, live, released) == {}  # a resident agent that measured answers itself
+    stored["api_call_count"] = 13  # a turn on any surface (messaging included) measured it
+    assert compacted_context(authority, ref, live, None) == {}
+    publish_compacted_context(runner, "k1", "s-old", throwaway, compacted, released)
+    stored["newest"] = 31  # a rewind retired rows the size counted
+    assert compacted_context(authority, ref, live, None) == {}
+    stored["newest"] = 40  # and the record is gone for good, not revived by later rows
+    assert compacted_context(authority, ref, live, None) == {}

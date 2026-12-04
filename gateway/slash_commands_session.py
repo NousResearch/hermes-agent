@@ -885,6 +885,7 @@ class GatewaySessionCommandsMixin:
         runtime_kwargs["reasoning_config"] = self._resolve_session_reasoning_config(source=source, model=model)
 
         tmp_agent = await self._build_manual_compression_agent(session_entry.session_id, model, runtime_kwargs)
+        tell_viewers = None
         try:
             # Not a bare run_in_executor: the profile secret scope is a contextvar the default
             # executor hop would drop, failing aux-client credential resolution closed.
@@ -902,12 +903,14 @@ class GatewaySessionCommandsMixin:
             # Off the viewer's turn (cache edge, idle, a messaging /compress): its bar still shows the
             # pre-compaction context until told, since no turn of its own publishes usage.
             if result.committed:
-                await asyncio.to_thread(publish_compacted_context, self, session_key, compacted_id, tmp_agent,
-                                        result.after_messages, session_agent)
+                tell_viewers = await asyncio.to_thread(publish_compacted_context, self, session_key, compacted_id,
+                                                       tmp_agent, result.after_messages, session_agent)
             summary = result.summary
         finally:
             finalize_context_engine_compression_notification(tmp_agent, committed=False)
             self._evict_cached_agent(session_key)  # next turn rebuilds the prompt from current files
+            if tell_viewers is not None:  # after the evict: a snapshot then answers the size the frame shows
+                tell_viewers()
             # Off-loop + bounded: teardown can block on subprocess/network/SQLite.
             await self._cleanup_agent_resources_off_loop(tmp_agent, context="manual compression",
                                                          session_key=session_key)

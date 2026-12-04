@@ -34,8 +34,14 @@ def test_the_sign_in_launchers_run_the_package_alias(store, monkeypatch, found, 
     # Same env block and the same waiting / exit-code lines as the Python launcher: only the program differs.
     as_unpackaged(monkeypatch)
     python_lines = vbs_lines(store.home, "--profile work")
+    # One more line, right before the Run line: the launcher ends quietly once the alias is gone.
+    guard = f'If Not CreateObject("Scripting.FileSystemObject").FileExists("{expected}") Then WScript.Quit 0'
+    assert lines.index(guard) == python_lines.index(next(line for line in python_lines if line.startswith("code = sh.Run(")))
+    lines.remove(guard)
     differ = [line for line, python_line in zip(lines, python_lines) if line != python_line]
     assert len(lines) == len(python_lines) and len(differ) == 1 and differ[0].startswith("code = sh.Run(")
+    # The .cmd twin checks the same file before it runs it.
+    assert cmd.splitlines().index(f"if not exist {expected} exit /b 0") == len(cmd.splitlines()) - 3
 
 
 def test_without_the_alias_no_launcher_is_rendered(store):

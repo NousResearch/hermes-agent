@@ -22,6 +22,7 @@ from pathlib import Path
 
 from hermes_cli.gateway_runtime_service_identity import (
     _vbs_identity,
+    launcher_alias_guard,
     launcher_text,
     read_definition,
 )
@@ -88,9 +89,21 @@ def alias_unavailable_message() -> str:
 
 @dataclass(frozen=True)
 class LogonProgram:
-    """The program a sign-in launcher runs, ahead of ``[--profile X] gateway run``."""
+    """The program a sign-in launcher runs, ahead of ``[--profile X] gateway run``.
+
+    ``requires``: a file the launcher must find before it runs anything. A Store install's alias is
+    gone once the package is uninstalled, while nothing removes the task or the Startup entry; the
+    launcher then ends quietly with 0 instead of a script error and a restart every minute.
+    """
 
     argv: tuple[str, ...]
+    requires: str | None = None
+
+    def vbs_guard(self) -> list[str]:
+        return [launcher_alias_guard(self.requires)] if self.requires else []
+
+    def cmd_guard(self) -> list[str]:
+        return [f"if not exist {_w()._quote_cmd_script_arg(self.requires)} exit /b 0"] if self.requires else []
 
 
 def logon_program(python_exe: str) -> LogonProgram:
@@ -101,7 +114,7 @@ def logon_program(python_exe: str) -> LogonProgram:
     present = next((path for path in alias_candidates(python_exe) if _usable_alias(path, python_exe)), None)
     if present is None:
         raise AliasUnavailable(alias_unavailable_message())
-    return LogonProgram((present,))
+    return LogonProgram((present,), requires=present)
 
 
 def is_own_alias(executable: str) -> bool:

@@ -1,9 +1,8 @@
 name: TRIAL arm64 IO (do not merge)
 
-# Throwaway experiment, round 2: where the rest of test_install_ps1_pinned_git_extract.py's
-# ~92 s goes. Round 1 timed Get-PinnedGit at ~20 s per call (17 s extraction, 2 s
-# download), but the driver spent ~42 s before its first line. Time dot-sourcing
-# install.ps1 in fresh processes, and each of the file's two tests on its own.
+# Throwaway experiment, round 3: every powershell.exe that runs a cmdlet costs ~41 s in the
+# test-environment job, even after the warm-up step, while an earlier tools-only job saw
+# 1.1 s after the same warm-up. Find which part of the environment defeats the cache.
 on:
   push:
     branches: ['ci-trial/arm64-io']
@@ -19,6 +18,37 @@ jobs:
       - name: Checkout code
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
 
+      - name: Probe script
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/probe.ps1" <<'PS1'
+          $start = (Get-Process -Id $PID).StartTime
+          $before = ((Get-Date) - $start).TotalSeconds
+          $cache = $env:PSModuleAnalysisCachePath
+          Get-ChildItem . | Out-Null
+          $after = ((Get-Date) - $start).TotalSeconds
+          $item = if ($cache -and (Test-Path $cache)) { Get-Item $cache } else { $null }
+          "{0,-28} total {1,5:N1}s (startup {2:N1}s)  cachePath='{3}' size={4} written={5:HH:mm:ss}  PSModulePath entries={6}" -f $env:PROBE_LABEL, $after, $before, $cache, $item.Length, $item.LastWriteTime, ($env:PSModulePath -split ';').Count
+          PS1
+          echo "PROBE=$(cygpath -w "$RUNNER_TEMP/probe.ps1")" >> "$GITHUB_ENV"
+
+      - name: Before setup-pm, cold
+        shell: cmd
+        run: |
+          set PROBE_LABEL=cold-before-setup
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%PROBE%"
+
+      - name: Warm PowerShell's module analysis cache (before setup-pm)
+        timeout-minutes: 3
+        shell: cmd
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
+
+      - name: After warm, before setup-pm
+        shell: cmd
+        run: |
+          set PROBE_LABEL=warm-before-setup
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%PROBE%"
+
       - name: Set up locked Python and test dependencies
         uses: ./.github/actions/setup-pm
         with:
@@ -30,44 +60,29 @@ jobs:
           save-python-cache: 'false'
           save-node-cache: 'false'
 
-      - name: Warm PowerShell's module analysis cache
+      - name: After setup-pm, variants
+        shell: bash
+        run: |
+          p() { PROBE_LABEL="$1" "${@:2}" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PROBE"; }
+          p bash-as-is env
+          p bash-no-venv-vars env -u VIRTUAL_ENV -u PYTHONPATH -u HERMES_HOME -u HERMES_RUNTIME_DIR -u HERMES_PYTHON
+          p bash-system-path env PATH="/c/Windows/System32:/c/Windows:/c/Windows/System32/WindowsPowerShell/v1.0"
+          p bash-as-is-again env
+
+      - name: After setup-pm, cmd
+        shell: cmd
+        run: |
+          set PROBE_LABEL=cmd-as-is
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%PROBE%"
+
+      - name: Warm again after setup-pm
         timeout-minutes: 3
         shell: cmd
         run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
 
-      - name: Time process start and dot-sourcing install.ps1
+      - name: After the second warm-up
         shell: bash
         run: |
-          W="$(cygpath -w "$GITHUB_WORKSPACE")"
-          now() { python -c "import time;print(time.time())"; }
-          t() { local s e; s=$(now); "$@" > /dev/null 2>&1; e=$(now); python -c "print(f'{round($e-$s,1):6}s  ' + '''$label''')"; }
-          for i in 1 2 3; do
-            label="powershell exit only #$i" t powershell.exe -NoProfile -NonInteractive -Command 'exit 0'
-            label="powershell Get-ChildItem #$i" t powershell.exe -NoProfile -NonInteractive -Command 'Get-ChildItem . | Out-Null'
-            label="dot-source install.ps1 #$i" t powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '$W\\scripts\\install.ps1' -HermesHome '$W\\h'"
-            label="dot-source + Get-WindowsArch #$i" t powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '$W\\scripts\\install.ps1' -HermesHome '$W\\h'; Get-WindowsArch"
-          done
-          cat > "$RUNNER_TEMP/inproc.ps1" <<'PS1'
-          param([string]$Root)
-          $sw = [Diagnostics.Stopwatch]::StartNew()
-          . (Join-Path $Root 'scripts\install.ps1') -HermesHome (Join-Path $Root 'h')
-          Write-Host ("in-process dot-source: {0:N1} s" -f $sw.Elapsed.TotalSeconds)
-          $sw.Restart(); $null = Get-WindowsArch
-          Write-Host ("in-process Get-WindowsArch: {0:N1} s" -f $sw.Elapsed.TotalSeconds)
-          $sw.Restart(); $j = Start-Job { 1 }; $j | Wait-Job | Remove-Job
-          Write-Host ("Start-Job round trip: {0:N1} s" -f $sw.Elapsed.TotalSeconds)
-          PS1
-          for i in 1 2; do powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$RUNNER_TEMP/inproc.ps1")" -Root "$W"; done
-
-      - name: Each test on its own
-        shell: bash
-        run: |
-          for k in test_pinned_git_extracts_without_a_bzip2_capable_tar test_held_file_never_leaves_a_partial_git_tree; do
-            rm -f test_durations.json
-            scripts/run_tests.sh tests/scripts/install/test_install_ps1_pinned_git_extract.py -- \
-              -m "platforms and not integration" -k "$k" -v --tb=short 2>&1 | grep -E "Summary|✓ tests|✗ tests"
-          done
-        env:
-          OPENROUTER_API_KEY: ''
-          OPENAI_API_KEY: ''
-          NOUS_API_KEY: ''
+          p() { PROBE_LABEL="$1" "${@:2}" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PROBE"; }
+          p bash-after-rewarm env
+          p bash-after-rewarm-2 env

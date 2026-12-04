@@ -497,17 +497,17 @@ jobs:
             --timings ci-timings.json \
             --budgets scripts/ci/ci_budgets.json \
             --summary-out "$GITHUB_STEP_SUMMARY" \
-            --review-status-out review-status-budgets.json \
+            --review-status-out ci-budgets-status/review-status.json \
             --report-url "$REPORT_URL"
 
       - name: Upload CI budget review status
-        if: always() && hashFiles('review-status-budgets.json') != ''
+        if: always() && hashFiles('ci-budgets-status/review-status.json') != ''
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: review-status-ci-budgets
-          path: review-status-budgets.json
+          path: ci-budgets-status/review-status.json
           retention-days: 14
 
       - name: Save timing baseline (main only)

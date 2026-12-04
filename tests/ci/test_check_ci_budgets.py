@@ -12,18 +12,19 @@ from scripts.ci import check_ci_budgets
 
 def test_real_budget_config_is_valid_and_passes_recent_main_timings(tmp_path):
     budgets = check_ci_budgets.load_budgets(check_ci_budgets.DEFAULT_BUDGETS)
-    # Representative successful job execution times from live main run 47334292046 (queue excluded).
+    # Representative successful job execution times from live main run 47334292046 (queue excluded),
+    # including GitHub's caller-prefixed reusable-workflow job names.
     timings = {
         "jobs": [
             {"name": "Detect affected areas", "workflow_name": "", "conclusion": "success", "duration_s": 5.0},
-            {"name": "Python lints", "workflow_name": "Python lints", "conclusion": "success", "duration_s": 25.0},
-            {"name": "Repository guards", "workflow_name": "Repository guards", "conclusion": "success", "duration_s": 65.0},
-            {"name": "JS & TS checks (1/2)", "workflow_name": "JS & TS checks", "conclusion": "success", "duration_s": 81.0},
-            {"name": "JS & TS checks (2/2)", "workflow_name": "JS & TS checks", "conclusion": "success", "duration_s": 103.0},
-            {"name": "Run tests (5/6)", "workflow_name": "Python tests", "conclusion": "success", "duration_s": 273.0},
-            {"name": "Windows-only tests (arm64)", "workflow_name": "OS-specific tests", "conclusion": "success", "duration_s": 333.0, "queue_s": 600.0},
-            {"name": "macOS-only tests", "workflow_name": "OS-specific tests", "conclusion": "skipped", "duration_s": 9999.0},
-            {"name": "Python lints", "workflow_name": "Python lints", "conclusion": "failure", "duration_s": 999.0},
+            {"name": "Python lints / Python lints", "workflow_name": "Lint (ruff + ty)", "conclusion": "success", "duration_s": 25.0},
+            {"name": "Repository guards / Repository guards", "workflow_name": "Repository guards", "conclusion": "success", "duration_s": 65.0},
+            {"name": "JS & TS checks / JS & TS checks (1/2)", "workflow_name": "JS Tests", "conclusion": "success", "duration_s": 81.0},
+            {"name": "JS & TS checks (2/2)", "workflow_name": "JS Tests", "conclusion": "success", "duration_s": 103.0},
+            {"name": "Python tests / Run tests (5/6)", "workflow_name": "Tests", "conclusion": "success", "duration_s": 273.0},
+            {"name": "OS-specific tests / Windows-only tests (arm64)", "workflow_name": "OS-specific tests", "conclusion": "success", "duration_s": 333.0, "queue_s": 600.0},
+            {"name": "OS-specific tests / macOS-only tests", "workflow_name": "OS-specific tests", "conclusion": "skipped", "duration_s": 9999.0},
+            {"name": "Python lints / Python lints", "workflow_name": "Lint (ruff + ty)", "conclusion": "failure", "duration_s": 999.0},
         ]
     }
     timings_path = tmp_path / "ci-timings.json"
@@ -50,9 +51,9 @@ def test_real_budget_config_is_valid_and_passes_recent_main_timings(tmp_path):
 def test_budget_breach_emits_warning_and_fails_in_strict_mode(tmp_path):
     timings = {
         "jobs": [
-            {"name": "Python lints", "workflow_name": "Python lints", "conclusion": "success", "duration_s": 145.0},
-            {"name": "JS & TS checks (1/2)", "workflow_name": "JS & TS checks", "conclusion": "success", "duration_s": 260.0},
-            {"name": "Repository guards", "workflow_name": "Repository guards", "conclusion": "success", "duration_s": 60.0},
+            {"name": "Python lints / Python lints", "workflow_name": "Lint (ruff + ty)", "conclusion": "success", "duration_s": 145.0},
+            {"name": "JS & TS checks / JS & TS checks (1/2)", "workflow_name": "JS Tests", "conclusion": "success", "duration_s": 260.0},
+            {"name": "Repository guards / Repository guards", "workflow_name": "Repository guards", "conclusion": "success", "duration_s": 60.0},
         ]
     }
     timings_path = tmp_path / "ci-timings.json"

@@ -647,6 +647,70 @@ def _needs_bridge(method):
 _WA_VIDEO_CAPTION: contextvars.ContextVar = contextvars.ContextVar(
     "wa_video_caption", default=None)
 
+_WA_VIDEO_MAX_BYTES = 4_000_000
+
+
+def _wa_video_duration(path: str) -> float:
+    """Duration in seconds via ffprobe; 0.0 when unknown."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", path],
+            capture_output=True, text=True, timeout=30)
+        return float(out.stdout.strip() or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _wa_compress_video(path: str, max_bytes: int = _WA_VIDEO_MAX_BYTES, crf: int = 28) -> str:
+    """Return a WhatsApp-sendable copy of ``path`` capped at ``max_bytes``.
+
+    Files already at or under the cap are returned untouched. Larger files are
+    re-encoded (libx264 CRF, preset medium, AAC) into a sibling ``.wa.mp4``
+    copy; the original is never modified. When CRF alone still overshoots,
+    a bitrate-capped pass guarantees the ceiling. Any ffmpeg failure returns
+    the original path so the send is still attempted.
+    """
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return path
+    if size <= max_bytes:
+        return path
+    stem, _ext = os.path.splitext(path)
+    out = f"{stem}.wa{crf}.mp4"
+    try:
+        if os.path.exists(out) and 0 < os.path.getsize(out) <= max_bytes \
+                and os.path.getmtime(out) >= os.path.getmtime(path):
+            return out
+    except OSError:
+        pass
+
+    def _encode(extra: list[str]) -> bool:
+        cmd = ["ffmpeg", "-y", "-v", "error", "-i", path,
+               "-c:v", "libx264", "-preset", "medium", *extra,
+               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
+               "-movflags", "+faststart", out]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            return r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 0
+        except Exception:
+            return False
+
+    if not _encode(["-crf", str(crf)]):
+        return path
+    if os.path.getsize(out) > max_bytes:
+        duration = _wa_video_duration(path)
+        if duration > 0:
+            total_bps = int(max_bytes * 8 / duration * 0.90)
+            video_bps = max(total_bps - 96_000, 100_000)
+            _encode(["-b:v", str(video_bps), "-maxrate", str(video_bps),
+                     "-bufsize", str(video_bps * 2)])
+    if os.path.exists(out) and 0 < os.path.getsize(out) < size:
+        return out
+    return path
+
+
 
 class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     """Transport over a local Node.js (Baileys) HTTP bridge; behavior lives in ``WhatsAppBehaviorMixin``. config.extra: bridge_script /
@@ -1329,12 +1393,29 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             reply_to = reply_to or folded.get("reply_to")
             remainder = folded.get("remainder") or ""
             _WA_VIDEO_CAPTION.set(None)
-        result = await self._send_media_to_bridge(chat_id, video_path, "video", caption, reply_to=reply_to)
-        if folded:
-            if not result.success and caption:
-                await self.send(chat_id, caption, reply_to=reply_to)
-            elif result.success and remainder:
+        # WhatsApp media uploads from this egress fail for multi-MB videos
+        # ("Media upload failed on all hosts"); compress >4 MB first, retry
+        # once smaller (CRF 32) on failure, original file untouched.
+        send_path = await asyncio.to_thread(_wa_compress_video, video_path)
+        result = await self._send_media_to_bridge(chat_id, send_path, "video", caption, reply_to=reply_to)
+        if not result.success:
+            smaller = await asyncio.to_thread(_wa_compress_video, video_path, 2_500_000, 32)
+            if smaller != send_path:
+                logger.warning("[%s] Video send failed (%s); retrying with smaller copy %s",
+                               self.name, result.error, smaller)
+                result = await self._send_media_to_bridge(chat_id, smaller, "video", caption, reply_to=reply_to)
+        if result.success:
+            if folded and remainder:
                 await self.send(chat_id, remainder, reply_to=reply_to)
+            return result
+        # Final failure: say so honestly instead of a bare "here is the video"
+        # caption with no video attached.
+        notice = "⚠️ Videonya gagal terkirim barusan (upload media WhatsApp gagal). Minta lagi ya, nanti aku coba kirim ulang."
+        text = f"{caption}\n\n{notice}" if caption else notice
+        sent = await self.send(chat_id, text, reply_to=reply_to)
+        if sent.success:
+            raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+            result.raw_response = {**raw, "failure_notice_sent": True}
         return result
 
     async def send_voice(self, chat_id: str, audio_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
@@ -1714,10 +1795,20 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
                             logger.warning("WhatsApp caption-fallback send failed for missing media")
                     return send_error(f"WhatsApp media file not found: {media_path}")
                 media_type = _bridge_media_type(media_path, is_voice, force_document)
-                payload: dict[str, Any] = {"chatId": normalized_chat_id, "filePath": media_path, "mediaType": media_type}
+                send_path = media_path
+                if media_type == "video":
+                    # Same egress upload ceiling as the gateway path: compress
+                    # >4 MB videos before posting, original untouched.
+                    send_path = await asyncio.to_thread(_wa_compress_video, media_path)
+                payload: dict[str, Any] = {"chatId": normalized_chat_id, "filePath": send_path, "mediaType": media_type}
                 payload.update({k: v for k, v in (("fileName", os.path.basename(media_path) if media_type == "document" else None), ("caption", media_caption)) if v})
                 payload = _mention_first_payload(payload)
                 mid, err = await _post("send-media", payload, 120, "media")
+                if err and media_type == "video":
+                    smaller = await asyncio.to_thread(_wa_compress_video, media_path, 2_500_000, 32)
+                    if smaller != send_path:
+                        payload["filePath"] = smaller
+                        mid, err = await _post("send-media", payload, 120, "media")
                 if err:
                     return err
                 last_message_id = mid or last_message_id

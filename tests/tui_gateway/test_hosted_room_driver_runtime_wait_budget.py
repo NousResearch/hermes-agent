@@ -2,7 +2,7 @@
 
 Topical sibling of ``test_hosted_room_driver_runtime.py``: the FILE_LINES fix
 prescribes new tests go in ``test_<stem>_<topic>.py`` so the facade stays
-inside its file-line cap (see root AGENTS.md).
+inside its file-line cap.
 """
 
 from __future__ import annotations

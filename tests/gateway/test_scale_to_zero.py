@@ -1,6 +1,6 @@
 """Unit tests for the scale-to-zero idle-detection pure logic (Phase 0).
 
-Behaviour-contract tests (AGENTS.md): each conjunct of the idle predicate and
+Behaviour-contract tests: each conjunct of the idle predicate and
 each clause of the arm-gate is exercised independently, not frozen against a
 snapshot. The pure helpers in gateway/scale_to_zero.py take plain inputs so they
 test without a live gateway.

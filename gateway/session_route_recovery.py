@@ -118,7 +118,7 @@ def restore_routed_session(authority, sid):
     route, entry, routed = plan
     authority._require_admission_open()
     # Re-pin the persisted receiving bot so delivery after a restart goes through it or nowhere,
-    # never the default bot by heuristic (gateway/AGENTS.md § Identity survives the process).
+    # never the default bot by heuristic.
     source = authority.runner._restored_source(entry)
     if sid not in authority.sessions:
         live = authority.sessions[sid] = LiveSession(source, route)

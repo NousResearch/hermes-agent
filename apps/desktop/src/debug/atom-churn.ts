@@ -6,8 +6,7 @@
 // to the old one. `@nanostores/react`'s `useStore` bails out on REFERENCE
 // equality only (`snapshotRef.current === value`), so publishing a fresh array
 // or object with identical contents re-renders every subscriber for nothing.
-// That is the exact failure `apps/desktop/AGENTS.md` names: "Preserve reference
-// identity on no-ops."
+// Preserve reference identity on no-ops.
 //
 // `listeners` is read from the store's own `lc` (listener count) at notify
 // time, because `onNotify` fires even when a store has zero subscribers — a

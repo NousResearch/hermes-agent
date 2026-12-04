@@ -46,8 +46,7 @@ function writeReactions(messageId: string, reactions: MessageReaction[], rowId?:
  * Toggle *author*'s reaction on a persisted message.
  *
  * Optimistic: paints immediately, then lets the backend's returned list win.
- * A failed write rolls back to the snapshot (desktop AGENTS.md — "be optimistic,
- * then honest").
+ * A failed write rolls back to the snapshot.
  */
 export async function toggleMessageReaction(
   message: ChatMessage,
@@ -108,7 +107,7 @@ export async function toggleMessageReaction(
     writeReactions(message.id, result?.reactions ?? [], result?.row_id)
   } catch (err) {
     // Be optimistic, THEN honest: a rejected write rolls back visibly and says
-    // why, instead of the reaction quietly vanishing (desktop AGENTS.md).
+    // why, instead of the reaction quietly vanishing.
     writeReactions(message.id, snapshot ?? [])
     notifyError(err, 'Could not react')
   }

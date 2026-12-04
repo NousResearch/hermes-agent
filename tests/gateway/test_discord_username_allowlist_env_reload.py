@@ -45,7 +45,7 @@ def _clean_auth_env(monkeypatch):
 
 
 def _make_runner(adapter=None):
-    """Bare GatewayRunner (object.__new__ pattern, AGENTS.md pitfall #17)."""
+    """Bare GatewayRunner (object.__new__ pattern)."""
     from gateway.run import GatewayRunner
 
     runner = object.__new__(GatewayRunner)

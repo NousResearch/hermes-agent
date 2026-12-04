@@ -209,7 +209,7 @@ def test_a_bump_to_one_python_fork_moves_it_on_a_host_narrowed_generation(update
 
 
 def test_a_plugin_holding_a_core_pin_lower_keeps_it_while_core_does_not_move(update):
-    """A plugin may hold a core transitive below core's pin, within core's ranges (pm/AGENTS.md)."""
+    """A plugin may hold a core transitive below core's pin, within core's ranges."""
     _core, home, plugin, enable, sync, ship = update
     ship("pkgb", "1.3")
     sync()

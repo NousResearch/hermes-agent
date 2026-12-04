@@ -17,8 +17,8 @@
 # side-effect-free early exit that sits BELOW the normalization block, so the
 # whole block -- including the script-level Add-Type the kernel32 resolver
 # needs -- executes exactly as it does during an install. Nothing here parses
-# install.ps1's source (AGENTS.md bans source-reading tests: they pass on
-# broken code and fail on correct refactors).
+# install.ps1's source: source-reading tests pass on broken code and fail
+# on correct refactors.
 #
 # HERMETIC ENVIRONMENT: every case sets all five profile variables explicitly.
 # GitHub's own Windows runners hand down a genuinely 8.3-aliased TEMP/TMP

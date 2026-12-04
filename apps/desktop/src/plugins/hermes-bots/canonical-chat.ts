@@ -1,10 +1,8 @@
 /**
  * The canonical Bot Chat: one bot, one forever-chat, resolved by exact title.
  *
- * Read the Bot Mode section of the repo root AGENTS.md before touching any of
- * this — the identity contract below is settled and has been regressed
- * repeatedly. The click-path orchestration that drives these lives in
- * plugin.tsx, which owns the workspace and group state a bot open competes
+ * The identity contract below has regressed repeatedly. The click-path
+ * orchestration that drives these lives in plugin.tsx, which owns the workspace and group state a bot open competes
  * with.
  */
 
@@ -552,9 +550,8 @@ interface OpenCanonicalChatOptions {
  *  It is still submitted on the user's side, which is the half of #91827 this
  *  cannot close from here: `prompt.submit` IS the user-turn API, so an
  *  unattributed birth needs the lazy/silent path that issue proposes — a
- *  gateway contract change, not a rename. The intro itself is deliberate and
- *  documented in AGENTS.md ("kicked off with the bot's intro"); what this
- *  narrows is who has to read it in English. */
+ *  gateway contract change, not a rename. The deliberate intro starts the bot
+ *  chat; what this narrows is who has to read it in English. */
 function kickoffText(): string {
   return getPluginCtx()?.i18n?.t('bot.kickoff') ?? 'Hey, tell me about yourself!'
 }

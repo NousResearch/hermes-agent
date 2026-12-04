@@ -405,7 +405,7 @@ class TestFailureIsolation:
         """shutdown() must actually wait, not merely mention the join.
 
         Behavioural, not a source grep: an earlier version of this test
-        inspected getsource for a method name, which AGENTS.md rejects as a
+        inspected getsource for a method name, which is a
         change-detector and which a no-op rename would have passed.
         """
         runtime = Runtime()

@@ -110,8 +110,7 @@ export function findBarKeyAction(event: FindBarKeyEvent, options: { inInput?: bo
  * capture phase, and propagation control does not suppress sibling listeners
  * on the same target. Ownership has to be decided by the dispatcher, which is
  * the documented single owner of combo dispatch. This matches the
- * "keyboard ownership follows focus / one cancel gesture does one thing"
- * invariant in apps/desktop/AGENTS.md.
+ * invariant that keyboard ownership follows focus and one cancel gesture does one thing.
  */
 export function findBarClaimsCombo(combo: string): boolean {
   return combo === 'mod+g' || combo === 'mod+shift+g' || combo === 'escape'

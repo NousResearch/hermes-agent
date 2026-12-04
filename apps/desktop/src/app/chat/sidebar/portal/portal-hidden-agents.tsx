@@ -68,7 +68,7 @@ export function PortalHiddenAgents({ agents, allAgents, allSessions, onResumeSes
   }
 
   // Bot Mode owns the click: a bot row opens its canonical Bot Chat, never the side
-  // session that happens to hold the loudest attention signal (src/AGENTS.md).
+  // session that happens to hold the loudest attention signal.
   function sideSessionOpen(status: AgentSidebarAttention | undefined) {
     if (botMode || !status?.session) {
       return undefined

@@ -63,8 +63,8 @@ jobs:
       # excludes the lockfile (a create-tauri-app scaffold default), so there is
       # nothing pinned to hash and `--locked` cannot be used. That also means
       # this crate re-resolves its whole dependency graph on every build, which
-      # is a real gap for a signed installer given the pinning policy in
-      # AGENTS.md — tracking separately rather than widening this PR.
+      # is a real pinning gap for a signed installer — tracking separately
+      # rather than widening this PR.
       #
       # No restore-keys: a partial hit leaves a stale target dir, and cargo
       # re-resolves correctly on top of a Cargo.toml-keyed hit anyway.

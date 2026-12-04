@@ -466,8 +466,7 @@ const previewRead: Handler = ({ request, sessionId }) => {
 const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
   // drive_preview tool: click/type/scroll/press inside the guest page. Active
   // session only: a background turn (including one in a tile this window hosts)
-  // must never reach into the page the user is working in (desktop AGENTS.md:
-  // offer, don't hijack). Window ownership is settled by WINDOW_OWNED_REQUESTS
+  // must never reach into the page the user is working in. Window ownership is settled by WINDOW_OWNED_REQUESTS
   // before this runs, so a refusal here reaches the tool instead of stalling it.
   const p = request.params
 

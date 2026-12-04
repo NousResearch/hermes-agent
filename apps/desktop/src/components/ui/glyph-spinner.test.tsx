@@ -17,7 +17,7 @@
 // The CSS itself is verified where it can actually run: e2e/glyph-spinner.spec.ts
 // reads getComputedStyle / getAnimations in a real browser. Asserting on the
 // text of the stylesheet from here would test the shape of the source rather
-// than its behaviour (banned outright — see AGENTS.md), and did in fact break
+// than its behaviour, and did in fact break
 // on a pure var()-fallback edit that changed no rendered pixel.
 import { render, screen } from '@testing-library/react'
 import { Profiler, type ProfilerOnRenderCallback } from 'react'

@@ -3,7 +3,7 @@
 Both ticker loops (single-profile and multiplex) must schedule tick k at
 ``start + k * interval`` regardless of how long each tick took, and a tick that
 overruns the interval must re-baseline rather than fire a burst of zero-length waits.
-Behaviour contract per ``cron/AGENTS.md``: loose bounds on a virtual clock, no sleeping.
+Behaviour contract: loose bounds on a virtual clock, no sleeping.
 """
 from unittest.mock import patch
 

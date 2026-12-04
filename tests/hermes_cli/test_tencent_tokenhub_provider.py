@@ -123,7 +123,7 @@ class TestTencentTokenhubContextLength:
     """hy3-preview has a context-length entry registered.
 
     Asserting the relationship (registered + ≥ 4096) instead of a
-    specific value, per AGENTS.md "Don't write change-detector tests".
+    specific value, to avoid a change-detector test.
     The previous version of this class pinned an exact integer that
     broke whenever Tencent / OpenRouter bumped the published context
     window (#22268).

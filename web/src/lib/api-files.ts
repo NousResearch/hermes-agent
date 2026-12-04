@@ -1,6 +1,6 @@
 // Managed-files API types for the dashboard Files page. Moved out of api.ts so
 // that facade stays under its code-health line cap (the interfaces keep their
-// own cap here, per AGENTS.md § code health ratchet).
+// own cap here).
 
 export interface ManagedFileEntry {
   name: string;

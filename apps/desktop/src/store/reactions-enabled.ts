@@ -3,8 +3,7 @@
  *
  * Off by default: reactions add affordances to every message row (the ☺ slot,
  * right-click pickers, :shortcode: completions), and the agent gains a tool
- * that reacts to your messages. Presentation-scoped, so the renderer owns it
- * (desktop AGENTS.md: state lives with its authority).
+ * that reacts to your messages. Presentation-scoped, so the renderer owns it.
  *
  * Gates the UI only — persisted reactions still render if the data exists
  * (a reaction you set before turning it off shouldn't vanish from history).

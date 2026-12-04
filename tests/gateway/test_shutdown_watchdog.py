@@ -129,7 +129,7 @@ async def test_loop_tick_witness_arms_over_tcp_on_windows(short_home, caplog):
     """Non-POSIX never touches AF_UNIX; the witness arms over TCP loopback.
 
     Runs on native Windows (``os.name == "nt"`` for real) rather than faking
-    the platform from Linux — see "Don't fake the host OS" in AGENTS.md.
+    the platform from Linux.
     """
     tmp_path = short_home
     start_unix_server_calls = []

@@ -66,7 +66,7 @@ class TestEndpointPrecedence:
     def test_no_environment_variable_can_redirect_telemetry(self, monkeypatch):
         """A consent hazard: an inherited env var must not silently retarget.
 
-        AGENTS.md also reserves HERMES_* for secrets, not behaviour.
+        HERMES_* is reserved for secrets, not behaviour.
         """
         for name in (
             "HERMES_TELEMETRY_ENDPOINT",

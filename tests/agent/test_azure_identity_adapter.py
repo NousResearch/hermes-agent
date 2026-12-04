@@ -14,7 +14,7 @@ Covers:
     disabled
 
 We mock azure.identity at the import boundary rather than hitting any
-real Azure endpoint. Tests must remain hermetic per AGENTS.md.
+real Azure endpoint. Tests must remain hermetic.
 """
 
 from __future__ import annotations

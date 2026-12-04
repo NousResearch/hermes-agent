@@ -244,9 +244,8 @@ class TestHygieneCompactionRecovered:
     """Direct unit tests for the recovery decision.
 
     This replaces three source-reading tests that asserted on
-    ``inspect.getsource`` text. AGENTS.md bans reading source in tests outright
-    and names this file's module as the case where the right answer is to
-    extract the logic — which is what ``hygiene_compaction_recovered`` is. The
+    ``inspect.getsource`` text. The recovery decision is extracted into
+    ``hygiene_compaction_recovered`` so it can be tested by behavior. The
     old tests were also actively wrong: one asserted the buggy
     ``_new_tokens < _approx_tokens`` substring was present, so it passed while
     the gate was broken and had to be edited when the gate was fixed.

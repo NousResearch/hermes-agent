@@ -1,7 +1,6 @@
 # Desktop engineering: the long form
 
-The reasoning and worked detail behind the summarized sections of [`AGENTS.md`](./AGENTS.md). The
-rules themselves are in `AGENTS.md`, which agents load automatically; this file is read on purpose.
+This guide explains the reasoning and worked details behind desktop engineering decisions.
 
 ## Identity is not incidental
 

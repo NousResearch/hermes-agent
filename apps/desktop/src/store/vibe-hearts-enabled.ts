@@ -2,8 +2,7 @@
  * Floating vibe hearts (affection burst on ily / <3 / good bot / thanks).
  *
  * On by default: that is today's always-on behavior. Settings → Appearance owns
- * the lever so hearts stay presentation-scoped (desktop AGENTS.md: state lives
- * with its authority). Distinct from Message Reactions, which are iMessage-style
+ * the lever so hearts stay presentation-scoped. Distinct from Message Reactions, which are iMessage-style
  * tapbacks on message rows.
  */
 

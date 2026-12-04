@@ -31,7 +31,7 @@ const DESKTOP_BRIDGE_HANDLERS: Record<string, (ctx: GatewayEventContext) => void
     // one would stall the sentence the agent is in the middle of, so there is
     // nothing to answer and a refusal is simply a bubble that never appears.
     // Active session only: a background turn must never paint on the user's
-    // screen (desktop AGENTS.md: offer, don't hijack).
+    // screen.
     const selector = typeof payload?.selector === 'string' ? payload.selector : ''
     const text = typeof payload?.text === 'string' ? payload.text : ''
 
@@ -53,8 +53,7 @@ const DESKTOP_BRIDGE_HANDLERS: Record<string, (ctx: GatewayEventContext) => void
   'pane.reveal': ({ payload, isActiveEvent }) => {
     // Agent revealed a pane via the desktop-gated focus_pane tool, in
     // response to an explicit user request. Active session only — a
-    // background turn must never move the user's focus (desktop AGENTS.md:
-    // offer, don't hijack).
+    // background turn must never move the user's focus.
     if (isActiveEvent) {
       revealDesktopPane(payload?.pane ?? '')
     }

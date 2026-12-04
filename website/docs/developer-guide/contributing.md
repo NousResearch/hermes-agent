@@ -22,8 +22,7 @@ We value contributions in this order:
 
 ## Contribution rubric
 
-The project's intent layer, summarised in the root `AGENTS.md`; this is the long form with the
-examples. Hermes ships a lot: most merges are bug fixes and the product surface (platforms,
+Hermes ships a lot: most merges are bug fixes and the product surface (platforms,
 providers, models, desktop/TUI features) expands on purpose. The restraint targets the core agent
 and the model tool schema, where every addition is paid for on every API call: expansive at the
 edges, conservative at the waist.
@@ -46,7 +45,7 @@ edges, conservative at the waist.
   (memory backends, providers, notifiers), design an ABC + orchestrator, wrap the existing
   built-in as the first provider, and turn the competing PRs into plugins against it.
 - **Behavior contracts over snapshots.** Tests assert how two pieces of data relate, never
-  freeze a current value (see `tests/AGENTS.md`).
+  freeze a current value.
 - **E2E validation, not just green unit mocks.** Anything touching resolution chains, config
   propagation, security boundaries, remote backends, or file/network I/O must exercise the
   real path with real imports against a temp `HERMES_HOME` — two of them (A→B→A) when the
@@ -126,8 +125,7 @@ Choose the highest (least-footprint) rung that correctly solves the problem:
 3. **Service-gated tool (`check_fn`)** — needs structured params/returns AND only appears when
    a prerequisite is configured (Home Assistant tools, memory-provider tools). This rung gates
    reachability/opt-in process-wide; a capability that varies per SESSION (who is watching) is
-   a named toolset folded in by the toolset resolver, not a `check_fn` — see `tools/AGENTS.md` § "Surface
-   capability is a property of the SESSION".
+   a named toolset folded in by the toolset resolver, not a `check_fn`.
 4. **Plugin** — third-party/niche/user-specific; lives in `~/.hermes/plugins/` or a pip
    package, discovered at runtime.
 5. **New core tool** — only when fundamental, broadly useful to nearly every user, and
@@ -334,7 +332,7 @@ See [Package management](../reference/package-management.md) for PM commands and
 - **Comments**: Only when explaining non-obvious intent, trade-offs, or API quirks
 - **Error handling**: Catch specific exceptions. Use `logger.warning()`/`logger.error()` with `exc_info=True` for unexpected errors
 - **Cross-platform**: Never assume Unix (see below)
-- **Profile-safe paths**: Never hardcode `~/.hermes` — use `get_hermes_home()` from `hermes_constants` for code paths and `display_hermes_home()` for user-facing messages. See [AGENTS.md](https://github.com/NousResearch/hermes-agent/blob/main/AGENTS.md#profiles-multi-instance-support) for full rules.
+- **Profile-safe paths**: Never hardcode `~/.hermes` — use `get_hermes_home()` from `hermes_constants` for code paths and `display_hermes_home()` for user-facing messages.
 
 ## Cross-Platform Compatibility
 

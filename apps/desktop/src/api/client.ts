@@ -1054,7 +1054,7 @@ export function capabilityScoped(scope?: ProfileScope): {
  *  explicit "This device" pick and the ambient path are no longer guaranteed
  *  to hit the same backend (a remote registry PRIMARY makes the ambient path
  *  remote), so sharing the bare-profile cache row between them painted one
- *  machine's config under the other's scope (AGENTS.md scope-in-key rule). */
+ *  machine's config under the other's scope. */
 export function profileScopeKey(scope?: ProfileScope): string {
   if (scope && typeof scope === 'object') {
     const profile = (scope.profile ?? '').trim() || 'default'

@@ -1,5 +1,5 @@
 """Process-identity contract: the two kill/relaunch predicates and the profile liveness probe
-defer to the canonical matchers instead of argv substrings (root AGENTS.md process-identity rule).
+defer to the canonical matchers instead of argv substrings.
 """
 
 from __future__ import annotations

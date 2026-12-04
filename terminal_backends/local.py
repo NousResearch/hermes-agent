@@ -1674,7 +1674,7 @@ class LocalEnvironment(BaseEnvironment):
         """Kill the entire process group (all children), then the transient scope that
         held them: a double-forked descendant reparented to init still dies with its
         cgroup when the wrapper's group no longer covers it. The scope is stopped only
-        after the parent was signalled (tools/AGENTS.md teardown order), and still when the
+        after the parent was signalled, and still when the
         group kill raised something that is not an ``OSError`` — a leaked transient unit
         outlives the command. See #70716."""
         try:

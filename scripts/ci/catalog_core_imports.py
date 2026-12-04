@@ -483,8 +483,8 @@ def report(found: list[Break], catalog: dict, public_api: frozenset) -> str:
     lines += [
         "",
         "To keep these plugins working, before or with this change:",
-        "1. Give each private name above a public interface: a ctx method, a hook, or a plugin_api.json entry "
-        "(plugins/AGENTS.md § Boundary lint), then tell each plugin's maintainer to move to it.",
+        "1. Give each private name above a public interface: a ctx method, a hook, or a plugin_api.json entry, "
+        "then tell each plugin's maintainer to move to it.",
         "2. Or keep the old name importable: a moved module gets a key in hermes_agent/compat/moves.py, "
         "a moved name stays where it was.",
         "",

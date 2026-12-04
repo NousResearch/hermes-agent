@@ -31,7 +31,7 @@ test.skipIf(process.platform === 'win32')('a stale-owner restart asks for a deta
   expect(await hermes.calls()).toEqual(['--profile work gateway restart --detach'])
 })
 
-// apps/desktop/AGENTS.md "Compatibility": a runtime older than `--detach` still restarts (its old
+// A runtime older than `--detach` still restarts (its old
 // behaviour, which works under a service) instead of failing on the flag and leaving the stale owner.
 test.skipIf(process.platform === 'win32')('a runtime that predates --detach still restarts the owner', async () => {
   const hermes = await fakeHermes('old')

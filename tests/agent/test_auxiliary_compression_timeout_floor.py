@@ -28,7 +28,7 @@ import pytest
 from agent.auxiliary_client import call_llm, async_call_llm
 
 # The committed bounded floor for config-derived compression timeouts.
-# Behaviour contract (see AGENTS.md "Behavior contracts over snapshots"):
+# Behaviour contract:
 # compression's effective timeout must be at least this when it is
 # config-derived.
 COMPRESSION_TIMEOUT_FLOOR = 300.0

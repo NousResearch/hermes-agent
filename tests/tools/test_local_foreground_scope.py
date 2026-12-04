@@ -136,7 +136,7 @@ def test_scope_is_stopped_even_when_the_group_kill_raises_and_survives_adoption(
 
     with pytest.raises(RuntimeError):
         env._kill_process(proc)
-    # The parent is signalled before the cgroup is torn down (tools/AGENTS.md order).
+    # The parent is signalled before the cgroup is torn down.
     assert stopped == ["parent", "hermes-fg-4244-1.scope"]
 
     # Hard exit (no wait allowed): the scope is SIGKILLed without blocking on systemctl.

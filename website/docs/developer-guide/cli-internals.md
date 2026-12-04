@@ -6,12 +6,10 @@ description: "How hermes_cli is shaped: slash dispatch, config loaders, the skin
 
 # CLI Internals
 
-Companion to `hermes_cli/AGENTS.md` (the rules) — this page holds the longer explanations.
-
 ## Update pipeline
 
 User-facing behaviour (receipts, `--plan`, snapshot modes) is in
-[Updating](../getting-started/updating.md); `hermes_cli/AGENTS.md` carries the short form of the rules.
+[Updating](../getting-started/updating.md).
 
 Fleet-update campaign #91277 (Aug 2026). A PR that weakens a stage must answer for the failure class
 it guards. `plan → snapshot → apply → restart-per-kind → verify → report`
@@ -91,9 +89,8 @@ it guards. `plan → snapshot → apply → restart-per-kind → verify → repo
 
 Process-scan coordination between updater, serve/dashboard, and gateway is being replaced by a
 gateway-owned control socket (#92091); scans are the fallback layer for old/crashed processes — read
-#92091 before adding any heuristic. Process identity rules (never argv substrings; canonical
-matchers; parser-derived flag sets; never blanket-exclude gateway ancestors, #87594): root
-`AGENTS.md` and `website/docs/developer-guide/cli-internals.md`.
+#92091 before adding any heuristic. Process identity rules: never use argv substrings; use canonical matchers and parser-derived flag
+sets; never blanket-exclude gateway ancestors (#87594).
 
 The systemd blunt-restart fallback waits for the unit's `TimeoutStopUSec` plus
 `TimeoutStartUSec`, with 15 seconds of client-side slack. It reads the target unit
@@ -238,5 +235,3 @@ profile's, and a module-level constant derived from the home freezes to that lau
 operations are HOME-anchored (`_get_profiles_root()` returns
 `Path.home() / ".hermes" / "profiles"`, not `get_hermes_home() / "profiles"`) so
 `hermes -p coder profile list` sees all profiles regardless of which one is active — intentional.
-Profile-safe coding rules are in the root `AGENTS.md`; multiplex secret-scope rules in
-`gateway/AGENTS.md`.

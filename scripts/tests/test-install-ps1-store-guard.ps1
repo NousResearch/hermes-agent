@@ -19,9 +19,8 @@
 # the guard executes exactly as during an install. The refusal is a `throw`,
 # which under -File exits the child non-zero before the JSON is printed; the
 # accepted configurations print the resolved-path JSON with the requested
-# paths intact. Nothing here parses install.ps1's source (AGENTS.md bans
-# source-reading tests: they pass on broken code and fail on correct
-# refactors).
+# paths intact. Nothing here parses install.ps1's source: source-reading
+# tests pass on broken code and fail on correct refactors.
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))

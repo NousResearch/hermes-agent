@@ -53,7 +53,8 @@ into it — no restart needed. Omit the name to get a random `hermes-<id>`
 tree. `/worktree` alone shows the active tree; `/worktree list` lists all of
 them. On exit a clean, pushed tree is removed; a tree with uncommitted changes
 or unpushed commits triggers the same keep / archive / remove question as
-`hermes -w`.
+`hermes -w`. On a nearly full disk it refuses instead (see
+[When the disk is nearly full](#when-the-disk-is-nearly-full)); `/worktree new --anyway [name]` creates the tree regardless.
 
 ### Manually with git
 
@@ -181,6 +182,23 @@ hermes -w -z "Fix issue #123"
 ```
 
 For parallel agents, open multiple terminals and run `hermes -w` in each — every invocation gets its own worktree and branch automatically.
+
+### When the disk is nearly full
+
+Hermes does not create a new worktree when the disk holding `.worktrees/` would be left with less
+than `worktree_min_free_gb` (default 2 GB) free plus twice the checkout's size. It says how much is
+free and what a new tree needs, then lists the ways past it:
+
+- `hermes -w` and `hermes --tui -w` on a terminal ask what to do: **[1] Free space now** runs
+  `hermes worktree prune --emergency` (below) and measures again, **[2] Create the worktree anyway**
+  (this time only), **[3] Cancel** (also Enter, Ctrl-C and end of input). Without a terminal the
+  launch prints the refusal and exits with status 1.
+- `/worktree new` inside a session prints the refusal; `/worktree new --anyway [name]` creates the
+  tree regardless.
+- A subagent asked for its own worktree runs in the parent's directory instead, and a warning is
+  logged.
+
+`hermes config set worktree_min_free_gb 0` turns the check off; a smaller number lowers the margin.
 
 ### Leaving a session with unfinished work
 

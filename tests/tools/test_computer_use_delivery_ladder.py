@@ -67,10 +67,9 @@ class _FakeSession:
 
 def _make_backend(session: _FakeSession):
     from tools.computer_use.cua_backend import CuaDriverBackend
-    be = CuaDriverBackend.__new__(CuaDriverBackend)
+    be = CuaDriverBackend()
     be._session = session               # type: ignore[attr-defined]
     be._session_id = "test-run"          # type: ignore[attr-defined]
-    be._snapshot_tokens = {}             # type: ignore[attr-defined]
     be._active_pid = 4242                # type: ignore[attr-defined]
     be._active_window_id = 7             # type: ignore[attr-defined]
     return be

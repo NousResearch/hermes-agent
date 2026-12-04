@@ -49,7 +49,7 @@ class _AsyncBridge:
         if not self._ready.wait(timeout=5.0):
             raise RuntimeError("cua-driver asyncio bridge failed to start")
 
-    def run(self, coro, timeout: Optional[float] = 30.0) -> Any:
+    def run(self, coro, timeout: Optional[float] = 30.0, *, cancel_on_timeout: bool = False) -> Any:
         from agent.async_utils import safe_schedule_threadsafe
         alive = self._loop is not None and self._thread is not None and self._thread.is_alive()
         fut = safe_schedule_threadsafe(coro, self._loop) if alive else None  # closes the coroutine on failure
@@ -57,7 +57,12 @@ class _AsyncBridge:
             if asyncio.iscoroutine(coro):
                 coro.close()  # no-op when safe_schedule_threadsafe already closed it
             raise RuntimeError("cua-driver bridge not started")
-        return fut.result(timeout=timeout)
+        try:
+            return fut.result(timeout=timeout)
+        except concurrent.futures.TimeoutError:
+            if cancel_on_timeout:
+                fut.cancel()
+            raise
 
     def stop(self) -> None:
         if self._loop and self._loop.is_running():
@@ -477,6 +482,12 @@ class _CuaDriverSession:
             if shot_file and os.path.exists(shot_file):
                 with contextlib.suppress(OSError):
                     os.remove(shot_file)
+
+    def call_tool_once(self, name: str, args: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+        """Try an advisory read on the current MCP session without recovery or CLI fallback."""
+        if not self._started or self._timeout_suspect:
+            raise RuntimeError("cua-driver MCP session is unavailable for an advisory read")
+        return self._bridge.run(self._call_tool_async(name, args), timeout=timeout, cancel_on_timeout=True)
 
     def call_tool(self, name: str, args: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
         if name not in self._LIFECYCLE_CALLS:

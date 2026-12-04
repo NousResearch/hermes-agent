@@ -52,6 +52,13 @@ export interface SidebarProjectsTranslations {
   baseBranchNone: string
   startWorkFailed: string
   worktreeStaleBackend: string
+  lowDiskTitle: string
+  lowDiskBody: (free: string, need: string) => string
+  lowDiskFree: string
+  lowDiskNeeded: string
+  lowDiskRepo: string
+  lowDiskCreateAnyway: string
+  lowDiskCreating: string
   worktreeProjectLabel: string
   worktreeProjectPlaceholder: string
   worktreeProjectNone: string

@@ -56,6 +56,14 @@ export const enProjects: Translations['sidebar']['projects'] = {
   startWorkFailed: 'Could not create worktree',
   worktreeStaleBackend:
     'Update the Hermes backend to create worktrees over this remote connection — it predates the git worktree API.',
+  lowDiskTitle: 'Not enough disk space for a new worktree',
+  lowDiskBody: (free, need) =>
+    `A new worktree needs ${need} free on this disk and only ${free} is left. Free space with \`hermes worktree prune --emergency\`, or set \`worktree_min_free_gb: 0\` in config.yaml to turn this check off.`,
+  lowDiskFree: 'Free',
+  lowDiskNeeded: 'Needed',
+  lowDiskRepo: 'Repository',
+  lowDiskCreateAnyway: 'Create anyway',
+  lowDiskCreating: 'Creating…',
   worktreeProjectLabel: 'Project',
   worktreeProjectPlaceholder: 'Search projects…',
   worktreeProjectNone: 'No projects with a folder',

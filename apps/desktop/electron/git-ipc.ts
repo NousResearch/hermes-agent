@@ -30,19 +30,31 @@ import {
   removeWorktree,
   switchBranch
 } from './git-worktree-ops'
+import { localSkinHome } from './local-skin'
+import { readWorktreeMinFreeGb } from './worktree-disk-space'
 
 export interface GitIpcDeps {
   resolveGitBinary: () => string | null
   resolveGhBinary: () => string
+  // The profile a window serves (its route, else the primary) under the Hermes
+  // root: that profile's config.yaml sets `worktree_min_free_gb`.
+  root: string
+  windowConnectionRoutes: { get: (webContentsId: number) => null | { profile?: null | string } }
+  primaryProfileKey: () => string
 }
 
-export function registerGitIpc({ resolveGitBinary, resolveGhBinary }: GitIpcDeps) {
+export function registerGitIpc(deps: GitIpcDeps) {
+  const { resolveGitBinary, resolveGhBinary } = deps
+
+  const configHome = (senderId: number) =>
+    localSkinHome(deps.root, deps.windowConnectionRoutes.get(senderId)?.profile ?? deps.primaryProfileKey())
+
   // Git-driven worktree management ("Start work" flow). Errors surface to the
   // renderer as rejected promises so it can toast a friendly message.
   ipcMain.handle('hermes:git:worktreeList', async (_event, repoPath) => listWorktrees(repoPath, resolveGitBinary()))
 
-  ipcMain.handle('hermes:git:worktreeAdd', async (_event, repoPath, options) =>
-    addWorktree(repoPath, options || {}, resolveGitBinary())
+  ipcMain.handle('hermes:git:worktreeAdd', async (event, repoPath, options) =>
+    addWorktree(repoPath, options || {}, resolveGitBinary(), readWorktreeMinFreeGb(configHome(event.sender.id)))
   )
 
   ipcMain.handle('hermes:git:worktreeRemove', async (_event, repoPath, worktreePath, options) =>

@@ -57,6 +57,14 @@ export const deProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'Worktree konnte nicht erstellt werden',
   worktreeStaleBackend:
     'Aktualisieren Sie das Hermes-Backend, um Worktrees über diese Remote-Verbindung zu erstellen – es ist älter als die Git-Worktree-API.',
+  lowDiskTitle: 'Nicht genug Speicherplatz für einen neuen Worktree',
+  lowDiskBody: (free, need) =>
+    `Ein neuer Worktree braucht ${need} freien Speicher auf diesem Datenträger, frei sind nur ${free}. Geben Sie Speicher mit \`hermes worktree prune --emergency\` frei, oder setzen Sie \`worktree_min_free_gb: 0\` in config.yaml, um diese Prüfung abzuschalten.`,
+  lowDiskFree: 'Frei',
+  lowDiskNeeded: 'Benötigt',
+  lowDiskRepo: 'Repository',
+  lowDiskCreateAnyway: 'Trotzdem erstellen',
+  lowDiskCreating: 'Wird erstellt…',
   worktreeProjectLabel: 'Projekt',
   worktreeProjectPlaceholder: 'Projekte durchsuchen…',
   worktreeProjectNone: 'Keine Projekte mit Ordner',

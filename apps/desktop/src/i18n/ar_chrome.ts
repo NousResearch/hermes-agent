@@ -272,6 +272,14 @@ export const arChrome = {
       startWorkFailed: 'تعذّر إنشاء شجرة العمل',
       worktreeStaleBackend:
         'حدِّث خادم Hermes لإنشاء أشجار العمل عبر هذا الاتصال البعيد — فهو أقدم من واجهة git worktree.',
+      lowDiskTitle: 'لا توجد مساحة كافية على القرص لشجرة عمل جديدة',
+      lowDiskBody: (free, need) =>
+        `تحتاج شجرة العمل الجديدة إلى ${need} من المساحة الحرة على هذا القرص، والمتبقي ${free} فقط. حرّر مساحة بالأمر \`hermes worktree prune --emergency\`، أو اضبط \`worktree_min_free_gb: 0\` في config.yaml لإيقاف هذا الفحص.`,
+      lowDiskFree: 'الحر',
+      lowDiskNeeded: 'المطلوب',
+      lowDiskRepo: 'المستودع',
+      lowDiskCreateAnyway: 'أنشئ على أي حال',
+      lowDiskCreating: 'جارٍ الإنشاء…',
       worktreeProjectLabel: 'المشروع',
       worktreeProjectPlaceholder: 'ابحث في المشاريع…',
       worktreeProjectNone: 'لا توجد مشاريع بمجلد',

@@ -1087,6 +1087,9 @@ export const frOverrides = {
       modelPricingTitle: 'Tarifs des modèles',
       modelPricingDesc:
         "Affiche les prix d'entrée, de sortie et de lecture du cache par million de jetons dans le sélecteur de modèle.",
+      fullModelNamesTitle: 'Noms complets des modèles',
+      fullModelNamesDesc:
+        "Affiche l'identifiant complet du modèle, préfixe de route compris — « Group Claude Max » plutôt que « Max ».",
       reactionsTitle: 'Réactions aux messages',
       reactionsDesc: 'Réactions emoji façon iMessage — réagissez aux messages, et Hermes peut réagir aux vôtres.',
       tipsTitle: "Astuces dans l'application",

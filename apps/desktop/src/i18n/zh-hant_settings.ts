@@ -389,6 +389,8 @@ export const zhHantSettings = {
       introSplashDesc: '空白對話中顯示的標誌和提示語。',
       modelPricingTitle: '模型價格',
       modelPricingDesc: '在模型選擇器中顯示每百萬 token 的輸入、輸出和快取讀取價格。',
+      fullModelNamesTitle: '完整模型名稱',
+      fullModelNamesDesc: '顯示模型的完整 ID（含路由前綴）——顯示「Group Claude Max」而不是「Max」。',
       reactionsTitle: '訊息回應',
       reactionsDesc: 'iMessage 風格的表情回應 — 你可以對訊息做出回應，Hermes 也能回應你的訊息。',
       tipsTitle: '應用程式內提示',

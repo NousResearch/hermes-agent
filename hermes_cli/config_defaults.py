@@ -850,7 +850,7 @@ DEFAULT_CONFIG = {
         # (final raw only) | "error" (raw only on non-zero exit) | "off".
         "background_process_notifications": "concise",
         "streaming": False,
-        "timestamps": False,      # message timestamps (CLI labels, TUI rows, desktop transcript)
+        "timestamps": False, "full_model_names": False,  # timestamps; desktop: whole model ids
         "timestamp_format": "%H:%M",  # strftime format, e.g. "%b-%d %H:%M"
         "final_response_markdown": "strip",  # render | strip | raw
         # Preserve recent classic-CLI output across Ctrl+L, /redraw and resize clears; disable if an

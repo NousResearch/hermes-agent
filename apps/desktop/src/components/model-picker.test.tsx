@@ -1,13 +1,14 @@
 import type { ModelOptionsResult } from '@hermes/shared'
 import { fuzzyRank, modelSearchText } from '@hermes/shared'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { localModelsKey, localModelsOwner } from '@/store/local-runtime-jobs'
+import { setFullModelNamesFromConfig } from '@/store/model-name-display'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import type { LocalRuntimeJob } from '@/types/hermes'
 
@@ -105,7 +106,24 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setFullModelNamesFromConfig(false)
   vi.clearAllMocks()
+})
+
+it('relabels the current model and its picker row without changing the selected ID', async () => {
+  const id = 'group/claude-max'
+  vi.mocked(requestModelOptions).mockResolvedValue({
+    providers: [{ authenticated: true, models: [id], name: 'Custom', slug: 'custom' }]
+  })
+  const onSelect = vi.fn()
+  renderPicker({ currentModel: id, currentProvider: 'custom', onSelect })
+  expect(await screen.findByText(id, { exact: true })).toBeTruthy()
+  expect(screen.getByText(`current: ${id} · custom`)).toBeTruthy()
+
+  act(() => setFullModelNamesFromConfig(true))
+  expect(screen.getByText('current: Group Claude Max · custom')).toBeTruthy()
+  fireEvent.click(screen.getByText('Group Claude Max', { exact: true }))
+  expect(onSelect).toHaveBeenCalledWith({ model: id, provider: 'custom' })
 })
 
 describe('ModelPickerDialog download rows', () => {

@@ -27,6 +27,7 @@ import {
   resetModelVisibilityKeepingCustoms,
   withCustomModels
 } from '@/store/custom-models'
+import { $fullModelNames } from '@/store/model-name-display'
 import {
   $visibleModels,
   collapseModelFamilies,
@@ -82,6 +83,7 @@ export function ModelVisibilityDialog({
   const stored = useStore($visibleModels)
   const collapsedProviders = useStore($collapsedProviders)
   const customModels = useStore($customModels)
+  const fullModelNames = useStore($fullModelNames)
 
   const modelOptions = useQuery({
     queryKey: modelOptionsQueryKey(profile, sessionId, ownerConnectionId),
@@ -127,7 +129,9 @@ export function ModelVisibilityDialog({
   const q = normalize(search)
 
   const matches = (provider: ModelOptionProvider, model: string) =>
-    !q || foldIncludes(`${model} ${provider.name} ${provider.slug} ${displayModelName(model)}`, q)
+    !q ||
+    foldIncludes(`${model} ${provider.name} ${provider.slug} ${displayModelName(model)}`, q) ||
+    (fullModelNames && foldIncludes(displayModelName(model, { full: true }), q))
 
   // Typing an id no provider lists offers to add it — same gesture as the
   // pickers, minus the switch — and the new row lands visible. Only once the
@@ -204,7 +208,7 @@ export function ModelVisibilityDialog({
                   </div>
                   {!collapsed &&
                     models.map(family => {
-                      const { name, tag } = modelDisplayParts(family.id)
+                      const { name, tag } = modelDisplayParts(family.id, { full: fullModelNames })
                       const key = modelVisibilityKey(provider.slug, family.id)
 
                       return (

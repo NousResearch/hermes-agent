@@ -582,6 +582,9 @@ export const ruOverrides = {
       introSplashDesc: 'Логотип и подсказка, показываемые на пустом чате.',
       modelPricingTitle: 'Цены моделей',
       modelPricingDesc: 'Показывать в выборе модели цены за миллион токенов: ввод, вывод и чтение из кэша.',
+      fullModelNamesTitle: 'Полные имена моделей',
+      fullModelNamesDesc:
+        'Показывать полный ID модели вместе с префиксом маршрута — «Group Claude Max» вместо просто «Max».',
       reactionsTitle: 'Реакции на сообщения',
       reactionsDesc:
         'Эмодзи-тапбеки в стиле iMessage — реагируйте на сообщения, и Hermes сможет реагировать на ваши.',

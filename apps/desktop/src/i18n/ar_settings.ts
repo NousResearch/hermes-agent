@@ -393,6 +393,8 @@ export const arSettings = {
       introSplashDesc: 'الشعار والعبارة التمهيدية في محادثة فارغة.',
       modelPricingTitle: 'أسعار النماذج',
       modelPricingDesc: 'عرض أسعار الإدخال والإخراج وقراءة ذاكرة التخزين المؤقت لكل مليون رمز في منتقي النماذج.',
+      fullModelNamesTitle: 'أسماء النماذج الكاملة',
+      fullModelNamesDesc: 'عرض المعرّف الكامل للنموذج مع بادئة المسار — «Group Claude Max» بدلاً من «Max» فقط.',
       reactionsTitle: 'تفاعلات الرسائل',
       reactionsDesc: 'تفاعلات إيموجي بأسلوب iMessage — تفاعل مع الرسائل، ويمكن لـ Hermes التفاعل مع رسائلك.',
       tipsTitle: 'نصائح داخل التطبيق',

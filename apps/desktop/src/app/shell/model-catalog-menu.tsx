@@ -61,6 +61,7 @@ import {
   useLocalModelsStatus,
   useLocalRuntimeJobs
 } from '@/store/local-runtime-jobs'
+import { $fullModelNames } from '@/store/model-name-display'
 import { $showModelPricing } from '@/store/model-pricing'
 import {
   $visibleModels,
@@ -283,6 +284,7 @@ export function ModelCatalogMenu({
   // and the composer would end up disagreeing about what "my models" means.
   const visibleModels = useStore($visibleModels)
   const customModels = useStore($customModels)
+  const fullModelNames = useStore($fullModelNames)
   // Favorite models, same reasoning as the shortlist above: one global
   // preference owned by the catalog, so the composer pill, session tiles and
   // the kanban override all show the same Favorites section.
@@ -399,9 +401,10 @@ export function ModelCatalogMenu({
         search,
         { model: current.model, provider: current.provider },
         shownKeys,
-        q ? null : favoriteSet
+        q ? null : favoriteSet,
+        fullModelNames
       ),
-    [pickerProviders, search, current.model, current.provider, shownKeys, q, favoriteSet]
+    [pickerProviders, search, current.model, current.provider, shownKeys, q, favoriteSet, fullModelNames]
   )
 
   // Presets are searchable rows like everything else — an unfiltered preset
@@ -1073,6 +1076,7 @@ function ModelFamilyRow({
   const copyPicker = t.modelPicker
   const closeMenu = useContext(ModelMenuCloseContext)
   const showPricing = useStore($showModelPricing)
+  const fullModelNames = useStore($fullModelNames)
 
   const rowKey = `${provider.slug}:${family.id}`
 
@@ -1085,7 +1089,7 @@ function ModelFamilyRow({
       : null
 
   const isCurrent = activeId !== null
-  const { name, tag } = modelDisplayParts(family.id)
+  const { name, tag } = modelDisplayParts(family.id, { full: fullModelNames })
   const decoration = useModelMenuRowDecoration({ label: name, model: family.id, provider: provider.slug })
   const caps = provider.capabilities?.[family.id]
   const limit = familyLimit(provider, family, isCurrent)
@@ -1418,7 +1422,8 @@ function groupModels(
   current: { model: string; provider: string },
   visible: Set<string> | null,
   /** Favorites to leave out (they paint in their own section); null lists every row. */
-  favorites: ReadonlySet<string> | null
+  favorites: ReadonlySet<string> | null,
+  fullModelNames: boolean
 ): ProviderGroup[] {
   const q = normalize(search)
   const groups: ProviderGroup[] = []
@@ -1445,7 +1450,7 @@ function groupModels(
       foldIncludes(
         `${family.id} ${family.fastId ?? ''} ${provider.name} ${provider.slug} ${displayModelName(family.id)}`,
         q
-      )
+      ) || (fullModelNames && foldIncludes(displayModelName(family.id, { full: true }), q))
 
     let shown: Set<string>
 

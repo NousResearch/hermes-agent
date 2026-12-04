@@ -1048,6 +1048,8 @@ export const en: Translations = {
       introSplashDesc: 'The logo and prompt shown on an empty chat.',
       modelPricingTitle: 'Model Pricing',
       modelPricingDesc: 'Show input, output, and cache-read prices per million tokens in the model picker.',
+      fullModelNamesTitle: 'Full Model Names',
+      fullModelNamesDesc: 'Show a model’s whole id, route prefix included — “Group Claude Max” instead of just “Max”.',
       reactionsTitle: 'Message Reactions',
       reactionsDesc: 'iMessage-style emoji tapbacks — react to messages, and Hermes can react to yours.',
       tipsTitle: 'In-App Tips',

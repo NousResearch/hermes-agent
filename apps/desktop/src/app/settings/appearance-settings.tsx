@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
+import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useContext, useEffect, useState } from 'react'
 
 import { useDebounced } from '@/app/hooks/use-debounced'
@@ -9,7 +9,7 @@ import { SearchField } from '@/components/ui/search-field'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Slider } from '@/components/ui/slider'
 import type { DesktopMarketplaceSearchItem } from '@/global'
-import { saveHermesConfig } from '@/hermes'
+import { getApiRequestConnection, getApiRequestProfile, type peekConfigReadOrigin, saveHermesConfig } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { Check, Download, Loader2, Palette, Trash2 } from '@/lib/icons'
@@ -19,11 +19,13 @@ import { cn } from '@/lib/utils'
 import { $backdrop, setBackdrop } from '@/store/backdrop'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
+import { $activeConnectionId } from '@/store/connections'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { $embedAllowed, $embedMode, clearEmbedAllowed, type EmbedMode, setEmbedMode } from '@/store/embed-consent'
 import { $modeShadowed } from '@/store/interface-mode'
 import { $introSplash, setIntroSplash } from '@/store/intro-splash'
 import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
+import { commitFullModelNames, parseFullModelNames } from '@/store/model-name-display'
 import { $showModelPricing, setShowModelPricing } from '@/store/model-pricing'
 import { notifyError } from '@/store/notifications'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
@@ -73,7 +75,7 @@ import { installVscodeThemeFromMarketplace } from '@/themes/install'
 import type { DesktopTheme } from '@/themes/types'
 import { $marketplaceInstalls, isUserTheme, removeUserTheme } from '@/themes/user-themes'
 
-import { setHermesConfigCache, useHermesConfigRecord } from '../hooks/use-config-record'
+import { hermesConfigKey, setHermesConfigCache, useHermesConfigRecord } from '../hooks/use-config-record'
 
 import { appearanceAdvancedCopy, type AppearanceAdvancedCopy, readingWidthLabels } from './appearance-advanced-copy'
 import { AppearanceExtraSlot } from './appearance-contrib'
@@ -82,7 +84,7 @@ import { appearanceOverviewCopy } from './appearance-overview-copy'
 import type { AppearanceSubpageId } from './appearance-subpages'
 import { ChatFontSetting } from './chat-font-setting'
 import { MODE_OPTIONS } from './constants'
-import { setNested } from './helpers'
+import { getNested, setNested } from './helpers'
 import {
   InterfaceModeFeedbackContext,
   InterfaceModeSettings,
@@ -137,6 +139,76 @@ function ResumeLastSessionSetting() {
       id={settingElementId(ids.resumeLastSession)}
       label={a.resumeLastSessionTitle}
       onChange={update}
+    />
+  )
+}
+
+const FULL_MODEL_NAMES_PATH = 'display.full_model_names'
+
+type ConfigReadOrigin = NonNullable<ReturnType<typeof peekConfigReadOrigin>>
+
+function isActiveConfigOrigin(origin: ConfigReadOrigin): boolean {
+  return (
+    (origin.connectionId ?? null) === getApiRequestConnection() &&
+    normalizeProfileKey(origin.profile) === normalizeProfileKey(getApiRequestProfile())
+  )
+}
+
+function FullModelNamesSetting() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const connectionId = useStore($activeConnectionId)
+  const profile = useStore($activeGatewayProfile)
+  const client = useQueryClient()
+  const { data: config, writeScope } = useHermesConfigRecord()
+  const configKey = hermesConfigKey(undefined, connectionId)
+  const mutationKey = ['full-model-names', connectionId, profile]
+  const mutationFilter = { mutationKey, exact: true }
+  const saving = useIsMutating(mutationFilter) > 0
+  const ready = writeScope && isActiveConfigOrigin(writeScope)
+
+  const { mutate } = useMutation({
+    mutationKey,
+    mutationFn: async ({ on, origin }: { on: boolean; origin: ConfigReadOrigin }) => {
+      const result = await saveHermesConfig(setNested({}, FULL_MODEL_NAMES_PATH, on), origin)
+
+      if (!result.ok) {
+        throw new Error(t.settings.config.autosaveFailed)
+      }
+    },
+    onSuccess: async (_, { on, origin }) => {
+      if (!isActiveConfigOrigin(origin)) {
+        return
+      }
+
+      // A background GET may have started before the PUT. Cancel it before
+      // publishing the acknowledged value, then check the route again.
+      await client.cancelQueries({ queryKey: configKey, exact: true })
+
+      if (isActiveConfigOrigin(origin)) {
+        setHermesConfigCache(current => current && setNested(current, FULL_MODEL_NAMES_PATH, on))
+        commitFullModelNames(on)
+      }
+    },
+    onError: (error, { origin }) => {
+      if (isActiveConfigOrigin(origin)) {
+        notifyError(error, t.settings.config.autosaveFailed)
+      }
+    }
+  })
+
+  return (
+    <ToggleRow
+      checked={config !== undefined && parseFullModelNames(getNested(config, FULL_MODEL_NAMES_PATH))}
+      description={a.fullModelNamesDesc}
+      disabled={!ready || saving}
+      id={settingElementId(ids.fullModelNames)}
+      label={a.fullModelNamesTitle}
+      onChange={on => {
+        if (writeScope && isActiveConfigOrigin(writeScope) && !client.isMutating(mutationFilter)) {
+          mutate({ on, origin: writeScope })
+        }
+      }}
     />
   )
 }
@@ -1315,6 +1387,7 @@ function AppearanceBehaviorSettings({ subpage }: AppearanceSettingsProps) {
     <>
       {show('general') && <WelcomeScreenRow />}
       {show('general') && <ModelPricingRow />}
+      {show('general') && <FullModelNamesSetting />}
       {show('window-layout') && <FileBrowserRow />}
       {show('window-layout') && <ComposerPopoutRow />}
       {show('general') && <ResumeLastSessionSetting />}
@@ -1371,6 +1444,7 @@ export function AppearanceAdvancedSettings() {
         <ReadingWidthRow />
         <ThreadTimelineRow copy={copy.timeline} />
         <ModelPricingRow copy={copy.pricing} />
+        <FullModelNamesSetting />
         <WelcomeScreenRow copy={copy.welcome} />
       </AdvancedGroup>
       <AdvancedGroup title={copy.groups.device}>

@@ -9,7 +9,9 @@
  */
 import { artifactIdentity, type ArtifactKind, type ArtifactRecord } from './artifact-utils'
 
-export const ITEM_INDEX_VERSION = 1
+/** v2: only what the agent made is indexed (#164214); a v1 snapshot holds read paths, so it is
+ *  discarded once and rebuilt. */
+export const ITEM_INDEX_VERSION = 2
 
 /** Most chats one owner's snapshot keeps: the Library's 30-chat window plus chats the items panel
  *  indexed on demand or that streamed in this window. */

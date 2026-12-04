@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ITEM_INDEX_VERSION } from '@/app/artifacts/item-index-snapshot'
 import type { HermesConnection } from '@/global'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -208,7 +209,7 @@ describe('item index', () => {
     window.localStorage.setItem(
       key,
       JSON.stringify({
-        v: 1,
+        v: ITEM_INDEX_VERSION,
         checkedAt: 1,
         removed: {},
         chats: [
@@ -230,6 +231,37 @@ describe('item index', () => {
 
     expect(values()).toEqual(['/a.md'])
     expect(Object.keys($itemIndex.get().local!.snapshot.chats)).toHaveLength(2)
+  })
+
+  it('discards a v1 snapshot, which may list read paths, and rebuilds from the transcripts', async () => {
+    window.localStorage.setItem(
+      'hermes:item-index:v1:local',
+      JSON.stringify({
+        v: 1,
+        checkedAt: 1,
+        removed: {},
+        chats: [
+          {
+            s: 'a',
+            p: 'default',
+            c: 'local',
+            ti: 'Chat a',
+            a: 100,
+            u: 1,
+            m: '100:2',
+            i: [{ k: 'file', v: '/etc/read-only.md', h: 'file:///etc/read-only.md', l: 'read-only.md', t: 1 }]
+          }
+        ]
+      })
+    )
+
+    expect(values()).toEqual([])
+
+    serveList([row('a')])
+    await refreshItemIndex()
+
+    expect(getSessionMessages.mock.calls.map(call => call[0])).toEqual(['a'])
+    expect(values()).toEqual(['/work/a.md'])
   })
 
   it('keeps a chat that left the list window out of the index across writes', async () => {

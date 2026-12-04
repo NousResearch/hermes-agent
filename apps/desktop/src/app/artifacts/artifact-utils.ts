@@ -394,7 +394,9 @@ function collectArtifactsFromText(text: string, pushValue: PushValue, produced =
 
   for (const re of [PATH_RE, WINDOWS_PATH_RE]) {
     for (const match of text.matchAll(re)) {
-      if (produced || createdAt(text, match.index ?? 0)) {
+      // match[1] is the separator before the path (a newline at column 0); the cue check must
+      // start at the path itself, or it reads the previous line.
+      if (produced || createdAt(text, (match.index ?? 0) + (match[1]?.length ?? 0))) {
         pushValue(match[2] || '')
       }
     }

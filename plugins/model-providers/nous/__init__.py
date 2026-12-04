@@ -8,6 +8,18 @@ from providers import register_provider
 from providers.base import ProviderProfile
 
 
+def _classify_plan_sharing_limit(error: Exception, *, status_code: int | None, message: str, **_: Any) -> dict | None:
+    """A spent shared ChatGPT plan needs a different route, not another Nous retry."""
+    if status_code is None and "chatgpt plan sharing limit reached" in message:
+        return {
+            "reason": "billing",
+            "retryable": False,
+            "should_fallback": True,
+            "should_rotate_credential": False,
+        }
+    return None
+
+
 class NousProfile(ProviderProfile):
     """Nous Portal — product tags, reasoning with Nous-specific omission."""
 
@@ -70,6 +82,7 @@ class NousProfile(ProviderProfile):
 
 nous = NousProfile(
     name="nous", aliases=("nous-portal", "nousresearch"), env_vars=("NOUS_API_KEY",),
+    classify_api_error=_classify_plan_sharing_limit,
     display_name="Nous Research", description="Nous Research — Hermes model family",
     signup_url="https://nousresearch.com/", fallback_models=("hermes-3-405b", "hermes-3-70b"),
     base_url="https://inference-api.nousresearch.com/v1", auth_type="oauth_device_code",

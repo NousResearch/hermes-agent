@@ -196,12 +196,26 @@ def merge_trees(base: dict[str, SkillFile], ours: dict[str, SkillFile],
     return merged, conflicts
 
 
+def matches_base(home: Path, name: str, origin: str, dest: Path) -> bool:
+    """Confirm local tree has no links/unreadable files and matches stored exec bits."""
+    try:
+        tree = read_tree(dest)
+    except (OSError, ValueError):
+        return False
+    base = load_base(home, name, origin)
+    return base is None or tree == base
+
+
 def try_merge(home: Path, name: str, origin: str, source: Path, dest: Path) -> bool:
     """Apply only a complete clean merge; missing legacy bases stay protected."""
     if (state_dir(home, name) / "pending").exists():
         return False
     base = load_base(home, name, origin)
-    ours, theirs = read_tree(dest), read_tree(source)
+    try:
+        ours, theirs = read_tree(dest), read_tree(source)
+    except (OSError, ValueError) as exc:
+        logger.warning("Cannot reconcile bundled skill %s; keeping local copy: %s", name, exc)
+        return False
     merged, conflicts = merge_trees(base, ours, theirs) if base is not None else (ours, ["unknown-base"])
     if conflicts:
         _save_pending(home, name, origin, dest, base, ours, theirs, merged, conflicts)

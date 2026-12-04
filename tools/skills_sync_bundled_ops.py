@@ -255,7 +255,8 @@ def remove_pristine_bundled_skills(dry_run: bool = False) -> dict:
         if not dest.exists():
             if not dry_run:  # already gone from disk; forget the stale manifest entry
                 manifest.pop(name, None)
-                prune_skill_state(ss._hermes_home(), name)
+                if not (ss._skills_dir() / ".archive" / name).is_dir():
+                    prune_skill_state(ss._hermes_home(), name)
             continue
         if not ss._matches_origin_hash(dest, origin_hash):
             skipped.append({"name": name, "reason": "user-modified (kept)"})

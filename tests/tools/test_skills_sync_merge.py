@@ -238,9 +238,7 @@ def test_file_directory_collision_is_pending_not_partial_update(profile):
     assert (local / "extra").read_bytes() == b"local file"
 
 
-def test_resolution_rejects_manifest_path_escape(profile, tmp_path):
-    import json
-
+def test_resolution_rejects_manifest_path_escape(profile):
     home, source, local = profile
     (local / "SKILL.md").write_bytes(BASE.replace(b"first", b"mine"))
     (source / "SKILL.md").write_bytes(BASE.replace(b"first", b"theirs"))
@@ -411,3 +409,57 @@ def test_deleted_or_removed_skills_prune_state_and_slugs_are_safe(profile):
     assert remove_pristine_bundled_skills()["removed"] == ["other"]
     assert not merge.state_dir(home, "other").exists()
     assert not (home / "skill-updates").exists()
+
+    ss.sync_skills(quiet=True)
+    archived = home / "skills" / ".archive" / "other"
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    (home / "skills" / "category" / "other").rename(archived)
+    remove_pristine_bundled_skills()
+    assert merge.state_dir(home, "other").exists()
+
+    moved_src = source.parents[1] / "cat1" / "moved"
+    moved_src.mkdir(parents=True)
+    (moved_src / "SKILL.md").write_bytes(BASE.replace(b"name: example", b"name: moved"))
+    ss.sync_skills(quiet=True)
+    (home / "skills" / "cat1" / "moved" / "SKILL.md").write_bytes(
+        BASE.replace(b"name: example", b"name: moved").replace(b"first", b"mine"),
+    )
+    relocated_src = source.parents[1] / "cat2" / "moved"
+    relocated_src.parent.mkdir(parents=True)
+    moved_src.rename(relocated_src)
+    ss.sync_skills(quiet=True)
+    assert merge.state_dir(home, "moved").exists()
+
+
+def test_inner_link_isolates_only_that_skill_during_sync(profile, tmp_path, caplog):
+    import os
+    import subprocess
+
+    _home, source, local = profile
+    other = source.with_name("other")
+    other.mkdir()
+    other_base = BASE.replace(b"name: example", b"name: other")
+    (other / "SKILL.md").write_bytes(other_base)
+    ss.sync_skills(quiet=True)
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    linked = local / "linked"
+    if os.name == "nt":
+        subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(linked), str(outside)],
+                       check=True, capture_output=True)
+    else:
+        linked.symlink_to(outside)
+    try:
+        (source / "SKILL.md").write_bytes(BASE.replace(b"fifth", b"theirs"))
+        next_other = other_base.replace(b"fifth", b"updated")
+        (other / "SKILL.md").write_bytes(next_other)
+        result = ss.sync_skills(quiet=True)
+        assert result["user_modified"] == ["example"]
+        assert result["updated"] == ["other"]
+        assert (local.with_name("other") / "SKILL.md").read_bytes() == next_other
+        assert (local / "SKILL.md").read_bytes() == BASE
+        assert "Cannot reconcile bundled skill example" in caplog.text
+    finally:
+        if os.name == "nt" and linked.exists():
+            os.rmdir(linked)

@@ -31,7 +31,7 @@ from tools.skills_sync_optional import (
 )
 from utils import atomic_write_text
 from tools.skills_sync_merge import (
-    load_base, prune_orphan_states, read_tree, safe_destination, save_base, state_dir, try_merge,
+    matches_base, prune_orphan_states, safe_destination, save_base, state_dir, try_merge,
 )
 
 logger = logging.getLogger(__name__)
@@ -376,9 +376,9 @@ def _update_existing_skill(st: _SyncState, skill_name: str, skill_src: Path, des
         st.manifest[skill_name] = bundled_hash
         st.skipped += 1
         return
-    pristine = _matches_origin_hash(dest, origin_hash, user_hash)
-    if pristine and (base := load_base(_hermes_home(), skill_name, origin_hash)) is not None:
-        pristine = read_tree(dest) == base  # content hashes alone cannot see local chmods
+    pristine = _matches_origin_hash(dest, origin_hash, user_hash) and matches_base(
+        _hermes_home(), skill_name, origin_hash, dest,
+    )
     if not pristine:
         if not try_merge(_hermes_home(), skill_name, origin_hash, skill_src, dest):
             st.user_modified.append(skill_name)
@@ -426,7 +426,7 @@ def _reconcile_skill_states(
     cleaned = [name for name in removed if name not in present]
     for name in cleaned:
         del st.manifest[name]
-    live = set(removed) - set(cleaned)
+    live = (set(removed) - set(cleaned)) | set(st.active_index or ())
     for name, src in bundled_skills:
         dest = _compute_relative_dest(src, bundled_dir)
         if dest.exists() or name in archived or not safe_destination(_skills_dir(), dest):

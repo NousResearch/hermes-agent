@@ -249,8 +249,8 @@ async def reauthorize_roles(runner, source, provenance):
     check = getattr(type(adapter), 'reauthorize_native_roles', None)
     if check is None:
         raise AuthorityRefusal('permission_denied')
-    from gateway.run import _profile_runtime_scope
-    with _profile_runtime_scope(Path(provenance['transport_home'])):
+    from gateway.profile_scope_prefetch import prepared_profile_runtime_scope
+    async with prepared_profile_runtime_scope(Path(provenance['transport_home'])):
         allowed = await check(adapter, source)
     # A registry/profile/credential change during SDK I/O cannot borrow its result.
     restore_provenance(runner, source, provenance)

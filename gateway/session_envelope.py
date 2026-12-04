@@ -193,14 +193,14 @@ def snapshot_native(runner, event):
     return _snapshot_native(runner, _adapter_event(event), provenance)
 
 
-def _prefetched_authorization_scopes(runner, source, provenance):
+def _prefetched_authorization_scopes(runner, source, provenance, *, fresh: bool = False):
     """Prepare, off the loop, the homes native validation authorizes under (the transport profile's
     allowlist and the connector's ``transport_home``); the checks themselves bind them on the loop."""
     from gateway.profile_scope_prefetch import prefetched_profile_scopes
     homes = [runner._authorization_home_for_source(source)]
     if isinstance(provenance, dict):
         homes.append(provenance.get('transport_home'))
-    return prefetched_profile_scopes(homes)
+    return prefetched_profile_scopes(homes, fresh=fresh)
 
 
 async def prepare_native(runner, event):
@@ -210,8 +210,13 @@ async def prepare_native(runner, event):
     # Preserve dynamic trust fields too: validation must reject forged ones,
     # not silently discard them while freezing the caller's source identity.
     frozen = _adapter_event(event, source=copy(event.source))
-    async with _prefetched_authorization_scopes(runner, frozen.source, provenance):
-        fresh_roles = await reauthorize_roles(runner, frozen.source, provenance)
+    # Role reauthorization awaits connector SDK I/O; prefetch validation scopes
+    # afterward (fresh when role reauthorization ran) so hot .env edits made
+    # during that I/O are never masked by a pre-I/O prepared snapshot.
+    fresh_roles = await reauthorize_roles(runner, frozen.source, provenance)
+    async with _prefetched_authorization_scopes(
+        runner, frozen.source, provenance, fresh=bool(frozen.source.role_authorized)
+    ):
         encoded_source = _validate_native(runner, frozen, provenance, fresh_roles)
     # Copy + SHA-256 + fsyncs of up to max_inbound_media_bytes stay off the owner loop; the
     # copied context carries the admission's capture lease.
@@ -350,8 +355,10 @@ async def check_native_route(runner, payload, session_id, available_source, adap
     # Validate the stored sender without recapturing files or trusting the binding caller.
     from gateway.session_ingress_context import reauthorize_roles
     provenance = payload['native_text_v1'].get('provenance')
-    async with _prefetched_authorization_scopes(runner, event.source, provenance):
-        fresh_roles = await reauthorize_roles(runner, event.source, provenance)
+    fresh_roles = await reauthorize_roles(runner, event.source, provenance)
+    async with _prefetched_authorization_scopes(
+        runner, event.source, provenance, fresh=bool(event.source.role_authorized)
+    ):
         _validate_native(runner, event, provenance, fresh_roles)
     route = payload['native_text_v1']['route']
     store = runner.session_store

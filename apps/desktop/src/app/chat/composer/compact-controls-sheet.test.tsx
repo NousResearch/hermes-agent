@@ -255,6 +255,28 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     expect(window.document.activeElement).not.toBe(editor)
   })
 
+  it.each([
+    ['summary trigger', 'composer-compact-controls-trigger'],
+    ['keyboard-row settings button', 'composer-compact-settings-button']
+  ])('restores the editor when a pointer press on the %s moved focus before the click', async (_, testId) => {
+    render(<Harness compactControls />)
+
+    const editor = screen.getByRole('textbox')
+    editor.focus()
+
+    // A mouse or touch press: pointerdown, then the browser's mousedown default moves focus onto the
+    // button (native Desktop keeps that blur), then the click.
+    const button = screen.getByTestId(testId)
+    fireEvent.pointerDown(button, { button: 0 })
+    button.focus()
+    fireEvent.click(button, { detail: 1 })
+    await screen.findByRole('dialog', { name: 'Session controls' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
+    expect(window.document.activeElement).toBe(editor)
+  })
+
   it('does not reopen the sheet by itself after the window widens and narrows again', async () => {
     render(<Harness compactControls />)
 

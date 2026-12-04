@@ -3,7 +3,7 @@ import './compact-controls-sheet.css'
 import { DEFAULT_REASONING_EFFORT } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { $widthClass } from '@/app/redesign/breakpoints'
@@ -114,11 +114,31 @@ function captureFocusRestore(): (() => void) | null {
   }
 }
 
+type FocusRestore = () => void
+
+/** A mouse or touch press moves focus onto the pressed button before its click runs (native Desktop
+ *  keeps that blur), so the editor and caret the user was typing in are captured on pointerdown and
+ *  handed to the click. A keyboard activation (click detail 0) has no press: the open captures focus. */
+function usePressCapturedOpen(onOpen: (pressRestore?: FocusRestore | null) => void) {
+  const pressRestore = useRef<FocusRestore | null>(null)
+
+  return {
+    onClick: (event: MouseEvent) => {
+      const restore = event.detail > 0 ? pressRestore.current : null
+      pressRestore.current = null
+      onOpen(restore)
+    },
+    onPointerDown: () => {
+      pressRestore.current = captureActiveEditorSelection()
+    }
+  }
+}
+
 export interface CompactControlsSheetState {
   enabled: boolean
   handleCloseAutoFocus: (event: Event) => void
   open: boolean
-  openSheet: () => void
+  openSheet: (pressRestore?: FocusRestore | null) => void
   setOpen: (open: boolean) => void
 }
 
@@ -137,8 +157,8 @@ export function useCompactControlsSheet(redesigned = true, hudMode = false): Com
     setOpen(false)
   }
 
-  const openSheet = useCallback(() => {
-    restoreFocusRef.current = captureFocusRestore()
+  const openSheet = useCallback((pressRestore?: FocusRestore | null) => {
+    restoreFocusRef.current = pressRestore ?? captureFocusRestore()
     setOpen(true)
   }, [])
 
@@ -297,11 +317,12 @@ export function ComposerCompactControlsTrigger({
   cwd?: null | string
   disabled: boolean
   model: ChatBarState['model']
-  onOpen: () => void
+  onOpen: (pressRestore?: FocusRestore | null) => void
   profile?: null | string
 }) {
   const { t } = useI18n()
   const summary = useCompactControlsSummary({ cwd, model, profile })
+  const press = usePressCapturedOpen(onOpen)
 
   const ariaParts = [t.composer.sessionControls]
 
@@ -329,7 +350,8 @@ export function ComposerCompactControlsTrigger({
       data-slot="composer-compact-summary"
       data-testid="composer-compact-controls-trigger"
       disabled={disabled}
-      onClick={onOpen}
+      onClick={press.onClick}
+      onPointerDown={press.onPointerDown}
       type="button"
       variant="ghost"
     >
@@ -383,12 +405,13 @@ export function ComposerCompactKeyboardControlsButton({
 }: {
   active?: boolean
   disabled: boolean
-  onOpen: () => void
+  onOpen: (pressRestore?: FocusRestore | null) => void
   profile?: null | string
 }) {
   const { t } = useI18n()
   const activeProfile = useStore($activeGatewayProfile)
   const modes = useStore($approvalModes)
+  const press = usePressCapturedOpen(onOpen)
 
   if (!active) {
     return null
@@ -419,12 +442,13 @@ export function ComposerCompactKeyboardControlsButton({
       data-slot="composer-compact-keyboard-trigger"
       data-testid="composer-compact-settings-button"
       disabled={disabled}
-      onClick={onOpen}
+      onClick={press.onClick}
       onMouseDown={event => {
         if (hostHas('keepFocusOnPress')) {
           event.preventDefault()
         }
       }}
+      onPointerDown={press.onPointerDown}
       size="icon"
       type="button"
       variant="ghost"

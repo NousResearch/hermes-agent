@@ -255,3 +255,43 @@ def test_serving_needs_an_answer_other_than_the_startup_503(helper):
         server.shutdown()
         server.server_close()
     assert helper.serving("127.0.0.1", port) is False  # nothing answers
+
+
+def _s6(monkeypatch, svstat):
+    """Stand-in s6 tools: ``s6-svstat`` answers from *svstat* (``(returncode, stdout)``; the last one
+    repeats), ``s6-svc`` succeeds. Returns the commands run and the sleeps taken."""
+    import subprocess
+    import time
+    calls, sleeps, answers = [], [], list(svstat)
+
+    def run(argv, **_kwargs):
+        calls.append(f"{Path(argv[0]).name} {argv[1]}")
+        code, out = (answers.pop(0) if len(answers) > 1 else answers[0]) if "s6-svstat" in argv[0] else (0, "")
+        return subprocess.CompletedProcess(argv, code, out, "s6: supervisor not listening" if code else "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    return calls, sleeps
+
+
+def test_start_gateway_waits_for_the_slots_supervisor(helper, home, tmp_path, monkeypatch):
+    """The scan that supervises the gateway's slot has no readiness notification, so the dashboard
+    slot can get here before s6-supervise listens: s6-svstat fails then, and so would s6-svc -u."""
+    calls, sleeps = _s6(monkeypatch, [(1, ""), (1, ""), (0, "false\n")])
+    assert helper.start_gateway(home, tmp_path / "gateway-default") == "was started"
+    assert calls == ["s6-svstat -o", "s6-svstat -o", "s6-svstat -o", "s6-svc -u"]
+    assert len(sleeps) == 2 and helper.slot_marker(home).exists()
+
+
+def test_start_gateway_gives_up_on_a_supervisor_that_never_listens(helper, home, tmp_path, monkeypatch):
+    """The wait is bounded; the start is then tried once anyway and its outcome reported."""
+    calls, sleeps = _s6(monkeypatch, [(1, "")])
+    helper.start_gateway(home, tmp_path / "gateway-default")
+    assert calls == ["s6-svstat -o"] * helper.SUPERVISOR_CHECKS + ["s6-svc -u"]
+    assert len(sleeps) == helper.SUPERVISOR_CHECKS - 1 and sum(sleeps) <= 15
+
+
+def test_start_gateway_leaves_a_started_slot_alone(helper, home, tmp_path, monkeypatch):
+    calls, sleeps = _s6(monkeypatch, [(0, "true\n")])
+    assert helper.start_gateway(home, tmp_path / "gateway-default") == "was already started"
+    assert (calls, sleeps) == (["s6-svstat -o"], []) and not helper.slot_marker(home).exists()

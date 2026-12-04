@@ -203,12 +203,23 @@ def forget_slot_start(home: Path) -> None:
     marker.unlink(missing_ok=True)
 
 
+SUPERVISOR_CHECKS = 20  # half a second apart: how long start_gateway waits for the slot's supervisor
+
+
 def start_gateway(home: Path, service: Path) -> str:
     """Start the gateway's s6 slot for the Webapp without recording operator intent (unlike
     ``hermes gateway start``); as ``hermes``. Returns what happened, for ``docker logs``."""
     import subprocess
-    wanted = subprocess.run(["/command/s6-svstat", "-o", "wantedup", str(service)],
-                            capture_output=True, text=True, check=False, timeout=10)
+    import time
+    # The scan that supervises the slot has no readiness notification, so this can run before the
+    # slot's s6-supervise listens; s6-svstat fails until it does, and s6-svc -u would fail with it.
+    for check in range(SUPERVISOR_CHECKS):
+        wanted = subprocess.run(["/command/s6-svstat", "-o", "wantedup", str(service)],
+                                capture_output=True, text=True, check=False, timeout=10)
+        if wanted.returncode == 0:
+            break
+        if check + 1 < SUPERVISOR_CHECKS:
+            time.sleep(0.5)
     if wanted.stdout.strip() == "true":
         return "was already started"
     mark_slot_started(home)

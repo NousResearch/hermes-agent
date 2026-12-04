@@ -484,6 +484,7 @@ def _popen_outliving_update(command: list[str], **popen_kwargs) -> subprocess.Po
     (the job refuses breakaway): it may then stop when the window or session that ran the update ends."""
     from hermes_cli import _subprocess_compat as compat
     if not compat.IS_WINDOWS:
+        # detached-spawn: ok — a restarted dashboard backend, meant to outlive the update that relaunches it
         return compat.popen_detached(command, **popen_kwargs)
     try:
         return subprocess.Popen(command, **popen_kwargs, creationflags=compat.windows_detach_flags())  # detached-spawn: ok — outside the update's job

@@ -232,12 +232,15 @@ class GatewayChatView:
         verdict = settled(receipt) if self.session_id == sid and admission not in self.completions else False
         if verdict:
             outcome = {"interrupted": "cancelled"}.get(receipt.get("outcome"), receipt.get("outcome"))
-            result = receipt.get("result") or {}
-            # A full disk ended it: the warning its completion frame carried rides in the result.
-            warned = {"warning": result["storage_warning"], "failure_reason": "disk_full"} \
-                if result.get("storage_warning") else {}
+            result = receipt.get("result")
+            if not isinstance(result, dict):
+                result = {}
+            # Settlement can supply a more specific warning without losing the finalizer's unsaved stamp.
+            marks = {k: result[k] for k in ("unsaved", "warning") if isinstance(result.get(k), str) and result[k]}
+            if result.get("storage_warning"):
+                marks.update(warning=result["storage_warning"], failure_reason="disk_full")
             self._complete(admission, {"outcome": outcome, "_receipt": receipt,
-                                       "text": result.get("final_response") or "", **warned})
+                                       "text": result.get("final_response") or "", **marks})
             self.changed.set()
         elif verdict is None and self.finite:  # unreadable: fails as before (interactive: the next gap retries)
             self._fail(GatewayClientError("session_replay_gap"))

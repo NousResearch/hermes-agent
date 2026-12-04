@@ -90,17 +90,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # One job: on 12 vCPU the whole lane takes ~3.6 min (two slices took ~2.5 min
-          # each, and every slice bills its own setup and rounded-up minute), which still
-          # finishes well before the slowest required jobs (~6 min).
+          # One job: on 12 vCPU the whole lane takes ~3.4 min (two slices took ~2.5 min
+          # each, and every slice bills its own setup and rounded-up minute).
+          # 16 workers on 12 vCPU: with 12 the VM idles ~22% (files wait on child
+          # processes and sockets); 16 cut the test step 162 -> 139 s (median of 7 runs
+          # each), and 20 was no faster (3 runs).
           - name: macOS-only tests
             runner: blacksmith-12vcpu-macos-latest
             marker: macos
+            workers: '16'
           # 16 vCPU (16 workers, as on 32): the job takes ~4 min instead of ~3.2, still
           # ~2 min ahead of the slowest required jobs, for half the price per minute.
+          # Not more workers than cores: these files spawn nested PowerShell trees, and
+          # CPU-count parallelism already starves cold child startup before the
+          # fixture's idle deadline.
           - name: Windows-only tests
             runner: blacksmith-16vcpu-windows-2025
             marker: windows
+            workers: '16'
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
@@ -232,9 +239,8 @@ jobs:
             -m "platforms and not integration" \
             -v --tb=short
         env:
-          # These files spawn nested PowerShell trees. CPU-count parallelism
-          # starves cold child startup before the fixture's idle deadline.
-          HERMES_TEST_WORKERS: ${{ matrix.marker == 'windows' && '16' || '' }}
+          # Per row: see the matrix comments.
+          HERMES_TEST_WORKERS: ${{ matrix.workers }}
           # Belt-and-suspenders with tests/conftest.py's env blanking: no
           # test may reach a real provider API.
           OPENROUTER_API_KEY: ''

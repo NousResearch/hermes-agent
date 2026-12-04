@@ -872,6 +872,8 @@
   "slashCmd.core.copy.copied",
   "slashCmd.core.copy.copiedCharsOne",
   "slashCmd.core.copy.copiedCharsOther",
+  "slashCmd.core.copy.cutCharsOne",
+  "slashCmd.core.copy.cutCharsOther",
   "slashCmd.core.copy.failed",
   "slashCmd.core.copy.nothingToCopy",
   "slashCmd.core.copy.sentOsc52",

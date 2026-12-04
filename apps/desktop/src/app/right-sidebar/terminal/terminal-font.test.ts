@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  $terminalFontFamily,
   applyTerminalFontFamily,
   BASE_TERMINAL_FONT_SIZE,
   DEFAULT_TERMINAL_FONT_FAMILY,
   prepareTerminalFontFamily,
   resolveTerminalFontFamily,
-  scaledTerminalFontSize
+  scaledTerminalFontSize,
+  startTerminalFontPrewarm
 } from './terminal-font'
 
 describe('terminal font resolution', () => {
@@ -23,6 +25,40 @@ describe('terminal font resolution', () => {
     expect(resolveTerminalFontFamily("'Hack Nerd Font', monospace")).toBe(
       `'Hack Nerd Font', monospace, ${DEFAULT_TERMINAL_FONT_FAMILY}`
     )
+  })
+})
+
+describe('terminal font prewarm', () => {
+  it('loads the configured family once, and again when the preference changes', async () => {
+    const load = vi.fn<(font: string, text?: string) => Promise<FontFace[]>>(async () => [])
+    const fonts = document.fonts ?? { load }
+    const spy = vi.spyOn(fonts, 'load').mockImplementation(load)
+    Object.defineProperty(document, 'fonts', { configurable: true, value: fonts })
+    $terminalFontFamily.set('')
+
+    try {
+      startTerminalFontPrewarm()
+      await fonts.ready
+      await Promise.resolve()
+      await Promise.resolve()
+      const warmed = load.mock.calls.length
+      expect(warmed).toBeGreaterThan(0)
+      expect(String(load.mock.calls[0]?.[0])).toContain('JetBrains Mono')
+      expect(load.mock.calls.some(call => String(call[0]).includes('Cascadia Code'))).toBe(false)
+
+      startTerminalFontPrewarm()
+      await Promise.resolve()
+      expect(load.mock.calls.length).toBe(warmed)
+
+      $terminalFontFamily.set('MesloLGS NF')
+      await Promise.resolve()
+      expect(load.mock.calls.length).toBeGreaterThan(warmed)
+      expect(load.mock.calls.some(call => String(call[0]).includes('MesloLGS NF'))).toBe(true)
+      expect(load.mock.calls.some(call => String(call[0]).includes('Cascadia Code'))).toBe(false)
+    } finally {
+      $terminalFontFamily.set('')
+      spy.mockRestore()
+    }
   })
 })
 

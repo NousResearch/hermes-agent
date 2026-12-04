@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
-from tools.mcp.oauth_provider import interactive_login
+from tools.mcp.auth.provider import interactive_login
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ def probe_with_rollback(
     values there, so they land with the authorization and never before it."""
     from hermes_cli.mcp_config import _oauth_tokens_present, _probe_single_server
     from tools.mcp.auth.flows import exception_message
-    from tools.mcp.oauth import HermesTokenStorage, login_connect_timeout
+    from tools.mcp.auth import HermesTokenStorage, login_connect_timeout
     from tools.mcp.auth.coordinator import get_manager
     manager = get_manager()
     storage = HermesTokenStorage(server_name)
@@ -81,7 +81,7 @@ def probe_with_rollback(
     if discovery_error:
         return
     if reconnect_live:
-        from tools.mcp.loop import reconnect_mcp_server
+        from tools.mcp.runtime import reconnect_mcp_server
         reconnect_mcp_server(server_name)
 
 
@@ -132,7 +132,7 @@ def _reuse_saved_authorization(
     must not delete the working grant first. Any failure here falls through to the interactive
     flow, which replaces the grant."""
     from hermes_cli.mcp_config import _oauth_tokens_present, _probe_single_server
-    from tools.mcp.oauth import suppress_interactive_oauth
+    from tools.mcp.auth import suppress_interactive_oauth
 
     if not _oauth_tokens_present(server_name):
         return False
@@ -186,7 +186,7 @@ def run_worker(
         from tools.mcp.auth.flows import exception_message
         msg = exception_message(exc)
         with suppress(Exception):
-            from tools.mcp.oauth import humanize_oauth_registration_error
+            from tools.mcp.auth import humanize_oauth_registration_error
             msg = humanize_oauth_registration_error(
                 server_name, exc, server_url=cfg.get("url") if isinstance(cfg, dict) else None
             ) or msg
@@ -220,7 +220,7 @@ def _validate_client_redirect_uri(uri: str) -> str:
 
 def _start_loopback_receiver(flow) -> http.server.HTTPServer:
     """Bind the single backend-hosted one-shot receiver and feed its callback into ``flow``."""
-    from tools.mcp.oauth import _parse_redirect_query
+    from tools.mcp.auth import _parse_redirect_query
 
     class _Handler(http.server.BaseHTTPRequestHandler):
         # Connections are served on their own threads, so an idle browser preconnect never blocks the
@@ -283,7 +283,7 @@ def choose_callback_receiver(flow, cfg: dict, client_redirect_uri: Optional[str]
 def _ssh_detail(redirect_uri: str) -> str:
     if not (os.environ.get("SSH_CLIENT") or os.environ.get("SSH_TTY")) or not redirect_uri:
         return ""
-    from tools.mcp.oauth import _SSH_HINT_LOOPBACK
+    from tools.mcp.auth import _SSH_HINT_LOOPBACK
     parsed = urlparse(redirect_uri)
     return _SSH_HINT_LOOPBACK.format(host=parsed.hostname or "127.0.0.1", port=parsed.port or 0).strip()
 

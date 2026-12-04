@@ -43,7 +43,7 @@ class TestStdioEncodingErrorHandler:
                 patch("tools.mcp.client.StdioServerParameters") as mock_params,
                 patch("tools.mcp.client.stdio_client", return_value=mock_stdio_cm),
                 patch("tools.mcp.client.ClientSession", return_value=mock_session_cm),
-                patch("tools.mcp.lifecycle._snapshot_child_pids", return_value=set()),
+                patch("tools.mcp.runtime._snapshot_child_pids", return_value=set()),
                 patch("tools.mcp.config._write_stderr_log_header"),
             ):
                 server = MCPServerTask("test-encoding")

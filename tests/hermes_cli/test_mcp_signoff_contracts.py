@@ -54,7 +54,7 @@ def _install_plugin(home: Path, plugin_id: str, mcp_servers: dict[str, dict], de
 def test_live_mcp_test_uses_cached_tools_and_annotations_unless_refresh(tmp_path, monkeypatch):
     from hermes_cli import mcp_config
     from tools.mcp import client as mcp_core
-    from tools.mcp.scope import _server_key
+    from tools.mcp.state import _server_key
 
     home = tmp_path / "home"
     home.mkdir()

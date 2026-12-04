@@ -18,7 +18,7 @@ pytest.importorskip(
 
 def test_manager_isolates_same_named_servers_by_profile_home(tmp_path, monkeypatch):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.mcp.oauth import HermesTokenStorage
+    from tools.mcp.auth import HermesTokenStorage
     from tools.mcp.auth.coordinator import MCPOAuthManager
 
     profile_a = tmp_path / "profile-a"
@@ -68,7 +68,7 @@ def test_manager_restore_entry_preserves_newer_concurrent_entry(tmp_path, monkey
 def _set_interactive_stdin(monkeypatch, *, is_tty: bool = True) -> None:
     mock_stdin = MagicMock()
     mock_stdin.isatty.return_value = is_tty
-    monkeypatch.setattr("tools.mcp.oauth.sys.stdin", mock_stdin)
+    monkeypatch.setattr("tools.mcp.auth.callback.sys.stdin", mock_stdin)
 
 
 
@@ -723,24 +723,28 @@ async def test_refresh_fails_closed_while_a_peer_holds_the_fence(tmp_path, monke
     """A fence held elsewhere past the deadline aborts the refresh: no POST, tokens kept."""
     import functools
 
-    from tools.mcp import oauth as mcp_oauth
+    from tools.mcp import auth as mcp_oauth
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     endpoint = "https://idp.example.com/oauth/token"
     provider = _fenced_provider(tmp_path, monkeypatch, endpoint)
     await provider.context.storage.set_tokens(_token("A1", "R1"))
+    import tools.mcp.auth.storage as mcp_oauth_storage
+
     monkeypatch.setattr(
-        mcp_oauth, "acquire_refresh_fence", functools.partial(mcp_oauth.acquire_refresh_fence, timeout=0.2)
+        mcp_oauth_storage,
+        "acquire_refresh_fence",
+        functools.partial(mcp_oauth_storage.acquire_refresh_fence, timeout=0.2),
     )
 
     sent = []
 
-    peer_fd = await mcp_oauth.acquire_refresh_fence(provider.context.storage._tokens_path())
+    peer_fd = await mcp_oauth_storage.acquire_refresh_fence(provider.context.storage._tokens_path())
     try:
-        with pytest.raises(mcp_oauth.RefreshFenceTimeout):
+        with pytest.raises(mcp_oauth_storage.RefreshFenceTimeout):
             await _drive_flow(provider, sent.append)
     finally:
-        mcp_oauth.release_refresh_fence(peer_fd)
+        mcp_oauth_storage.release_refresh_fence(peer_fd)
 
     assert sent == []
     assert provider.context.current_tokens.refresh_token == "R1"
@@ -810,7 +814,7 @@ async def test_refresh_restarts_flow_when_disk_pair_is_from_another_issuer(tmp_p
     (401 -> full auth) instead of building a POST from the foreign grant or
     raising OAuthTokenError, and it must not keep the fence.
     """
-    from tools.mcp.oauth_provider import _RefreshCompletedByPeer
+    from tools.mcp.auth.provider import _RefreshCompletedByPeer
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     endpoint = "https://idp.example.com/oauth/token"
@@ -832,20 +836,19 @@ async def test_refresh_fence_surfaces_non_contention_lock_errors_immediately(tmp
     """A lock syscall failing for a reason other than contention must not spin to the deadline."""
     import errno
 
-    from tools.mcp import oauth as mcp_oauth
-
-    if mcp_oauth.fcntl is None:
+    from tools.mcp.auth import storage as mcp_oauth_storage
+    if mcp_oauth_storage.fcntl is None:
         pytest.skip("flock-based fence only")
 
     def broken_flock(fd, op):
-        if op & mcp_oauth.fcntl.LOCK_UN:
+        if op & mcp_oauth_storage.fcntl.LOCK_UN:
             return
         raise OSError(errno.ENOLCK, "No locks available")
 
-    monkeypatch.setattr(mcp_oauth.fcntl, "flock", broken_flock)
+    monkeypatch.setattr(mcp_oauth_storage.fcntl, "flock", broken_flock)
     started = time.monotonic()
-    with pytest.raises(mcp_oauth.RefreshFenceTimeout):
-        await mcp_oauth.acquire_refresh_fence(tmp_path / "srv.json", timeout=5.0)
+    with pytest.raises(mcp_oauth_storage.RefreshFenceTimeout):
+        await mcp_oauth_storage.acquire_refresh_fence(tmp_path / "srv.json", timeout=5.0)
     assert time.monotonic() - started < 1.0, "must fail fast, not wait out the deadline"
 
 

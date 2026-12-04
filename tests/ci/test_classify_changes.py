@@ -95,6 +95,12 @@ CASES = {
         ["scripts/build/web.mjs"],
         _lanes(python=True, frontend=True, e2e_upgrade=True, e2e_desktop_update=True, docker=True),
     ),
+    # The desktop build imports it and its JS tests judge every pattern RegExp compiles.
+    "shared build data → frontend + both update suites": (
+        ["scripts/build/transient-failures.json"],
+        _lanes(python=True, python_prod=True, frontend=True, e2e_upgrade=True, e2e_desktop_update=True,
+               docker=True),
+    ),
     # The image builds the Webapp through this recipe; Desktop sources do not route to docker.
     "webapp build recipe → docker": (
         ["apps/desktop/scripts/build-webapp.mjs"],
@@ -292,6 +298,10 @@ CASES = {
     ),
     "fork-server child → same lanes as the runner": (
         ["scripts/run_tests_fork_child.py"],
+        _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True),
+    ),
+    "bytecode precompile step → same lanes as the runner": (
+        ["scripts/run_tests/precompile.py"],
         _lanes(python=True, scan=True, e2e=True, e2e_upgrade=True),
     ),
     # Supply-chain lanes

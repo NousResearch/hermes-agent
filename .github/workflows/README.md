@@ -32,7 +32,6 @@ pull_request / push main
  │                             ├─ lint.yml, js-tests.yml, rust-tests.yml, catalog-tests.yml
  │                             ├─ remote-backends.yml, bootstrap-installer.yml, docs-site-checks.yml
  │                             ├─ e2e-desktop-core.yml, e2e-desktop-update.yml (release/dispatch only)
- │                             ├─ e2e-desktop.yml (disabled: `if: false`)
  │                             ├─ repo-guards.yml (one job: every cheap guard as a lane-gated step)
  │                             └─ all-checks-pass  ← the ONLY required branch-protection check
  │                                                   (+ the CI timing report steps)
@@ -231,7 +230,7 @@ of every suite that reads it.
 | ↳ `e2e` | | `e2e` lane (release or dispatch) | every PR and every push to `main` |
 | ↳ `e2e-upgrade-plan`, `e2e-upgrade (shard)` | | `e2e_upgrade` lane (release or dispatch) | every PR and every push |
 | OS-specific tests | `tests-os.yml` | `python` or `desktop_updater` or `e2e` or `e2e_upgrade` | none of those |
-| ↳ macOS, Windows x64, Windows arm64 (2 slices) | | always inside `tests-os.yml`; the real Windows hand-off tests only with `desktop_updater` | |
+| ↳ macOS, Windows x64, Windows arm64 | | always inside `tests-os.yml`; the real Windows hand-off tests only with `desktop_updater` | |
 | ↳ Windows install + update E2E: `Plan Windows install + update journeys`, then one job per journey file | `windows-install-update-e2e.yml` | `e2e_upgrade` (release or dispatch) | PRs and pushes |
 | ↳ Windows E2E (real processes) | | `e2e` (release or dispatch) | PRs and pushes |
 | Python lints | `lint.yml` (one job) | `python` or `frontend`; the job itself skips a frontend-only push | neither |
@@ -243,7 +242,6 @@ of every suite that reads it.
 | Catalog tests | `catalog-tests.yml` | `catalog` | no catalog data change |
 | Remote terminal backends | `remote-backends.yml` | `remote_backends` | no backend change |
 | Bootstrap installer | `bootstrap-installer.yml` | `bootstrap` | no installer change |
-| Desktop E2E | `e2e-desktop.yml` | **never** (`if: false`, deferred as flaky) | always |
 | Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch) | PRs and pushes |
 | Desktop update E2E | `e2e-desktop-update.yml` | `e2e_desktop_update` (release or dispatch) | PRs and pushes |
 | Docs Site | `docs-site-checks.yml` | `site` | no site change |
@@ -295,8 +293,7 @@ ones. OSV runs on a weekly schedule.
   first). A run cancelled while still waiting in the concurrency group never
   runs its gate at all, so it leaves no gate behind. Otherwise it fails as
   before.
-- **Release mode:** every required job must be `success`. Only the deferred
-  `e2e-desktop` may skip. The PR-only checks are steps of `repo-guards`, which
+- **Release mode:** every required job must be `success`. The PR-only checks are steps of `repo-guards`, which
   runs on every event, so they never reach the gate as a skip.
 
 Branch protection requires only this check. The `(v2)` suffix is deliberate.
@@ -599,7 +596,6 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `docs-site-checks.yml` | Docs Site Checks | R | ci |
 | `e2e-desktop-core.yml` | E2E Desktop core | R | ci |
 | `e2e-desktop-update.yml` | E2E Desktop update | R | ci |
-| `e2e-desktop.yml` | E2E Desktop | R | ci (disabled) |
 | `install-e2e-macos-run.yml` | install-e2e macos leg | R | install-e2e, stable |
 | `install-e2e-red.yml` | Canary E2E red tracker | dispatch | none |
 | `install-e2e-run.yml` | Install & Update E2E (reusable) | R | install-e2e, macos leg |
@@ -637,9 +633,6 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 These match the YAML today and are listed so nobody mistakes them for live
 coverage:
 
-- **`e2e-desktop.yml`** is wired into `ci.yaml` with a bare `if: false`
-  (deferred as flaky). Keep it a bare `false`. An expression form once made
-  GitHub's parser reject the whole of `ci.yaml`.
 - **`archive-inputs.yml`** declares `workflow_call`, but nothing in this
   directory calls it.
 - Some file header comments are older than the "E2E only on release or

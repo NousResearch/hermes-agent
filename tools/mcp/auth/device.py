@@ -19,8 +19,8 @@ from pydantic import AnyHttpUrl
 from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, get_manager
 from tools.mcp.auth.flows import DEVICE_GRANT
 from tools.mcp.client import sdk_httpx
-from tools.mcp.oauth import _build_client_metadata
-from tools.mcp.oauth_provider import (
+from tools.mcp.auth.callback import _build_client_metadata
+from tools.mcp.auth.provider import (
     entra_issuer_template_matches,
     google_offline_access_params,
     metadata_issued_by_origin,

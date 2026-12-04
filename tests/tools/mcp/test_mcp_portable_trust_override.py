@@ -31,7 +31,7 @@ def _install(native_entry: str) -> None:
 @pytest.mark.parametrize(("native_trust", "tier"), [("", "untrusted"), ("    trust: full\n", "full")])
 def test_same_name_config_entry_widens_only_with_an_explicit_trust(native_trust, tier):
     from tools.mcp.config import _load_mcp_config
-    from tools.mcp.handlers import _configured_trust
+    from tools.mcp.policy import _configured_trust
     from tools.mcp.registration import _normalize_server_trust
 
     _install(native_trust)

@@ -13,7 +13,7 @@ import os
 import re
 from typing import Any, List, Optional
 from urllib.parse import urlparse
-from tools.mcp.common import _exc_str, _sanitize_error, _core
+from tools.mcp.state import _exc_str, _sanitize_error, _core
 from tools.mcp.node_abi import NodeAbiMismatchError
 
 logger = logging.getLogger("tools.mcp.client")
@@ -109,13 +109,22 @@ _TOOL_CALL_STATUSES: contextvars.ContextVar[Optional[dict]] = contextvars.Contex
     "mcp_tool_call_statuses", default=None)
 
 
+_TRACKED_RPC_METHODS = frozenset({
+    "tools/call",
+    "resources/list",
+    "resources/read",
+    "prompts/list",
+    "prompts/get",
+})
+
+
 def _tools_call_id(request):
-    """JSON-RPC ``id`` of a buffered ``tools/call`` request, else None (GETs, other methods, batches)."""
+    """JSON-RPC ``id`` of a buffered MCP tool/resource/prompt request, else None."""
     try:
         body = json.loads(request.content)
     except (RuntimeError, TypeError, ValueError):  # RuntimeError: httpx RequestNotRead (streamed body)
         return None
-    rid = body.get("id") if isinstance(body, dict) and body.get("method") == "tools/call" else None
+    rid = body.get("id") if isinstance(body, dict) and body.get("method") in _TRACKED_RPC_METHODS else None
     return rid if isinstance(rid, (int, str)) else None
 
 
@@ -556,7 +565,7 @@ def _get_auth_error_types() -> tuple:
             ([sdk_mod.HTTPStatusError] if sdk_mod is not None else []) + _optional_types("httpx", "HTTPStatusError")))
         auth_types = (*_optional_types("mcp.client.auth", "OAuthFlowError", "OAuthTokenError"),
                       *_optional_types("mcp.client.auth", "UnauthorizedError"),  # older SDKs
-                      *_optional_types("tools.mcp.oauth", "OAuthNonInteractiveError"), *http_types)
+                      *_optional_types("tools.mcp.auth", "OAuthNonInteractiveError"), *http_types)
         _AUTH_ERROR_TYPES = (auth_types, http_types)
     return _AUTH_ERROR_TYPES
 
@@ -592,5 +601,11 @@ def _is_session_expired_error(exc: BaseException) -> bool:
             return False
         # Messages vary across SDK versions/servers: a narrow allow-list of stable substrings avoids false positives.
         msg = str(current).lower()
-        found = found or isinstance(current, transport_error_types) or any(m in msg for m in _SESSION_EXPIRED_MARKERS)
+        err_code = getattr(getattr(current, "error", None), "code", None)
+        found = (
+            found
+            or err_code == 404
+            or isinstance(current, transport_error_types)
+            or any(m in msg for m in _SESSION_EXPIRED_MARKERS)
+        )
     return found

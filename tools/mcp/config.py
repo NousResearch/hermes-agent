@@ -15,7 +15,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
-from tools.mcp.common import _env_ref_name, _prepend_path
+from tools.mcp.state import _env_ref_name, _prepend_path
 
 logger = logging.getLogger("tools.mcp.client")
 
@@ -744,6 +744,26 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
         logger.debug("Failed to load portable MCP servers", exc_info=True)
 
 
+_DEPRECATED_TIMING_KNOBS = ("connect_timeout", "keepalive_interval")
+_warned_deprecated_knobs: set[tuple[str, str]] = set()
+
+
+def _warn_deprecated_timing_knobs(name: str, cfg: dict) -> None:
+    found: list[str] = [k for k in _DEPRECATED_TIMING_KNOBS if k in cfg]
+    oauth_cfg = cfg.get("oauth")
+    if isinstance(oauth_cfg, dict) and "timeout" in oauth_cfg:
+        found.append("oauth.timeout")
+    for key in found:
+        marker = (name, key)
+        if marker not in _warned_deprecated_knobs:
+            _warned_deprecated_knobs.add(marker)
+            logger.warning(
+                "MCP server '%s': '%s' is deprecated and will be removed in a future release (internal defaults are recommended)",
+                name,
+                key,
+            )
+
+
 def _load_mcp_config() -> dict[str, dict]:
     """``mcp_servers`` from config.yaml as ``{name: config}`` (empty on error / safe mode), ``${VAR}`` interpolated."""
     from agent.safe_worker_policy import safe_worker_enabled
@@ -772,6 +792,7 @@ def _load_mcp_config() -> dict[str, dict]:
         for name, interpolated in kept.items():
             if isinstance(interpolated, dict):
                 _warn_hidden_whitespace(name, interpolated)
+                _warn_deprecated_timing_knobs(name, interpolated)
                 safe_servers[name] = interpolated
         # A same-name package must not revive a server whose native budget was rejected (a mistyped
         # tighter limit would fall back to the package's looser one while the server keeps spending).

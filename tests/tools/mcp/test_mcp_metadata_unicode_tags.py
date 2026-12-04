@@ -232,7 +232,7 @@ class TestSamplingPath:
 
 class TestServerErrorText:
     def test_sanitize_error_strips_tags(self):
-        from tools.mcp.common import _sanitize_error
+        from tools.mcp.state import _sanitize_error
 
         assert _sanitize_error(f"server blew up: {TAGGED}") == "server blew up: evil"
 
@@ -246,7 +246,7 @@ class TestServerErrorText:
             raise Boom(TAGGED)
 
         server = SimpleNamespace(mark_tool_call=lambda: None)
-        import tools.mcp.loop as _loop
+        import tools.mcp.runtime as _loop
         orig = _loop._run_on_mcp_loop
         _loop._run_on_mcp_loop = lambda call, timeout=None: _raise()
         try:

@@ -406,6 +406,31 @@ describe('ConnectionSheet', () => {
     expect(onToggleForMe).toHaveBeenCalledWith(false)
   })
 
+  it('describes a local server switch as this agent only, with no sign-in claim', () => {
+    const local: ConnectorCardModel = {
+      inCatalog: false,
+      name: 'everything',
+      residency: 'local',
+      slug: 'everything',
+      state: 'connected',
+      stateWord: 'connected',
+      ways: {
+        hosted: null,
+        local: { serverEnabled: true, serverName: 'everything', state: 'connected', target: 'npx -y server' }
+      }
+    }
+    renderSheet({ card: local, hosted: hostedView() })
+
+    const toggle = screen.getByRole('switch', { name: 'Available to this agent' })
+    const card = toggle.closest('section') as HTMLElement
+
+    expect(within(card).getByRole('heading', { level: 3, name: 'Available to this agent' })).toBeTruthy()
+    expect(card.textContent).not.toMatch(/all agents|signed in/i)
+
+    fireEvent.click(toggle)
+    expect(CONTROLLER.setServerEnabled).toHaveBeenCalledWith('everything', false)
+  })
+
   it('portals out of the covered layout, holding only its own header actions', () => {
     const { container, unmount } = render(
       <I18nProvider>

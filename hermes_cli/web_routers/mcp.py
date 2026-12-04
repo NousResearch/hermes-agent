@@ -354,7 +354,7 @@ async def set_mcp_server_enabled(name: str, body: MCPEnabledToggle, profile: Opt
                 raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
             if not isinstance(servers[name], dict):
                 raise HTTPException(status_code=400, detail="Malformed server config")
-            from tools.mcp.common import write_mcp_server_enabled
+            from tools.mcp.state import write_mcp_server_enabled
             write_mcp_server_enabled(servers[name], body.enabled)
             save_config(cfg)
         return {"ok": True, "name": name, "enabled": bool(body.enabled)}

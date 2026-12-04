@@ -342,13 +342,18 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     window = SimpleNamespace(context_length=1_000_000)
     own = SimpleNamespace(_cached_system_prompt="s" * 8000, tools=None, context_compressor=window)
     throwaway = SimpleNamespace(_cached_system_prompt="", tools=[{"name": "t" * 40_000}], context_compressor=window)
-    authority = SimpleNamespace(sessions={"root": live}, profile_id="default", agent=lambda ref: own)
-    runner = SimpleNamespace(_cache_expiry_route=lambda key: (authority, None, "root"))
+    other = LiveSession(_source(), "k1")  # the conversation a /resume mid-summary routed the key to
+    other.event_stream = SimpleNamespace(publish=lambda *a, **k: published.append(("wrong chat", a)))
+    authority = SimpleNamespace(sessions={"root": live, "resumed": other}, profile_id="default",
+                                agent=lambda ref: own, logical_owner=lambda sid: {"s-old": "root"}.get(sid, sid))
+    runner = SimpleNamespace(session_store=_Store({}), session_authority=authority,
+                             _cache_expiry_route=lambda key: (authority, None, "resumed"))
     compacted = [{"role": "user", "content": "summary " * 500}, {"role": "assistant", "content": "ok"}]
 
-    publish_compacted_context(runner, "k1", throwaway, compacted)
-    publish_compacted_context(runner, "k1", throwaway, compacted)  # a second compaction counts again
+    publish_compacted_context(runner, "k1", "s-old", throwaway, compacted)
+    publish_compacted_context(runner, "k1", "s-old", throwaway, compacted)  # a second compaction counts again
 
+    assert [entry[0] for entry in published] == ["root", "root"] and getattr(other, "compression_count", 0) == 0
     (sid, payload, kind), second = published[0], published[1][1]
     assert (sid, kind) == ("root", "session.usage")
     SessionUsagePayload.model_validate(payload)

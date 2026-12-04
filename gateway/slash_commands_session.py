@@ -895,12 +895,15 @@ class GatewaySessionCommandsMixin:
                 return t("gateway.compress.nothing_to_do")
             if result.status != "compressed":
                 return "\n".join(render_compress_result(result))
+            compacted_id = session_entry.session_id  # the persist below moves it to a rotation's child
             await self._persist_manual_compression(tmp_agent, session_entry, source, result.after_messages)
             finalize_context_engine_compression_notification(tmp_agent, committed=True)
             compressor = tmp_agent.context_compressor
             # Off the viewer's turn (cache edge, idle, a messaging /compress): its bar still shows the
             # pre-compaction context until told, since no turn of its own publishes usage.
-            await asyncio.to_thread(publish_compacted_context, self, session_key, tmp_agent, result.after_messages)
+            if result.committed:
+                await asyncio.to_thread(publish_compacted_context, self, session_key, compacted_id, tmp_agent,
+                                        result.after_messages)
             summary = result.summary
         finally:
             finalize_context_engine_compression_notification(tmp_agent, committed=False)

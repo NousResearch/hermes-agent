@@ -34,6 +34,7 @@ from hermes_cli.env_loader import load_hermes_dotenv
 # The slash-worker client (slash_worker_client.py) runs on these globals; tests patch them here.
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 from tui_gateway.pet_sheet import _clone_pet_payload, _pet_row_frame_counts, _pet_sheet_revision, _pet_state_rows
+from hermes_cli.session_resume import stage_session_resume_note
 from utils import is_truthy_value
 from session_rules.session_ids import new_session_id
 from terminal_backends.local import hermes_subprocess_env

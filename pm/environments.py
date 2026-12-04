@@ -254,6 +254,18 @@ def cli_command_name(project_root: Path) -> str:
     return command.name.removesuffix(".exe") if command else "hermes"
 
 
+def own_cli_command_name() -> str:
+    """``cli_command_name`` of the install this process runs from, and ``hermes`` when its manifest
+    names a launcher that cannot be resolved: status, discovery and ensure read it, and must keep
+    matching the stable names whatever the manifest holds."""
+    from hermes_cli._startup_fast import project_root_str
+
+    try:
+        return cli_command_name(Path(project_root_str()))
+    except (RuntimeError, ValueError, OSError):
+        return "hermes"
+
+
 def base_venv(project_root: Path) -> Path:
     return payload_venv(project_root) or project_venv_dir(Path(project_root).resolve()) or Path(project_root).resolve() / "venv"
 

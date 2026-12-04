@@ -527,6 +527,8 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
 
 
 def _inflight_snapshot(session: dict) -> dict | None:
+    from gateway.response_filters import is_bot_chat_cron_handoff
+
     turn = session.get("inflight_turn")
     if not isinstance(turn, dict):
         return None
@@ -536,7 +538,7 @@ def _inflight_snapshot(session: dict) -> dict | None:
         return None
     snapshot = {"assistant": assistant, "streaming": streaming, "user": user}
     if isinstance(display_kind := turn.get("display_kind"), str) and display_kind:
-        snapshot["display_kind"] = display_kind
+        snapshot["display_kind"] = "hidden" if is_bot_chat_cron_handoff(display_kind, user) else display_kind
     if isinstance(display_metadata := turn.get("display_metadata"), dict):
         snapshot["display_metadata"] = dict(display_metadata)
     raw_offsets = turn.get("correction_offsets") or []

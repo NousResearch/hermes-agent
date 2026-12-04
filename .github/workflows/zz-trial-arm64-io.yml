@@ -1,20 +1,30 @@
 name: TRIAL arm64 IO (do not merge)
 
-# Throwaway experiment, round 5: in CI order (setup-pm, then the warm-up) the warm-up's process
-# sees a cache write that still carries the image's stale content and exits; launches stay at
-# ~40 s. Log every write of the cache file for 40 s after the warm-up process's analysis, to see
-# whether a second, real save follows the stale one.
+# A/B: tests-os.yml's arm64 job (PR shape) with the current warm-up script vs one that waits
+# for a cache write after the analysis.
 on:
   push:
     branches: ['ci-trial/arm64-io']
-
 permissions:
   contents: read
-
 jobs:
-  pinned-git:
+  os-tests-win-arm64:
+    # One 16-core job (16 workers). Each of the two slices it replaced spent ~170 s
+    # of its ~330 s on checkout, native build deps and setup-pm, and GitHub bills
+    # every job's minutes rounded up: one job pays that setup, one runner queue and
+    # one rounding instead of two. The merged test step holds ~2,560 s of summed
+    # file time: ~160 s on 16 workers when ordered longest-first. Not 8 cores:
+    # there test_failed_setup_never_runs_child_and_releases_handles
+    # (tests/hermes_cli/test_local_runtime_processes.py) failed in 2 of 7 runs.
+    # Separated from os-tests so pull requests outside ARM64 paths skip it while
+    # push, dispatch, and release runs still execute it.
+    name: arm64 warm-up ${{ matrix.variant }}
     runs-on: windows-latest-16-core-arm
-    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [A-current, B-fixed]
+    timeout-minutes: 60
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
@@ -30,31 +40,69 @@ jobs:
           save-python-cache: 'false'
           save-node-cache: 'false'
 
-      - name: Logging warm-up (CI order)
+      - name: Warm PowerShell's module analysis cache
         timeout-minutes: 3
-        shell: bash
-        run: |
-          cat > "$RUNNER_TEMP/warmlog.ps1" <<'PS1'
-          $cache = $env:PSModuleAnalysisCachePath
-          $i0 = Get-Item $cache
-          $p = Get-Process -Id $PID
-          "{0:HH:mm:ss.fff} start; cache size={1} written={2:HH:mm:ss.fff}" -f $p.StartTime, $i0.Length, $i0.LastWriteTime
-          Get-ChildItem . | Out-Null
-          $end = Get-Date
-          "{0:HH:mm:ss.fff} first cmdlet done ({1:N1}s)" -f $end, ($end - $p.StartTime).TotalSeconds
-          $last = $i0.LastWriteTime
-          for ($k = 0; $k -lt 80; $k++) {
-              $it = Get-Item $cache
-              if ($it.LastWriteTime -ne $last) {
-                  "{0:HH:mm:ss.fff} write seen: size={1} written={2:HH:mm:ss.fff}" -f (Get-Date), $it.Length, $it.LastWriteTime
-                  $last = $it.LastWriteTime
-              }
-              Start-Sleep -Milliseconds 500
-          }
-          PS1
-          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$RUNNER_TEMP/warmlog.ps1")"
+        shell: cmd
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\${{ matrix.variant == 'A-current' && 'warm_powershell_module_cache.orig.ps1' || 'warm_powershell_module_cache.ps1' }}
 
-      - name: Probe
+      - name: Probe a fresh PowerShell launch
         shell: bash
         run: |
-          for i in 1 2; do s=$(python -c "import time;print(time.time())"); powershell.exe -NoProfile -NonInteractive -Command 'Get-ChildItem . | Out-Null'; e=$(python -c "import time;print(time.time())"); python -c "print('probe $i:', round($e-$s,1), 's')"; done
+          s=$(python -c "import time;print(time.time())"); powershell.exe -NoProfile -NonInteractive -Command 'Get-ChildItem . | Out-Null'; e=$(python -c "import time;print(time.time())"); python -c "print('fresh launch:', round($e-$s,1), 's')"
+
+      - name: Restore per-file duration cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_durations.json
+          key: os-test-durations-never-exact
+          restore-keys: |
+            os-test-durations-windows-${{ runner.arch }}-
+
+      - name: Run windows tests
+        shell: bash
+        run: |
+          set -uo pipefail
+          LIST="${RUNNER_TEMP:-.}/selected-tests.txt"
+          SKIP_ARGS=()
+          if grep -q -e '--skip-integration-modules' scripts/ci/list_os_marked_tests.py; then
+            SKIP_ARGS+=(--skip-integration-modules)
+          fi
+          if ! python scripts/ci/list_os_marked_tests.py ${SKIP_ARGS[@]+"${SKIP_ARGS[@]}"} \
+                 windows > "$LIST"; then
+            echo "::error::could not enumerate windows test files"
+            exit 1
+          fi
+          if [ ! -s "$LIST" ]; then
+            echo "::error::empty windows file list"
+            exit 1
+          fi
+          echo "selected file(s) for windows:"
+          cat "$LIST"
+          EXTRA_ARGS=()
+          if true; then
+            echo "desktop_updater lane off: skipping tests/scripts/desktop_update/test_desktop_update_windows_*.py"
+            EXTRA_ARGS+=(--ignore-glob='*test_desktop_update_windows_*.py')
+          fi
+          SEPARATOR="$(python -c 'import os, sys; sys.stdout.write(os.pathsep)')"
+          FILES="$(tr -d '\r' < "$LIST" | paste -sd "$SEPARATOR" -)"
+          scripts/run_tests.sh --files "$FILES" -- \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+            -m "platforms and not integration" \
+            -v --tb=short
+        env:
+          HERMES_TEST_WORKERS: '16'
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          NOUS_API_KEY: ''
+
+      - name: Save per-file duration cache (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('test_durations.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test_durations.json
+          key: os-test-durations-windows-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Check the checkout is clean
+        if: false
+        uses: ./.github/actions/check-clean-worktree
+

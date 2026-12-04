@@ -101,3 +101,23 @@ def test_closing_writer_stays_guarded_until_sqlite_closes(tmp_path, monkeypatch)
     assert in_gap["shm"] == shm, "a sibling's close unlinked -shm under the closing writer"
     assert not os.path.exists(f"{path}-wal"), "the true last close must still end the generation"
     assert _foreign_exclusive_ok(str(path)) and not lg._HANDLES
+
+
+def test_reopen_while_guard_held_does_not_leak_handle_count(tmp_path, monkeypatch):
+    """Reopening a writer whose connection was dropped without release() reuses its guard record
+    instead of incrementing ``lockguard._HANDLES`` a second time (#162283)."""
+    pin_wal(monkeypatch)
+    path = tmp_path / "state.db"
+    db = make_db(path, "s", "seed")
+    require_wal(db)
+    with db._lock:
+        db._close_connection_quietly(db._conn)
+        db._conn = None
+    append_message(db, "s", role="user", content="after raw drop")
+    try:
+        assert db._conn is not None and db._wal_lock_guard
+        assert not _foreign_exclusive_ok(str(path))
+    finally:
+        db.close()
+    assert _foreign_exclusive_ok(str(path)) and not lg._HANDLES
+

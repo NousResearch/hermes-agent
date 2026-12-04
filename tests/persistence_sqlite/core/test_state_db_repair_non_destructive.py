@@ -738,8 +738,16 @@ def test_interrupted_snapshot_rolls_back_destination(tmp_path, monkeypatch):
         conn.execute("INSERT INTO marker VALUES ('original')")
         conn.commit()
 
-    ticks = iter((0.0, repair_module._REPAIR_LOCK_TIMEOUT_SECONDS + 1.0))
-    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    first_tick = True
+
+    def fake_monotonic() -> float:
+        nonlocal first_tick
+        if first_tick:
+            first_tick = False
+            return 0.0
+        return repair_module._REPAIR_LOCK_TIMEOUT_SECONDS + 1.0
+
+    monkeypatch.setattr(time, "monotonic", fake_monotonic)
 
     with pytest.raises(TimeoutError):
         repair_module._copy_database_snapshot(source, destination)

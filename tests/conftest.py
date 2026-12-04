@@ -51,8 +51,9 @@ sys.meta_path.insert(0, _CompatFinder(_COMPAT_MOVES, strict=True))
 # CI checkout resolves to; tests of version resolution call _reset_version_info_cache().
 from hermes_cli import version_info as _version_info
 
-_version_info._cached_version_info = _version_info.VersionInfo(
+_SEEDED_VERSION_INFO = _version_info.VersionInfo(
     "unknown", "git.0000000", None, "0" * 40, "main", "git")
+_version_info._cached_version_info = _SEEDED_VERSION_INFO
 
 
 # ── Sandbox HERMES_HOME before ANY test module is imported ──────────────────
@@ -275,6 +276,21 @@ from tests._fixtures.fake_llm import _module_fake_llm, fake_llm  # fixture regis
 from tests._fixtures.hermes_home import hermes_home  # fixture registers here
 from tests._fixtures.model_peer import model_peer  # fixture registers here
 from tests._fixtures.platform_gating import _platforms_gate_reason, _reject_contradictory_platform_marks
+from tests._fixtures.pooled_state_reset import (
+    capture_initial_singletons_before_test,
+    install_importorskip_stub_guard,
+    register_seeded_version_info,
+    reset_test_state_after_teardown,
+)
+
+register_seeded_version_info(_SEEDED_VERSION_INFO)
+install_importorskip_stub_guard()
+
+
+@pytest.hookimpl(hookwrapper=True, trylast=True)
+def pytest_runtest_teardown(item, nextitem):
+    yield
+    reset_test_state_after_teardown(item, nextitem)
 
 
 @pytest.fixture(autouse=True)
@@ -831,7 +847,7 @@ def _teardown_tui_server_sessions(mod) -> None:
 def _reset_tui_gateway_server_state():
     mod = sys.modules.get(_TUI_SERVER_MODULE)
     snapshot = None
-    if mod is not None:
+    if mod is not None and hasattr(mod, "_methods") and hasattr(mod, "_cfg_cache"):
         snapshot = {
             "methods": dict(mod._methods),
             "cfg": (mod._cfg_cache, mod._cfg_sig, mod._cfg_path),
@@ -848,7 +864,7 @@ def _reset_tui_gateway_server_state():
     # This finalizer can run before the test's own monkeypatch undo, so a
     # global may still be replaced with a non-dict test double — skip those
     # (monkeypatch restores the real, pre-test object afterwards anyway).
-    sessions = mod._sessions
+    sessions = getattr(mod, "_sessions", None)
     if isinstance(sessions, dict):
         _teardown_tui_server_sessions(mod)
     for name in (
@@ -865,24 +881,27 @@ def _reset_tui_gateway_server_state():
     # later test's session claim a stale event, or spend the cap and refuse its
     # own park.
     park = sys.modules.get("tui_gateway.notification_park")
-    if park is not None:
+    if park is not None and callable(getattr(park, "clear", None)):
         park.clear()
 
     if snapshot is not None:
-        mod._methods.clear()
-        mod._methods.update(snapshot["methods"])
-        mod._cfg_cache, mod._cfg_sig, mod._cfg_path = snapshot["cfg"]
-        mod._db, mod._db_error = snapshot["db"]
-        mod._real_stdout = snapshot["real_stdout"]
+        methods = getattr(mod, "_methods", None)
+        if isinstance(methods, dict):
+            methods.clear()
+            methods.update(snapshot["methods"])
+        if hasattr(mod, "_cfg_cache"):
+            mod._cfg_cache, mod._cfg_sig, mod._cfg_path = snapshot["cfg"]
+        if hasattr(mod, "_db"):
+            mod._db, mod._db_error = snapshot["db"]
+        if hasattr(mod, "_real_stdout"):
+            mod._real_stdout = snapshot["real_stdout"]
     else:
         # First imported during this test — reset to import-time defaults
         # for the globals we could not snapshot (``_methods`` is left to
         # the importing file's fixture, see block comment above).
-        mod._cfg_cache = None
-        mod._cfg_sig = None
-        mod._cfg_path = None
-        mod._db = None
-        mod._db_error = None
+        for attr in ("_cfg_cache", "_cfg_sig", "_cfg_path", "_db", "_db_error"):
+            if hasattr(mod, attr):
+                setattr(mod, attr, None)
 
     # A leaked context-local Hermes home override redirects every later
     # ``get_hermes_home()`` call (active-session registry, config paths)
@@ -1383,6 +1402,7 @@ def pytest_runtest_call(item):
 
 
 def pytest_runtest_setup(item):
+    capture_initial_singletons_before_test()
     if item.get_closest_marker("require_symlinks"):
         if not _check_symlink_support():
             pytest.skip(

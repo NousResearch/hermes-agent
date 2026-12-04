@@ -106,6 +106,10 @@ const {
   startUpdatePoller,
   stopUpdatePoller,
   $updateStatus,
+  $prestageUpdates,
+  ingestUpdateStatusPatch,
+  refreshPrestagePreference,
+  setPrestagePreference,
   BACKGROUND_UPDATE_CHECK_MS
 } = await import('./updates')
 
@@ -511,9 +515,11 @@ describe('requestActiveUpdate', () => {
     $updateStatus.set(null)
     $backendUpdateStatus.set(null)
     $updateOverlayOpen.set(false)
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: { updates: { apply: applyClientMock, check: checkClientMock } }
-    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { updates: { apply: applyClientMock, check: checkClientMock } },
+      writable: true
+    })
     vi.useRealTimers()
   })
 
@@ -526,7 +532,7 @@ describe('requestActiveUpdate', () => {
     // (fan-out + client check) so it can't bleed into the next test.
     await vi.waitFor(() => expect($updateEverything.get().running).toBe(false), { timeout: 5000 })
     setRemote(false)
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
   })
 
   it('applies the CLIENT update in local mode, never the backend', async () => {
@@ -641,9 +647,11 @@ describe('explicit update targets', () => {
     $updateOverlayTarget.set('backend')
     $mockConnectionsRegistry.set(null)
     setRemote(true)
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: { updates: { apply: applyClientMock, check: checkClientMock } }
-    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { updates: { apply: applyClientMock, check: checkClientMock } },
+      writable: true
+    })
     vi.useRealTimers()
   })
 
@@ -651,7 +659,7 @@ describe('explicit update targets', () => {
     await vi.waitFor(() => expect($updateEverything.get().running).toBe(false), { timeout: 5000 })
     await vi.waitFor(() => expect($backendUpdateApply.get().applying).toBe(false), { timeout: 5000 })
     setRemote(false)
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
   })
 
   // The macOS "Check for Updates…" app-menu item — the OS-standard affordance
@@ -738,12 +746,14 @@ describe('applyEverythingUpdate', () => {
     $backendUpdateStatus.set(null)
     $updateOverlayOpen.set(false)
     $mockConnectionsRegistry.set(null)
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
         updates: { apply: applyClientMock, check: checkClientMock },
         connections: { updateAll: updateAllMock }
-      }
-    }
+      },
+      writable: true
+    })
     vi.useRealTimers()
   })
 
@@ -752,7 +762,7 @@ describe('applyEverythingUpdate', () => {
     await vi.waitFor(() => expect($backendUpdateApply.get().applying).toBe(false), { timeout: 5000 })
     setRemote(false)
     $mockConnectionsRegistry.set(null)
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
   })
 
   it('gates on multiple targets: remote mode OR a multi-connection registry', () => {
@@ -931,16 +941,18 @@ describe('client nudge after a backend update', () => {
     $backendUpdateStatus.set(null)
     $mockConnectionsRegistry.set(null)
     setRemote(true)
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: { updates: { apply: applyClientMock, check: checkClientMock } }
-    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { updates: { apply: applyClientMock, check: checkClientMock } },
+      writable: true
+    })
     vi.useRealTimers()
   })
 
   afterEach(async () => {
     await vi.waitFor(() => expect($backendUpdateApply.get().applying).toBe(false), { timeout: 5000 })
     setRemote(false)
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
   })
 
   it('warns when the client is still behind after the backend caught up', async () => {
@@ -994,14 +1006,16 @@ describe('applyUpdates terminal state', () => {
     applyMock.mockReset()
     resetUpdateApplyState()
     $updateOverlayOpen.set(true)
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: { updates: { apply: applyMock } }
-    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { updates: { apply: applyMock } },
+      writable: true
+    })
     vi.useRealTimers()
   })
 
   afterEach(() => {
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
   })
 
   it('holds the restart view when a relauncher hands off (no close, no toast)', async () => {
@@ -1613,20 +1627,22 @@ describe('startUpdatePoller', () => {
       fetchedAt: 0
     })
     $updateStatus.set(null)
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: { updates: { check: checkMock, onProgress: onProgressMock } },
-      addEventListener: vi.fn((event: string, handler: Function) => {
-        listeners[event] = handler
-      }),
-      removeEventListener: vi.fn()
-    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { updates: { check: checkMock, onProgress: onProgressMock } },
+      writable: true
+    })
+    vi.spyOn(window, 'addEventListener').mockImplementation((event: string, handler: EventListenerOrEventListenerObject) => {
+      listeners[event] = handler as Function
+    })
+    vi.spyOn(window, 'removeEventListener').mockImplementation(() => undefined)
     vi.useFakeTimers()
     stopUpdatePoller()
   })
 
   afterEach(() => {
     stopUpdatePoller()
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
     vi.useRealTimers()
   })
 
@@ -1849,14 +1865,16 @@ describe('discontinued retirement notice', () => {
     $updateStatus.set(null)
     $updateOverlayOpen.set(false)
     checkMock.mockImplementation(async () => discontinuedStatus())
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: { updates: { apply: applyMock, check: checkMock } }
-    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { updates: { apply: applyMock, check: checkMock } },
+      writable: true
+    })
     vi.useRealTimers()
   })
 
   afterEach(() => {
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
   })
 
   it('checkUpdates surfaces the discontinued warning and never offers an apply', async () => {
@@ -1875,7 +1893,7 @@ describe('discontinued retirement notice', () => {
 
   it('dismissal persists per channel revision: a re-check stays quiet, a new retirement re-notifies', async () => {
     await checkUpdates({ force: true })
-    ;(notifySpy.mock.calls[0]?.[0] as { onDismiss: () => void }).onDismiss()
+    ;(notifySpy.mock.calls[0]?.[0] as { onDismiss: () => void } | undefined)?.onDismiss()
     notifySpy.mockClear()
 
     // Plain re-check of the same retired revision: no nag.
@@ -1899,5 +1917,45 @@ describe('discontinued retirement notice', () => {
     await checkUpdates({ force: true })
 
     expect(notifySpy.mock.calls.filter(call => call[0]?.id === 'desktop-build-discontinued')).toHaveLength(0)
+  })
+})
+
+describe('background pre-stage status patches and preference', () => {
+  afterEach(() => {
+    $updateStatus.set(null)
+    $prestageUpdates.set(null)
+  })
+
+  it('merges live pre-stage status patches without clobbering errored or retired statuses', () => {
+    $updateStatus.set({ supported: true, mechanism: 'electron-updater', updateAvailable: true })
+    ingestUpdateStatusPatch({ prestageStatus: 'staging', prestageSupported: true })
+    expect($updateStatus.get()).toMatchObject({ prestageStatus: 'staging', prestageSupported: true })
+
+    ingestUpdateStatusPatch({ preparedVersion: '0.24.0', prestageStatus: 'ready', prestageSupported: true })
+    expect($updateStatus.get()).toMatchObject({
+      preparedVersion: '0.24.0',
+      prestageStatus: 'ready',
+      prestageSupported: true
+    })
+
+    $updateStatus.set({ supported: true, error: 'check-failed' })
+    ingestUpdateStatusPatch({ preparedVersion: '0.24.0', prestageStatus: 'ready', prestageSupported: true })
+    expect($updateStatus.get()?.preparedVersion).toBeUndefined()
+  })
+
+  it('reads and updates the prestage preference through the desktop bridge', async () => {
+    const getPrestage = vi.fn().mockResolvedValue({ enabled: true, supported: true })
+    const setPrestage = vi.fn().mockResolvedValue({ enabled: false, supported: true })
+    vi.stubGlobal('window', { hermesDesktop: { updates: { getPrestage, setPrestage } } })
+
+    try {
+      expect(await refreshPrestagePreference()).toEqual({ enabled: true, supported: true })
+      expect($prestageUpdates.get()).toEqual({ enabled: true, supported: true })
+      expect(await setPrestagePreference(false)).toEqual({ enabled: false, supported: true })
+      expect(setPrestage).toHaveBeenCalledWith(false)
+      expect($prestageUpdates.get()).toEqual({ enabled: false, supported: true })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

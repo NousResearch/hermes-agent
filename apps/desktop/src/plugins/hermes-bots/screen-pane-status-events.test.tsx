@@ -62,8 +62,6 @@ vi.mock('@novnc/novnc', () => ({
     focus() {}
   }
 }))
-
-// eslint-disable-next-line no-restricted-imports
 import { emitGatewayEvent } from '../../contrib/events'
 
 import { displayRequest } from './screen-connection'

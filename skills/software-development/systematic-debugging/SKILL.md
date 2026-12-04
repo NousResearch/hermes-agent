@@ -116,7 +116,7 @@ pytest tests/test_module.py::test_name -v
 # Or run a scripted repro
 python scripts/repro_bug.py
 
-# Or run a bounded, sequential flaky repro (choose a small count and time cap)
+# Or run a bounded, sequential flaky repro (also set the terminal tool's timeout)
 for i in {1..10}; do pytest tests/test_flake.py::test_name -q || break; done
 ```
 

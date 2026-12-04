@@ -1,3 +1,4 @@
+import type { CanonicalClientIdentity } from './gateway-contract.generated.js'
 import type { GatewayEvent, GatewayEventName } from './gateway-events.js'
 import {
   DEFAULT_HEARTBEAT_DEADLINE_MS,
@@ -41,7 +42,7 @@ export interface GatewayClientOptions {
 const ANY = '*'
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 // `approval.respond` rides the SAME deadline the backend grants the user to
-// answer: tools/approval_context.py reads `approvals.timeout` (default 300s —
+// answer: approval/context.py reads `approvals.timeout` (default 300s —
 // gateway push notifications may not be seen for minutes). A shorter client
 // timeout races that window: answer at t=130s and the frontend has already
 // rejected its own RPC while the backend happily applies the decision — the
@@ -116,7 +117,16 @@ export class GatewayEventHub {
  * child's stdin in the TUI. Kept separate from the socket so the channel never
  * holds a reference to a specific socket generation.
  */
-const socketTransport = (socket: WebSocketLike): JsonRpcTransport => ({ send: text => socket.send(text) })
+const socketTransport = (socket: WebSocketLike): JsonRpcTransport => ({
+  send: text => {
+    // A closing socket's `send` drops the frame without a word; say so, so the channel can tell.
+    if (socket.readyState !== WebSocket.OPEN) {
+      throw new Error('socket is not open')
+    }
+
+    socket.send(text)
+  }
+})
 
 interface SessionReplay {
   events: GatewayEvent[]
@@ -178,6 +188,11 @@ export class JsonRpcGatewayClient {
     return false
   }
 
+  /** Which client this is, announced once per connection on its first `gateway.ready` (`JsonRpcRequestChannelOptions.clientIdentity`); none by default. */
+  protected clientIdentity(): CanonicalClientIdentity | null | Promise<CanonicalClientIdentity | null> {
+    return null
+  }
+
   constructor(options: GatewayClientOptions = {}) {
     this.options = {
       closedErrorMessage: options.closedErrorMessage ?? 'WebSocket closed',
@@ -197,6 +212,7 @@ export class JsonRpcGatewayClient {
       socketFactory: options.socketFactory
     }
     this.channel = new JsonRpcRequestChannel({
+      clientIdentity: () => this.clientIdentity(),
       createRequestId: this.options.createRequestId,
       desktopLocal: () => this.isDesktopLocal(),
       heartbeatDeadlineMs: this.options.heartbeatDeadlineMs,
@@ -221,6 +237,11 @@ export class JsonRpcGatewayClient {
   /** The connected canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */
   protected get backendClarifyBatch(): boolean {
     return this.channel.clarifyBatch
+  }
+
+  /** The connected backend keeps `client.activity` reports (`client.capabilities`); send none otherwise. */
+  get clientActivity(): boolean {
+    return this.channel.clientActivity
   }
 
   async connect(wsUrl: string): Promise<void> {

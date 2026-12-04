@@ -57,6 +57,7 @@ beforeEach(() => {
 afterEach(() => {
   clearSessionDraft('dead-draft-session')
   clearSessionDraft('__new__')
+  clearSessionDraft('__new__:fresh-chat-1')
   $sessions.set([])
   $pinnedSessionIds.set([])
   $queuedPromptsBySession.set({})
@@ -113,16 +114,19 @@ describe('__runDeadSessionPrunePass', () => {
     expect($pinnedSessionIds.get()).toEqual([])
   })
 
-  it('discards drafts for dead sessions but never the new-chat draft', async () => {
+  it('discards drafts for dead sessions but never legacy or scoped new-chat drafts (HADESK-214)', async () => {
     $sessions.set([row('unrelated')])
     stashSessionDraft('dead-draft-session', 'stale text', [])
     stashSessionDraft('__new__', 'brand new', [])
+    stashSessionDraft('__new__:fresh-chat-1', 'typed into new chat', [])
     getSessionMock.mockRejectedValue(notFound())
 
     await __runDeadSessionPrunePass()
 
     expect(takeSessionDraft('dead-draft-session').text).toBe('')
     expect(takeSessionDraft('__new__').text).toBe('brand new')
+    expect(takeSessionDraft('__new__:fresh-chat-1').text).toBe('typed into new chat')
+    expect(getSessionMock).not.toHaveBeenCalledWith('__new__:fresh-chat-1', expect.anything())
   })
 
   it('drops queued prompts for dead sessions and keeps live ones', async () => {
@@ -141,6 +145,20 @@ describe('__runDeadSessionPrunePass', () => {
 
     expect(getQueuedPrompts('dead-queue-session')).toEqual([])
     expect(getQueuedPrompts('live-queue-session')).toHaveLength(1)
+  })
+
+  it("never prunes a new chat's queue: its first message waits there while the profile's backend restarts", async () => {
+    // A new chat's queue is keyed by its fresh draft scope, not by a session id: probed by id, every backend
+    // that answers says "session not found". A first message held for a restart (use-composer-submit) waits
+    // under that key until the backend is back and the message has been sent.
+    $sessions.set([row('unrelated')])
+    enqueueQueuedPrompt('__new__:7759f487', { text: 'a first message', attachments: [] })
+    getSessionMock.mockRejectedValue(notFound())
+
+    await __runDeadSessionPrunePass()
+
+    expect(getQueuedPrompts('__new__:7759f487').map(entry => entry.text)).toEqual(['a first message'])
+    expect(getSessionMock).not.toHaveBeenCalledWith('__new__:7759f487', undefined)
   })
 
   it('skips ids already covered by loaded sidebar rows', async () => {

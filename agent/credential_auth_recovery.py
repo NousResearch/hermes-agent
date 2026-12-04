@@ -7,12 +7,20 @@ ONE forced refresh. Any later 401 in the same turn (or a refresh that handed bac
 that just failed) waits out ``TRANSIENT_AUTH_BACKOFF_S`` and retries with the store's current
 key, adopting a peer's rotation but never POSTing again. A dead grant (refresh rejected)
 still fails fast through rotation, and so does an entitlement 403.
+
+:func:`refresh_after_401` is the one-shot per-provider refresh of the credential in hand after a 401,
+shared by the turn loop and the prompt-cache keep-alive: it decides and refreshes, and hands the
+user-facing lines back instead of printing them, because the keep-alive runs on a timer thread
+between turns where nothing may print into the chat.
 """
 
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from typing import Any, Optional
+
+from agent.error_classifier import FailoverReason
 
 # Waits before each retry of an unexpired Nous key that keeps answering 401 (~50 s in total).
 TRANSIENT_AUTH_BACKOFF_S = (5.0, 15.0, 30.0)
@@ -22,6 +30,75 @@ _ACTIVITY_TOUCH_S = 30.0
 # A 401 this long after the episode's last one starts a new episode (one more refresh allowed):
 # hour-long turns must still recover from a key revoked later in the same turn.
 _EPISODE_IDLE_S = 120.0
+
+
+@dataclass(frozen=True)
+class AuthRefresh:
+    """What :func:`refresh_after_401` did. ``refreshed``: a new credential is live, retry the request.
+    ``notes``: what the turn loop tells the user, in order, as ``(kind, text)``; kinds are ``status``
+    (buffered retry status), ``print``, ``nous_401`` and ``anthropic_401`` (the provider's diagnostics)."""
+
+    refreshed: bool
+    notes: tuple[tuple[str, str], ...] = ()
+
+
+def key_was_judged(classified: Any) -> bool:
+    """Whether a rejected request's classified error judged the credential at all: a 401 relaying a
+    connect failure is classified ``timeout`` (the proxy never reached its upstream, #154682), so no
+    refresh is due for it."""
+    return classified.reason is not FailoverReason.timeout
+
+
+def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
+    """Per-provider one-shot credential refresh on a 401 (codex/xai, vertex, nous, a profile's
+    ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403. ``retry`` is the attempt's
+    ``TurnRetryState``: each provider's guard fires once per attempt. Runs under the agent's
+    credential-refresh lock."""
+    from agent.client_lifecycle import credential_refresh_lock
+    from agent.turn_recovery_codex import _is_xai_bad_credentials_403
+
+    if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
+        return AuthRefresh(False)
+    with credential_refresh_lock(agent):
+        return _refresh_after_401(agent, retry, status_code)
+
+
+def _refresh_after_401(agent: Any, retry: Any, status_code: Optional[int]) -> AuthRefresh:
+    from agent.conversation_loop import _credential_refresh_profile
+
+    notes: list[tuple[str, str]] = []
+    if (agent.api_mode == "codex_responses" and agent.provider in {"openai-codex", "xai-oauth"}
+            and not retry.codex_auth_retry_attempted):
+        retry.codex_auth_retry_attempted = True
+        if agent._try_refresh_codex_client_credentials(force=True):
+            label = "xAI OAuth" if agent.provider == "xai-oauth" else "Codex"
+            return AuthRefresh(True, (("status", f"🔐 {label} auth refreshed after {status_code}. Retrying request..."),))
+    if agent.api_mode == "chat_completions" and agent.provider == "vertex" and not retry.vertex_auth_retry_attempted:
+        retry.vertex_auth_retry_attempted = True
+        if agent._try_refresh_vertex_client_credentials():
+            return AuthRefresh(True, (("status", "🔐 Vertex AI token refreshed after 401. Retrying request..."),))
+    if (agent.api_mode in ("chat_completions", "anthropic_messages") and agent.provider == "nous"
+            and not retry.nous_auth_retry_attempted):
+        retry.nous_auth_retry_attempted = True
+        # The pool already spent this episode's one forced refresh (and its backoff retries):
+        # a second force here would redeem the rotating grant again for a server-side 401.
+        if not nous_pool_refreshed_this_turn(agent) and agent._try_refresh_nous_client_credentials(force=True):
+            return AuthRefresh(True, (("status", "🔐 Nous agent key refreshed after 401. Retrying request..."),))
+        notes.append(("nous_401", ""))
+    if not retry.provider_auth_refresh_attempted and (profile := _credential_refresh_profile(agent)) is not None:
+        retry.provider_auth_refresh_attempted = True
+        if agent._try_refresh_provider_runtime_credentials(reason="unauthorized"):
+            from agent.provider_route_hooks import ask_on_error_path
+            notice = ask_on_error_path(profile, "credential_refresh_notice", "", reason="unauthorized") or (
+                f"{profile.display_name or profile.name} credentials refreshed after 401. Retrying request...")
+            return AuthRefresh(True, (*notes, ("status", "🔐 " + notice)))
+    if (agent.api_mode == "anthropic_messages" and hasattr(agent, "_anthropic_api_key")
+            and not retry.anthropic_auth_retry_attempted):
+        retry.anthropic_auth_retry_attempted = True
+        if agent._try_refresh_anthropic_client_credentials() or agent._refresh_anthropic_after_401():
+            return AuthRefresh(True, (*notes, ("print", "🔐 Anthropic credentials refreshed after 401. Retrying request...")))
+        notes.append(("anthropic_401", ""))
+    return AuthRefresh(False, tuple(notes))
 
 
 def _ra():
@@ -39,6 +116,13 @@ def _episode(agent: Any, provider: str, entry_id: Optional[str]) -> dict[str, An
         episode = agent._auth_pool_refresh_counts[(provider, entry_id)] = {"refreshes": 0, "waits": 0}
     episode["last"] = now
     return episode
+
+
+def end_auth_episodes(agent: Any) -> None:
+    """A served response proves the credential authenticates, so the next non-Nous 401 starts a fresh
+    episode. Nous episodes are kept (``nous_pool_refreshed_this_turn`` reads them)."""
+    counts = getattr(agent, "_auth_pool_refresh_counts", None) or {}
+    agent._auth_pool_refresh_counts = {key: state for key, state in counts.items() if key[0] == "nous"}
 
 
 def nous_pool_refreshed_this_turn(agent: Any) -> bool:
@@ -118,25 +202,36 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
     # Only a 401 is the "valid key refused" shape worth backing off on; a non-entitlement 403
     # keeps the capped-refresh path and fails fast.
     nous = provider == "nous" and status_code == 401
-    entry_id = credential_id
+    failed = _entry_for(pool, credential_id, api_key_hint) if nous else pool._identify_failed_entry(
+        credential_id, api_key_hint)
+    entry_id = getattr(failed, "id", None) or (credential_id if nous else None)
     if nous:
-        found = _entry_for(pool, credential_id, api_key_hint)
-        entry_id = getattr(found, "id", None) or credential_id
         episode = _episode(agent, provider, entry_id)
         if episode["refreshes"] >= 1:
             # The one forced refresh of this episode already happened: never re-redeem the grant.
             return _retry_after_backoff(
                 agent, pool, episode, failed_key=api_key_hint, entry_id=entry_id,
                 credential_id=credential_id, has_retried_429=has_retried_429)
+    # At the cap the pool may still adopt a bearer a peer rotated, but it never POSTs again.
+    target = entry_id or credential_id
+    capped = not nous and bool(target) and _episode(agent, provider, target)["refreshes"] >= _MAX_AUTH_REFRESH_ATTEMPTS
     # Refresh the entry that supplied the failing key, not current(): refreshing a healthy entry
     # burns its single-use refresh token for a failure it never had.
     refresh_kwargs = {"api_key_hint": api_key_hint}
-    if credential_id:
-        refresh_kwargs["credential_id"] = credential_id
+    if entry_id or credential_id:
+        refresh_kwargs["credential_id"] = entry_id or credential_id
+    if capped:
+        refresh_kwargs["allow_post"] = False
     refreshed = pool.try_refresh_matching(**refresh_kwargs)
     if refreshed is None:
-        # Refresh failed; rotate (the failed entry is already marked exhausted).
-        return (True, False) if rotate_and_swap(401, "auth refresh failed") else (False, has_retried_429)
+        if capped:
+            log.warning(
+                "Credential auth failure persists after %s refreshes for pool entry %s — "
+                "rotating to another entry, or allowing fallback to activate.",
+                _MAX_AUTH_REFRESH_ATTEMPTS, entry_id or credential_id)
+        label = "auth persists after refresh" if capped else "auth refresh failed"
+        # Bench the capped row with the provider's reason; a row already DEAD stays DEAD.
+        return (True, False) if rotate_and_swap(401, label, bench=capped) else (False, has_retried_429)
     refreshed_id = getattr(refreshed, "id", None)
     if nous:
         episode = _episode(agent, provider, refreshed_id or entry_id)
@@ -148,16 +243,9 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
                 agent, pool, episode, failed_key=api_key_hint, entry_id=refreshed_id,
                 credential_id=credential_id, has_retried_429=has_retried_429)
     elif refreshed_id is not None:
-        # try_refresh_matching() reports success even when upstream keeps rejecting; cap same-entry
-        # refreshes so a single-entry pool falls through to fallback.
         state = _episode(agent, provider, refreshed_id)
         state["refreshes"] += 1
-        if state["refreshes"] > _MAX_AUTH_REFRESH_ATTEMPTS:
-            log.warning(
-                "Credential auth failure persists after %s refreshes for "
-                "pool entry %s — treating as unrecoverable and allowing "
-                "fallback to activate.", state["refreshes"] - 1, refreshed_id,
-            )
+        if not target and state["refreshes"] > _MAX_AUTH_REFRESH_ATTEMPTS:
             return False, has_retried_429
     log.info("Credential auth failure — refreshed pool entry %s", refreshed_id or "?")
     if agent._swap_credential(refreshed) is False:

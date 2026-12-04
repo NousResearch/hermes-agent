@@ -14,7 +14,14 @@ import { pathFromHermesDeepLink, resolveHermesOpenPath } from '@/lib/hermes-open
 import { storedSessionIdForNotification } from '@/lib/session-ids'
 import { announceNewSessionDraftKey } from '@/store/composer'
 import { recordAction } from '@/store/desktop-metrics'
-import { onKeptRouteOpened } from '@/store/gateway-kept-routes'
+import { $fleetRoster } from '@/store/fleet-roster'
+import {
+  clearSecondaryConnectionsHydrating,
+  markSecondaryConnectionsHydrating,
+  onKeptRouteOpened,
+  onSecondaryRouteOpened
+} from '@/store/gateway-kept-routes'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { startMcpHealthChecker, stopMcpHealthChecker } from '@/store/mcp-health'
 import {
@@ -79,6 +86,96 @@ interface DesktopIntegrationsParams {
  * cross-window session-list sync. Kept out of the wiring controller so the
  * "talks to the desktop shell" surface reads as one unit.
  */
+/** Coalesce sidebar session refreshes whenever a secondary gateway joins the pool or becomes
+ *  reachable in `$fleetRoster` after initial primary boot (HADESK-234). Tracks seen secondary
+ *  connectionIds so steady-state roster polls never loop, and marks newly joined sources
+ *  hydrating until the post-connect refresh settles. */
+function useSecondaryGatewaySessionRefresh(refreshSessions: () => Promise<unknown> | unknown): void {
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let disposed = false
+    const seenRosterSecondaries = new Set<string>()
+    const seenOpenedSecondaries = new Set<string>()
+    const pendingHydrating = new Set<string>()
+
+    const scheduleRefresh = (connectionId?: string) => {
+      if (connectionId) {
+        pendingHydrating.add(connectionId)
+        markSecondaryConnectionsHydrating([connectionId])
+      }
+
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        const batch = [...pendingHydrating]
+        pendingHydrating.clear()
+
+        void Promise.resolve(refreshSessions()).finally(() => {
+          if (batch.length > 0) {
+            clearSecondaryConnectionsHydrating(batch)
+          }
+        })
+      }, KEPT_ROUTE_REFRESH_COALESCE_MS)
+    }
+
+    const offKept = onKeptRouteOpened(() => scheduleRefresh())
+
+    const offSecondary = onSecondaryRouteOpened(connectionId => {
+      const primaryId = $primaryGatewayRoute.get().connectionId || $fleetRoster.get()?.primaryConnectionId || null
+
+      if (connectionId === primaryId || seenOpenedSecondaries.has(connectionId)) {
+        return
+      }
+
+      seenOpenedSecondaries.add(connectionId)
+      scheduleRefresh(connectionId)
+    })
+
+    const offRoster = $fleetRoster.subscribe(roster => {
+      if (!roster) {
+        return
+      }
+
+      const primaryId = roster.primaryConnectionId || $primaryGatewayRoute.get().connectionId || null
+      const reachableNow = new Set<string>()
+
+      for (const source of roster.sources) {
+        if (source.reachable && source.connectionId && source.connectionId !== primaryId) {
+          reachableNow.add(source.connectionId)
+        }
+      }
+
+      // Drop sources that went offline so a later reconnect refreshes cleanly once.
+      for (const id of [...seenRosterSecondaries]) {
+        if (!reachableNow.has(id)) {
+          seenRosterSecondaries.delete(id)
+          seenOpenedSecondaries.delete(id)
+        }
+      }
+
+      for (const id of reachableNow) {
+        if (!seenRosterSecondaries.has(id)) {
+          seenRosterSecondaries.add(id)
+          scheduleRefresh(id)
+        }
+      }
+    })
+
+    return () => {
+      disposed = true
+      offKept()
+      offSecondary()
+      offRoster()
+      clearTimeout(timer)
+
+      if (disposed && pendingHydrating.size > 0) {
+        clearSecondaryConnectionsHydrating(pendingHydrating)
+        pendingHydrating.clear()
+      }
+    }
+  }, [refreshSessions])
+}
+
 export function useDesktopIntegrations({
   activeProfile,
   locationPathname,
@@ -127,7 +224,7 @@ export function useDesktopIntegrations({
   // navigation exactly once. The same effect owns subsequent writes so the
   // initial `/` cannot overwrite remembered history before it is read.
   // This ref is a one-time lifecycle latch, not a mirror of reactive atom state.
-  // eslint-disable-next-line no-restricted-syntax
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
   useEffect(() => {
     // A peer instance window (Ctrl+Shift+N / New Window) boots on the fresh
     // draft route by design: it must not replay the primary window's
@@ -566,20 +663,5 @@ export function useDesktopIntegrations({
     return onSessionsChanged(() => void refreshSessions())
   }, [refreshSessions])
 
-  // A gateway that connects after the list was drawn adds its rows to it.
-  // Kept-route opens (launch dials and reconnects alike) share one trailing
-  // timer, so opens less than KEPT_ROUTE_REFRESH_COALESCE_MS apart pull once.
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-
-    const off = onKeptRouteOpened(() => {
-      clearTimeout(timer)
-      timer = setTimeout(() => void refreshSessions(), KEPT_ROUTE_REFRESH_COALESCE_MS)
-    })
-
-    return () => {
-      off()
-      clearTimeout(timer)
-    }
-  }, [refreshSessions])
+  useSecondaryGatewaySessionRefresh(refreshSessions)
 }

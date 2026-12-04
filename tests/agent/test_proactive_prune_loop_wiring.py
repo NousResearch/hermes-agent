@@ -96,8 +96,8 @@ def _quiet_compressor() -> MagicMock:
 @pytest.fixture()
 def agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -116,6 +116,7 @@ def agent():
     a.save_trajectories = False
     a.compression_enabled = True
     a.context_compressor = _quiet_compressor()
+    a.context_compressor._session_db = MagicMock()  # the prune only runs where its store archives originals
     return a
 
 
@@ -129,7 +130,7 @@ def _run_tool_loop(agent, n_tool_iterations: int, task_id=None):
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
         patch(
-            "model_tools.handle_function_call",
+            "tools.calls.handle_function_call",
             lambda name, args, task_id=None, **kwargs: json.dumps({"ok": True}),
         ),
     ):
@@ -210,6 +211,14 @@ class TestProactivePruneLoopWiring:
         assert result["completed"] is True
         assert calls == []
         assert agent._checkpoint_gate_suppression_count == 3
+
+    def test_prune_not_consulted_without_a_session_store(self, agent):
+        """Batch runs keep no store: demoted bodies would exist nowhere else."""
+        calls = []
+        agent.context_compressor.prune_tool_results_only = lambda m, current_tokens=None: (calls.append(1), (m, 0))[1]
+        agent.context_compressor._session_db = None
+        assert _run_tool_loop(agent, n_tool_iterations=2)["completed"] is True
+        assert calls == []
 
     def test_committed_prune_replaces_messages(self, agent):
         marker = "[old tool output pruned]"

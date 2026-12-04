@@ -14,9 +14,6 @@ from unittest.mock import patch
 import pytest
 from agent.codex_responses_adapter import _chat_content_to_responses_parts, _chat_messages_to_responses_input, _normalize_codex_response, _preflight_codex_input_items
 
-sys.modules.setdefault("fire", types.SimpleNamespace(Fire=lambda *a, **k: None))
-sys.modules.setdefault("firecrawl", types.SimpleNamespace(Firecrawl=object))
-sys.modules.setdefault("fal_client", types.SimpleNamespace())
 
 from run_agent import AIAgent
 
@@ -66,8 +63,8 @@ def _reset_auxiliary_provider_state():
 
 
 def _make_agent(monkeypatch, provider, api_mode="chat_completions", base_url="https://openrouter.ai/api/v1", model=None):
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda **kw: _tool_defs("web_search", "terminal"))
-    monkeypatch.setattr("model_tools.check_toolset_requirements", dict)
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda **kw: _tool_defs("web_search", "terminal"))
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", dict)
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", _FakeOpenAI)
     kwargs = dict(
         api_key="test-key",
@@ -419,6 +416,7 @@ class TestBuildApiKwargsCustomEndpoint:
                         "id": "call_fw_123",
                         "call_id": "call_fw_123",
                         "response_item_id": "fc_fw_123",
+                        "_codex_output_index": 0,
                         "type": "function",
                         "function": {
                             "name": "terminal",
@@ -441,6 +439,7 @@ class TestBuildApiKwargsCustomEndpoint:
 
         assert "codex_reasoning_items" not in assistant_msg
         assert tool_call["id"] == "call_fw_123"
+        assert "_codex_output_index" not in tool_call
         assert tool_call["type"] == "function"
         assert tool_call["function"]["name"] == "terminal"
         assert "call_id" not in tool_call

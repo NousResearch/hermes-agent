@@ -61,6 +61,44 @@ async def fences(runner, authority, adapter, guild, event, peer, mode):
         finally:
             guild.hook = None
             runner.adapters[Platform.DISCORD] = adapter
+        # Nor one installed while validation re-reads its profile scopes after the check returned,
+        # whether the old connector is dropped or stays registered in another profile's slot.
+        import gateway.run_profile_scope as scope_reads
+        read_scope, slots = scope_reads.prepare_profile_runtime_scope, runner._profile_adapters
+        loop = asyncio.get_running_loop()
+
+        def replace():
+            runner.adapters[Platform.DISCORD] = other
+
+        def replace_keeping_old():
+            replace()
+            runner._profile_adapters = {**slots, 'elsewhere': {Platform.DISCORD: adapter}}
+
+        async def install_on_refresh(install):
+            fetched, installed = [], []
+
+            def read(*args):
+                if fetched and not installed:  # the first scope read after the fetch is validation's
+                    installed.append(True)
+                    loop.call_soon_threadsafe(install)
+                return read_scope(*args)
+            scope_reads.prepare_profile_runtime_scope = read
+            guild.hook = lambda: fetched.append(True)
+            try:
+                await accept(event('connector-' + install.__name__))
+            except AuthorityRefusal as exc:
+                assert exc.reason == 'not_found', (install.__name__, exc.reason)
+            else:
+                raise AssertionError(f'{install.__name__}: connector replaced after the role check was accepted'
+                                     if installed else 'validation never re-read its scopes after the role check')
+            finally:
+                scope_reads.prepare_profile_runtime_scope = read_scope
+                guild.hook = None
+                runner.adapters[Platform.DISCORD] = adapter
+                runner._profile_adapters = slots
+            assert installed, 'validation never re-read its scopes after the role check'
+        await install_on_refresh(replace)
+        await install_on_refresh(replace_keeping_old)
         before_drain = rows(second.ref.session_id)
         guild.hook = lambda: setattr(runner, '_draining', True)
         try:

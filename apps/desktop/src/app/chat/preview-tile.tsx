@@ -16,7 +16,8 @@ import {
   $developerToolShown,
   DEVELOPER_TOOL_PANEL_WIDTH,
   inDeveloperToolPanel,
-  portalPreviewHostPane
+  portalPreviewHostPane,
+  prepareDeveloperToolPanel
 } from '@/app/redesign/developer-tool-panel'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { findGroup } from '@/components/pane-shell/tree/model'
@@ -290,11 +291,23 @@ export function watchPreviewTiles(): void {
     reveal()
   })
   $previewReveal.listen(request => {
-    if (!request || !$portalShell.get() || !$narrowViewport.get() || !targetFor(request.id)) {
+    if (!request || !$portalShell.get() || !targetFor(request.id)) {
       return
     }
 
     const paneId = `${PREVIEW_TILE_PREFIX}:${request.id}`
+
+    // The wide redesign's one side panel owns every page: open pinned Overview
+    // and gather the preview into it (root-row column, never a second split or
+    // a tab inside the chat's own column), then front the page.
+    if (!$narrowViewport.get()) {
+      openOverviewPane()
+      revealTreePane(OVERVIEW_PANE_ID)
+      prepareDeveloperToolPanel(paneId)
+      revealTreePane(paneId)
+
+      return
+    }
 
     revealTreePane(paneId)
     togglePaneReveal(paneId, 'open')

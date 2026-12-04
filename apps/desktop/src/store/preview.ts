@@ -1001,6 +1001,20 @@ export function openPreview(
     target: withRenderMode(target, existing?.target)
   }
 
+  // An explicit open in the wide redesign is an intent to SEE the page in the
+  // side panel: restore that column BEFORE the mirror docks the new pane, so
+  // dismissed side panes are back in place to receive it. Background owners
+  // (a tile's tab, a hidden session) never open someone else's side.
+  const focusedOwner = currentSessionId($focusedStoredSessionId.get())
+
+  if (
+    (Boolean(existing?.pinned) || owner === focusedOwner) &&
+    $portalShell.get() &&
+    !$narrowViewport.get()
+  ) {
+    setTreeSideCollapsed(fileBrowserSide(), false)
+  }
+
   $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
 
   setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
@@ -1014,13 +1028,6 @@ export function openPreview(
   noteExplicitPreviewOpen(id)
   selectRightRailTab(id)
   $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
-
-  // An explicit open is an intent to SEE the page: in the wide redesign the
-  // preview lands in the side panel beside Overview and Files, so bring that
-  // column back instead of leaving the new tab parked behind a collapsed side.
-  if ($portalShell.get() && !$narrowViewport.get()) {
-    setTreeSideCollapsed(fileBrowserSide(), false)
-  }
 }
 
 /** Signaled by every explicit `openPreview` so `preview-tile.tsx` can surface

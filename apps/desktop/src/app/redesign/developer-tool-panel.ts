@@ -1,6 +1,15 @@
 import { computed } from 'nanostores'
 
-import { allPaneIds, findGroupOfPane, type GroupNode, type LayoutNode } from '@/components/pane-shell/tree/model'
+import {
+  allPaneIds,
+  group as createGroup,
+  findGroupOfPane,
+  type GroupNode,
+  type LayoutNode,
+  normalize,
+  removePane,
+  type SplitNode
+} from '@/components/pane-shell/tree/model'
 import type { PaneSizing } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   $collapsedTreeSides,
@@ -9,14 +18,17 @@ import {
   $layoutTree,
   $narrowViewport,
   $panesWithCloser,
+  $userPlacedPanes,
   activateTreePane,
   closeTreePane,
   isCollapsePane,
   isPaneVisible,
+  markActivePreset,
   moveTreePane,
-  moveTreePanes,
+  persistTree,
   restoreTreePane,
   revealTreePane,
+  rootRow,
   setTreePaneHidden,
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
@@ -144,9 +156,13 @@ export function portalPreviewHostPane(): null | string {
   }
 
   const panel = toolPanel(tree)
-  const candidates = (panel ? [panel.active, ...panel.panes] : allPaneIds(tree)).filter(
-    (id): id is string => Boolean(id)
-  )
+  const candidates = (
+    panel
+      ? [panel.active, ...panel.panes]
+      : zones(tree)
+          .filter(zone => !zone.panes.includes('workspace') && !zone.panes.includes('sessions'))
+          .flatMap(zone => zone.panes)
+  ).filter((id): id is string => Boolean(id))
 
   return candidates.find(id => BUILT_IN_TOOLS.includes(id)) ?? candidates.find(isTool) ?? null
 }
@@ -159,6 +175,74 @@ export function inDeveloperToolPanel(paneId: string): boolean {
   const zone = tree ? findGroupOfPane(tree, paneId) : null
 
   return zone !== null && isToolPanel(zone)
+}
+
+/** Dock a block as ONE new column beside the ROW that holds the chat. The group-targeted
+ *  `moveTreePanes` splits inside its target group, so beside a nested `workspace` (Basic /
+ *  Focus) it would park the panel inside the chat's own column split. */
+function dockPanesInRootPanel(paneIds: readonly string[], activeId: string): void {
+  const tree = $layoutTree.get()
+
+  if (!tree || paneIds.length === 0) {
+    return
+  }
+
+  let without: LayoutNode | null = tree
+
+  for (const id of paneIds) {
+    without = without && removePane(without, id)
+  }
+
+  if (!without) {
+    return
+  }
+
+  const rowHoldingChat = (node: LayoutNode): SplitNode | null => {
+    if (node.type !== 'split') {
+      return null
+    }
+
+    if (node.orientation === 'row' && node.children.some(child => allPaneIds(child).includes('workspace'))) {
+      return node
+    }
+
+    for (const child of node.children) {
+      const hit = rowHoldingChat(child)
+
+      if (hit) {
+        return hit
+      }
+    }
+
+    return null
+  }
+
+  const row = rowHoldingChat(without)
+  const mainIndex = row?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
+
+  if (!row || mainIndex < 0) {
+    return
+  }
+
+  const at = mainIndex + 1
+  const block = createGroup([...paneIds], { active: activeId })
+  const nextRow: SplitNode = {
+    ...row,
+    children: [...row.children.slice(0, at), block, ...row.children.slice(at)],
+    weights: [...row.weights.slice(0, at), 1, ...row.weights.slice(at)]
+  }
+  const replaceRow = (node: LayoutNode): LayoutNode =>
+    node.id === row.id
+      ? nextRow
+      : node.type === 'split'
+        ? { ...node, children: node.children.map(replaceRow) }
+        : node
+  const next = normalize(replaceRow(without))
+
+  $layoutTree.set(next)
+  persistTree()
+  markActivePreset('custom')
+  $userPlacedPanes.set(new Set([...$userPlacedPanes.get(), ...paneIds]))
 }
 
 /** A deliberate tool reveal uses one side panel, retaining every pane and shell. */
@@ -175,12 +259,17 @@ export function prepareDeveloperToolPanel(paneId: string): void {
 
   const main = findGroupOfPane(tree, 'workspace')
   const panel = toolPanel(tree)
+  // A cold-start adoption can leave two tools stacked in a nested zone (the
+  // terminal rail, or a Files/Review column) that satisfies `toolPanel` before
+  // the panel exists. Only a column that already stands in the ROOT ROW is the
+  // settled panel; anything else is gathered anew.
+  const settled = panel && Boolean(rootRow()?.children.includes(panel))
 
   if (!main) {
     return
   }
 
-  if (panel) {
+  if (panel && settled) {
     if (!panel.panes.includes(OVERVIEW_PANE_ID) && findGroupOfPane(tree, OVERVIEW_PANE_ID)) {
       moveTreePane(OVERVIEW_PANE_ID, { groupId: panel.id, pos: 'center' })
     }
@@ -192,8 +281,13 @@ export function prepareDeveloperToolPanel(paneId: string): void {
     return
   }
 
-  const panes = [...new Set([OVERVIEW_PANE_ID, ...TOOLS, paneId])].filter(id => findGroupOfPane(tree, id))
-  moveTreePanes(panes, { groupId: main.id, pos: 'right' }, paneId)
+  const panes = [...new Set([...(panel?.panes ?? []), OVERVIEW_PANE_ID, ...TOOLS, paneId])].filter(id =>
+    findGroupOfPane(tree, id)
+  )
+  // Split the ROW holding the chat, never the group's own column: Basic/Focus
+  // nest `workspace` in a column, where a group-relative move would park the
+  // panel inside the chat's column split.
+  dockPanesInRootPanel(panes, paneId)
 }
 
 /** Hide the panel's tools, not a shell or a tab that would expose a sibling tool. Only the built-in

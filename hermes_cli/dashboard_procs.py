@@ -741,7 +741,7 @@ def _snapshot_windows_respawn(pids: list[int], pid_cmdline: dict[int, list[str]]
     for pid in pids:
         if cmdline := _windows_cmdline_for_pid(pid):
             pid_cmdline[pid] = cmdline
-            pid_home[pid] = _hermes_home_for_pid(pid)
+            pid_home[pid] = _hermes_home_for_pid(pid, argv_reader=lambda _pid, argv=cmdline: argv)
 
 
 def _windows_not_relaunched(candidates: list[tuple[int, list[str], str | None]],

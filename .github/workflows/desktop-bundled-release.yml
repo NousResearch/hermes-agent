@@ -1557,8 +1557,8 @@ jobs:
         if: matrix.target.label == 'linux-arm64'
         shell: bash
         run: |
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends git ca-certificates
+          apt-get update -qq -o Acquire::Retries=5
+          apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends git ca-certificates
 
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -1572,14 +1572,18 @@ jobs:
       # and cua-driver (X11, xkbcommon) while staging the payload. Preparation's
       # native probe starts the downloaded Electron, which loads GTK, NSS, GBM
       # and ALSA even as node; 24.04 renamed ALSA's package libasound2t64.
+      # Warm-cache runs take 0.4-4.3 min; x64 rebuilds its userland image on a cold cache, which
+      # took ~10 min. A stalled mirror fails here instead of holding the job to its 240-minute
+      # timeout. apt's own default is 3 retries; 5 rides out a longer mirror blip.
       - name: Install the build userland
+        timeout-minutes: 25
         shell: bash scripts/ci/linux_bundle_shell.sh setup {0}
         env:
           BOOTSTRAP_PYTHON: ${{ matrix.target.python }}
           ALSA_PACKAGE: ${{ matrix.target.alsa }}
         run: |
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends \
+          apt-get update -qq -o Acquire::Retries=5
+          apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends \
             ca-certificates git build-essential rustc cmake file xz-utils zstd \
             libatomic1 libx11-dev libxi-dev libxkbcommon0 \
             libgtk-3-0 libnss3 libgbm1 "$ALSA_PACKAGE" "$BOOTSTRAP_PYTHON"
@@ -2048,7 +2052,10 @@ jobs:
           # No Electron/native postinstalls: only the builder's SDK downloader.
           command: pnpm install --frozen-lockfile --filter "{./apps/desktop}..." --ignore-scripts
 
+      # 1.1-2.5 min since the ranged parallel fetch (6ff9f2707a); a slow runner crawling through
+      # the 8.9 GB used to hold the job to its 45-minute timeout before anyone could rerun it.
       - name: Retrieve Windows packages from R2
+        timeout-minutes: 15
         shell: bash
         env:
           RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}

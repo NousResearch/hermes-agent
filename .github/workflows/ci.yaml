@@ -96,9 +96,14 @@ jobs:
       e2e_desktop_update: ${{ steps.gate-lanes.outputs.e2e_desktop_update }}
       event_name: ${{ github.event_name }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      # Upstream checkout, not Blacksmith's: Blacksmith's post step refreshes its git mirror
+      # (ls-remote of ~3,800 refs, then a repack), 1-38 s with a 9 s mean, and this job sits
+      # in front of every lane. A depth-1 blobless sparse fetch of four paths gains nothing
+      # from the mirror.
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ inputs.commit }}
+          persist-credentials: false
           sparse-checkout: |
             .github/actions/detect-changes
             scripts/ci/classify_changes.py
@@ -377,9 +382,15 @@ jobs:
     outputs:
       needs-json: ${{ steps.evaluate.outputs.needs-json }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      # Upstream sparse checkout of the gate's scripts, for the same reason as detect's: the
+      # Blacksmith checkout's post step (1-49 s, 9 s mean) ran last and held this check open.
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci/
+          sparse-checkout-cone-mode: false
       - name: Evaluate job results
         id: evaluate
         # Shared with the stable orchestrator (scripts/ci/required_results.py

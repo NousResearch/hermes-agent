@@ -305,7 +305,7 @@ export const zhHantSettings = {
     modeOptions: {
       light: { label: '明亮', description: '明亮的桌面介面' },
       dark: { label: '深色', description: '降低眩光的工作區' },
-      system: { label: '跟隨系統', description: '跟隨作業系統外觀' }
+      system: { label: '自動', description: '跟隨作業系統外觀' }
     },
     appearance: {
       redesign: {
@@ -1073,7 +1073,10 @@ export const zhHantSettings = {
         noLan: '這台電腦沒有其他裝置可以連到的網路位址。',
         modePublic: '我自己的網址',
         modePublicDetail: port =>
-          `你已有的 HTTPS 網址（例如 Tailscale Serve 或通道），並轉送到 http://127.0.0.1:${port}。`
+          `你已有的 HTTPS 網址（例如 Tailscale Serve 或通道），並轉送到 http://127.0.0.1:${port}。`,
+        multiAccount: providers =>
+          `透過 ${providers} 登入可能允許多個帳戶進入。每個登入的人都以你的身分操作，使用相同的聊天、記憶、代理和終端機。請為每個人提供獨立的設定檔或 Hermes 執行個體。`,
+        multiAccountDocs: '每個 Hermes 只有一個擁有者'
       }
     },
     keys: {

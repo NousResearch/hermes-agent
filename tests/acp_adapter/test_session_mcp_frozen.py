@@ -13,7 +13,7 @@ from tests.acp_adapter.test_session_mcp_policy import owner, policy
 def test_editor_manifest_stays_frozen_across_live_refresh(server_spec, tmp_path):
     from tools.registry import registry
     from tools.mcp.client import _servers
-    from tools.mcp.loop import _run_on_mcp_loop
+    from tools.mcp.runtime import _run_on_mcp_loop
     authority = owner()
     p = policy(authority, 'freeze', server_spec, tmp_path)
     with policy_scope(p, authority=authority):

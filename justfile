@@ -57,10 +57,11 @@ fix:
 check-js:
     pnpm -r check
 
-# Run every JS workspace check in parallel, as CI does (.github/scripts/run-workspace-checks.mjs)
+# Run every JS workspace check in parallel, as CI does (`--shard 1/2`: CI's first shard; `--list`)
 [group('check')]
-check-js-ci:
-    node .github/scripts/run-workspace-checks.mjs
+[positional-arguments]
+check-js-ci *args:
+    node .github/scripts/run-workspace-checks.mjs "$@"
 
 # Fail when the committed icons differ from the generator's output (scripts/ci/check_icons.sh)
 [group('check')]

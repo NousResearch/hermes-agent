@@ -10,7 +10,7 @@ import pytest
 
 from tools.mcp.client import MCPServerTask, _MCP_AVAILABLE
 from tools.mcp.errors import _format_connect_error
-from tools.mcp.common import _prepend_path
+from tools.mcp.state import _prepend_path
 from tools.mcp.config import _first_user_which_hit, _resolve_stdio_command
 from tools.mcp.config import _which_with_config_pathext
 

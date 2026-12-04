@@ -25,6 +25,7 @@ import ipaddress
 import os
 import shutil
 import socket
+import socketserver
 import sqlite3
 import sys
 import tempfile
@@ -1235,10 +1236,25 @@ def pytest_unconfigure(config):
     _remove_relocated_basetemp(config)
 
 
+def _stop_in_process_servers_fast():
+    """Make ``serve_forever()`` poll every 50 ms instead of 0.5 s in the test process.
+
+    ``BaseServer.shutdown()`` blocks until ``serve_forever`` next checks its stop flag, and the
+    stdlib default checks every 0.5 s, so each fake HTTP server a test tears down idled up to
+    half a second (~440 test files, ~550-600 s summed per CI run). 50 ms keeps nearly all of
+    that saving with a fifth of the 10 ms poll's wakeups per idle server thread. Explicit
+    ``poll_interval=`` arguments still win; product servers in this process that rely on the
+    default (the a2a adapter) stop faster too. Forked children inherit 50 ms; a fresh
+    interpreter keeps 0.5 s unless it runs this hook (``python -c`` helpers don't).
+    """
+    socketserver.BaseServer.serve_forever.__defaults__ = (0.05,)
+
+
 @pytest.hookimpl(trylast=True)  # after _pytest.tmpdir has built config._tmp_path_factory
 def pytest_configure(config):
     """Register markers used by hermetic conftest."""
     _relocate_basetemp_outside_operator_home(config)
+    _stop_in_process_servers_fast()
     config.addinivalue_line(
         "markers",
         f"{_LIVE_SYSTEM_GUARD_BYPASS_MARK}: bypass the live-system guard "

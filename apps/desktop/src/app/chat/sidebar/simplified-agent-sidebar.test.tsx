@@ -40,6 +40,7 @@ import {
   requestSessionSearchFocus,
   setSidebarOpen
 } from '@/store/layout'
+import { $portalCarriedSessions, carryPortalSession } from '@/store/portal-projects-carried'
 import type * as ProfileModule from '@/store/profile'
 import {
   $activeGatewayProfile,
@@ -63,6 +64,7 @@ import {
   $sessionsLoadError,
   $sessionsLoading
 } from '@/store/session'
+import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { $sessionTiles } from '@/store/session-states'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { setPortalPreferred } from '@/store/shell-variant'
@@ -172,6 +174,7 @@ describe('Portal sidebar', () => {
     $treeDragging.set(null)
     $sessionListPinDragging.set(false)
     $worktreeDialog.set(null)
+    $portalCarriedSessions.set({})
     $sidebarPinsOpen.set(true)
     $sidebarRecentsOpen.set(true)
     $sidebarShowArchived.set(false)
@@ -208,6 +211,52 @@ describe('Portal sidebar', () => {
     $pendingBotOpen.set(null)
     $fleetRoster.set(null)
   })
+  // A chat older than the loaded window, moved out of its project in this window, has no loaded row.
+  it('lists an older chat moved out of its project under its agent until it is archived', () => {
+    const older = makeSessionInfo({
+      id: 'moved-older',
+      last_active: 1,
+      profile: 'default',
+      started_at: 1,
+      title: 'Older moved chat'
+    })
+
+    carryPortalSession({ connectionId: null, profile: 'default' }, 'moved-older', '', {
+      hydrated: older,
+      loaded: false
+    })
+    // A carried copy never shadows the chat's loaded row.
+    const stale = makeSessionInfo({ id: 'regular', profile: 'default', title: 'Stale carried copy' })
+    carryPortalSession({ connectionId: null, profile: 'default' }, 'regular', '', { hydrated: stale, loaded: false })
+    mount()
+
+    expect(screen.getByText('Older moved chat')).toBeTruthy()
+    expect(screen.getByText('Regular chat')).toBeTruthy()
+    expect(screen.queryByText('Stale carried copy')).toBeNull()
+
+    act(() => tombstoneSessions(['moved-older']))
+    expect(screen.queryByText('Older moved chat')).toBeNull()
+    untombstoneSessions(['moved-older'])
+  })
+
+  it('does not list a carried chat of this machine under a remote one', () => {
+    $apiRequestScope.set({ connectionId: 'remote-b', profile: 'default' })
+
+    const older = makeSessionInfo({
+      id: 'moved-here',
+      last_active: 1,
+      profile: 'default',
+      started_at: 1,
+      title: 'Carried local chat'
+    })
+
+    carryPortalSession({ connectionId: null, profile: 'default' }, 'moved-here', '', { hydrated: older, loaded: false })
+    mount()
+
+    expect(screen.getByText('Regular chat')).toBeTruthy()
+    expect(screen.queryByText('Carried local chat')).toBeNull()
+  })
+
   it('mounts the one Worktree dialog, so ⌘⇧B and the git row open it in the redesign', async () => {
     mount()
     expect(screen.queryByRole('dialog')).toBeNull()

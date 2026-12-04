@@ -13,7 +13,7 @@ import pytest
 
 @pytest.fixture
 def mcp_loop():
-    from tools.mcp import loop as _mcp_loop
+    from tools.mcp import runtime as _mcp_loop
 
     _mcp_loop._ensure_mcp_loop()
     yield _mcp_loop
@@ -96,7 +96,7 @@ def test_concurrent_scopes_do_not_interfere(tmp_path, monkeypatch, mcp_loop):
 
 
 def test_dashboard_oauth_flow_propagates_to_mcp_loop(mcp_loop):
-    from tools.mcp.dashboard_oauth import dashboard_oauth_flow, get_dashboard_oauth_flow
+    from tools.mcp.auth.flows import dashboard_oauth_flow, get_dashboard_oauth_flow
 
     async def read_flow():
         return get_dashboard_oauth_flow()

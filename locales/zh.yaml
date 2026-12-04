@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ 本会话 YOLO 模式 **已关闭** — 危险命令将需要批准。"
     enabled: "⚡ 本会话 YOLO 模式 **已开启** — 所有命令自动批准。请谨慎使用。"
+    admin_only: "只有网关管理员可以开启 YOLO 模式。"
+    shared_refused: "不能在共享聊天或话题中开启 YOLO 模式——其他成员也会继承它。请使用私信。"
   shared:
     fallback_model_suffix: " — 备用，原为 `{primary}`"
     session_db_unavailable: "会话数据库不可用。"

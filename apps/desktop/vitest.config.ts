@@ -37,7 +37,7 @@ const reactUi: TestProjectConfiguration = {
     isolate: false,
     sequence: { shuffle: true },
     // Keep padding regressions observable instead of mocking the stylesheet away.
-    css: { include: [/status-stack\.css$/] },
+    css: { include: [/status-stack\.css$/, /one-dark\.css(?:\?|$)/] },
     setupFiles: ['./vitest.setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
     exclude: UI_NODE_FILES,

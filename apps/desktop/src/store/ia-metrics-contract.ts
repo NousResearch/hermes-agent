@@ -57,7 +57,7 @@ export const IA_ACTIONS = {
   // composer's link beside it), the chat sidebar's Create an Account card, or the screen a failed sign
   // in comes back to.
   sign_up: ['splash', 'tray', 'chat', 'sidebar', 'recovery'],
-  // "Make it yours" in the first-time splash: a light / dark pick, or one of the eight colours.
+  // "Make it yours" in the first-time splash: a light / dark pick, or one of the nine colours.
   theme_pick: [
     'mode_light',
     'mode_dark',
@@ -68,7 +68,8 @@ export const IA_ACTIONS = {
     'color_pink',
     'color_red',
     'color_yellow',
-    'color_cyan'
+    'color_cyan',
+    'color_atom'
   ],
   // The check-in on a newcomer's landing ("How's Hermes going so far?"): the answer, Dismiss, its
   // return from the tray, and which suggestion was taken.

@@ -52,7 +52,7 @@ export function TerminalRail() {
     <div
       className={cn(
         'group/rail relative z-40 flex shrink-0 items-center border-(--ui-stroke-quaternary) bg-(--ui-terminal-surface-background)',
-        redesigned ? 'h-10 w-full gap-1 border-b px-2.5' : 'h-full w-9 flex-col border-l'
+        redesigned ? 'h-10 w-full gap-1 border-b px-2.5' : 'h-full w-9 flex-col border-l self-stretch'
       )}
       // The rail sits at the pane's outer edge, under the collapsed sidebars'
       // hover-reveal triggers; mark it so those triggers go pointer-transparent
@@ -65,7 +65,7 @@ export function TerminalRail() {
         aria-orientation={redesigned ? 'horizontal' : 'vertical'}
         className={cn(
           'flex min-h-0 min-w-0 flex-1 items-center gap-0.5 self-stretch overscroll-contain py-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-          redesigned ? 'overflow-x-auto overflow-y-hidden' : 'flex-col overflow-y-auto overflow-x-hidden'
+          redesigned ? 'overflow-x-auto overflow-y-hidden' : 'flex-col overflow-y-auto overflow-x-hidden gap-1.5 py-1.5'
         )}
         role="tablist"
       >
@@ -126,8 +126,8 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
       <ContextMenuTrigger asChild>
         <li
           className={cn(
-            'relative flex justify-center [-webkit-app-region:no-drag]',
-            horizontal ? 'shrink-0' : 'w-full'
+            'relative flex justify-center shrink-0 [-webkit-app-region:no-drag]',
+            !horizontal && 'w-full'
           )}
         >
           {/* The vertical rail marks its active tab with an edge bar; the redesign's

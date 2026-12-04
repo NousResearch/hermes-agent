@@ -18,7 +18,7 @@ import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 
 const PACKAGED_MAIN_MODULE = 'dist/electron-main.mjs'
-const PACKAGED_CHUNKS_PREFIX = 'dist/electron-chunks/'
+const PACKAGED_CHUNK_PREFIX = 'dist/electron-chunk-'
 const READY_TOKENS = ['HERMES_BACKEND_READY', 'HERMES_DASHBOARD_READY']
 // The esbuild-bundled regex source for the dual-token readiness matcher. The
 // bundle keeps the source literal verbatim, so the packaged text contains the
@@ -65,11 +65,9 @@ function extractPackagedMainSource(asarPath, options = {}) {
   const unpackedPath = unpackedPathForAsar(asarPath)
   if (fs.existsSync(unpackedPath)) {
     const parts = [fs.readFileSync(unpackedPath, 'utf8')]
-    const chunksDir = path.join(`${asarPath}.unpacked`, PACKAGED_CHUNKS_PREFIX)
-    if (fs.existsSync(chunksDir)) {
-      for (const name of fs.readdirSync(chunksDir).filter(f => f.endsWith('.mjs')).sort()) {
-        parts.push(fs.readFileSync(path.join(chunksDir, name), 'utf8'))
-      }
+    const distDir = path.dirname(unpackedPath)
+    for (const name of fs.readdirSync(distDir).filter(f => f.startsWith('electron-chunk-') && f.endsWith('.mjs')).sort()) {
+      parts.push(fs.readFileSync(path.join(distDir, name), 'utf8'))
     }
     return parts.join('\n')
   }
@@ -97,7 +95,7 @@ function extractPackagedMainSource(asarPath, options = {}) {
     const chunkEntries = asarModule
       .listPackage(asarPath)
       .map(entry => entry.replace(/\\/g, '/').replace(/^\/+/, ''))
-      .filter(entry => entry.startsWith(PACKAGED_CHUNKS_PREFIX) && entry.endsWith('.mjs'))
+      .filter(entry => entry.startsWith(PACKAGED_CHUNK_PREFIX) && entry.endsWith('.mjs'))
       .sort()
     if (chunkEntries.length > 0) {
       return [source, ...chunkEntries.map(readEntry)].join('\n')

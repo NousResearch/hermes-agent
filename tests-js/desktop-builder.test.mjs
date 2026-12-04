@@ -332,11 +332,8 @@ test('a desktop build that another build restamps mid-compile still publishes, a
 
 function readBakedMainBundle(outDir) {
   const parts = [readFileSync(join(outDir, 'electron-main.mjs'), 'utf8')]
-  const chunksDir = join(outDir, 'electron-chunks')
-  if (existsSync(chunksDir)) {
-    for (const name of readdirSync(chunksDir).filter(f => f.endsWith('.mjs')).sort()) {
-      parts.push(readFileSync(join(chunksDir, name), 'utf8'))
-    }
+  for (const name of readdirSync(outDir).filter(f => f.startsWith('electron-chunk-') && f.endsWith('.mjs')).sort()) {
+    parts.push(readFileSync(join(outDir, name), 'utf8'))
   }
   return parts.join('\n')
 }

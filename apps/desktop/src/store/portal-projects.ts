@@ -655,7 +655,7 @@ export function mergePortalProjectView(params: {
     removedIds,
     searching
   } = params
-  if (!project.backend || searching) {
+  if (searching || (!project.backend && !backendEntry?.sessions)) {
     return {
       count: loadedProjectSessions.length,
       failed: false,

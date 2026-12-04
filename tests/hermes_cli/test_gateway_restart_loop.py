@@ -224,11 +224,10 @@ class TestGatewayLifecyclePattern:
         # #92372 Branch D: `p?kill` without a leading \b matched the "kill"
         # tail of "skill".
         "hermes skill view gateway-notes && echo hermes gateway docs",
-        # #163927 Branch D: `-` and `.` are non-word characters, so a bare \b
-        # matched the "kill" inside `timeout --kill-after=3s` (the grace period
-        # of timeout's own child) and inside a Python member call.
+        # #163927 Branch D: `-` is a non-word character, so a bare \b matched
+        # the "kill" inside `timeout --kill-after=3s` (the grace period of
+        # timeout's own child).
         "timeout --kill-after=3s 10s true example/hermes/tests/gateway/sample.txt",
-        'python -c "p.kill()" --root /opt/hermes/gateway',
         # #77173/#77536: a file path with embedded spaces containing the
         # lifecycle words must not match — `hermes` is a path component
         # there, not a command.
@@ -257,6 +256,9 @@ class TestGatewayLifecyclePattern:
         'timeout --kill-after=3s 10s pkill -f "hermes gateway"',
         "timeout -k 5s 30s kill $(cat /opt/hermes/gateway.pid)",
         "/usr/bin/pkill -f hermes gateway",
+        # A killer after a dot is still a killer (os.kill reads the gateway pidfile):
+        # only the option fragment is exempt.
+        'python -c "import os; os.kill(int(open(\'/opt/hermes/gateway.pid\').read()), 9)"',
     ])
     def test_option_kill_fragment_fix_still_blocks_real_killers(self, text):
         # #163927: the command-word anchor must not weaken a real killer that

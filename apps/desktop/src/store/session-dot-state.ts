@@ -50,14 +50,7 @@ export const $delegatingSessionIds = computed(
 )
 
 export type SessionDotState =
-  | 'background'
-  | 'delegating'
-  | 'draft'
-  | 'idle'
-  | 'needs-input'
-  | 'stalled'
-  | 'unread'
-  | 'working'
+  'background' | 'delegating' | 'draft' | 'idle' | 'needs-input' | 'stalled' | 'unread' | 'working'
 
 /** The sidebar row's arc. A quiet turn is still authoritatively running, so
  *  `stalled` keeps it; so do `background` and `delegating`, because a turn that ended on

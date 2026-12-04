@@ -90,7 +90,11 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
                       {schedule && <span className="routines-row-schedule">{schedule}</span>}
                     </span>
                     <span className="routines-row-meta">
-                      {showChip ? <StatusChip status={status} /> : <span className="sr-only">{copy.status[status]}</span>}
+                      {showChip ? (
+                        <StatusChip status={status} />
+                      ) : (
+                        <span className="sr-only">{copy.status[status]}</span>
+                      )}
                       <AgentTag label={agentLabel(job.profile ?? '')} />
                       <Codicon aria-hidden className="routines-row-chevron" name="chevron-right" />
                     </span>

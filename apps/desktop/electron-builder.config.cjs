@@ -259,6 +259,7 @@ module.exports = {
     // (RELAUNCH_WAITER_SCRIPT in electron/updater/relaunch-waiter.ts).
     extraResources: [
       { from: 'scripts/update-relaunch-waiter.ps1', to: 'update-relaunch-waiter.ps1' },
+      { from: 'scripts/stage-msix-update.ps1', to: 'stage-msix-update.ps1' },
       ...(autoUpdateFeed ? [{ from: 'build/Update.appinstaller', to: 'Update.appinstaller' }] : [])
     ],
     ...windowsSigning()
@@ -371,6 +372,7 @@ function isMachO(file) {
   return MACHO_MAGICS.has(buf.readUInt32BE(0))
 }
 
+/** @returns {Pick<import("app-builder-lib").WindowsConfiguration, 'sign'>} */
 function windowsSigning() {
   if (!process.env.AZURE_SIGN_ENDPOINT || !process.env.AZURE_CLIENT_ID) {
     return {}

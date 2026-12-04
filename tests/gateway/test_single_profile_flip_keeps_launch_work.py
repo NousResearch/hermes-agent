@@ -105,7 +105,7 @@ async def test_default_turn_after_the_flip_keeps_env_injected_credentials(standa
 async def test_default_profiles_mcp_connections_survive_the_flip(standalone_host):
     from tools.mcp import client as core
     from tools.mcp.handlers import _make_check_fn
-    from tools.mcp.scope import _server_key
+    from tools.mcp.state import _server_key
     runner, home = standalone_host
     key = _server_key("github")                      # single-profile discovery keys by bare name
     core._servers[key] = types.SimpleNamespace(session=object(), _is_recycled_stdio=lambda: False)
@@ -258,7 +258,7 @@ async def test_default_profiles_mcp_server_is_still_owned_after_the_flip(standal
     /reload-mcp (both select by owner) stop it, and its tools leave the registry."""
     from tools.mcp import client as core
     from tools.mcp.discovery import _adopt_server, get_mcp_status
-    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     from tools.mcp.registration import _register_server_tools
     from tools.registry import registry
     from gateway.run import _profile_runtime_scope
@@ -285,7 +285,7 @@ async def test_default_profiles_mcp_server_is_still_owned_after_the_flip(standal
             scope = _mcp_registry_scope()
             assert get_mcp_status({"github": cfg})[0]["status"] == "connected"
             assert registry.get_entry("mcp__github__t") is not None
-            from tools.mcp import loop
+            from tools.mcp import runtime as loop
             loop._ensure_mcp_loop()
             try:
                 shutdown_mcp_servers(scope=scope)   # /reload-mcp's teardown for this profile

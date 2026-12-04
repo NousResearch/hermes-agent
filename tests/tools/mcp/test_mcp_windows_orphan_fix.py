@@ -46,8 +46,8 @@ def _run_stdio_with_mocks(os_name: str, attach_mock) -> None:
         patch("tools.mcp.client.stdio_client", return_value=(mock_stdio_cm := MagicMock())),
         patch("tools.mcp.client.ClientSession", return_value=(mock_session_cm := MagicMock())),
         patch("tools.mcp.client._preflight_stdio_command", fake_preflight),
-        patch("tools.mcp.lifecycle._snapshot_child_pids", return_value=set()),
-        patch("tools.mcp.lifecycle._kill_orphaned_mcp_children"),
+        patch("tools.mcp.runtime._snapshot_child_pids", return_value=set()),
+        patch("tools.mcp.runtime._kill_orphaned_mcp_children"),
         patch("tools.mcp.config._write_stderr_log_header"),
     ):
         mock_stdio_cm.__aenter__ = AsyncMock(return_value=(object(), object()))
@@ -88,7 +88,7 @@ class TestWindowsTreeKillHelpers:
     """Best-effort contract of the tree-kill helpers (Win32 paths can't run here)."""
 
     def test_tree_kill_swallows_missing_process(self):
-        from tools.mcp import lifecycle
+        from tools.mcp import runtime as lifecycle
 
         # Must not raise for a PID that raced away. (_kill_windows_process_tree carries no
         # os.name gate itself — the gate lives at the _signal_mcp_process call site — so this
@@ -96,7 +96,7 @@ class TestWindowsTreeKillHelpers:
         lifecycle._kill_windows_process_tree(999999999, 15)
 
     def test_tree_kill_terminates_descendants(self, monkeypatch):
-        from tools.mcp import lifecycle
+        from tools.mcp import runtime as lifecycle
 
         terminated = []
         killed = []

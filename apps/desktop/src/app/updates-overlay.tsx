@@ -300,6 +300,20 @@ export function UpdatesOverlay() {
   )
 }
 
+function idleInstallLabel(
+  rollbackTag: null | string,
+  readyToRestart: boolean,
+  rollbackAction: (tag: string) => string,
+  restartToUpdate: string,
+  updateNow: string
+): string {
+  if (rollbackTag) {
+    return rollbackAction(rollbackTag)
+  }
+
+  return readyToRestart ? restartToUpdate : updateNow
+}
+
 function IdleView({
   behind,
   checking,
@@ -452,6 +466,7 @@ function IdleView({
       })
 
   const handleCopyFullLog = () => formatFullChangelogText(commits, behind, status.branch)
+  const readyToRestart = target === 'client' && Boolean(status.preparedVersion)
 
   if (portal) {
     return (
@@ -461,6 +476,7 @@ function IdleView({
         notes={notes}
         onInstall={onInstall}
         onLater={onLater}
+        readyToRestart={readyToRestart}
         rollbackTag={rollbackTag}
         title={title}
       />
@@ -485,7 +501,7 @@ function IdleView({
 
       <div className="grid gap-2">
         <Button className="font-semibold" onClick={onInstall} size="lg">
-          {rollbackTag ? channelCopy.rollbackAction(rollbackTag) : u.updateNow}
+          {idleInstallLabel(rollbackTag, readyToRestart, channelCopy.rollbackAction, u.restartToUpdate, u.updateNow)}
         </Button>
         <Button className="font-medium" onClick={onLater} type="button" variant="text">
           {u.maybeLater}

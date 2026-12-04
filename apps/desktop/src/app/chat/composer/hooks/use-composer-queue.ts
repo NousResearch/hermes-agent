@@ -789,7 +789,7 @@ export function useComposerQueue({
   // is a switch too, and must not carry that chat's queue along (#139190).
   const runtimeKeyed = !queueSessionKey && activeQueueSessionKey === sessionId
   const prevRuntimeKeyedRef = useRef(runtimeKeyed)
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const prev = prevQueueKeyRef.current
     const prevRuntimeKeyed = prevRuntimeKeyedRef.current

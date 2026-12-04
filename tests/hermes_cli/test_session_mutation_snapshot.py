@@ -21,7 +21,10 @@ async def test_snapshot_reports_real_counters_and_absent_import_anchor(tmp_path,
     app.include_router(manage_router)
     store = storage_handle(tmp_path)
     seed_session(store, 'snapshot-session', 'cli')
+    seed_session(store, 'detached-session', 'cli')
     raw_holder(store)._execute_write(lambda c: c.execute('UPDATE sessions SET runtime_revision=7, runtime_generation=3'))
+    raw_holder(store)._execute_write(lambda c: c.executemany('UPDATE sessions SET project_id=? WHERE id=?',
+                                                             [('proj-a', 'snapshot-session'), ('', 'detached-session')]))
     app.state.session_authority = SessionAuthority(SimpleNamespace(_draining=False),
         profile_id=str(tmp_path), instance_id='snapshot-owner',
         epoch=store.runtime.begin_epoch(instance_id='snapshot-owner'), persistence=store)
@@ -32,7 +35,10 @@ async def test_snapshot_reports_real_counters_and_absent_import_anchor(tmp_path,
         result = await client.get(path)
         assert result.status_code == 200, result.text
         assert result.json() == {'session_id': 'snapshot-session', 'exists': True,
-            'runtime_revision': 7, 'runtime_generation': 3}
+            'runtime_revision': 7, 'runtime_generation': 3, 'project_id': 'proj-a'}
+        # An explicit detach ("") is membership the backend owns; it must not read as folder-infer (null).
+        detached = await client.get('/api/sessions/detached-session/mutation-snapshot')
+        assert detached.json()['project_id'] == ''
         absent = await client.get('/api/sessions/new-import/mutation-snapshot')
         assert absent.json() == {'session_id': 'new-import', 'exists': False,
-            'runtime_revision': 0, 'runtime_generation': None}
+            'runtime_revision': 0, 'runtime_generation': None, 'project_id': None}

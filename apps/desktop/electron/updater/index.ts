@@ -45,11 +45,19 @@ export function resolveUpdaterMechanism(facts: MechanismFacts): UpdaterMechanism
   return facts.platform === 'win32' ? 'windows-handoff' : 'posix-handoff'
 }
 
+export type PrestageState = 'idle' | 'staging' | 'ready' | 'failed'
+
 /** The status shape main.ts already sends over `hermes:updates:check`. */
 export interface UpdaterStatusWire {
   supported: boolean
   mechanism?: UpdaterMechanism
   updateAvailable?: boolean
+  /** Version already downloaded/staged in the background and ready for immediate restart. */
+  preparedVersion?: string
+  /** Current background pre-stage lifecycle state for packaged updates. */
+  prestageStatus?: PrestageState
+  /** True when the active strategy supports background pre-download/pre-stage. */
+  prestageSupported?: boolean
   branch?: string
   currentBranch?: string
   reason?: string
@@ -88,6 +96,11 @@ export interface UpdaterApplyResultWire {
 
 export interface UpdaterStrategy {
   readonly mechanism: UpdaterMechanism
+  readonly canPrestage?: boolean
   check(opts?: { force?: boolean }): Promise<UpdaterStatusWire>
   apply(): Promise<UpdaterApplyResultWire>
+  /** Download and stage an available update quietly while the app keeps running. */
+  prepare?(): Promise<{ version: string } | null>
+  /** Version currently staged in memory/cache and ready for immediate restart, if any. */
+  preparedVersion?(): string | undefined
 }

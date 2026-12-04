@@ -8,7 +8,7 @@ test-only dependencies must not enter PM facts or anything that ships.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from pm.environments import install_state_dir
@@ -31,13 +31,15 @@ def testenv_root(project_root: Path) -> Path:
     return install_state_dir(project_root) / NAME
 
 
-def ensure_testenv(project_root: Path, extras: Sequence[str] | None = None) -> Path:
+def ensure_testenv(
+    project_root: Path, extras: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
+) -> Path:
     """Build the test environment unless its locked inputs are unchanged; return its python."""
     from pm import ensure_project_environment
 
     chosen = sorted(set(DEFAULT_TEST_EXTRAS if extras is None else extras))
     return ensure_project_environment(NAME, project_root, extras=chosen, groups=GROUPS,
-                                      root=testenv_root(project_root), explicit=True)
+                                      root=testenv_root(project_root), env=env, explicit=True)
 
 
 def testenv_python(project_root: Path) -> Path | None:

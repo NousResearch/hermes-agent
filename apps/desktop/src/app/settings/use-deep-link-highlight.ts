@@ -17,6 +17,7 @@ interface DeepLinkHighlightOptions {
 // try/catch never changes the hook count between renders (rules-of-hooks safe).
 function useOptionalSearchParams(): ReturnType<typeof useSearchParams> {
   try {
+    // oxlint-disable-next-line react-hooks/rules-of-hooks
     return useSearchParams()
   } catch {
     return [new URLSearchParams(), () => undefined]

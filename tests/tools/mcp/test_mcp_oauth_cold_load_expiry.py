@@ -51,7 +51,7 @@ class TestSetTokensAbsoluteExpiry:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         from mcp.shared.auth import OAuthToken
 
-        from tools.mcp.oauth import HermesTokenStorage
+        from tools.mcp.auth import HermesTokenStorage
 
         storage = HermesTokenStorage("srv")
         before = time.time()
@@ -84,7 +84,7 @@ class TestSetTokensAbsoluteExpiry:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         from mcp.shared.auth import OAuthToken
 
-        from tools.mcp.oauth import HermesTokenStorage
+        from tools.mcp.auth import HermesTokenStorage
 
         storage = HermesTokenStorage("srv")
         asyncio.run(
@@ -110,7 +110,7 @@ class TestGetTokensReconstructsExpiresIn:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         from mcp.shared.auth import OAuthToken
 
-        from tools.mcp.oauth import HermesTokenStorage
+        from tools.mcp.auth import HermesTokenStorage
 
         storage = HermesTokenStorage("srv")
         asyncio.run(
@@ -138,7 +138,7 @@ class TestGetTokensReconstructsExpiresIn:
     ):
         """An already-expired token reloaded from disk must report expires_in=0."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        from tools.mcp.oauth import HermesTokenStorage, _get_token_dir
+        from tools.mcp.auth import HermesTokenStorage, _get_token_dir
 
         token_dir = _get_token_dir()
         token_dir.mkdir(parents=True, exist_ok=True)
@@ -163,6 +163,23 @@ class TestGetTokensReconstructsExpiresIn:
             "is_token_valid() returns False and preemptive refresh fires."
         )
 
+    @pytest.mark.parametrize("corrupt", ['"soon"', "{}", "[]", "NaN", "Infinity", "1e400", "true"])
+    def test_get_tokens_reads_a_corrupt_expires_at_as_expired(self, tmp_path, monkeypatch, corrupt):
+        """#118714: a corrupt stamp loads as an expired token (refresh fires) instead of crashing auth init."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        from tools.mcp.auth import HermesTokenStorage, _get_token_dir
+
+        token_dir = _get_token_dir()
+        token_dir.mkdir(parents=True, exist_ok=True)
+        (token_dir / "srv.json").write_text(
+            '{"access_token": "a", "token_type": "Bearer", "expires_in": 3600, '
+            f'"refresh_token": "r", "expires_at": {corrupt}}}'
+        )
+
+        reloaded = asyncio.run(HermesTokenStorage("srv").get_tokens())
+        assert reloaded is not None and reloaded.refresh_token == "r"
+        assert reloaded.expires_in == 0
+
     def test_get_tokens_legacy_file_without_expires_at_is_loadable(
         self, tmp_path, monkeypatch
     ):
@@ -175,7 +192,7 @@ class TestGetTokensReconstructsExpiresIn:
         legacy-format file (mtime = now) keeps most of its TTL.
         """
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        from tools.mcp.oauth import HermesTokenStorage, _get_token_dir
+        from tools.mcp.auth import HermesTokenStorage, _get_token_dir
 
         token_dir = _get_token_dir()
         token_dir.mkdir(parents=True, exist_ok=True)
@@ -223,8 +240,8 @@ async def test_initialize_seeds_token_expiry_time_from_stored_tokens(
     from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
     from pydantic import AnyUrl
 
-    from tools.mcp.oauth import HermesTokenStorage
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth import HermesTokenStorage
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None
     reset_manager_for_tests()
@@ -288,8 +305,8 @@ async def test_initialize_marks_zero_ttl_cold_loaded_token_invalid(
     from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
     from pydantic import AnyUrl
 
-    from tools.mcp.oauth import HermesTokenStorage, _get_token_dir
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth import HermesTokenStorage, _get_token_dir
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None
     reset_manager_for_tests()
@@ -381,8 +398,8 @@ async def test_initialize_prefetches_oauth_metadata_when_missing(
     )
     from pydantic import AnyUrl
 
-    from tools.mcp.oauth import HermesTokenStorage
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth import HermesTokenStorage
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
 
     assert _HERMES_PROVIDER_CLS is not None
     reset_manager_for_tests()
@@ -483,5 +500,5 @@ async def test_initialize_prefetches_oauth_metadata_when_missing(
     )
     # Pre-flight discovery requests are SDK-built (no client default headers merged),
     # so they must carry the stamped User-Agent or WAF-fronted providers 403 them (#113771).
-    from tools.mcp.oauth_provider import DEFAULT_AUTH_REQUEST_USER_AGENT
+    from tools.mcp.auth.provider import DEFAULT_AUTH_REQUEST_USER_AGENT
     assert seen_user_agents and set(seen_user_agents) == {DEFAULT_AUTH_REQUEST_USER_AGENT}

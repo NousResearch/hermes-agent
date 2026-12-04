@@ -15,6 +15,8 @@ interface OverlayBreadcrumbHeaderProps {
   /** A child's own sub-page (third nav level). */
   grandchild?: OverlayNavLink
   group: OverlayNavGroup
+  /** Optional click handler for the root breadcrumb (e.g. Settings opens the sidebar menu). */
+  onRootClick?: () => void
   rootLabel: string
   trailing?: ReactNode
 }
@@ -23,19 +25,53 @@ export function OverlayBreadcrumbHeader({
   child,
   grandchild,
   group,
+  onRootClick,
   rootLabel,
   trailing
 }: OverlayBreadcrumbHeaderProps) {
-  // The redesign's page column already shows the open path (sub-pages expand under their
-  // destination), so every page keeps its H1 at the same height instead of dropping it under a
-  // trail on sub-pages only.
+  // HADESK-265 §6 (Figma 2663:16689 & 2663:16908): Settings drops its 340px list panel and shows
+  // a clickable Settings / breadcrumb that opens the sidebar's Settings popover menu.
   if (usePortalShell()) {
     return (
-      <PageHeader
-        actions={trailing}
-        data-slot="page-heading"
-        title={grandchild?.label ?? child?.label ?? group.label}
-      />
+      <>
+        <nav aria-label={rootLabel} className="portal-page-breadcrumb">
+          {onRootClick ? (
+            <button className="portal-page-breadcrumb-link" onClick={onRootClick} type="button">
+              {rootLabel}
+            </button>
+          ) : (
+            <span>{rootLabel}</span>
+          )}
+          <span aria-hidden className="portal-page-breadcrumb-sep">
+            /
+          </span>
+          {child && (
+            <>
+              <button className="portal-page-breadcrumb-link" onClick={group.onSelect} type="button">
+                {group.label}
+              </button>
+              <span aria-hidden className="portal-page-breadcrumb-sep">
+                /
+              </span>
+              {grandchild && (
+                <>
+                  <button className="portal-page-breadcrumb-link" onClick={child.onSelect} type="button">
+                    {child.label}
+                  </button>
+                  <span aria-hidden className="portal-page-breadcrumb-sep">
+                    /
+                  </span>
+                </>
+              )}
+            </>
+          )}
+        </nav>
+        <PageHeader
+          actions={trailing}
+          data-slot="page-heading"
+          title={grandchild?.label ?? child?.label ?? group.label}
+        />
+      </>
     )
   }
 

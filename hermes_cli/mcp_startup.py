@@ -198,7 +198,7 @@ def _discovery_gil_budget() -> Iterator[None]:
 def _discover_mcp_tools_without_interactive_oauth() -> None:
     """Run MCP discovery without letting OAuth read from the user's stdin."""
     try:
-        from tools.mcp.oauth import suppress_interactive_oauth
+        from tools.mcp.auth import suppress_interactive_oauth
     except Exception:
         suppress_interactive_oauth = nullcontext
 

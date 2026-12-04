@@ -147,6 +147,11 @@ function gitFor(cwd, gitBin) {
     allowEnvironment: SIMPLE_GIT_ALLOWED_ENV,
     baseDir: cwd,
     binary,
+    // Porcelain `git diff` (diffSummary, the rail's +/- counts) refreshes and
+    // rewrites the index under index.lock for stat-dirty files and ignores
+    // GIT_OPTIONAL_LOCKS; skip that write. Stat/numstat/patch output compare
+    // content, so a stat-only file still shows no change.
+    config: ['diff.autoRefreshIndex=false'],
     maxConcurrentProcesses: 4,
     trimmed: false,
     unsafe: { ...SIMPLE_GIT_ALLOWED_ENV_UNSAFE, ...(unsafeBinary ? { allowUnsafeCustomBinary: true } : {}) }

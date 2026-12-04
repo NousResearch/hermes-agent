@@ -112,6 +112,7 @@ def verify_gateway_argv(argv: list[str], home: Path, *, wrapped: bool = False) -
     ``hermes`` to the same rule. A bare unwrapped ``hermes`` keeps verifying by name, as older
     systemd/schtasks/launchd definitions persisted it (binding those is a separate change)."""
     from gateway.status import looks_like_gateway_command_line
+    from hermes_cli.gateway_windows_store import is_own_alias
 
     # The installer wraps launchd stderr with this fixed, non-shell module.
     wrapper = _launch_module(argv, legacy=not wrapped)
@@ -129,7 +130,8 @@ def verify_gateway_argv(argv: list[str], home: Path, *, wrapped: bool = False) -
         if entry is None or entry[0] != "hermes_cli.main":
             _unverified("the Python command is not this install's -m hermes_cli.main")
         args = entry[1]
-    elif executable in {"hermes", "hermes.exe"} and (not own_launcher_only or _own_store_launcher(argv[0])):
+    elif (executable in {"hermes", "hermes.exe"} and (not own_launcher_only or _own_store_launcher(argv[0]))
+          or not own_launcher_only and is_own_alias(argv[0])):  # a Store install's sign-in launcher (#154335)
         args = argv[1:]
     else:
         _unverified(f"{Path(argv[0]).name} is not this install's Python or hermes launcher")

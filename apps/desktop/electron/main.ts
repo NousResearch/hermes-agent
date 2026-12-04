@@ -109,7 +109,6 @@ import {
   resolveLinuxPasswordStore
 } from './bootstrap-platform'
 import { decideBootstrapRepair } from './bootstrap-repair-guard'
-import { runBootstrap } from './bootstrap-runner'
 import { bootstrapSnapshot } from './bootstrap-state'
 import {
   BROWSER_WINDOW_HEIGHT,
@@ -657,13 +656,10 @@ import {
   spawnUpdaterProcess,
   stagedUpdaterSupportsPrewrittenMarker
 } from './updater-process'
-import { createAppInstallerStrategy } from './updater/app-installer-client'
-import { ChannelResolver, type ChannelTarget } from './updater/channel'
-import { inspectRunningChannelApp } from './updater/channel-native'
-import { ChannelStrategy } from './updater/channel-strategy'
-import { type CheckoutStrategy, createCheckoutStrategy } from './updater/checkout'
-import { readSourceUpdate, sourceChannelName, type SourceUpdate } from './updater/checkout-source'
-import { createElectronUpdaterStrategy, type ElectronUpdaterClientDeps } from './updater/electron-updater-client'
+import type { ChannelTarget } from './updater/channel'
+import type { CheckoutStrategy } from './updater/checkout'
+import type { SourceUpdate } from './updater/checkout-source'
+import type { ElectronUpdaterClientDeps } from './updater/electron-updater-client'
 import { ExternalStrategy } from './updater/external'
 import { readUpdatesFeedBaseFromConfig, resolveFeedBaseUrl } from './updater/feed-config'
 import { UpdateOperation } from './updater/operation'
@@ -676,10 +672,8 @@ import {
 } from './updater/relaunch'
 import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
 import { preflightStateDb } from './updater/state-db-preflight'
-import { createStoreStrategy } from './updater/store-client'
 import { filenameFromUrl } from './url-filename'
 import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
-import { fetchMarketplaceThemes, searchMarketplaceThemes } from './vscode-marketplace'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
 import { guardedWatch } from './watch-storm-breaker'
 import { windowAcceleratorAction } from './window-accelerator'
@@ -3421,7 +3415,7 @@ async function checkUpdates(opts: { force?: boolean } = {}): Promise<UpdaterStat
     }
   }
 
-  return resolveCheckoutUpdateStrategy().check(opts)
+  return (await resolveCheckoutUpdateStrategy()).check(opts)
 }
 
 let updateInFlight = false
@@ -3448,120 +3442,87 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
     return null
   }
 
+  const [electronUpdaterMod, appInstallerMod, storeMod] = [
+    mechanism === 'electron-updater' ? await import('./updater/electron-updater-client') : null,
+    mechanism === 'app-installer' ? await import('./updater/app-installer-client') : null,
+    mechanism === 'microsoft-store' ? await import('./updater/store-client') : null
+  ]
+
+  const buildNative = (target?: ChannelTarget): UpdaterStrategy => {
+    if (electronUpdaterMod) {
+      return electronUpdaterMod.createElectronUpdaterStrategy(
+        {
+          channel: resolveUpdaterChannelFromStamp(), light: isLightVariant(),
+          feedBaseUrl: resolveDesktopFeedBaseUrl(), appVersion: app.getVersion(),
+          log: rememberLog, emitProgress: emitUpdateProgress,
+          beforeInstall: teardownBundledBackend, onInstallFailure: restoreBundledBackend
+        } satisfies ElectronUpdaterClientDeps,
+        target
+      )
+    }
+
+    if (appInstallerMod) {
+      const payload: PayloadInfo = requireBundledPayload(mechanism)
+
+      return appInstallerMod.createAppInstallerStrategy(
+        {
+          app, openPath: file => shell.openPath(file), python: payload.storePython,
+          module: 'hermes_cli.windows_appinstaller_update', pythonPath: payloadPythonPath(payload),
+          env: process.env, channel: resolveUpdaterChannelFromStamp(), light: isLightVariant(),
+          feedBaseUrl: resolveDesktopFeedBaseUrl(), identityName: PRODUCT_IDENTITY.msixAppIdWithOrg,
+          resourcesPath: process.resourcesPath,
+          appVersion: INSTALL_STAMP?.channelBuild?.windowsVersion ?? app.getVersion(),
+          log: rememberLog, teardownBundledBackend, restoreBundledBackend, emitUpdateProgress
+        },
+        target
+      )
+    }
+
+    if (storeMod) {
+      const payload: PayloadInfo = requireBundledPayload(mechanism)
+
+      return storeMod.createStoreStrategy({
+        python: payload.storePython, module: 'hermes_cli.windows_store_update',
+        pythonPath: payloadPythonPath(payload), env: process.env,
+        windowHandle: () => (BrowserWindow.getFocusedWindow() ?? mainWindow)?.getNativeWindowHandle() ?? null,
+        appVersion: app.getVersion(), teardown: teardownBundledBackend, restore: restoreBundledBackend,
+        emitProgress: emitUpdateProgress, quit: () => app.quit(),
+        registerPendingRelaunch: (fromVersion: string): Promise<RelaunchRegistration> =>
+          registerUpdateRelaunch(app, fromVersion, {
+            relaunch: () => startUpdateRelaunchWaiter(PRODUCT_IDENTITY.storeMsix!.identityName, process.resourcesPath, rememberLog, 1860)
+          })
+      })
+    }
+
+    return new ExternalStrategy(INSTALL_STAMP)
+  }
+
   if (INSTALL_STAMP?.channelBuild && (mechanism === 'electron-updater' || mechanism === 'app-installer')) {
     const build = INSTALL_STAMP.channelBuild
+    const [{ inspectRunningChannelApp }, { ChannelResolver }, { ChannelStrategy }] = await Promise.all([
+      import('./updater/channel-native'), import('./updater/channel'), import('./updater/channel-strategy')
+    ])
     const installed = await inspectRunningChannelApp(build)
 
-    // Platform/arch/signing are the channel's own preconditions. The Python
-    // payload is not: electron-updater swaps the .app without it, and the
-    // darwin Light channel build ships none (write-build-stamp.mjs). The
-    // strategy that consumes the payload (app-installer) demands it itself.
-    if (
-      (process.platform !== 'darwin' && process.platform !== 'win32') ||
-      (process.arch !== 'arm64' && process.arch !== 'x64')
-    ) {
+    if ((process.platform !== 'darwin' && process.platform !== 'win32') || (process.arch !== 'arm64' && process.arch !== 'x64')) {
       throw new Error('Channel updates require a supported packaged application')
     }
 
     return new ChannelStrategy({
-      build,
-      mechanism,
-      resolver: new ChannelResolver({
-        build,
-        platform: process.platform,
-        arch: process.arch,
-        signer: installed.signer
-      }),
-      nativeFactory: (target: ChannelTarget): UpdaterStrategy => createNativePackagedStrategy(mechanism, target)
+      build, mechanism,
+      resolver: new ChannelResolver({ build, platform: process.platform, arch: process.arch, signer: installed.signer }),
+      nativeFactory: (target: ChannelTarget): UpdaterStrategy => buildNative(target)
     })
   }
 
-  return createNativePackagedStrategy(mechanism)
+  return buildNative()
 }
 
-function createNativePackagedStrategy(
-  mechanism: UpdaterStrategy['mechanism'],
-  target?: ChannelTarget
-): UpdaterStrategy {
-  if (mechanism === 'electron-updater') {
-    const deps: ElectronUpdaterClientDeps = {
-      channel: resolveUpdaterChannelFromStamp(),
-      light: isLightVariant(),
-      feedBaseUrl: resolveDesktopFeedBaseUrl(),
-      appVersion: app.getVersion(),
-      log: rememberLog,
-      emitProgress: emitUpdateProgress,
-      beforeInstall: teardownBundledBackend,
-      onInstallFailure: restoreBundledBackend
-    }
+async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
+  const [{ createCheckoutStrategy }, { readSourceUpdate }] = await Promise.all([
+    import('./updater/checkout'), import('./updater/checkout-source')
+  ])
 
-    return createElectronUpdaterStrategy(deps, target)
-  }
-
-  if (mechanism === 'app-installer') {
-    const payload: PayloadInfo = requireBundledPayload(mechanism)
-
-    return createAppInstallerStrategy(
-      {
-        app,
-        openPath: file => shell.openPath(file),
-        python: payload.storePython,
-        module: 'hermes_cli.windows_appinstaller_update',
-        pythonPath: payloadPythonPath(payload),
-        env: process.env,
-        channel: resolveUpdaterChannelFromStamp(),
-        light: isLightVariant(),
-        feedBaseUrl: resolveDesktopFeedBaseUrl(),
-        identityName: PRODUCT_IDENTITY.msixAppIdWithOrg,
-        resourcesPath: process.resourcesPath,
-        appVersion: INSTALL_STAMP?.channelBuild?.windowsVersion ?? app.getVersion(),
-        log: rememberLog,
-        teardownBundledBackend,
-        restoreBundledBackend,
-        emitUpdateProgress
-      },
-      target
-    )
-  }
-
-  if (mechanism === 'microsoft-store') {
-    const payload: PayloadInfo = requireBundledPayload(mechanism)
-
-    return createStoreStrategy({
-      python: payload.storePython,
-      module: 'hermes_cli.windows_store_update',
-      pythonPath: payloadPythonPath(payload),
-      env: process.env,
-      windowHandle: () => (BrowserWindow.getFocusedWindow() ?? mainWindow)?.getNativeWindowHandle() ?? null,
-      appVersion: app.getVersion(),
-      teardown: teardownBundledBackend,
-      restore: restoreBundledBackend,
-      emitProgress: emitUpdateProgress,
-      quit: () => app.quit(),
-      registerPendingRelaunch: (fromVersion: string): Promise<RelaunchRegistration> =>
-        registerUpdateRelaunch(app, fromVersion, {
-          relaunch: () =>
-            startUpdateRelaunchWaiter(
-              PRODUCT_IDENTITY.storeMsix!.identityName,
-              process.resourcesPath,
-              rememberLog,
-              1860
-            )
-        })
-    })
-  }
-
-  return new ExternalStrategy(INSTALL_STAMP)
-}
-
-/**
- * The checkout updater strategy (windows-handoff / posix-handoff). The flow
- * lives in updater/checkout.ts; this is the composition root that hands it
- * the app shell's impure edges. The public checkUpdates/applyUpdates
- * entrypoints dispatch only through this strategy — there is no other
- * production path to the checkout arms.
- */
-function resolveCheckoutUpdateStrategy(): CheckoutStrategy {
   return createCheckoutStrategy({
     hermesHome: HERMES_HOME,
     isWindows: IS_WINDOWS,
@@ -4328,7 +4289,7 @@ async function applyUpdates(): Promise<UpdaterApplyResultWire> {
       }
 
       const packaged: UpdaterStrategy | null = await resolvePackagedUpdateStrategy()
-      const strategy: UpdaterStrategy = packaged ?? resolveCheckoutUpdateStrategy()
+      const strategy: UpdaterStrategy = packaged ?? (await resolveCheckoutUpdateStrategy())
       const result: UpdaterApplyResultWire = await desktopMetrics.trackUpdateApply(packaged, strategy)
       handedOff = result.handedOff === true
 
@@ -4670,6 +4631,10 @@ function resolveRendererIndexWithMissing(): { index: string; missing: string[] }
 // need the torn-asset list.
 function resolveRendererIndex() {
   return resolveRendererIndexWithMissing().index
+}
+
+function resolvePrimaryRenderer(bootRenderer?: { index: string; missing: string[] } | null) {
+  return bootRenderer !== undefined ? bootRenderer : DEV_SERVER ? null : resolveRendererIndexWithMissing()
 }
 
 // True when `dir` lives inside the packaged app bundle / install tree.
@@ -5062,6 +5027,7 @@ async function ensureRuntime(
     bootstrapRepairRequested = false
     bootstrapRepairAttempt = 0
 
+    const { runBootstrap } = await import('./bootstrap-runner')
     const bootstrapResult = await runBootstrap({
       installStamp: backend.installStamp,
       activeRoot: backend.activeRoot,
@@ -12975,7 +12941,7 @@ function closeQuickEntryWindow() {
   quickEntryWindow = null
 }
 
-function createWindow() {
+function createWindow(bootRenderer?: { index: string; missing: string[] } | null) {
   const icon = getAppIconPath()
   const savedWindowState = readWindowState()
   mainWindow = new BrowserWindow({
@@ -13380,7 +13346,7 @@ function createWindow() {
   // copies; here we refuse to load one into the PRIMARY window and put the
   // visible repair page in it instead. The Reload button re-attempts the
   // bundle in case the file lock cleared since boot.
-  const resolvedRenderer = DEV_SERVER ? null : resolveRendererIndexWithMissing()
+  const resolvedRenderer = resolvePrimaryRenderer(bootRenderer)
   const rendererIndex = resolvedRenderer?.index ?? null
   const tornAssets = resolvedRenderer?.missing ?? []
 
@@ -16511,8 +16477,12 @@ ipcMain.handle('hermes:updates:apply', async (_event, payload) =>
 
 ipcMain.handle('hermes:updates:channel:set', async (_event, name: unknown): Promise<UpdaterStatusWire> => {
   assertSourceUpdateChannel(INSTALL_STAMP)
+  const [{ sourceChannelName }, strategy] = await Promise.all([
+    import('./updater/checkout-source'),
+    resolveCheckoutUpdateStrategy()
+  ])
 
-  return resolveCheckoutUpdateStrategy().check({ force: true, setChannel: sourceChannelName(name) })
+  return strategy.check({ force: true, setChannel: sourceChannelName(name) })
 })
 registerPrestageIpc(ipcMain, prestageController, resolvePackagedUpdateStrategy)
 
@@ -16925,10 +16895,14 @@ registerDesktopUninstallIpc({
 
 // Download a VS Code Marketplace extension and return the raw color-theme JSON
 // it contributes. No theme code is executed — we only read JSON from the .vsix.
-ipcMain.handle('hermes:vscode-theme:fetch', async (_event, id) => fetchMarketplaceThemes(String(id || '')))
+ipcMain.handle('hermes:vscode-theme:fetch', async (_event, id) =>
+  (await import('./vscode-marketplace')).fetchMarketplaceThemes(String(id || ''))
+)
 
 // Search the Marketplace for color-theme extensions (empty query = top installs).
-ipcMain.handle('hermes:vscode-theme:search', async (_event, query) => searchMarketplaceThemes(String(query || ''), 20))
+ipcMain.handle('hermes:vscode-theme:search', async (_event, query) =>
+  (await import('./vscode-marketplace')).searchMarketplaceThemes(String(query || ''), 20)
+)
 
 // ---------------------------------------------------------------------------
 // hermes:// deep links (e.g. hermes://blueprint/morning-brief?time=08:00,
@@ -17242,9 +17216,11 @@ app.whenReady().then(async () => {
   // it without the renderer visiting Settings. A failed registration is logged
   // here and surfaced in Settings via the IPC state (never silent).
   applyQuickEntrySettings(readQuickEntrySettings())
-  installCommandScreenshot({ rendererUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString() })
+  const bootRenderer = DEV_SERVER ? null : resolveRendererIndexWithMissing()
+  const bootRendererUrl = DEV_SERVER || pathToFileURL(bootRenderer!.index).toString()
+  installCommandScreenshot({ rendererUrl: bootRendererUrl })
   installHudModifierTap({
-    rendererUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString(),
+    rendererUrl: bootRendererUrl,
     summon: () => {
       if (!isQuittingForHandoff && !backendShutdown.hasStarted()) {
         openHudWindow(null, null)
@@ -17283,7 +17259,7 @@ app.whenReady().then(async () => {
     isMac: IS_MAC,
     buildMenu: buildApplicationMenu,
     setApplicationMenu: menu => Menu.setApplicationMenu(menu),
-    createWindow
+    createWindow: () => createWindow(bootRenderer)
   })
 
   // Win/Linux cold start: the launching hermes:// URL is in our own argv.

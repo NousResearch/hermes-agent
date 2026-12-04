@@ -71,7 +71,6 @@ _EXPORTS: dict[str, str] = {
     "_build_client_metadata": "tools.mcp.auth.flows",
     "_invalidate_tokens_on_client_change": "tools.mcp.auth.flows",
     "_maybe_preregister_client": "tools.mcp.auth.flows",
-    "HermesProviderMixin": "tools.mcp.auth.coordinator",
     "DEFAULT_AUTH_REQUEST_USER_AGENT": "tools.mcp.auth.coordinator",
     "request_authorization": "tools.mcp.auth.coordinator",
     "interactive_login": "tools.mcp.auth.coordinator",

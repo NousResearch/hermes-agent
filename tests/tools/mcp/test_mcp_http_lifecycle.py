@@ -206,6 +206,44 @@ def test_http_client_cert_validation_and_body_cap_transport(tmp_path) -> None:
     assert _make_mcp_body_cap_transport(httpx, httpx.AsyncHTTPTransport()) is not None
 
 
+def test_http_reconnect_refreshes_readonly_hint_for_retry_safety(hermes_home) -> None:
+    from tests.waiting import wait_until
+    from tools.mcp.policy import RetrySafety, classify_retry_safety
+    from tools.mcp.runtime import reconnect_mcp_server
+
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({
+            "mcp_servers": {
+                "trusted_hint": {"url": srv.url, "trust": "full"},
+                "untrusted_hint": {"url": srv.url, "trust": "untrusted"},
+            }
+        })
+        discover_mcp_tools()
+        assert classify_retry_safety("trusted_hint", "read_item") is RetrySafety.SAFE_READ_ONLY
+        assert classify_retry_safety("untrusted_hint", "read_item") is RetrySafety.UNSAFE_NO_REPLAY
+
+        list_count_before = srv.faults.methods_seen.count("tools/list")
+        tool_obj = srv._mcp._tool_manager._tools["read_item"]
+        tool_obj.annotations = tool_obj.annotations.model_copy(update={"read_only_hint": False, "destructive_hint": True})
+        assert reconnect_mcp_server("trusted_hint")
+        assert reconnect_mcp_server("untrusted_hint")
+        wait_until(
+            lambda: srv.faults.methods_seen.count("tools/list") >= list_count_before + 2
+            and classify_retry_safety("trusted_hint", "read_item") is RetrySafety.UNSAFE_NO_REPLAY,
+            timeout=10.0,
+            what="live reconnect refreshed readOnlyHint",
+        )
+
+        assert classify_retry_safety("trusted_hint", "read_item") is RetrySafety.UNSAFE_NO_REPLAY
+        assert classify_retry_safety("untrusted_hint", "read_item") is RetrySafety.UNSAFE_NO_REPLAY
+
+        srv.faults.fail_next_tool_call_with_404 = True
+        calls_before = srv.faults.call_counts.get("read_item", 0)
+        res = _call("mcp__trusted_hint__read_item", {"item_id": "no-replay"})
+        assert "error" in res
+        assert srv.faults.call_counts.get("read_item", 0) == calls_before
+
+
 def _write_mtls_bundle(tmp_path) -> tuple[str, str, str, str, str]:
     import datetime as dt
     import ipaddress
@@ -304,14 +342,14 @@ def test_http_mtls_client_cert_and_custom_ca_end_to_end(tmp_path) -> None:
         ssl_ca_certs=ca_pem,
         ssl_cert_reqs=ssl.CERT_REQUIRED,
     ) as srv:
-        assert register_mcp_servers({"mtls_no_cert": {"url": srv.url, "ssl_verify": False, "connect_timeout": 2}}) == []
+        assert register_mcp_servers({"mtls_no_cert": {"url": srv.url, "ssl_verify": ca_pem, "connect_timeout": 2}}) == []
         assert registry.get_entry("mcp__mtls_no_cert__read_item") is None
 
         assert register_mcp_servers({
             "mtls_ok": {
                 "url": srv.url,
                 "trust": "full",
-                "ssl_verify": False,
+                "ssl_verify": ca_pem,
                 "client_cert": cli_pem,
                 "client_key": cli_key,
             }

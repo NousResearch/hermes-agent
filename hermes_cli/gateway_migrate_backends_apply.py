@@ -26,10 +26,13 @@ import os
 import shlex
 import stat
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Optional
 
+from hermes_cli.config import atomic_config_replace
+from hermes_cli.gateway_migrate import set_multiplex_flag
 from hermes_cli.gateway_migrate_backends_plan import (
     _LEGACY_ENV_DROPIN, _SECRET_KEY, APPLY_STEPS, EXIT_BLOCKED, EXIT_OK, EXIT_UNSUPPORTED, EXIT_USAGE, BackendPlan,
     _forceable, build_plan, format_address, format_plan, is_system_launchd, manual_steps, parse_address,
@@ -705,20 +708,16 @@ def _bytes_if(path: Path, digest: Optional[str]) -> Optional[bytes]:
 def _replayed_multiplex_write(data: bytes) -> Optional[str]:
     """sha256 of *data* after the gateway's ``gateway.multiplex_profiles: true`` write, else None.
 
-    The same steps as ``gateway_migrate._write_multiplex_flag`` on a copy in a fresh temporary directory,
-    without ``_write_user_config``'s Hermes-home skeleton and metrics side effects: nothing is created in
-    any Hermes home. A copy that cannot be read, parsed or written proves nothing (None)."""
-    import tempfile
-    from hermes_cli.config import _set_nested, atomic_config_replace, require_readable_config_before_write
+    The gateway's own writer (``gateway_migrate.set_multiplex_flag``) on a copy in a fresh temporary
+    directory, published with ``atomic_config_replace`` instead of ``_write_user_config`` (no Hermes-home
+    skeleton or metrics side effects): nothing is created in any Hermes home. A copy that cannot be read,
+    parsed or written proves nothing (None)."""
     try:
         with tempfile.TemporaryDirectory(prefix="hermes-multiplex-replay-") as scratch:
             copy = Path(scratch) / "config.yaml"
             copy.write_bytes(data)
-            user_config = require_readable_config_before_write(copy)
-            user_config.pop("multiplex_profiles", None)
-            _set_nested(user_config, "gateway.multiplex_profiles", True)
-            atomic_config_replace(copy, user_config)
-            return hashlib.sha256(copy.read_bytes()).hexdigest()
+            set_multiplex_flag(copy, True, atomic_config_replace)
+            return hashlib.sha256(copy.read_bytes()).hexdigest()  # config-reader: ok — a private scratch copy, no Hermes home's config
     except (OSError, RuntimeError, ValueError, TypeError):  # a refused read or write, an unwritable copy
         logger.debug("could not replay the gateway's multiplex write", exc_info=True)
         return None

@@ -4,11 +4,6 @@
 
 # --- identity ---
 name: video-xray
-slug: video-xray
-tagline: >-
-  Video analysis workbench in the composer: local R2T2/Whisper/cloud ASR dialogue
-  transcription, vision-model frame observation with a frame gallery, and Markdown
-  or MiniMax-H3 prompt export.
 
 # --- where to fetch (MUST be pinned) ---
 repo: https://github.com/LuuMoss/video-xray
@@ -21,12 +16,10 @@ tier: community              # community tier, third-party source below
 category: desktop            # drives the default platform/toolset behavior
 
 # --- discovery ---
-homepage: https://github.com/LuuMoss/video-xray
 docs_url: https://github.com/LuuMoss/video-xray/blob/v0.2.2/README.md
 version: 0.2.2               # the release pinned by the commit above (GitHub Release v0.2.2)
 requires_hermes: ">=0.22.1"  # composer contribution points (COMPOSER_AREAS)
 platforms: [windows]         # end-to-end verified on Windows only; the R2T2 runtime is Windows-first
-tags: [video, asr, transcription, vision, analysis, gallery, export, desktop-panel]
 
 # --- what it registers (MUST match register() in the plugin's __init__.py) ---
 capabilities:
@@ -35,10 +28,6 @@ capabilities:
   provides_hooks: []
   requires_env: []
 
-# --- source + review provenance ---
-source: community            # third-party source repo (distinct from the Nous repo)
-trust: community             # community-maintained
-hidden: false
 
 # --- official site showcase (optional; pinned to the same commit) ---
 image: https://raw.githubusercontent.com/LuuMoss/video-xray/v0.2.2/docs/screenshots/banner.png

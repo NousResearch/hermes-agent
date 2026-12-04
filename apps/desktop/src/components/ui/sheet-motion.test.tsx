@@ -668,6 +668,36 @@ describe('SheetContent right-side motion', () => {
     computedSpy.mockRestore()
   })
 
+  it('makes a closing sheet inert, so its retained form takes no keys while it slides out, and live again on reopen', () => {
+    const renderControlled = (open: boolean) => (
+      <I18nProvider>
+        <Sheet open={open}>
+          <SheetContent side="right">
+            <SheetHeader>
+              <SheetTitle>Routine</SheetTitle>
+            </SheetHeader>
+            <form>
+              <input aria-label="Name" />
+              <button type="submit">Save</button>
+            </form>
+          </SheetContent>
+        </Sheet>
+      </I18nProvider>
+    )
+
+    const { rerender } = render(renderControlled(true))
+    const content = screen.getByRole('dialog')
+
+    expect(content.hasAttribute('inert')).toBe(false)
+
+    rerender(renderControlled(false))
+    expect(screen.getByRole('dialog', { hidden: true })).toBe(content)
+    expect(content.hasAttribute('inert')).toBe(true)
+
+    rerender(renderControlled(true))
+    expect(content.hasAttribute('inert')).toBe(false)
+  })
+
   it('useSheetExitPayload follows the live payload, keeps the last one through the exit, then releases it', () => {
     function PayloadHarness({ live }: { live: { title: string } | null }) {
       const { payload, release } = useSheetExitPayload(live)

@@ -105,6 +105,8 @@ async function inspectExitMotion(page: Page) {
 
     return {
       contentAnims: mapAnims(content),
+      focusInside: Boolean(content?.contains(document.activeElement)),
+      inert: content?.inert ?? null,
       mounted: Boolean(content),
       overlayAnims: mapAnims(overlay),
       stroke0Anims: mapAnims(stroke0),
@@ -219,6 +221,8 @@ async function assertSheetEnterAndCloseFlows(
   await closeButton.click()
   const closeByX = await inspectExitMotion(page)
   expect(closeByX.mounted, `${opts.label}: stays mounted during × exit`).toBe(true)
+  expect(closeByX.focusInside, `${opts.label}: focus leaves the closing sheet`).toBe(false)
+  expect(closeByX.inert, `${opts.label}: a closing sheet is inert`).toBe(true)
   expect(closeByX.svgAnims, `${opts.label}: × fades out on × close`).toEqual(
     expect.arrayContaining([expect.objectContaining({ duration: 180, easing: 'ease-in' })])
   )
@@ -244,6 +248,8 @@ async function assertSheetEnterAndCloseFlows(
   await page.keyboard.press('Escape')
   const closeByEsc = await inspectExitMotion(page)
   expect(closeByEsc.mounted, `${opts.label}: stays mounted during Esc exit`).toBe(true)
+  expect(closeByEsc.focusInside, `${opts.label}: Escape leaves no key target inside the closing sheet`).toBe(false)
+  expect(closeByEsc.inert, `${opts.label}: a sheet closed with Escape is inert`).toBe(true)
   expect(closeByEsc.svgAnims, `${opts.label}: no × erase on Esc`).toHaveLength(0)
   expect(closeByEsc.contentAnims, `${opts.label}: immediate 220ms exit on Esc`).toEqual(
     expect.arrayContaining([expect.objectContaining({ delay: 0, duration: 220, easing: 'cubic-bezier(0.4, 0, 1, 1)' })])

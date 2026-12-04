@@ -315,7 +315,8 @@ def _loopback(host: str) -> bool:
 
 
 def apply(overlay: Path, decision_file: Path, text: str) -> str:
-    """Write the overlay for a ``webapp`` plan; record the outcome; return the line for ``docker logs``."""
+    """Write the overlay for a ``webapp`` plan; record the outcome; return the line for ``docker logs``.
+    The two agree: when the outcome cannot be recorded (``OSError``), no overlay of ours is left."""
     try:
         decision = json.loads(text)
         webapp = _checked(decision) if decision.get("serve") == "webapp" else None
@@ -332,8 +333,14 @@ def apply(overlay: Path, decision_file: Path, text: str) -> str:
             os.replace(staged, overlay)
         except OSError as exc:
             webapp, reason = None, f"{overlay} could not be written ({exc.strerror or exc})."
-    decision_file.parent.mkdir(parents=True, exist_ok=True)
-    decision_file.write_text("webapp\n" if webapp else "dashboard\n", encoding="utf-8")
+    try:
+        decision_file.parent.mkdir(parents=True, exist_ok=True)
+        decision_file.write_text("webapp\n" if webapp else "dashboard\n", encoding="utf-8")
+    except OSError:
+        # The slot starts `hermes dashboard` unless this file says webapp; an overlay left behind
+        # would have the gateway bind the same address.
+        remove(overlay)
+        raise
     if webapp:
         line = (f"[dashboard] HERMES_DASHBOARD=1: the gateway serves the Webapp at {webapp['host']}:"
                 f"{webapp['port']} instead of starting `hermes dashboard` (settings in {overlay}).")
@@ -366,7 +373,12 @@ def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[0] == "serving":
         return 0 if serving(argv[1], int(argv[2])) else 1
     if len(argv) >= 3 and argv[0] == "apply":
-        print(apply(Path(argv[1]), Path(argv[2]), sys.stdin.read()), file=sys.stderr)
+        try:
+            print(apply(Path(argv[1]), Path(argv[2]), sys.stdin.read()), file=sys.stderr)
+        except OSError as exc:
+            print(f"[dashboard] HERMES_DASHBOARD=1: starting `hermes dashboard` as before, because {argv[2]} "
+                  f"could not be written ({exc.strerror or exc}).", file=sys.stderr)
+            return 1
         return 0
     print("usage: dashboard_webapp.py remove OVERLAY | plan OVERLAY | apply OVERLAY DECISION | forget HOME | "
           "start-gateway HOME SERVICE | port-free HOST PORT | serving HOST PORT", file=sys.stderr)

@@ -253,3 +253,29 @@ def test_foreground_gateway_that_lets_go_of_the_address_falls_back(tmp_path):
     assert err.count("still waiting") == 1 and "starting `hermes dashboard` as before" in err
     assert len(_helper_calls(calls, "remove")) == 1 and not _s6_calls(calls)
     assert (tmp_path / "serve").read_text() == "dashboard\n"
+
+
+@pytest.mark.parametrize("apply_rc", [0, 1], ids=["recorded", "decision-not-recorded"])
+def test_setup_takes_the_overlay_back_when_apply_fails(tmp_path, apply_rc):
+    """Container start (dashboard-webapp-setup.sh) with a stand-in helper: when ``apply`` fails, the
+    slot will find no ``webapp`` decision and start `hermes dashboard`, so setup removes the overlay
+    the gateway would otherwise read for the same address, and says so."""
+    if shutil.which("sh") is None:
+        pytest.skip("requires a POSIX sh to exercise the shipped setup script")
+    bins, trace = tmp_path / "bin", tmp_path / "trace"
+    bins.mkdir()
+    for name, body in {"id": "echo 10000",
+                       "py": 'for step; do case "$step" in forget|remove|plan|apply) break;; esac; done; '
+                             'echo "$step" >> "$TRACE"; [ "$step" != apply ] || exit "$APPLY_RC"'}.items():
+        (bins / name).write_text("#!/bin/sh\n" + body + "\n")
+        (bins / name).chmod(0o755)
+    text = (REPO / "docker" / "dashboard-webapp-setup.sh").read_text().replace(
+        "/opt/hermes/.venv/bin/python", str(bins / "py")).replace(
+        "/run/hermes-dashboard/serve", str(tmp_path / "serve")).replace("cd /opt/hermes &&", f"cd {tmp_path} &&")
+    ran = subprocess.run(["sh", "-c", text], capture_output=True, text=True, timeout=30, check=False, env={
+        "PATH": f"{bins}:/usr/bin:/bin", "TRACE": str(trace), "HERMES_DASHBOARD": "1", "APPLY_RC": str(apply_rc)})
+    assert ran.returncode == 0, ran.stderr
+    steps = trace.read_text().split()
+    assert steps[:4] == ["forget", "remove", "plan", "apply"]
+    assert steps[4:] == (["remove"] if apply_rc else [])
+    assert ("starting `hermes dashboard` as before" in ran.stderr) is bool(apply_rc)

@@ -219,6 +219,20 @@ def test_apply_writes_nothing_without_a_clean_webapp_plan(helper, tmp_path, plan
     assert "starting `hermes dashboard` as before" in line
 
 
+def test_apply_takes_the_overlay_back_when_the_outcome_cannot_be_recorded(helper, tmp_path, monkeypatch, capsys):
+    """The slot starts `hermes dashboard` unless the decision file says ``webapp``. An overlay left
+    behind a failed decision write would have the gateway bind the same address as that dashboard."""
+    import io
+    import sys
+    overlay, run_dir = tmp_path / "etc-hermes" / "config.yaml", tmp_path / "run"
+    run_dir.write_text("")  # a file where the decision's directory should be: the write fails
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"serve": "webapp", "host": "0.0.0.0", "port": 9119})))
+    assert helper.main(["apply", str(overlay), str(run_dir / "serve")]) == 1
+    assert not overlay.exists()
+    err = capsys.readouterr().err
+    assert "starting `hermes dashboard` as before" in err and "serves the Webapp" not in err
+
+
 def test_a_managed_directory_elsewhere_keeps_the_dashboard(helper, home, tmp_path):
     """The gateway reads its managed config from HERMES_MANAGED_DIR: an overlay written anywhere else
     is never read, so the address would stay dark; nothing is written into the operator's directory."""

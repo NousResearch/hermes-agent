@@ -35,5 +35,11 @@ case "${HERMES_DASHBOARD:-}" in
 esac
 
 plan=$(cd /opt/hermes && export HOME=/opt/data && as_hermes "$PY" "$HELPER" plan "$OVERLAY")
-printf '%s' "$plan" | "$PY" -I "$HELPER" apply "$OVERLAY" "$DECISION" || true
+if ! printf '%s' "$plan" | "$PY" -I "$HELPER" apply "$OVERLAY" "$DECISION"; then
+    # Without a recorded outcome the slot starts `hermes dashboard`: the
+    # gateway must not find an overlay that gives it the same address.
+    "$PY" -I "$HELPER" remove "$OVERLAY" 2>/dev/null || true
+    rm -f "$DECISION"
+    echo "[dashboard] HERMES_DASHBOARD=1: the outcome could not be recorded in $DECISION; starting \`hermes dashboard\` as before." >&2
+fi
 exit 0

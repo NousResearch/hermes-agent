@@ -9113,9 +9113,9 @@ async function rollbackSshBootstrapResult(ssh, result, profile, sshConfig, bound
 async function connectSshRemote(ssh, profile, sshConfig, reuseToken, lease) {
   const platform = await detectRemotePlatform(ssh, sshConfig.remoteHermesPath || '')
 
-  // `--ssh-gateway-attach`: a Linux/macOS host whose Hermes has `gateway tickets` is reached
-  // through its own gateway; any other host (and every host with the switch off) keeps the
-  // private serve below. Windows hosts stay on it until their ticket relay is proven there.
+  // A Linux/macOS host whose Hermes has `gateway tickets` is reached through its own gateway
+  // (`--no-ssh-gateway-attach` opts out); any other host, and every host with the switch off,
+  // keeps the private serve below. Windows hosts stay on it until their ticket relay is proven there.
   const attached =
     SSH_GATEWAY_ATTACH && platform.os !== 'Windows'
       ? await connectPosixSshGateway({

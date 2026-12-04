@@ -52,7 +52,13 @@ jobs:
         run: just docs-lint-diagrams
 
       - name: Typecheck website TypeScript sources
-        run: just docs-typecheck
+        run: |
+          summary="$(just --summary)"
+          if [[ " ${summary} " =~ [[:space:]]docs-typecheck[[:space:]] ]]; then
+            just docs-typecheck
+          else
+            echo "Skipping docs-typecheck: target commit justfile predates recipe"
+          fi
 
       - name: Build Docusaurus
         # Build only the default (en) locale in CI — the full bilingual

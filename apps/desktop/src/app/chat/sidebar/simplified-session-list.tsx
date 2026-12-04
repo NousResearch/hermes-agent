@@ -154,7 +154,7 @@ interface SimplifiedSessionListProps {
   cap?: SessionListCap
   searching?: boolean
   showAgent?: boolean
-  /** With `showAgent`: the name a row's agent goes by (its machine too, once there are several). */
+  /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
   agentLabel?: (row: SessionInfo) => null | string
   sessions: SessionInfo[]
   activeSessionId: string | null

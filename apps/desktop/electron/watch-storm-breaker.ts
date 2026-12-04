@@ -21,10 +21,24 @@
  *   events forward directly on the underlying `fs.watch` handle.
  */
 
+import fs from 'node:fs'
+
 export const WATCH_STORM_MAX_EVENTS = 1000
 export const WATCH_STORM_WINDOW_MS = 1000
 export const WATCH_STORM_POLL_MS = 5000
 export const DARWIN_WATCH_POLL_MS = 1000
+
+export async function fileWatchSnapshot(filePath: string): Promise<string> {
+  const stat = await fs.promises.stat(filePath)
+
+  return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`
+}
+
+export async function dirWatchSnapshot(watchDir: string): Promise<string> {
+  const [stat, entries] = await Promise.all([fs.promises.stat(watchDir), fs.promises.readdir(watchDir)])
+
+  return `${stat.mtimeMs}:${stat.ctimeMs}\0${entries.sort().join('\0')}`
+}
 
 export type WatchListener = (eventType: string, filename: string | Buffer | null) => void
 

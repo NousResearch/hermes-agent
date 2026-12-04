@@ -675,7 +675,7 @@ import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
 import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
-import { guardedWatch } from './watch-storm-breaker'
+import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch } from './watch-storm-breaker'
 import { windowAcceleratorAction } from './window-accelerator'
 import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from './window-below'
 import { type WindowChromeKind } from './window-chrome'
@@ -5681,9 +5681,7 @@ async function watchPreviewFile(owner, rawUrl) {
     )
   }
 
-  // guardedWatch: polls asynchronously on darwin (avoids libuv's synchronous
-  // uv__fsevents_close semaphore wait on main) and breaks win32 event storms
-  // (#118974) by falling back to polling.
+  // guardedWatch: polls asynchronously on darwin and breaks win32 event storms (#118974).
   const watcher = guardedWatch({
     platform: process.platform,
     watch: listener => fs.watch(watchDir, listener),
@@ -5703,11 +5701,7 @@ async function watchPreviewFile(owner, rawUrl) {
         emit()
       }, PREVIEW_WATCH_DEBOUNCE_MS)
     },
-    snapshot: async () => {
-      const stat = await fs.promises.stat(filePath)
-
-      return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`
-    },
+    snapshot: () => fileWatchSnapshot(filePath),
     pollMs: process.platform === 'darwin' ? 500 : undefined,
     onPollChange: emit,
     onTrip: ({ events, windowMs }) =>
@@ -5784,9 +5778,7 @@ function watchDirectory(owner, rawDir) {
     )
   }
 
-  // guardedWatch: polls asynchronously on darwin (avoids libuv's synchronous
-  // uv__fsevents_close semaphore wait on main) and breaks win32 event storms
-  // (#118974) by falling back to polling.
+  // guardedWatch: polls asynchronously on darwin and breaks win32 event storms (#118974).
   const watcher = guardedWatch({
     platform: process.platform,
     watch: listener => fs.watch(watchDir, listener),
@@ -5800,11 +5792,7 @@ function watchDirectory(owner, rawDir) {
         emit()
       }, PREVIEW_WATCH_DEBOUNCE_MS)
     },
-    snapshot: async () => {
-      const [stat, entries] = await Promise.all([fs.promises.stat(watchDir), fs.promises.readdir(watchDir)])
-
-      return `${stat.mtimeMs}:${stat.ctimeMs}\0${entries.sort().join('\0')}`
-    },
+    snapshot: () => dirWatchSnapshot(watchDir),
     pollMs: process.platform === 'darwin' ? 2000 : undefined,
     onPollChange: emit,
     onTrip: ({ events, windowMs }) =>

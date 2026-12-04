@@ -17,8 +17,8 @@
     "tauri:build:debug": "tauri build --debug",
     "typecheck": "tsc -p . --noEmit --incremental --tsBuildInfoFile .cache/checks/src.tsbuildinfo",
     "check": "pnpm run typecheck && pnpm run lint",
-    "lint": "eslint --cache --cache-strategy content --cache-location .cache/checks/eslintcache src/",
-    "lint:fix": "eslint src/ --fix",
+    "lint": "oxlint --deny-warnings src/",
+    "lint:fix": "oxlint --fix src/",
     "fix": "pnpm run lint:fix"
   },
   "dependencies": {

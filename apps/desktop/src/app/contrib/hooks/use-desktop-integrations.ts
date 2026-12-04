@@ -8,7 +8,7 @@ import { openSession } from '@/app/open-session'
 import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
 import { $diskPluginsScanPending } from '@/contrib/runtime-loader'
-import { getSession } from '@/hermes'
+import { getApiRequestConnection, getApiRequestProfile, getSession } from '@/hermes'
 import { resolveDeepLinkAction } from '@/lib/deeplink-routes'
 import { pathFromHermesDeepLink, resolveHermesOpenPath } from '@/lib/hermes-open-target'
 import { storedSessionIdForNotification } from '@/lib/session-ids'
@@ -46,7 +46,8 @@ import {
   setRememberedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
-import { $botChatScopes, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
+import { currentUserSessionOpen, LAUNCH_USER_SESSION_OPEN } from '@/store/session-open-intent'
+import { $botChatScopes, $botChatSessionIds, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
 import { onSessionsChanged } from '@/store/session-sync'
 import { requestSkillInstallFromDeepLink } from '@/store/skill-deeplink-install'
 import { openUpdatesWindow, startUpdatePoller, stopUpdatePoller } from '@/store/updates'
@@ -77,6 +78,70 @@ interface DesktopIntegrationsParams {
   routedSessionId: null | string
   runtimeIdByStoredSessionId: { readonly current: Map<string, string> }
   sessions: readonly RememberedSession[]
+}
+
+function coldStartRestoreCandidate(
+  route: null | string,
+  routeSession: null | string,
+  last: null | string,
+  activeProfile: string,
+  sessions: readonly RememberedSession[],
+  diskPluginsScanPending: boolean
+) {
+  const nonSessionRoute = !!route && route !== NEW_CHAT_ROUTE && !routeSession && !isOverlayView(appViewForPath(route))
+  const remembered = routeSession || last
+
+  const hiddenBotChat = !nonSessionRoute && remembered && $botChatSessionIds.get().has(remembered) &&
+    !sessionBelongsToProfile(sessions, remembered, activeProfile) ? remembered : null
+
+  // Boot may publish readiness before the list loads. Disk plugins likewise
+  // need their first scan before a session-shaped route can be ruled out.
+  const pending = (sessions.length === 0 && !nonSessionRoute && !!remembered && !hiddenBotChat) ||
+    (!!routeSession && diskPluginsScanPending)
+
+  return { hiddenBotChat, pending }
+}
+
+function restoreHiddenBotChat(
+  remembered: string,
+  activeProfile: string,
+  route: null | string,
+  last: null | string,
+  navigate: DesktopIntegrationsParams['navigate'],
+  isCurrentAttempt: () => boolean
+): void {
+  // Bot Chats are hidden from recents. Verify the remembered route on its own
+  // backend before navigating, and let a newer explicit session open win.
+  if (currentUserSessionOpen() !== LAUNCH_USER_SESSION_OPEN) {
+    return
+  }
+
+  const connectionId = getApiRequestConnection()
+
+  void getSession(remembered, { profile: activeProfile, ...(connectionId && { connectionId }) })
+    .then(row => {
+      if (
+        !isCurrentAttempt() ||
+        getApiRequestConnection() !== connectionId ||
+        (getApiRequestProfile() || 'default') !== activeProfile ||
+        currentUserSessionOpen() !== LAUNCH_USER_SESSION_OPEN ||
+        getRememberedRoute(activeProfile) !== route ||
+        getRememberedSessionId(activeProfile) !== last
+      ) {
+        return
+      }
+
+      if (row.id !== remembered || row.profile !== activeProfile || !row.hidden || row.archived || row.source !== 'local') {
+        return
+      }
+
+      const destination = sessionRoute(remembered)
+      announceNewSessionDraftKey(remembered)
+      setRememberedSessionId(remembered, activeProfile)
+      setRememberedRoute(destination, activeProfile)
+      navigate(destination, { replace: true })
+    })
+    .catch(() => undefined)
 }
 
 /**
@@ -218,6 +283,7 @@ export function useDesktopIntegrations({
   }, [])
 
   const restoredRef = useRef(false)
+  const startupBotChatRef = useRef<{ profile: string } | null>(null)
   const diskPluginsScanPending = useStore($diskPluginsScanPending)
 
   // Wait until boot has adopted the primary profile, then restore that profile's
@@ -233,6 +299,18 @@ export function useDesktopIntegrations({
     // restoration already skips peers for the same reason.
     if (!profileReady || isHudWindow() || isBrowserWindow() || isPeerInstanceWindow()) {
       return
+    }
+
+    // A list refresh on the startup draft must preserve the remembered route,
+    // even after a failed lookup. Leaving that route or profile ends the attempt.
+    const startupBotChat = startupBotChatRef.current
+
+    if (startupBotChat) {
+      if (startupBotChat.profile === activeProfile && locationPathname === NEW_CHAT_ROUTE) {
+        return
+      }
+
+      startupBotChatRef.current = null
     }
 
     if (!restoredRef.current) {
@@ -257,26 +335,24 @@ export function useDesktopIntegrations({
         const routeSession = route ? routeSessionId(route) : null
         const last = getRememberedSessionId(activeProfile)
 
-        const restorableNonSessionRoute =
-          !!route && route !== NEW_CHAT_ROUTE && !routeSession && !isOverlayView(appViewForPath(route))
+        const { hiddenBotChat, pending } = coldStartRestoreCandidate(
+          route, routeSession, last, activeProfile, sessions, diskPluginsScanPending
+        )
 
-        // Boot adoption can publish renderer.ready before its async session
-        // refresh completes. Keep the restore latch open until ownership can be
-        // decided; treating an unloaded list as authoritative would erase valid
-        // remembered navigation permanently.
-        if (sessions.length === 0 && !restorableNonSessionRoute && (routeSession || last)) {
-          return
-        }
-
-        // A remembered plugin page looks session-shaped until its route
-        // registers, and disk plugins load async. Hold the latch through the
-        // first disk scan so a page that is merely late is not erased as stale
-        // (an already-running backend can hand us the session list first).
-        if (routeSession && diskPluginsScanPending) {
+        if (pending) {
           return
         }
 
         restoredRef.current = true
+
+        if (hiddenBotChat) {
+          const attempt = { profile: activeProfile }
+
+          startupBotChatRef.current = attempt
+          restoreHiddenBotChat(hiddenBotChat, activeProfile, route, last, navigate, () => startupBotChatRef.current === attempt)
+
+          return
+        }
 
         // A delegate child (source='subagent') is never a restorable
         // destination: it is invisible in the sidebar, so resuming one leaves

@@ -24,7 +24,8 @@ import {
   getSessionOwnerHint,
   setSessionOwnerHint
 } from '@/store/session'
-import { dropSessionState, publishSessionState } from '@/store/session-states'
+import { _resetUserSessionOpenForTests, noteUserSessionOpen } from '@/store/session-open-intent'
+import { $botChatSessionIds, dropSessionState, publishSessionState } from '@/store/session-states'
 import type * as WindowsStore from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -85,6 +86,7 @@ describe('useDesktopIntegrations', () => {
   beforeEach(() => {
     window.localStorage.clear()
     _resetLegacyDiscardForTests()
+    _resetUserSessionOpenForTests()
     vi.mocked(requestMcpInstallFromDeepLink).mockClear()
     vi.mocked(requestPluginCatalogInstallFromDeepLink).mockClear()
     vi.mocked(openPluginInstallRequest).mockClear()
@@ -183,6 +185,149 @@ describe('useDesktopIntegrations', () => {
   }
 
   describe('profile-ready gate', () => {
+    it.each(['canonical-chat', 'older-feishu'])(
+      'restores the remembered hidden Bot Chat with lastSessionId=%s',
+      async lastSessionId => {
+        const previousBotChats = $botChatSessionIds.get()
+        $botChatSessionIds.set(new Set(['canonical-chat']))
+        window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/canonical-chat')
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', lastSessionId)
+        vi.mocked(desktopWindow.hermesDesktop!.api!).mockImplementation(async request => {
+          if (request.path === '/api/sessions/canonical-chat?profile=default') {
+            return session({ id: 'canonical-chat', profile: 'default', source: 'local', hidden: true })
+          }
+
+          throw new Error('unexpected history lookup')
+        })
+
+        try {
+          render({
+            profileReady: true,
+            sessions: [session({ id: 'older-feishu', profile: 'default', source: 'feishu' })]
+          })
+          await waitFor(() => expect(navigate).toHaveBeenCalledWith('/canonical-chat', { replace: true }))
+          expect(navigate).not.toHaveBeenCalledWith('/older-feishu', { replace: true })
+        } finally {
+          $botChatSessionIds.set(previousBotChats)
+        }
+      }
+    )
+
+    it.each(['refused lookup', 'foreign profile', 'user opened another chat'])('keeps focus during %s', async mode => {
+      const previousBotChats = $botChatSessionIds.get()
+      $botChatSessionIds.set(new Set(['canonical-chat']))
+      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/canonical-chat')
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'older-feishu')
+      const api = vi.mocked(desktopWindow.hermesDesktop!.api!)
+      api.mockImplementation(async request => {
+        if (request.path !== '/api/sessions/canonical-chat?profile=default' || mode === 'refused lookup') {
+          throw new Error('lookup refused')
+        }
+
+        if (mode === 'user opened another chat') {
+          noteUserSessionOpen()
+        }
+
+        return session({
+          id: 'canonical-chat',
+          profile: mode === 'foreign profile' ? 'other' : 'default',
+          source: 'local',
+          hidden: true
+        })
+      })
+
+      try {
+        await act(async () => {
+          render({
+            profileReady: true,
+            sessions: [session({ id: 'older-feishu', profile: 'default', source: 'feishu' })]
+          })
+        })
+        expect(api).toHaveBeenCalledWith(
+          expect.objectContaining({ path: '/api/sessions/canonical-chat?profile=default' })
+        )
+        expect(navigate).not.toHaveBeenCalled()
+        expect(window.localStorage.getItem('hermes.desktop.lastRoute.profile.default')).toBe('/canonical-chat')
+      } finally {
+        $botChatSessionIds.set(previousBotChats)
+      }
+    })
+
+    it.each(['refresh', 'empty first', 'refused', 'foreign profile', 'archived', 'user opens another chat'])(
+      'keeps startup navigation consistent after a list refresh (%s)',
+      async scenario => {
+        const previousBotChats = $botChatSessionIds.get()
+        const routeKey = 'hermes.desktop.lastRoute.profile.default'
+        const sessionKey = 'hermes.desktop.lastSessionId.profile.default'
+        const feishu = session({ id: 'older-feishu', profile: 'default', source: 'feishu' })
+        const api = vi.mocked(desktopWindow.hermesDesktop!.api!)
+        const { promise, resolve, reject } = Promise.withResolvers<SessionInfo>()
+        $botChatSessionIds.set(new Set(['canonical-chat']))
+        window.localStorage.setItem(routeKey, '/canonical-chat')
+        window.localStorage.setItem(sessionKey, 'older-feishu')
+        api.mockReturnValue(promise)
+
+        try {
+          const hook = render({ profileReady: true, sessions: scenario === 'empty first' ? [] : [feishu] })
+
+          const props = {
+            activeProfile: 'default',
+            locationPathname: '/',
+            profileReady: true,
+            resumeExhaustedSessionId: null,
+            resumeLastSession: true,
+            routedSessionId: null,
+            sessions: [feishu]
+          }
+
+          if (scenario === 'refused') {
+            await act(async () => reject(new Error('lookup refused')))
+          }
+
+          hook.rerender(props)
+          const rememberedAfterRefresh = window.localStorage.getItem(routeKey)
+
+          if (scenario === 'user opens another chat') {
+            noteUserSessionOpen()
+            hook.rerender({ ...props, locationPathname: '/older-feishu', routedSessionId: 'older-feishu' })
+          }
+
+          if (scenario !== 'refused') {
+            await act(async () =>
+              resolve(
+                session({
+                  id: 'canonical-chat',
+                  profile: scenario === 'foreign profile' ? 'other' : 'default',
+                  source: 'local',
+                  hidden: true,
+                  archived: scenario === 'archived'
+                })
+              )
+            )
+          }
+
+          if (scenario === 'refresh' || scenario === 'empty first') {
+            expect(navigate).toHaveBeenCalledExactlyOnceWith('/canonical-chat', { replace: true })
+          } else {
+            expect(navigate).not.toHaveBeenCalled()
+          }
+
+          expect(rememberedAfterRefresh).toBe('/canonical-chat')
+          expect(window.localStorage.getItem(routeKey)).toBe(
+            scenario === 'user opens another chat' ? '/older-feishu' : '/canonical-chat'
+          )
+          expect(window.localStorage.getItem(sessionKey)).toBe(
+            scenario === 'refresh' || scenario === 'empty first' ? 'canonical-chat' : 'older-feishu'
+          )
+          expect(api).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ path: '/api/sessions/canonical-chat?profile=default' })
+          )
+        } finally {
+          $botChatSessionIds.set(previousBotChats)
+        }
+      }
+    )
+
     it('does NOT restore before profileReady is true', () => {
       // Set remembered state, but profileReady=false.
       window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')

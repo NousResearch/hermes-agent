@@ -20,8 +20,9 @@ read, leaves the backend where it is. Which hosts move automatically is the plan
 The whole step has one wall-clock budget (:data:`BUDGET_SECONDS`). Past it the move, if started, keeps running
 in the background and is reported as such; nothing is killed. Each profile's outcome is written to
 ``logs/backend-migration-update.json`` in its home. A move that did not happen because time ran out is tried
-again by the next update; one that was rolled back, failed, or undone with ``--restore`` is not (the engine's
-``backend_migration.json`` remembers those). ``gateway.auto_old_backend_migration: false`` on the default
+again by the next update that reaches this step (one that ends earlier, such as a same-code update whose
+restart is skipped, does not, so each such line names the command); one that was rolled back, failed, or
+undone with ``--restore`` is not (the engine's ``backend_migration.json`` remembers those). ``gateway.auto_old_backend_migration: false`` on the default
 profile opts out. Every failure is reported and swallowed: a committed update never fails here.
 """
 
@@ -54,6 +55,8 @@ _POLL_SECONDS = 3.0
 # seconds to answer again: its dry run then names only the health check. Wait this long for it.
 _STARTING_WAIT_SECONDS = 90.0
 _STARTING_BLOCKER = "does not return a usable GET /api/health response"
+# The engine's status for a run whose process is gone (``status_payload_from``): the state stays ``running``.
+_INTERRUPTED = "interrupted: the next run rolls it back"
 RECORD_NAME = "backend-migration-update.json"
 _DRY_RUN_ARGS = ("gateway", "migrate", "--backends", "--apply", "--dry-run", "--json")
 _APPLY_ARGS = ("gateway", "migrate", "--backends", "--apply", "--yes", "--detach", "--json")
@@ -284,11 +287,16 @@ def _follow(home: Path, budget: Budget, since: Optional[float] = None) -> Option
         if data is not None and since is not None and _started_at(data) < since:
             data = {"state": "none"}  # an earlier run's result: this one has not reported yet
         last = data or last
-        if data is not None and data.get("state") not in ("running", "none"):
+        if data is not None and (data.get("state") not in ("running", "none") or _interrupted(data)):
             return data
         if budget.left() <= _POLL_SECONDS:
             return last
         time.sleep(_POLL_SECONDS)
+
+
+def _interrupted(status: Optional[dict]) -> bool:
+    """The run's process is gone with the move half done: nothing more will happen by itself."""
+    return (status or {}).get("state") == "running" and _INTERRUPTED in str(status.get("message") or "")
 
 
 def _started_at(status: dict) -> float:
@@ -345,7 +353,7 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
         time.sleep(_POLL_SECONDS)
         data, why = dry_run(home, min(_DRY_RUN_TIMEOUT_SECONDS, budget.left()))
     if data is None:
-        return _not_moved(home, notice, f"{why}; the next `hermes update` tries again", None, "deferred")
+        return _not_moved(home, notice, why, apply_command(home), "deferred")
     if (refusal := plan_refusal(data, home)) is not None:
         if refusal[0] == "":  # the plan finds nothing to move here now
             if notice_if_nothing:
@@ -363,12 +371,16 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
         return _unknown(home, why)  # the start may have handed off to its background run before it was cut
     if started is None or not started.get("detached"):
         reason = str((started or {}).get("message") or why or "the move did not start").rstrip(".")
-        print(f"  Not moved: {reason}. Nothing changed; the next `hermes update` tries again.")
+        print(f"  Not moved: {reason}. Nothing changed. To move it yourself: {apply_command(home)}")
         return write_record(home, "deferred", reason)
     status = _follow(home, budget, since)
     state = (status or {}).get("state")
     if status is not None and state == "done":
         return _moved(home, status, link_only)
+    if _interrupted(status):
+        print(f"  ⚠ The background move stopped before it finished (at step {status.get('step') or 'unknown'}; log: "
+              f"{started.get('log')}). Running this rolls it back: {apply_command(home)}")
+        return write_record(home, "interrupted", str(status.get("message") or ""))
     if state == "running":
         print(f"  … The move is still running in the background (log: {started.get('log')}); the update stopped "
               f"waiting. Check it with: {status_command(home)}")
@@ -407,8 +419,8 @@ def move_or_explain(home: Path, notice: Optional[str], restart, *, update_comple
         return
     if not update_finished(restart, update_complete):
         for target, text, _own in targets:
-            _not_moved(target, text, "the update did not finish on the new code (see the follow-ups above); the "
-                                     "next `hermes update` tries again", apply_command(target), "deferred")
+            _not_moved(target, text, "the update did not finish on the new code (see the follow-ups above)",
+                       apply_command(target), "deferred")
         return
     if opted_out(get_default_hermes_root()):
         for target, text, _own in targets:
@@ -419,5 +431,4 @@ def move_or_explain(home: Path, notice: Optional[str], restart, *, update_comple
             move_one(target, text, budget, notice_if_nothing=own)
         except Exception as exc:  # health: allow BLE001 -- one profile's failure never hides another's outcome
             logger.warning("Old backend move for %s failed: %s", target, exc, exc_info=True)
-            _not_moved(target, text, f"{exc or type(exc).__name__}; the next `hermes update` tries again", None,
-                       "deferred")
+            _not_moved(target, text, str(exc) or type(exc).__name__, apply_command(target), "deferred")

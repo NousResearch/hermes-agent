@@ -22,10 +22,7 @@ _PDF_FILTER_ARRAY_RE = re.compile(rb"/Filter\s*\[([^\]]*)\]", re.DOTALL)
 _PDF_FILTER_SINGLE_RE = re.compile(rb"/Filter\s*/([A-Za-z0-9._-]+)")
 _PDF_PREDICTOR_RE = re.compile(rb"/Predictor\s+(\d+)")
 _PDF_SUBTYPE_IMAGE_RE = re.compile(rb"/Subtype\s*/Image(?![A-Za-z0-9._-])")
-_PDF_STRING_TOKEN_RE = re.compile(
-    rb"\(((?:\\.|[^\\)])*)\)|(?<!<)<([0-9A-Fa-f\s]+)>(?!>)",
-    re.DOTALL,
-)
+_PDF_HEX_WS_BYTES = frozenset(b"0123456789ABCDEFabcdef \t\n\r\f\v")
 _PDF_LIT_ESC_RE = re.compile(rb"\\(\r\n|\r|\n|[0-7]{1,3}|.)", re.DOTALL)
 _PDF_LIT_SIMPLE_ESCAPES: dict[bytes, bytes] = {
     b"n": b"\n",
@@ -269,18 +266,74 @@ def _decode_pdf_hex_string(hex_bytes: bytes) -> str:
 
 
 def _extract_pdf_strings(buf: bytes) -> list[str]:
-    """Extract decoded literal ``(...)`` and hex ``<...>`` PDF strings in document order."""
+    """Extract decoded literal ``(...)`` and hex ``<...>`` PDF strings in linear O(N) time."""
     out: list[str] = []
-    for match in _PDF_STRING_TOKEN_RE.finditer(buf):
-        lit, hx = match.group(1), match.group(2)
-        if lit is not None:
-            text = _decode_pdf_string_bytes(_unescape_pdf_literal(lit))
-        else:
-            text = _decode_pdf_hex_string(hx)
-        if text:
-            out.append(text)
-    return out
+    n = len(buf)
+    pos = 0
+    no_more_parens = False
+    no_more_lts = False
+    next_paren = buf.find(b"(", 0)
+    if next_paren == -1:
+        no_more_parens = True
+    next_lt = buf.find(b"<", 0)
+    if next_lt == -1:
+        no_more_lts = True
 
+    while pos < n:
+        if not no_more_parens and next_paren < pos:
+            next_paren = buf.find(b"(", pos)
+            if next_paren == -1:
+                no_more_parens = True
+        if not no_more_lts and next_lt < pos:
+            next_lt = buf.find(b"<", pos)
+            if next_lt == -1:
+                no_more_lts = True
+        if no_more_parens and no_more_lts:
+            break
+        if not no_more_parens and (no_more_lts or next_paren < next_lt):
+            start = next_paren
+            i = start + 1
+            while i < n:
+                close_idx = buf.find(b")", i)
+                if close_idx == -1:
+                    no_more_parens = True
+                    pos = start + 1
+                    break
+                bs = close_idx - 1
+                while bs >= i and buf[bs] == 0x5C:
+                    bs -= 1
+                if (close_idx - 1 - bs) % 2 == 0:
+                    text = _decode_pdf_string_bytes(_unescape_pdf_literal(buf[start + 1 : close_idx]))
+                    if text:
+                        out.append(text)
+                    pos = close_idx + 1
+                    break
+                i = close_idx + 1
+            else:
+                no_more_parens = True
+                pos = start + 1
+        else:
+            start = next_lt
+            if start + 1 < n and buf[start + 1] == 0x3C:
+                pos = start + 2
+                continue
+            if start > 0 and buf[start - 1] == 0x3C:
+                pos = start + 1
+                continue
+            i = start + 1
+            while i < n and buf[i] in _PDF_HEX_WS_BYTES:
+                i += 1
+            if i > start + 1 and i < n and buf[i] == 0x3E:
+                if i + 1 < n and buf[i + 1] == 0x3E:
+                    pos = i + 2
+                    continue
+                text = _decode_pdf_hex_string(buf[start + 1 : i])
+                if text:
+                    out.append(text)
+                pos = i + 1
+            else:
+                pos = max(start + 1, i)
+    return out
 
 def _text_triggers_redaction(text: str, redactor: Callable[[str], str]) -> bool:
     if not text:

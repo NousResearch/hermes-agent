@@ -392,3 +392,53 @@ def test_is_valid_video_bytes_containers_and_spoof_rejection():
     )
     for sample in invalid_samples:
         assert is_valid_video_bytes(sample) is False
+
+
+def test_extract_pdf_strings_edge_cases_and_dict_delimiters():
+    from tools.media_io import _extract_pdf_strings
+
+    buf = (
+        b"<< /Type /Page /Kids << 4142 >> >> "
+        rb"(hello \) world) "
+        rb"(trailing\\) "
+        b"<4142> "
+        b"<4344>> "
+        b"<> "
+        b"(unclosed (((( <" + b"secret".hex().encode() + b">"
+    )
+    assert _extract_pdf_strings(buf) == [
+        "hello ) world",
+        "trailing\\",
+        "AB",
+        "secret",
+    ]
+
+
+def test_pdf_has_redacted_text_linear_on_adversarial_unclosed_delimiters():
+    import time
+    import zlib
+
+    from agent.redact import redact_sensitive_text
+    from tools.media_io import pdf_has_redacted_text
+
+    redactor = lambda t: redact_sensitive_text(t, file_read=True, secret_file=False)
+    tok = "ghp_A1b2C3d4E5f6G7h8I9j0"
+
+    unclosed_parens = b"%PDF-1.4\n" + (b"(" * 1_000_000)
+    unclosed_hex = b"%PDF-1.4\n" + (b"<A" * 200_000)
+    flate_bomb_parens = (
+        b"%PDF-1.4\n1 0 obj\n<</Filter/FlateDecode>>\nstream\n"
+        + zlib.compress(b"(" * 500_000)
+        + b"\nendstream\nendobj\n"
+    )
+    unclosed_then_hex_secret = (
+        b"%PDF-1.4\n" + (b"(" * 200_000) + b"<" + tok.encode().hex().encode() + b">"
+    )
+
+    t0 = time.monotonic()
+    assert pdf_has_redacted_text(unclosed_parens, redactor) is False
+    assert pdf_has_redacted_text(unclosed_hex, redactor) is False
+    assert pdf_has_redacted_text(flate_bomb_parens, redactor) is False
+    assert pdf_has_redacted_text(unclosed_then_hex_secret, redactor) is True
+    elapsed = time.monotonic() - t0
+    assert elapsed < 2.0, f"PDF scan took too long ({elapsed:.2f}s)"

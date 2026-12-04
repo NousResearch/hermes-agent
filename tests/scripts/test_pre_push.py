@@ -1,7 +1,8 @@
-"""Behaviour tests for scripts/pre_push.py (changed-files selection, ruff/oxlint/tsrs/guards)."""
+"""Behaviour tests for scripts/pre_push.py (changed-files selection, dependents, deletions, hooks)."""
 
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import subprocess
@@ -50,10 +51,11 @@ def _init_repo(tmp_path: Path) -> Path:
     return repo
 
 
-def test_plan_checks_scopes_to_changed_python_and_js_workspaces(tmp_path):
+def test_plan_checks_handles_dependents_deletions_and_package_owned_typecheck(tmp_path):
     repo = tmp_path / "repo"
     for rel in (
         "pkg/mod.py",
+        "apps/shared/src/format.ts",
         "ui-tui/packages/hermes-ink/src/box.ts",
         "apps/desktop/src/app.tsx",
         "apps/desktop/scripts/helper.mjs",
@@ -66,67 +68,93 @@ def test_plan_checks_scopes_to_changed_python_and_js_workspaces(tmp_path):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("", encoding="utf-8")
 
-    # Python-only change schedules ruff + no-tmp + fast guards, and zero JS/TS jobs.
-    py_jobs, py_notes = pre_push.plan_checks(
-        repo, ["pkg/mod.py"], "base", "head", ruff_cmd=["ruff"], has_node=True
+    # Editing apps/shared expands typecheck to dependent workspaces (desktop, web, ui-tui)
+    # via package-owned `pnpm --dir <ws> run typecheck`, while oxlint stays scoped to shared.
+    shared_jobs, shared_notes = pre_push.plan_checks(
+        repo, ["apps/shared/src/format.ts"], "base", "head", ruff_cmd=["ruff"], has_js_tools=True
     )
-    py_labels = [j.label for j in py_jobs]
-    assert not py_notes
-    assert "ruff (changed .py)" in py_labels
-    assert "no-tmp (changed files)" in py_labels
-    assert any(label.startswith("fast guards (") and "health" in label and "shims" in label for label in py_labels)
-    assert not any(label.startswith(("oxlint", "tsrs")) for label in py_labels)
+    shared_labels = [j.label for j in shared_jobs]
+    assert not shared_notes
+    assert "oxlint (shared, 1 file(s))" in shared_labels
+    assert not any(label.startswith("oxlint (desktop") or label.startswith("oxlint (web") for label in shared_labels)
+    for ws in ("shared", "desktop", "web", "ui-tui"):
+        assert f"typecheck ({ws})" in shared_labels
+    tc_job = next(j for j in shared_jobs if j.label == "typecheck (desktop)")
+    assert tc_job.argv == ("pnpm", "--dir", "apps/desktop", "run", "typecheck")
 
-    # JS/TS change matches hermes-ink before ui-tui, and scopes desktop oxlint to lint_roots only.
-    js_jobs, js_notes = pre_push.plan_checks(
-        repo,
-        ["ui-tui/packages/hermes-ink/src/box.ts", "apps/desktop/src/app.tsx", "apps/desktop/scripts/helper.mjs"],
-        "base",
-        "head",
-        ruff_cmd=["ruff"],
-        has_node=True,
+    # Deleting a TS module (path absent on disk) still triggers workspace typecheck, not 0 checks.
+    del_jobs, _ = pre_push.plan_checks(
+        repo, ["apps/desktop/src/deleted.ts"], "base", "head", ruff_cmd=["ruff"], has_js_tools=True
     )
-    js_labels = [j.label for j in js_jobs]
-    assert not js_notes
-    assert "oxlint (hermes-ink, 1 file(s))" in js_labels
-    assert "tsrs (hermes-ink)" in js_labels
-    assert "oxlint (desktop, 1 file(s))" in js_labels
-    assert "tsrs (desktop)" in js_labels
-    assert not any("ui-tui" in label for label in js_labels)
-    assert not any("ruff" in label for label in js_labels)
+    del_labels = [j.label for j in del_jobs]
+    assert "typecheck (desktop)" in del_labels
+    assert not any(label.startswith("oxlint (") for label in del_labels)
 
-    # Missing node_modules degrades cleanly with a note instead of crashing.
-    _, miss_notes = pre_push.plan_checks(
-        repo,
-        ["apps/desktop/src/app.tsx"],
-        "base",
-        "head",
-        ruff_cmd=["ruff"],
-        has_node=False,
+    # no-tmp delegates to --base (preserving exclusions and _BASELINE) and profile-archives is not disk-walked.
+    py_jobs, _ = pre_push.plan_checks(
+        repo, ["pkg/mod.py"], "base", "head", ruff_cmd=["ruff"], has_js_tools=True
     )
-    assert len(miss_notes) == 1 and "JS/TS checks skipped" in miss_notes[0]
+    no_tmp_job = next(j for j in py_jobs if j.label == "no-tmp (--base)")
+    assert "--base" in no_tmp_job.argv
+    guards_job = next(j for j in py_jobs if j.label.startswith("fast guards"))
+    assert "profile-archives" not in guards_job.label
 
 
-def test_pre_push_catches_planted_ruff_and_no_tmp_and_passes_clean_diff(tmp_path, capsys):
+def test_pre_push_catches_planted_errors_and_respects_exemptions_and_ignored_archives(tmp_path, capsys):
     repo = _init_repo(tmp_path)
+    (repo / ".gitignore").write_text("*.tgz\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "gitignore tgz")
     base = _git(repo, "rev-parse", "HEAD")
 
-    # Clean Python edit passes.
+    # Gitignored local archive + exempt .github/workflow /tmp literal do not block clean push.
+    (repo / "scratch.tgz").write_text("ignored local archive\n", encoding="utf-8")
+    (repo / ".github/workflows").mkdir(parents=True, exist_ok=True)
+    (repo / ".github/workflows/ci.yml").write_text("run: echo /tmp/runner\n", encoding="utf-8")
     (repo / "pkg/a.py").write_text("def a() -> int:\n    return 2\n", encoding="utf-8")
-    _git(repo, "commit", "-q", "-am", "clean")
+    _git(repo, "add", ".github/workflows/ci.yml", "pkg/a.py")
+    _git(repo, "commit", "-q", "-m", "clean with exempt workflow /tmp and ignored local tgz")
     assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 0
     assert "(ok)" in capsys.readouterr().out
 
-    # Planted ruff error (PLW1514 bare open without encoding in ruff.toml) fails red.
+    # Planted ruff error (PLW1514 bare open without encoding) fails red.
     (repo / "pkg/a.py").write_text("def a() -> str:\n    return open('x').read()\n", encoding="utf-8")
     _git(repo, "commit", "-q", "-am", "planted ruff error")
     assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 1
     out = capsys.readouterr().out
     assert "ruff (changed .py)" in out and "FAILED" in out
 
-    # Planted /tmp literal fails red on the changed file.
+    # Planted /tmp literal in production Python fails red via check_no_tmp_literals --base.
     (repo / "pkg/a.py").write_text('PATH = "/tmp/scratch.txt"\n', encoding="utf-8")
     _git(repo, "commit", "-q", "-am", "planted /tmp literal")
     assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 1
     out = capsys.readouterr().out
-    assert "no-tmp (changed files)" in out and "FAILED" in out
+    assert "no-tmp (--base)" in out and "FAILED" in out
+
+
+def test_from_stdin_uses_snapshot_for_non_head_or_dirty_tree(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    (repo / "scripts/check").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    _git(repo, "add", "scripts/check")
+    _git(repo, "commit", "-q", "-m", "add check")
+    _git(repo, "checkout", "-q", "-b", "other")
+    (repo / "pkg/a.py").write_text("def a() -> int:\n    return 9\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "other branch")
+    other_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    main_sha = _git(repo, "rev-parse", "HEAD")
+
+    snapped: list[str] = []
+    monkeypatch.setattr(pre_push, "_judge_commit_snapshot", lambda _r, sha: snapped.append(sha) or 0)
+
+    # Pushing another branch while on main falls back to snapshot of other_sha.
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/other {other_sha} refs/heads/other {'0'*40}\n"))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
+    assert snapped == [other_sha]
+
+    # Pushing HEAD with an unstaged edit also falls back to snapshot instead of reading live files.
+    snapped.clear()
+    (repo / "pkg/a.py").write_text("DIRTY = 1\n", encoding="utf-8")
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/main {main_sha} refs/heads/main {'0'*40}\n"))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
+    assert snapped == [main_sha]

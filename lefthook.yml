@@ -54,5 +54,5 @@ pre-commit:
 pre-push:
   jobs:
     - name: fast changed-files lint, typecheck, and guards
-      glob: "*.{py,js,cjs,mjs,ts,tsx,css,sh,md}"
-      run: "{just} pre-push"
+      use_stdin: true
+      run: "{just} pre-push --from-stdin"

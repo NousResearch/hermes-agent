@@ -9,9 +9,10 @@ import pytest
 
 from hermes_cli import gateway_migrate_backends_apply as engine
 from hermes_cli import gateway_migrate_backends_windows as gw
+from hermes_cli.gateway_migrate_backends import BackendItem
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost, _args
 from tests.hermes_cli.test_gateway_migrate_backends_windows import (  # the fixtures are used by name
-    _BACKEND, WindowsHost, _moved, _standard_root, home,
+    _ARGS, _BACKEND, _EXE, WindowsHost, _moved, _standard_root, home,
 )
 
 
@@ -96,3 +97,25 @@ def test_a_task_whose_enablement_cannot_be_read_is_refused_before_anything_chang
     out = " ".join(capsys.readouterr().out.split())
     assert code == engine.EXIT_BLOCKED and host.calls == [], out
     assert "Whether the task Hermes Dashboard is enabled cannot be read" in out
+
+
+@pytest.mark.parametrize("ancestor", [True, False])
+def test_a_task_and_a_startup_entry_that_both_start_the_backend_are_printed_steps(tmp_path, monkeypatch, ancestor):
+    """The move retires one launcher: with a Startup-folder entry beside the task, disabling the task alone
+    would leave the entry starting the old backend beside the gateway at the next sign-in."""
+    entry = tmp_path / "Hermes dashboard.cmd"
+    entry.write_text(f'"{_EXE}" {_ARGS}\r\n')
+    monkeypatch.setattr(gw, "startup_dirs", lambda: [tmp_path])
+    monkeypatch.setattr(gw, "_schedule_service_pid", lambda: 700)
+    monkeypatch.setattr(gw, "_ancestors", lambda pid: [(700, "svchost.exe")] if ancestor else [(10, "python.exe")])
+    monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "<xml/>")
+    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv: [("Hermes Dashboard", True)])
+    sup, unit, path = gw.supervisor(42, list(_BACKEND))
+    assert (sup, unit, path) == ("scheduled-task", "Hermes Dashboard", str(entry))
+
+    item = BackendItem(supervisor=sup, running=True, argv=list(_BACKEND), unit=unit, unit_path=path)
+    kind, why = gw.drive_kind(item, WindowsHost(tmp_path / "home"))
+    assert kind == "windows" and "Hermes Dashboard" in why and str(entry) in why
+    steps = gw.manual_steps("0.0.0.0", 9119, item, home=r"C:\h")
+    assert 'schtasks /Change /TN "Hermes Dashboard" /DISABLE' in steps
+    assert any(s.startswith("move ") and str(entry) in s for s in steps)

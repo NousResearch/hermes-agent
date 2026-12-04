@@ -366,21 +366,23 @@ def supervisor(pid: int, argv: list[str]) -> tuple[str, Optional[str], Optional[
     service is its ancestor (unit = the task path, None when no single task names its arguments),
     ``startup-folder`` when Startup-folder entries start exactly its command (unit/unit_path = the entry
     when there is one, None when several match: the operator must say which), else ``manual``. A
-    Startup-folder match is a same-command fact, not proof that the entry started this process."""
+    Startup-folder match is a same-command fact, not proof that the entry started this process. A task's
+    unit_path is a Startup-folder entry that starts the same command too (drive_kind refuses that)."""
+    others: list[Path] = []
+    entries = startup_entries_running(argv, other_installs=others)
+    beside = str((entries or others)[0]) if entries or others else None
     schedule = _schedule_service_pid()
     if schedule is not None and any(p == schedule for p, _name in _ancestors(pid)):
         tasks = tasks_running(_query_tasks_xml(), argv)
-        return "scheduled-task", (tasks[0][0] if len(tasks) == 1 else None), None
+        return "scheduled-task", (tasks[0][0] if len(tasks) == 1 else None), beside
     # Started some other way (`hermes update` relaunches a backend it stopped from its argv), but one
     # enabled task runs exactly this command: that task starts it again at the next sign-in, so it is
     # the supervisor the move must disable.
     enabled = [name for name, on in tasks_running(_query_tasks_xml(), argv) if on]
     if len(enabled) == 1:
-        return "scheduled-task", enabled[0], None
+        return "scheduled-task", enabled[0], beside
     if enabled:  # several tasks start it: which one to disable is the operator's call (printed steps)
-        return "scheduled-task", None, None
-    others: list[Path] = []
-    entries = startup_entries_running(argv, other_installs=others)
+        return "scheduled-task", None, beside
     if len(entries) == 1 and not others:
         return "startup-folder", entries[0].name, str(entries[0])
     if entries or others:  # several, or one this installation cannot be shown to own: printed steps
@@ -452,6 +454,9 @@ def manual_steps(old_host: Optional[str], old_port: Optional[int], item, *, env_
     else:
         steps += [kill[0] if kill else "# stop the old backend (Ctrl+C in its window)",
                   "# and remove whatever starts it at sign-in"]
+    if sup == "scheduled-task" and path:  # a Startup-folder entry starts the same command too
+        steps += ["# this Startup-folder entry starts the same command at sign-in: move it out of the Startup "
+                  "folder too", *_startup_entry_aside(path, home)]
     return steps + gateway_tail(hermes, windows=True)
 
 
@@ -473,6 +478,10 @@ def drive_kind(item, host) -> tuple[str, Optional[str]]:
     if sup == "scheduled-task" and not item.unit:
         return "windows", ("No single Task Scheduler task runs exactly this command (a wrapper script may start "
                            "it), so the move cannot tell which task to end and disable.")
+    if sup == "scheduled-task" and item.unit_path:
+        return "windows", (f"The task {item.unit} and the Startup-folder entry {item.unit_path} both start "
+                           f"this command, and the move retires only one of them: the other would start the old "
+                           f"backend beside the gateway at the next sign-in.")
     if sup == "startup-folder" and not item.unit_path:
         return "windows", ("More than one Startup-folder entry starts exactly this command, so the move cannot "
                            "tell which one starts this backend.")

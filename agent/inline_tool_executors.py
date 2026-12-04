@@ -155,7 +155,7 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
     )
     # Mirror built-in memory writes to external providers; gating lives in
     # MemoryManager.notify_memory_tool_write. A fork built with skip_memory has no manager of its
-    # own and carries the parent's for mirroring only, so its committed writes still notify.
+    # own and carries the parent's one for mirroring only, so its committed writes still notify.
     manager = agent._memory_manager or getattr(agent, "_memory_write_mirror", None)
     if manager:
         manager.notify_memory_tool_write(

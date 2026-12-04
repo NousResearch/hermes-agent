@@ -746,10 +746,15 @@ function CapabilityInventoryScope({ scope, onOpenAgentSettings, managedHere }: C
     <div className="capability-header-scope" data-slot="capability-scope">
       <CapabilityScopeSelector quiet scope={scope} />
       {!managedHere && (
-        <Tip label={t.skills.inventoryScopeHint}>
-          <Button className="capability-header-link" onClick={onOpenAgentSettings} size="inline" variant="text">
-            {t.skills.openAgentSettings}
-            <Codicon aria-hidden name="arrow-right" size="0.75rem" />
+        <Tip label={t.skills.openAgentSettings}>
+          <Button
+            aria-label={t.skills.openAgentSettings}
+            className="capability-header-link"
+            onClick={onOpenAgentSettings}
+            size="inline"
+            variant="text"
+          >
+            <Codicon aria-hidden name="settings-gear" size="1rem" />
           </Button>
         </Tip>
       )}

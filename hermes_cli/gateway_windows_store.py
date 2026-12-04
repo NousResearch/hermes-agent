@@ -135,6 +135,33 @@ def launcher_blocked(home: Path, task_name: str) -> bool:
     return found is not None and found[2] is not None and _cannot_start(found[2])
 
 
+def autostart_problem() -> str | None:
+    """Why this Store install's sign-in auto-start cannot start the gateway, or ``None`` (also off a
+    Store install). ``hermes gateway status`` prints it instead of a healthy auto-start.
+
+    Judged by the program the installed launcher runs: a script install's working launcher in the
+    shared home is fine whatever this install's alias does. Without a launcher of this installer's,
+    the question is only whether one could be written.
+    """
+    python = _python()
+    if not is_packaged_program(python):
+        return None
+    w = _w()
+    found = _launcher_identity(w._hermes_home(), w.get_task_name())
+    program = found[2] if found else None
+    if program is not None and not _cannot_start(program):
+        return None
+    try:
+        logon_program(python)
+    except AliasUnavailable as exc:
+        return str(exc)
+    if program is None:
+        return None
+    what = ("Python inside the app package, which Windows does not allow at sign-in" if is_packaged_program(program)
+            else "an app execution alias that is no longer there")
+    return f"the launcher runs {what}. Repair: hermes gateway install (opening the desktop app repairs it too)"
+
+
 def _needs_repair(program: str) -> bool:
     """Whether a launcher running ``program`` can never start the gateway and is this install's to repair.
 

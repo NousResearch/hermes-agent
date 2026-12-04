@@ -34,7 +34,12 @@ from hermes_cli._subprocess_compat import (
     windows_hide_flags,
 )
 from hermes_cli._startup_fast import project_root_str
-from hermes_cli.gateway_windows_store import AliasUnavailable, logon_program, task_launcher_script
+from hermes_cli.gateway_windows_store import (
+    AliasUnavailable,
+    autostart_problem,
+    logon_program,
+    task_launcher_script,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1739,9 +1744,11 @@ def status(deep: bool = False) -> None:
     task_installed = is_task_registered()
     startup_installed = is_startup_entry_installed()
     pids = _gateway_pids()
+    problem = autostart_problem() if task_installed or startup_installed else None
+    mark = "⚠" if problem else "✓"
 
     if task_installed:
-        print(f"✓ Scheduled Task registered: {task_name}")
+        print(f"{mark} Scheduled Task registered: {task_name}")
         info = query_task_status()
         for key in ("status", "last run time", "last run result"):
             if key in info:
@@ -1749,9 +1756,11 @@ def status(deep: bool = False) -> None:
         _print_scheduled_task_drift(task_name)
     elif startup_installed:
         entry = get_startup_entry_path()
-        print(f"✓ Windows login item installed: {entry if entry.exists() else _legacy_startup_entry_path()}")
+        print(f"{mark} Windows login item installed: {entry if entry.exists() else _legacy_startup_entry_path()}")
     else:
         print("✗ Gateway service not installed")
+    if problem:
+        print(f"✗ Auto-start at sign-in cannot start the gateway: {problem}")
     from hermes_cli.gateway_windows_legacy import warn_legacy_launchers
     warn_legacy_launchers()
 

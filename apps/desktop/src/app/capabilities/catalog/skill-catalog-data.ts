@@ -16,7 +16,7 @@ export type ProviderUpdateVerdict = 'update_available' | 'current' | 'unknown'
  * failed in `provider_errors`, so a ready source's install missing from a successful
  * check is current. Anything else is unknown: a pending or failed check, a source
  * that is not ready, or a row whose state is neither current nor update_available.
- * Unknown never hides an offer the provider made.
+ * Unknown offers no update: the check decides, never the row's generic offers.
  *
  * A row describes the install at the version it names. After a completed update the
  * local row reads the new version while the cached row still names the old one: that
@@ -36,11 +36,16 @@ export function providerUpdateVerdict(identifier: string, updatesData: SkillHubU
   return (updatesData.provider_errors ?? []).some(error => error.source === source) ? 'unknown' : 'current'
 }
 
-/** Management row and update flag of an installed provider row under one check verdict. */
-function providerInstall(skill: SkillInfo, verdict: ProviderUpdateVerdict, updatesData: SkillHubUpdatesResponse | undefined): { management: CatalogManagedInstallation; updateAvailable: boolean | undefined } {
+/**
+ * Management row and update flag of an installed provider row under one check verdict.
+ * The provider's `installed` row carries its generic offers; only an `update_available`
+ * verdict turns them into an update offer. Unknown (no answer yet, a failed check, a
+ * source that is not ready) offers no update: right after an install the row lands before
+ * the check has answered for it, and a skill at its latest version must not read "Review
+ * update" for that window. Uninstall is never withheld.
+ */
+function providerInstall(skill: SkillInfo, verdict: ProviderUpdateVerdict, updatesData: SkillHubUpdatesResponse | undefined): { management: CatalogManagedInstallation; updateAvailable: boolean } {
   const management = skill as CatalogManagedInstallation
-
-  if (verdict === 'current') { return { management: { ...management, actions: (management.actions ?? []).filter(action => action !== 'update') }, updateAvailable: false } }
 
   if (verdict === 'update_available') {
     // The checked latest version is what an update review must ask for.
@@ -49,8 +54,7 @@ function providerInstall(skill: SkillInfo, verdict: ProviderUpdateVerdict, updat
     return { management: { ...management, latest_version: checked ?? management.latest_version }, updateAvailable: true }
   }
 
-  // Unknown: only a locally known newer version flags an update; `undefined` keeps the provider's offer.
-  return { management, updateAvailable: (skill.installed_version !== skill.latest_version && !!skill.latest_version) || undefined }
+  return { management: { ...management, actions: (management.actions ?? []).filter(action => action !== 'update') }, updateAvailable: false }
 }
 
 export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesResponse | undefined, officialData: { skills: OfficialSkillInfo[] } | undefined, updatesData: SkillHubUpdatesResponse | undefined, sources: CatalogSource[]) {

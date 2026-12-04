@@ -1058,18 +1058,55 @@ it.each([
   expect(within(updated).queryByText('Update')).toBeNull()
 })
 
-it.each(['request failed', 'source check failed'])('keeps the update offer while the provider check is unknown: %s', async scenario => {
+it.each(['still in flight', 'request failed', 'source check failed'])('offers no update while the provider check is unknown: %s', async scenario => {
   const original = api.getMockImplementation()!
   api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates'
-    ? (scenario === 'request failed' ? Promise.reject(new Error('Check offline')) : Promise.resolve({ updates: [], provider_errors: [{ source: source.id, code: 'timeout', message: 'Catalog request timed out.' }] }))
+    ? (scenario === 'still in flight' ? new Promise<never>(() => undefined) : scenario === 'request failed' ? Promise.reject(new Error('Check offline')) : Promise.resolve({ updates: [], provider_errors: [{ source: source.id, code: 'timeout', message: 'Catalog request timed out.' }] }))
     : original(request))
   setup([managedAtLatest()])
   const card = await teamCard()
   await checkRequested()
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
-  expect(within(card).getByRole('button', { name: 'Review update' })).toBeTruthy()
+  expect(within(card).queryByRole('button', { name: 'Review update' })).toBeNull()
   expect(within(card).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
   expect(within(card).queryByText('Update')).toBeNull()
+  fireEvent.click(within(card).getByRole('button', { name: 'Example skill' }))
+  const dialog = screen.getByRole('dialog')
+  await within(dialog).findByText('Installed')
+  expect(within(dialog).queryByRole('button', { name: 'Review update' })).toBeNull()
+  expect(within(dialog).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
+})
+
+// A fresh install lands in the installed list before or after the check answers for it; the
+// update offer waits for the verdict either way and appears only on update_available.
+it('the check answers after the install refresh: offers the update only once it reports one', async () => {
+  const original = api.getMockImplementation()!
+  let answer: (value: unknown) => void = () => undefined
+  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? new Promise(resolve => { answer = resolve }) : original(request))
+  setup([managedAtLatest()])
+  const card = await teamCard()
+  await checkRequested()
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  expect(within(card).queryByRole('button', { name: 'Review update' })).toBeNull()
+  expect(within(card).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
+  await act(async () => { answer(updatesReady) })
+  await within(card).findByRole('button', { name: 'Review update' })
+  await within(card).findByText('Update')
+})
+
+it('the check answers before the install refresh: the row reads its verdict at once', async () => {
+  const original = api.getMockImplementation()!
+  const answers = [{ updates: [] }, updatesReady]
+  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? Promise.resolve(answers.length > 1 ? answers.shift() : answers[0]) : original(request))
+  const view = setup(hubSkills)
+  await teamCard()
+  await checkRequested()
+  // The installed list refreshes with the new managed row; its source-keyed check already answered.
+  view.rerender(<QueryClientProvider client={queryClient}><SkillCatalog profile={profile} renderInstalledDetail={() => null} skills={[...hubSkills, managedAtLatest()]} /></QueryClientProvider>)
+  const card = await teamCard()
+  await within(card).findByRole('button', { name: 'Review update' })
+  expect(within(card).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
+  expect(api.mock.calls.filter(([request]) => request.path === '/api/skills/hub/updates')).toHaveLength(2)
 })
 
 it('does not request the check for managed installs until a provider source is ready', async () => {

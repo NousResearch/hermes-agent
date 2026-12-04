@@ -114,19 +114,27 @@ describe('buildSkillCatalog provider update offers', () => {
   })
 
   it.each<[string, SkillHubUpdatesResponse | undefined]>([
-    ['no check data', undefined],
+    ['no check answer yet', undefined],
     ['check failed for the source', { updates: [], provider_errors: [{ source: source.id, code: 'busy', message: 'Catalog provider is busy.' }] }]
-  ])('unknown (%s): keeps the provider offer and only flags a locally known newer version', (_label, updates) => {
+  ])('unknown (%s): no update offer until the check reports one, uninstall stays', (_label, updates) => {
+    // Right after an install the local row arrives with the provider's generic offers before the
+    // check has a verdict: "Review update" must not appear on a skill that is at the latest version.
     const unknownVersion = entryFor(managed(), updates)
 
-    expect(unknownVersion.updateAvailable).toBeUndefined()
-    expect(unknownVersion.management?.actions).toEqual(['update', 'uninstall'])
+    expect(unknownVersion.updateAvailable).toBe(false)
+    expect(unknownVersion.management?.actions).toEqual(['uninstall'])
 
+    // A locally stamped newer version is a claim no check confirmed: still not an offer.
     const newerKnown = entryFor(managed({ latest_version: '2' }), updates)
 
-    expect(newerKnown.updateAvailable).toBe(true)
-    expect(newerKnown.management?.actions).toEqual(['update', 'uninstall'])
-    expect(newerKnown.management?.latest_version).toBe('2')
+    expect(newerKnown.updateAvailable).toBe(false)
+    expect(newerKnown.management?.actions).toEqual(['uninstall'])
+  })
+
+  it('unknown never adds an action the provider did not offer', () => {
+    const entry = entryFor(managed({ actions: ['uninstall'], provider: { ...search.results[0].provider, managed_state: 'installed', actions: ['uninstall'] } }), undefined)
+
+    expect(entry.management?.actions).toEqual(['uninstall'])
   })
 
   it('hub rows keep their name-keyed update flag', () => {

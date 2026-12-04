@@ -198,3 +198,77 @@ async def test_a_caller_with_no_relay_block_inherits_the_hosts_relay(shared_host
 
     assert await runner._send_restart_notification() == ("slack", DM, None)
     assert runner.adapters[Platform.RELAY].sent == [(Platform.SLACK, DM, OWNER)]
+
+
+class _NativeSlack:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, chat_id, content=None, metadata=None, **kw):
+        self.sent.append(chat_id)
+        return SimpleNamespace(success=True, message_id="native", error=None)
+
+
+def _root_slack(runner, root, *, enabled, routes=()):
+    (root / "config.yaml").write_text(yaml.safe_dump({
+        "gateway": {"multiplex_profiles": True, "profile_routes": list(routes)},
+        "platforms": {"slack": {"enabled": enabled}}}), encoding="utf-8")
+    for at in (root, root / "profiles" / "alice"):  # re-read both: no Relay env from here on
+        token = set_hermes_home_override(str(at))
+        try:
+            loaded = load_gateway_config()
+        finally:
+            reset_hermes_home_override(token)
+        if at == root:
+            runner.config = loaded
+        else:
+            runner._profile_configs = {"alice": loaded}
+    runner.config._runtime_profile_homes = [("default", root), ("alice", root / "profiles" / "alice")]
+
+
+_OWN_SLACK = {"platforms": {"slack": {"enabled": True, "token": "xoxb-fake", "extra": {"app_token": "xapp-fake"}}}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("root_enabled", [True, False], ids=["root-slack-on", "root-slack-off"])
+async def test_a_requesters_own_native_bot_answers_to_its_own_config(shared_host, monkeypatch, root_enabled):
+    """The served requester's OWN live Slack bot is governed by its own config: the root disabling
+    Slack for the root's bot does not veto it (as a standalone launch of the profile would send)."""
+    runner, root = shared_host(profile_cfg=_OWN_SLACK, owned={"alice": {Platform.SLACK}})
+    monkeypatch.delenv("GATEWAY_RELAY_URL")
+    _root_slack(runner, root, enabled=root_enabled)
+    assert runner._profile_configs["alice"].platforms[Platform.SLACK].enabled
+    bot = runner._profile_adapters["alice"][Platform.SLACK] = _NativeSlack()
+    _write_marker(root, relayed=False)
+
+    assert await runner._send_restart_notification() == ("slack", DM, None)
+    assert bot.sent == [DM] and not (root / ".restart_notify.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_the_requesters_own_bot_still_obeys_its_mute(shared_host, monkeypatch):
+    muted = {"platforms": {"slack": {**_OWN_SLACK["platforms"]["slack"], "gateway_restart_notification": False}}}
+    runner, root = shared_host(profile_cfg=muted, owned={"alice": {Platform.SLACK}})
+    monkeypatch.delenv("GATEWAY_RELAY_URL")
+    _root_slack(runner, root, enabled=False)
+    bot = runner._profile_adapters["alice"][Platform.SLACK] = _NativeSlack()
+    _write_marker(root, relayed=False)
+
+    assert await runner._send_restart_notification() is None
+    assert bot.sent == [] and not (root / ".restart_notify.json").exists()  # suppressed: consumed
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_primary_bot_keeps_the_primarys_config(shared_host, monkeypatch):
+    """Only the requester's own bot changes authority: the primary's Slack bot lent through a route
+    stays governed by the root's config, so a root that disabled Slack does not send through it."""
+    runner, root = shared_host()
+    monkeypatch.delenv("GATEWAY_RELAY_URL")
+    _root_slack(runner, root, enabled=False, routes=[
+        {"name": "owned-dm", "platform": "slack", "chat_id": DM, "profile": "alice"}])
+    primary = runner.adapters[Platform.SLACK] = _NativeSlack()
+    assert runner._adapters_for_profile("alice").get(Platform.SLACK) is primary
+    _write_marker(root, relayed=False)
+
+    assert await runner._send_restart_notification() is None
+    assert primary.sent == [] and (root / ".restart_notify.json").exists()

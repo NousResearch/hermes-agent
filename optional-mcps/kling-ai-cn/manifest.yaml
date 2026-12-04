@@ -1,0 +1,37 @@
+# Nous-approved MCP catalog entry.
+# Presence in this directory = approval. Merged via PR review.
+manifest_version: 1
+
+name: kling-ai-cn
+connector_slug: kling-ai-cn
+description: Connect to Kling AI China-region image and video tools through OAuth.
+source: https://github.com/klingai-tech/claude-plugin-cn
+
+transport:
+  type: http
+  url: "https://klingai.com/mcp/plugin"
+
+auth:
+  type: oauth
+  scopes:
+    - generation.create
+    - generation.read
+    - account.credit.read
+
+suggest:
+  keywords:
+    - kling china
+    - kling cn
+    - 可灵中国区
+  hosts:
+    - klingai.com
+
+post_install: |
+  On first connection, Hermes will open a browser to authenticate with Kling.
+  Sign in with the China-region Kling account for this endpoint.
+
+  China and Global Kling accounts, credits, and task history are separate.
+  Use this endpoint only with a China-region Kling account.
+
+  For current client setup and capability details, see:
+    https://kling.ai/app/mcp/guide

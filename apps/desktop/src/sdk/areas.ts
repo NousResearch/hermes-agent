@@ -3,6 +3,10 @@
 // lives in core but has no other public door.
 
 export const PANES_AREA = 'panes'
+/** The redesigned global nav sidebar header's brand slot. A render contribution replaces the
+ *  Unitalk mark at the top of the rail (e.g. the user panel's account menu). Mounted on every
+ *  route and in the collapsed rail, so the contribution never unmounts on navigation. */
+export const GLOBAL_NAV_BRAND_AREA = 'globalNav.brand'
 /** Extra tabs appended to the Capabilities page, after the built-in Skills,
  *  Plugins, Connectors and Tools tabs. A contribution's `title` is the tab
  *  label and `render` is the tab body; `order` sorts among contributed tabs.

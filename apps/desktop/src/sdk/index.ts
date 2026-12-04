@@ -1632,6 +1632,9 @@ export {
 } from '@/app/shell/model-menu-row-decorations'
 export type { StatusbarItem } from '@/app/shell/statusbar-controls'
 export type { TitlebarTool } from '@/app/shell/titlebar-controls'
+/** The app's own mark, for a plugin that replaces the redesigned global nav's brand badge
+ *  (`GLOBAL_NAV_BRAND_AREA`) while keeping the same artwork. */
+export { default as unitalkBrandIcon } from '@/assets/icon.png'
 /** Canonical raw message renderer: applies Desktop message transforms (including
  * `MEDIA:` delivery directives) and the same rich Markdown/media components as
  * core chat. Prefer this over raw Streamdown for transcript-style messages. */

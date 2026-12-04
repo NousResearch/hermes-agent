@@ -8,7 +8,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { registry } from '@/contrib/registry'
 import { en } from '@/i18n/en'
+import { GLOBAL_NAV_BRAND_AREA } from '@/sdk/areas'
 import { $freeTierStatus } from '@/store/free-tier'
 import { $globalNavCollapsed, $globalNavWidth, GLOBAL_NAV_DEFAULT_WIDTH } from '@/store/global-nav'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
@@ -80,6 +82,30 @@ it('keeps the five redesign destinations in order, each with its own glyph', () 
   ])
   // expect(screen.getByRole('button', { name: CONNECTIONS }).querySelector('.codicon-symbol-misc')).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Capabilities' }).querySelector('.codicon-plug')).toBeTruthy()
+})
+
+it('mounts a globalNav.brand contribution in the header and falls back to the mark', () => {
+  mount('/')
+  const header = screen.getByRole('navigation').querySelector('[data-slot="global-nav-header"]') as HTMLElement
+  expect(header.querySelector('[data-slot="global-nav-badge"]')).toBeTruthy()
+
+  let dispose = () => {}
+  act(() => {
+    dispose = registry.register({
+      area: GLOBAL_NAV_BRAND_AREA,
+      id: 'test-brand',
+      render: () => <span data-testid="brand-contribution">account</span>
+    })
+  })
+
+  try {
+    expect(within(header).getByTestId('brand-contribution')).toBeTruthy()
+    expect(header.querySelector('[data-slot="global-nav-badge"]')).toBeNull()
+  } finally {
+    act(() => dispose())
+  }
+
+  expect(header.querySelector('[data-slot="global-nav-badge"]')).toBeTruthy()
 })
 
 it('does not add the fork-hidden Nous sign-in chip for a free-tier guest', () => {

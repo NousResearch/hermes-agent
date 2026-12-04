@@ -249,6 +249,8 @@ def _record_completion_attempt(root: Path, *, failed: bool, inputs: str | None =
     if recorded is not None and recorded != (inputs or _sync_inputs_digest(root)):
         attempts = 0
     try:
+        # A sync can fail before anything created the install-state dir; it must still count.
+        record.parent.mkdir(parents=True, exist_ok=True)
         record.write_text(f"{attempts + 1}\n" + (f"{inputs}\n" if inputs else ""), encoding="utf-8")
     except OSError:
         pass  # a read-only install state degrades to unbounded retries, never blocks boot
@@ -654,12 +656,10 @@ def _finish_source_update(root: Path, *, current: bool, pending: Path) -> None:
         try:
             _sync_source_dependencies(root, arm=not completed)
         except Exception:
-            # The pending marker is armed before this sync. A sync failure is
-            # therefore an automatic completion failure too: without recording
-            # it, every Desktop relaunch bypasses the retry backoff and starts
-            # the same expensive repair again.
-            if not completed:
-                record_failed_sync(root)
+            # A sync failure is an automatic completion failure too, armed or not: without
+            # recording it, every relaunch bypasses the retry backoff and starts the same
+            # expensive repair again (a supervised gateway did so on every restart, #163855).
+            record_failed_sync(root)
             raise
         if completed:
             clear_completion(root)

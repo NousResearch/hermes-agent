@@ -595,3 +595,23 @@ def test_failed_tail_attempt_is_counted_and_success_clears_it(source_launch, tmp
     assert not completion_pending_path(root).exists()
     assert not _completion_attempts_path(root).exists(), "success cleared the attempt record"
 
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("state_dir", ["present", "missing"])
+def test_failed_sync_of_a_completed_tree_counts_toward_the_cap(source_launch, monkeypatch, state_dir):
+    """A tree the last update finished still owes its sync when its environment is gone; a failure
+    must count, or a supervised gateway re-runs the doomed sync on every restart (#163855)."""
+    root, _store_python, _ = source_launch
+    monkeypatch.setattr(venv_sync, "_tree_matches_completed_stamp", lambda root: True)
+    (root / "uv.lock").write_text("version = 1\nnot valid TOML\n", encoding="utf-8")
+    if state_dir == "missing":  # the sync fails before anything created the install-state dir
+        def fail(*_args, **_kwargs):
+            raise InstallError("venv", "uv sync exited 2")
+
+        shutil.rmtree(install_state_dir(root), ignore_errors=True)
+        monkeypatch.setattr(pm, "sync_venv", fail)
+    for attempt in (1, 2):
+        with pytest.raises(InstallError, match="uv sync exited"):
+            venv_sync.prepare_launch(root, [])
+        assert venv_sync.completion_retry_state(root)[1] == attempt
+

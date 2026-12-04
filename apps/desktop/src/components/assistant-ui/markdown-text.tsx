@@ -7,7 +7,6 @@ import {
   type SyntaxHighlighterProps,
   tailBoundedRemend
 } from '@assistant-ui/react-streamdown'
-import { useStore } from '@nanostores/react'
 import type { code as streamdownCode } from '@streamdown/code'
 import {
   Children,
@@ -24,7 +23,6 @@ import {
 } from 'react'
 import { defaultRemarkPlugins } from 'streamdown'
 
-import { useSessionView } from '@/app/chat/session-view'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { chunkByLines, SyntaxHighlighter } from '@/components/chat/shiki-highlighter'
@@ -33,19 +31,16 @@ import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
-import { useMediaPlaybackSrc } from '@/hooks/use-media-playback-src'
+import { useMediaPlaybackSrc, useOpenMediaFile } from '@/hooks/use-media-playback-src'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
-import { ExternalLink, normalizeExternalUrl, openExternalLink, PrettyLink } from '@/lib/external-link'
+import { ExternalLink, normalizeExternalUrl, PrettyLink } from '@/lib/external-link'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
-  downloadGatewayMediaFile,
   isFileMediaPath,
   isMarkdownDocumentPath,
-  isRemoteGateway,
-  mediaExternalUrl,
   mediaKind,
   mediaName,
   mediaPathFromMarkdownHref,
@@ -126,27 +121,6 @@ function preprocessWithTailRepair(text: string): string {
   } catch {
     return text
   }
-}
-
-function useOpenMediaFile(path: string) {
-  const view = useSessionView()
-  const storedId = useStore(view.$storedId)
-  const runtimeId = useStore(view.$runtimeId)
-  const sessionId = storedId || runtimeId || ''
-  const [openFailed, setOpenFailed] = useState(false)
-
-  const open = () => {
-    if (window.hermesDesktop && isRemoteGateway()) {
-      setOpenFailed(false)
-      void downloadGatewayMediaFile(path, sessionId ? { sessionId } : undefined).catch(() =>
-        setOpenFailed(true)
-      )
-    } else {
-      openExternalLink(mediaExternalUrl(path))
-    }
-  }
-
-  return { open, openFailed }
 }
 
 function OpenMediaFailedNote({ name }: { name: string }) {

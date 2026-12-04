@@ -3,7 +3,8 @@ import { type SyntheticEvent, useCallback, useEffect, useMemo, useRef, useState 
 
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
-import { mediaKind, resolveMediaPlaybackSrc } from '@/lib/media'
+import { openExternalLink } from '@/lib/external-link'
+import { downloadGatewayMediaFile, isRemoteGateway, mediaExternalUrl, mediaKind, resolveMediaPlaybackSrc } from '@/lib/media'
 import { cachedPlaybackSrc, forgetPlaybackSrc, rememberPlaybackSrc } from '@/lib/playback-source-cache'
 import { $connection } from '@/store/session'
 
@@ -25,7 +26,7 @@ interface ResumePoint {
  * re-resolved on its next error and playback resumes where it stopped. Any
  * other source that fails before it loads, or one that resolves to the same
  * URL again, is a real failure. */
-export function useMediaPlaybackSrc(path: string) {
+export function useMediaPlaybackSrc(path: string, sessionOverride?: string) {
   const kind = mediaKind(path)
   const scope = useComposerScope()
 
@@ -39,7 +40,8 @@ export function useMediaPlaybackSrc(path: string) {
   const view = useSessionView()
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
-  const sessionId = storedId || runtimeId || undefined
+  // A preview-rail tab names its own session, which need not be the focused one.
+  const sessionId = sessionOverride || storedId || runtimeId || undefined
 
   // A remount reuses the URL an earlier mount resolved: the browser keeps what it fetched, and the
   // clip's remembered position (keyed by URL) still applies.
@@ -208,4 +210,26 @@ export function useMediaPlaybackSrc(path: string) {
     onLoadedMetadata,
     src: current ? media.src : ''
   }
+}
+
+/** "Open the file" for media that could not play: a remote gateway's file is downloaded through the
+ * authenticated bridge (with its session, for a sandboxed /workspace clip), a local one opens in the
+ * system player. Shared by the transcript attachment and the preview rail. */
+export function useOpenMediaFile(path: string, sessionOverride?: string) {
+  const view = useSessionView()
+  const storedId = useStore(view.$storedId)
+  const runtimeId = useStore(view.$runtimeId)
+  const sessionId = sessionOverride || storedId || runtimeId || ''
+  const [openFailed, setOpenFailed] = useState(false)
+
+  const open = () => {
+    if (window.hermesDesktop && isRemoteGateway()) {
+      setOpenFailed(false)
+      void downloadGatewayMediaFile(path, sessionId ? { sessionId } : undefined).catch(() => setOpenFailed(true))
+    } else {
+      openExternalLink(mediaExternalUrl(path))
+    }
+  }
+
+  return { open, openFailed }
 }

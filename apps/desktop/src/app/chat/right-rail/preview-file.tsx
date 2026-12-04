@@ -22,6 +22,7 @@ import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-w
 import { LazyShiki as ShikiHighlighter } from '@/components/chat/shiki-highlighter'
 import { PageLoader } from '@/components/page-loader'
 import { Tip } from '@/components/ui/tooltip'
+import { useMediaPlaybackSrc, useOpenMediaFile } from '@/hooks/use-media-playback-src'
 import { translateNow, useI18n } from '@/i18n'
 import {
   desktopFileDiff,
@@ -739,6 +740,115 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 }
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
+
+/**
+ * Plays an audio or video file in the preview rail.
+ *
+ * The source comes from `useMediaPlaybackSrc`, the transcript player's hook, given the tab's own
+ * session: a Range-capable `hermes-media://stream/…` source locally (seekable, never the whole file in
+ * memory), a proxied stream through the connection's auth remotely, and a fresh ticket with the
+ * position restored when an expired one errors on a later seek. The fallback button is the
+ * transcript's too (`useOpenMediaFile`).
+ *
+ * `reloadKey` is the preview watch's change counter: when the file is rewritten in place the element
+ * is remounted, since an unchanged `src` string would never make Chromium re-request the bytes.
+ */
+function MediaPreviewPlayer({
+  filePath,
+  kind,
+  label,
+  reloadKey,
+  sessionId
+}: {
+  filePath: string
+  kind: 'audio' | 'video'
+  label: string
+  reloadKey: number
+  sessionId?: string
+}) {
+  const { t } = useI18n()
+  const { failed, onError, onLoadedMetadata, src } = useMediaPlaybackSrc(filePath, sessionId)
+  const { open, openFailed } = useOpenMediaFile(filePath, sessionId)
+
+  // The bridge can be absent (older Electron main, or a non-desktop host), or the stream can fail
+  // for good. Fail visibly with a way out rather than an inert player.
+  if (failed) {
+    return (
+      <div className="grid max-w-sm justify-items-center gap-3 text-center">
+        <div className="truncate text-sm font-medium text-foreground">{label}</div>
+        <div className="text-xs leading-relaxed text-muted-foreground">
+          {kind === 'video' ? t.preview.videoUnavailable : t.preview.audioUnavailable}
+        </div>
+        <button
+          className="rounded-full border border-border bg-background px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+          onClick={open}
+          type="button"
+        >
+          {t.preview.openInExternal}
+        </button>
+        {openFailed && <div className="text-xs text-muted-foreground">{t.fileMenu.downloadFailed}</div>}
+      </div>
+    )
+  }
+
+  // Resolving the source is async: until it lands, a loader rather than an empty player.
+  if (!src) {
+    return <PageLoader label={t.preview.loading} />
+  }
+
+  const Player = kind === 'video' ? 'video' : 'audio'
+
+  const player = (
+    <Player
+      className={kind === 'video' ? 'block max-h-full max-w-full rounded-lg bg-black' : 'block w-full'}
+      controls
+      key={reloadKey}
+      onError={onError}
+      onLoadedMetadata={onLoadedMetadata}
+      preload="metadata"
+      src={src}
+    />
+  )
+
+  return kind === 'video' ? (
+    player
+  ) : (
+    <div className="w-full max-w-md rounded-xl border border-(--ui-stroke-tertiary) bg-muted/35 p-3">
+      <div className="mb-2 truncate text-xs font-medium text-muted-foreground">{label}</div>
+      {player}
+    </div>
+  )
+}
+
+/**
+ * The rail body for an audio or video file (`previewKind` 'audio' | 'video').
+ * Media is played, never read: the text sniff is what used to refuse it as
+ * binary, so these kinds are routed here by the pane before `LocalFilePreview`
+ * would read it.
+ */
+export function MediaFilePreview({
+  kind,
+  reloadKey,
+  sessionId,
+  target
+}: {
+  kind: 'audio' | 'video'
+  reloadKey: number
+  sessionId?: string
+  target: PreviewTarget
+}) {
+  return (
+    <div className="flex h-full w-full items-center justify-center overflow-auto bg-transparent p-4">
+      <MediaPreviewPlayer
+        filePath={filePathForTarget(target)}
+        kind={kind}
+        label={target.label}
+        reloadKey={reloadKey}
+        sessionId={sessionId}
+      />
+    </div>
+  )
+}
 
 export function LocalFilePreview({
   onClose,

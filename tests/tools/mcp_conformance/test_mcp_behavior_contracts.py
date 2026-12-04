@@ -332,3 +332,38 @@ def test_desktop_config_roundtrip_preserves_tools_include_exclude(tmp_path: Path
     assert "# user comment" in saved
     assert "list_*" in saved
     assert "delete_*" in saved
+
+
+def test_mcp_manager_reconcile_hot_swaps_tool_filter_without_reconnecting_live_http_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from hermes_cli.mcp_config import save_mcp_server_enabled, save_mcp_server_tools_filter
+    from tools.mcp import get_mcp_manager
+
+    home = tmp_path / "mgr_home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    with RunningHttpMcpServer(stateless=False) as srv:
+        (home / "config.yaml").write_text(
+            f"mcp_servers:\n  live_http:\n    url: {srv.url}\n",
+            encoding="utf-8",
+        )
+        mgr = get_mcp_manager(home)
+        mgr.discover()
+        assert "live_http" in mgr.connected_names()
+        assert registry.get_entry("mcp__live_http__read_item") is not None
+        assert registry.get_entry("mcp__live_http__write_item") is not None
+        discover_before = srv.faults.methods_seen.count("server/discover")
+
+        save_mcp_server_tools_filter("live_http", exclude=["write_item"])
+        diff = mgr.reconcile()
+        assert diff["removed"] == []
+        assert srv.faults.methods_seen.count("server/discover") == discover_before
+        assert registry.get_entry("mcp__live_http__read_item") is not None
+        assert registry.get_entry("mcp__live_http__write_item") is None
+
+        save_mcp_server_enabled("live_http", False)
+        diff_off = mgr.reconcile()
+        assert "live_http" in diff_off["removed"]
+        assert "live_http" not in mgr.connected_names()

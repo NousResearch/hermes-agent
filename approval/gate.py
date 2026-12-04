@@ -1032,9 +1032,15 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     if verdict == "approve":
         _reset_denials(session_key)
         # Redact the preview only when the line is emitted: an eager argument redacts on every
-        # smart APPROVE anyway, which the docstring above promises not to pay for.
+        # smart APPROVE anyway, which the docstring above promises not to pay for. Like
+        # :func:`_smart_verdict`, a redaction failure skips the preview rather than turning an
+        # APPROVE that already succeeded into an exception.
         if logger.isEnabledFor(logging.DEBUG):
-            logger.debug(spec.smart_log.format(command=redact_approval_display(command[:60]), description=description, session_key=session_key))
+            try:
+                preview = redact_approval_display(command[:60])
+            except Exception:
+                preview = "<unavailable>"
+            logger.debug(spec.smart_log.format(command=preview, description=description, session_key=session_key))
         return {"approved": True, "message": None, "smart_approved": True, "description": description}, False
     if verdict != "deny":
         return None, False

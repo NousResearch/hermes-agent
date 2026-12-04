@@ -182,6 +182,7 @@ script or tool in this repository, so the commands below also work without
 | `just check-repo-guards`, `just check-uv-lock` | the repo-guards history, contributor and supply-chain steps, and the `uv.lock` check, through `scripts/ci/local_step.sh` against the merge base with `origin/main` |
 | `just check-icons`, `just lint-docker`, `just check-plugin-catalog`, `just check-nix` | the committed-icons check, hadolint and shellcheck on the container inputs, the catalog validator, `nix flake check` |
 | `just test-catalog`, `just test-whatsapp-bridge`, `just test-rust` | the plugin-catalog tests, the WhatsApp bridge's node tests (after `just js-install-whatsapp-bridge`), the bootstrap installer's `cargo test --lib` |
+| `just dead-code`, `just deps-usage` | opt-in, not in CI or `just check`: vulture (`scripts/check_dead_code.py`) and deptry (`scripts/check_dependency_usage.py`) on the shipped tree; findings are leads to verify, never proof that code or a dependency can go |
 
 Recipes that run Python go through `scripts/run-in-hermes-env`, so they work in
 a shell that was never activated. A new developer command is a script under

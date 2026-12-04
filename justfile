@@ -73,6 +73,18 @@ check-icons:
 check-repo-guards:
     scripts/ci/local_step.sh scripts/ci/check_infographic_images.py scripts/ci/check_common_ancestor.py scripts/ci/check_contributor_emails.py 'scripts/ci/scan_supply_chain.py patterns' 'scripts/ci/scan_supply_chain.py dependency-bounds'
 
+# Opt-in: report possibly unused code in the shipped tree with vulture (not in CI; args go to vulture)
+[group('check')]
+[positional-arguments]
+dead-code *args:
+    scripts/hermes-python -m scripts.ci.python_packages vulture==2.16 -- scripts/check_dead_code.py "$@"
+
+# Opt-in: compare the shipped tree's imports with pyproject's dependencies using deptry (not in CI)
+[group('check')]
+[positional-arguments]
+deps-usage *args:
+    scripts/hermes-python -m scripts.ci.python_packages deptry==0.25.1 -- scripts/check_dependency_usage.py "$@"
+
 # Fail when uv.lock is out of sync with pyproject.toml (re-resolves against PyPI; prepares pm's runtime in the Hermes home)
 [group('check')]
 check-uv-lock:

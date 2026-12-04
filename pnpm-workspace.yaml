@@ -35,8 +35,13 @@ minimumReleaseAge: 20160
 minimumReleaseAgeExclude:
   - electron@44.10.2  # CVE-2026-111497 (Node2Shell, CISA KEV): 44.9.3 bundles vulnerable Node 24.22.0; 44.10.2 bundles 24.22.2
   - pele@1.13.0  # the desktop diagram swap was parity-checked on it (math labels need 1.8.0+)
+  - cross-spawn@7.1.2  # GHSA-ghv9-86vm-4v8m; no patched 7.x release passes the 14-day gate yet
+  - minimatch@11.0.10  # GHSA-3924-R96C-GP9W; fixes cache poisoning; latest fixed release is inside the 14-day gate
 
 overrides:
+  'cross-spawn@>=7.0.0 <7.1.0': 7.1.2
+  'minimatch@>=7.0.0 <11.0.10': 11.0.10
+  'ink>ws': '^8.23.0'
   '@electron/osx-sign>isbinaryfile': 5.0.7
   lodash: 4.18.1
   protobufjs: '^8.7.1'

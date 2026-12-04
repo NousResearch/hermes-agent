@@ -12,7 +12,7 @@ import {
 } from '@/app/right-sidebar/terminal/terminals'
 import { $repoStatusByCwd } from '@/store/coding-status'
 import { $gateway } from '@/store/gateway'
-import { $currentCwd, $messages, setBusy, setCurrentCwdTransient, setMessages } from '@/store/session'
+import { $currentCwd, $freshDraftKey, $messages, setBusy, setCurrentCwdTransient, setMessages } from '@/store/session'
 
 type Sample = {
   id: string
@@ -57,6 +57,8 @@ declare global {
       rightPaneWrite: (procId: string, chunk: string) => void
       reset: () => void
       snapshotMsgs: () => number
+      /** Key rotated by New chat. The nav harness waits for it to change. */
+      freshDraftKey: () => string
     }
   }
 }
@@ -197,6 +199,7 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
 
   window.__PERF_DRIVE__ = {
     snapshotMsgs: () => $messages.get().length,
+    freshDraftKey: () => $freshDraftKey.get(),
     connected: () => {
       try {
         return $gateway.get()?.connectionState === 'open'

@@ -20,6 +20,8 @@ import zipfile
 from pathlib import PurePosixPath
 from unittest import mock
 
+import pytest
+
 from tools.read_extract import (
     ExtractionError,
     extract_document_text,
@@ -917,18 +919,20 @@ class TestSqliteExtraction(unittest.TestCase):
             refused = json.loads(read_file_tool(fake))
             self.assertIn("not a SQLite database", refused["error"])
 
-    @unittest.skipIf(os.name == "nt", "POSIX advisory locks")
+    @pytest.mark.platforms("posix")
     def test_full_read_of_an_open_database_keeps_this_process_locks(self):
         # Closing any descriptor of a file drops every POSIX lock this process holds on it (#162877).
         import sqlite3
         import subprocess
         import sys
 
-        probe = ("import fcntl, os, sys\n"
+        probe = ("import errno, fcntl, os, sys\n"
                  "fd = os.open(sys.argv[1], os.O_RDWR)\n"
                  "try:\n"
                  "    fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
-                 "except OSError:\n"
+                 "except OSError as e:\n"
+                 "    if e.errno not in (errno.EACCES, errno.EAGAIN):\n"
+                 "        raise\n"
                  "    print('held')\n"
                  "else:\n"
                  "    print('free')\n")

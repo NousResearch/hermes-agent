@@ -16,7 +16,9 @@ import { PortalAgentMenu } from './portal-agent-menu'
 const plugin = vi.hoisted(() => ({ bots: [] as unknown[], loaded: true, open: vi.fn(), toggle: vi.fn() }))
 
 vi.mock('../simplified-bot-chat-row', () => ({ useBotModeLoaded: () => plugin.loaded }))
-vi.mock('@/plugins/hermes-bots/i18n', async original => (await import('@/test/bots-screen-mocks')).botsI18nMock(original))
+vi.mock('@/plugins/hermes-bots/i18n', async original =>
+  (await import('@/test/bots-screen-mocks')).botsI18nMock(original)
+)
 vi.mock('@/plugins/hermes-bots/screen-portal', async original =>
   (await import('@/test/bots-screen-mocks')).screenPortalMock(original, plugin)
 )

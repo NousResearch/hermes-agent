@@ -94,7 +94,8 @@ export const ja: ConnectionsCopy = {
     close: '閉じる',
     findCategory: 'カテゴリを検索',
     noResultsBody: 'このフィルターに一致するものはありません。クリアするとすべてのアプリが表示されます。',
-    noResultsQuery: query => `「${query}」に一致するものはありません。別の検索語を試すか、フィルターをクリアしてください。`,
+    noResultsQuery: query =>
+      `「${query}」に一致するものはありません。別の検索語を試すか、フィルターをクリアしてください。`,
     noResultsTitle: '一致する接続がありません',
     resultCount: count => `${count} 件の接続`,
     searchCategory: name => `${name} を検索`,
@@ -130,9 +131,11 @@ export const ja: ConnectionsCopy = {
     accounts: 'アカウント',
     addAnAccount: '＋ アカウントを追加',
     addAnotherAccount: '＋ 別のアカウントを追加',
-    availableLocalSubtitle: 'オフにすると、このエージェントはサーバーのツールを使えなくなります。インストールと設定はそのまま残ります。',
+    availableLocalSubtitle:
+      'オフにすると、このエージェントはサーバーのツールを使えなくなります。インストールと設定はそのまま残ります。',
     availableLocalTitle: 'このエージェントで利用可能',
-    availableSubtitle: 'オフにすると、このアカウントでサインインしているエージェントはアプリのツールを使えなくなります。アカウントは接続されたままです。',
+    availableSubtitle:
+      'オフにすると、このアカウントでサインインしているエージェントはアプリのツールを使えなくなります。アカウントは接続されたままです。',
     availableToAgents: 'エージェントで利用可能',
     cancelConnection: '接続をキャンセル',
     changeAfterConnect: '接続後に変更できます。',
@@ -146,8 +149,7 @@ export const ja: ConnectionsCopy = {
       write: '作成と編集'
     },
     finishSignIn: 'サインインを完了',
-    finishSignInBody: app =>
-      `ブラウザで ${app} のページのアクセスを承認してから、ここに戻ってください。`,
+    finishSignInBody: app => `ブラウザで ${app} のページのアクセスを承認してから、ここに戻ってください。`,
     notConnected: '未接続',
     permissionsTooltip: app =>
       `${app} が各ツールを読み取り・書き込み・破壊的のどれにするかを決めます。オンにするものはあなたが選びます。`,
@@ -244,7 +246,6 @@ export const ja: ConnectionsCopy = {
     whatItDoesHint: '1つ以上選択してください。「すべて」を選ぶと他の選択は解除されます。'
   }
 }
-
 
 export const zh: ConnectionsCopy = {
   badges: { destructive: '破坏性', off: '已关闭', read: '读取', write: '写入' },
@@ -394,8 +395,7 @@ export const zh: ConnectionsCopy = {
     finishSignIn: '完成登录',
     finishSignInBody: app => `在浏览器中的 ${app} 页面批准访问，然后回到这里。`,
     notConnected: '未连接',
-    permissionsTooltip: app =>
-      `${app} 决定每个工具是读取、写入还是破坏性。你选择开启哪些。`,
+    permissionsTooltip: app => `${app} 决定每个工具是读取、写入还是破坏性。你选择开启哪些。`,
     previewAll: count => `预览全部 ${count} 个`,
     removeAccountBody: app => `智能体将无法再使用此 ${app} 账户。其他账户仍保持连接。`,
     removeAccountTitle: alias => `移除“${alias}”？`,
@@ -488,7 +488,6 @@ export const zh: ConnectionsCopy = {
     whatItDoesHint: '选择一个或多个。“全部”会清除其他选择。'
   }
 }
-
 
 export const zhHant: ConnectionsCopy = {
   badges: { destructive: '破壞性', off: '已關閉', read: '讀取', write: '寫入' },
@@ -638,8 +637,7 @@ export const zhHant: ConnectionsCopy = {
     finishSignIn: '完成登入',
     finishSignInBody: app => `在瀏覽器中的 ${app} 頁面核准存取，然後回到這裡。`,
     notConnected: '未連線',
-    permissionsTooltip: app =>
-      `${app} 決定每個工具是讀取、寫入還是破壞性。你選擇要開啟哪些。`,
+    permissionsTooltip: app => `${app} 決定每個工具是讀取、寫入還是破壞性。你選擇要開啟哪些。`,
     previewAll: count => `預覽全部 ${count} 個`,
     removeAccountBody: app => `智慧代理將無法再使用此 ${app} 帳戶。其他帳戶仍保持連線。`,
     removeAccountTitle: alias => `移除「${alias}」？`,
@@ -733,7 +731,6 @@ export const zhHant: ConnectionsCopy = {
   }
 }
 
-
 function ruPlural(count: number, one: string, few: string, many: string): string {
   const mod10 = count % 10
   const mod100 = count % 100
@@ -748,7 +745,6 @@ function ruPlural(count: number, one: string, few: string, many: string): string
 
   return many
 }
-
 
 export const ru: ConnectionsCopy = {
   badges: { destructive: 'Разрушительное', off: 'Выключено', read: 'Чтение', write: 'Запись' },
@@ -771,8 +767,7 @@ export const ru: ConnectionsCopy = {
     refreshTools: 'Обновить список инструментов',
     remove: 'Удалить',
     rename: 'Переименовать',
-    toolsOff: count =>
-      `${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')} выключено`,
+    toolsOff: count => `${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')} выключено`,
     toolsOn: count => `${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')} включено`,
     toolsSomeOn: (on, total) => `${on} из ${total} инструментов включено`,
     waiting: 'Ожидание входа'
@@ -845,14 +840,12 @@ export const ru: ConnectionsCopy = {
     close: 'Закрыть',
     findCategory: 'Найти категорию',
     noResultsBody: 'Ничего не соответствует этим фильтрам. Очистите их, чтобы увидеть все приложения.',
-    noResultsQuery: query =>
-      `Ничего не соответствует «${query}». Попробуйте другой запрос или очистите фильтры.`,
+    noResultsQuery: query => `Ничего не соответствует «${query}». Попробуйте другой запрос или очистите фильтры.`,
     noResultsTitle: 'Нет подходящих подключений',
     resultCount: count => `${count} ${ruPlural(count, 'подключение', 'подключения', 'подключений')}`,
     searchCategory: name => `Поиск ${name}`,
     selectedCount: count => `Выбрано: ${count}`,
-    showConnections: count =>
-      `Показать ${count} ${ruPlural(count, 'подключение', 'подключения', 'подключений')}`,
+    showConnections: count => `Показать ${count} ${ruPlural(count, 'подключение', 'подключения', 'подключений')}`,
     status: 'Статус',
     statusAny: 'Все',
     statusChipLabel: 'Статус',
@@ -883,9 +876,11 @@ export const ru: ConnectionsCopy = {
     accounts: 'Аккаунты',
     addAnAccount: '+ Добавить аккаунт',
     addAnotherAccount: '+ Добавить другой аккаунт',
-    availableLocalSubtitle: 'Если выключить, этот агент перестанет видеть инструменты сервера. Сервер останется установленным и настроенным.',
+    availableLocalSubtitle:
+      'Если выключить, этот агент перестанет видеть инструменты сервера. Сервер останется установленным и настроенным.',
     availableLocalTitle: 'Доступно этому агенту',
-    availableSubtitle: 'Если выключить, агенты этого аккаунта перестанут видеть инструменты приложения. Аккаунт останется подключённым.',
+    availableSubtitle:
+      'Если выключить, агенты этого аккаунта перестанут видеть инструменты приложения. Аккаунт останется подключённым.',
     availableToAgents: 'Доступно агентам',
     cancelConnection: 'Отменить подключение',
     changeAfterConnect: 'Их можно изменить после подключения.',
@@ -986,8 +981,7 @@ export const ru: ConnectionsCopy = {
     permissionChipLabel: 'Разрешение',
     searchAppTools: app => `Поиск инструментов ${app}`,
     searchPlaceholder: 'Поиск инструментов',
-    showTools: count =>
-      `Показать ${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')}`,
+    showTools: count => `Показать ${count} ${ruPlural(count, 'инструмент', 'инструмента', 'инструментов')}`,
     subtitle: name => `Выберите, что может делать ${name}.`,
     summary: (on, total) => `${on} из ${total} включено`,
     title: 'Все инструменты',
@@ -998,7 +992,6 @@ export const ru: ConnectionsCopy = {
     whatItDoesHint: 'Выберите один или несколько. «Все» сбрасывает остальные варианты.'
   }
 }
-
 
 export const ar: ConnectionsCopy = {
   badges: { destructive: 'تدميرية', off: 'متوقفة', read: 'قراءة', write: 'كتابة' },
@@ -1148,11 +1141,9 @@ export const ar: ConnectionsCopy = {
     finishSignIn: 'إكمال تسجيل الدخول',
     finishSignInBody: app => `وافق على الوصول في صفحة ${app} في متصفحك، ثم عد إلى هنا.`,
     notConnected: 'غير متصل',
-    permissionsTooltip: app =>
-      `${app} يحدد ما إذا كانت كل أداة للقراءة أو الكتابة أو تدميرية. أنت تختار أيها مفعّل.`,
+    permissionsTooltip: app => `${app} يحدد ما إذا كانت كل أداة للقراءة أو الكتابة أو تدميرية. أنت تختار أيها مفعّل.`,
     previewAll: count => `معاينة الكل (${count})`,
-    removeAccountBody: app =>
-      `لن يتمكن الوكلاء من استخدام حساب ${app} هذا بعد الآن. تبقى الحسابات الأخرى متصلة.`,
+    removeAccountBody: app => `لن يتمكن الوكلاء من استخدام حساب ${app} هذا بعد الآن. تبقى الحسابات الأخرى متصلة.`,
     removeAccountTitle: alias => `إزالة «${alias}»؟`,
     removeFailed: alias => `تعذّرت إزالة «${alias}». تحقق من اتصالك و`,
     removedSuccess: alias => `تمت إزالة «${alias}» بنجاح`,
@@ -1243,4 +1234,3 @@ export const ar: ConnectionsCopy = {
     whatItDoesHint: 'اختر واحدة أو أكثر. «الكل» يمسح الخيارات الأخرى.'
   }
 }
-

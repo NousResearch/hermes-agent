@@ -5,6 +5,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+# Comprehensions get their own scope, so their targets never shadow names in the enclosing function.
+SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 MUTATORS = {"update", "setdefault", "pop", "clear", "popitem", "__setitem__", "__delitem__", "__ior__"}
 
 
@@ -16,7 +18,7 @@ def environment_writes(source):
         nodes = []
 
         def collect(node):
-            if node is not scope and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            if node is not scope and isinstance(node, SCOPES):
                 return
             nodes.append(node)
             for child in ast.iter_child_nodes(node):
@@ -102,7 +104,7 @@ def environment_writes(source):
             inspect_children(node, bindings)
 
     def inspect_children(node, bindings):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        if isinstance(node, SCOPES):
             inspect_scope(node, bindings)
         else:
             for child in ast.iter_child_nodes(node):
@@ -130,6 +132,9 @@ def test_platform_plugins_do_not_mutate_process_environment():
     assert environment_writes('import os\nupdate = os.environb.update\nupdate({b"X": b"1"})')
     assert not environment_writes(
         'import os\ndef first():\n    env = os.environ\ndef second(env):\n    env["X"] = "1"'
+    )
+    assert environment_writes(
+        'from os import environ as env\ndef configure():\n    [env for env in []]\n    env["X"] = "1"'
     )
     assert not environment_writes(
         'import os\nenv = os.environ\ndef configure(env):\n    env["X"] = "1"'

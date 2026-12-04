@@ -1,0 +1,138 @@
+"""A standalone dashboard's store maintenance (bulk delete, delete empty, prune) while a gateway owns the home.
+
+With ``dashboard.sessions`` unset (gateway) a dashboard starts this home's gateway, so the exclusive
+maintenance lock those routes take is always refused: the owner runs them (``session.prune``) and the
+dashboard never writes beside it. With no gateway the routes keep the lock and run locally, as before.
+The owner end is the production ``AuthorityConnection`` dispatch on a real store; the held lock is a real
+``ProfileOwnership`` reservation, as a running gateway holds it.
+"""
+import time
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from gateway.runtime_ownership import ProfileOwnership
+from gateway.session_authority import LiveSession, SessionAuthority
+from gateway.session_controls import AuthorityConnection
+from hermes_cli.web_models import BulkDeleteSessions, SessionPrune
+from hermes_cli.web_routers import sessions as routes
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_read import session_row
+from tests.fixtures.storage_seed import seed_messages, seed_session
+
+
+def _ended(handle, sid, days):
+    at = time.time() - days * 86400
+
+    def write(conn):
+        conn.execute('UPDATE sessions SET started_at=?, last_activity_at=?, ended_at=? WHERE id=?', (at, at, at, sid))
+        conn.execute('UPDATE messages SET timestamp=? WHERE session_id=?', (at, sid))
+    raw_holder(handle)._execute_write(write)
+
+
+@pytest.fixture
+def home(monkeypatch, tmp_path):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    handle = open_persistence(profile_scope(home=tmp_path))
+    epoch = handle.runtime.begin_epoch(instance_id='owner')
+    retired = []
+    runner = SimpleNamespace(_draining=False, session_store=SimpleNamespace(retire_runtime_sessions=retired.extend))
+    authority = SessionAuthority(runner, profile_id=str(tmp_path), instance_id='owner', epoch=epoch,
+                                 persistence=handle)
+    for sid, days, text in (('picked', 200, 'a'), ('kept', 1, 'b'), ('old', 200, 'c'), ('empty', 2, None)):
+        seed_session(handle, sid, 'cli')
+        if text:
+            seed_messages(handle, sid, {'role': 'user', 'content': text})
+        _ended(handle, sid, days)
+    authority.sessions['picked'] = LiveSession(None, 'route-picked')  # resident in the owner's memory
+    calls = []
+
+    @asynccontextmanager
+    async def owner_socket(endpoint=None, subject=None, **_):
+        calls.append((endpoint, subject))
+        identity = {'user_id': 'local-operator', 'provider': 'local', 'profile_id': authority.profile_id,
+                    'instance_id': authority.instance_id, 'native_bootstrap': True,
+                    'capabilities': ['session:create', 'session:read', 'session:submit', 'session:control']}
+        connection = AuthorityConnection(authority, object(), identity, operator=True)
+
+        async def rpc(method, _timeout=None, **params):
+            from hermes_cli.gateway_client import rpc_error
+            frame = await connection.dispatch({'id': 1, 'method': method, 'params': params})
+            if 'error' in frame:
+                raise rpc_error(frame['error'])
+            return frame['result']
+        try:
+            yield SimpleNamespace(rpc=rpc)
+        finally:
+            await connection.close()
+
+    from hermes_cli import gateway_client, gateway_runtime
+    monkeypatch.setattr(gateway_client, 'connect_gateway', owner_socket)
+    state = SimpleNamespace(endpoint=object())  # an endpoint pinned to its own home
+    monkeypatch.setattr(gateway_runtime, 'discover_gateway_endpoint',
+                        lambda home, **_: SimpleNamespace(state='ready' if state.endpoint else 'absent',
+                                                          endpoint=state.endpoint, reason_code=None, detail=None))
+    with handle:
+        yield SimpleNamespace(handle=handle, authority=authority, retired=retired, calls=calls, state=state,
+                              path=tmp_path)
+
+
+@pytest.fixture
+def owned(home):
+    """The gateway's own reservation on the home, held as a running gateway holds it."""
+    owner = ProfileOwnership()
+    owner.reserve([home.path])
+    try:
+        yield home
+    finally:
+        owner.release(home.path)
+
+
+@pytest.mark.asyncio
+async def test_bulk_delete_under_a_gateway_is_run_by_the_owner(owned):
+    result = await routes.bulk_delete_sessions_endpoint(BulkDeleteSessions(ids=['picked'], profile=None))
+    assert result == {'ok': True, 'deleted': 1, 'skipped_active': []}
+    assert session_row(owned.handle, 'picked') is None and session_row(owned.handle, 'kept') is not None
+    assert 'picked' not in owned.authority.sessions and owned.retired == ['picked']
+    assert owned.calls and owned.calls[0][1] is None  # the local operator's own ticket
+
+
+@pytest.mark.asyncio
+async def test_delete_empty_under_a_gateway_is_run_by_the_owner(owned):
+    assert await routes.delete_empty_sessions_endpoint(profile=None) == {'ok': True, 'deleted': 1}
+    assert session_row(owned.handle, 'empty') is None and session_row(owned.handle, 'kept') is not None
+
+
+@pytest.mark.asyncio
+async def test_prune_under_a_gateway_is_run_by_the_owner(owned):
+    result = await routes.prune_sessions_endpoint(SessionPrune(older_than_days=90, profile=None))
+    assert result == {'ok': True, 'removed': 2, 'skipped_open': 0}
+    assert session_row(owned.handle, 'old') is None and session_row(owned.handle, 'picked') is None
+    assert session_row(owned.handle, 'kept') is not None
+
+
+@pytest.mark.asyncio
+async def test_a_bad_prune_cutoff_is_refused_before_the_owner_is_asked(owned):
+    with pytest.raises(HTTPException) as refused:
+        await routes.prune_sessions_endpoint(SessionPrune(older_than_days=0, profile=None))
+    assert refused.value.status_code == 400 and not owned.calls
+
+
+@pytest.mark.asyncio
+async def test_a_held_lock_with_no_reachable_owner_keeps_the_refusal(owned):
+    owned.state.endpoint = None
+    with pytest.raises(HTTPException) as refused:
+        await routes.bulk_delete_sessions_endpoint(BulkDeleteSessions(ids=['picked'], profile=None))
+    assert refused.value.status_code == 409 and 'maintenance refused' in refused.value.detail
+    assert session_row(owned.handle, 'picked') is not None and not owned.calls
+
+
+@pytest.mark.asyncio
+async def test_with_no_gateway_the_routes_run_locally_and_never_dial(home):
+    assert (await routes.bulk_delete_sessions_endpoint(BulkDeleteSessions(ids=['picked'], profile=None)))['deleted'] == 1
+    assert await routes.delete_empty_sessions_endpoint(profile=None) == {'ok': True, 'deleted': 1}
+    assert (await routes.prune_sessions_endpoint(SessionPrune(older_than_days=90, profile=None)))['removed'] == 1
+    assert not home.calls and session_row(home.handle, 'kept') is not None

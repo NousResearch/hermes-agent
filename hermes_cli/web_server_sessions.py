@@ -329,6 +329,40 @@ def _with_session_maintenance(profile, operation, *args):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+async def _maintain_via_gateway_owner(profile, owner_params, operation, *args):
+    """Store maintenance a standalone dashboard offers (bulk delete, delete-empty, prune): ``(False,
+    operation(*args))`` under the exclusive owner lock as always; when a gateway owns the home that lock
+    is refused, so the owner runs it (``session.prune`` with *owner_params*): ``(True, its result)``.
+    This process never writes beside the owner. No endpoint keeps the refusal (409)."""
+    from fastapi import HTTPException
+    from gateway.runtime_ownership import OwnershipConflict
+    from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError, connect_gateway
+    from hermes_cli.gateway_runtime import discover_gateway_endpoint
+    from hermes_cli.gateway_runtime_discovery import DiscoveryError
+    from hermes_cli.sessions_owner import PRUNE_RPC_TIMEOUT
+
+    try:
+        return False, await asyncio.to_thread(_with_session_maintenance, profile, operation, *args)
+    except HTTPException as exc:
+        if not isinstance(exc.__cause__, OwnershipConflict):
+            raise
+        refused = exc
+    home = _session_db_path_for_profile(profile).parent
+    endpoint = (await asyncio.to_thread(discover_gateway_endpoint, home, timeout=1.5)).endpoint
+    if endpoint is None:
+        raise refused
+    if not getattr(endpoint, 'control_home', True):  # as ``_mutate_via_gateway_owner``: mint on its socket
+        from dataclasses import replace
+        endpoint = replace(endpoint, control_home=str(home.expanduser().resolve()))
+    try:
+        async with connect_gateway(endpoint=endpoint) as client:
+            return True, await client.rpc('session.prune', _timeout=PRUNE_RPC_TIMEOUT, **owner_params)
+    except GatewayRPCError as exc:  # the owner's verdict
+        raise HTTPException(status_code=_MUTATION_REFUSAL_STATUS.get(str(exc), 409), detail=str(exc)) from exc
+    except (GatewayClientError, DiscoveryError, OSError, TimeoutError) as exc:
+        raise HTTPException(status_code=503, detail='owner_unreachable') from exc
+
+
 _SCHEMA_UNAVAILABLE = (
     "Session store schema is unavailable or corrupt. Start or restart this profile's "
     "gateway to reconcile it; if it persists, run `hermes doctor` for diagnosis. "

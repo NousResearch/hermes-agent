@@ -182,6 +182,28 @@ describe('Appearance overview', () => {
   })
 })
 
+describe('Portal-only dead rows', () => {
+  it('omits Vibe Hearts from the Portal chat display and keeps it in classic', () => {
+    const portal = renderPage('chat-display')
+    expect(within(portal.container).queryByText(/vibe hearts/i)).toBeNull()
+    portal.unmount()
+
+    $shellChoice.set(false)
+    const classic = renderPage('chat-display')
+    expect(within(classic.container).getByText(/vibe hearts/i)).toBeTruthy()
+  })
+
+  it('omits App actions from the Portal window & layout page and keeps it in classic', () => {
+    const portal = renderPage('window-layout')
+    expect(within(portal.container).queryByText(/app actions/i)).toBeNull()
+    portal.unmount()
+
+    $shellChoice.set(false)
+    const classic = renderPage('window-layout')
+    expect(within(classic.container).getByText(/app actions/i)).toBeTruthy()
+  })
+})
+
 describe('Theme search', () => {
   const search = () => screen.queryByPlaceholderText(/VS Code Marketplace/)
 

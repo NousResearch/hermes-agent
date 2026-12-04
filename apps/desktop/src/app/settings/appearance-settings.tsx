@@ -820,10 +820,13 @@ function AppActionsRow() {
 
 /** Window-level rows that only mean something on this computer (note 832:2953). */
 function WindowDeviceRows() {
+  // The portal band owns its tools; the classic titlebar is the only one with app actions to place.
+  const portal = usePortalShell()
+
   return (
     <>
       <TabStripRow />
-      <AppActionsRow />
+      {!portal && <AppActionsRow />}
       <div id={settingElementId(ids.minimizeToTray)}>
         <MinimizeToTraySetting />
       </div>
@@ -1134,9 +1137,12 @@ function LinkPreviewsRow({ copy }: RowProps) {
 }
 
 function AppearanceChatInteractionSettings() {
+  // The portal shell has no vibe hearts; the dead toggle stays classic-only.
+  const portal = usePortalShell()
+
   return (
     <>
-      <VibeHeartsRow />
+      {!portal && <VibeHeartsRow />}
       <ToolCallsRow />
       <HideCodeDiffsRow />
       <CollapseThinkingRow />
@@ -1347,6 +1353,8 @@ export function AppearanceAdvancedSettings() {
   const { locale } = useI18n()
   const copy = appearanceAdvancedCopy(locale)
   const [query, setQuery] = useState('')
+  // Portal-only surface, and the portal shell has no vibe hearts.
+  const portal = usePortalShell()
 
   useEffect(() => resetTranslucencyPeek, [])
   return (
@@ -1364,7 +1372,7 @@ export function AppearanceAdvancedSettings() {
         <CollapseThinkingRow copy={copy.collapseThinking} />
         <LinkPreviewsRow copy={copy.linkPreviews} />
         <ReactionsRow copy={copy.reactions} />
-        <VibeHeartsRow copy={copy.vibeHearts} />
+        {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}
         <BubbleRow copy={copy.bubble} />
       </AdvancedGroup>
       <AdvancedGroup title={copy.groups.layout}>

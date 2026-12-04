@@ -23,18 +23,10 @@ async function pickAppWindow(app, log) {
 async function waitForSettingsOpen(page, aboutMenuItem, timeoutMs) {
   // Classic navigates straight to #/settings; Portal opens PortalSettingsMenu
   // whose About & Updates entry is a role="menuitem" that navigates on click.
-  const urlReady = page.waitForURL(/[#/]settings(?:[/?]|$)/, { timeout: timeoutMs })
-  const menuReady = typeof aboutMenuItem.waitFor === 'function'
-    ? aboutMenuItem.waitFor({ state: 'visible', timeout: timeoutMs })
-    : (async () => {
-        const deadline = Date.now() + timeoutMs
-        while (Date.now() < deadline) {
-          if (await aboutMenuItem.isVisible().catch(() => false)) return
-          await page.waitForTimeout(100)
-        }
-        throw new Error(`Timeout ${timeoutMs}ms waiting for Portal settings menu`)
-      })()
-  await Promise.any([urlReady, menuReady])
+  await Promise.any([
+    page.waitForURL(/[#/]settings(?:[/?]|$)/, { timeout: timeoutMs }),
+    aboutMenuItem.waitFor({ state: 'visible', timeout: timeoutMs }),
+  ])
 }
 
 async function openAbout(page, { prepare, log, shot, confirmSettings = false, hitDump }) {
@@ -95,7 +87,7 @@ async function openAbout(page, { prepare, log, shot, confirmSettings = false, hi
       try {
         if (!await locator.first().isVisible()) continue
         await locator.first().click({ timeout: 2_500 })
-        if (confirmSettings && locator === aboutMenuItem && typeof page.waitForURL === 'function') {
+        if (confirmSettings && locator === aboutMenuItem) {
           await page.waitForURL(/[#/]settings(?:[/?]|$)/, { timeout: 10_000 })
         }
         await page.waitForTimeout(1_500)

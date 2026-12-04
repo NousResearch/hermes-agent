@@ -198,6 +198,23 @@ describe('the served set refresh before a pick', () => {
     await desktop.refreshServedProfile?.('fresh')
     expect(fetchMock).toHaveBeenCalledTimes(after)
   })
+
+  it('reads the set again for a profile a roster read saw before the gateway adopted it', async () => {
+    const gateway: Gateway = { profiles: ['default'], status: reports(['default']) }
+    stubGateway(gateway)
+    const desktop = installServedBridge()
+    await desktop.getAgentRoster?.()
+
+    // Created from another process: the list names it before the gateway serves it.
+    gateway.profiles = ['default', 'fresh']
+    const roster = await desktop.getAgentRoster?.()
+    expect(roster?.agents.find(agent => agent.profile === 'fresh')?.reachable).toBe(false)
+
+    // Adopted a moment later; the user picks it and sends its first message well within 30 s.
+    gateway.status = reports(['default', 'fresh'])
+    await desktop.refreshServedProfile?.('fresh')
+    await expect(desktop.getGatewayWsUrl('fresh')).resolves.toMatchObject({ ok: true })
+  })
 })
 
 describe('the served set read', () => {

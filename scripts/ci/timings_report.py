@@ -288,45 +288,52 @@ def _normalize_job(raw: dict) -> dict:
 _Window = tuple[datetime, datetime, datetime]  # (created, started, completed)
 
 
-def _critical_path(ran: list[_Window]) -> tuple[float, float]:
-    """(execution, queue) seconds along the chain that ends with the last job to finish.
+def _trigger(job: _Window, ran: list[_Window]) -> _Window | None:
+    """The job whose completion created ``job``: the last to complete at or before its creation.
 
-    Each job's predecessor is the job that completed last at or before it
-    was created (GitHub creates a job when its ``needs:`` finish).
+    GitHub creates a job when the last of its ``needs:`` finishes, so this
+    one is a real dependency; the jobs that finished earlier may not be.
+    Strictly earlier completion keeps chains finite when zero-length jobs
+    share one timestamp.
     """
+    created, _, completed = job
+    preds = [w for w in ran if w[2] <= created and w[2] < completed]
+    return max(preds, key=lambda w: w[2]) if preds else None
+
+
+def _critical_path(ran: list[_Window]) -> tuple[float, float]:
+    """(execution, queue) seconds along the trigger chain of the last job to finish."""
     execution = queue = 0.0
-    job = max(ran, key=lambda w: w[2])
-    while True:
+    job: _Window | None = max(ran, key=lambda w: w[2])
+    while job is not None:
         created, started, completed = job
         execution += (completed - started).total_seconds()
         queue += max((started - created).total_seconds(), 0.0)
-        # Strictly earlier completion keeps the walk finite when zero-length
-        # jobs share one timestamp.
-        preds = [w for w in ran if w[2] <= created and w[2] < completed]
-        if not preds:
-            return execution, queue
-        job = max(preds, key=lambda w: w[2])
+        job = _trigger(job, ran)
+    return execution, queue
 
 
 def _wall_without_queue(ran: list[_Window]) -> float:
     """Wall time had every job started the moment it was created.
 
-    Replays the run with queue removed: a job may begin once every job that
-    completed before it was created has finished (a superset of its real
-    ``needs:``), plus the same dispatch gap it really had. Unlike the
-    critical path's execution, this follows the path a queue-free run
-    would take, so a slower lane hidden behind another lane's queue still
-    shows.
+    Replays the run with queue removed: each job begins after its trigger
+    (``_trigger``) finishes in the replay, plus the dispatch gap it really
+    had. Only the trigger is a certain dependency: queueing reorders
+    completions, so jobs that merely finished earlier would chain unrelated
+    branches. The result is a lower bound (a job's other ``needs:`` are
+    ignored), but every job counts as an end point, so a slower lane hidden
+    behind another lane's queue still shows. With no queue it equals the
+    wall time.
     """
     t0 = min(w[0] for w in ran)
     replayed: dict[_Window, float] = {}
-    for job in sorted(ran, key=lambda w: w[2]):
+    for job in sorted(ran, key=lambda w: w[2]):  # a trigger completes before its job
         created, started, completed = job
-        preds = [w for w in ran if w[2] <= created and w[2] < completed]
-        if preds:
-            ready = max(replayed[w] for w in preds) + (created - max(w[2] for w in preds)).total_seconds()
-        else:
+        trigger = _trigger(job, ran)
+        if trigger is None:
             ready = (created - t0).total_seconds()
+        else:
+            ready = replayed[trigger] + (created - trigger[2]).total_seconds()
         replayed[job] = ready + (completed - started).total_seconds()
     return max(replayed.values())
 

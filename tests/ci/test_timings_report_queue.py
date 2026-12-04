@@ -95,6 +95,18 @@ def test_a_slower_lane_hidden_behind_another_lanes_queue_still_warns():
     assert _verdict(current, baseline)["kind"] == "warning"
 
 
+def test_queue_on_one_branch_does_not_chain_it_to_an_unrelated_branch():
+    """A queued plan job finishes after the independent test slices, so its shard is created after
+    them too; the replay must not make the shard wait for those slices."""
+    baseline = _timings(_raw("plan", 0, 0, 10), _raw("tests", 0, 0, 60),
+                        _raw("shard", 10, 10, 60), _raw("gate", 60, 60, 61))
+    current = _timings(_raw("plan", 0, 100, 110), _raw("tests", 0, 0, 60),
+                       _raw("shard", 110, 110, 160), _raw("gate", 160, 160, 161))
+    stats = timings_report.compute_stats(current, baseline)
+    assert stats["wall_without_queue"] == stats["bl_wall_without_queue"] == 61
+    assert _verdict(current, baseline)["kind"] == "debug"
+
+
 def test_a_baseline_from_before_created_at_compares_like_for_like():
     """A main baseline saved before the split has no ``created_at``: both runs' wall time is
     then measured from the first start, so the first job's queue is no regression."""

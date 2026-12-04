@@ -12,6 +12,9 @@ attributes are overwritten with the freshly-discovered tool set.
 
 from __future__ import annotations
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+
 from collections import OrderedDict
 from datetime import datetime
 from types import SimpleNamespace
@@ -107,8 +110,8 @@ async def test_reload_mcp_refreshes_cached_agent_tools():
 
     with (
         patch("tools.mcp.runtime.shutdown_mcp_servers"),
-        patch("tools.mcp.discovery.discover_mcp_tools", return_value=["HassTurnOn", "HassTurnOff"]),
-        patch.dict("tools.mcp.client._servers", {"homeassistant": object()}, clear=True),
+        patch("tools.mcp.manager.discover_mcp_tools", return_value=["HassTurnOn", "HassTurnOff"]),
+        patch.dict(_mcp_store.servers, {"homeassistant": object()}, clear=True),
         patch("tools.schemas.get_tool_definitions", return_value=fresh_tool_defs),
     ):
         result = await runner._execute_mcp_reload(_make_event())
@@ -137,8 +140,8 @@ async def test_reload_mcp_handles_empty_agent_cache():
 
     with (
         patch("tools.mcp.runtime.shutdown_mcp_servers"),
-        patch("tools.mcp.discovery.discover_mcp_tools", return_value=[]),
-        patch.dict("tools.mcp.client._servers", {}, clear=True),
+        patch("tools.mcp.manager.discover_mcp_tools", return_value=[]),
+        patch.dict(_mcp_store.servers, {}, clear=True),
         patch("tools.schemas.get_tool_definitions", return_value=[]),
     ):
         result = await runner._execute_mcp_reload(_make_event())
@@ -165,8 +168,8 @@ async def test_reload_mcp_preserves_per_agent_toolset_overrides():
 
     with (
         patch("tools.mcp.runtime.shutdown_mcp_servers"),
-        patch("tools.mcp.discovery.discover_mcp_tools", return_value=["refreshed"]),
-        patch.dict("tools.mcp.client._servers", {"homeassistant": object()}, clear=True),
+        patch("tools.mcp.manager.discover_mcp_tools", return_value=["refreshed"]),
+        patch.dict(_mcp_store.servers, {"homeassistant": object()}, clear=True),
         patch("tools.schemas.get_tool_definitions", side_effect=_capture_get_tool_definitions),
     ):
         await runner._execute_mcp_reload(_make_event())

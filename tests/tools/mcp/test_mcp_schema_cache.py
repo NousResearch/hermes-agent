@@ -7,7 +7,7 @@ fingerprint keying, read/write round-trip, and invalidation behavior.
 import pytest
 
 import tools.mcp.schema as msc
-from tools.mcp import registration as _mcp_registration
+from tools.mcp import handlers as _mcp_registration
 
 
 class TestConfigFingerprint:
@@ -122,16 +122,18 @@ class TestWriteThroughPreservesSchema:
 
         from mcp.types import Tool
 
-        import tools.mcp.client as mt
+        import tools.mcp.connection as mt
         from tools.registry import ToolRegistry
 
         monkeypatch.setattr(msc, "_cache_path", lambda: tmp_path / "cache.json")
         # Registration records per-server state in module globals (lazy tool names, trust
         # levels, read-only hints...); isolate them so the probe server never leaks into
         # later tests such as ``discover_mcp_tools() == []`` assertions.
-        for attr in ("_lazy_server_tool_names", "_lazy_server_configs", "_lazy_server_fingerprints",
-                     "_mcp_tool_server_names", "_server_trust_levels", "_tool_read_only_hints"):
-            monkeypatch.setattr(mt, attr, {})
+        from tools.mcp.models import get_runtime_store
+        _st = get_runtime_store()
+        for attr in ("lazy_tool_names", "lazy_configs", "lazy_fingerprints",
+                     "tool_server_names", "trust_levels", "tool_read_only_hints"):
+            monkeypatch.setattr(_st, attr, {})
         server = mt.MCPServerTask("probe_srv")
         server._tools = [
             Tool(name="zhida", description="知乎直答", inputSchema=self._SCHEMA)
@@ -150,7 +152,7 @@ class TestWriteThroughPreservesSchema:
         """The whole point of the cache: a lazy server re-advertises params."""
         from unittest.mock import patch
 
-        from tools.mcp import registration as _mcp_registration
+        from tools.mcp import handlers as _mcp_registration
         from tools.registry import ToolRegistry
 
         entry = self._cache_write_through(tmp_path, monkeypatch)

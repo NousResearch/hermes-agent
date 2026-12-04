@@ -11,7 +11,7 @@ import asyncio
 import httpx
 import pytest
 
-from tools.mcp.client import MCPServerTask
+from tools.mcp.connection import MCPServerTask
 
 
 def _http_400(status=400):
@@ -92,7 +92,7 @@ def test_opaque_sdk_rejection_is_reported_with_the_servers_status_and_body(monke
     was requested and the body the server sent (#114350, #113359). A root that already carries the
     status (httpx ``HTTPStatusError``) is left alone — no duplicated detail."""
     from tools.mcp.errors import _make_http_rejection_recorder
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
 
     httpx2 = sdk_httpx()
     body = '{"jsonrpc":"2.0","error":{"code":-32020,"message":"Unsupported MCP-Protocol-Version"}}'
@@ -146,7 +146,7 @@ def test_opaque_rejection_without_fallback_surfaces_the_status(monkeypatch):
 
 def test_rejection_recorder_masks_url_query_credentials():
     """The recorded URL is interpolated into WARNING and ConnectionError text (#133713)."""
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
     from tools.mcp.errors import _make_http_rejection_recorder
 
     httpx2 = sdk_httpx()
@@ -167,7 +167,7 @@ def test_rejection_recorder_masks_url_query_credentials():
 
 def test_rejection_recorder_masks_url_credentials_echoed_in_body():
     """A proxy that echoes the request URL in its error body must not leak ``sig=`` (#133713)."""
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
     from tools.mcp.errors import _make_http_rejection_recorder
 
     httpx2 = sdk_httpx()

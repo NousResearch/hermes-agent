@@ -249,7 +249,7 @@ def test_device_flow_token_poll_carries_a_user_agent_on_the_wire(
     from tools.mcp.auth.flows import _authorize
     from tools.mcp.auth.coordinator import HermesMCPOAuthProvider
     from tools.mcp.auth.coordinator import prepare_oauth_config
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
 
     base, seen = device_authorization_server
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

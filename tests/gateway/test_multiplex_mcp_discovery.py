@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+from tools.mcp import models as _mcp_models
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +23,7 @@ async def test_gateway_boot_discovers_mcp_under_every_profile_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import gateway.run as gateway_run
-    from tools.mcp import discovery as _mcp_discovery
+    from tools.mcp import manager as _mcp_discovery
 
     homes = [("default", tmp_path / "default"), ("worker", tmp_path / "worker")]
     for _name, home in homes:
@@ -49,8 +52,8 @@ async def test_reload_mcp_only_touches_requesting_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from gateway.run import GatewayRunner
-    from tools.mcp import client as mcp_tool
-    from tools.mcp import discovery as _mcp_discovery
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import manager as _mcp_discovery
     from tools.mcp import runtime as _mcp_lifecycle
 
     worker_home = tmp_path / "profiles" / "worker"
@@ -66,9 +69,9 @@ async def test_reload_mcp_only_touches_requesting_profile(
         get_or_create_session=MagicMock(side_effect=RuntimeError("skip transcript")),
     )
 
-    monkeypatch.setattr(mcp_tool, "_servers", {"default-srv": object(), "worker-srv": object()})
+    monkeypatch.setattr(_mcp_store, "servers", {"default-srv": object(), "worker-srv": object()})
     monkeypatch.setattr(
-        mcp_tool, "_server_scope_keys",
+        _mcp_store, "scope_keys",
         {"default-srv": hermes_home_key(tmp_path), "worker-srv": worker_scope},
     )
     seen: list[tuple] = []
@@ -108,8 +111,8 @@ async def test_reload_mcp_formats_scoped_connection_keys_before_refreshing_cache
 ) -> None:
     """Connection-ledger tuple keys are internal; reload reports server names and completes refresh."""
     from gateway.run import GatewayRunner
-    from tools.mcp import client as mcp_tool
-    from tools.mcp import discovery as _mcp_discovery
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import manager as _mcp_discovery
     from tools.mcp import runtime as _mcp_lifecycle
 
     launch_scope = hermes_home_key(tmp_path / "default")
@@ -127,9 +130,9 @@ async def test_reload_mcp_formats_scoped_connection_keys_before_refreshing_cache
         get_or_create_session=MagicMock(side_effect=RuntimeError("skip transcript")),
     )
 
-    monkeypatch.setattr(mcp_tool, "_servers", {launch_key: object(), worker_key: object()})
+    monkeypatch.setattr(_mcp_store, "servers", {launch_key: object(), worker_key: object()})
     monkeypatch.setattr(
-        mcp_tool, "_server_scope_keys",
+        _mcp_store, "scope_keys",
         {launch_key: launch_scope, worker_key: worker_scope},
     )
     monkeypatch.setattr(_mcp_lifecycle, "shutdown_mcp_servers", lambda **_kwargs: None)
@@ -158,8 +161,8 @@ async def test_reload_mcp_reports_a_shared_server_to_a_non_owner_profile(
 ) -> None:
     """A shared connection remains visible when its peer profile reloads MCP."""
     from gateway.run import GatewayRunner
-    from tools.mcp import client as mcp_tool
-    from tools.mcp import discovery as _mcp_discovery
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import manager as _mcp_discovery
     from tools.mcp import runtime as _mcp_lifecycle
 
     worker_home = tmp_path / "profiles" / "worker"
@@ -176,23 +179,23 @@ async def test_reload_mcp_reports_a_shared_server_to_a_non_owner_profile(
         get_or_create_session=MagicMock(side_effect=RuntimeError("skip transcript")),
     )
 
-    from tools.mcp import registration as _mcp_registration
+    from tools.mcp import handlers as _mcp_registration
     # Premise: both profiles resolve the connection's inputs identically (the reload runs under
     # the worker's runtime scope, which this fake's owner never had).
     monkeypatch.setattr(_mcp_registration, "_adopter_identity_digest", lambda *_args: "same-identity")
     live_server = SimpleNamespace(name="shared", session=object(), _config={}, _tools=[], tool_timeout=30,
                                   initialize_result=None, _registered_tool_names=[],
                                   _resolved_identity="same-identity")
-    monkeypatch.setattr(mcp_tool, "_servers", {"shared": live_server})
-    monkeypatch.setattr(mcp_tool, "_server_scope_keys", {"shared": launch_scope})
-    monkeypatch.setattr(mcp_tool, "_server_tool_scopes", {"shared": {launch_scope}}, raising=False)
-    monkeypatch.setattr(mcp_tool, "_server_connecting", set())
-    monkeypatch.setattr(mcp_tool, "_server_connect_errors", {})
-    monkeypatch.setattr(mcp_tool, "_lazy_server_configs", {})
-    monkeypatch.setattr(mcp_tool, "_mcp_registry_scope", lambda: worker_scope)
+    monkeypatch.setattr(_mcp_store, "servers", {"shared": live_server})
+    monkeypatch.setattr(_mcp_store, "scope_keys", {"shared": launch_scope})
+    monkeypatch.setattr(_mcp_store, "tool_scopes", {"shared": {launch_scope}}, raising=False)
+    monkeypatch.setattr(_mcp_store, "connecting", set())
+    monkeypatch.setattr(_mcp_store, "connect_errors", {})
+    monkeypatch.setattr(_mcp_store, "lazy_configs", {})
+    monkeypatch.setattr(_mcp_models, "_mcp_registry_scope", lambda: worker_scope)
 
     def fake_discover() -> list[str]:
-        from tools.mcp import registration as _mcp_registration
+        from tools.mcp import handlers as _mcp_registration
         _mcp_registration.register_connected_into_current_scope({"shared": {}})
         return ["mcp__shared__tool"]
 
@@ -210,8 +213,8 @@ async def test_reload_mcp_reports_a_shared_server_to_a_non_owner_profile(
 
     assert "No MCP servers connected." not in result
     assert "shared" in result
-    assert mcp_tool._server_scope_keys["shared"] == launch_scope
-    assert mcp_tool._server_tool_scopes["shared"] == {launch_scope, worker_scope}
+    assert _mcp_store.scope_keys["shared"] == launch_scope
+    assert _mcp_store.tool_scopes["shared"] == {launch_scope, worker_scope}
 
 
 @pytest.mark.parametrize("worker_cfg", [
@@ -224,19 +227,19 @@ def test_scope_visibility_rejects_a_foreign_or_differently_authenticated_route(
 ) -> None:
     """A profile may only see a live connection whose route AND credentials match its own config;
     otherwise it would call tools as the owning profile's identity."""
-    from tools.mcp import client as mcp_tool
-    from tools.mcp import registration as _mcp_registration
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import handlers as _mcp_registration
 
     worker_scope = hermes_home_key(tmp_path / "worker")
     launch_scope = hermes_home_key(tmp_path / "default")
     live_server = SimpleNamespace(session=object(), _config={"url": "https://default.example/mcp"})
-    monkeypatch.setattr(mcp_tool, "_servers", {"shared": live_server})
-    monkeypatch.setattr(mcp_tool, "_server_scope_keys", {"shared": launch_scope})
-    monkeypatch.setattr(mcp_tool, "_server_tool_scopes", {"shared": {launch_scope}}, raising=False)
-    monkeypatch.setattr(mcp_tool, "_mcp_registry_scope", lambda: worker_scope)
+    monkeypatch.setattr(_mcp_store, "servers", {"shared": live_server})
+    monkeypatch.setattr(_mcp_store, "scope_keys", {"shared": launch_scope})
+    monkeypatch.setattr(_mcp_store, "tool_scopes", {"shared": {launch_scope}}, raising=False)
+    monkeypatch.setattr(_mcp_models, "_mcp_registry_scope", lambda: worker_scope)
 
     assert _mcp_registration.register_connected_into_current_scope({"shared": worker_cfg}) == 0
-    assert mcp_tool._server_tool_scopes["shared"] == {launch_scope}
+    assert _mcp_store.tool_scopes["shared"] == {launch_scope}
 
 
 def test_shared_server_tools_are_callable_and_removed_on_non_owner_reload(
@@ -248,10 +251,10 @@ def test_shared_server_tools_are_callable_and_removed_on_non_owner_reload(
         reset_hermes_home_override,
         set_hermes_home_override,
     )
-    from tools.mcp import client as mcp_tool
-    from tools.mcp import config as _mcp_config
-    from tools.mcp import discovery as _mcp_discovery
-    from tools.mcp import registration as _mcp_registration
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import transport as _mcp_config
+    from tools.mcp import manager as _mcp_discovery
+    from tools.mcp import handlers as _mcp_registration
     from tools.registry import registry
 
     worker_home = tmp_path / "profiles" / "worker"
@@ -289,20 +292,20 @@ def test_shared_server_tools_are_callable_and_removed_on_non_owner_reload(
     )
     registry.register_toolset_alias("shared", "mcp-shared")
     server._registered_tool_names = [owner_tool_name]
-    with mcp_tool._lock:
+    with _mcp_store.lock:
         saved = {
-            "_servers": dict(mcp_tool._servers),
-            "_server_scope_keys": dict(mcp_tool._server_scope_keys),
-            "_server_tool_scopes": dict(mcp_tool._server_tool_scopes),
-            "_mcp_tool_server_names": dict(mcp_tool._mcp_tool_server_names),
+            "servers": dict(_mcp_store.servers),
+            "scope_keys": dict(_mcp_store.scope_keys),
+            "tool_scopes": dict(_mcp_store.tool_scopes),
+            "tool_server_names": dict(_mcp_store.tool_server_names),
         }
-        mcp_tool._servers.clear()
-        mcp_tool._server_scope_keys.clear()
-        mcp_tool._server_tool_scopes.clear()
-        mcp_tool._mcp_tool_server_names.clear()
-        mcp_tool._servers["shared"] = server
-        mcp_tool._server_scope_keys["shared"] = launch_scope
-        mcp_tool._server_tool_scopes["shared"] = {launch_scope}
+        _mcp_store.servers.clear()
+        _mcp_store.scope_keys.clear()
+        _mcp_store.tool_scopes.clear()
+        _mcp_store.tool_server_names.clear()
+        _mcp_store.servers["shared"] = server
+        _mcp_store.scope_keys["shared"] = launch_scope
+        _mcp_store.tool_scopes["shared"] = {launch_scope}
 
     try:
         monkeypatch.setattr(mcp_tool, "_ensure_mcp_sdk", lambda: True)
@@ -318,27 +321,27 @@ def test_shared_server_tools_are_callable_and_removed_on_non_owner_reload(
             {"shared": {"url": "https://worker.example/mcp"}}
         ) == []
         assert registry.get_tool_names_for_toolset("mcp-shared") == []
-        with mcp_tool._lock:
-            assert mcp_tool._server_scope_keys["shared"] == launch_scope
-            assert mcp_tool._server_tool_scopes["shared"] == {launch_scope}
-            assert mcp_tool._servers["shared"] is server
+        with _mcp_store.lock:
+            assert _mcp_store.scope_keys["shared"] == launch_scope
+            assert _mcp_store.tool_scopes["shared"] == {launch_scope}
+            assert _mcp_store.servers["shared"] is server
         assert registry.snapshot_registration(owner_tool_name, scope=launch_scope) is not None
         assert registry.get_toolset_alias_target("shared") == "mcp-shared"
 
         # Removing the server from the worker config has the same scoped cleanup.
         assert _mcp_discovery.register_mcp_servers({}) == []
         assert registry.get_tool_names_for_toolset("mcp-shared") == []
-        with mcp_tool._lock:
-            assert mcp_tool._server_scope_keys["shared"] == launch_scope
-            assert mcp_tool._server_tool_scopes["shared"] == {launch_scope}
-            assert mcp_tool._servers["shared"] is server
+        with _mcp_store.lock:
+            assert _mcp_store.scope_keys["shared"] == launch_scope
+            assert _mcp_store.tool_scopes["shared"] == {launch_scope}
+            assert _mcp_store.servers["shared"] is server
     finally:
         for tool_name in list(registry.get_tool_names_for_toolset("mcp-shared")):
             registry.deregister(tool_name, scope=worker_scope)
         registry.deregister(owner_tool_name, scope=launch_scope)
-        with mcp_tool._lock:
+        with _mcp_store.lock:
             for name, value in saved.items():
-                target = getattr(mcp_tool, name)
+                target = getattr(_mcp_store, name)
                 target.clear()
                 target.update(value)
         set_multiplex_active(previous_multiplex)

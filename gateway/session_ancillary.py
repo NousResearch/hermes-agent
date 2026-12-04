@@ -334,7 +334,7 @@ async def reload_mcp(connection, ref, params):
     if params.get('confirm') is not True:
         return {'status': 'confirm_required', 'message': 'Reloading MCP refreshes every chat of this profile.'}
     from tools.mcp.auth import suppress_interactive_oauth
-    from tools.mcp import discovery
+    from tools.mcp import manager as discovery
 
     def reconcile():
         with suppress_interactive_oauth():

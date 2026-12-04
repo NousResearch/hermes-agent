@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 from pathlib import Path
@@ -53,8 +55,8 @@ def _install_plugin(home: Path, plugin_id: str, mcp_servers: dict[str, dict], de
 
 def test_live_mcp_test_uses_cached_tools_and_annotations_unless_refresh(tmp_path, monkeypatch):
     from hermes_cli import mcp_config
-    from tools.mcp import client as mcp_core
-    from tools.mcp.state import _server_key
+    from tools.mcp import connection as mcp_core
+    from tools.mcp.models import _server_key
 
     home = tmp_path / "home"
     home.mkdir()
@@ -80,8 +82,8 @@ def test_live_mcp_test_uses_cached_tools_and_annotations_unless_refresh(tmp_path
 
     monkeypatch.setattr(mcp_config, "_probe_single_server", fake_probe)
     key = _server_key("meshy")
-    with mcp_core._lock:
-        mcp_core._servers[key] = fake_live
+    with _mcp_store.lock:
+        _mcp_store.servers[key] = fake_live
     try:
         rest = _client().post("/api/mcp/servers/meshy/test").json()
         rpc = _rpc("mcp.servers.test", {"name": "meshy"})["result"]
@@ -94,12 +96,12 @@ def test_live_mcp_test_uses_cached_tools_and_annotations_unless_refresh(tmp_path
         assert cold_calls == ["meshy"]
         assert refreshed["tools"][0]["annotations"] == {"readOnlyHint": False}
     finally:
-        with mcp_core._lock:
-            mcp_core._servers.pop(key, None)
+        with _mcp_store.lock:
+            _mcp_store.servers.pop(key, None)
 
 
 def test_plugin_mcp_tools_override_persists_under_plugins_mcp_tools_and_merges(tmp_path, monkeypatch):
-    from tools.mcp.config import _portable_mcp_servers
+    from tools.mcp.transport import _portable_mcp_servers
 
     home = tmp_path / "home"
     home.mkdir()
@@ -189,7 +191,7 @@ def test_plugin_remote_http_oauth_skips_config_write_while_stdio_rejected(tmp_pa
     assert rpc_kwargs.get("persist_config") is False
 
     # When saved OAuth tokens exist on disk, portable reload restores auth="oauth" without config.yaml shadow.
-    from tools.mcp.config import _portable_mcp_servers
+    from tools.mcp.transport import _portable_mcp_servers
 
     tok_dir = home / "mcp-tokens"
     tok_dir.mkdir(exist_ok=True)
@@ -201,7 +203,7 @@ def test_plugin_remote_http_oauth_skips_config_write_while_stdio_rejected(tmp_pa
 
 
 def test_plugin_mcp_server_enable_disable_persists_alongside_tool_filter(tmp_path, monkeypatch):
-    from tools.mcp.config import _portable_mcp_servers
+    from tools.mcp.transport import _portable_mcp_servers
     from hermes_cli.mcp_config import mcp_command
     from hermes_cli.subcommands.mcp import build_mcp_parser
     import argparse

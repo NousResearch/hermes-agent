@@ -28,7 +28,7 @@ def _build_server_with_sse(oauth: bool = False):
     """Stand up an MCPServerTask configured for SSE transport, with mocks
     threaded through so ``_run_http`` can enter the SSE branch without a
     real network call."""
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp.connection import MCPServerTask
 
     server = MCPServerTask("sse-test")
     server._auth_type = "oauth" if oauth else ""
@@ -71,8 +71,8 @@ def patch_sse_client():
         async def __aexit__(self, *a):
             return False
 
-    with patch("tools.mcp.client.sse_client", new=fake_sse_client), \
-         patch("tools.mcp.client.ClientSession", new=_FakeSession):
+    with patch("tools.mcp.connection.sse_client", new=fake_sse_client), \
+         patch("tools.mcp.connection.ClientSession", new=_FakeSession):
         yield captured_kwargs
 
 class TestSSEReadTimeout:
@@ -80,7 +80,7 @@ class TestSSEReadTimeout:
         """``sse_read_timeout`` must be 300s regardless of the configured
         ``timeout``. Using the tool timeout (60s default) causes Cloudflare-
         Workers-style SSE MCP servers to drop the connection at ~60s idle."""
-        from tools.mcp.client import MCPServerTask
+        from tools.mcp.connection import MCPServerTask
 
         server = _build_server_with_sse()
 
@@ -112,7 +112,7 @@ class TestSSEOAuthForwarding:
         """If ``_auth_type == 'oauth'``, ``sse_client`` must receive the
         constructed OAuth provider via ``auth=``. Previously the provider
         was built but never forwarded to the SSE path."""
-        from tools.mcp.client import MCPServerTask
+        from tools.mcp.connection import MCPServerTask
 
         server = _build_server_with_sse(oauth=True)
         fake_oauth_provider = MagicMock(name="fake_oauth_provider")

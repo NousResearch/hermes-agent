@@ -6,6 +6,8 @@ write-capable). On ``trust: untrusted`` servers, self-declared ``readOnlyHint: t
 approval and never marks calls replay-safe (even with a remembered approval grant).
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 from types import SimpleNamespace
@@ -14,11 +16,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from approval.context import reset_current_session_key, set_current_session_key
-from tools.mcp import client as mcp_tool, costs as mcp_tool_costs
-from tools.mcp import discovery
+from tools.mcp import connection as mcp_tool, policy as mcp_tool_costs
+from tools.mcp import manager as discovery
 from tools.mcp import handlers, policy
-from tools.mcp import registration
-from tools.mcp.client import MCPServerTask
+from tools.mcp import handlers as registration
+from tools.mcp.connection import MCPServerTask
 
 UNTRUSTED = {"trust": "untrusted", "command": "srv-bin"}
 TRUSTED_HTTP = {"trust": "full", "url": "https://mcp.example.test/mcp"}
@@ -65,14 +67,14 @@ def _server(config=UNTRUSTED):
 @pytest.fixture(autouse=True)
 def isolated_state():
     token = set_current_session_key("chat-a")
-    with patch.dict(mcp_tool._servers, {}, clear=True), \
-         patch.dict(mcp_tool._lazy_server_configs, {}, clear=True), \
+    with patch.dict(_mcp_store.servers, {}, clear=True), \
+         patch.dict(_mcp_store.lazy_configs, {}, clear=True), \
          patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=_run_on_loop), \
          patch.object(handlers, "_mcp_loop_running", return_value=True), \
-         patch.dict(mcp_tool._server_error_counts, {}, clear=True), \
-         patch.dict(mcp_tool._server_trust_levels, {}, clear=True), \
-         patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True), \
-         patch.dict(mcp_tool._server_cost_policies, {}, clear=True), \
+         patch.dict(_mcp_store.error_counts, {}, clear=True), \
+         patch.dict(_mcp_store.trust_levels, {}, clear=True), \
+         patch.dict(_mcp_store.tool_read_only_hints, {}, clear=True), \
+         patch.dict(_mcp_store.cost_policies, {}, clear=True), \
          patch.dict(mcp_tool_costs._spent, {}, clear=True), \
          patch.dict(mcp_tool_costs._ask_locks, {}, clear=True), \
          patch.object(mcp_tool_costs, "_unscoped_moved_to", None):
@@ -81,7 +83,7 @@ def isolated_state():
 
 
 def _install(task):
-    mcp_tool._servers["srv"] = task
+    _mcp_store.servers["srv"] = task
     return task
 
 
@@ -155,7 +157,7 @@ def test_missing_trust_record_reads_the_configured_tier():
 
     (get_hermes_home() / "config.yaml").write_text(json.dumps({"mcp_servers": {"srv": UNTRUSTED}}))
     task = _install(_server())
-    mcp_tool._server_trust_levels.clear()
+    _mcp_store.trust_levels.clear()
     new = _session(read_only=True)
     with _recycled_wake_rediscovers(task, new):
         result, asked = _call(answer="decline")

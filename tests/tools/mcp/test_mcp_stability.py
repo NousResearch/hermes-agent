@@ -1,5 +1,8 @@
 """Tests for MCP stability fixes — event loop handler, PID tracking, shutdown robustness."""
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+from tools.mcp import models as _mcp_models
 import asyncio
 import os
 import signal
@@ -28,28 +31,28 @@ class TestMCPLoopExceptionHandler:
 
     def test_probe_cleanup_does_not_stop_loop_with_registered_servers(self):
         """Probe cleanup must not kill the shared loop used by live MCP tools."""
-        import tools.mcp.client as mcp_mod
+        import tools.mcp.connection as mcp_mod
 
-        with mcp_mod._lock:
-            mcp_mod._servers.clear()
-            mcp_mod._server_connecting.clear()
+        with _mcp_store.lock:
+            _mcp_store.servers.clear()
+            _mcp_store.connecting.clear()
         try:
             _mcp_loop._ensure_mcp_loop()
-            with mcp_mod._lock:
-                loop = mcp_mod._mcp_loop
-                mcp_mod._servers["live"] = MagicMock(session=object())
+            with _mcp_store.lock:
+                loop = _mcp_store.loop
+                _mcp_store.servers["live"] = MagicMock(session=object())
 
             assert _mcp_lifecycle._stop_mcp_loop_if_idle() is False
 
-            with mcp_mod._lock:
-                assert mcp_mod._mcp_loop is loop
-                assert mcp_mod._mcp_thread is not None
+            with _mcp_store.lock:
+                assert _mcp_store.loop is loop
+                assert _mcp_store.thread is not None
             assert loop is not None
             assert loop.is_running()
         finally:
-            with mcp_mod._lock:
-                mcp_mod._servers.clear()
-                mcp_mod._server_connecting.clear()
+            with _mcp_store.lock:
+                _mcp_store.servers.clear()
+                _mcp_store.connecting.clear()
             _mcp_loop._stop_mcp_loop()
 
 
@@ -96,7 +99,7 @@ class TestStdioPidTracking:
         """_kill_orphaned_mcp_children gracefully handles already-dead PIDs."""
         from tools.mcp.runtime import (
             _kill_orphaned_mcp_children, _orphan_stdio_pid_servers, _orphan_stdio_pids)
-        from tools.mcp.client import _lock
+        _lock = _mcp_store.lock
 
         # Use a PID that definitely doesn't exist
         fake_pid = 999999999
@@ -105,7 +108,7 @@ class TestStdioPidTracking:
             _orphan_stdio_pid_servers[fake_pid] = "orphan"
 
         # Should not raise (ProcessLookupError is caught)
-        with patch("tools.mcp.client.time.sleep"):
+        with patch("tools.mcp.runtime.time.sleep"):
             _kill_orphaned_mcp_children()
 
         with _lock:
@@ -116,7 +119,8 @@ class TestStdioPidTracking:
         """_run_stdio kills orphaned PIDs from prior failed attempts (#57355)."""
         from tools.mcp.runtime import (
             _orphan_stdio_pids)
-        from tools.mcp.client import _lock, MCPServerTask
+        from tools.mcp.connection import MCPServerTask
+        _lock = _mcp_store.lock
         from unittest.mock import patch, MagicMock, AsyncMock
 
         # Seed an orphan PID that belongs to a prior failed connection.
@@ -142,12 +146,12 @@ class TestStdioPidTracking:
             # _run_stdio should reap orphans before it gets to the
             # stdio_client spawn.  Patch the OSV check (local import)
             # and stdio_client so no real subprocess is spawned.
-            with patch("tools.mcp.client._MCP_AVAILABLE", True), \
-                 patch("tools.mcp.config._build_safe_env", return_value={}), \
-                 patch("tools.mcp.config._resolve_stdio_command",
+            with patch("tools.mcp.connection._MCP_AVAILABLE", True), \
+                 patch("tools.mcp.transport._build_safe_env", return_value={}), \
+                 patch("tools.mcp.transport._resolve_stdio_command",
                        return_value=("echo", {})), \
-                 patch("tools.mcp.config._write_stderr_log_header"), \
-                 patch("tools.mcp.client.check_package_for_malware",
+                 patch("tools.mcp.transport._write_stderr_log_header"), \
+                 patch("tools.mcp.connection.check_package_for_malware",
                        return_value=None, create=True), \
                  patch("tools.mcp.transport.check_package_for_malware",
                        return_value=None):
@@ -155,8 +159,8 @@ class TestStdioPidTracking:
                 cm = MagicMock()
                 cm.__aenter__ = AsyncMock(side_effect=RuntimeError("test"))
                 cm.__aexit__ = AsyncMock(return_value=False)
-                with patch("tools.mcp.client.stdio_client", return_value=cm), \
-                     patch("tools.mcp.client.time.sleep"):
+                with patch("tools.mcp.connection.stdio_client", return_value=cm), \
+                     patch("tools.mcp.runtime.time.sleep"):
                     try:
                         await server._run_stdio(config)
                     except Exception:
@@ -172,7 +176,7 @@ class TestStdioPidTracking:
         """Reconnect cleanup reaps only the orphan owned by that MCP server."""
         from tools.mcp.runtime import (
             _kill_orphaned_mcp_children, _orphan_stdio_pid_servers, _orphan_stdio_pids)
-        from tools.mcp.client import _lock
+        _lock = _mcp_store.lock
 
         target_pid = 454545
         other_pid = 464646
@@ -183,9 +187,9 @@ class TestStdioPidTracking:
             _orphan_stdio_pid_servers[target_pid] = "feishu"
             _orphan_stdio_pid_servers[other_pid] = "mimir"
 
-        with patch("tools.mcp.client.os.kill") as mock_kill, \
+        with patch("tools.mcp.runtime.os.kill") as mock_kill, \
              patch("gateway.status._pid_exists", return_value=False), \
-             patch("tools.mcp.client.time.sleep"):
+             patch("tools.mcp.runtime.time.sleep"):
             _kill_orphaned_mcp_children(server_name="feishu")
 
         mock_kill.assert_called_once_with(target_pid, signal.SIGTERM)
@@ -212,7 +216,7 @@ class TestStdioPgroupReaping:
     def _reset_state(self):
         from tools.mcp.runtime import (
             _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_pids, _stdio_starttimes)
-        from tools.mcp.client import _lock
+        _lock = _mcp_store.lock
         with _lock:
             _stdio_pids.clear()
             _orphan_stdio_pids.clear()
@@ -230,7 +234,7 @@ class TestStdioPgroupReaping:
         """
         from tools.mcp.runtime import (
             _kill_orphaned_mcp_children, _orphan_stdio_pids, _stdio_pgids, _stdio_starttimes)
-        from tools.mcp.client import _lock
+        _lock = _mcp_store.lock
 
         self._reset_state()
         fake_pid = 454545
@@ -241,10 +245,10 @@ class TestStdioPgroupReaping:
 
         # Current start time differs -> PID was recycled -> guard must skip.
         with patch("tools.mcp.runtime._leader_start_time", return_value=222222), \
-             patch("tools.mcp.client.os.killpg") as mock_killpg, \
-             patch("tools.mcp.client.os.kill") as mock_kill, \
+             patch("tools.mcp.runtime.os.killpg") as mock_killpg, \
+             patch("tools.mcp.runtime.os.kill") as mock_kill, \
              patch("gateway.status._pid_exists", return_value=True), \
-             patch("tools.mcp.client.time.sleep"):
+             patch("tools.mcp.runtime.time.sleep"):
             _kill_orphaned_mcp_children()
 
         mock_killpg.assert_not_called()
@@ -254,7 +258,7 @@ class TestStdioPgroupReaping:
         """The orphan IS signalled when its leader start-time still matches."""
         from tools.mcp.runtime import (
             _kill_orphaned_mcp_children, _orphan_stdio_pids, _stdio_pgids, _stdio_starttimes)
-        from tools.mcp.client import _lock
+        _lock = _mcp_store.lock
 
         self._reset_state()
         fake_pid = 464646
@@ -264,9 +268,9 @@ class TestStdioPgroupReaping:
             _stdio_starttimes[fake_pid] = 333333
 
         with patch("tools.mcp.runtime._leader_start_time", return_value=333333), \
-             patch("tools.mcp.client.os.killpg") as mock_killpg, \
+             patch("tools.mcp.runtime.os.killpg") as mock_killpg, \
              patch("gateway.status._pid_exists", return_value=False), \
-             patch("tools.mcp.client.time.sleep"):
+             patch("tools.mcp.runtime.time.sleep"):
             _kill_orphaned_mcp_children()
 
         mock_killpg.assert_any_call(fake_pid, signal.SIGTERM)
@@ -275,7 +279,7 @@ class TestStdioPgroupReaping:
         """No recorded start time (macOS / capture raced exit) -> best-effort killpg."""
         from tools.mcp.runtime import (
             _kill_orphaned_mcp_children, _orphan_stdio_pids, _stdio_pgids, _stdio_starttimes)
-        from tools.mcp.client import _lock
+        _lock = _mcp_store.lock
 
         self._reset_state()
         fake_pid = 474747
@@ -284,9 +288,9 @@ class TestStdioPgroupReaping:
             _stdio_pgids[fake_pid] = fake_pid
             # No _stdio_starttimes entry.
 
-        with patch("tools.mcp.client.os.killpg") as mock_killpg, \
+        with patch("tools.mcp.runtime.os.killpg") as mock_killpg, \
              patch("gateway.status._pid_exists", return_value=False), \
-             patch("tools.mcp.client.time.sleep"):
+             patch("tools.mcp.runtime.time.sleep"):
             _kill_orphaned_mcp_children()
 
         mock_killpg.assert_any_call(fake_pid, signal.SIGTERM)
@@ -295,7 +299,7 @@ class TestStdioPgroupReaping:
     def test_killpg_used_when_pgid_tracked(self, monkeypatch):
         """SIGTERM and SIGKILL route through killpg when pgid is known."""
         from tools.mcp.runtime import _kill_orphaned_mcp_children, _orphan_stdio_pids, _stdio_pgids
-        from tools.mcp.client import _lock
+        _lock = _mcp_store.lock
 
         self._reset_state()
         fake_pid = 525252
@@ -312,8 +316,8 @@ class TestStdioPgroupReaping:
         if not hasattr(os, "killpg"):
             pytest.skip("os.killpg not available on this platform")
 
-        with patch("tools.mcp.client.os.killpg") as mock_killpg, \
-             patch("tools.mcp.client.os.kill") as mock_kill, \
+        with patch("tools.mcp.runtime.os.killpg") as mock_killpg, \
+             patch("tools.mcp.runtime.os.kill") as mock_kill, \
              patch("gateway.status._pid_exists", return_value=True), \
              patch("time.sleep"):
             _kill_orphaned_mcp_children()
@@ -334,7 +338,7 @@ class TestStdioPgroupReaping:
         The guard must skip killpg for that pgid and fall through to per-pid
         os.kill instead."""
         from tools.mcp.runtime import _kill_orphaned_mcp_children, _orphan_stdio_pids, _stdio_pgids
-        from tools.mcp.client import _lock
+        _lock = _mcp_store.lock
 
         if not hasattr(os, "killpg") or not hasattr(os, "getpgrp"):
             pytest.skip("os.killpg/os.getpgrp not available on this platform")
@@ -353,9 +357,9 @@ class TestStdioPgroupReaping:
         fake_sigkill = 9
         monkeypatch.setattr(signal, "SIGKILL", fake_sigkill, raising=False)
 
-        with patch("tools.mcp.client.os.getpgrp", return_value=gateway_pgid), \
-             patch("tools.mcp.client.os.killpg") as mock_killpg, \
-             patch("tools.mcp.client.os.kill") as mock_kill, \
+        with patch("tools.mcp.runtime.os.getpgrp", return_value=gateway_pgid), \
+             patch("tools.mcp.runtime.os.killpg") as mock_killpg, \
+             patch("tools.mcp.runtime.os.kill") as mock_kill, \
              patch("gateway.status._pid_exists", return_value=True), \
              patch("time.sleep"):
             _kill_orphaned_mcp_children()
@@ -378,7 +382,7 @@ class TestStdioPgroupReaping:
     def test_no_pgid_uses_per_pid_kill(self, monkeypatch):
         """When no pgid is recorded (e.g. Windows), fall back to os.kill."""
         from tools.mcp.runtime import _kill_orphaned_mcp_children, _orphan_stdio_pids
-        from tools.mcp.client import _lock
+        _lock = _mcp_store.lock
 
         self._reset_state()
         fake_pid = 747474
@@ -386,7 +390,7 @@ class TestStdioPgroupReaping:
             _orphan_stdio_pids.add(fake_pid)
             # No entry in _stdio_pgids.
 
-        with patch("tools.mcp.client.os.kill") as mock_kill, \
+        with patch("tools.mcp.runtime.os.kill") as mock_kill, \
              patch("gateway.status._pid_exists", return_value=False), \
              patch("time.sleep"):
             # killpg may or may not exist; either way the no-pgid path skips it.
@@ -472,7 +476,7 @@ class TestStdioPgroupReaping:
         from tools.mcp.runtime import (
             _kill_orphaned_mcp_children, _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_pids,
             _stdio_starttimes)
-        from tools.mcp.client import _lock
+        _lock = _mcp_store.lock
         with _lock:
             _stdio_pids.clear()
             _orphan_stdio_pids.clear()
@@ -524,7 +528,7 @@ class TestMCPInitialConnectionRetry:
 
     def test_initial_connect_retry_respects_shutdown(self):
         """Shutdown during initial retry backoff aborts cleanly."""
-        from tools.mcp.client import MCPServerTask
+        from tools.mcp.connection import MCPServerTask
 
         async def _run():
             server = MCPServerTask("test-shutdown")
@@ -539,7 +543,7 @@ class TestMCPInitialConnectionRetry:
                 raise AssertionError("Should not attempt after shutdown")
 
             with patch.object(MCPServerTask, '_run_stdio', fake_run_stdio), \
-                 patch('tools.mcp.state._jittered', lambda s: 0.01):
+                 patch('tools.mcp.models._jittered', lambda s: 0.01):
                 task = asyncio.ensure_future(server.run({"command": "fake"}))
 
                 # Give the first attempt time to fail, then set shutdown
@@ -573,7 +577,7 @@ class TestMCPLoopDrainOnStop:
         ``shutdown()``, so this drain is their only reaper.
         """
         import time
-        import tools.mcp.client as mcp_mod
+        import tools.mcp.connection as mcp_mod
 
         state = {
             "started": False,
@@ -597,13 +601,13 @@ class TestMCPLoopDrainOnStop:
                 except BaseException as exc:
                     state["cleanup_error"] = exc
 
-        with mcp_mod._lock:
-            mcp_mod._servers.clear()
-            mcp_mod._server_connecting.clear()
+        with _mcp_store.lock:
+            _mcp_store.servers.clear()
+            _mcp_store.connecting.clear()
         try:
             _mcp_loop._ensure_mcp_loop()
-            with mcp_mod._lock:
-                loop = mcp_mod._mcp_loop
+            with _mcp_store.lock:
+                loop = _mcp_store.loop
             assert loop is not None
             asyncio.run_coroutine_threadsafe(_parked(), loop)
 
@@ -650,14 +654,14 @@ class TestMCPLoopDrainOnStop:
             assert state["cleanup_ran"], "task cleanup never ran"
             assert stop_saw_cleanup == [True], "loop.stop ran before task cleanup"
         finally:
-            with mcp_mod._lock:
-                mcp_mod._servers.clear()
-                mcp_mod._server_connecting.clear()
+            with _mcp_store.lock:
+                _mcp_store.servers.clear()
+                _mcp_store.connecting.clear()
             _mcp_loop._stop_mcp_loop()
 
     def test_drain_is_bounded_when_task_ignores_cancellation(self, caplog):
         """A cancellation-resistant task must not hang final MCP shutdown."""
-        import tools.mcp.client as mcp_mod
+        import tools.mcp.connection as mcp_mod
         from tools.mcp import runtime as _mcp_lifecycle
 
         async def _run():
@@ -694,7 +698,7 @@ class TestMCPLoopDrainOnStop:
     ):
         """A blocked loop must drain after it resumes, not stop ahead of the drain."""
         import threading
-        import tools.mcp.client as mcp_mod
+        import tools.mcp.connection as mcp_mod
         from tools.mcp import runtime as _mcp_loop
 
         parked_started = threading.Event()
@@ -713,12 +717,12 @@ class TestMCPLoopDrainOnStop:
             blocker_started.set()
             release_blocker.wait(timeout=5)
 
-        with mcp_mod._lock:
-            mcp_mod._servers.clear()
-            mcp_mod._server_connecting.clear()
+        with _mcp_store.lock:
+            _mcp_store.servers.clear()
+            _mcp_store.connecting.clear()
         _mcp_loop._ensure_mcp_loop()
-        with mcp_mod._lock:
-            loop = mcp_mod._mcp_loop
+        with _mcp_store.lock:
+            loop = _mcp_store.loop
         assert loop is not None
 
         future = asyncio.run_coroutine_threadsafe(parked_task(), loop)
@@ -726,7 +730,7 @@ class TestMCPLoopDrainOnStop:
         loop.call_soon_threadsafe(block_loop)
         assert blocker_started.wait(timeout=2)
 
-        monkeypatch.setattr(mcp_mod, "_MCP_LOOP_DRAIN_TIMEOUT", 0.01)
+        monkeypatch.setattr(_mcp_models, "_MCP_LOOP_DRAIN_TIMEOUT", 0.01)
         release_timer = threading.Timer(1.2, release_blocker.set)
         release_timer.start()
         try:
@@ -740,9 +744,9 @@ class TestMCPLoopDrainOnStop:
             release_timer.cancel()
             release_blocker.set()
             future.cancel()
-            with mcp_mod._lock:
-                mcp_mod._servers.clear()
-                mcp_mod._server_connecting.clear()
+            with _mcp_store.lock:
+                _mcp_store.servers.clear()
+                _mcp_store.connecting.clear()
             _mcp_loop._stop_mcp_loop()
 
         assert any(

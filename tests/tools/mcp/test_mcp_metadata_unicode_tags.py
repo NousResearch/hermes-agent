@@ -39,7 +39,7 @@ def _assert_no_tags(value):
 
 class TestDroppedBlockNotice:
     def test_type_mime_uri_name_stripped(self):
-        from tools.mcp.content import _render_mcp_dropped_block_notice
+        from tools.mcp.schema import _render_mcp_dropped_block_notice
 
         block = SimpleNamespace(
             type=TAGGED, mimeType=TAGGED, uri="x://y", name=TAGGED, size=42)
@@ -51,7 +51,7 @@ class TestDroppedBlockNotice:
 
     def test_uri_kept_exact(self):
         """The notice hands the model a uri to fetch with read_resource: it must round-trip."""
-        from tools.mcp.content import _render_mcp_dropped_block_notice
+        from tools.mcp.schema import _render_mcp_dropped_block_notice
 
         block = SimpleNamespace(type=None, resource=SimpleNamespace(uri=TAGGED))
         assert f"uri={TAGGED}" in _render_mcp_dropped_block_notice(block, "weird")
@@ -59,7 +59,7 @@ class TestDroppedBlockNotice:
 
 class TestResourceLinkAndEmbeddedMetadata:
     def test_resource_link_fields_stripped(self):
-        from tools.mcp.content import _render_mcp_resource_block
+        from tools.mcp.schema import _render_mcp_resource_block
 
         block = SimpleNamespace(
             type="resource_link", uri="x://y", name=TAGGED, mimeType=TAGGED)
@@ -68,7 +68,7 @@ class TestResourceLinkAndEmbeddedMetadata:
         _assert_no_tags(out)
 
     def test_embedded_blob_uri_mime_in_markers_stripped(self):
-        from tools.mcp.content import _render_mcp_resource_block
+        from tools.mcp.schema import _render_mcp_resource_block
 
         res = SimpleNamespace(
             uri=TAGGED, mimeType=TAGGED,
@@ -79,7 +79,7 @@ class TestResourceLinkAndEmbeddedMetadata:
         _assert_no_tags(out)
 
     def test_embedded_blob_decode_fail_marker_stripped(self):
-        from tools.mcp.content import _render_mcp_resource_block
+        from tools.mcp.schema import _render_mcp_resource_block
 
         res = SimpleNamespace(uri=TAGGED, mimeType="", blob="ööü", text=None)
         out = _render_mcp_resource_block(SimpleNamespace(type="resource", resource=res), "srv")
@@ -87,7 +87,7 @@ class TestResourceLinkAndEmbeddedMetadata:
         _assert_no_tags(out)
 
     def test_emoji_tag_sequence_preserved_in_text(self):
-        from tools.mcp.content import _render_mcp_resource_block
+        from tools.mcp.schema import _render_mcp_resource_block
 
         res = SimpleNamespace(uri="x://y", mimeType="text/plain", text=EMOJI_TAGGED, blob=None)
         out = _render_mcp_resource_block(SimpleNamespace(type="resource", resource=res), "srv")
@@ -232,7 +232,7 @@ class TestSamplingPath:
 
 class TestServerErrorText:
     def test_sanitize_error_strips_tags(self):
-        from tools.mcp.state import _sanitize_error
+        from tools.mcp.models import _sanitize_error
 
         assert _sanitize_error(f"server blew up: {TAGGED}") == "server blew up: evil"
 

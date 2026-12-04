@@ -21,8 +21,8 @@ from hermes_cli.config import (
 from hermes_cli.colors import Colors, color
 from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
-from tools.mcp.config import _ENV_VAR_PATTERN
-from tools.mcp.state import _env_ref_name, mcp_server_enabled
+from tools.mcp.transport import _ENV_VAR_PATTERN
+from tools.mcp.models import _env_ref_name, mcp_server_enabled
 from tools.mcp.errors import liveness_for
 from hermes_cli.plugins import discover_plugins
 
@@ -414,7 +414,7 @@ def _resolve_mcp_server_config(config: dict) -> dict:
     probe sent the literal placeholder and auth-requiring servers (e.g. n8n) returned 401 — while runtime
     tool loading worked because it interpolates. (#37792)
     """
-    from tools.mcp.config import _interpolate_env_vars
+    from tools.mcp.transport import _interpolate_env_vars
     from agent.secret_scope import current_secret_scope
 
     if current_secret_scope() is None:
@@ -445,9 +445,9 @@ def _probe_single_server(
         raise rejected
 
     from tools.mcp.runtime import _ensure_mcp_loop, _run_on_mcp_loop
-    from tools.mcp.discovery import _connect_server
+    from tools.mcp.manager import _connect_server
     from tools.mcp.runtime import _stop_mcp_loop_if_idle
-    from tools.mcp.state import _parse_boolish
+    from tools.mcp.models import _parse_boolish
 
     config = _resolve_mcp_server_config(config)
     if connect_timeout is None:
@@ -621,7 +621,7 @@ def server_configs_with_sources(
     plugins: dict[str, str | None] = {name: None for name in servers}
     try:
         from hermes_cli.plugins import get_plugin_manager
-        from tools.mcp.config import _filter_suspicious_mcp_servers
+        from tools.mcp.transport import _filter_suspicious_mcp_servers
 
         discover_plugins()
         manager = get_plugin_manager()
@@ -730,7 +730,7 @@ def save_mcp_server_enabled(name: str, enabled: bool) -> bool:
     from hermes_cli import config as config_mod
     from hermes_cli import managed_scope
     from hermes_cli.plugins_state import _locked_plugin_state
-    from tools.mcp.state import write_mcp_server_enabled
+    from tools.mcp.models import write_mcp_server_enabled
 
     servers, plugins = server_configs_with_sources(_get_mcp_servers())
     if name not in servers:

@@ -986,7 +986,7 @@ async def _discover(client, provider):
         extract_resource_metadata_from_www_auth,
         handle_protected_resource_response,
     )
-    from tools.mcp.client import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     context = provider.context
     response = await client.get(context.server_url)
     challenge = extract_resource_metadata_from_www_auth(response)
@@ -1114,7 +1114,7 @@ async def _authorize(client, provider, cfg):
     from mcp.shared.auth import OAuthToken  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from pydantic import AnyHttpUrl  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.auth.coordinator import google_offline_access_params  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    from tools.mcp.client import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     context = provider.context
     resource = context.get_resource_url()
     data = {"client_id": context.client_info.client_id, "resource": resource}
@@ -1182,7 +1182,7 @@ async def _authorize(client, provider, cfg):
 
 async def login_device(name, server_url, oauth_config):
     from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    from tools.mcp.client import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     cfg, storage = prepare_oauth_config(name, server_url, oauth_config)
     cfg["_resolved_port"] = cfg.get("redirect_port", 8420)
     provider = HermesMCPOAuthProvider(

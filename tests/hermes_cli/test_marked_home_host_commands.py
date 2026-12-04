@@ -347,7 +347,7 @@ def test_mcp_probe_does_not_start_a_marked_profiles_stdio_command(home, tmp_path
 
 def test_mcp_probe_opens_no_connection_for_a_marked_profile(home, monkeypatch):
     """An HTTP server's address comes from the same file: no request goes to it either."""
-    from tools.mcp import discovery as mcp_tool_discovery
+    from tools.mcp import manager as mcp_tool_discovery
 
     _mark(home)
     monkeypatch.setattr(mcp_tool_discovery, "_connect_server",

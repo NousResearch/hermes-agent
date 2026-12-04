@@ -23,7 +23,7 @@ import pytest
 
 
 def _patch_sdk_async_client(dummy):
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
 
     return patch.object(sdk_httpx(), "AsyncClient", dummy)
 
@@ -69,7 +69,7 @@ def _transport_yielding(*values):
     ("mcp 1.x", (MagicMock(), MagicMock(), (lambda: None))),
 ])
 def test_run_http_accepts_the_arity_each_sdk_generation_yields(sdk, streams):
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp.connection import MCPServerTask
 
     server = MCPServerTask("remote")
     seen: dict = {}
@@ -79,12 +79,12 @@ def test_run_http_accepts_the_arity_each_sdk_generation_yields(sdk, streams):
         self._shutdown_event.set()
 
     async def _drive():
-        with patch("tools.mcp.client._MCP_HTTP_AVAILABLE", True), \
-             patch("tools.mcp.client._MCP_NEW_HTTP", True), \
+        with patch("tools.mcp.connection._MCP_HTTP_AVAILABLE", True), \
+             patch("tools.mcp.connection._MCP_NEW_HTTP", True), \
              _patch_sdk_async_client(_DummyAsyncClient), \
-             patch("tools.mcp.client.streamable_http_client",
+             patch("tools.mcp.connection.streamable_http_client",
                    return_value=_transport_yielding(*streams)), \
-             patch("tools.mcp.client.ClientSession", _DummySession), \
+             patch("tools.mcp.connection.ClientSession", _DummySession), \
              patch.object(MCPServerTask, "_discover_tools", _discover_tools):
             await server._run_http({"url": "https://example.com/mcp"})
 
@@ -96,7 +96,7 @@ def test_run_http_accepts_the_arity_each_sdk_generation_yields(sdk, streams):
 
 def test_the_session_streams_are_the_first_two_yielded():
     """Positional, not named: 1.x's third element is not a stream."""
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp.connection import MCPServerTask
 
     server = MCPServerTask("remote")
     read, write = MagicMock(), MagicMock()
@@ -111,12 +111,12 @@ def test_the_session_streams_are_the_first_two_yielded():
         self._shutdown_event.set()
 
     async def _drive():
-        with patch("tools.mcp.client._MCP_HTTP_AVAILABLE", True), \
-             patch("tools.mcp.client._MCP_NEW_HTTP", True), \
+        with patch("tools.mcp.connection._MCP_HTTP_AVAILABLE", True), \
+             patch("tools.mcp.connection._MCP_NEW_HTTP", True), \
              _patch_sdk_async_client(_DummyAsyncClient), \
-             patch("tools.mcp.client.streamable_http_client",
+             patch("tools.mcp.connection.streamable_http_client",
                    return_value=_transport_yielding(read, write, (lambda: None))), \
-             patch("tools.mcp.client.ClientSession", _CapturingSession), \
+             patch("tools.mcp.connection.ClientSession", _CapturingSession), \
              patch.object(MCPServerTask, "_discover_tools", _discover_tools):
             await server._run_http({"url": "https://example.com/mcp"})
 
@@ -135,7 +135,7 @@ def test_the_seeded_protocol_header_matches_the_handshake_the_client_sends():
     server answered `params._meta is missing the required envelope key(s)` --
     observed against a live MCP endpoint, not hypothesised.
     """
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
     try:
         from mcp.client.session import LATEST_HANDSHAKE_VERSION as sdk_handshake
@@ -149,7 +149,7 @@ def test_the_seeded_header_is_the_handshake_version_on_the_wire():
     """Asserted through the header dict `_run_http` actually builds."""
     from unittest.mock import patch as _patch
 
-    from tools.mcp.client import MCPServerTask, LATEST_HANDSHAKE_VERSION
+    from tools.mcp.connection import MCPServerTask, LATEST_HANDSHAKE_VERSION
 
     server = MCPServerTask("remote")
     seen: dict = {}
@@ -163,12 +163,12 @@ def test_the_seeded_header_is_the_handshake_version_on_the_wire():
         self._shutdown_event.set()
 
     async def _drive():
-        with _patch("tools.mcp.client._MCP_HTTP_AVAILABLE", True), \
-             _patch("tools.mcp.client._MCP_NEW_HTTP", True), \
+        with _patch("tools.mcp.connection._MCP_HTTP_AVAILABLE", True), \
+             _patch("tools.mcp.connection._MCP_NEW_HTTP", True), \
              _patch_sdk_async_client(_CapturingAsyncClient), \
-             _patch("tools.mcp.client.streamable_http_client",
+             _patch("tools.mcp.connection.streamable_http_client",
                     return_value=_transport_yielding(MagicMock(), MagicMock())), \
-             _patch("tools.mcp.client.ClientSession", _DummySession), \
+             _patch("tools.mcp.connection.ClientSession", _DummySession), \
              _patch.object(MCPServerTask, "_discover_tools", _discover_tools):
             await server._run_http({"url": "https://example.com/mcp", "protocol": "legacy"})
 
@@ -181,7 +181,7 @@ def test_the_seeded_header_is_the_handshake_version_on_the_wire():
 def test_auto_mode_does_not_pin_legacy_protocol_header():
     from unittest.mock import patch as _patch
 
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp.connection import MCPServerTask
 
     server = MCPServerTask("remote")
     seen: dict = {}
@@ -195,12 +195,12 @@ def test_auto_mode_does_not_pin_legacy_protocol_header():
         self._shutdown_event.set()
 
     async def _drive():
-        with _patch("tools.mcp.client._MCP_HTTP_AVAILABLE", True), \
-             _patch("tools.mcp.client._MCP_NEW_HTTP", True), \
+        with _patch("tools.mcp.connection._MCP_HTTP_AVAILABLE", True), \
+             _patch("tools.mcp.connection._MCP_NEW_HTTP", True), \
              _patch_sdk_async_client(_CapturingAsyncClient), \
-             _patch("tools.mcp.client.streamable_http_client",
+             _patch("tools.mcp.connection.streamable_http_client",
                     return_value=_transport_yielding(MagicMock(), MagicMock())), \
-             _patch("tools.mcp.client.ClientSession", _DummySession), \
+             _patch("tools.mcp.connection.ClientSession", _DummySession), \
              _patch.object(MCPServerTask, "_discover_tools", _discover_tools):
             await server._run_http({"url": "https://example.com/mcp"})
 
@@ -214,7 +214,7 @@ def test_an_explicit_protocol_header_still_wins():
     """The override exists so a server needing a specific revision can have it."""
     from unittest.mock import patch as _patch
 
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp.connection import MCPServerTask
 
     server = MCPServerTask("remote")
     seen: dict = {}
@@ -228,12 +228,12 @@ def test_an_explicit_protocol_header_still_wins():
         self._shutdown_event.set()
 
     async def _drive():
-        with _patch("tools.mcp.client._MCP_HTTP_AVAILABLE", True), \
-             _patch("tools.mcp.client._MCP_NEW_HTTP", True), \
+        with _patch("tools.mcp.connection._MCP_HTTP_AVAILABLE", True), \
+             _patch("tools.mcp.connection._MCP_NEW_HTTP", True), \
              _patch_sdk_async_client(_CapturingAsyncClient), \
-             _patch("tools.mcp.client.streamable_http_client",
+             _patch("tools.mcp.connection.streamable_http_client",
                     return_value=_transport_yielding(MagicMock(), MagicMock())), \
-             _patch("tools.mcp.client.ClientSession", _DummySession), \
+             _patch("tools.mcp.connection.ClientSession", _DummySession), \
              _patch.object(MCPServerTask, "_discover_tools", _discover_tools):
             await server._run_http({
                 "url": "https://example.com/mcp",

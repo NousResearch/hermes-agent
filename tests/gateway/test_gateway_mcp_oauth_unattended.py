@@ -13,7 +13,7 @@ from gateway.config import GatewayConfig
 @pytest.mark.asyncio
 async def test_gateway_startup_discovery_suppresses_interactive_oauth(monkeypatch):
     import gateway.run as gateway_run
-    from tools.mcp import discovery as _mcp_discovery
+    from tools.mcp import manager as _mcp_discovery
     from tools.mcp.auth import _is_interactive, force_interactive_oauth
 
     seen: list = []
@@ -29,7 +29,7 @@ def test_mcp_config_reconciler_reconciles_every_tick_after_baseline(monkeypatch,
     chore never came back for it. First tick is baseline only (startup discovery owns it); every
     later tick reconciles with interactive OAuth suppressed; nothing to report stays silent."""
     from gateway.run_profile_reconcile import _mcp_config_reconciler
-    from tools.mcp import discovery as _mcp_discovery
+    from tools.mcp import manager as _mcp_discovery
     from tools.mcp.auth import _is_interactive
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

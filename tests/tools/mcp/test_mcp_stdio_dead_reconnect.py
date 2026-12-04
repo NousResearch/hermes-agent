@@ -12,7 +12,7 @@ import asyncio
 
 import pytest
 
-from tools.mcp.client import MCPServerTask
+from tools.mcp.connection import MCPServerTask
 import tools.mcp.connection as run_mod
 
 
@@ -20,7 +20,7 @@ async def _drive_one_expired_proof_wake(task, monkeypatch, *, on_first_wake=None
     """Run ``_wait_for_lifecycle_event`` with the proof deadline already expired. The first
     ``asyncio.wait`` returns nothing (a plain timeout wake); a second wake means the loop did NOT exit
     on the first one, so shut it down to terminate. Returns ``(reason, wake_count)``."""
-    monkeypatch.setattr("tools.mcp.client._DEFAULT_KEEPALIVE_INTERVAL", 0.0)
+    monkeypatch.setattr("tools.mcp.models._DEFAULT_KEEPALIVE_INTERVAL", 0.0)
     real_wait = asyncio.wait
     wakes = {"n": 0}
 

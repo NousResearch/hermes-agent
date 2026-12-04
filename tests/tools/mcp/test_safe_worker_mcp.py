@@ -47,8 +47,8 @@ def test_safe_worker_never_spawns_mcp_servers(tmp_path, mode):
         config = {config!r}
         _bind_safe_worker_policy(safe_mode=os.environ["PROBE_MODE"] == "safe",
                                  ignore_user_config=True, config=config)
-        from tools.mcp.config import _load_mcp_config
-        from tools.mcp.discovery import discover_mcp_tools, register_mcp_servers
+        from tools.mcp.transport import _load_mcp_config
+        from tools.mcp.manager import discover_mcp_tools, register_mcp_servers
         loaded = _load_mcp_config()
         explicit = register_mcp_servers({{"editor": {server!r}}})
         discovered = discover_mcp_tools()

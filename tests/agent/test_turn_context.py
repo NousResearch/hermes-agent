@@ -691,7 +691,7 @@ def test_between_turns_refresh_adds_late_tool_when_servers_registered():
 
     from tools import schemas as tool_schemas
     import tools.mcp.client
-    with patch("tools.mcp.discovery.has_registered_mcp_tools", return_value=True), \
+    with patch("tools.mcp.manager.has_registered_mcp_tools", return_value=True), \
          patch.object(tool_schemas, "get_tool_definitions", return_value=[new_def]):
         _build(agent)
 

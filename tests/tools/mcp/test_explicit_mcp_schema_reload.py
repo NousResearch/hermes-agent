@@ -1,4 +1,6 @@
 """Explicit reloads refresh a changed MCP schema even when tool names are unchanged."""
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -10,8 +12,8 @@ import pytest
 @pytest.mark.parametrize("surface", ["gateway", "tui", "cli"])
 def test_explicit_reload_updates_same_name_schema_and_retains_history(surface, monkeypatch):
     from tools import schemas as tool_schemas
-    from tools.mcp import client as mcp_tool
-    from tools.mcp import discovery as mcp_tool_discovery, runtime as mcp_tool_lifecycle
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import manager as mcp_tool_discovery, runtime as mcp_tool_lifecycle
 
     name = "mcp_calendar_create_event"
     old = {"type": "function", "function": {"name": name, "description": "Create a date",
@@ -31,7 +33,7 @@ def test_explicit_reload_updates_same_name_schema_and_retains_history(surface, m
     monkeypatch.setattr(tool_schemas, "get_tool_definitions", lambda **kw: [deepcopy(new)])
     monkeypatch.setattr(mcp_tool_lifecycle, "shutdown_mcp_servers", lambda **kw: None)
     monkeypatch.setattr(mcp_tool_discovery, "discover_mcp_tools", lambda: [name])
-    monkeypatch.setattr(mcp_tool, "_servers", {})
+    monkeypatch.setattr(_mcp_store, "servers", {})
 
     if surface == "gateway":
         from gateway.run import GatewayRunner

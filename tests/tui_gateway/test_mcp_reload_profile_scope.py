@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -9,8 +11,8 @@ from unittest.mock import AsyncMock
 import hermes_constants
 from agent import secret_scope
 from agent import tool_snapshot as _mcp_agent
-from tools.mcp import client as mcp_tool
-from tools.mcp import discovery as _mcp_discovery
+from tools.mcp import connection as mcp_tool
+from tools.mcp import manager as _mcp_discovery
 from tools.mcp import runtime as _mcp_loop
 import tui_gateway.server as srv
 
@@ -32,13 +34,13 @@ def test_reload_mcp_scoped_to_requesting_profile_leaves_sibling_profile_untouche
     refreshed: list[str] = []
     discovered_homes: list[str] = []
 
-    monkeypatch.setattr(mcp_tool, "_servers", {key_a: srv_a, key_b: srv_b})
-    monkeypatch.setattr(mcp_tool, "_server_scope_keys", {key_a: scope_a, key_b: scope_b})
-    monkeypatch.setattr(mcp_tool, "_server_tool_scopes", {key_a: {scope_a}, key_b: {scope_b}})
-    monkeypatch.setattr(mcp_tool, "_server_adopted_identities", {})
-    monkeypatch.setattr(mcp_tool, "_server_connecting", set())
-    monkeypatch.setattr(mcp_tool, "_server_connect_errors", {})
-    monkeypatch.setattr(mcp_tool, "_orphaned_adopters", {})
+    monkeypatch.setattr(_mcp_store, "servers", {key_a: srv_a, key_b: srv_b})
+    monkeypatch.setattr(_mcp_store, "scope_keys", {key_a: scope_a, key_b: scope_b})
+    monkeypatch.setattr(_mcp_store, "tool_scopes", {key_a: {scope_a}, key_b: {scope_b}})
+    monkeypatch.setattr(_mcp_store, "adopted_identities", {})
+    monkeypatch.setattr(_mcp_store, "connecting", set())
+    monkeypatch.setattr(_mcp_store, "connect_errors", {})
+    monkeypatch.setattr(_mcp_store, "orphaned_adopters", {})
     monkeypatch.setattr(_mcp_discovery, "discover_mcp_tools",
                         lambda: discovered_homes.append(hermes_constants.hermes_home_key()))
     monkeypatch.setattr(_mcp_agent, "refresh_agent_mcp_tools",
@@ -74,7 +76,7 @@ def test_reload_mcp_scoped_to_requesting_profile_leaves_sibling_profile_untouche
 
     assert resp["result"]["status"] == "reloaded"
     srv_a.shutdown.assert_awaited_once()
-    assert key_a not in mcp_tool._servers
+    assert key_a not in _mcp_store.servers
     srv_b.shutdown.assert_not_awaited()
-    assert mcp_tool._servers.get(key_b) is srv_b
+    assert _mcp_store.servers.get(key_b) is srv_b
     assert refreshed == ["agent-A"]

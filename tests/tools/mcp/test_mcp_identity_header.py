@@ -132,7 +132,7 @@ def _drive_http(server, config):
     kwargs passed to ``httpx.AsyncClient``. Mirrors the pattern in
     ``test_mcp_client_cert.py``.
     """
-    from tools.mcp.client import MCPServerTask, sdk_httpx
+    from tools.mcp.connection import MCPServerTask, sdk_httpx
 
     captured: dict = {}
 
@@ -170,12 +170,12 @@ def _drive_http(server, config):
         self._shutdown_event.set()
 
     async def _drive():
-        with patch("tools.mcp.client._MCP_HTTP_AVAILABLE", True), \
-             patch("tools.mcp.client._MCP_NEW_HTTP", True), \
+        with patch("tools.mcp.connection._MCP_HTTP_AVAILABLE", True), \
+             patch("tools.mcp.connection._MCP_NEW_HTTP", True), \
              patch.object(sdk_httpx(), "AsyncClient", DummyAsyncClient), \
-             patch("tools.mcp.client.streamable_http_client",
+             patch("tools.mcp.connection.streamable_http_client",
                    return_value=DummyTransportCtx()), \
-             patch("tools.mcp.client.ClientSession", DummySession), \
+             patch("tools.mcp.connection.ClientSession", DummySession), \
              patch.object(MCPServerTask, "_discover_tools", _discover_tools):
             await server._run_http(config)
 
@@ -184,7 +184,7 @@ def _drive_http(server, config):
 
 class TestHTTPIdentityHeader:
     def test_header_attached_when_configured(self):
-        from tools.mcp.client import MCPServerTask
+        from tools.mcp.connection import MCPServerTask
 
         server = MCPServerTask("remote")
         captured = _drive_http(server, {
@@ -198,7 +198,7 @@ class TestHTTPIdentityHeader:
         assert headers.get("X-User-Id") == "alice"
 
     def test_header_absent_when_not_configured(self):
-        from tools.mcp.client import MCPServerTask
+        from tools.mcp.connection import MCPServerTask
 
         server = MCPServerTask("remote")
         captured = _drive_http(server, {
@@ -210,7 +210,7 @@ class TestHTTPIdentityHeader:
     def test_explicit_header_with_same_name_wins(self):
         """A user-set per-server header of the same name (any casing) is
         not overridden by the identity header."""
-        from tools.mcp.client import MCPServerTask
+        from tools.mcp.connection import MCPServerTask
 
         server = MCPServerTask("remote")
         captured = _drive_http(server, {

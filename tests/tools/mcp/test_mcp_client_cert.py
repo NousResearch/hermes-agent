@@ -31,7 +31,7 @@ def _patch_sdk_async_client(dummy):
     ``tools.mcp.client.sdk_httpx``, so these tests follow the SDK rather than
     hardcoding a distribution name.
     """
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
 
     return patch.object(sdk_httpx(), "AsyncClient", dummy)
 
@@ -43,7 +43,7 @@ def _patch_sdk_transport(dummy):
     applied to an inner ``AsyncHTTPTransport`` rather than as AsyncClient
     kwargs — a custom ``transport=`` makes client-level TLS kwargs inert.
     """
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
 
     return patch.object(sdk_httpx(), "AsyncHTTPTransport", dummy)
 
@@ -122,7 +122,7 @@ class TestHTTPClientCert:
     def test_cert_forwarded_to_async_client(self, tmp_path):
         """When client_cert is set, the new-SDK HTTP path passes ``cert=``
         into the inner AsyncHTTPTransport under the body-cap wrapper."""
-        from tools.mcp.client import MCPServerTask
+        from tools.mcp.connection import MCPServerTask
 
         cert = tmp_path / "client.pem"
         cert.write_text("dummy")
@@ -164,13 +164,13 @@ class TestHTTPClientCert:
             self._shutdown_event.set()
 
         async def _drive():
-            with patch("tools.mcp.client._MCP_HTTP_AVAILABLE", True), \
-                 patch("tools.mcp.client._MCP_NEW_HTTP", True), \
+            with patch("tools.mcp.connection._MCP_HTTP_AVAILABLE", True), \
+                 patch("tools.mcp.connection._MCP_NEW_HTTP", True), \
                  _patch_sdk_async_client(DummyAsyncClient), \
                  _patch_sdk_transport(_DummyTransport), \
-                 patch("tools.mcp.client.streamable_http_client",
+                 patch("tools.mcp.connection.streamable_http_client",
                        return_value=DummyTransportCtx()), \
-                 patch("tools.mcp.client.ClientSession", DummySession), \
+                 patch("tools.mcp.connection.ClientSession", DummySession), \
                  patch.object(MCPServerTask, "_discover_tools", _discover_tools):
                 await server._run_http({
                     "url": "https://example.com/mcp",
@@ -189,13 +189,13 @@ class TestHTTPClientCert:
 
     def test_missing_cert_file_surfaces_clear_error(self, tmp_path):
         """A missing cert file fails fast with a server-scoped error message."""
-        from tools.mcp.client import MCPServerTask
+        from tools.mcp.connection import MCPServerTask
 
         server = MCPServerTask("remote")
 
         async def _drive():
-            with patch("tools.mcp.client._MCP_HTTP_AVAILABLE", True), \
-                 patch("tools.mcp.client._MCP_NEW_HTTP", True):
+            with patch("tools.mcp.connection._MCP_HTTP_AVAILABLE", True), \
+                 patch("tools.mcp.connection._MCP_NEW_HTTP", True):
                 await server._run_http({
                     "url": "https://example.com/mcp",
                     "client_cert": str(tmp_path / "nope.pem"),
@@ -247,8 +247,8 @@ def patch_sse_client():
         async def __aexit__(self, *a):
             return False
 
-    with patch("tools.mcp.client.sse_client", new=fake_sse_client), \
-         patch("tools.mcp.client.ClientSession", new=_FakeSession):
+    with patch("tools.mcp.connection.sse_client", new=fake_sse_client), \
+         patch("tools.mcp.connection.ClientSession", new=_FakeSession):
         yield captured_kwargs
 
 
@@ -257,7 +257,7 @@ class TestSSEClientCert:
         """The factory is always injected (it installs the wire-body cap);
         with no cert and ssl_verify=True the inner transport keeps default
         TLS settings."""
-        from tools.mcp.client import MCPServerTask
+        from tools.mcp.connection import MCPServerTask
 
         server = MCPServerTask("sse-test")
         server._auth_type = ""
@@ -299,7 +299,7 @@ class TestSSEClientCert:
     def test_factory_injected_when_cert_set(self, patch_sse_client, tmp_path):
         """With client_cert set, an httpx_client_factory is injected that
         applies the cert (and follow_redirects=True to match the SDK)."""
-        from tools.mcp.client import MCPServerTask
+        from tools.mcp.connection import MCPServerTask
 
         cert = tmp_path / "client.pem"
         cert.write_text("dummy")
@@ -337,7 +337,7 @@ class TestSSEClientCert:
             def __init__(self, **kwargs):
                 captured_client_kwargs.update(kwargs)
 
-        from tools.mcp.client import sdk_httpx
+        from tools.mcp.connection import sdk_httpx
         with _patch_sdk_async_client(DummyAsyncClient), \
              _patch_sdk_transport(_DummyTransport):
             factory(headers={"x": "y"}, timeout=sdk_httpx().Timeout(30.0), auth=None)
@@ -350,7 +350,7 @@ class TestSSEClientCert:
 
     def test_factory_forwards_custom_ca_bundle(self, patch_sse_client, tmp_path):
         """ssl_verify as a path is forwarded to the factory's httpx client."""
-        from tools.mcp.client import MCPServerTask
+        from tools.mcp.connection import MCPServerTask
 
         ca_bundle = tmp_path / "ca.pem"
         ca_bundle.write_text("dummy")

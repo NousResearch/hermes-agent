@@ -12,11 +12,12 @@ KeyboardInterrupt / SystemExit leaves must re-raise, never be converted
 into an immediate reconnect.
 """
 
+from tools.mcp import models as _mcp_models
 import asyncio
 
 import pytest
 
-from tools.mcp.client import MCPServerTask
+from tools.mcp.connection import MCPServerTask
 
 
 def _group(*excs) -> BaseExceptionGroup:
@@ -65,9 +66,9 @@ def test_flapping_transport_reaches_park_within_budget(monkeypatch, tmp_path):
     bounded number of spawns instead of respawning forever (#62212)."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
-    monkeypatch.setattr(mcp_tool, "_MAX_RECONNECT_RETRIES", 3)
+    monkeypatch.setattr(_mcp_models, "_MAX_RECONNECT_RETRIES", 3)
 
     _real_sleep = asyncio.sleep
 
@@ -138,9 +139,9 @@ def test_proven_session_does_not_burn_budget(monkeypatch, tmp_path):
     servers with occasional blips keep reconnecting forever (#57604)."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
-    monkeypatch.setattr(mcp_tool, "_MAX_RECONNECT_RETRIES", 3)
+    monkeypatch.setattr(_mcp_models, "_MAX_RECONNECT_RETRIES", 3)
 
     _real_sleep = asyncio.sleep
 

@@ -64,8 +64,8 @@ class TestStdioInitializeTimeout:
     def test_hanging_initialize_is_bounded_not_leaked(self):
         """A stdio server that hangs at ``initialize`` must fail within
         ``connect_timeout`` — not block ``_run_stdio`` forever (#59349)."""
-        from tools.mcp import client as mcp_tool
-        from tools.mcp import config as _mcp_config
+        from tools.mcp import connection as mcp_tool
+        from tools.mcp import transport as _mcp_config
 
         server = mcp_tool.MCPServerTask("leak-guard")
         config = {"command": "fake-mcp", "args": [], "connect_timeout": 0.2}

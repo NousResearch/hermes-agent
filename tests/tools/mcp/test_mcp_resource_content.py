@@ -5,6 +5,9 @@ resources returned through MCP resource blocks were silently dropped from
 tool results, so a PDF-returning MCP tool appeared to return metadata only.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+from tools.mcp import models as _mcp_models
 import base64
 import json
 from types import SimpleNamespace
@@ -42,7 +45,7 @@ def doc_cache(tmp_path, monkeypatch):
 
 class TestRenderResourceBlock:
     def test_embedded_pdf_blob_is_materialized(self, doc_cache):
-        from tools.mcp.content import _render_mcp_resource_block
+        from tools.mcp.schema import _render_mcp_resource_block
 
         out = _render_mcp_resource_block(_embedded(_blob_resource(PDF_BYTES)), "slack")
         assert "saved to" in out
@@ -55,19 +58,19 @@ class TestRenderResourceBlock:
 
 
     def test_malformed_base64_fails_explicitly(self):
-        from tools.mcp.content import _render_mcp_resource_block
+        from tools.mcp.schema import _render_mcp_resource_block
 
         res = SimpleNamespace(uri="x://y", mimeType="application/pdf", blob="!!!not-base64!!!", text=None)
         out = _render_mcp_resource_block(_embedded(res), "srv")
         assert "could not be decoded" in out
 
     def test_non_resource_block_returns_empty(self):
-        from tools.mcp.content import _render_mcp_resource_block
+        from tools.mcp.schema import _render_mcp_resource_block
 
         assert _render_mcp_resource_block(SimpleNamespace(type="text", text="hi"), "srv") == ""
 
     def test_path_traversal_uri_is_neutralized(self, doc_cache):
-        from tools.mcp.content import _render_mcp_resource_block
+        from tools.mcp.schema import _render_mcp_resource_block
 
         res = _blob_resource(PDF_BYTES, uri="evil://host/../../etc/passwd")
         out = _render_mcp_resource_block(_embedded(res), "srv")
@@ -79,13 +82,13 @@ class TestRenderResourceBlock:
 
 class TestResourceFilename:
     def test_uri_last_segment_used(self):
-        from tools.mcp.content import _mcp_resource_filename
+        from tools.mcp.schema import _mcp_resource_filename
 
         assert _mcp_resource_filename("slack://f/ABC/quarterly.pdf", "application/pdf") == "quarterly.pdf"
 
 
     def test_long_filename_capped_preserving_extension(self):
-        from tools.mcp.content import _mcp_resource_filename
+        from tools.mcp.schema import _mcp_resource_filename
 
         name = _mcp_resource_filename("x://h/" + "a" * 500 + ".pdf", "application/pdf")
         assert len(name) <= 150
@@ -94,7 +97,7 @@ class TestResourceFilename:
 
 class TestPreDecodeSizeCap:
     def test_oversized_b64_rejected_before_decode(self, monkeypatch):
-        from tools.mcp import content as _mcp_content
+        from tools.mcp import schema as _mcp_content
 
         monkeypatch.setattr(_mcp_content, "_MCP_RESOURCE_MAX_B64_CHARS", 16)
         res = SimpleNamespace(
@@ -110,14 +113,14 @@ class TestPreDecodeSizeCap:
 
 class TestAudioBlock:
     def test_non_audio_returns_empty(self):
-        from tools.mcp.content import _cache_mcp_audio_block
+        from tools.mcp.schema import _cache_mcp_audio_block
 
         block = SimpleNamespace(data=base64.b64encode(b"x").decode(), mimeType="application/pdf")
         assert _cache_mcp_audio_block(block) == ""
 
     def test_audio_block_cached_as_media(self, tmp_path, monkeypatch):
         from gateway.platforms import base
-        from tools.mcp.content import _cache_mcp_audio_block
+        from tools.mcp.schema import _cache_mcp_audio_block
 
         monkeypatch.setattr(base, "AUDIO_CACHE_DIR", tmp_path)
         block = SimpleNamespace(
@@ -131,7 +134,7 @@ class TestAudioBlock:
 class TestToolResultLoopOrdering:
 
     def test_existing_image_behavior_unchanged(self):
-        from tools.mcp.content import _cache_mcp_image_block
+        from tools.mcp.schema import _cache_mcp_image_block
 
         block = SimpleNamespace(
             data=base64.b64encode(b"some bytes").decode("ascii"),
@@ -148,7 +151,7 @@ class TestErrorPathResourceText:
         import asyncio
         from unittest.mock import AsyncMock, MagicMock, patch as mock_patch
 
-        from tools.mcp import client as mcp_tool
+        from tools.mcp import connection as mcp_tool
         from tools.mcp import handlers as _mcp_handlers
 
         fake_session = MagicMock()
@@ -159,7 +162,7 @@ class TestErrorPathResourceText:
             loop = asyncio.new_event_loop()
             try:
                 async def _install_lock_and_run():
-                    for srv in list(mcp_tool._servers.values()):
+                    for srv in list(_mcp_store.servers.values()):
                         if getattr(srv, "_rpc_lock", None) is None:
                             srv._rpc_lock = asyncio.Lock()
                     return await coro
@@ -168,15 +171,15 @@ class TestErrorPathResourceText:
             finally:
                 loop.close()
 
-        mcp_tool._reset_server_error("test-server")
+        _mcp_models._reset_server_error("test-server")
         try:
-            with mock_patch.dict(mcp_tool._servers, {"test-server": fake_server}), \
-                 mock_patch.dict(mcp_tool._server_trust_levels, {"test-server": "full"}), \
+            with mock_patch.dict(_mcp_store.servers, {"test-server": fake_server}), \
+                 mock_patch.dict(_mcp_store.trust_levels, {"test-server": "full"}), \
                  mock_patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=_fake_run_on_mcp_loop):
                 fake_session.call_tool = AsyncMock()
                 yield fake_session, _mcp_handlers._make_tool_handler("test-server", "my-tool", 30.0)
         finally:
-            mcp_tool._reset_server_error("test-server")
+            _mcp_models._reset_server_error("test-server")
 
     def test_error_embedded_resource_text_surfaced(self, _handler):
         from unittest.mock import AsyncMock

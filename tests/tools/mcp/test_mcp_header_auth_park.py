@@ -11,6 +11,9 @@ path (other local clients probing the loopback port must not count).
 
 from __future__ import annotations
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+from tools.mcp import models as _mcp_models
 import asyncio
 import logging
 import socket
@@ -22,8 +25,8 @@ import pytest
 import hermes_yaml as yaml
 from hermes_constants import get_hermes_home
 from tests.waiting import async_wait_until, wait_until
-from tools.mcp import client as mcp_tool
-from tools.mcp.client import MCPServerTask
+from tools.mcp import connection as mcp_tool
+from tools.mcp.connection import MCPServerTask
 
 _SERVER = """
 import asyncio, json, socket, sys
@@ -131,13 +134,13 @@ class _CountingTask(_Task):
 ], ids=["json-401", "text-401", "text-403", "stateless-401", "sse-401"])
 def test_rejected_header_credentials_park_until_they_change(guarded_server, monkeypatch, caplog, variant, status,
                                                             extra):
-    from tools.mcp.config import _load_mcp_config
-    from tools.mcp.discovery import _select_new_servers
+    from tools.mcp.transport import _load_mcp_config
+    from tools.mcp.manager import _select_new_servers
     from tools.mcp.runtime import _signal_reconnect
 
     url, journal = guarded_server(variant, status)
     _write_config({"url": url, "headers": {"Authorization": f"Bearer {_EXPIRED}"}, **extra})
-    monkeypatch.setattr(mcp_tool, "_PARKED_RETRY_INTERVAL", 0.05)
+    monkeypatch.setattr(_mcp_models, "_PARKED_RETRY_INTERVAL", 0.05)
     state = {"wakes": 0}
     sse = extra.get("transport") == "sse"
     rejected, other_method = (f"GET {status}", "POST") if sse else (f"POST {status}", "GET")
@@ -149,7 +152,7 @@ def test_rejected_header_credentials_park_until_they_change(guarded_server, monk
     async def scenario():
         cfg = _load_mcp_config()["srv"]
         task = _Task("srv", state)
-        monkeypatch.setitem(mcp_tool._servers, "srv", task)
+        monkeypatch.setitem(_mcp_store.servers, "srv", task)
         run = asyncio.ensure_future(task.run(cfg))
         try:
             await async_wait_until(lambda: task._was_parked, what="the server to park")
@@ -188,20 +191,20 @@ def test_rejected_header_credentials_park_until_they_change(guarded_server, monk
 
 
 def test_network_park_keeps_probing_on_schedule(monkeypatch):
-    from tools.mcp.config import _load_mcp_config
+    from tools.mcp.transport import _load_mcp_config
 
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     closed_port = sock.getsockname()[1]
     sock.close()
     _write_config({"url": f"http://127.0.0.1:{closed_port}/mcp", "headers": {"Authorization": "Bearer tok"}})
-    monkeypatch.setattr(mcp_tool, "_PARKED_RETRY_INTERVAL", 0.05)
+    monkeypatch.setattr(_mcp_models, "_PARKED_RETRY_INTERVAL", 0.05)
     state = {"wakes": 0, "attempts": 0}
 
     async def scenario():
         cfg = _load_mcp_config()["srv"]
         task = _CountingTask("srv", state)
-        monkeypatch.setitem(mcp_tool._servers, "srv", task)
+        monkeypatch.setitem(_mcp_store.servers, "srv", task)
         run = asyncio.ensure_future(task.run(cfg))
         try:
             await async_wait_until(lambda: task._was_parked, what="the server to park")
@@ -218,17 +221,17 @@ def test_network_park_keeps_probing_on_schedule(monkeypatch):
 def test_headerless_server_403_keeps_probing_on_schedule(guarded_server, monkeypatch):
     """No configured header credential was sent, so a 403 (a gateway blip, an mTLS-only edge) is no
     verdict on credentials: the parked server keeps its scheduled self-probes."""
-    from tools.mcp.config import _load_mcp_config
+    from tools.mcp.transport import _load_mcp_config
 
     url, journal = guarded_server("text", 403)
     _write_config({"url": url})
-    monkeypatch.setattr(mcp_tool, "_PARKED_RETRY_INTERVAL", 0.05)
+    monkeypatch.setattr(_mcp_models, "_PARKED_RETRY_INTERVAL", 0.05)
     state = {"wakes": 0}
 
     async def scenario():
         cfg = _load_mcp_config()["srv"]
         task = _Task("srv", state)
-        monkeypatch.setitem(mcp_tool._servers, "srv", task)
+        monkeypatch.setitem(_mcp_store.servers, "srv", task)
         run = asyncio.ensure_future(task.run(cfg))
         try:
             await async_wait_until(lambda: task._was_parked, what="the server to park")
@@ -247,7 +250,7 @@ def test_auth_mode_or_certificate_change_wakes_the_credentials_park(tmp_path, ch
     """The park waits on everything that authenticates the connect, not only URL and headers."""
     from tools.mcp import errors as _errors
     from tools.mcp import transport as _transport
-    from tools.mcp.registration import _identity_digest
+    from tools.mcp.handlers import _identity_digest
 
     entry = {"url": "http://127.0.0.1:9/mcp", "headers": {"Authorization": f"Bearer {_EXPIRED}"}}
     _write_config(entry)

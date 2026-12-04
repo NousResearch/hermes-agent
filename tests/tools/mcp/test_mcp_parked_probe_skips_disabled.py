@@ -3,6 +3,7 @@ entry: the probe rebuilds the transport from the config captured at start, so wi
 gate a disabled server re-runs its OAuth setup every ``_PARKED_RETRY_INTERVAL`` for the
 life of the process — the two-warning flood behind the errors.log cap being hit."""
 
+from tools.mcp import models as _mcp_models
 import asyncio
 
 import pytest
@@ -12,12 +13,12 @@ import pytest
 def test_parked_self_probe_skips_disabled_or_deleted_entry(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
-    from tools.mcp import config as _config
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import transport as _config
+    from tools.mcp.connection import MCPServerTask
 
-    monkeypatch.setattr(mcp_tool, "_MAX_RECONNECT_RETRIES", 1)
-    monkeypatch.setattr(mcp_tool, "_PARKED_RETRY_INTERVAL", 0.05)
+    monkeypatch.setattr(_mcp_models, "_MAX_RECONNECT_RETRIES", 1)
+    monkeypatch.setattr(_mcp_models, "_PARKED_RETRY_INTERVAL", 0.05)
 
     configured = {"srv": {"command": "x"}}
 

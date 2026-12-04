@@ -5,6 +5,8 @@ through the real gateway approval queue; consent prompts with no identity to rem
 (elicitation, sampling, payment fill) offer only Once / Deny on every surface.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 from unittest.mock import patch
 
 import pytest
@@ -12,7 +14,7 @@ import pytest
 from gateway.session_context import clear_session_vars, set_session_vars
 from hermes_cli.config import load_config
 from approval import gate as approval, prompt as approval_prompt
-from tools.mcp import client as mcp_tool
+from tools.mcp import connection as mcp_tool
 from tools.mcp import handlers, policy
 from approval.context import reset_current_session_key, set_current_session_key
 
@@ -23,9 +25,9 @@ def _isolated_approval_state(monkeypatch):
     monkeypatch.setattr(approval, "_permanent_approved", set())
     monkeypatch.setattr(approval, "_permanent_approved_by_home", {})
     monkeypatch.setattr(approval, "_permanent_baseline_by_home", {})
-    with patch.dict(mcp_tool._server_trust_levels, {"srv": "untrusted"}, clear=True), \
-         patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True), \
-         patch.dict(mcp_tool._server_cost_policies, {}, clear=True):
+    with patch.dict(_mcp_store.trust_levels, {"srv": "untrusted"}, clear=True), \
+         patch.dict(_mcp_store.tool_read_only_hints, {}, clear=True), \
+         patch.dict(_mcp_store.cost_policies, {}, clear=True):
         yield
 
 
@@ -75,7 +77,7 @@ def test_untrusted_readonly_hint_blocks_before_acquire_and_dispatch(monkeypatch)
     monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda _s: pytest.fail("must not reach breaker"))
     monkeypatch.setattr(handlers, "_acquire_call_server", lambda _s, _t: pytest.fail("must not acquire server"))
     monkeypatch.setattr(handlers, "_dispatch", lambda *_a, **_kw: pytest.fail("must not dispatch"))
-    mcp_tool._tool_read_only_hints["srv"] = {"read": True}
+    _mcp_store.tool_read_only_hints["srv"] = {"read": True}
 
     handler = handlers._make_tool_handler("srv", "read", 10.0)
     with patch("approval.prompt.request_elicitation_consent", return_value="decline") as consent:

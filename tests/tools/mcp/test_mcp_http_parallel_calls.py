@@ -7,6 +7,8 @@ control still returns two successful, correctly associated results.
 
 from __future__ import annotations
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import contextvars
 import json
@@ -85,7 +87,7 @@ class _HttpPair:
 
 @pytest.fixture
 def connected(request):
-    from tools.mcp import client as core
+    from tools.mcp import connection as core
     from tools.mcp.runtime import shutdown_mcp_servers
     from tools.registry import registry
 
@@ -103,11 +105,11 @@ def connected(request):
         (get_hermes_home() / "config.yaml").write_text(
             yaml.safe_dump({"mcp_servers": {"parallel-probe": cfg},
                             "tools": {"tool_search": {"enabled": tool_search}}}), encoding="utf-8")
-        from tools.mcp.discovery import discover_mcp_tools
+        from tools.mcp.manager import discover_mcp_tools
         names = discover_mcp_tools()
         assert "mcp__parallel_probe__probe" in names, names
-        from tools.mcp.state import _resolve_server_key
-        return core._servers[_resolve_server_key("parallel-probe")], lambda args: registry.dispatch("mcp__parallel_probe__probe", args)
+        from tools.mcp.models import _resolve_server_key
+        return _mcp_store.servers[_resolve_server_key("parallel-probe")], lambda args: registry.dispatch("mcp__parallel_probe__probe", args)
 
     yield http, connect
     shutdown_mcp_servers()
@@ -192,8 +194,8 @@ def test_legacy_sse_remains_serial(connected):
 @pytest.mark.parametrize("owner_parallel", [True, False])
 def test_adopted_connection_uses_callers_parallel_policy(connected, tmp_path, monkeypatch, owner_parallel):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.mcp import client as core
-    from tools.mcp.state import _resolve_server_key
+    from tools.mcp import connection as core
+    from tools.mcp.models import _resolve_server_key
 
     http, connect = connected
     monkeypatch.setattr("agent.secret_scope._MULTIPLEX_ACTIVE", True)
@@ -223,7 +225,7 @@ def test_adopted_connection_uses_callers_parallel_policy(connected, tmp_path, mo
         http.pair_wait = 2.0 if owner_parallel else 0.25
         assert _pair(handler) == [{"result": "answer:a"}, {"result": "answer:b"}]
         assert http.peak == (2 if owner_parallel else 1)
-    assert len(core._servers) == 1
+    assert len(_mcp_store.servers) == 1
 
 
 @pytest.mark.parametrize("connected", ["http-sse-response"], indirect=True)
@@ -283,7 +285,7 @@ def test_serial_elicitation_keeps_each_callers_context_and_callback(connected, m
 
 @pytest.mark.parametrize("event", ["reconnect", "shutdown"])
 def test_lifecycle_settles_all_overlapping_http_calls(connected, event):
-    from tools.mcp import client as core
+    from tools.mcp import connection as core
     from tools.mcp.runtime import _run_on_mcp_loop
 
     http, connect = connected
@@ -310,13 +312,13 @@ def test_lifecycle_settles_all_overlapping_http_calls(connected, event):
                    what="fresh MCP session")
         http.hold = False
         assert json.loads(handler({"label": "after"})) == {"result": "answer:after"}
-    assert core._mcp_loop.is_running()
+    assert _mcp_store.loop.is_running()
 
 
 def test_a_call_during_reconnect_teardown_waits_for_the_fresh_session(connected, monkeypatch):
     """The closing session's transport exit can take seconds; a call arriving meanwhile must not be
     dispatched on it, but wait for the session the reconnect publishes."""
-    from tools.mcp import client as core
+    from tools.mcp import connection as core
     from tools.mcp import runtime as mcp_loop
 
     _, connect = connected
@@ -403,7 +405,7 @@ server.run("stdio")
 
 
 def test_opted_in_stdio_keeps_the_single_stream_serial(tmp_path):
-    from tools.mcp.discovery import discover_mcp_tools
+    from tools.mcp.manager import discover_mcp_tools
     from tools.mcp.runtime import shutdown_mcp_servers
     from tools.registry import registry
 

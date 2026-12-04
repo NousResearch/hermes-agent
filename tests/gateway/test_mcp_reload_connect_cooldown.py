@@ -1,5 +1,8 @@
 """Explicit MCP reload retries a recovered server without waiting for backoff (#160034)."""
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+from tools.mcp import models as _mcp_models
 import asyncio
 from types import SimpleNamespace
 
@@ -18,26 +21,26 @@ async def test_explicit_reload_retries_only_the_requesting_profiles_enabled_serv
         _make_event,
         _make_runner_with_cached_agents,
     )
-    from tools.mcp import client as core
-    from tools.mcp import config
-    from tools.mcp import discovery
+    from tools.mcp import connection as core
+    from tools.mcp import transport as config
+    from tools.mcp import manager as discovery
 
-    monkeypatch.setattr(core, "_mcp_registry_scope", lambda: "requester")
+    monkeypatch.setattr(_mcp_models, "_mcp_registry_scope", lambda: "requester")
     monkeypatch.setattr(config, "_load_mcp_config", lambda: {
         "recovered": {"url": "http://127.0.0.1:9/mcp"},
         "disabled": {"url": "http://127.0.0.1:9/mcp", "enabled": False},
     })
-    for name in ("_servers", "_server_scope_keys", "_server_connect_errors",
-                 "_server_connect_failures", "_server_connect_retry_after",
-                 "_lazy_server_configs", "_server_tool_scopes"):
-        monkeypatch.setattr(core, name, {})
-    monkeypatch.setattr(core, "_server_connecting", set())
-    monkeypatch.setattr(core, "_parallel_safe_servers", set())
+    for name in ("servers", "scope_keys", "connect_errors",
+                 "connect_failures", "connect_retry_after",
+                 "lazy_configs", "tool_scopes"):
+        monkeypatch.setattr(_mcp_store, name, {})
+    monkeypatch.setattr(_mcp_store, "connecting", set())
+    monkeypatch.setattr(_mcp_store, "parallel_safe", set())
     discovery._note_connect_failure("recovered", RuntimeError("offline"))
     discovery._note_connect_failure("disabled", RuntimeError("disabled"))
     other_key = ("other", "recovered")
-    core._server_connect_failures[other_key] = 5
-    core._server_connect_retry_after[other_key] = float("inf")
+    _mcp_store.connect_failures[other_key] = 5
+    _mcp_store.connect_retry_after[other_key] = float("inf")
     attempts = []
 
     def discover():
@@ -45,7 +48,7 @@ async def test_explicit_reload_retries_only_the_requesting_profiles_enabled_serv
         attempts.extend(selected)
         # A failed explicit attempt must re-arm automatic backoff.
         for name in selected:
-            core._server_connecting.discard(("requester", name))
+            _mcp_store.connecting.discard(("requester", name))
             discovery._note_connect_failure(name, RuntimeError("still offline"))
         return []
 
@@ -78,7 +81,7 @@ async def test_explicit_reload_retries_only_the_requesting_profiles_enabled_serv
     assert attempts == expected
     assert discovery._connect_cooldown_active("recovered")
     assert discovery._connect_cooldown_active("disabled")
-    assert core._server_connect_failures[other_key] == 5
-    assert core._server_connect_retry_after[other_key] == float("inf")
+    assert _mcp_store.connect_failures[other_key] == 5
+    assert _mcp_store.connect_retry_after[other_key] == float("inf")
     assert discovery.reconcile_mcp_servers_with_config()["added"] == []
     assert attempts == expected, "automatic reconcile must keep honoring the new backoff"

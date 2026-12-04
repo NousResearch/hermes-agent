@@ -7,16 +7,19 @@ park streak. Re-running the ladder on every wake respawned a doomed ``npx`` 4x e
 (hermes-official-plugins#401). A ``single_instance`` server parks with no timed self-probe at all.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+from tools.mcp import models as _mcp_models
 import asyncio
 
 import pytest
 
 from tests.waiting import async_wait_until
-from tools.mcp.client import MCPServerTask
+from tools.mcp.connection import MCPServerTask
 
 
 def _fast_backoff(monkeypatch):
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
     real_sleep = asyncio.sleep
 
@@ -54,14 +57,14 @@ def _record_park_waits(monkeypatch, spawns, timeouts):
 
 def _rediscover(monkeypatch, name, task, config):
     """Run routine discovery against the cached parked task; True when it woke the task."""
-    from tools.mcp import client as mcp_tool
-    from tools.mcp import discovery
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import manager as discovery
 
     monkeypatch.setattr(mcp_tool, "_MCP_AVAILABLE", True)
-    monkeypatch.setitem(mcp_tool._servers, name, task)
+    monkeypatch.setitem(_mcp_store.servers, name, task)
     discovery.register_mcp_servers({name: config})
     woke = task._reconnect_event.is_set()
-    mcp_tool._servers.pop(name, None)
+    _mcp_store.servers.pop(name, None)
     return woke
 
 
@@ -76,9 +79,9 @@ def test_single_instance_conflict_parks_quietly_and_never_self_probes(monkeypatc
     """A single-instance server that never connects parks with no timed self-probe, routine
     discovery does not wake it, and an explicit reconnect still revives it."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
-    monkeypatch.setattr(mcp_tool, "_MAX_INITIAL_CONNECT_RETRIES", 1)
+    monkeypatch.setattr(_mcp_models, "_MAX_INITIAL_CONNECT_RETRIES", 1)
     _fast_backoff(monkeypatch)
     spawns, timeouts = [0], []
     _record_park_waits(monkeypatch, spawns, timeouts)
@@ -108,10 +111,10 @@ def test_parked_initial_failure_spawns_once_per_wake_with_backoff(monkeypatch, t
     single child, the self-probe wait doubles up to the cap, and routine discovery wakes the
     parked server only for the first revival of the streak."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
-    monkeypatch.setattr(mcp_tool, "_PARKED_RETRY_INTERVAL", 100)
-    monkeypatch.setattr(mcp_tool, "_PARKED_PROBE_BACKOFF_MAX", 400)
+    monkeypatch.setattr(_mcp_models, "_PARKED_RETRY_INTERVAL", 100)
+    monkeypatch.setattr(_mcp_models, "_PARKED_PROBE_BACKOFF_MAX", 400)
     _fast_backoff(monkeypatch)
     spawns, timeouts = [0], []
     _record_park_waits(monkeypatch, spawns, timeouts)
@@ -136,6 +139,6 @@ def test_parked_initial_failure_spawns_once_per_wake_with_backoff(monkeypatch, t
 
     asyncio.run(_scenario())
 
-    assert spawns[0] == mcp_tool._MAX_INITIAL_CONNECT_RETRIES + 1
+    assert spawns[0] == _mcp_models._MAX_INITIAL_CONNECT_RETRIES + 1
     assert spawns[1:5] == [1, 1, 1, 1], spawns
     assert timeouts[:5] == [100, 200, 400, 400, 400], timeouts

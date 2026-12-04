@@ -123,7 +123,7 @@ class TestBuildSessionContextPrompt:
         ss.set_multiplex_active(True)
         token = ss.set_secret_scope(_ExplodingScope())
         try:
-            with patch("tools.mcp.discovery.get_registered_mcp_server_names", return_value=[]), \
+            with patch("tools.mcp.manager.get_registered_mcp_server_names", return_value=[]), \
                     patch("hermes_cli.config.load_config", return_value={}), \
                     patch("tools.toolsets._get_platform_tools", return_value=["slack"]):
                 assert _slack_tools_loaded() is False
@@ -141,7 +141,7 @@ class TestBuildSessionContextPrompt:
         import os as _os
         from unittest.mock import patch
         from gateway.session import _slack_tools_loaded
-        from tools.mcp import registration as _mcp_registration
+        from tools.mcp import handlers as _mcp_registration
 
         # No native slack toolset / token configured.
         with patch.dict(_os.environ, {}, clear=False):

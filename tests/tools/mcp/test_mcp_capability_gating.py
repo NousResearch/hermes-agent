@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tools.mcp.client import MCPServerTask
+from tools.mcp.connection import MCPServerTask
 
 
 def _caps(tools=None, prompts=None, resources=None):
@@ -100,7 +100,7 @@ class TestKeepaliveProbe:
                 tasks, timeout=0.5, return_when=return_when or asyncio.FIRST_COMPLETED
             )
 
-        import tools.mcp.client as mcp_mod
+        import tools.mcp.connection as mcp_mod
         orig = mcp_mod.asyncio.wait
         mcp_mod.asyncio.wait = fake_wait
         try:
@@ -171,7 +171,7 @@ class TestKeepaliveInterval:
                 tasks, timeout=0.5, return_when=return_when or asyncio.FIRST_COMPLETED
             )
 
-        import tools.mcp.client as mcp_mod
+        import tools.mcp.connection as mcp_mod
         import tools.mcp.connection as run_mod
         orig, orig_time = mcp_mod.asyncio.wait, run_mod.time
         mcp_mod.asyncio.wait = fake_wait
@@ -192,7 +192,7 @@ class TestKeepaliveInterval:
 
     @pytest.mark.asyncio
     async def test_default_interval_when_unset(self):
-        from tools.mcp.client import _DEFAULT_KEEPALIVE_INTERVAL
+        from tools.mcp.models import _DEFAULT_KEEPALIVE_INTERVAL
         assert await self._captured_interval({}) == _DEFAULT_KEEPALIVE_INTERVAL
         # An explicit interval is honoured on stdio too (where there is no default).
         _task, timeouts = await self._run_lifecycle_cycles(
@@ -201,7 +201,7 @@ class TestKeepaliveInterval:
 
     @pytest.mark.asyncio
     async def test_interval_clamped_to_floor(self):
-        from tools.mcp.client import _MIN_KEEPALIVE_INTERVAL
+        from tools.mcp.models import _MIN_KEEPALIVE_INTERVAL
         # A sub-floor value must clamp up, never busy-loop the keepalive.
         assert (
             await self._captured_interval({"keepalive_interval": 0.1})
@@ -214,7 +214,7 @@ class TestKeepaliveInterval:
         full default interval idle must still prove the session (clears the rapid-drop budget);
         once proven, the loop waits without any timeout. An earlier wake caused by a shorter
         idle limit is NOT proof: the budget stays armed until the full interval has passed."""
-        from tools.mcp.client import _DEFAULT_KEEPALIVE_INTERVAL
+        from tools.mcp.models import _DEFAULT_KEEPALIVE_INTERVAL
         task, timeouts = await self._run_lifecycle_cycles({"command": "example-mcp"})
 
         assert timeouts[0] == pytest.approx(_DEFAULT_KEEPALIVE_INTERVAL, abs=0.05)

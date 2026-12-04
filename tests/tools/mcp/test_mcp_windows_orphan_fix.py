@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from tools.mcp.client import MCPServerTask, _MCP_AVAILABLE
+from tools.mcp.connection import MCPServerTask, _MCP_AVAILABLE
 
 pytestmark = pytest.mark.skipif(not _MCP_AVAILABLE, reason="MCP SDK not installed")
 
@@ -42,13 +42,13 @@ def _run_stdio_with_mocks(os_name: str, attach_mock) -> None:
 
     with (
         patch("hermes_cli.process_identity.attach_self_to_kill_on_close_job", attach_mock),
-        patch("tools.mcp.client.StdioServerParameters"),
-        patch("tools.mcp.client.stdio_client", return_value=(mock_stdio_cm := MagicMock())),
-        patch("tools.mcp.client.ClientSession", return_value=(mock_session_cm := MagicMock())),
-        patch("tools.mcp.client._preflight_stdio_command", fake_preflight),
+        patch("tools.mcp.connection.StdioServerParameters"),
+        patch("tools.mcp.connection.stdio_client", return_value=(mock_stdio_cm := MagicMock())),
+        patch("tools.mcp.connection.ClientSession", return_value=(mock_session_cm := MagicMock())),
+        patch("tools.mcp.connection._preflight_stdio_command", fake_preflight),
         patch("tools.mcp.runtime._snapshot_child_pids", return_value=set()),
         patch("tools.mcp.runtime._kill_orphaned_mcp_children"),
-        patch("tools.mcp.config._write_stderr_log_header"),
+        patch("tools.mcp.transport._write_stderr_log_header"),
     ):
         mock_stdio_cm.__aenter__ = AsyncMock(return_value=(object(), object()))
         mock_stdio_cm.__aexit__ = AsyncMock(return_value=False)

@@ -7,6 +7,9 @@ timed: the run task wakes on ``_PARKED_RETRY_INTERVAL`` and attempts one
 revival probe on its own.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+from tools.mcp import models as _mcp_models
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -16,9 +19,9 @@ import pytest
 
 def test_revival_discovery_registers_tools_while_ready_is_cleared(monkeypatch):
     """A managed server revival must publish tools before readiness is reset."""
-    from tools.mcp import client as mcp_tool
-    from tools.mcp import registration as _mcp_registration
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import handlers as _mcp_registration
+    from tools.mcp.connection import MCPServerTask
 
     server = MCPServerTask("srv")
     server._config = {"url": "https://example.test/mcp"}
@@ -31,7 +34,7 @@ def test_revival_discovery_registers_tools_while_ready_is_cleared(monkeypatch):
     )
     server._ready.clear()
     server._registered_tool_names = []
-    monkeypatch.setitem(mcp_tool._servers, server.name, server)
+    monkeypatch.setitem(_mcp_store.servers, server.name, server)
 
     register = MagicMock(return_value=["srv__send_message"])
     monkeypatch.setattr(_mcp_registration, "_register_server_tools", register)
@@ -48,14 +51,14 @@ def test_parked_server_self_probes_and_revives(monkeypatch, tmp_path):
     without any explicit _reconnect_event.set()."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp.connection import MCPServerTask
 
-    monkeypatch.setattr(mcp_tool, "_MAX_RECONNECT_RETRIES", 1)
+    monkeypatch.setattr(_mcp_models, "_MAX_RECONNECT_RETRIES", 1)
     # Keep the self-probe cadence tiny so the test is fast.
-    monkeypatch.setattr(mcp_tool, "_PARKED_RETRY_INTERVAL", 0.05)
+    monkeypatch.setattr(_mcp_models, "_PARKED_RETRY_INTERVAL", 0.05)
 
-    from tools.mcp import config as _config
+    from tools.mcp import transport as _config
     monkeypatch.setattr(_config, "_load_mcp_config", lambda: {"srv": {"command": "x"}})
 
     _real_sleep = asyncio.sleep

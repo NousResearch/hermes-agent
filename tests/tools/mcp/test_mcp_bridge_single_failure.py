@@ -12,12 +12,15 @@ per-server exponential backoff so a chronically failing server is retried
 on a schedule, isolated from the rest of the bridge.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+from tools.mcp import models as _mcp_models
 from unittest.mock import patch
 
 import pytest
 
-import tools.mcp.client as mcp_mod
-from tools.mcp import discovery as _mcp_discovery
+import tools.mcp.connection as mcp_mod
+from tools.mcp import manager as _mcp_discovery
 from tools.mcp import runtime as _mcp_lifecycle
 
 
@@ -25,39 +28,39 @@ from tools.mcp import runtime as _mcp_lifecycle
 def _reset_mcp_state():
     """Snapshot and restore the module-level MCP state around each test."""
     snapshot = (
-        dict(mcp_mod._servers),
-        set(mcp_mod._server_connecting),
-        dict(mcp_mod._server_connect_errors),
-        dict(mcp_mod._server_connect_retry_after),
-        dict(mcp_mod._server_connect_failures),
+        dict(_mcp_store.servers),
+        set(_mcp_store.connecting),
+        dict(_mcp_store.connect_errors),
+        dict(_mcp_store.connect_retry_after),
+        dict(_mcp_store.connect_failures),
     )
-    mcp_mod._servers.clear()
-    mcp_mod._server_connecting.clear()
-    mcp_mod._server_connect_errors.clear()
-    mcp_mod._server_connect_retry_after.clear()
-    mcp_mod._server_connect_failures.clear()
+    _mcp_store.servers.clear()
+    _mcp_store.connecting.clear()
+    _mcp_store.connect_errors.clear()
+    _mcp_store.connect_retry_after.clear()
+    _mcp_store.connect_failures.clear()
     try:
         yield
     finally:
         (servers, connecting, errs, retry_after, failures) = snapshot
-        mcp_mod._servers.clear(); mcp_mod._servers.update(servers)
-        mcp_mod._server_connecting.clear(); mcp_mod._server_connecting.update(connecting)
-        mcp_mod._server_connect_errors.clear(); mcp_mod._server_connect_errors.update(errs)
-        mcp_mod._server_connect_retry_after.clear(); mcp_mod._server_connect_retry_after.update(retry_after)
-        mcp_mod._server_connect_failures.clear(); mcp_mod._server_connect_failures.update(failures)
+        _mcp_store.servers.clear(); _mcp_store.servers.update(servers)
+        _mcp_store.connecting.clear(); _mcp_store.connecting.update(connecting)
+        _mcp_store.connect_errors.clear(); _mcp_store.connect_errors.update(errs)
+        _mcp_store.connect_retry_after.clear(); _mcp_store.connect_retry_after.update(retry_after)
+        _mcp_store.connect_failures.clear(); _mcp_store.connect_failures.update(failures)
 
 
 class TestConnectCooldownHelpers:
     def test_failure_arms_exponential_backoff(self):
         now = 1000.0
-        with patch("tools.mcp.client.time.monotonic", return_value=now):
+        with patch("tools.mcp.models.time.monotonic", return_value=now):
             _mcp_discovery._record_connect_failure("bad")
-            d1 = mcp_mod._server_connect_retry_after["bad"]
+            d1 = _mcp_store.connect_retry_after["bad"]
             _mcp_discovery._record_connect_failure("bad")
-            d2 = mcp_mod._server_connect_retry_after["bad"]
-        assert d1 == now + mcp_mod._CONNECT_RETRY_BASE_BACKOFF_SEC
-        assert d2 == now + mcp_mod._CONNECT_RETRY_BASE_BACKOFF_SEC * 2
-        assert mcp_mod._server_connect_failures["bad"] == 2
+            d2 = _mcp_store.connect_retry_after["bad"]
+        assert d1 == now + _mcp_models._CONNECT_RETRY_BASE_BACKOFF_SEC
+        assert d2 == now + _mcp_models._CONNECT_RETRY_BASE_BACKOFF_SEC * 2
+        assert _mcp_store.connect_failures["bad"] == 2
 
 
 @pytest.mark.skipif(not mcp_mod._MCP_AVAILABLE, reason="mcp SDK not installed")
@@ -74,7 +77,7 @@ class TestRegisterMcpServersIsolation:
             server._tools = []
             return server
 
-        return patch("tools.mcp.discovery._connect_server", side_effect=fake_connect)
+        return patch("tools.mcp.manager._connect_server", side_effect=fake_connect)
 
     def test_failing_server_skipped_on_second_pass(self):
         attempts = []
@@ -83,11 +86,11 @@ class TestRegisterMcpServersIsolation:
             "bad": {"command": "bad-cmd"},
         }
         with self._run_with_mocked_connect(attempts), \
-                patch("tools.mcp.registration._register_server_tools", return_value=[]), \
-                patch("tools.mcp.config._filter_suspicious_mcp_servers", side_effect=lambda x: x):
+                patch("tools.mcp.handlers._register_server_tools", return_value=[]), \
+                patch("tools.mcp.transport._filter_suspicious_mcp_servers", side_effect=lambda x: x):
             _mcp_discovery.register_mcp_servers(cfg)
-            assert "good" in mcp_mod._servers
-            assert "bad" not in mcp_mod._servers
+            assert "good" in _mcp_store.servers
+            assert "bad" not in _mcp_store.servers
             assert _mcp_discovery._connect_cooldown_active("bad") is True
             assert "bad" in attempts
 
@@ -102,12 +105,12 @@ class TestRegisterMcpServersIsolation:
         attempts = []
         cfg = {"bad": {"command": "bad-cmd"}}
         with self._run_with_mocked_connect(attempts), \
-                patch("tools.mcp.registration._register_server_tools", return_value=[]), \
-                patch("tools.mcp.config._filter_suspicious_mcp_servers", side_effect=lambda x: x):
+                patch("tools.mcp.handlers._register_server_tools", return_value=[]), \
+                patch("tools.mcp.transport._filter_suspicious_mcp_servers", side_effect=lambda x: x):
             _mcp_discovery.register_mcp_servers(cfg)
             assert _mcp_discovery._connect_cooldown_active("bad") is True
 
-            mcp_mod._server_connect_retry_after["bad"] = mcp_mod.time.monotonic() - 1
+            _mcp_store.connect_retry_after["bad"] = mcp_mod.time.monotonic() - 1
             attempts.clear()
             _mcp_discovery.register_mcp_servers(cfg)
             assert "bad" in attempts, "elapsed cooldown should permit a retry"
@@ -125,14 +128,14 @@ class TestShutdownClearsCooldownState:
 
     def test_fast_path_clears_cooldown_state(self):
         _mcp_discovery._record_connect_failure("bad")
-        assert mcp_mod._server_connect_retry_after
-        assert not mcp_mod._servers  # precondition: fast path taken
+        assert _mcp_store.connect_retry_after
+        assert not _mcp_store.servers  # precondition: fast path taken
 
         with patch("tools.mcp.runtime._stop_mcp_loop"):
             _mcp_lifecycle.shutdown_mcp_servers()
 
-        assert mcp_mod._server_connect_retry_after == {}
-        assert mcp_mod._server_connect_failures == {}
+        assert _mcp_store.connect_retry_after == {}
+        assert _mcp_store.connect_failures == {}
 
     def test_loop_not_running_path_clears_cooldown_state(self):
         _mcp_discovery._record_connect_failure("bad")
@@ -143,11 +146,11 @@ class TestShutdownClearsCooldownState:
             async def shutdown(self):  # pragma: no cover - never awaited
                 pass
 
-        mcp_mod._servers["dead"] = _DeadServer()  # type: ignore[assignment]
+        _mcp_store.servers["dead"] = _DeadServer()  # type: ignore[assignment]
         # _mcp_loop is None in this test process, so the async _shutdown
         # coroutine is never scheduled; only the final sweep can clear.
         with patch("tools.mcp.runtime._stop_mcp_loop"):
             _mcp_lifecycle.shutdown_mcp_servers()
 
-        assert mcp_mod._server_connect_retry_after == {}
-        assert mcp_mod._server_connect_failures == {}
+        assert _mcp_store.connect_retry_after == {}
+        assert _mcp_store.connect_failures == {}

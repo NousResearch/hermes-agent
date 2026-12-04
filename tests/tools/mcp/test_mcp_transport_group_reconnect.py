@@ -18,7 +18,7 @@ import asyncio
 
 import pytest
 
-from tools.mcp.client import MCPServerTask
+from tools.mcp.connection import MCPServerTask
 
 
 def _group(*excs) -> BaseExceptionGroup:
@@ -76,15 +76,15 @@ class _FakeSessionCM:
 def _make_http_task(monkeypatch, transport_exc):
     task = MCPServerTask("http-drop")
 
-    monkeypatch.setattr("tools.mcp.client._MCP_HTTP_AVAILABLE", True, raising=False)
-    monkeypatch.setattr("tools.mcp.client._MCP_NEW_HTTP", True, raising=False)
+    monkeypatch.setattr("tools.mcp.connection._MCP_HTTP_AVAILABLE", True, raising=False)
+    monkeypatch.setattr("tools.mcp.connection._MCP_NEW_HTTP", True, raising=False)
     monkeypatch.setattr(
-        "tools.mcp.client.streamable_http_client",
+        "tools.mcp.connection.streamable_http_client",
         lambda url, http_client=None, **_sdk_kwargs: _RaisingTransportCM(transport_exc),
         raising=False,
     )
     monkeypatch.setattr(
-        "tools.mcp.client.ClientSession",
+        "tools.mcp.connection.ClientSession",
         lambda *a, **k: _FakeSessionCM(),
         raising=False,
     )

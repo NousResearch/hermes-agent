@@ -1,5 +1,6 @@
 """Hosted-dashboard bridge for MCP OAuth browser callbacks."""
 
+from tools.mcp import models as _mcp_models
 import asyncio
 import logging
 import threading
@@ -235,12 +236,12 @@ def test_server_task_does_not_park_on_an_ended_dashboard_flow(
     """
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
     from tools.mcp.auth.flows import dashboard_oauth_flow
     from tools.mcp.auth import _make_redirect_handler
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp.connection import MCPServerTask
 
-    monkeypatch.setattr(mcp_tool, "_PARKED_RETRY_INTERVAL", 0.05)
+    monkeypatch.setattr(_mcp_models, "_PARKED_RETRY_INTERVAL", 0.05)
     _real_sleep = asyncio.sleep
 
     async def _fast_sleep(_delay, *a, **kw):

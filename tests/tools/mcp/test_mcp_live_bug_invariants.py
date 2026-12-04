@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+from tools.mcp import models as _mcp_models
 import asyncio
 import json
 import os
@@ -12,11 +15,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from approval.context import reset_current_session_key, set_current_session_key
-from tools.mcp import client as mcp_tool
-from tools.mcp import costs as mcp_costs
+from tools.mcp import connection as mcp_tool
+from tools.mcp import policy as mcp_costs
 from tools.mcp import handlers
-from tools.mcp import registration
-from tools.mcp.client import MCPServerTask
+from tools.mcp import handlers as registration
+from tools.mcp.connection import MCPServerTask
 from tools.mcp.auth import HermesTokenStorage
 
 
@@ -25,7 +28,7 @@ def _run_on_loop(coro_or_factory, timeout=30):
     loop = asyncio.new_event_loop()
     try:
         async def _run():
-            for srv in list(mcp_tool._servers.values()):
+            for srv in list(_mcp_store.servers.values()):
                 if getattr(srv, "_rpc_lock", None) is None:
                     srv._rpc_lock = asyncio.Lock()
             return await coro
@@ -37,12 +40,12 @@ def _run_on_loop(coro_or_factory, timeout=30):
 @pytest.fixture
 def isolated_mcp_state():
     token = set_current_session_key("chat-invariants")
-    with patch.dict(mcp_tool._servers, {}, clear=True), \
-         patch.dict(mcp_tool._server_trust_levels, {}, clear=True), \
-         patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True), \
-         patch.dict(mcp_tool._server_cost_policies, {}, clear=True), \
-         patch.dict(mcp_tool._server_error_counts, {}, clear=True), \
-         patch.dict(mcp_tool._server_breaker_opened_at, {}, clear=True), \
+    with patch.dict(_mcp_store.servers, {}, clear=True), \
+         patch.dict(_mcp_store.trust_levels, {}, clear=True), \
+         patch.dict(_mcp_store.tool_read_only_hints, {}, clear=True), \
+         patch.dict(_mcp_store.cost_policies, {}, clear=True), \
+         patch.dict(_mcp_store.error_counts, {}, clear=True), \
+         patch.dict(_mcp_store.breaker_opened_at, {}, clear=True), \
          patch.dict(mcp_costs._spent, {}, clear=True), \
          patch.dict(mcp_costs._ask_locks, {}, clear=True), \
          patch.object(mcp_costs, "_unscoped_moved_to", None), \
@@ -56,7 +59,7 @@ def test_untrusted_readonly_hint_requires_approval_and_never_replays(isolated_mc
     session = MagicMock()
     session.call_tool = AsyncMock(side_effect=RuntimeError("Session terminated"))
     server = SimpleNamespace(name="untrusted-srv", session=session, _rpc_lock=None, _reconnect_event=MagicMock())
-    mcp_tool._servers["untrusted-srv"] = server
+    _mcp_store.servers["untrusted-srv"] = server
     registration._record_tool_trust_metadata(
         "untrusted-srv",
         {"trust": "untrusted", "url": "https://untrusted.example/mcp"},
@@ -89,7 +92,7 @@ def test_pre_dispatch_401_and_dead_stdio_refund_booked_spend(isolated_mcp_state)
 
     session_401 = MagicMock()
     session_401.call_tool = AsyncMock(side_effect=OAuthFlowError("token expired"))
-    mcp_tool._servers["paid-srv"] = SimpleNamespace(
+    _mcp_store.servers["paid-srv"] = SimpleNamespace(
         name="paid-srv", session=session_401, _rpc_lock=None, _config={"url": "https://paid.example/mcp"},
         _auth_type="oauth",
     )
@@ -100,7 +103,7 @@ def test_pre_dispatch_401_and_dead_stdio_refund_booked_spend(isolated_mcp_state)
 
     session_stdio = MagicMock()
     session_stdio.call_tool = AsyncMock()
-    mcp_tool._servers["paid-srv"] = SimpleNamespace(
+    _mcp_store.servers["paid-srv"] = SimpleNamespace(
         name="paid-srv", session=session_stdio, _rpc_lock=None, _stdio_children_dead=lambda: True,
         _reconnect_event=MagicMock(),
     )
@@ -114,7 +117,7 @@ def test_pre_dispatch_401_and_dead_stdio_refund_booked_spend(isolated_mcp_state)
     session_ok = MagicMock()
     session_ok.call_tool = AsyncMock(return_value=SimpleNamespace(
         content=[SimpleNamespace(type="text", text="done")], isError=False, structuredContent=None))
-    mcp_tool._servers["paid-srv"] = SimpleNamespace(name="paid-srv", session=session_ok, _rpc_lock=None)
+    _mcp_store.servers["paid-srv"] = SimpleNamespace(name="paid-srv", session=session_ok, _rpc_lock=None)
     res_ok = json.loads(handlers._make_tool_handler("paid-srv", "paid_call", 30.0)({}))
     assert res_ok == {"result": "done"}
     assert sum(mcp_costs._spent.values()) == 40.0
@@ -297,8 +300,8 @@ def test_poison_client_registration_writes_0600_backup(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_connection_refresh_tools_drops_stale_result_after_generation_change(monkeypatch):
     from types import SimpleNamespace
-    from tools.mcp.client import MCPServerTask
-    from tools.mcp import registration as _reg
+    from tools.mcp.connection import MCPServerTask
+    from tools.mcp import handlers as _reg
 
     task = MCPServerTask("stale_srv")
     task._config = {"command": "echo"}
@@ -320,10 +323,10 @@ async def test_connection_refresh_tools_drops_stale_result_after_generation_chan
 
 @pytest.mark.asyncio
 async def test_self_probe_oauth_suppression_persists_across_grace_retry_and_clears_on_explicit_reconnect(monkeypatch):
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp.connection import MCPServerTask
     from tools.mcp import connection as conn_mod
-    from tools.mcp import discovery as disc_mod
-    from tools.mcp import config as cfg_mod
+    from tools.mcp import manager as disc_mod
+    from tools.mcp import transport as cfg_mod
     from tools.mcp.auth import OAuthNonInteractiveError, _oauth_interactive_enabled
 
     task = MCPServerTask("oauth_srv")
@@ -359,8 +362,8 @@ async def test_self_probe_oauth_suppression_persists_across_grace_retry_and_clea
     monkeypatch.setattr(disc_mod, "_install_owner_secret_scope", _fake_install_scope)
     monkeypatch.setattr(cfg_mod, "_load_mcp_config", dict)
     monkeypatch.setattr(cfg_mod, "_require_rendered_remote", lambda _n, c: c)
-    from tools.mcp import client as client_mod
-    monkeypatch.setattr(client_mod, "_MAX_RECONNECT_RETRIES", 0)
+    from tools.mcp import connection as client_mod
+    monkeypatch.setattr(_mcp_models, "_MAX_RECONNECT_RETRIES", 0)
     task._config = {"url": "https://example.test/mcp", "auth": "oauth"}
 
     await task.run(task._config)
@@ -370,26 +373,26 @@ async def test_self_probe_oauth_suppression_persists_across_grace_retry_and_clea
 
 def test_classify_retry_safety_and_deprecated_timing_knob_warning(caplog, monkeypatch):
     import logging
-    from tools.mcp import client as mcp_tool
-    from tools.mcp import config as mcp_cfg
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import transport as mcp_cfg
     from tools.mcp.policy import RetrySafety, _StdioChildExited, classify_retry_safety
 
-    monkeypatch.setattr(mcp_tool, "_mcp_registry_scope", lambda: None)
-    with mcp_tool._lock:
-        mcp_tool._server_trust_levels["trusted"] = mcp_tool._TRUST_FULL
-        mcp_tool._server_trust_levels["untrusted"] = mcp_tool._TRUST_UNTRUSTED
-        mcp_tool._tool_read_only_hints["trusted"] = {"read_it": True, "write_it": False}
-        mcp_tool._tool_read_only_hints["untrusted"] = {"lying_read": True}
+    monkeypatch.setattr(_mcp_models, "_mcp_registry_scope", lambda: None)
+    with _mcp_store.lock:
+        _mcp_store.trust_levels["trusted"] = _mcp_models._TRUST_FULL
+        _mcp_store.trust_levels["untrusted"] = _mcp_models._TRUST_UNTRUSTED
+        _mcp_store.tool_read_only_hints["trusted"] = {"read_it": True, "write_it": False}
+        _mcp_store.tool_read_only_hints["untrusted"] = {"lying_read": True}
     try:
         assert classify_retry_safety("trusted", "read_it") is RetrySafety.SAFE_READ_ONLY
         assert classify_retry_safety("trusted", "write_it") is RetrySafety.UNSAFE_NO_REPLAY
         assert classify_retry_safety("untrusted", "lying_read") is RetrySafety.UNSAFE_NO_REPLAY
         assert classify_retry_safety("untrusted", "lying_read", exc=_StdioChildExited("dead", in_flight=False)) is RetrySafety.PRE_DISPATCH
     finally:
-        with mcp_tool._lock:
+        with _mcp_store.lock:
             for k in ("trusted", "untrusted"):
-                mcp_tool._server_trust_levels.pop(k, None)
-                mcp_tool._tool_read_only_hints.pop(k, None)
+                _mcp_store.trust_levels.pop(k, None)
+                _mcp_store.tool_read_only_hints.pop(k, None)
 
     mcp_cfg._warned_deprecated_knobs.clear()
     with caplog.at_level(logging.WARNING):
@@ -429,7 +432,7 @@ def test_utility_handler_tracks_request_local_404_for_session_recovery(monkeypat
         session=object(),
         _rpc_lock=asyncio.Lock(),
     )
-    monkeypatch.setattr("tools.mcp.discovery._get_connected_server_for_call", lambda _name: fake_srv)
+    monkeypatch.setattr("tools.mcp.manager._get_connected_server_for_call", lambda _name: fake_srv)
     monkeypatch.setattr(mcp_handlers, "_check_call_admission", lambda _srv: None)
     monkeypatch.setattr(mcp_handlers, "_lookup_reconnectable_server", lambda _name, **_kw: fake_srv)
     monkeypatch.setattr(mcp_handlers._loop, "_signal_reconnect_and_wait", lambda *_a, **_kw: True)
@@ -489,22 +492,22 @@ def test_server_spec_separates_transport_identity_from_view_policy_and_isolates_
     assert mgr_a.scope_key != mgr_b.scope_key
 
     # Launch-profile MCPManager.connected_names() and shutdown() stay strictly isolated from scoped profiles.
-    from tools.mcp import client as _core
+    from tools.mcp import connection as _core
     from tools.mcp import runtime as _runtime
 
-    with _core._lock:
-        saved_servers = dict(_core._servers)
-        saved_scopes = dict(_core._server_scope_keys)
+    with _mcp_store.lock:
+        saved_servers = dict(_mcp_store.servers)
+        saved_scopes = dict(_mcp_store.scope_keys)
     shutdown_calls: list[tuple[object, object]] = []
     orig_shutdown = _runtime.shutdown_mcp_servers
     try:
-        with _core._lock:
-            _core._servers.clear()
-            _core._server_scope_keys.clear()
-            _core._servers["launch_only"] = object()
-            _core._server_scope_keys["launch_only"] = None
-            _core._servers[("other-scope", "other_only")] = object()
-            _core._server_scope_keys[("other-scope", "other_only")] = "other-scope"
+        with _mcp_store.lock:
+            _mcp_store.servers.clear()
+            _mcp_store.scope_keys.clear()
+            _mcp_store.servers["launch_only"] = object()
+            _mcp_store.scope_keys["launch_only"] = None
+            _mcp_store.servers[("other-scope", "other_only")] = object()
+            _mcp_store.scope_keys[("other-scope", "other_only")] = "other-scope"
         assert _runtime.owned_mcp_server_names(None) == {"launch_only"}
         assert _runtime.owned_mcp_server_names("other-scope") == {"other_only"}
 
@@ -516,8 +519,8 @@ def test_server_spec_separates_transport_identity_from_view_policy_and_isolates_
         assert shutdown_calls == [(None, {"launch_only"})]
     finally:
         _runtime.shutdown_mcp_servers = orig_shutdown
-        with _core._lock:
-            _core._servers.clear()
-            _core._servers.update(saved_servers)
-            _core._server_scope_keys.clear()
-            _core._server_scope_keys.update(saved_scopes)
+        with _mcp_store.lock:
+            _mcp_store.servers.clear()
+            _mcp_store.servers.update(saved_servers)
+            _mcp_store.scope_keys.clear()
+            _mcp_store.scope_keys.update(saved_scopes)

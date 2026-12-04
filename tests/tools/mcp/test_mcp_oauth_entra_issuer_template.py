@@ -113,7 +113,7 @@ def test_template_matches_tolerates_plain_metadata_objects():
 async def test_device_flow_accepts_the_entra_template_document():
     from mcp.client.auth.exceptions import OAuthFlowError
     from tools.mcp.auth.flows import DeviceOAuthMetadata, _device_metadata
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
 
     httpx = sdk_httpx()
 
@@ -235,7 +235,7 @@ async def _run_browser_flow(tmp_path, monkeypatch, *, asm_issuer, redirect_iss):
 
     from tools.mcp.auth import HermesTokenStorage, _authorization_code_result
     from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
 
     httpx = sdk_httpx()
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

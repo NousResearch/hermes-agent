@@ -22,6 +22,9 @@ error text must never claim a timeout — that wording is what misdirected the
 original investigation.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+from tools.mcp import models as _mcp_models
 import asyncio
 import json
 import threading
@@ -78,27 +81,27 @@ def _install_stub_server(mcp_tool_module, name: str, call_tool_impl,
     # (MagicMock's truthy Mock is deliberately ignored).
     server._stdio_children_dead = children_dead
 
-    mcp_tool_module._servers[name] = server
-    mcp_tool_module._server_trust_levels[name] = "full"  # registration records one for every server
-    mcp_tool_module._server_error_counts.pop(name, None)
+    _mcp_store.servers[name] = server
+    _mcp_store.trust_levels[name] = "full"  # registration records one for every server
+    _mcp_store.error_counts.pop(name, None)
     if hasattr(mcp_tool_module, "_server_breaker_opened_at"):
-        mcp_tool_module._server_breaker_opened_at.pop(name, None)
+        _mcp_store.breaker_opened_at.pop(name, None)
     return server
 
 
 def _cleanup(mcp_tool_module, name: str) -> None:
-    mcp_tool_module._servers.pop(name, None)
-    mcp_tool_module._server_trust_levels.pop(name, None)
-    mcp_tool_module._server_error_counts.pop(name, None)
+    _mcp_store.servers.pop(name, None)
+    _mcp_store.trust_levels.pop(name, None)
+    _mcp_store.error_counts.pop(name, None)
     if hasattr(mcp_tool_module, "_server_breaker_opened_at"):
-        mcp_tool_module._server_breaker_opened_at.pop(name, None)
+        _mcp_store.breaker_opened_at.pop(name, None)
 
 
 def test_precall_dead_children_respawn_and_retry(monkeypatch, tmp_path):
     """Dead-at-call-time subprocess (the gateway-restart case): respawn,
     retry once, and hand the model a normal result — no error at all."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
     from tools.mcp.handlers import _make_tool_handler
 
     called = {"n": 0}
@@ -130,7 +133,7 @@ def test_precall_dead_children_respawn_and_retry(monkeypatch, tmp_path):
         assert parsed["result"] == "ok", parsed
         assert server._reconnect_event.set_calls == 1
         assert called["n"] == 1, "exactly one RPC — the retry after respawn"
-        assert mcp_tool._server_error_counts.get("srv-dead", 0) == 0
+        assert _mcp_store.error_counts.get("srv-dead", 0) == 0
     finally:
         _cleanup(mcp_tool, "srv-dead")
 
@@ -138,7 +141,7 @@ def test_precall_dead_children_respawn_and_retry(monkeypatch, tmp_path):
 def test_midcall_child_exit_reconnects_without_replay(monkeypatch, tmp_path):
     """An in-flight side effect may have completed, so reconnect but do not replay it."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
     from tools.mcp.handlers import _make_tool_handler
 
     alive = {"v": True}
@@ -188,7 +191,7 @@ def test_sdk_first_transport_close_midcall_is_uncertain_without_replay(monkeypat
     surface as uncertain, never reach the session-expired recoverer, which would replay the call."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     anyio = pytest.importorskip("anyio")
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
     from tools.mcp.handlers import _make_tool_handler
 
     effects = {"n": 0}
@@ -236,10 +239,10 @@ def test_dead_child_never_returning_is_not_reported_as_a_timeout(
     old "failing the call fast instead of waiting 300s" wording sent the
     investigation into a healthy remote backend)."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
     from tools.mcp.handlers import _make_tool_handler
 
-    monkeypatch.setattr(mcp_tool, "_STDIO_RESPAWN_WAIT_SEC", 1.0)
+    monkeypatch.setattr(_mcp_models, "_STDIO_RESPAWN_WAIT_SEC", 1.0)
     called = {"n": 0}
 
     async def _call_tool(*a, **kw):
@@ -260,7 +263,7 @@ def test_dead_child_never_returning_is_not_reported_as_a_timeout(
             assert forbidden not in message, message
         assert server._reconnect_event.set_calls == 1
         assert called["n"] == 0, "RPC must not be attempted on a dead transport"
-        assert mcp_tool._server_error_counts.get("srv-gone", 0) == 1
+        assert _mcp_store.error_counts.get("srv-gone", 0) == 1
     finally:
         _cleanup(mcp_tool, "srv-gone")
 
@@ -272,11 +275,11 @@ def test_child_dying_again_after_respawn_does_not_hot_cycle(
     retry per call, not an endless respawn loop — run()'s rapid-drop budget
     is what parks it, and this path must not fight that."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
     from tools.mcp import runtime as _mcp_loop
     from tools.mcp.handlers import _make_tool_handler
 
-    monkeypatch.setattr(mcp_tool, "_STDIO_RESPAWN_WAIT_SEC", 1.0)
+    monkeypatch.setattr(_mcp_models, "_STDIO_RESPAWN_WAIT_SEC", 1.0)
     called = {"n": 0}
 
     async def _call_tool(*a, **kw):
@@ -305,6 +308,6 @@ def test_child_dying_again_after_respawn_does_not_hot_cycle(
             "one respawn request per tool call — never a retry loop"
         )
         assert called["n"] == 0
-        assert mcp_tool._server_error_counts.get("srv-flap", 0) == 1
+        assert _mcp_store.error_counts.get("srv-flap", 0) == 1
     finally:
         _cleanup(mcp_tool, "srv-flap")

@@ -11,12 +11,13 @@ in 63h). Now:
   lockstep.
 """
 
+from tools.mcp import models as _mcp_models
 import asyncio
 import logging
 
 import pytest
 
-from tools.mcp.client import MCPServerTask
+from tools.mcp.connection import MCPServerTask
 
 
 # ── Jitter ───────────────────────────────────────────────────────────────────
@@ -31,9 +32,9 @@ def test_retry_attempts_log_debug_transitions_warn(monkeypatch, tmp_path, caplog
     degraded→parked transition logs exactly one WARNING."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
-    monkeypatch.setattr(mcp_tool, "_MAX_RECONNECT_RETRIES", 2)
+    monkeypatch.setattr(_mcp_models, "_MAX_RECONNECT_RETRIES", 2)
 
     _real_sleep = asyncio.sleep
 
@@ -107,7 +108,7 @@ def test_initial_retry_attempts_log_debug(monkeypatch, tmp_path, caplog):
     (connecting→parked) is a WARNING."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
     _real_sleep = asyncio.sleep
 

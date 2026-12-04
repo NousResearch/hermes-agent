@@ -1,6 +1,7 @@
 """Application requirements compose with live, recycled, and lazy MCP connections."""
 
 from __future__ import annotations
+from tools.mcp.models import get_runtime_store
 
 import sys
 from types import SimpleNamespace
@@ -12,20 +13,20 @@ from hermes_platform import declaration
 
 @pytest.mark.parametrize("connection", ["live", "recycled", "lazy", "absent"])
 def test_check_fn_composes_connection_and_registered_requirement(tmp_path, monkeypatch, connection):
-    from tools.mcp import client as mcp_tool, handlers as mcp_tool_handlers
-    from tools.mcp.state import _resolve_server_key
+    from tools.mcp import connection as mcp_tool, handlers as mcp_tool_handlers
+    from tools.mcp.models import _resolve_server_key
 
     monkeypatch.setattr(declaration, "_REGISTRY", {})
-    core = mcp_tool
-    monkeypatch.setattr(core, "_servers", {})
-    monkeypatch.setattr(core, "_lazy_server_configs", {})
-    monkeypatch.setattr(core, "_server_tool_scopes", {})
+    _st = get_runtime_store()
+    monkeypatch.setattr(_st, "servers", {})
+    monkeypatch.setattr(_st, "lazy_configs", {})
+    monkeypatch.setattr(_st, "tool_scopes", {})
     name = "declaration-test-server"
     key = _resolve_server_key(name)
     if connection == "lazy":
-        core._lazy_server_configs[key] = {}
+        _st.lazy_configs[key] = {}
     elif connection != "absent":
-        core._servers[key] = SimpleNamespace(
+        get_runtime_store().servers[key] = SimpleNamespace(
             session=object() if connection == "live" else None,
             _is_recycled_stdio=lambda: connection == "recycled",
         )

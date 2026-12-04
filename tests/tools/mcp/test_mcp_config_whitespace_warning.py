@@ -9,8 +9,8 @@ import logging
 
 import pytest
 
-from tools.mcp import config as _mcp_config
-from tools.mcp.config import _warn_hidden_whitespace
+from tools.mcp import transport as _mcp_config
+from tools.mcp.transport import _warn_hidden_whitespace
 
 
 @pytest.fixture(autouse=True)

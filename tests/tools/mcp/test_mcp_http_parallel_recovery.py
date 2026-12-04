@@ -5,6 +5,8 @@ still drive a real loopback SDK session. Transport rebuild itself is covered by
 this suite's lifecycle tests and the existing session-expiry/401 area suites.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 import threading
@@ -47,13 +49,13 @@ def test_canceling_one_http_call_does_not_cancel_its_sibling(connected):
 @pytest.mark.parametrize("failure", ["401", "expired-read", "expired-write"])
 def test_each_overlapping_call_keeps_its_replay_safety(connected, monkeypatch, failure):
     from mcp.client.auth import OAuthFlowError
-    from tools.mcp import client as core
+    from tools.mcp import connection as core
     from tools.mcp import runtime as loop
     from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
 
     http, connect = connected
     server, handler = connect()
-    core._tool_read_only_hints["parallel-probe"]["probe"] = failure == "expired-read"
+    _mcp_store.tool_read_only_hints["parallel-probe"]["probe"] = failure == "expired-read"
     entered = asyncio.Event()
     attempts = {}
     real_call = server.session.call_tool
@@ -105,12 +107,12 @@ def test_each_overlapping_call_keeps_its_replay_safety(connected, monkeypatch, f
 
 
 def test_parallel_http_admission_waits_for_discovery_before_dispatch(connected, monkeypatch):
-    from tools.mcp import client as core
+    from tools.mcp import connection as core
     from tools.mcp import runtime as loop
 
     http, connect = connected
     server, handler = connect()
-    core._server_trust_levels["parallel-probe"] = "full"
+    _mcp_store.trust_levels["parallel-probe"] = "full"
     listing, scheduled = threading.Event(), threading.Event()
     release = asyncio.Event()
     real_run = loop._run_on_mcp_loop
@@ -124,7 +126,7 @@ def test_parallel_http_admission_waits_for_discovery_before_dispatch(connected, 
         scheduled.set()
         return real_run(coro, timeout=timeout)
 
-    pending = asyncio.run_coroutine_threadsafe(rediscover(), core._mcp_loop)
+    pending = asyncio.run_coroutine_threadsafe(rediscover(), _mcp_store.loop)
     assert listing.wait(10)
     monkeypatch.setattr(loop, "_run_on_mcp_loop", run)
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -134,11 +136,11 @@ def test_parallel_http_admission_waits_for_discovery_before_dispatch(connected, 
             wait_until(lambda: bool(server._rpc_lock._waiters), timeout=10,
                        what="call admission waiting behind discovery")
             assert http.received == []
-            core._mcp_loop.call_soon_threadsafe(release.set)
+            _mcp_store.loop.call_soon_threadsafe(release.set)
             pending.result(10)
             result = json.loads(future.result(10))
             assert result == {"result": "answer:after-discovery"}, result
             assert http.received == ["after-discovery"]
             assert not server._inflight_tasks
         finally:
-            core._mcp_loop.call_soon_threadsafe(release.set)
+            _mcp_store.loop.call_soon_threadsafe(release.set)

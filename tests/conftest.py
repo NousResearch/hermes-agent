@@ -1244,8 +1244,8 @@ def _stop_in_process_servers_fast():
     half a second (~440 test files, ~550-600 s summed per CI run). 50 ms keeps nearly all of
     that saving with a fifth of the 10 ms poll's wakeups per idle server thread. Explicit
     ``poll_interval=`` arguments still win; product servers in this process that rely on the
-    default (the a2a adapter) stop faster too. Forked children inherit 50 ms; freshly spawned
-    subprocesses (``python -c`` helpers, gateway/TUI children) keep the stdlib 0.5 s.
+    default (the a2a adapter) stop faster too. Forked children inherit 50 ms; a fresh
+    interpreter keeps 0.5 s unless it runs this hook (``python -c`` helpers don't).
     """
     socketserver.BaseServer.serve_forever.__defaults__ = (0.05,)
 

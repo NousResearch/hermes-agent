@@ -246,6 +246,39 @@ function CapabilitiesTab({ connection, draft, hint }: { connection?: string; dra
  *  the form says so while typing rather than in a toast after Create. */
 const RESERVED_PROFILE_NAMES = new Set(['hermes', 'test', 'tmp', 'root', 'sudo'])
 
+/** Why the typed name cannot be created, shown under the Name field. */
+function NameNotice({
+  reserved,
+  slug,
+  taken,
+  targetLabel
+}: {
+  reserved: boolean
+  slug: string
+  taken: boolean
+  targetLabel: string
+}) {
+  const b = useBots()
+  const text = reserved
+    ? b.editor.nameReserved(slug)
+    : taken
+      ? targetLabel
+        ? b.editor.nameTakenOn(slug, targetLabel)
+        : b.editor.nameTaken(slug)
+      : null
+
+  return text ? <div className="text-sm text-(--ui-accent)">{text}</div> : null
+}
+
+/** The live Capabilities tab's reason it cannot mint a draft yet, or null. */
+function capabilitiesHint(b: ReturnType<typeof useBots>, slug: string, valid: boolean, taken: boolean) {
+  if (RESERVED_PROFILE_NAMES.has(slug)) {
+    return b.editor.nameReserved(slug)
+  }
+
+  return !valid ? b.editor.nameFirstHint : taken ? b.editor.nameTakenHint : null
+}
+
 /** Is `slug` already a bot on the create target (`target`: a remote connection
  *  id, or '' for local)? The dialog's own materialized draft never counts. */
 function slugTaken(roster: RosterRow[], slug: string, target: string, draft: null | string): boolean {
@@ -898,13 +931,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             b.editor.name,
             <Input autoFocus onChange={event => setName(event.target.value)} placeholder="inbox-triage" value={name} />
           )}
-          {reserved ? (
-            <div className="text-sm text-(--ui-accent)">{b.editor.nameReserved(slug)}</div>
-          ) : taken ? (
-            <div className="text-sm text-(--ui-accent)">
-              {remoteTarget ? b.editor.nameTakenOn(slug, targetLabel) : b.editor.nameTaken(slug)}
-            </div>
-          ) : null}
+          <NameNotice reserved={reserved} slug={slug} taken={taken} targetLabel={remoteTarget ? targetLabel : ''} />
           {/* Multi-connection desktops choose WHERE the agent lives. Hidden */
           /* on single-connection setups — the active gateway is the only */
           /* possible home, exactly the old behavior. */}
@@ -1074,15 +1101,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
                 <CapabilitiesTab
                   connection={remoteTarget ? targetConnection : undefined}
                   draft={createdForCaps === slug ? createdForCaps : null}
-                  hint={
-                    reserved
-                      ? b.editor.nameReserved(slug)
-                      : !valid
-                        ? b.editor.nameFirstHint
-                        : taken
-                          ? b.editor.nameTakenHint
-                          : null
-                  }
+                  hint={capabilitiesHint(b, slug, valid, taken)}
                 />
               ) : capsFailed ? (
                 <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">{b.editor.newerGateway}</div>

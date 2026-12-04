@@ -462,6 +462,10 @@ def test_image_upload_and_send(upstream):
     with listen(create_app(NativeGateway(address))) as adapter, client(adapter) as browser:
         assert browser.post("/chatkit/attachments", files=upload, headers={"Authorization": "Bearer invalid"}
                             ).status_code == 401
+        # A bad credential is refused before the body is read: this body would otherwise get a 400.
+        assert browser.post("/chatkit/attachments", content=b"not multipart",
+                            headers={"Authorization": "Bearer invalid", "Content-Type": "text/plain"}
+                            ).status_code == 401
         assert browser.post("/chatkit/attachments", files={"file": ("a.txt", b"hello", "image/png")}
                             ).status_code == 415
         assert not gateway.images

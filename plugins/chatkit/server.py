@@ -623,6 +623,8 @@ def create_app(gateway, *, public_origin="http://127.0.0.1:8765"):
             credential = bearer(request)
             if not credential:
                 raise Refusal(401, "A Hermes Webapp credential is required.")
+            # The Webapp checks the credential before up to 25 MB of image is read and encoded.
+            await gateway.verify(credential)
             name, data = await read_image_upload(request)
             mime = image_mime(data)
             if mime is None:

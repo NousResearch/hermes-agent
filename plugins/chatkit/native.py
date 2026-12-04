@@ -121,6 +121,16 @@ class NativeGateway:
                           upstream.netloc, upstream.path + "/api/ws", "", ""))
         return url, [PROTOCOL, TICKET_PREFIX + response.json()["ticket"]]
 
+    async def verify(self, token):
+        """Refuse a credential the Webapp doesn't accept, before the caller reads a request body. The
+        one-use ticket this mints is never dialed; it expires on its own."""
+        try:
+            await self._ticket(token)
+        except Refusal:
+            raise
+        except (httpx.HTTPError, KeyError, ValueError):
+            raise Refusal(502, "Could not reach the Hermes Webapp.") from None
+
     async def stage_image(self, token, filename, data_url):
         """Store an image where Hermes admits attachments, through the Webapp's own image upload."""
         upstream = urlsplit(self.upstream)

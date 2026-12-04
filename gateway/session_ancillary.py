@@ -569,8 +569,10 @@ def _below_owned(record, owned, expected_db, registry):
     """A worker of a child this roster already owns, in the same profile's store. After a parent
     rebuild or eviction the orchestrator is found by its durable owner id, but its worker's owner id names the
     orchestrator and its spawn ancestry runs through the old parent, so only the orchestrator links it."""
-    expected = _store_key(expected_db)
-    if expected is None or _store_key(getattr(record.get('agent'), '_session_db', None)) != expected:
+    from persistence_assembly import store_home_key
+
+    expected = store_home_key(expected_db)
+    if expected is None or store_home_key(getattr(record.get('agent'), '_session_db', None)) != expected:
         return False
     return any(registry._is_descendant_of(record.get('agent'), r.get('agent')) for r in owned)
 
@@ -583,20 +585,10 @@ def _owned_by_lineage(record, target_sids, expected_db):
     kept counting them. Control and tail stay pinned to the resident parent."""
     if not target_sids or record.get('owner_agent_session_id') not in target_sids:
         return False
-    expected = _store_key(expected_db)
-    return expected is not None and _store_key(getattr(record.get('agent'), '_session_db', None)) == expected
+    from persistence_assembly import store_home_key
 
-
-def _store_key(store):
-    """Which profile's store *store* (a storage interface handle or a SessionDB) writes, or None."""
-    from persistence_assembly import Persistence
-    if isinstance(store, Persistence):
-        return store.scope.hermes_home_key
-    path = getattr(store, 'db_path', None)
-    if path is None:
-        return None
-    from hermes_constants import hermes_home_key
-    return hermes_home_key(Path(path).parent)
+    expected = store_home_key(expected_db)
+    return expected is not None and store_home_key(getattr(record.get('agent'), '_session_db', None)) == expected
 
 
 def _compression_lineage(db, session_id):

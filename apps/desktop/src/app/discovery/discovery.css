@@ -56,7 +56,6 @@
   gap: 1.5rem;
   /* How far the stage reaches past the column on each side: the artwork row runs into it. The
      stage here is the SPLASH's client box — the layer less the 0.5rem vertical scrollbar this
-     scroller always draws — so the row's negative margins end exactly at the scrollport instead of
      leaving the splash a horizontal scroll range when the mode swaps Light's two artworks for
      Dark's ten. */
   --discovery-stage: calc(100cqi - var(--portal-scrollbar-size));
@@ -122,6 +121,7 @@
   color: var(--portal-text-quaternary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-caption);
   line-height: 1.6;
   text-transform: uppercase;
@@ -157,7 +157,7 @@
   margin: 0;
   font-family: var(--portal-font-display);
   font-size: var(--portal-type-display-xl-size);
-  font-weight: var(--portal-weight-light);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-display);
   line-height: 1.2;
 }
@@ -308,6 +308,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.2;
 }
 
@@ -319,6 +320,7 @@
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-ui-size);
   font-variant-numeric: tabular-nums;
+  font-weight: var(--portal-weight-display);
   text-align: end;
 }
 
@@ -340,6 +342,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.3;
 }
 
@@ -368,6 +371,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.2;
 }
 
@@ -455,6 +459,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.2;
 }
 
@@ -621,6 +626,8 @@
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
+  inline-size: 100%;
+  min-inline-size: 0;
 }
 
 :root[data-shell='portal'] .discovery-artworks > legend {
@@ -634,8 +641,9 @@
    stage's sides (18695:18059, 18695:18219); the row scrolls sideways. */
 :root[data-shell='portal'] .discovery-artworks-shell {
   position: relative;
+  inline-size: 100%;
+  min-inline-size: 0;
 }
-
 :root[data-shell='portal'] .discovery-artworks-nav {
   position: absolute;
   top: 50%;
@@ -816,6 +824,7 @@
   cursor: pointer;
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.2;
   text-decoration: underline;
   text-underline-position: from-font;
@@ -831,6 +840,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
 }
 
 :root[data-shell='portal'] .discovery-ideas-toggle:hover {
@@ -986,6 +996,7 @@
   color: var(--portal-text-secondary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
 }
 
 :root[data-shell='portal'] .discovery-check-in-chevron {
@@ -1040,6 +1051,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.2;
 }
 
@@ -1098,6 +1110,7 @@
   color: var(--portal-text-quaternary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);
   line-height: 1.4;
 }
@@ -1146,6 +1159,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.36;
 }
 
@@ -1227,6 +1241,7 @@
   color: var(--portal-text-secondary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.5;
 }
 

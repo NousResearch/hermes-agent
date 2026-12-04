@@ -216,6 +216,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     tool_names TEXT,
     transcript_revision INTEGER NOT NULL DEFAULT 0,
     prompt_cache_clock TEXT,
+    project_id TEXT,
     FOREIGN KEY (parent_session_id) REFERENCES sessions(id),
     FOREIGN KEY (system_prompt_hash) REFERENCES system_prompts(hash)
 );
@@ -666,6 +667,9 @@ CREATE INDEX IF NOT EXISTS idx_sessions_effective_activity
 CREATE INDEX IF NOT EXISTS idx_sessions_local_created_started
     ON sessions(created_source, started_at DESC)
     WHERE source = 'local';
+CREATE INDEX IF NOT EXISTS idx_sessions_project_id
+    ON sessions(project_id)
+    WHERE project_id IS NOT NULL;
 -- The Inbox listing key (cron/inbox.py): the newest LIVE sessions carrying the marker. A JSON marker
 -- has no column to index, so the index sorts on started_at and makes the marker the partial
 -- predicate: the planner walks only the keyed rows instead of scanning sessions, and a compressed root

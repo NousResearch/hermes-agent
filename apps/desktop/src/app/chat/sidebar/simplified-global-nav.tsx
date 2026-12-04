@@ -638,7 +638,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
                 type="button"
                 variant="ghost"
               >
-                <Search className="size-3.5" />
+                <Search className="size-4" />
               </Button>
             </Tip>
           </>

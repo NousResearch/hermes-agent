@@ -11,7 +11,7 @@ from mcp.shared.auth import (
 from pydantic import AnyUrl
 
 from tools.mcp.oauth import HermesTokenStorage
-from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS
+from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS
 
 
 class _AuthorizationURLCaptured(Exception):

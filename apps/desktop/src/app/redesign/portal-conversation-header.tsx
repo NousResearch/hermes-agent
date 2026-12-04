@@ -28,6 +28,7 @@ import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { $widthClass } from './breakpoints'
 import { isSidePanelZone } from './developer-tool-panel'
 import {
   type OverflowTabEntry,
@@ -157,11 +158,15 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   }
 }
 
-/** Default (Simple) mode floating 32px right-sidebar toggle at top-right of the chat column (Figma M0/J1/N1). */
+/** Default (Simple) mode floating 32px right-sidebar toggle at top-right of the chat column (Figma M0/J1/N1).
+ *  Below wide the rail is already a sheet, so the top strip also carries the left/nav toggle: otherwise a
+ *  narrow window loses every way back to the chat list (HADESK-318). Wide keeps the lone right toggle. */
 function PortalSimpleFloatingToggle({ paneId }: { paneId: string }) {
   const { pathname } = useLocation()
   const { t } = useI18n()
-  const { right } = useSidebarEdges()
+  const { left, right } = useSidebarEdges()
+  const narrow = useStore($narrowViewport)
+  const compact = useStore($widthClass) === 'compact'
   const page = useStore($workspaceIsPage)
 
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
@@ -169,9 +174,27 @@ function PortalSimpleFloatingToggle({ paneId }: { paneId: string }) {
   }
 
   const label = right.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
+  const navLabel = left.open ? t.titlebar.hideSidebar : t.simplifiedAgents.showChats
 
   return (
     <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle">
+      {narrow ? (
+        <Tip label={navLabel} placement="toolbar">
+          <button
+            aria-expanded={left.expanded}
+            aria-label={navLabel}
+            aria-pressed={left.open}
+            className="portal-simple-panel-toggle portal-simple-panel-toggle-left"
+            data-active={left.open || undefined}
+            data-slot="portal-simple-nav-toggle"
+            onClick={() => left.toggle()}
+            onPointerDown={event => event.stopPropagation()}
+            type="button"
+          >
+            <TitlebarIcon name={compact ? 'menu' : left.open ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
+          </button>
+        </Tip>
+      ) : null}
       <Tip label={label} placement="toolbar">
         <button
           aria-expanded={right.expanded}

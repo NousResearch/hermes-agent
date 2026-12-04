@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from tools.mcp.dashboard_oauth import DashboardOAuthFlow
+from tools.mcp.auth.flows import DashboardOAuthFlow
 
 
 def _record_login_mode(monkeypatch):

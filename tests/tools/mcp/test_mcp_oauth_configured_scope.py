@@ -59,7 +59,7 @@ async def _flow(tmp_path, monkeypatch, *, scope=PIN, requests=1, register=False,
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage, _authorization_code_result
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
     from tools.mcp.client import sdk_httpx
 
     httpx = sdk_httpx()

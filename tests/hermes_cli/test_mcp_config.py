@@ -744,7 +744,7 @@ class TestMcpRemoveEvictsManager:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         _set_interactive_stdin(monkeypatch)
 
-        from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
+        from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
         reset_manager_for_tests()
 
         mgr = get_manager()

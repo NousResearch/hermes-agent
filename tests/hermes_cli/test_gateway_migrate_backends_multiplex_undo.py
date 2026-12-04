@@ -70,6 +70,27 @@ def test_a_failed_verify_rolls_back_after_the_gateways_own_write(home):
     assert host.old["active"]
 
 
+@pytest.mark.parametrize("mode", ["restore", "rollback"])
+def test_a_move_that_wrote_identical_config_bytes_still_undoes_the_gateways_write(home, mode):
+    """config.yaml already holds the ``webapp.*`` values the move writes, so its write publishes the same
+    bytes and its recorded digest equals the backup's; the gateway it starts then adds its key."""
+    FakeHost(home).set_config({"webapp.enabled": True, "webapp.host": "0.0.0.0", "webapp.port": 9119},
+                              expect=_digest(home / "config.yaml"))
+    before = (home / "config.yaml").read_bytes()
+    host = MultiplexHost(home)
+    host.gateway_lies = mode == "rollback"
+    code = engine.cmd_apply(host, _args())
+    m = engine.read_manifest(home)
+    assert m["files_after_apply"]["config.yaml"] == hashlib.sha256(before).hexdigest()  # the move's bytes
+    if mode == "restore":
+        assert code == engine.EXIT_OK
+        assert m["gateway_config_write"] == _digest(home / "config.yaml")
+        code = engine.cmd_restore(host, _args(apply=False, restore=True))
+    assert code == (engine.EXIT_OK if mode == "restore" else engine.EXIT_ROLLED_BACK)
+    assert (home / "config.yaml").read_bytes() == before
+    assert host.old["active"]
+
+
 def test_a_single_profile_move_records_no_gateway_write(home):
     assert engine.cmd_apply(FakeHost(home), _args()) == engine.EXIT_OK
     assert "gateway_config_write" not in engine.read_manifest(home)

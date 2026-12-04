@@ -12,6 +12,8 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $pinnedSessionIds,
   $sidebarMessagingOpenIds,
+  $sidebarNavMaxHeight,
+  $sidebarPluginsOpen,
   $sidebarProjectFilter,
   $sidebarShowArchived,
   $sidebarStatusFilter,
@@ -124,6 +126,8 @@ describe('ChatSidebar navigation activity', () => {
     $sessions.set([])
     $removedSessionIds.set(new Set())
     $layoutTree.set(null)
+    $sidebarPluginsOpen.set(true)
+    $sidebarNavMaxHeight.set(null)
     noteActiveTreeGroup(null)
   })
 
@@ -205,6 +209,30 @@ describe('ChatSidebar navigation activity', () => {
     expect(screen.getByRole('button', { name: 'Reports' })).toBeTruthy()
 
     act(() => dispose())
+    expect(screen.getByRole('button', { name: 'Kanban' })).toBeTruthy()
+  })
+
+  // A plugin-heavy nav must be collapsible without taking the built-in rows
+  // (above all "New session") with it.
+  it('collapses only the plugin rows under the Plugins caption', () => {
+    const { container } = renderSidebar('/capabilities', 'capabilities')
+
+    expect(container.querySelector('[data-tour="sidebar-nav-new-session"]')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Capabilities' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Kanban' })).toBeTruthy()
+
+    const toggle = screen.getByRole('button', { name: 'Plugins' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('button', { name: 'Kanban' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Reports' })).toBeNull()
+    // Built-ins are outside the collapse.
+    expect(container.querySelector('[data-tour="sidebar-nav-new-session"]')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Capabilities' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Plugins' }))
     expect(screen.getByRole('button', { name: 'Kanban' })).toBeTruthy()
   })
 })

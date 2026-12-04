@@ -45,8 +45,10 @@ import {
   $sidebarFiltersActive,
   $sidebarGrouping,
   $sidebarMessagingOpenIds,
+  $sidebarNavMaxHeight,
   $sidebarOrdering,
   $sidebarPinsOpen,
+  $sidebarPluginsOpen,
   $sidebarPrDataWanted,
   $sidebarPrFilter,
   $sidebarProfileFilter,
@@ -66,6 +68,7 @@ import {
   setPinnedSessionOrder,
   setSidebarCronOpen,
   setSidebarPinsOpen,
+  setSidebarPluginsOpen,
   setSidebarProjectOrderIds,
   setSidebarRecentsOpen,
   setSidebarSessionOrderIds,
@@ -144,7 +147,7 @@ import { type AppView, SIDEBAR_NAV_AREA, type SidebarNavContribution } from '../
 import type { SidebarNavItem } from '../../types'
 import { type NewSessionSplitHandler, startNewSessionDrag } from '../new-session-drag'
 
-import { SidebarSectionAddButton } from './chrome'
+import { SidebarDateDivider, SidebarSectionAddButton } from './chrome'
 import { SidebarCronJobsSection } from './cron-jobs-section'
 import { SidebarFilterMenu } from './filter-menu'
 import { buildGatewaySessionGroups, scopeGatewaySessionGroups, useGatewaySessionGroups } from './gateway-group-model'
@@ -203,6 +206,12 @@ const NON_SESSION_LOAD_STEP = 10
 // the grouped view. Long enough that the flat list — the thing actually on
 // screen — has the connection to itself first.
 const PROJECT_TREE_WARM_MS = 2_000
+
+// The nav block's height-cap bounds, in px — the divider's drag range. The
+// minimum clears the titlebar plus a couple of rows; the maximum keeps the
+// session list from being squeezed to nothing on a short window.
+const SIDEBAR_NAV_MIN_HEIGHT = 96
+const SIDEBAR_NAV_MAX_HEIGHT = 520
 
 // Two modes via the `compact` height variant (styles.css):
 //   tall    → each section is shrink-0, capped, its own scroller; Sessions is flex-1.
@@ -367,6 +376,25 @@ export function ChatSidebar({
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
 
   const navItems = useSidebarNavItems(contributedNav, interfaceMode, navPrefs)
+
+  // Split AFTER the prefs merge: a plugin's own `order` preference stays
+  // meaningful inside the plugin group, and `hide` still drops a row from
+  // either side. Built-in rows always render; only contributed rows sit under
+  // the collapsible "Plugins" caption.
+  const pluginNavIds = useMemo(() => new Set(contributedNav.map(item => item.id)), [contributedNav])
+
+  const builtInNavItems = useMemo(
+    () => navItems.filter(item => !pluginNavIds.has(item.id)),
+    [navItems, pluginNavIds]
+  )
+
+  const pluginNavItems = useMemo(
+    () => navItems.filter(item => pluginNavIds.has(item.id)),
+    [navItems, pluginNavIds]
+  )
+
+  const pluginsOpen = useStore($sidebarPluginsOpen)
+  const navMaxHeight = useStore($sidebarNavMaxHeight)
 
   const panesFlipped = useStore($panesFlipped)
   const grouping = useStore($sidebarGrouping)
@@ -1462,6 +1490,191 @@ export function ChatSidebar({
       })
     )
 
+  const renderNavRow = (item: SidebarNavItem) => {
+
+    const isInteractive = Boolean(item.action) || Boolean(item.route)
+
+    const active = navItemActive(item, currentView, pathname)
+
+    const isNewSession = item.id === 'new-session'
+
+    const button = (
+      <SidebarMenuButton
+        aria-disabled={!isInteractive}
+        className={cn(
+          // no-drag: these rows sit directly under the titlebar's
+          // [-webkit-app-region:drag] strips (app-shell.tsx), with only
+          // 6px of clearance. Drag regions win hit-testing over DOM
+          // (pointer-events can't override), and on Linux/WSLg the
+          // resolved region has been observed to swallow clicks on the
+          // top rows. Same carve-out as USER_BUBBLE_BASE_CLASS in
+          // thread.tsx.
+          'flex h-7 w-full justify-start gap-2 rounded-md border border-transparent px-2 text-left text-[0.8125rem] font-medium text-(--ui-text-secondary) transition-colors duration-100 ease-out [-webkit-app-region:no-drag] hover:bg-(--ui-control-hover-background) hover:text-foreground hover:transition-none',
+          active &&
+            'border-(--ui-stroke-tertiary) bg-(--ui-control-active-background) text-foreground shadow-none hover:border-(--ui-stroke-tertiary)!',
+          !isInteractive &&
+            'cursor-default hover:border-transparent hover:bg-transparent hover:text-inherit'
+        )}
+        // A tip anchored to the label points at the end of the
+        // word; the row is what it's actually about.
+        data-tip-region=""
+        onClick={() => {
+          // A plain new session lands in whatever profile the live
+          // gateway is on (= the active switcher context). null →
+          // no swap. The switcher header is the single place to
+          // change which profile that is.
+          if (isNewSession) {
+            $newChatProfile.set(null)
+          }
+
+          if (item.keybindActionId) {
+            recordAction(item.keybindActionId, 'click')
+          }
+
+          onNavigate(item)
+        }}
+        onPointerDown={event => {
+          // The "New session" row is a drag source too: drag it onto
+          // a chat zone's tab strip / edge / center to create the
+          // session exactly there (stack / split). The pointer drag
+          // session owns the gesture — a sub-threshold release falls
+          // through to the onClick above (ordinary new session), and
+          // an engaged drag suppresses that click so it never
+          // double-creates. The create callback sets $newChatProfile
+          // itself (the suppressed click can't), so a dragged new
+          // session lands in the same profile a click would.
+          if (!isNewSession) {
+            return
+          }
+
+          startNewSessionDrag(placement => {
+            $newChatProfile.set(null)
+            onNewSessionSplit(placement.dir, { anchor: placement.anchor, before: placement.before })
+          }, event)
+        }}
+        tooltip={
+          item.keybindActionId
+            ? {
+                children: (
+                  <TipKeybindLabel actionId={item.keybindActionId} text={s.nav[item.id] ?? item.label} />
+                )
+              }
+            : (s.nav[item.id] ?? item.label)
+        }
+        type="button"
+      >
+        <item.icon className="size-4 shrink-0 text-[color-mix(in_srgb,currentColor_72%,transparent)]" />
+        {/* Shrink-to-fit, not flex-1: the label carries the row's
+            `data-tour` handle, and anything anchored to it should
+            land at the end of the WORD, not out at the sidebar's
+            edge. Still truncates — `min-w-0` lets it shrink past
+            its content when the rail is narrow — and the trailing
+            chip's `ml-auto` was already doing the pushing that
+            `flex-1` looked like it was for.
+            Its own `sidebar-nav-` namespace: the overlay nav owns
+            `nav-<id>`, and both are on screen with Settings open. */}
+        <span className="min-w-0 truncate" data-tip-arrow-only="" data-tour={`sidebar-nav-${item.id}`}>
+          {s.nav[item.id] ?? item.label}
+        </span>
+        <NavItemTrailing item={item} />
+        {isNewSession && (
+          <KbdGroup
+            className={cn('ml-auto opacity-55', newSessionKbdFlash && 'opacity-100!')}
+            keys={newSessionKbd}
+            size="sm"
+          />
+        )}
+      </SidebarMenuButton>
+    )
+
+    // New session + route-backed pages can open in a split —
+    // right-click for the directional "Open in split" submenu.
+    return (
+      <SidebarMenuItem key={item.id}>
+        {isNewSession || item.route ? (
+          <ContextMenu>
+            <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
+            <ContextMenuContent aria-label={s.nav[item.id] ?? item.label}>
+              <SplitSubmenu
+                kit={CONTEXT_SPLIT_KIT}
+                label={s.row.openInSplit}
+                onSplit={dir => {
+                  if (isNewSession) {
+                    onNewSessionSplit(dir)
+                  } else if (item.route) {
+                    openRouteTile(item.route, dir)
+                  }
+                }}
+              />
+            </ContextMenuContent>
+          </ContextMenu>
+        ) : (
+          button
+        )}
+      </SidebarMenuItem>
+    )
+  }
+
+  // The nav block's height cap. null = natural height (no cap, no scroller);
+  // dragging the divider writes a px value so the session list below gets the
+  // difference. Double-clicking the divider restores the natural height.
+  const navBlockRef = useRef<HTMLDivElement>(null)
+  const [navResize, setNavResize] = useState<{ height: number; y: number } | null>(null)
+
+  const clampNavHeight = (value: number) =>
+    Math.min(SIDEBAR_NAV_MAX_HEIGHT, Math.max(SIDEBAR_NAV_MIN_HEIGHT, Math.round(value)))
+
+  useEffect(() => {
+    if (!navResize) {
+      return
+    }
+
+    const onMove = (event: PointerEvent) => {
+      $sidebarNavMaxHeight.set(clampNavHeight(navResize.height + event.clientY - navResize.y))
+    }
+
+    const onStop = () => setNavResize(null)
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onStop)
+    window.addEventListener('pointercancel', onStop)
+
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onStop)
+      window.removeEventListener('pointercancel', onStop)
+    }
+  }, [navResize])
+
+  const onNavResizePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    const block = navBlockRef.current
+
+    if (!block || event.button !== 0) {
+      return
+    }
+
+    event.preventDefault()
+    setNavResize({ height: block.getBoundingClientRect().height, y: event.clientY })
+  }
+
+  const onNavResizeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 48 : 16
+
+    const current =
+      navMaxHeight ?? navBlockRef.current?.getBoundingClientRect().height ?? SIDEBAR_NAV_MIN_HEIGHT
+
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault()
+      $sidebarNavMaxHeight.set(clampNavHeight(current + (event.key === 'ArrowUp' ? -step : step)))
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      $sidebarNavMaxHeight.set(SIDEBAR_NAV_MIN_HEIGHT)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      $sidebarNavMaxHeight.set(SIDEBAR_NAV_MAX_HEIGHT)
+    }
+  }
+
   return (
     <Sidebar
       className={cn(
@@ -1477,135 +1690,63 @@ export function ChatSidebar({
       data-tour="sessions-sidebar"
     >
       <SidebarContent className="gap-0 overflow-hidden bg-transparent px-2.5">
-        <SidebarGroup className="shrink-0 p-0 pb-2 pt-[calc(var(--titlebar-height)+0.375rem)]">
+        <SidebarGroup
+          className={cn(
+            'shrink-0 p-0 pb-2 pt-[calc(var(--titlebar-height)+0.375rem)]',
+            // Capped by the divider: the block gets its own scroller so the
+            // session list below keeps whatever height is left over.
+            navMaxHeight != null && SCROLL_Y
+          )}
+          ref={navBlockRef}
+          style={{ maxHeight: navMaxHeight ?? undefined }}
+        >
           <SidebarGroupContent>
             <SidebarMenu className="gap-px">
-              {navItems.map(item => {
-                const isInteractive = Boolean(item.action) || Boolean(item.route)
-
-                const active = navItemActive(item, currentView, pathname)
-
-                const isNewSession = item.id === 'new-session'
-
-                const button = (
-                  <SidebarMenuButton
-                    aria-disabled={!isInteractive}
-                    className={cn(
-                      // no-drag: these rows sit directly under the titlebar's
-                      // [-webkit-app-region:drag] strips (app-shell.tsx), with only
-                      // 6px of clearance. Drag regions win hit-testing over DOM
-                      // (pointer-events can't override), and on Linux/WSLg the
-                      // resolved region has been observed to swallow clicks on the
-                      // top rows. Same carve-out as USER_BUBBLE_BASE_CLASS in
-                      // thread.tsx.
-                      'flex h-7 w-full justify-start gap-2 rounded-md border border-transparent px-2 text-left text-[0.8125rem] font-medium text-(--ui-text-secondary) transition-colors duration-100 ease-out [-webkit-app-region:no-drag] hover:bg-(--ui-control-hover-background) hover:text-foreground hover:transition-none',
-                      active &&
-                        'border-(--ui-stroke-tertiary) bg-(--ui-control-active-background) text-foreground shadow-none hover:border-(--ui-stroke-tertiary)!',
-                      !isInteractive &&
-                        'cursor-default hover:border-transparent hover:bg-transparent hover:text-inherit'
-                    )}
-                    // A tip anchored to the label points at the end of the
-                    // word; the row is what it's actually about.
-                    data-tip-region=""
-                    onClick={() => {
-                      // A plain new session lands in whatever profile the live
-                      // gateway is on (= the active switcher context). null →
-                      // no swap. The switcher header is the single place to
-                      // change which profile that is.
-                      if (isNewSession) {
-                        $newChatProfile.set(null)
-                      }
-
-                      if (item.keybindActionId) {
-                        recordAction(item.keybindActionId, 'click')
-                      }
-
-                      onNavigate(item)
-                    }}
-                    onPointerDown={event => {
-                      // The "New session" row is a drag source too: drag it onto
-                      // a chat zone's tab strip / edge / center to create the
-                      // session exactly there (stack / split). The pointer drag
-                      // session owns the gesture — a sub-threshold release falls
-                      // through to the onClick above (ordinary new session), and
-                      // an engaged drag suppresses that click so it never
-                      // double-creates. The create callback sets $newChatProfile
-                      // itself (the suppressed click can't), so a dragged new
-                      // session lands in the same profile a click would.
-                      if (!isNewSession) {
-                        return
-                      }
-
-                      startNewSessionDrag(placement => {
-                        $newChatProfile.set(null)
-                        onNewSessionSplit(placement.dir, { anchor: placement.anchor, before: placement.before })
-                      }, event)
-                    }}
-                    tooltip={
-                      item.keybindActionId
-                        ? {
-                            children: (
-                              <TipKeybindLabel actionId={item.keybindActionId} text={s.nav[item.id] ?? item.label} />
-                            )
-                          }
-                        : (s.nav[item.id] ?? item.label)
-                    }
-                    type="button"
-                  >
-                    <item.icon className="size-4 shrink-0 text-[color-mix(in_srgb,currentColor_72%,transparent)]" />
-                    {/* Shrink-to-fit, not flex-1: the label carries the row's
-                        `data-tour` handle, and anything anchored to it should
-                        land at the end of the WORD, not out at the sidebar's
-                        edge. Still truncates — `min-w-0` lets it shrink past
-                        its content when the rail is narrow — and the trailing
-                        chip's `ml-auto` was already doing the pushing that
-                        `flex-1` looked like it was for.
-                        Its own `sidebar-nav-` namespace: the overlay nav owns
-                        `nav-<id>`, and both are on screen with Settings open. */}
-                    <span className="min-w-0 truncate" data-tip-arrow-only="" data-tour={`sidebar-nav-${item.id}`}>
-                      {s.nav[item.id] ?? item.label}
-                    </span>
-                    <NavItemTrailing item={item} />
-                    {isNewSession && (
-                      <KbdGroup
-                        className={cn('ml-auto opacity-55', newSessionKbdFlash && 'opacity-100!')}
-                        keys={newSessionKbd}
-                        size="sm"
-                      />
-                    )}
-                  </SidebarMenuButton>
-                )
-
-                // New session + route-backed pages can open in a split —
-                // right-click for the directional "Open in split" submenu.
-                return (
-                  <SidebarMenuItem key={item.id}>
-                    {isNewSession || item.route ? (
-                      <ContextMenu>
-                        <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
-                        <ContextMenuContent aria-label={s.nav[item.id] ?? item.label}>
-                          <SplitSubmenu
-                            kit={CONTEXT_SPLIT_KIT}
-                            label={s.row.openInSplit}
-                            onSplit={dir => {
-                              if (isNewSession) {
-                                onNewSessionSplit(dir)
-                              } else if (item.route) {
-                                openRouteTile(item.route, dir)
-                              }
-                            }}
-                          />
-                        </ContextMenuContent>
-                      </ContextMenu>
-                    ) : (
-                      button
-                    )}
-                  </SidebarMenuItem>
-                )
-              })}
+              {builtInNavItems.map(renderNavRow)}
             </SidebarMenu>
+
+            {pluginNavItems.length > 0 && (
+              <>
+                <SidebarDateDivider
+                  className="mt-1"
+                  label={s.nav.plugins}
+                  toggle={{
+                    ariaLabel: s.nav.plugins,
+                    open: pluginsOpen,
+                    onToggle: () => setSidebarPluginsOpen(!pluginsOpen)
+                  }}
+                />
+                {pluginsOpen && (
+                  <SidebarMenu className="gap-px">{pluginNavItems.map(renderNavRow)}</SidebarMenu>
+                )}
+              </>
+            )}
           </SidebarGroupContent>
         </SidebarGroup>
+
+        {/* Divisor dinâmico: arraste para trocar altura entre a navegação e a
+            lista de sessões (duplo clique restaura a altura natural). */}
+        <div
+          aria-label={s.navResizeAria}
+          aria-orientation="vertical"
+          aria-valuemax={SIDEBAR_NAV_MAX_HEIGHT}
+          aria-valuemin={SIDEBAR_NAV_MIN_HEIGHT}
+          aria-valuenow={navMaxHeight ?? undefined}
+          className="flex h-2 shrink-0 cursor-row-resize touch-none items-center justify-center [-webkit-app-region:no-drag]"
+          data-tour="sidebar-nav-resize"
+          onDoubleClick={() => $sidebarNavMaxHeight.set(null)}
+          onKeyDown={onNavResizeKeyDown}
+          onPointerDown={onNavResizePointerDown}
+          role="separator"
+          tabIndex={0}
+        >
+          <span
+            className={cn(
+              'h-0.5 w-8 rounded-full bg-(--ui-stroke-tertiary) transition-colors',
+              navResize ? 'bg-(--ui-accent)' : 'hover:bg-(--ui-text-tertiary)'
+            )}
+          />
+        </div>
 
         <SidebarStorageCorruptNotice />
 

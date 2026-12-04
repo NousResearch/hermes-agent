@@ -2078,7 +2078,7 @@ class TestEnvAssignmentValueBoundary:
         # on its own. A value cut at the quote character leaked its tail here.
         text = f"DB_PASSWORD={value} see https://api.example.com/docs"
         result = redact_sensitive_text(text)
-        assert result == f"DB_PASSWORD=*** see https://api.example.com/docs"
+        assert result == "DB_PASSWORD=*** see https://api.example.com/docs"
 
     @pytest.mark.parametrize("value", [
         "p@ss'w0rd!",

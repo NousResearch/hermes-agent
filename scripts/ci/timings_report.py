@@ -184,6 +184,10 @@ def _job_log_once(job_id: int, repo: str, token: str) -> str:
         return response.read().decode("utf-8-sig", errors="replace")
 
 
+def _job_cache_entries(job_id: int, steps: list[dict], repo: str, token: str) -> list[dict]:
+    return parse_cache_log(_job_log(job_id, repo, token), steps)
+
+
 def _collect_cache_data(jobs: list[dict], repo: str, token: str) -> dict:
     wanted: dict[int, dict] = {}
     for job in jobs:
@@ -192,13 +196,17 @@ def _collect_cache_data(jobs: list[dict], repo: str, token: str) -> dict:
             wanted[job_id] = job
     # The report runs inside the required gate job, so its wall time holds the merge check open.
     # Downloading ~20 logs one after another was most of it (~10 s); they are independent.
+    # Each worker parses its own log, so only the small parsed entries outlive a download.
     with ThreadPoolExecutor(max_workers=_LOG_FETCH_WORKERS) as pool:
-        logs = {job_id: pool.submit(_job_log, job_id, repo, token) for job_id in wanted}
+        parsed_logs = {
+            job_id: pool.submit(_job_cache_entries, job_id, job["steps"], repo, token)
+            for job_id, job in wanted.items()
+        }
     entries, unavailable = [], []
     for job_id, job in wanted.items():
         name = " / ".join(part for part in (job["workflow_name"], job["name"]) if part)
         try:
-            parsed = parse_cache_log(logs[job_id].result(), job["steps"])
+            parsed = parsed_logs[job_id].result()
         except OSError as error:
             print(f"Cache data unavailable for {name}: {error}", file=sys.stderr)
             unavailable.append(name)

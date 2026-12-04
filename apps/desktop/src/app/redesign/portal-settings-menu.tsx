@@ -19,6 +19,7 @@ import { SETTINGS_ROUTE } from '../routes'
 import { REDESIGN_SETTINGS_SECTIONS, redesignSettingsLabels } from '../settings/redesign-navigation'
 import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 
+import { $widthClass } from './breakpoints'
 import { useRailMenuCollisionPadding } from './portal-status-menu'
 
 interface PortalSettingsMenuProps {
@@ -36,7 +37,9 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
   const { locale, t } = useI18n()
   const navigate = useNavigate()
   const { pathname, search } = useLocation()
-  const collapsed = globalNavProgress(useStore($globalNavEffectiveWidth)) === 0
+  const width = useStore($globalNavEffectiveWidth)
+  const compact = useStore($widthClass) === 'compact'
+  const collapsed = globalNavProgress(width) === 0 || compact
   const open = useStore($globalSettingsMenuOpen)
   const activeConnectionId = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)

@@ -552,7 +552,8 @@ function useGlobalNavResize() {
         return
       }
 
-      const finalWidth = clampGlobalNavDragWidth($globalNavDragWidth.get() ?? drag.startWidth)
+      // Already rubber-banded once in onMove: releasing hands the painted width straight to the snap.
+      const finalWidth = $globalNavDragWidth.get() ?? drag.startWidth
       detach()
       // Hide the blue line and its hint until the pointer leaves and comes back.
       setSuppressHover(true)
@@ -897,7 +898,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
           </span>
         </>
       )}
-      <Tip disabled={suppressHover} label={resizeHint} placement="left-rail">
+      <Tip disabled={suppressHover || dragging} label={resizeHint} placement="left-rail">
         <div
           aria-controls={navId}
           aria-label={collapsed ? 'Expand sidebar' : 'Resize or collapse sidebar'}

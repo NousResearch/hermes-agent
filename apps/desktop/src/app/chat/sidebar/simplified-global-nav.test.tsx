@@ -356,6 +356,52 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     expect(nav.style.width).toBe('240px')
   })
 
+  it('applies the rubber band once: 280px paints 250px and an endless over-drag asymptotes at 256px', () => {
+    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    mount('/')
+    const nav = screen.getByRole('navigation')
+
+    startDrag(200)
+    moveTo(280)
+    expect(Number.parseFloat(nav.style.width)).toBe(250)
+    expect($globalNavDragWidth.get()).toBeGreaterThan(240)
+    expect($globalNavDragWidth.get()).toBeLessThan(256)
+    // Release hands the already rubber-banded width to the snap: no second fold on the way out.
+    fireEvent.pointerUp(window)
+    expect(nav.style.width).toBe('240px')
+
+    startDrag(200)
+    moveTo(10_000)
+    expect(Number.parseFloat(nav.style.width)).toBe(256)
+    fireEvent.pointerUp(window)
+  })
+
+  it('never raises the resize hint while a drag is in progress', async () => {
+    mount('/')
+    startDrag()
+    moveTo(180)
+    expect(screen.getByRole('navigation').getAttribute('data-dragging')).toBe('true')
+
+    fireEvent.pointerMove(resizeHandle(), { pointerType: 'mouse' })
+    const { promise, resolve } = Promise.withResolvers<void>()
+    setTimeout(resolve, 120)
+    await promise
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    fireEvent.pointerUp(window)
+  })
+
+  it('offers the Settings tooltip when compact collapses the rail', async () => {
+    $widthClass.set('compact')
+    mount('/')
+    const settings = screen.getByRole('button', { name: en.commandCenter.settings })
+
+    fireEvent.pointerMove(settings, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toContain(en.commandCenter.settings)
+
+    act(() => $widthClass.set('wide'))
+  })
+
   it.each([
     ['pointerup', () => fireEvent.pointerUp(window)],
     ['pointercancel', () => fireEvent.pointerCancel(window)],

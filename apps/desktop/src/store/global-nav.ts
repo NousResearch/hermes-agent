@@ -90,8 +90,15 @@ export const $globalNavDragWidth = atom<null | number>(null)
 export const $globalNavEffectiveWidth = computed(
   [$globalNavWidth, $globalNavCollapsed, $globalNavDragWidth],
   (width, collapsed, dragWidth) => {
+    // A drag width is already rubber-banded once in onMove: only bound it linearly here so the
+    // under-drag snap and the over-drag asymptote both survive the round trip to the painted width.
     if (dragWidth !== null) {
-      return Math.round(clampGlobalNavDragWidth(dragWidth))
+      return Math.round(
+        Math.min(
+          GLOBAL_NAV_MAX_WIDTH + GLOBAL_NAV_RUBBER_MAX_PX,
+          Math.max(GLOBAL_NAV_COLLAPSED_WIDTH, dragWidth)
+        )
+      )
     }
 
     return collapsed ? GLOBAL_NAV_COLLAPSED_WIDTH : clampGlobalNavWidth(width)

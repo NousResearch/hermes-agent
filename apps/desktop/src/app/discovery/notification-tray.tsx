@@ -12,6 +12,7 @@ import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first
 import { $globalNavEffectiveWidth, globalNavProgress } from '@/store/global-nav'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
 
+import { $widthClass } from '../redesign/breakpoints'
 import { useRailMenuCollisionPadding } from '../redesign/portal-status-menu'
 import { NEW_CHAT_ROUTE } from '../routes'
 
@@ -34,7 +35,9 @@ export function NotificationBell() {
   const unseen = useStore(notificationTray.$unseen)
   const renameReopenable = useStore($renameSplashReopenable)
   const firstTimeReopenable = useStore($firstTimeSplashReopenable)
-  const collapsed = globalNavProgress(useStore($globalNavEffectiveWidth)) === 0
+  const width = useStore($globalNavEffectiveWidth)
+  const compact = useStore($widthClass) === 'compact'
+  const collapsed = globalNavProgress(width) === 0 || compact
   const [open, setOpen] = useState(false)
   const [newOnOpen, setNewOnOpen] = useState(NOTHING_UNSEEN)
   const collisionPadding = useRailMenuCollisionPadding()

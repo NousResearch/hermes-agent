@@ -104,3 +104,48 @@ it('anchors the rail alert dot to the icon box at every width (HADESK-326)', () 
     'background: var(--portal-surface-brand)'
   )
 })
+
+it('drives every rail dimension from the one progress value (HADESK-326)', () => {
+  // One row-gap rule: the progress interpolation, not a later token override.
+  const groupSelector = /\[data-slot='global-nav'\] \.portal-rail-group\s*\{/g
+  expect(SHELL.match(groupSelector)).toHaveLength(1)
+  expect(rule(SHELL, ":root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-group")).toContain(
+    'gap: calc(0.5rem - 0.375rem * var(--nav-p))'
+  )
+
+  // The 20px badge centre travels 40px → 28px without a late recentre.
+  const header = rule(SHELL, ":root[data-shell='portal'] .portal-nav-header")
+  expect(header).toContain('justify-content: flex-start')
+  expect(header).toContain('padding-inline-start: calc(1.125rem - 0.75rem * var(--nav-p))')
+  expect(rule(SHELL, ":root[data-shell='portal'] .portal-nav-brand")).toContain('flex: 1 1 0')
+
+  // All nav codicons scale with the glyph box instead of staying at 16px.
+  expect(
+    rule(
+      SHELL,
+      ":root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-icon .codicon[class*='codicon-']"
+    )
+  ).toContain('font-size: var(--nav-glyph-size)')
+
+  // Rest 500 → selected 600 is a real weight step.
+  expect(rule(SHELL, ":root[data-shell='portal'] .portal-nav-row")).toContain(
+    'font-weight: var(--portal-weight-regular)'
+  )
+  const selected = SHELL.match(/\.portal-nav-row:is\(\[aria-current='page'\][^}]*\{([^}]*)\}/)?.[1] ?? ''
+  expect(selected).toContain('font-weight: var(--portal-weight-semibold)')
+
+  // The collapsed rail keeps the stretched groups and the same foot inset: nothing jumps at p = 0.
+  const collapsedRail = rule(
+    SHELL,
+    ":root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='true'].portal-rail"
+  )
+
+  expect(collapsedRail).not.toContain('align-items: center')
+  expect(collapsedRail).not.toContain('padding:')
+
+  // One scrollbar gutter at every progress: no collapsed/expanded flip to shift plugin icons.
+  expect(rule(SHELL, ":root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins")).toContain(
+    'scrollbar-gutter: stable both-edges'
+  )
+  expect(SHELL).not.toContain("[data-collapsed='false'] .portal-rail-plugins")
+})

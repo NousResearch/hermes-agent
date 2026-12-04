@@ -720,9 +720,9 @@ def _warn_ignored_profile_channel_records() -> None:
     active_home = get_hermes_home()
     root_cfg_path = channel_config_path(active_home)
     profile_cfg_path = active_home / "config.yaml"
-    if profile_cfg_path.resolve() == root_cfg_path.resolve():
-        return  # the root itself, or a profile config linked to the root's: its records are the root's
-    try:
+    try:  # resolve() raises RuntimeError on a symlink loop before Python 3.13
+        if profile_cfg_path.resolve() == root_cfg_path.resolve():
+            return  # the root itself, or a profile config linked to the root's: its records are the root's
         profile_cfg = require_readable_config_before_write(profile_cfg_path)
     except (OSError, RuntimeError, ValueError):
         return

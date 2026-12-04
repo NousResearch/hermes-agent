@@ -1131,6 +1131,33 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   }
 }
 
+/* A Browser/preview tab is a PAGE tab: its × is that page's close control, so it stays visible
+   instead of waiting for hover (the pane's own toolbar carries a second close for a lone page).
+   Trailing instead of the hover lead-swap, and the label reserves its lane so nothing sits under it. */
+:root[data-shell='portal']
+  [data-zone-tabstrip]
+  [data-slot='pane-tab'][data-closeable][data-tree-tab^='preview-tile:']
+  [data-slot='pane-tab-close'] {
+  inset-inline: auto 0.375rem;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+:root[data-shell='portal']
+  [data-zone-tabstrip]
+  [data-slot='pane-tab'][data-closeable][data-tree-tab^='preview-tile:']
+  > .pane-tab-content {
+  padding-inline-end: 1.25rem;
+}
+
+:root[data-shell='portal']
+  [data-zone-tabstrip]
+  [data-slot='pane-tab'][data-closeable][data-tree-tab^='preview-tile:']:is(:hover, :focus-visible)
+  > .pane-tab-content
+  > span:first-child {
+  opacity: 1;
+}
+
 /* Chat tabs in Engineer mode: fixed-width 160px shrinking to ~100px, no chat icon, hover/focus × (Figma E3/N1). */
 :root[data-shell='portal'] [data-tree-group][data-zone-pane='workspace'] > [data-panel-header] [role='tab'] {
   flex: 0 1 11rem;

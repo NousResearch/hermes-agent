@@ -1,7 +1,7 @@
 import { randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
-import { dismissTreePane, isPaneVisible } from '@/components/pane-shell/tree/store'
+import { $narrowViewport, dismissTreePane, isPaneVisible, setTreeSideCollapsed } from '@/components/pane-shell/tree/store'
 import {
   capturePreviewAnnotateDestination,
   clearPreviewAnnotateDestination,
@@ -11,7 +11,7 @@ import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
 import { recordFeatureUse } from './desktop-metrics'
-import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from './layout'
+import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
@@ -27,6 +27,7 @@ import {
 import { normalizeProfileKey } from './profile'
 import { $activeSessionId } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
+import { $portalShell } from './shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow, openBrowserInNewWindow, windowBrowserTabId } from './windows'
 
 /**
@@ -1013,6 +1014,13 @@ export function openPreview(
   noteExplicitPreviewOpen(id)
   selectRightRailTab(id)
   $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+
+  // An explicit open is an intent to SEE the page: in the wide redesign the
+  // preview lands in the side panel beside Overview and Files, so bring that
+  // column back instead of leaving the new tab parked behind a collapsed side.
+  if ($portalShell.get() && !$narrowViewport.get()) {
+    setTreeSideCollapsed(fileBrowserSide(), false)
+  }
 }
 
 /** Signaled by every explicit `openPreview` so `preview-tile.tsx` can surface

@@ -129,6 +129,28 @@ function toolPanel(tree: LayoutNode): GroupNode | null {
 // Where the tools are one docked panel: the redesign on a wide window. Below wide they are sheets.
 const panelDocked = () => $portalShell.get() && !$narrowViewport.get()
 
+/** Where a preview docks in the redesign: the side panel's own tabs (fronted one first), else a
+ *  built-in tool standing in the tree, which the next gather turns into that panel. Null in
+ *  classic, below wide (where previews are sheets), or before a tree exists. */
+export function portalPreviewHostPane(): null | string {
+  if (!panelDocked()) {
+    return null
+  }
+
+  const tree = $layoutTree.get()
+
+  if (!tree) {
+    return null
+  }
+
+  const panel = toolPanel(tree)
+  const candidates = (panel ? [panel.active, ...panel.panes] : allPaneIds(tree)).filter(
+    (id): id is string => Boolean(id)
+  )
+
+  return candidates.find(id => BUILT_IN_TOOLS.includes(id)) ?? candidates.find(isTool) ?? null
+}
+
 /** True while `paneId` stands in the redesign's tool panel. The panel is the window's side even when
  *  a Browser tab in it makes the pane tree read its zone as a main surface (paneRootSide), so a
  *  side-bound closer hides the pane there instead of dismissing it. */

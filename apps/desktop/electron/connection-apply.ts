@@ -7,6 +7,15 @@ async function applyConnectionChange({
   stopPool,
   teardownPrimary,
   teardownSsh
+}: {
+  cancelAndWait: (scope: any) => Promise<void> | void
+  isPrimary: boolean
+  rehomePrimary?: (() => Promise<{ resumedFirstRunRemote?: boolean } | void> | void) | null
+  scope: any
+  sendApplied: () => void
+  stopPool: (scope: any) => void
+  teardownPrimary: () => Promise<void> | void
+  teardownSsh: (scope: any) => Promise<void> | void
 }) {
   await cancelAndWait(scope)
   await teardownSsh(scope)

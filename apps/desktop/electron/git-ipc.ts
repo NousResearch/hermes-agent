@@ -31,7 +31,7 @@ const loadRepoScan = () =>
 
 export interface GitIpcDeps {
   resolveGitBinary: () => string | null
-  resolveGhBinary: () => string
+  resolveGhBinary: () => string | null
 }
 
 export function registerGitIpc({ resolveGitBinary, resolveGhBinary }: GitIpcDeps) {

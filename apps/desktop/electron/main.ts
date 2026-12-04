@@ -268,7 +268,7 @@ import {
   performFindAfterIndexingStarted,
   stopFind
 } from './find-in-page'
-import { createFirstRunSetupGate } from './first-run-setup-gate'
+import { createFirstRunSetupGate, type LocalSetupKind } from './first-run-setup-gate'
 import { registerFsIpc } from './fs-ipc'
 import { directoryExists, fileExists, isGitCheckout } from './fs-probes'
 import { createDesktopGatewayConnectionsStore } from './gateway-connections-store'
@@ -303,7 +303,7 @@ import {
   dataUrlReadMaxBytesFromMb,
   DEFAULT_FETCH_TIMEOUT_MS,
   enableBasicPasswordStoreEncryption,
-  encryptDesktopSecret as encryptDesktopSecretStrict,
+  encryptDesktopSecret as encryptDesktopSecretStrict, errorCode, errorMessage,
   homeRelativeAttachmentCandidates,
   isMissingFileError,
   missingFileResult,
@@ -1139,7 +1139,7 @@ if (IS_WINDOWS || process.platform === 'linux') {
       relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
       void exitAfterBackendShutdown(0)
     } catch (error) {
-      console.error(`[hermes] --no-sandbox relaunch failed: ${error?.message || error}`)
+      console.error(`[hermes] --no-sandbox relaunch failed: ${errorMessage(error)}`)
     }
   }
 
@@ -1191,7 +1191,7 @@ if (IS_WINDOWS || process.platform === 'linux') {
         relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
         void exitAfterBackendShutdown(0)
       } catch (error) {
-        console.error(`[hermes] --no-sandbox relaunch failed: ${error?.message || error}`)
+        console.error(`[hermes] --no-sandbox relaunch failed: ${errorMessage(error)}`)
       }
 
       return
@@ -1218,7 +1218,7 @@ if (IS_WINDOWS || process.platform === 'linux') {
         relaunchApp(relauncher, { args: buildDisableGpuRelaunchArgs(process.argv.slice(1)) })
         void exitAfterBackendShutdown(0)
       } catch (error) {
-        console.error(`[hermes] --disable-gpu relaunch failed: ${error?.message || error}`)
+        console.error(`[hermes] --disable-gpu relaunch failed: ${errorMessage(error)}`)
       }
     }
   })
@@ -1436,7 +1436,7 @@ const APP_ICON_PATHS = appIconCandidates({
   unpackedPathFor
 })
 
-let rendererTitleBarTheme = null
+interface TitleBarThemeState { background?: string | null; foreground?: string | null; mode?: string | null }; let rendererTitleBarTheme: TitleBarThemeState | null = null
 
 // Force the NATIVE window appearance (vibrancy material, titlebar, the
 // pre-first-paint window background) to follow the APP theme instead of the
@@ -1469,7 +1469,7 @@ function writePersistedThemeSource(mode) {
     fs.mkdirSync(path.dirname(NATIVE_THEME_CONFIG_PATH), { recursive: true })
     fs.writeFileSync(NATIVE_THEME_CONFIG_PATH, JSON.stringify({ themeSource: mode }, null, 2), 'utf8')
   } catch (error) {
-    rememberLog(`[theme] write native theme failed: ${error.message}`)
+    rememberLog(`[theme] write native theme failed: ${errorMessage(error)}`)
   }
 }
 
@@ -1504,7 +1504,7 @@ function writePersistedTranslucency(state) {
     fs.mkdirSync(path.dirname(TRANSLUCENCY_CONFIG_PATH), { recursive: true })
     fs.writeFileSync(TRANSLUCENCY_CONFIG_PATH, JSON.stringify(state, null, 2), 'utf8')
   } catch (error) {
-    rememberLog(`[translucency] write failed: ${error.message}`)
+    rememberLog(`[translucency] write failed: ${errorMessage(error)}`)
   }
 }
 
@@ -1580,7 +1580,7 @@ function applyWindowTranslucency(win, changed = { backing: true, material: true,
       applyWindowOpacity(win)
     }
   } catch (error) {
-    rememberLog(`[translucency] apply failed: ${error.message}`)
+    rememberLog(`[translucency] apply failed: ${errorMessage(error)}`)
   }
 }
 
@@ -1872,7 +1872,7 @@ function registerMediaProtocol(): void {
   protocol.handle(MEDIA_PROTOCOL, handler)
 }
 
-let mainWindow = null
+let mainWindow: BrowserWindow | null = null
 const backendConnectionState = createBackendConnectionState<ReturnType<typeof spawn>, any>()
 
 const localBackendLifecycle = createLocalBackendLifecycle<ChildProcess>({
@@ -1923,9 +1923,9 @@ let macGuardResult: MacApplicationsGuardResult | null = null
 // rememberLog() state. Declared before any top-level caller that logs during
 // module evaluation; declaring these later crashed launch with `undefined.push`
 // in the packaged build (esbuild lowers the TDZ to undefined instead of throwing).
-const hermesLog = []
+const hermesLog: string[] = []
 let desktopLogBuffer = ''
-let desktopLogFlushTimer = null
+let desktopLogFlushTimer: ReturnType<typeof setTimeout> | null = null
 let desktopLogFlushPromise = Promise.resolve()
 
 // Land a spawn failure in desktop.log.
@@ -1935,7 +1935,7 @@ function logPoolSpawnFailure(label: string, error: unknown): void {
   )
 }
 
-let backendOrphanReapPromise = null
+let backendOrphanReapPromise: Promise<unknown> | null = null
 // Auto-reload budget for renderer crashes, shared by EVERY window (primary,
 // secondary session, instance) so a crash loop anywhere is suppressed after
 // the same budget instead of reloading per-window forever. A deterministic
@@ -1950,20 +1950,20 @@ const rendererReloadTimesRef: { current: number[] } = { current: [] }
 // ensureGatewayOpen retrying after the WS won't open) return the same error
 // instead of re-running install.ps1 in a hot loop. Cleared explicitly by
 // the renderer's "Reload and retry" path or by quitting the app.
-let bootstrapFailure = null
+let bootstrapFailure: (Error & { logPath?: string | null }) | null = null
 // Latched non-bootstrap backend spawn failure — stops getConnection() from
 // respawning hermes serve backend children in a tight loop while boot is broken.
-let backendStartFailure = null
+let backendStartFailure: Error | null = null
 // Latched CONFIRMED remote reauth failure. Remote failures deliberately do not
 // latch via backendStartFailure (they're usually transient and must stay
 // retryable), but a rejected session cannot self-heal — and the non-latching
 // path actively breaks recovery: each retry re-emits running:true and hides
 // the boot-failure overlay, so the "Sign in" button flickers away before it
 // can be clicked. Cleared on every recovery path and on a confirmed sign-in.
-let remoteReauthFailure = null
+let remoteReauthFailure: Error | null = null
 // Active first-launch install, so the renderer's Cancel button (and app quit)
 // can abort the in-flight install.sh/ps1 instead of leaving it running.
-let bootstrapAbortController = null
+let bootstrapAbortController: AbortController | null = null
 // Explicit "the user asked for a repair" flag. Repair used to signal intent by
 // deleting the bootstrap marker, which stranded healthy installs whose only
 // problem was a transient backend error (#72166). Intent now lives here, so
@@ -1978,8 +1978,9 @@ let bootstrapRepairRequested = false
 // looping the user through a destructive venv reinstall.
 let bootstrapRepairAttempt = 0
 const MAX_BOOTSTRAP_REPAIR_SOFT_ATTEMPTS = 3
-let connectionConfigCache = null
-let connectionConfigCacheMtime = null
+type DesktopConnectionConfigCache = { mode: string; remote: any; profiles: ReturnType<typeof sanitizeConnectionProfiles>; ssh?: any }
+let connectionConfigCache: DesktopConnectionConfigCache | null = null
+let connectionConfigCacheMtime: number | null = null
 
 const gatewayConnectionsStore = createDesktopGatewayConnectionsStore({
   root: uiPreferencesRoot(HERMES_HOME),
@@ -2401,7 +2402,7 @@ function ensureWslWindowsFonts() {
     cache.on('error', () => undefined)
     cache.unref()
   } catch (error) {
-    rememberLog(`[fonts] WSL font setup skipped: ${error.message}`)
+    rememberLog(`[fonts] WSL font setup skipped: ${errorMessage(error)}`)
   }
 }
 
@@ -2454,7 +2455,9 @@ function broadcastBootProgress() {
 // just the last few lines.
 const BOOTSTRAP_LOG_RING_MAX = 500
 
-let bootstrapState = {
+interface BootstrapStageEntry { state: string; json: object | null; durationMs: number | null; error: string | null }
+interface BootstrapRuntimeState { active: boolean; manifest: object | null; stages: Record<string, BootstrapStageEntry>; error: string | null; log: object[]; startedAt: number | null; completedAt: number | null; setupChoice: object | null; unsupportedPlatform: object | null }
+let bootstrapState: BootstrapRuntimeState = {
   active: false,
   manifest: null,
   stages: {},
@@ -2466,7 +2469,7 @@ let bootstrapState = {
   unsupportedPlatform: null
 }
 
-let firstRunSetupGate = null
+let firstRunSetupGate: ReturnType<typeof createFirstRunSetupGate> | null = null
 
 function broadcastBootstrapEvent(ev) {
   if (ev.type === 'manifest') {
@@ -3158,7 +3161,7 @@ function getVenvPython(venvRoot) {
 // "Couldn't check for updates". PortableGit first, then UGit's bundled copy
 // (see ./git-binary-candidates), then standard Git-for-Windows locations,
 // then PATH. Cached after first probe.
-let _gitBinaryCache = null
+let _gitBinaryCache: string | null = null
 
 // A binary can exist on disk and still be unlaunchable — on macOS an
 // Intel-only build ahead on PATH (e.g. a pre-Rosetta-removal Homebrew)
@@ -3185,7 +3188,7 @@ function findPathCandidates(command) {
     .split(path.delimiter)
     .filter(Boolean)
 
-  const candidates = []
+  const candidates: string[] = []
 
   for (const entry of pathEntries) {
     const candidate = path.join(entry, command)
@@ -3239,14 +3242,14 @@ function resolveGitBinary(): string | null {
 // that omits Homebrew (/opt/homebrew/bin, /usr/local/bin) where `gh` usually
 // lives, so a bare spawn('gh') ENOENTs even though `gh` works in the user's
 // terminal. Check the common install locations first, then PATH. Cached.
-let _ghBinaryCache = null
+let _ghBinaryCache: string | null = null
 
 function resolveGhBinary() {
   if (_ghBinaryCache) {
     return _ghBinaryCache
   }
 
-  const candidates = []
+  const candidates: string[] = []
 
   if (IS_WINDOWS) {
     candidates.push(path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'GitHub CLI', 'gh.exe'))
@@ -3338,7 +3341,7 @@ function persistWindowState() {
       )
     )
   } catch (err) {
-    rememberLog(`[window-state] persist failed: ${err?.message || err}`)
+    rememberLog(`[window-state] persist failed: ${errorMessage(err)}`)
   }
 }
 
@@ -3368,7 +3371,7 @@ function writeZoomState(zoomLevel) {
     fs.mkdirSync(path.dirname(DESKTOP_ZOOM_STATE_PATH), { recursive: true })
     writeFileAtomic(DESKTOP_ZOOM_STATE_PATH, JSON.stringify({ zoomLevel }, null, 2))
   } catch (error) {
-    rememberLog(`[zoom] json persist failed: ${error?.message || error}`)
+    rememberLog(`[zoom] json persist failed: ${errorMessage(error)}`)
   }
 }
 
@@ -3380,7 +3383,7 @@ function resolveUpdateRoot() {
     process.env.HERMES_DESKTOP_HERMES_ROOT && path.resolve(process.env.HERMES_DESKTOP_HERMES_ROOT),
     !IS_PACKAGED && isHermesSourceRoot(SOURCE_REPO_ROOT) ? SOURCE_REPO_ROOT : null,
     isHermesSourceRoot(ACTIVE_HERMES_ROOT) ? ACTIVE_HERMES_ROOT : null
-  ].filter(Boolean)
+  ].filter((x): x is string => Boolean(x))
 
   return candidates.find(isGitCheckout) || candidates[0] || ACTIVE_HERMES_ROOT
 }
@@ -3703,7 +3706,7 @@ function isShimLocked(shimPath) {
   } catch (err) {
     // ENOENT ⇒ not there ⇒ nothing locking it. Anything else (EBUSY/EPERM/
     // EACCES) on Windows means a live handle holds it.
-    return err && err.code !== 'ENOENT'
+    return Boolean(err) && errorCode(err) !== 'ENOENT'
   } finally {
     if (fd !== undefined) {
       try {
@@ -3746,7 +3749,7 @@ function killHermesOwnedVenvDaemons(updateRoot) {
 
   const scriptsDir = path.join(resolveVenvDir(updateRoot), 'Scripts')
 
-  let holders = []
+  let holders: ReturnType<typeof scanWindowsProcesses> = []
 
   try {
     holders = scanWindowsProcesses().filter(p => isHermesOwnedVenvDaemon(p?.ExecutablePath, p?.CommandLine, scriptsDir))
@@ -3790,7 +3793,7 @@ function killExternalVenvHolders(updateRoot) {
 
   const scriptsDir = path.join(resolveVenvDir(updateRoot), 'Scripts')
 
-  let holders = []
+  let holders: ReturnType<typeof scanWindowsProcesses> = []
 
   try {
     holders = scanWindowsProcesses().filter(p => isExternalVenvHolder(p?.ExecutablePath, p?.CommandLine, scriptsDir))
@@ -4005,7 +4008,7 @@ async function processIdentityMatches(identity, timeoutMs: number = 30_000) {
   try {
     return (await processStartMarker(identity.pid, timeoutMs)) === identity.startMarker
   } catch (error) {
-    return error?.code === 'ENOENT' || error?.code === 'ESRCH' ? false : undefined
+    return errorCode(error) === 'ENOENT' || errorCode(error) === 'ESRCH' ? false : undefined
   }
 }
 
@@ -4033,7 +4036,7 @@ async function backendParentMatches(entry) {
   try {
     return (await processStartMarker(entry.parentPid, REAP_PROBE_TIMEOUT_MS)) === entry.parentStartMarker
   } catch (error) {
-    return error?.code === 'ENOENT' || error?.code === 'ESRCH' ? false : undefined
+    return errorCode(error) === 'ENOENT' || errorCode(error) === 'ESRCH' ? false : undefined
   }
 }
 
@@ -4179,9 +4182,9 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
   // shim probe only covers venv\Scripts\hermes.exe, but the backend is
   // `python.exe -m hermes_cli.main serve`, which need not hold the shim at all
   // (#74805 first-attempt race).
-  const initialPids = []
+  const initialPids: number[] = []
 
-  if (hermesProcess && Number.isInteger(hermesProcess.pid)) {
+  if (hermesProcess && hermesProcess.pid !== undefined && Number.isInteger(hermesProcess.pid)) {
     initialPids.push(hermesProcess.pid)
   }
 
@@ -4216,11 +4219,11 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
         // Re-kill resurgent external holders (autostart gateway/dashboard) on
         // every pass — #62311 — before collecting the desktop-owned stragglers.
         killExternalVenvHolders(updateRoot)
-        const stragglers = []
+        const stragglers: number[] = []
 
         const currentHermesProcess = backendConnectionState.getProcess()
 
-        if (currentHermesProcess && Number.isInteger(currentHermesProcess.pid)) {
+        if (currentHermesProcess && currentHermesProcess.pid !== undefined && Number.isInteger(currentHermesProcess.pid)) {
           stragglers.push(currentHermesProcess.pid)
         }
 
@@ -4371,7 +4374,7 @@ async function handOffWindowsBootstrapRecovery(reason) {
   //
   // Exclusive create only (A7 rule 3): over any existing marker the pre-write
   // is skipped — the staged updater claims (and reclaims) for itself.
-  if (Number.isInteger(child.pid) && stagedUpdaterSupportsPrewrittenMarker(updater)) {
+  if (child.pid !== undefined && Number.isInteger(child.pid) && stagedUpdaterSupportsPrewrittenMarker(updater)) {
     const prewrite = await writeUpdateMarker(HERMES_HOME, child.pid)
 
     if (!prewrite.ok) {
@@ -4648,7 +4651,7 @@ function isPackagedInstallPath(dir) {
       APP_ROOT,
       path.dirname(process.execPath),
       resolveRemovableAppPath(process.execPath, process.platform, process.env)
-    ]
+    ].filter((x): x is string => Boolean(x))
   })
 }
 
@@ -4746,7 +4749,7 @@ function writeDefaultProjectDir(dir) {
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.writeFileSync(target, payload, 'utf8')
   } catch (error) {
-    rememberLog(`[settings] write default project dir failed: ${error.message}`)
+    rememberLog(`[settings] write default project dir failed: ${errorMessage(error)}`)
   }
 }
 
@@ -4940,7 +4943,7 @@ interface ResolvedHermesBackend {
   env: NodeJS.ProcessEnv
   bootstrap: boolean
   shell: boolean
-  local?: string
+  local?: LocalSetupKind
   root?: string
   ticketCommand?: string
   ticketEnv?: NodeJS.ProcessEnv
@@ -5164,7 +5167,7 @@ function fetchJson(url, token, options: any = {}) {
             }
           },
           res => {
-            const chunks = []
+            const chunks: Buffer[] = []
             res.on('error', reject)
             res.on('data', chunk => chunks.push(chunk))
             res.on('end', () => {
@@ -5179,8 +5182,8 @@ function fetchJson(url, token, options: any = {}) {
               // http.request never follows redirects, so any 3xx -- with an HTML
               // login page, an empty body, whatever -- is the request bouncing
               // off a proxy or a scheme/slash mismatch, never JSON.
-              if (res.statusCode >= 300) {
-                reject(htmlResponseError(url, res.statusCode, res.headers.location))
+              if ((res.statusCode ?? 0) >= 300) {
+                reject(htmlResponseError(url, res.statusCode ?? 0, res.headers.location))
 
                 return
               }
@@ -5249,7 +5252,7 @@ function fetchPublicJson(url, options: any = {}) {
         try {
           parsed = new URL(url)
         } catch (error) {
-          reject(new Error(`Invalid URL: ${error.message}`))
+          reject(new Error(`Invalid URL: ${errorMessage(error)}`))
 
           return
         }
@@ -5277,7 +5280,7 @@ function fetchPublicJson(url, options: any = {}) {
             }
           },
           res => {
-            const chunks = []
+            const chunks: Buffer[] = []
             res.on('data', chunk => chunks.push(chunk))
             res.on('end', () => {
               const text = Buffer.concat(chunks).toString('utf8')
@@ -5288,8 +5291,8 @@ function fetchPublicJson(url, options: any = {}) {
                 return
               }
 
-              if (res.statusCode >= 300) {
-                reject(htmlResponseError(url, res.statusCode, res.headers.location))
+              if ((res.statusCode ?? 0) >= 300) {
+                reject(htmlResponseError(url, res.statusCode ?? 0, res.headers.location))
 
                 return
               }
@@ -5413,7 +5416,7 @@ async function resourceBufferFromUrl(rawUrl) {
         return
       }
 
-      const chunks = []
+      const chunks: Buffer[] = []
       res.on('error', reject)
       res.on('data', chunk => chunks.push(chunk))
       res.on('end', () => {
@@ -5446,14 +5449,12 @@ async function saveImageFromUrl(rawUrl) {
     // Downloads directory to offer.
   }
 
-  const result = await dialog.showSaveDialog(mainWindow, {
+  const saveOpts = {
     title: 'Save Image',
     defaultPath: downloadsDir ? path.join(downloadsDir, fallbackName) : fallbackName,
-    filters: [
-      { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'] },
-      { name: 'All Files', extensions: ['*'] }
-    ]
-  })
+    filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'] }, { name: 'All Files', extensions: ['*'] }]
+  }
+  const result = await (mainWindow ? dialog.showSaveDialog(mainWindow, saveOpts) : dialog.showSaveDialog(saveOpts))
 
   if (result.canceled || !result.filePath) {
     return false
@@ -5664,7 +5665,7 @@ async function watchPreviewFile(owner, rawUrl) {
   const watchDir = path.dirname(filePath)
   const targetName = path.basename(filePath)
   const id = crypto.randomBytes(12).toString('base64url')
-  let timer = null
+  let timer: ReturnType<typeof setTimeout> | null = null
 
   // Proactive teardown: the watch must not outlive the window that asked for
   // it by whole quit-cycles waiting on a change event that never comes.
@@ -5769,7 +5770,7 @@ function watchDirectory(owner, rawDir) {
   }
 
   const id = crypto.randomBytes(12).toString('base64url')
-  let timer = null
+  let timer: ReturnType<typeof setTimeout> | null = null
 
   // Same proactive teardown as a file watch: a closed window's directory
   // watch must not keep polling the disk-plugin door until quit.
@@ -5915,7 +5916,7 @@ async function waitForRemoteHermes(remote) {
       // the cascade hidden and let the overlay's Sign in button own any prompt.
       await cloudAgentSilentSignIn(remote.baseUrl, { background: true })
     } catch (cascadeError) {
-      rememberLog(`[cloud] boot: silent sign-in did not complete: ${cascadeError?.message || cascadeError}`)
+      rememberLog(`[cloud] boot: silent sign-in did not complete: ${errorMessage(cascadeError)}`)
 
       throw error
     }
@@ -6707,7 +6708,7 @@ function installMediaPermissions() {
 
 const OAUTH_SESSION_PARTITION = LEGACY_OAUTH_PARTITION
 
-let oauthSession = null
+let oauthSession: Electron.Session | null = null
 
 function getOauthSession() {
   if (oauthSession || !app.isReady()) {
@@ -6833,7 +6834,7 @@ async function captureRemoteSessionCookiesIntoMirror(sess, partition, baseUrl) {
   try {
     remoteSessionCookies.recordFromJar(partition, baseUrl, await sess.cookies.get({ url: baseUrl }))
   } catch (error) {
-    rememberLog(`Remote session cookie mirror capture failed: ${error?.message || error}`)
+    rememberLog(`Remote session cookie mirror capture failed: ${errorMessage(error)}`)
   }
 }
 
@@ -7056,7 +7057,7 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
       try {
         parsed = new URL(url)
       } catch (error) {
-        reject(new Error(`Invalid URL: ${error.message}`))
+        reject(new Error(`Invalid URL: ${errorMessage(error)}`))
 
         return
       }
@@ -7313,7 +7314,7 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
 
   const deps: GatewayFileSaveDeps = {
     showSaveDialog: (options: GatewaySaveDialogOptions): Promise<GatewaySaveDialogResult> =>
-      dialog.showSaveDialog(mainWindow, options)
+      mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)
   }
 
   return saveGatewayDownload(requestPaths, ctx, {
@@ -8090,7 +8091,7 @@ function readDesktopConnectionConfig() {
   // Check if file changed on disk since last read (e.g. modified by another
   // process or an external tool).  Our own writes update the cache inline
   // via writeDesktopConnectionConfig, but external changes would be missed.
-  let mtime = null
+  let mtime: number | null = null
 
   try {
     mtime = fs.statSync(DESKTOP_CONNECTION_CONFIG_PATH).mtimeMs
@@ -9554,7 +9555,7 @@ async function fetchJsonForProfile(profile, path) {
 }
 
 // Issue an arbitrary method against a profile's resolved backend, parsed JSON.
-async function requestJsonForProfile(profile: string, path: string, method: string, body?: string) {
+async function requestJsonForProfile(profile: string | null, path: string, method: string, body?: string) {
   const conn = await ensureBackend(profile)
 
   return fetchJsonForBackend(conn, path, { method, body, timeoutMs: DEFAULT_FETCH_TIMEOUT_MS })
@@ -9670,7 +9671,7 @@ async function testDesktopConnectionConfig(input: any = {}) {
   // a remote config we normalize the URL from the input; for local we fall
   // back to the resolved/started backend.
   let baseUrl
-  let token = null
+  let token: string | null = null
   let authMode = 'token'
   let testHeaders = {}
 
@@ -10815,7 +10816,8 @@ async function stopRegistryConnectionBackends(connectionId) {
   )
 }
 
-function newPoolEntry() {
+interface PoolEntry { connectionPromise: Promise<any> | null; remoteBaseUrl: string | null }
+function newPoolEntry(): PoolEntry {
   return { connectionPromise: null, remoteBaseUrl: null }
 }
 
@@ -11027,7 +11029,7 @@ const backendShutdown = createBackendShutdownCoordinator(async (): Promise<void>
   // Bounded: a backend that ignores SIGTERM must not wedge app quit (main's 7 s teardown budget).
   await waitForTeardown([localShutdown, primaryStop, pooledStops], 7_000)
 
-  reapInstallRootedStragglers(Number.isInteger(primary?.pid) ? [primary.pid] : [])
+  reapInstallRootedStragglers(primary?.pid !== undefined && Number.isInteger(primary.pid) ? [primary.pid] : [])
 
   // Verify last, so a surviving child cannot skip the teardown above.
   const closeStopFailure = windowsCloseStopOwnedBackends(ownedChildren)
@@ -11716,7 +11718,7 @@ function spawnSecondaryWindow({
 
   loadWindowUrl(
     win,
-    buildSessionWindowUrl(sessionId, {
+    buildSessionWindowUrl(sessionId ?? '', {
       connectionId,
       devServer: DEV_SERVER,
       profile,
@@ -11952,7 +11954,7 @@ registerMachineProfile()
 // connection of its own — the main renderer is the single source of truth and
 // pushes pet state over IPC (hermes:pet-overlay:state); the overlay just renders
 // it. Control flows back (pop-in, composer submit) via hermes:pet-overlay:control.
-let petOverlayWindow = null
+let petOverlayWindow: BrowserWindow | null = null
 // Set once the app is really exiting (before-quit, or the primary window's
 // close on Windows/Linux where closing it IS quitting). Distinct from
 // isQuittingForHandoff, which is specific to the update/swap hand-off and is
@@ -12085,7 +12087,7 @@ function spawnPetOverlayWindow(bounds) {
     if (
       shouldPopInOnOverlayClosed({ appQuitting, mainWindowAlive: Boolean(mainWindow && !mainWindow.isDestroyed()) })
     ) {
-      mainWindow.webContents.send('hermes:pet-overlay:control', { type: 'pop-in' })
+      mainWindow?.webContents.send('hermes:pet-overlay:control', { type: 'pop-in' })
     }
   })
 
@@ -12205,13 +12207,13 @@ let hudRestoreMainWindow = false
 // HUD may have switched sessions, or started a new one the app has never
 // seen. Main is the only party that outlives the HUD's renderer, so it holds
 // the id and hands it over in the close broadcast.
-let hudSessionId = null
+let hudSessionId: string | null = null
 
 // The profile the live HUD renderer booted against (rides hudUrl's query
 // string). A renderer adopts its backend once at boot, so a retarget onto a
 // session from a DIFFERENT profile cannot be a same-window `goto` — the HUD
 // must be respawned against the new profile's backend (see openHudWindow).
-let hudProfile = null
+let hudProfile: string | null = null
 
 // A wide, short bar parked near the bottom of the active display — the shape
 // of a game chat frame, and where one belongs. Defaults only: once the user
@@ -12247,7 +12249,7 @@ function persistHudState() {
     fs.mkdirSync(path.dirname(HUD_STATE_PATH), { recursive: true })
     writeFileAtomic(HUD_STATE_PATH, JSON.stringify({ x, y, width, height }, null, 2))
   } catch (err) {
-    rememberLog(`[hud-state] persist failed: ${err?.message || err}`)
+    rememberLog(`[hud-state] persist failed: ${errorMessage(err)}`)
   }
 }
 
@@ -12734,11 +12736,11 @@ function closeHudWindow() {
 // swallowed: a chord another app already owns comes back as `error: 'taken'`.
 const QUICK_ENTRY_CONFIG_PATH = path.join(app.getPath('userData'), 'quick-entry.json')
 
-let quickEntryWindow = null
+let quickEntryWindow: BrowserWindow | null = null
 
 // Latest state push from the primary renderer (connection + recent sessions),
 // replayed to a quick window that spawns after the push happened.
-let quickEntryLastState = null
+let quickEntryLastState: object | null = null
 
 function readQuickEntrySettings() {
   try {
@@ -12754,7 +12756,7 @@ function writeQuickEntrySettings(settings) {
     fs.mkdirSync(path.dirname(QUICK_ENTRY_CONFIG_PATH), { recursive: true })
     fs.writeFileSync(QUICK_ENTRY_CONFIG_PATH, JSON.stringify(settings, null, 2), 'utf8')
   } catch (error) {
-    rememberLog(`[quick-entry] write failed: ${error.message}`)
+    rememberLog(`[quick-entry] write failed: ${errorMessage(error)}`)
   }
 }
 
@@ -12862,7 +12864,7 @@ function repositionQuickEntryWindow(win) {
     const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
     win.setBounds(quickEntryWindowBounds(display?.workArea))
   } catch (error) {
-    rememberLog(`[quick-entry] reposition failed: ${error.message}`)
+    rememberLog(`[quick-entry] reposition failed: ${errorMessage(error)}`)
   }
 }
 
@@ -13045,7 +13047,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
             })
           )
         } catch (error) {
-          rememberLog(`[sandbox] marker update after main-window reveal failed: ${error?.message || error}`)
+          rememberLog(`[sandbox] marker update after main-window reveal failed: ${errorMessage(error)}`)
         }
 
         try {
@@ -13057,7 +13059,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
             })
           )
         } catch (error) {
-          rememberLog(`[gpu] stack-cookie marker update after main-window reveal failed: ${error?.message || error}`)
+          rememberLog(`[gpu] stack-cookie marker update after main-window reveal failed: ${errorMessage(error)}`)
         }
       }
 
@@ -13074,7 +13076,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
             })
           )
         } catch (error) {
-          rememberLog(`[gpu] linux marker update after main-window reveal failed: ${error?.message || error}`)
+          rememberLog(`[gpu] linux marker update after main-window reveal failed: ${errorMessage(error)}`)
         }
 
         // #124843 silent-retry manifestation: the boot "succeeded" (window
@@ -13187,7 +13189,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
     callbacks: {
       log: rememberLog,
       reload: () => {
-        mainWindow.webContents.reload()
+        mainWindow?.webContents.reload()
       },
       onCrashLoopSuppressed: details => {
         // #108047: STATUS_STACK_BUFFER_OVERRUN crash loops get a one-shot GPU
@@ -13227,7 +13229,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
             relaunchApp(relauncher, { args: buildDisableGpuRelaunchArgs(process.argv.slice(1)) })
             void exitAfterBackendShutdown(0)
           } catch (err) {
-            rememberLog(`[renderer] GPU-disable relaunch failed: ${err?.message || err}`)
+            rememberLog(`[renderer] GPU-disable relaunch failed: ${errorMessage(err)}`)
           }
 
           return
@@ -13237,13 +13239,12 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           rememberLog(
             '[renderer] Windows stack-cookie crash loop (0xC0000409) with GPU fallback unavailable; surfacing error page (#108047)'
           )
-          void loadRendererLoadErrorPage(mainWindow, {
+          if (mainWindow) { void loadRendererLoadErrorPage(mainWindow, {
             errorCode: details?.exitCode,
-            errorDescription:
-              'The desktop renderer crashed repeatedly (Windows STATUS_STACK_BUFFER_OVERRUN / 0xC0000409). GPU fallback could not recover the window.',
+            errorDescription: 'The desktop renderer crashed repeatedly (Windows STATUS_STACK_BUFFER_OVERRUN / 0xC0000409). GPU fallback could not recover the window.',
             repairHint: 'hermes desktop --force-build',
             reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
-          })
+          }) }
 
           return
         }
@@ -13281,7 +13282,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
           void exitAfterBackendShutdown(0)
         } catch (err) {
-          rememberLog(`[renderer] --no-sandbox relaunch failed: ${err?.message || err}`)
+          rememberLog(`[renderer] --no-sandbox relaunch failed: ${errorMessage(err)}`)
         }
       },
       // #95575: a renderer that repeatedly fails to load (torn bundle after
@@ -13294,13 +13295,13 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           `[renderer:main] load-failure budget exhausted; loading visible error page` +
             `${details?.errorCode === undefined ? '' : ` code=${String(details.errorCode)}`}`
         )
-        void loadRendererLoadErrorPage(mainWindow, {
-          errorCode: details?.errorCode,
-          url: details?.url,
-          errorDescription: 'The desktop renderer failed to load repeatedly after the update.',
-          repairHint: 'hermes desktop --force-build',
-          reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
-        })
+        if (mainWindow) { void loadRendererLoadErrorPage(mainWindow, {
+            errorCode: details?.errorCode,
+            url: details?.url,
+            errorDescription: 'The desktop renderer failed to load repeatedly after the update.',
+            repairHint: 'hermes desktop --force-build',
+            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
+          }) }
       },
       // #116472: the OS/Chromium can kill a renderer while the window is live (memory
       // reclaim, an external SIGTERM/SIGKILL). The lifecycle reloads that under the shared
@@ -13309,20 +13310,18 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
       onRendererTerminated: details => {
         // An intentional quit/handoff also tears the renderer down; never pop a
         // recovery page for it (its window may still be alive when this fires).
-        if (isQuittingForHandoff || backendShutdown.hasStarted() || mainWindow.isDestroyed()) {
+        if (isQuittingForHandoff || backendShutdown.hasStarted() || !mainWindow || mainWindow.isDestroyed()) {
           return
         }
 
         const reason = details?.reason ? String(details.reason) : 'unknown'
         const exit = details?.exitCode === undefined ? '' : `, exit code ${String(details.exitCode)}`
         rememberLog(`[renderer:main] renderer terminated while live (reason=${reason}${exit}); surfacing recovery page`)
-        void loadRendererLoadErrorPage(mainWindow, {
-          title: 'Hermes desktop UI was terminated',
-          errorDescription:
-            `The desktop UI process was terminated unexpectedly (reason: ${reason}${exit}). ` +
-            'Your sessions and the background gateway are unaffected — reload to continue.',
-          reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
-        })
+        if (mainWindow) { void loadRendererLoadErrorPage(mainWindow, {
+            title: 'Hermes desktop UI was terminated',
+            errorDescription: `The desktop UI process was terminated unexpectedly (reason: ${reason}${exit}). Your sessions and the background gateway are unaffected — reload to continue.`,
+            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
+          }) }
       }
     },
     isIntentionalTeardown: rendererTeardownInProgress,
@@ -13685,9 +13684,9 @@ ipcMain.handle('hermes:window:openInTerminal', async (_event, sessionId, opts) =
 
     return { ok: true }
   } catch (error) {
-    rememberLog(`[terminal] open in terminal failed: ${error.message}`)
+    rememberLog(`[terminal] open in terminal failed: ${errorMessage(error)}`)
 
-    return { ok: false, error: error.message }
+    return { ok: false, error: errorMessage(error) }
   }
 })
 ipcMain.handle('hermes:wake-indicator:get', () => wakeIndicatorController.getState())
@@ -13968,10 +13967,10 @@ ipcMain.handle('hermes:ssh-config:resolve', async (_event, host) => {
       reject(new Error('SSH config resolution timed out.'))
     }, 10_000)
 
-    child.stdout.on('data', chunk => {
+    child.stdout?.on('data', chunk => {
       stdout += String(chunk)
     })
-    child.stderr.on('data', chunk => {
+    child.stderr?.on('data', chunk => {
       stderr += String(chunk)
     })
     child.once('error', error => {
@@ -14087,7 +14086,7 @@ ipcMain.handle('hermes:connections:test', async (_event, id) => {
   // entry would probe whatever v1's global mode points at instead of the
   // app-managed local backend.
   let baseUrl
-  let token = null
+  let token: string | null = null
   let authMode = 'token'
   let testHeaders = {}
 
@@ -15161,7 +15160,7 @@ async function remoteOwnerProfileForSession(sessionId: string) {
 // returns data (never `undefined`) so a batched caller can compose slices. A
 // specific local profile reads from the local primary; a remote-override profile
 // reads from its remote; 'all' merges every remote into the primary aggregate.
-async function fetchProfilesSessionSlice(searchParams, remoteProfiles, registrySources = null, pinnedConnectionId = null) {
+async function fetchProfilesSessionSlice(searchParams, remoteProfiles, registrySources: RegistrySessionSource[] | null = null, pinnedConnectionId: string | null = null) {
   const requested = (searchParams.get('profile') || 'all').trim() || 'all'
 
   if (requested !== 'all') {
@@ -15183,7 +15182,7 @@ async function fetchProfilesSessionSlice(searchParams, remoteProfiles, registryS
 // than breaking the sidebar. Connected registry gateways' sessions are spliced
 // in too (#88880) — the unified Sessions list shows EVERY connected gateway's
 // chats, tagged with connection_id + profile so opens route correctly.
-async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registrySourcesOverride = null, pinned = null) {
+async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registrySourcesOverride: RegistrySessionSource[] | null = null, pinned: string | null = null) {
   const limit = Math.max(1, Number(searchParams.get('limit')) || 20)
   const offset = Math.max(0, Number(searchParams.get('offset')) || 0)
   const order = searchParams.get('order') === 'created' ? 'started_at' : 'last_active'
@@ -15582,7 +15581,7 @@ function persistDataUrlReadMaxMb(maxMb) {
     fs.mkdirSync(path.dirname(DATA_URL_READ_MAX_CONFIG_PATH), { recursive: true })
     fs.writeFileSync(DATA_URL_READ_MAX_CONFIG_PATH, JSON.stringify({ maxMb: next }, null, 2), 'utf8')
   } catch (error) {
-    rememberLog(`[data-url-read-max] write failed: ${error.message}`)
+    rememberLog(`[data-url-read-max] write failed: ${errorMessage(error)}`)
   }
 
   return next
@@ -15728,12 +15727,13 @@ ipcMain.handle('hermes:selectPaths', async (_event, options: any = {}) => {
     }
   }
 
-  const result = await dialog.showOpenDialog(mainWindow, {
+  const openOpts = {
     title: options?.title || 'Add context',
     defaultPath: resolvedDefaultPath,
     properties: properties as any,
     filters: Array.isArray(options?.filters) ? options.filters : undefined
-  })
+  }
+  const result = await (mainWindow ? dialog.showOpenDialog(mainWindow, openOpts) : dialog.showOpenDialog(openOpts))
 
   if (result.canceled) {
     return []
@@ -15748,7 +15748,7 @@ registerClipboardTextIpc(ipcMain, clipboard)
 // Save dialogs: the path picker (profile export) and /save's main-process write (save-text-file.ts).
 registerSaveDialogIpc(ipcMain, {
   defaultDir: () => app.getPath('documents'),
-  showSaveDialog: options => dialog.showSaveDialog(mainWindow, options)
+  showSaveDialog: options => (mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options))
 })
 
 ipcMain.handle('hermes:saveGatewayFile', (_event, payload) => saveGatewayFile(payload))
@@ -15955,7 +15955,7 @@ ipcMain.on('hermes:native-theme', (_event, mode) => {
 // synchronous writeFileSync and doing one per tick blocks the main process
 // mid-drag. Only a cold launch reads that file, so it just has to be correct
 // once the hand comes off the slider.
-let translucencyWriteTimer = null
+let translucencyWriteTimer: ReturnType<typeof setTimeout> | null = null
 
 function scheduleTranslucencyWrite() {
   if (translucencyWriteTimer) {
@@ -16167,7 +16167,7 @@ ipcMain.handle('hermes:quick-entry:submit', (event, payload) => {
     typeof payload === 'object' && typeof payload?.target === 'string' && payload.target ? payload.target : 'current'
 
   return quickEntrySubmitRelay.begin(correlationId => {
-    mainWindow.webContents.send('hermes:quick-entry:submit', { correlationId, target, text })
+    mainWindow?.webContents.send('hermes:quick-entry:submit', { correlationId, target, text })
   })
 })
 
@@ -16214,7 +16214,7 @@ ipcMain.on('hermes:devtools:disable-f12', (_event, on) => {
     fs.mkdirSync(path.dirname(DISABLE_F12_CONFIG_PATH), { recursive: true })
     fs.writeFileSync(DISABLE_F12_CONFIG_PATH, JSON.stringify({ on: f12Blocked }, null, 2), 'utf8')
   } catch (error) {
-    rememberLog(`[disable-f12] write failed: ${error.message}`)
+    rememberLog(`[disable-f12] write failed: ${errorMessage(error)}`)
   }
 })
 
@@ -16318,7 +16318,7 @@ ipcMain.handle('hermes:setting:defaultProjectDir:set', async (_event, dir) => {
     try {
       fs.mkdirSync(next, { recursive: true })
     } catch (error) {
-      throw new Error(`Could not create directory: ${error.message}`)
+      throw new Error(`Could not create directory: ${errorMessage(error)}`)
     }
   }
 
@@ -16357,7 +16357,7 @@ ipcMain.handle('hermes:logs:reveal', async () => {
 
     return { ok: true, path: DESKTOP_LOG_PATH }
   } catch (error) {
-    return { ok: false, path: DESKTOP_LOG_PATH, error: error.message }
+    return { ok: false, path: DESKTOP_LOG_PATH, error: errorMessage(error) }
   }
 })
 
@@ -16740,7 +16740,7 @@ async function probeUninstallSummary(): Promise<UninstallSummaryDetails> {
         })
       )
 
-      child.stdout.on('data', (chunk: Buffer): void => {
+      child.stdout?.on('data', (chunk: Buffer): void => {
         stdout += chunk.toString()
       })
       child.on('error', (): void => done(fallbackUninstallSummary()))
@@ -16774,7 +16774,7 @@ async function runDesktopUninstall(mode: string): Promise<DesktopUninstallResult
   try {
     uninstallArgs = uninstallArgsForMode(mode)
   } catch (error) {
-    return { ok: false, error: 'invalid-mode', message: error.message }
+    return { ok: false, error: 'invalid-mode', message: errorMessage(error) }
   }
 
   const venvPy = uninstallVenvPython()
@@ -16796,7 +16796,7 @@ async function runDesktopUninstall(mode: string): Promise<DesktopUninstallResult
   // case), fall back to the venv python — gui-only is unaffected; lite/full may
   // leave venv remnants the user can delete, which we log.
   let py = venvPy
-  let pythonPath = null
+  let pythonPath: string | null = null
 
   if (modeRemovesAgent(mode)) {
     const sysPy = await findSystemPython()
@@ -16825,7 +16825,7 @@ async function runDesktopUninstall(mode: string): Promise<DesktopUninstallResult
   try {
     await releaseBackendLock(ACTIVE_HERMES_ROOT, 'uninstall')
   } catch (error) {
-    rememberLog(`[uninstall] backend teardown errored (continuing): ${error.message}`)
+    rememberLog(`[uninstall] backend teardown errored (continuing): ${errorMessage(error)}`)
   }
 
   const scriptArgs = {
@@ -16855,7 +16855,7 @@ async function runDesktopUninstall(mode: string): Promise<DesktopUninstallResult
       runnerArgs = [scriptPath]
     }
   } catch (error) {
-    return { ok: false, error: 'script-write-failed', message: error.message }
+    return { ok: false, error: 'script-write-failed', message: errorMessage(error) }
   }
 
   try {
@@ -16867,7 +16867,7 @@ async function runDesktopUninstall(mode: string): Promise<DesktopUninstallResult
 
     child.unref()
   } catch (error) {
-    return { ok: false, error: 'spawn-failed', message: error.message }
+    return { ok: false, error: 'spawn-failed', message: errorMessage(error) }
   }
 
   rememberLog(
@@ -16919,13 +16919,13 @@ ipcMain.handle('hermes:vscode-theme:search', async (_event, query) =>
 const HERMES_PROTOCOL = DEV_SERVER ? 'hermes-dev' : 'hermes'
 /** Schemes accepted when parsing inbound URLs (dev accepts both). */
 const DEEPLINK_SCHEMES = DEV_SERVER ? ['hermes-dev', 'hermes'] : ['hermes']
-let _pendingDeepLink = null
+let _pendingDeepLink: { kind: string; name: string; params: Record<string, string> } | null = null
 let _rendererReadyForDeepLink = false
 // Set by sendOpenUpdatesRequested() when the renderer cannot hear it yet.
 let _pendingOpenUpdates = false
 
 const revealedMainWindows = new WeakSet()
-const launchTarget = () => ({ ready: revealedMainWindows.has(mainWindow), activate: () => activateWindow(mainWindow) })
+const launchTarget = () => ({ ready: Boolean(mainWindow && revealedMainWindows.has(mainWindow)), activate: () => activateWindow(mainWindow) })
 
 function handleDeepLink(url) {
   if (!url || typeof url !== 'string') {
@@ -17017,7 +17017,7 @@ function handleDeepLink(url) {
     mainWindow.webContents.send('hermes:deep-link', payload)
     rememberLog(`[deeplink] delivered ${kind}/${name}`)
   } catch (err) {
-    rememberLog(`[deeplink] delivery failed: ${err.message}`)
+    rememberLog(`[deeplink] delivery failed: ${errorMessage(err)}`)
   }
 }
 
@@ -17302,7 +17302,7 @@ function configureSpellChecker() {
 
     defaultSession.setSpellCheckerLanguages([chosen])
   } catch (error) {
-    rememberLog(`Spellchecker setup failed: ${error.message}`)
+    rememberLog(`Spellchecker setup failed: ${errorMessage(error)}`)
   }
 }
 

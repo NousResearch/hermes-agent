@@ -1,0 +1,242 @@
+"""Every cron lane of a multiplexed shared host hands a served profile's output to the process Relay.
+
+On a standalone named gateway a profile ran its own Relay socket, so its cron output always found a
+transport. Behind one shared host only the primary holds the Relay (``Platform.RELAY``), and each
+scheduled lane must reach it through its own adapter selection:
+
+* the ticker and the restart-safe drain (``profile_delivery_adapters``),
+* an external provider fire (``gateway.cron_fire``),
+* a manual ``cronjob run`` executed inside the gateway (``tools.cronjob_tools``).
+
+Real ``load_gateway_config`` under each home, a real ``GatewayRunner`` resolver for the manual lane,
+real ``_deliver_result``; only the Relay socket is a fake that records the logical send.
+"""
+import asyncio
+from concurrent.futures import Future
+from unittest.mock import patch
+
+import hermes_yaml as yaml
+import pytest
+
+from cron.scheduler import _deliver_result
+from gateway.config import Platform, load_gateway_config
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+DM, CHANNEL, THREAD = "D0SAT0001", "C0SAT0001", "1796340000.000100"
+PROFILE = "alice"
+
+
+class _Relay:
+    """The process Relay fronting Slack; records (logical platform, chat, thread) per send."""
+
+    def __init__(self, fronts=("slack",)):
+        self.fronts = set(fronts)
+        self.sent = []
+
+    def fronts_platform(self, platform):
+        return getattr(platform, "value", platform) in self.fronts
+
+    async def send_for_platform(self, platform, chat_id, content, metadata=None):
+        self.sent.append((platform, chat_id, (metadata or {}).get("thread_id")))
+        return {"success": True, "message_id": "relayed"}
+
+
+class _Loop:
+    def is_running(self):
+        return True
+
+
+def _run_coro(coro, _loop):
+    future = Future()
+    future.set_result(asyncio.run(coro))
+    return future
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    """A multiplexed root serving ``default`` and ``alice``; Slack is fronted by the Relay."""
+    root = tmp_path / "root"
+    home = root / "profiles" / PROFILE
+    home.mkdir(parents=True)
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
+    monkeypatch.setenv("GATEWAY_RELAY_URL", "wss://connector.example/relay")
+    monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", "slack")
+    for var in ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS"):
+        monkeypatch.delenv(var, raising=False)
+
+    def write(*, routed=False, profile_cfg=None):
+        gateway = {"multiplex_profiles": True}
+        if routed:  # the operator also mapped the DM to alice locally (routes at the root)
+            gateway["profile_routes"] = [
+                {"name": "alice-dm", "platform": "slack", "chat_id": DM, "profile": PROFILE}]
+        (root / "config.yaml").write_text(yaml.safe_dump({"gateway": gateway}), encoding="utf-8")
+        if profile_cfg is not None:
+            (home / "config.yaml").write_text(yaml.safe_dump(profile_cfg), encoding="utf-8")
+        return root, home
+
+    return write
+
+
+def _deliver(home, adapters, deliver):
+    job = {"id": "a1b2c3d4e5f6", "name": "brief", "deliver": deliver}
+    standalone = []
+
+    async def _standalone(platform, pconfig, chat_id, text, **kwargs):
+        standalone.append(chat_id)
+        return {"success": False, "error": "STANDALONE"}
+
+    with patch("cron.scheduler.load_config", return_value={"cron": {"wrap_response": False}}), \
+         patch("gateway.outbound.send._send_to_platform", _standalone), \
+         patch("asyncio.run_coroutine_threadsafe", side_effect=_run_coro):
+        error = _deliver_result(job, "hello", adapters=adapters, loop=_Loop())
+    return error, standalone
+
+
+def _in_scope(home, fn):
+    token = set_hermes_home_override(str(home))
+    try:
+        return fn()
+    finally:
+        reset_hermes_home_override(token)
+
+
+_TARGETS = [
+    pytest.param(f"slack:{DM}", (DM, None), id="flat-dm"),
+    pytest.param(f"slack:{CHANNEL}:{THREAD}", (CHANNEL, THREAD), id="threaded-channel"),
+]
+
+
+@pytest.mark.parametrize("routed", [False, True], ids=["connector-routed", "locally-routed"])
+@pytest.mark.parametrize(("deliver", "expected"), _TARGETS)
+def test_ticker_lane_delivers_a_served_profile_through_the_relay(host, routed, deliver, expected):
+    """The multiplex ticker's own selector, then delivery: flat DM and threaded channel targets."""
+    from cron.scheduler_provider import profile_delivery_adapters
+
+    _root, home = host(routed=routed)
+    relay = _Relay()
+
+    def run():
+        adapters = profile_delivery_adapters(
+            PROFILE, adapters={Platform.RELAY: relay}, default_profile="default",
+            profile_adapters={PROFILE: {}}, profile_bot_platforms={})
+        return _deliver(home, adapters, deliver)
+
+    error, standalone = _in_scope(home, run)
+
+    assert error is None, error
+    assert relay.sent == [(Platform.SLACK, *expected)]
+    assert standalone == []
+
+
+def test_external_fire_lane_delivers_a_served_profile_through_the_relay(host):
+    """An external provider fire resolves the profile's adapters with the ticker's rule."""
+    from types import SimpleNamespace
+
+    from gateway.cron_fire import _delivery_adapters
+
+    _root, home = host()
+    relay = _Relay()
+    runner = SimpleNamespace(adapters={Platform.RELAY: relay}, _primary_profile_name="default",
+                             _profile_adapters={PROFILE: {}}, _profile_bot_platforms={})
+
+    error, _standalone = _in_scope(home, lambda: _deliver(home, _delivery_adapters(runner, PROFILE),
+                                                          f"slack:{DM}"))
+
+    assert error is None, error
+    assert relay.sent == [(Platform.SLACK, DM, None)]
+
+
+def _gateway_runner(root, home, relay, *, own=None, owned=None):
+    """A real ``GatewayRunner`` resolver over the shared host: the primary holds only the Relay."""
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    runner.config = _in_scope(root, load_gateway_config)
+    runner.config._runtime_profile_homes = [("default", root), (PROFILE, home)]
+    runner.adapters = {Platform.RELAY: relay}
+    runner._primary_profile_name = "default"
+    runner._profile_adapters = {PROFILE: dict(own or {})}
+    runner._profile_bot_platforms = dict(owned or {})
+    runner._gateway_loop = _Loop()
+    return runner
+
+
+def _manual_run(home, runner, deliver):
+    """``cronjob run`` inside the gateway: the tool picks the adapters, delivery is the real one."""
+    from tools.cronjob_tools import _execute_job_now
+
+    job = {"id": "a1b2c3d4e5f6", "name": "brief", "deliver": deliver, "schedule": {"kind": "interval"}}
+    outcome = {}
+
+    def run_one_job(claimed, adapters=None, loop=None, extra_prompt=None):
+        outcome["error"], outcome["standalone"] = _deliver(home, adapters, claimed["deliver"])
+        return True
+
+    def run():
+        with patch("tools.cronjob_tools.claim_job_for_fire", return_value={**job, "fire_claim": {"by": "m"}}), \
+             patch("gateway.run._gateway_runner_ref", return_value=runner), \
+             patch("cron.scheduler.run_one_job", side_effect=run_one_job), \
+             patch("tools.cronjob_tools.get_job", return_value={**job, "last_status": "ok"}):
+            return _execute_job_now(dict(job))
+
+    result = _in_scope(home, run)
+    assert result["success"] is True, result
+    return outcome["error"], outcome["standalone"]
+
+
+@pytest.mark.parametrize("routed", [False, True], ids=["connector-routed", "locally-routed"])
+@pytest.mark.parametrize(("deliver", "expected"), _TARGETS)
+def test_manual_run_lane_delivers_a_served_profile_through_the_relay(host, routed, deliver, expected):
+    root, home = host(routed=routed)
+    relay = _Relay()
+
+    error, standalone = _manual_run(home, _gateway_runner(root, home, relay), deliver)
+
+    assert error is None, error
+    assert relay.sent == [(Platform.SLACK, *expected)]
+    assert standalone == []
+
+
+def test_manual_run_lane_keeps_a_relay_opt_out(host):
+    """The profile's OWN ``platforms.relay.enabled: false`` keeps manual output off the Relay."""
+    root, home = host(profile_cfg={"platforms": {"relay": {"enabled": False}}})
+    relay = _Relay()
+
+    error, _standalone = _manual_run(home, _gateway_runner(root, home, relay), f"slack:{DM}")
+
+    assert error is not None
+    assert relay.sent == []
+
+
+def test_manual_run_lane_never_relays_a_platform_the_relay_does_not_front(host):
+    root, home = host()
+    relay = _Relay()
+
+    error, _standalone = _manual_run(home, _gateway_runner(root, home, relay), "discord:123")
+
+    assert error is not None
+    assert relay.sent == []
+
+
+def test_manual_run_lane_of_a_profile_whose_own_bot_is_down_fails_closed(host):
+    """A profile that owns a Slack bot (now disconnected) is a credential boundary: its output never
+    leaves through the primary's Relay, on any lane."""
+    root, home = host()
+    relay = _Relay()
+    runner = _gateway_runner(root, home, relay, own={}, owned={PROFILE: {Platform.SLACK}})
+
+    error, _standalone = _manual_run(home, runner, f"slack:{DM}")
+
+    assert error is not None
+    assert relay.sent == []
+
+
+def test_default_profile_manual_run_still_uses_the_primary_relay(host):
+    """Preservation: the launch profile keeps the primary map (and its Relay) unchanged."""
+    root, home = host()
+    relay = _Relay()
+
+    error, _standalone = _manual_run(root, _gateway_runner(root, home, relay), f"slack:{DM}")
+
+    assert error is None, error
+    assert relay.sent == [(Platform.SLACK, DM, None)]

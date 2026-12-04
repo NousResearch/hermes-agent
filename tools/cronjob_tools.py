@@ -370,12 +370,19 @@ def _run_claimed_job(job: dict[str, Any], extra_prompt: Optional[str] = None) ->
 
             profile = profile_name_for_home(get_hermes_home())
             adapters = runner._adapters_for_profile(profile)
-            # A credentialless shared-bot satellite borrows the primary's bot for ROUTED targets
-            # only — the same grant the ticker's ``tick_adapters_for`` makes, never the full map.
-            if getattr(runner, "_is_shared_bot_satellite", lambda _p: False)(profile):
-                from cron.scheduler_preflight import shared_route_adapters_for_current_home
+            # A served secondary delivers with the ticker's grant (``profile_delivery_adapters``): its
+            # own bots, else the primary's bot for ROUTED targets and the process Relay for platforms
+            # it fronts, never the full map. The Relay grant needs no local route: on a shared host
+            # the connector may be the only thing routing the profile here.
+            served = profile in (getattr(runner, "_profile_adapters", None) or {})
+            if served or getattr(runner, "_is_shared_bot_satellite", lambda _p: False)(profile):
+                from cron.scheduler_provider import profile_delivery_adapters
 
-                adapters = shared_route_adapters_for_current_home(adapters)
+                adapters = profile_delivery_adapters(
+                    profile, adapters=getattr(runner, "adapters", None) or None,
+                    default_profile=getattr(runner, "_primary_profile_name", None),
+                    profile_adapters=getattr(runner, "_profile_adapters", None),
+                    profile_bot_platforms=getattr(runner, "_profile_bot_platforms", None))
         gateway_loop = getattr(runner, "_gateway_loop", None) if runner is not None else None
         try:
             # run_one_job records last_run_at/last_status via mark_job_run; `job` is the

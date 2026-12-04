@@ -184,6 +184,10 @@ def _emergency(worktree_gc, repo_root: Optional[str], args) -> int:
     space to delete (reinstallable dependency directories of idle trees), then run the regular tree
     reclaim, whose archives now have room to be written."""
     from hermes_cli.worktree_registry import registered_repos
+    if getattr(args, "branches_only", False):
+        print("--branches-only leaves worktrees alone and --emergency removes them; nothing was done. "
+              "Run `hermes worktree prune --emergency` or `hermes worktree prune --branches-only`.")
+        return 1
     repos = list(dict.fromkeys(os.path.realpath(r) for r in [repo_root, *registered_repos()] if r))
     if not repos:
         print("No git repository here and none with Hermes worktrees on record (or pass --repo <path>).")

@@ -307,6 +307,39 @@ def test_a_move_that_did_not_start_is_tried_again_by_the_next_update(tmp_path, m
     assert _record(tmp_path)["outcome"] == "deferred"
 
 
+@pytest.mark.parametrize("why", ["starting the move did not finish within 90 s",
+                                 "starting the move printed no result (exit 1)"])
+def test_a_start_that_did_not_answer_leaves_the_outcome_unknown(tmp_path, monkeypatch, capsys, why):
+    """The start call may hand off to its background run and then be cut: nothing proves that nothing changed."""
+    engine = Engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(mig, "_start", lambda home, token, budget: (engine.applies.append(token), (None, why))[1])
+    _move(tmp_path)
+    out = capsys.readouterr().out
+    assert "Nothing changed" not in out and "not known yet" in out and "--backends --status" in out
+    assert _record(tmp_path)["outcome"] == "unknown"
+
+
+@pytest.mark.parametrize("why", ["the update's time for this step ran out before starting the move",
+                                 "starting the move could not start ([Errno 2] No such file)"])
+def test_a_start_that_never_ran_says_nothing_changed(tmp_path, monkeypatch, capsys, why):
+    Engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(mig, "_start", lambda home, token, budget: (None, why))
+    _move(tmp_path)
+    assert "Nothing changed; the next `hermes update` tries again." in capsys.readouterr().out
+    assert _record(tmp_path)["outcome"] == "deferred"
+
+
+@pytest.mark.parametrize("final", [None, {"state": "none", "message": "no backend migration has run here"},
+                                   {"state": "unexpected"}])
+def test_a_status_that_does_not_say_how_it_ended_is_not_a_failure(tmp_path, monkeypatch, capsys, final):
+    Engine(monkeypatch, tmp_path, final=final,
+           started={"detached": True, "outcome": "unconfirmed", "confirmed": False, "log": "L"})
+    _move(tmp_path)
+    out = capsys.readouterr().out
+    assert "rollback did not finish" not in out and "Nothing changed" not in out and "not known yet" in out
+    assert _record(tmp_path)["outcome"] == "unknown"
+
+
 def _dashboard_only_restart(**overrides):
     fields = dict(incomplete=True, restarted_services=["hermes-dashboard"], failed_or_stale_units=[],
                   stopped_unmapped_pids=set(), unrestarted_units=[], left_running_units=(), pre=[], killed=set())

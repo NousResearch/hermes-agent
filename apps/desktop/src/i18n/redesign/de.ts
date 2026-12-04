@@ -23,7 +23,6 @@ export const deRedesign: RedesignOverlay = {
         'Das Konto wird für alle Agenten getrennt, die dasselbe Nous-Konto verwenden, nicht nur für diesen Agenten. Sie können es jederzeit wieder verbinden.',
       nousLine: 'Nous-Apps folgen Ihrem Konto, nicht dem Agenten.',
       appSwitch: (name: string) => `Der Agent darf ${name} verwenden`,
-      bothOn: (name: string) => `Beide sind an, daher sieht der Agent jedes ${name}-Tool doppelt.`,
       rulesSignIn: 'Melden Sie sich an, um festzulegen, was der Agent hier darf.'
     },
     accounts: {

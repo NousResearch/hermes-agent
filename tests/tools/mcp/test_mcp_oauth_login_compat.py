@@ -72,7 +72,7 @@ async def _get(tmp_path, monkeypatch, *, anonymous_ok=False, issuer=AS, redirect
 
     from tools.mcp.client import sdk_httpx
     from tools.mcp.oauth import HermesTokenStorage, _authorization_code_result
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
     from tools.mcp.oauth_provider import request_authorization
 
     httpx = sdk_httpx()

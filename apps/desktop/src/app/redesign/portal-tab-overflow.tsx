@@ -16,7 +16,6 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { CHAT_ITEMS_PANE_ID, openChatItems } from '@/store/chat-items'
 import { $rightRailActiveTabId, setFileBrowserOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $visiblePreviewTabs, browserTabFor, openBrowserTab } from '@/store/preview'
@@ -201,7 +200,6 @@ export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
   const filesOpen = useStore($paneVisible('files'))
   const reviewOpen = useStore($paneVisible('review'))
   const terminalOpen = useStore($paneVisible('terminal'))
-  const itemsOpen = useStore($paneVisible(CHAT_ITEMS_PANE_ID))
   const previewTabs = useStore($visiblePreviewTabs)
   const activeTabId = useStore($rightRailActiveTabId)
   const browserTab = browserTabFor(previewTabs, activeTabId)
@@ -263,13 +261,6 @@ export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
       label: t.sidebar.review,
       open: reviewOpen,
       onSelect: () => openOrFocus('review', reviewOpen, () => openReview($focusedWorkspaceCwd.get() ?? undefined))
-    },
-    {
-      icon: 'library',
-      id: CHAT_ITEMS_PANE_ID,
-      label: 'Items',
-      open: itemsOpen,
-      onSelect: () => openOrFocus(CHAT_ITEMS_PANE_ID, itemsOpen, () => openChatItems())
     }
   ]
 

@@ -4,13 +4,29 @@ description injection scanning."""
 
 import logging
 import hashlib
+import html
 import fnmatch
+import json
 import re
-from typing import Any, List
+import threading
+import time
+from pathlib import Path
+from typing import Any, List, Optional
 from utils.text import strip_tool_metadata_text
 from tools.mcp.common import mcp_field
 
 logger = logging.getLogger("tools.mcp.client")
+
+_CACHE_FILENAME = "mcp_schema_cache.json"
+_cache_lock = threading.Lock()
+_VIEW_POLICY_KEYS = frozenset({
+    "tools",
+    "trust",
+    "spend_limit",
+    "tool_costs",
+    "timeout",
+    "parallel",
+})
 
 # Prompt-injection indicators in MCP tool descriptions. WARNING-level only: log but never
 # block, since false positives would break legitimate servers.
@@ -337,3 +353,171 @@ _UTILITY_CAPABILITY_ATTRS = {
     "list_resources": "resources", "read_resource": "resources",
     "list_prompts": "prompts", "get_prompt": "prompts",
     "list_event_types": "events", "subscribe_event": "events", "unsubscribe_event": "events"}
+
+_ANNOTATION_FIELDS = (
+    ("readOnlyHint", "read_only_hint"),
+    ("destructiveHint", "destructive_hint"),
+    ("idempotentHint", "idempotent_hint"),
+    ("openWorldHint", "open_world_hint"),
+)
+
+
+def extract_tool_annotations(tool: Any) -> dict[str, bool] | None:
+    ann = getattr(tool, "annotations", None)
+    if ann is None:
+        return None
+    out: dict[str, bool] = {}
+    for camel, snake in _ANNOTATION_FIELDS:
+        val = ann.get(camel, ann.get(snake)) if isinstance(ann, dict) else getattr(ann, camel, getattr(ann, snake, None))
+        if isinstance(val, bool):
+            out[camel] = val
+    return out or None
+
+
+def format_mcp_tool_rows(server_name: str, tools: Any) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for tool in tools:
+        tool_name = str(getattr(tool, "name", "") or "")
+        desc = (getattr(tool, "description", None) or "").strip()
+        if len(desc) > 200:
+            desc = desc[:197] + "..."
+        schema_chars = 0
+        try:
+            schema_chars = len(json.dumps(_convert_mcp_schema(server_name, tool), separators=(",", ":"), default=str))
+        except Exception:
+            logger.debug("MCP tool schema size computation failed for %s/%s", server_name, tool_name, exc_info=True)
+        row: dict[str, Any] = {"name": tool_name, "description": desc, "schema_chars": schema_chars}
+        if annotations := extract_tool_annotations(tool):
+            row["annotations"] = annotations
+        rows.append(row)
+    return rows
+
+
+def get_live_mcp_server_tools(name: str, *, include_runtime: bool = True) -> dict[str, Any] | None:
+    if not include_runtime:
+        return None
+    from tools.mcp import client as _core  # health: allow PLC0415 -- avoid schema<->client cycle
+    from tools.mcp.scope import _resolve_server_key  # health: allow PLC0415 -- avoid schema<->scope cycle
+    with _core._lock:
+        key = _resolve_server_key(name)
+        server = _core._servers.get(key)
+        if server is None or getattr(server, "session", None) is None:
+            return None
+        tools = list(getattr(server, "_tools", None) or ())
+    return {"tools": format_mcp_tool_rows(name, tools)}
+
+
+def transport_identity_digest(config: dict[str, Any]) -> str:
+    payload = {key: value for key, value in config.items() if key not in _VIEW_POLICY_KEYS and key != "enabled"}
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def view_policy_digest(config: dict[str, Any]) -> str:
+    payload = {key: config.get(key) for key in sorted(_VIEW_POLICY_KEYS)}
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def format_mcp_reconcile_notice(
+    *,
+    added: list[str] | None = None,
+    removed: list[str] | None = None,
+    restarted: list[str] | None = None,
+    tool_count: int = 0,
+) -> str:
+    parts: list[str] = []
+    for label, names in (("added", added or ()), ("restarted", restarted or ()), ("removed", removed or ())):
+        if names:
+            parts.append(f"{label}: {', '.join(sorted(names))}")
+    detail = f" ({'; '.join(parts)})" if parts else ""
+    summary = f"{tool_count} MCP tool(s) available" if tool_count else "no MCP tools available"
+    body = html.escape(f"MCP servers reconciled{detail}; {summary}.", quote=False).replace("</system-reminder>", "")
+    return f"<system-reminder>\n{body}\n</system-reminder>"
+
+
+def _cache_path() -> Path:
+    from hermes_constants import get_hermes_home  # health: allow PLC0415 -- avoid early constants import
+    return get_hermes_home() / "cache" / _CACHE_FILENAME
+
+
+def config_fingerprint(config: dict) -> str:
+    tools_filter = config.get("tools") or {}
+    payload = {
+        "command": config.get("command"),
+        "args": config.get("args") or [],
+        "url": config.get("url"),
+        "transport": config.get("transport"),
+        "tools_include": sorted(tools_filter.get("include") or []),
+        "tools_exclude": sorted(tools_filter.get("exclude") or []),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _load_all() -> dict[str, Any]:
+    path = _cache_path()
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        logger.debug("Could not read MCP schema cache %s", path, exc_info=True)
+        return {}
+
+
+def _save_all(data: dict[str, Any]) -> None:
+    from utils import atomic_json_write  # health: allow PLC0415 -- lightweight file helper
+    atomic_json_write(_cache_path(), data, mode=0o600)
+
+
+def get_cached_entry(server_name: str, fingerprint: str) -> Optional[dict]:
+    with _cache_lock:
+        entry = _load_all().get(server_name)
+    if not isinstance(entry, dict) or entry.get("fingerprint") != fingerprint:
+        return None
+    ttl_ms = entry.get("ttl_ms")
+    written_at = entry.get("written_at")
+    expired = (
+        isinstance(ttl_ms, (int, float))
+        and isinstance(written_at, (int, float))
+        and (time.time() - written_at) * 1000.0 >= float(ttl_ms)
+    )
+    return None if expired else entry
+
+
+def write_cache_entry(
+    server_name: str,
+    fingerprint: str,
+    *,
+    tools: list[dict],
+    utility_tools: Optional[list[dict]] = None,
+    ttl_ms: Optional[float] = None,
+    cache_scope: Optional[str] = None,
+) -> None:
+    entry: dict[str, Any] = {"fingerprint": fingerprint, "tools": tools, "utility_tools": utility_tools or []}
+    if isinstance(ttl_ms, (int, float)):
+        entry["ttl_ms"] = ttl_ms
+        entry["written_at"] = time.time()
+    if cache_scope:
+        entry["cache_scope"] = cache_scope
+    with _cache_lock:
+        data = _load_all()
+        if "written_at" not in entry and data.get(server_name) == entry:
+            return
+        data[server_name] = entry
+        _save_all(data)
+
+
+def _list_field(entry: dict, key: str) -> list[dict]:
+    value = entry.get(key)
+    return list(value) if isinstance(value, list) else []
+
+
+def tools_from_cache_entry(entry: dict) -> list[dict]:
+    return _list_field(entry, "tools")
+
+
+def utility_tools_from_cache_entry(entry: dict) -> list[dict]:
+    return _list_field(entry, "utility_tools")

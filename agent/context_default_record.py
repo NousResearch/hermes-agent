@@ -13,6 +13,8 @@ import functools
 import inspect
 from typing import Callable, Optional
 
+from agent.model_metadata_http import is_offline
+
 # Set while a recorded resolution runs; the default branches flip it via mark_context_defaulted().
 _DEFAULTED: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("context_defaulted", default=None)
 _RECORDS: dict[tuple[str, str, str], int] = {}  # (profile home, model, base_url) -> the defaulted window
@@ -49,6 +51,8 @@ def records_context_defaults(resolve: Callable[..., int]) -> Callable[..., int]:
         if flag[0] and outer is not None:
             outer[0] = True  # a nested lookup (a MoA preset's aggregator) defaulted the answer the outer call returns
         _LAST_DEFAULTED.set(context_length if flag[0] else None)
+        if is_offline():  # an offline read reports to its caller only: it never relabels a route
+            return context_length
         call = signature.bind_partial(*args, **kwargs).arguments
         key = _key(call.get("model"), call.get("base_url"))
         if flag[0]:

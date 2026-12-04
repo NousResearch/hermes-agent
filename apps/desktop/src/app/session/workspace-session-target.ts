@@ -1,10 +1,19 @@
 import type { MutableRefObject } from 'react'
 
-import { requestGatewayForAgent } from '@/store/gateway'
-import { type AgentProfileRoute, pinNewChatProfile, pinNewChatRoute } from '@/store/profile'
+import { activeGatewayRoute, requestGatewayForAgent } from '@/store/gateway'
+import { notifyError } from '@/store/notifications'
+import {
+  type AgentProfileRoute,
+  currentNewChatIntent,
+  ensureGatewayAgent,
+  pinNewChatProfile,
+  pinNewChatRoute
+} from '@/store/profile'
 import { followActiveSessionCwd, projectProfile, resolveNewSessionCwd } from '@/store/projects'
 import {
+  $freshDraftKey,
   $newChatWorkspaceTargetGeneration,
+  $selectedStoredSessionId,
   type NewChatWorkspaceTarget,
   setCurrentBranch,
   setCurrentCwd,
@@ -101,6 +110,40 @@ export function startWorkspaceSession({
     })
 }
 
+// Match the ordinary agent-new-chat flow: the composer loads its defaults
+// from the foreground gateway, so pinning a future session.create is not enough.
+function activateWorkspaceDraftOwner(route: AgentProfileRoute): void {
+  const active = activeGatewayRoute()
+
+  if (active.connectionId === route.connectionId && active.profile === route.profile) {
+    return
+  }
+
+  const intent = currentNewChatIntent()
+  const activation = new AbortController()
+  const stopDraft = $freshDraftKey.listen(() => activation.abort())
+  const stopSession = $selectedStoredSessionId.listen(sessionId => {
+    if (sessionId) {
+      activation.abort()
+    }
+  })
+
+  void ensureGatewayAgent(route.connectionId, route.profile, {
+    beforeActivate: () => currentNewChatIntent() === intent,
+    rejectIfNotActivated: true,
+    signal: activation.signal
+  })
+    .catch((error: unknown) => {
+      if (!activation.signal.aborted && currentNewChatIntent() === intent) {
+        notifyError(error, `Failed to open profile "${route.profile}"`)
+      }
+    })
+    .finally(() => {
+      stopDraft()
+      stopSession()
+    })
+}
+
 /** The folder is on the owner's machine: resolve it there, and leave this window's project scope
  *  alone (the same path here can be a different project). */
 function startOwnedWorkspaceSession(
@@ -113,6 +156,7 @@ function startOwnedWorkspaceSession(
   const target = path?.trim() || null
 
   startFreshSessionDraft({ workspaceTarget: target })
+  activateWorkspaceDraftOwner(route)
 
   if (!target) {
     return

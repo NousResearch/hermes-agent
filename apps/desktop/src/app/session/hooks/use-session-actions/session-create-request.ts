@@ -1,4 +1,4 @@
-import { requestGatewayForAgent } from '@/store/gateway'
+import { activeGatewayRoute, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
   $newChatProfile,
@@ -13,6 +13,7 @@ import {
   $currentFastMode,
   $currentReasoningEffort,
   $currentServiceTier,
+  composerScopeForOwner,
   getComposerModelSelection
 } from '@/store/session'
 import type { SessionCreateResponse } from '@/types/hermes'
@@ -152,7 +153,14 @@ export async function desktopSessionCreateParams(
   // the live agent (applySavedMainModel) and only flips the source to 'default'.
   // Shipping that stale value as an override pins every new chat to the old
   // model. Omit model/provider unless the source is 'manual'.
-  const picked = getComposerModelSelection()
+  const active = activeGatewayRoute()
+  // An immediate Send can run before the destination has re-homed the
+  // composer. Snapshot the destination's saved pick, never the outgoing one.
+  const pickScope =
+    capturedRoute && (capturedRoute.connectionId !== active.connectionId || capturedRoute.profile !== active.profile)
+      ? composerScopeForOwner(capturedRoute.connectionId, capturedRoute.profile)
+      : undefined
+  const picked = getComposerModelSelection(pickScope)
   const isManualSelection = picked.source === 'manual'
 
   const selection = {

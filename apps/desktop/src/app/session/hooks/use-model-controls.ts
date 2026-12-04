@@ -333,6 +333,7 @@ export function useModelControls({
         // that lands while getGlobalModelInfo is in flight wins over this older
         // default — value comparisons alone miss re-selecting the same row.
         const selectionGeneration = getComposerSelectionGeneration()
+        const selectionScope = getComposerSelectionScope()
 
         // Judge the moa pick against the catalog: peek the picker's own cache
         // first and only fetch (deduped with the in-flight UI query) when it is
@@ -366,6 +367,7 @@ export function useModelControls({
           profileRefreshEpochRef.current !== profileRefreshEpoch ||
           $activeSessionId.get() ||
           getComposerSelectionGeneration() !== selectionGeneration ||
+          getComposerSelectionScope() !== selectionScope ||
           (manualPick() &&
             !force &&
             !reseedStaleMoa &&

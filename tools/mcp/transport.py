@@ -157,6 +157,8 @@ def _build_mcp_http_client(
 
 def _pgroup_alive(pgid: Optional[int]) -> bool:
     """Signal 0 to the group succeeds iff any member is alive (POSIX only)."""
+    if pgid is None:
+        return False
     try:
         os.killpg(pgid, 0)  # windows-footgun: ok — guarded by AttributeError below
         return True
@@ -926,6 +928,10 @@ class _RenderedStr(str):
     scope) retries from ``template``, while a fully resolved value is final. ``unset_ref``: the
     template was one whole env reference that missed."""
 
+    template: str
+    missed: bool
+    unset_ref: bool
+
     def __new__(cls, text: str = "", template: Optional[str] = None, missed: bool = False, unset_ref: bool = False):
         rendered = super().__new__(cls, text)
         rendered.template = text if template is None else template
@@ -1314,6 +1320,12 @@ def _interpolate_env_vars(value):
     return value
 
 
+class _UnresolvedMcpEnvError(ValueError):
+    def __init__(self, message: str, *, failure_class: str) -> None:
+        super().__init__(message)
+        self.failure_class = failure_class
+
+
 def _require_rendered_remote(server_name: str, config: dict) -> dict:
     """*config* back, unless it is a remote server whose ``url`` / ``headers`` still carry a literal
     ``${VAR}`` after rendering: sending that is a guaranteed 401 that reads as a bad credential
@@ -1324,10 +1336,11 @@ def _require_rendered_remote(server_name: str, config: dict) -> dict:
     unresolved = sorted({m.group(1) for value in values for m in _ENV_VAR_PATTERN.finditer(str(value))})
     if unresolved:
         refs = ", ".join(f"${{{ref}}}" for ref in unresolved)
-        unset = ValueError(f"MCP server '{server_name}': {refs} in url/headers is not set in this profile's "
-                           ".env or secret source")
-        unset.failure_class = "missing_credentials"
-        raise unset
+        raise _UnresolvedMcpEnvError(
+            f"MCP server '{server_name}': {refs} in url/headers is not set in this profile's "
+            ".env or secret source",
+            failure_class="missing_credentials",
+        )
     return config
 
 

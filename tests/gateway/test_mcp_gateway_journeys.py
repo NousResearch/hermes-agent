@@ -68,3 +68,92 @@ def test_gateway_failed_server_respects_cooldown_until_explicit_retry(hermes_hom
         hermes_home.write_config({"mcp_servers": {"dead": {"url": srv.url, "trust": "full"}}})
         reconcile_mcp_servers_with_config()
         assert "dead" in mcp_servers_ready()
+
+
+@pytest.mark.asyncio
+async def test_gateway_webhook_mcp_event_route_challenge_dedup_and_control_envelopes(hermes_home) -> None:
+    import base64
+    import hashlib
+    import hmac
+    import time
+    import uuid
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from gateway.config import PlatformConfig
+    from gateway.platforms.webhook import WebhookAdapter
+    from tests.gateway.fixtures.webhook_route_authority import mount_authority
+    from tests.waiting import async_wait_until
+
+    secret = "whsec_" + base64.b64encode(b"k" * 32).decode()
+    wrong_secret = "whsec_" + base64.b64encode(b"x" * 32).decode()
+    route = "mcp-ambush-0123456789ab"
+    route_doc = {
+        route: {
+            "secret": secret,
+            "prompt": "Event {eventId}: {data.feed_id}",
+            "deliver": "log",
+            "profile": "default",
+            "mcp_event": {"server": "ambush", "name": "feed.emission.created", "arguments": {}},
+        }
+    }
+    (hermes_home.path / "webhook_subscriptions.json").write_text(json.dumps(route_doc), encoding="utf-8")
+
+    def _signed_headers(body: bytes, signing_secret: str = secret) -> dict[str, str]:
+        msg_id, ts = f"msg_{uuid.uuid4().hex}", str(int(time.time()))
+        key = base64.b64decode(signing_secret.removeprefix("whsec_"))
+        sig = hmac.new(key, f"{msg_id}.{ts}.".encode() + body, hashlib.sha256).digest()
+        return {
+            "webhook-id": msg_id,
+            "webhook-timestamp": ts,
+            "webhook-signature": "v1," + base64.b64encode(sig).decode(),
+            "X-MCP-Subscription-Id": "sub_1",
+            "Content-Type": "application/json",
+        }
+
+    dispatched: list[object] = []
+
+    async def _record(event) -> None:
+        dispatched.append(event)
+
+    adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={"host": "127.0.0.1", "port": 0}))
+    adapter.handle_message = _record  # type: ignore[method-assign]
+    app = web.Application()
+    mount_authority(app, adapter)
+    app.router.add_post("/webhooks/{route_name}", adapter._handle_webhook)
+
+    async with TestClient(TestServer(app)) as cli:
+        challenge_body = json.dumps({"type": "verification", "challenge": "nonce-123"}).encode()
+        resp = await cli.post(f"/webhooks/{route}", data=challenge_body, headers=_signed_headers(challenge_body))
+        assert resp.status == 200 and await resp.json() == {"challenge": "nonce-123"}
+        forged = await cli.post(f"/webhooks/{route}", data=challenge_body, headers=_signed_headers(challenge_body, wrong_secret))
+        assert forged.status == 404
+        assert dispatched == []
+
+        occ_body = json.dumps({
+            "eventId": "e-1",
+            "name": "feed.emission.created",
+            "timestamp": "2026-10-16T00:00:00Z",
+            "data": {"feed_id": "f-1"},
+            "cursor": None,
+        }).encode()
+        first = await cli.post(f"/webhooks/{route}", data=occ_body, headers=_signed_headers(occ_body))
+        retry = await cli.post(f"/webhooks/{route}", data=occ_body, headers=_signed_headers(occ_body))
+        assert first.status == 202
+        assert retry.status == 200 and (await retry.json())["status"] == "duplicate"
+        await async_wait_until(lambda: len(dispatched) == 1, timeout=5.0, what="webhook event dispatch")
+        assert getattr(dispatched[0], "text", "") == "Event e-1: f-1"
+
+        gap_body = json.dumps({"type": "gap", "cursor": "c-9"}).encode()
+        gap_resp = await cli.post(f"/webhooks/{route}", data=gap_body, headers=_signed_headers(gap_body))
+        assert gap_resp.status == 200
+        assert json.loads((hermes_home.path / "mcp_event_subscriptions.json").read_text(encoding="utf-8"))[route]["cursor"] == "c-9"
+        assert len(dispatched) == 1
+
+        term_body = json.dumps({"type": "terminated", "error": {"code": -32024, "message": "Forbidden"}}).encode()
+        term_resp = await cli.post(f"/webhooks/{route}", data=term_body, headers=_signed_headers(term_body))
+        assert term_resp.status == 200
+        assert route not in json.loads((hermes_home.path / "webhook_subscriptions.json").read_text(encoding="utf-8"))
+        assert route not in json.loads((hermes_home.path / "mcp_event_subscriptions.json").read_text(encoding="utf-8"))
+        assert len(dispatched) == 1

@@ -4,7 +4,7 @@ import asyncio
 from contextlib import contextmanager
 from typing import Iterator
 
-from tools.mcp.auth import get_manager
+from tools.mcp.auth.coordinator import reset_manager_for_tests
 from tools.mcp.models import get_runtime_store
 from tools.mcp.runtime import shutdown_mcp_servers
 from tools.registry import registry
@@ -26,9 +26,7 @@ def _clear_all() -> None:
     except Exception:
         pass
     try:
-        mgr = get_manager()
-        for key in list(getattr(mgr, "_providers", {}).keys()):
-            mgr.evict(key[0] if isinstance(key, tuple) else key)
+        reset_manager_for_tests()
     except Exception:
         pass
     store = get_runtime_store()

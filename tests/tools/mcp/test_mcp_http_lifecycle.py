@@ -32,7 +32,7 @@ def _call(name: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
 @pytest.mark.parametrize("stateless", [False, True])
 def test_http_connect_negotiation_and_structured_call(hermes_home, stateless: bool) -> None:
     with RunningFakeHttpMcpServer(stateless=stateless) as srv:
-        hermes_home.write_config({"mcp_servers": {"remote": {"url": srv.url, "trust": "full", "expose_utilities": True}}})
+        hermes_home.write_config({"mcp_servers": {"remote": {"url": srv.url, "trust": "full"}}})
         discover_mcp_tools()
         assert "remote" in mcp_servers_ready()
         assert srv.faults.protocol_versions_seen
@@ -43,10 +43,10 @@ def test_http_connect_negotiation_and_structured_call(hermes_home, stateless: bo
         struct_out = _call("mcp__remote__structured_http", {"label": "v1"})
         assert struct_out["structuredContent"] == {"label": "v1", "calls": 1}
 
-        if registry.get_entry("mcp__remote__list_resources") is not None:
-            assert "doc://status" in json.dumps(_call("mcp__remote__list_resources"))
-        if registry.get_entry("mcp__remote__get_prompt") is not None:
-            assert "Summarize mcp" in json.dumps(_call("mcp__remote__get_prompt", {"name": "summarize", "arguments": {"topic": "mcp"}}))
+        assert registry.get_entry("mcp__remote__list_resources") is not None
+        assert "doc://status" in json.dumps(_call("mcp__remote__list_resources"))
+        assert registry.get_entry("mcp__remote__get_prompt") is not None
+        assert "Summarize mcp" in json.dumps(_call("mcp__remote__get_prompt", {"name": "summarize", "arguments": {"topic": "mcp"}}))
 
 
 def test_http_legacy_protocol_fallback_on_modern_rejection(hermes_home) -> None:
@@ -82,13 +82,15 @@ def test_http_404_replays_readonly_but_refuses_write_and_untrusted_lying_readonl
 
 
 def test_http_parallel_calls_headers_and_redirect_behavior() -> None:
-    with RunningFakeHttpMcpServer() as srv:
-        srv.faults.tool_delay_sec = 0.03
+    with RunningFakeHttpMcpServer(stateless=True) as srv:
+        srv.faults.parallel_barrier_count = 2
         assert register_mcp_servers({
             "par": {
                 "url": srv.url,
                 "trust": "full",
                 "supports_parallel_tool_calls": True,
+                "sampling": {"enabled": False},
+                "elicitation": {"enabled": False},
                 "headers": {"X-Custom-Trace": "trace-42", "Authorization": "Bearer hdr-tok"},
                 "identity_header": {"name": "X-User-Id", "value": "sid-test"},
             }
@@ -99,6 +101,7 @@ def test_http_parallel_calls_headers_and_redirect_behavior() -> None:
             results = [json.loads(f.result(timeout=15)["result"])["item_id"] for f in futs]
 
         assert sorted(results) == ["i0", "i1", "i2", "i3"]
+        assert srv.faults.max_in_flight >= 2
         assert any(h.get("x-custom-trace") == "trace-42" for h in srv.faults.custom_headers_seen)
         assert any(h.get("x-user-id") == "sid-test" for h in srv.faults.custom_headers_seen)
 
@@ -118,13 +121,18 @@ def test_http_errors_trip_circuit_breaker_and_clock_advance_recovers(fake_clock)
             assert "error" in res
 
         store = get_runtime_store()
-        assert any(v > 0 for v in store.breaker_opened_at.values()) or any(v >= 3 for v in store.error_counts.values())
+        assert any(v > 0 for v in store.breaker_opened_at.values())
 
         srv.faults.fail_next_tool_call_with_status = None
+        calls_before_blocked = srv.faults.call_counts.get("read_item", 0)
+        methods_before_blocked = srv.faults.methods_seen.count("tools/call")
+        blocked = _call("mcp__guarded__read_item", {"item_id": "should-block"})
+        assert "error" in blocked
+        assert srv.faults.call_counts.get("read_item", 0) == calls_before_blocked
+        assert srv.faults.methods_seen.count("tools/call") == methods_before_blocked
+
         fake_clock.advance(120.0)
         recovered = _call("mcp__guarded__read_item", {"item_id": "after"})
-        if "result" not in recovered:
-            recovered = _call("mcp__guarded__read_item", {"item_id": "after"})
         assert json.loads(recovered["result"])["item_id"] == "after"
 
 

@@ -25,7 +25,8 @@ import { captureSessionTombstoneGenerations, sessionRemovalIntersected, tombston
 const RETRY_DELAYS_MS = [2_000, 8_000, 30_000]
 
 const inFlight = new Map<string, Promise<void>>()
-const transientFailures = new Map<string, number>()
+/** Failed lookups awaiting their next try, by `failureKeyFor`: how many failed and when the next may run. */
+const transientFailures = new Map<string, { failures: number; retryAt: number }>()
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 /** The fetched rows a project view merges: the backend list for a backend project, the by-id reads
@@ -96,20 +97,16 @@ function scheduleRetry(owner: AgentSidebarOwner, projectId: string, key: string,
     key,
     setTimeout(() => {
       retryTimers.delete(key)
-      void (inFlight.get(key) ?? Promise.resolve()).then(() => fetchLocalPortalProjectSessions(owner, projectId, true))
+      void (inFlight.get(key) ?? Promise.resolve()).then(() => fetchLocalPortalProjectSessions(owner, projectId))
     }, delayMs)
   )
 }
 
 /** Read this local-only project's filed chats that are not loaded yet; a no-op once every filed id
  *  has settled. A chat the backend says is gone is left out; a failed lookup is retried a bounded
- *  number of times before it is too. Only the scheduled retry (`retrying`) re-reads a failed id, so a
- *  sidebar re-render cannot spend the attempts before their waits pass. */
-export function fetchLocalPortalProjectSessions(
-  owner: AgentSidebarOwner,
-  projectId: string,
-  retrying = false
-): Promise<void> {
+ *  number of times before it is too. A failed id is not re-read before its wait passes, so sidebar
+ *  re-renders cannot spend the attempts early. */
+export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projectId: string): Promise<void> {
   const key = portalProjectCacheKey(owner, projectId)
   const existing = inFlight.get(key)
 
@@ -121,10 +118,12 @@ export function fetchLocalPortalProjectSessions(
   const read = new Set(previous?.sessionIds ?? [])
   const loaded = $sessions.get().filter(row => sessionRowMatchesPortalOwner(row, owner))
 
+  const now = Date.now()
+
   const missing = filedSessionIds(owner, projectId).filter(
     id =>
       !read.has(id) &&
-      (retrying || !transientFailures.has(failureKeyFor(key, id))) &&
+      (transientFailures.get(failureKeyFor(key, id))?.retryAt ?? 0) <= now &&
       !loaded.some(row => sessionMatchesStoredId(row, id))
   )
 
@@ -148,11 +147,12 @@ export function fetchLocalPortalProjectSessions(
         if (result.status === 'fulfilled' && result.value?.id) {
           rows.set(filedId, { filedId, row: ownerRow(result.value, owner), tombstones })
         } else if (result.status === 'rejected' && !isGoneLookup(result.reason)) {
-          const failures = (transientFailures.get(failureKey) ?? 0) + 1
+          const failures = (transientFailures.get(failureKey)?.failures ?? 0) + 1
 
           if (failures <= RETRY_DELAYS_MS.length) {
-            transientFailures.set(failureKey, failures)
-            retryDelay = Math.max(retryDelay ?? 0, RETRY_DELAYS_MS[failures - 1])
+            const delay = RETRY_DELAYS_MS[failures - 1]
+            transientFailures.set(failureKey, { failures, retryAt: Date.now() + delay })
+            retryDelay = Math.max(retryDelay ?? 0, delay)
 
             return
           }

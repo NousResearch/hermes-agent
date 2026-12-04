@@ -46,7 +46,7 @@ class MCPManager:
 
     def connected_names(self) -> set[str]:
         with self._bound_home():
-            return _runtime.visible_mcp_server_names()
+            return _runtime.owned_mcp_server_names(current_registry_scope())
 
     def discover(self, allowed_names: list[str] | None = None) -> list[str]:
         with self._bound_home():
@@ -74,7 +74,13 @@ class MCPManager:
 
     def shutdown(self, *, names: Optional[set[str]] = None, timeout: float = 15.0) -> None:
         with self._bound_home():
-            _runtime.shutdown_mcp_servers(scope=current_registry_scope(), names=names, timeout=timeout)
+            scope = current_registry_scope()
+            target_names = names
+            if scope is None and target_names is None:
+                target_names = _runtime.owned_mcp_server_names(None)
+                if not target_names:
+                    return
+            _runtime.shutdown_mcp_servers(scope=scope, names=target_names, timeout=timeout)
 
 
 def get_mcp_manager(home: str | Path | None = None) -> MCPManager:

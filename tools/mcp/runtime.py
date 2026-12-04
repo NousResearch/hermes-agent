@@ -25,6 +25,7 @@ from tools.mcp.state import (
     _core,
     _key_name,
     _key_scope,
+    _parse_boolish,
     _resolve_server_key,
     _resolve_tool_timeout,
     _server_key,
@@ -612,8 +613,14 @@ def _commit_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str,
             srv.tool_timeout = old_timeout
         raise
     dropped = old_registered - set(new_registered)
+    own_key = _server_key(name, scope, current=False)
+    parallel_safe = _parse_boolish(new_cfg.get("supports_parallel_tool_calls", False), default=False)
     with _core._lock:
         shared_scopes = set(_core._server_tool_scopes.get(key, ()))
+        if parallel_safe:
+            _core._parallel_safe_servers.add(own_key)
+        else:
+            _core._parallel_safe_servers.discard(own_key)
     shared_elsewhere = bool(shared_scopes - {scope})
     for stale_tool in dropped:
         registry.deregister(stale_tool, scope=scope)
@@ -731,6 +738,16 @@ def discovery_pass_lease_seconds() -> float:
 def visible_mcp_server_names(scope: Optional[str] = None) -> set[str]:
     with _core._lock:
         return {_key_name(key) for key in _core._servers if _core._server_visible_in_scope(key, scope)}
+
+
+def owned_mcp_server_names(scope: Optional[str]) -> set[str]:
+    """Return server names owned strictly by ``scope`` (``None`` = launch profile only, never wildcard)."""
+    with _core._lock:
+        return {
+            _key_name(key)
+            for key in _core._servers
+            if _core._server_scope_keys.get(key, _key_scope(key)) == scope
+        }
 
 
 def connected_mcp_server_names() -> set[str]:

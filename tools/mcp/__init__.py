@@ -3,7 +3,7 @@
 Lazy PEP 562 facade: importing ``tools.mcp`` loads nothing eagerly so the ``mcp`` SDK stays off CLI startup.
 
 Modules:
-- ``models``: frozen domain specs (ServerSpec, TransportIdentity, ViewPolicy, TimeoutPolicy, CallOutcome).
+- ``models``: frozen domain specs (ServerSpec, TransportIdentity, ViewPolicy, ToolFilterPolicy).
 - ``manager``: per-profile ``MCPManager`` keyed by canonical ``HERMES_HOME``.
 - ``state`` / ``runtime`` / ``policy``: scope keys, background loop, process-tree reaping, reconcile, trust & retry safety.
 - ``auth/``: OAuth 2.1 token storage, callback server, provider customizations, coordinator, device flow, and dashboard flow.
@@ -16,11 +16,7 @@ from __future__ import annotations
 import importlib
 
 _EXPORTS: dict[str, str] = {
-    "CallOutcome": "tools.mcp.models",
-    "CallOutcomeKind": "tools.mcp.models",
-    "ServerLifecyclePhase": "tools.mcp.models",
     "ServerSpec": "tools.mcp.models",
-    "TimeoutPolicy": "tools.mcp.models",
     "ToolFilterMode": "tools.mcp.models",
     "ToolFilterPolicy": "tools.mcp.models",
     "TransportIdentity": "tools.mcp.models",

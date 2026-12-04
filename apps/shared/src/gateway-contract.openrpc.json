@@ -1844,7 +1844,7 @@
     },
     {
       "name": "mcp.catalog",
-      "summary": "Curated MCP presets with per-profile installed/enabled state and the env keys each needs.",
+      "summary": "Deprecated: always ``{servers: []}`` (the bundled MCP catalog is gone); removed next release.",
       "params": [
         {
           "name": "params",
@@ -1862,7 +1862,7 @@
     },
     {
       "name": "mcp.servers.add",
-      "summary": "Add a server to the profile's config from a catalog preset and/or an explicit config.",
+      "summary": "Add a server to the profile's config from a CLI preset and/or an explicit config.",
       "params": [
         {
           "name": "params",
@@ -8995,6 +8995,18 @@
             "default": null,
             "title": "Row Cwd"
           },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
+          },
           "model": {
             "anyOf": [
               {
@@ -12041,6 +12053,11 @@
           "unattended": {
             "default": false,
             "title": "Unattended",
+            "type": "boolean"
+          },
+          "hermes_launched": {
+            "default": false,
+            "title": "Hermes Launched",
             "type": "boolean"
           },
           "surface": {
@@ -24485,7 +24502,7 @@
       },
       "McpServerRuntimeRow": {
         "additionalProperties": false,
-        "description": "Safe projection of ``tools.mcp.discovery.get_mcp_status`` rows.",
+        "description": "Safe projection of ``tools.mcp.manager.get_mcp_status`` rows.",
         "properties": {
           "name": {
             "title": "Name",
@@ -24728,7 +24745,7 @@
       },
       "McpServersAddParams": {
         "additionalProperties": false,
-        "description": "``preset`` (catalog id) and/or ``config`` (url/command/args/env/headers/auth/tools); a\n``bearer_token`` is written to the profile's .env, only the header template persists.",
+        "description": "``preset`` (a CLI preset name) and/or ``config`` (url/command/args/env/headers/auth/tools); a\n``bearer_token`` is written to the profile's .env, only the header template persists.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -33783,6 +33800,18 @@
             ],
             "default": null,
             "title": "Git Repo Root"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
           },
           "parent_session_id": {
             "anyOf": [

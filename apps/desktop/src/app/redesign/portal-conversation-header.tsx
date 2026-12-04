@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
 import { $sidebarRevealSurface } from '@/app/shell/band-tools'
+import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
@@ -28,7 +29,9 @@ import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { $widthClass } from './breakpoints'
 import { isSidePanelZone } from './developer-tool-panel'
+import { $pageHasNavToggle } from './page-header'
 import {
   type OverflowTabEntry,
   PortalPanelAddToolMenu,
@@ -52,6 +55,26 @@ export function usePortalConversation(paneId: string) {
   return portal && isConversationPane(paneId) && (paneId !== 'workspace' || !page)
 }
 
+function shouldShowCompactWorkspacePageNav(opts: {
+  active: string
+  compact: boolean
+  minimized?: boolean
+  page: boolean
+  pageHasNavToggle: boolean
+  pathname: string
+  portal: boolean
+}): boolean {
+  return (
+    opts.portal &&
+    opts.compact &&
+    !opts.minimized &&
+    opts.active === 'workspace' &&
+    opts.page &&
+    !isOverlayView(appViewForPath(opts.pathname)) &&
+    !opts.pageHasNavToggle
+  )
+}
+
 /** Zone header resolver for Portal (Figma 00 · Global / J / M):
  *  - Simple (Default) mode chat column: NO top chat bar or tabs — only the floating 32px right-sidebar toggle.
  *  - Simple (Default) mode side panel: NO tab row when Overview is alone; tab row appears once a second tab opens.
@@ -60,6 +83,10 @@ export function usePortalConversation(paneId: string) {
 export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const portal = usePortalShell()
   const advanced = useStore($showsAdvancedChrome)
+  const compact = useStore($widthClass) === 'compact'
+  const { pathname } = useLocation()
+  const page = useStore($workspaceIsPage)
+  const pageHasNavToggle = useStore($pageHasNavToggle)
   const conversation = usePortalConversation(options.active)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
   const sidePanel = portal && !node.minimized && isSidePanelZone(node.panes)
@@ -87,6 +114,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
       conversationBar: false,
       conversationHeader: null,
       hideNewTab: true,
+      stripless: true,
       stripVisible: false
     }
   }
@@ -99,6 +127,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
       conversationHeader: null,
       hideNewTab: true,
       pinFirstPaneId: OVERVIEW_PANE_ID,
+      stripless: true,
       stripTrailing: (
         <>
           {overflowCount > 0 && <PortalTabOverflowChip hiddenCount={overflowCount} tabs={toOverflowEntries()} />}
@@ -120,6 +149,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
         conversationBar: false,
         conversationHeader: <PortalSimpleFloatingToggle paneId={options.active} />,
         hideNewTab: true,
+        stripless: true,
         stripVisible: false
       }
     }
@@ -136,7 +166,9 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     return {
       conversationBar: true,
       conversationHeader: <PortalConversationHeader paneId={options.active} />,
+      headerLeading: compact ? <PortalCompactNavToggle paneId={options.active} /> : null,
       hideNewTab: true,
+      stripless: true,
       stripTrailing:
         overflowCount > 0 ? (
           <PortalTabOverflowChip
@@ -150,6 +182,25 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     }
   }
 
+  if (
+    shouldShowCompactWorkspacePageNav({
+      active: options.active,
+      compact,
+      minimized: node.minimized,
+      page,
+      pageHasNavToggle,
+      pathname,
+      portal
+    })
+  ) {
+    return {
+      conversationBar: false,
+      conversationHeader: null,
+      headerLeading: <PortalCompactPageNavToggle />,
+      stripVisible: strip
+    }
+  }
+
   return {
     conversationBar: false,
     conversationHeader: null,
@@ -157,11 +208,15 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   }
 }
 
-/** Default (Simple) mode floating 32px right-sidebar toggle at top-right of the chat column (Figma M0/J1/N1). */
+/** Default (Simple) mode floating 32px right-sidebar toggle at top-right of the chat column (Figma M0/J1/N1).
+ *  Below wide the rail is already a sheet, so the top strip also carries the left/nav toggle: otherwise a
+ *  narrow window loses every way back to the chat list (HADESK-318). Wide keeps the lone right toggle. */
 function PortalSimpleFloatingToggle({ paneId }: { paneId: string }) {
   const { pathname } = useLocation()
   const { t } = useI18n()
-  const { right } = useSidebarEdges()
+  const { left, right } = useSidebarEdges()
+  const narrow = useStore($narrowViewport)
+  const compact = useStore($widthClass) === 'compact'
   const page = useStore($workspaceIsPage)
 
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
@@ -169,9 +224,27 @@ function PortalSimpleFloatingToggle({ paneId }: { paneId: string }) {
   }
 
   const label = right.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
+  const navLabel = left.open ? t.titlebar.hideSidebar : t.simplifiedAgents.showChats
 
   return (
     <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle">
+      {narrow ? (
+        <Tip label={navLabel} placement="toolbar">
+          <button
+            aria-expanded={left.expanded}
+            aria-label={navLabel}
+            aria-pressed={left.open}
+            className="portal-simple-panel-toggle portal-simple-panel-toggle-left"
+            data-active={left.open || undefined}
+            data-slot="portal-simple-nav-toggle"
+            onClick={() => left.toggle()}
+            onPointerDown={event => event.stopPropagation()}
+            type="button"
+          >
+            <TitlebarIcon name={compact ? 'menu' : left.open ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
+          </button>
+        </Tip>
+      ) : null}
       <Tip label={label} placement="toolbar">
         <button
           aria-expanded={right.expanded}
@@ -210,15 +283,80 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
   )
 }
 
+/** Leading left menu trigger for Engineer mode at compact (<640px) widths, replacing the trailing
+ *  sidebar button so mobile chat headers follow [Menu] · [Title/tabs] · [Tools] (HADESK-367). */
+function PortalCompactNavToggle({ paneId }: { paneId: string }) {
+  const { pathname } = useLocation()
+  const { t } = useI18n()
+  const { left } = useSidebarEdges()
+  const page = useStore($workspaceIsPage)
+
+  if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
+    return null
+  }
+
+  const label = left.open ? t.titlebar.hideSidebar : t.simplifiedAgents.showChats
+
+  return (
+    <div className="portal-chat-bar-leading" data-slot="portal-chat-bar-leading">
+      <Tip label={label} placement="toolbar">
+        <Button
+          aria-expanded={left.expanded}
+          aria-label={label}
+          className="portal-chrome-button"
+          data-slot="portal-compact-nav-toggle"
+          onClick={() => left.toggle()}
+          onPointerDown={event => event.stopPropagation()}
+          size="icon-titlebar"
+          type="button"
+          variant="ghost"
+        >
+          <TitlebarIcon name="menu" />
+        </Button>
+      </Tip>
+    </div>
+  )
+}
+
+/** Leading left menu trigger for compact (<640px) full workspace pages without PageStickyBar
+ *  (e.g. /kanban, GH #163341), opening the global navigation sheet so phone users are never stranded. */
+function PortalCompactPageNavToggle() {
+  const { t } = useI18n()
+  const navOpen = useStore($openSheet) === 'nav'
+  const label = navOpen ? t.titlebar.hideSidebar : t.titlebar.showSidebar
+
+  return (
+    <div className="portal-chat-bar-leading" data-slot="portal-chat-bar-leading">
+      <Tip label={label} placement="toolbar">
+        <Button
+          aria-expanded={navOpen}
+          aria-label={label}
+          className="portal-chrome-button"
+          data-slot="portal-workspace-page-nav-toggle"
+          onClick={() => toggleShellSheet('nav')}
+          onPointerDown={event => event.stopPropagation()}
+          size="icon-titlebar"
+          type="button"
+          variant="ghost"
+        >
+          <TitlebarIcon name="menu" />
+        </Button>
+      </Tip>
+    </div>
+  )
+}
+
 /** The bar's way back to a folded chat sidebar (the band's positional toggle, moved here), and the
- *  chat sidebar's sheet menu below wide. Hidden while that sidebar is open at desktop width. */
+ *  chat sidebar's sheet menu below wide. Hidden while that sidebar is open at desktop width, and
+ *  replaced by the leading compact menu toggle below 640px. */
 export function PortalSidebarToggle() {
   const { t } = useI18n()
   const { left } = useSidebarEdges()
   const reveal = useStore($sidebarRevealSurface)
   const narrow = useStore($narrowViewport)
+  const compact = useStore($widthClass) === 'compact'
 
-  if (!narrow && reveal !== 'band') {
+  if (compact || (!narrow && reveal !== 'band')) {
     return null
   }
 
@@ -275,6 +413,7 @@ function PortalViewMenu() {
   const { t } = useI18n()
   const navigate = useNavigate()
   const { right } = useSidebarEdges()
+  const compact = useStore($widthClass) === 'compact'
   const hud = canUseHud()
 
   return (
@@ -299,11 +438,13 @@ function PortalViewMenu() {
           <span className="flex-1">{t.titlebar.showRightSidebar.replace(/^Show\s+/i, '')}</span>
           {right.open && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>
-          <Codicon name="layout" />
-          <span>{t.titlebar.layoutEditor}</span>
-        </DropdownMenuItem>
+        {(!compact || hud) && <DropdownMenuSeparator />}
+        {!compact && (
+          <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>
+            <Codicon name="layout" />
+            <span>{t.titlebar.layoutEditor}</span>
+          </DropdownMenuItem>
+        )}
         {hud && (
           <DropdownMenuItem onSelect={() => toggleHud(hudTargetSessionId())}>
             <Codicon name="comment-discussion" />

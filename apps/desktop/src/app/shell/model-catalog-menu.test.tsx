@@ -258,7 +258,7 @@ describe('the reasoning-effort badge (#51833)', () => {
     // …as a SIBLING of the truncating model-name span, so it can never read as
     // part of a differently-named model. The `-flash` variant tag is its own
     // chip between them (#118083); the name itself stays free of both.
-    const nameSpan = badge.parentElement?.querySelector('.truncate')
+    const nameSpan = badge.closest('[role="menuitem"]')?.querySelector('.truncate')
 
     expect(nameSpan?.className).toContain('truncate')
     expect(nameSpan?.contains(badge)).toBe(false)
@@ -914,6 +914,69 @@ describe('the catalog renders per-model pricing', () => {
     await screen.findByText('Sonnet 5')
     expect(screen.queryByText(/\/Mtok/)).toBeNull()
     expect(screen.queryByText('free')).toBeNull()
+  })
+})
+
+describe('model rows give the name the free space', () => {
+  beforeEach(() => setShowModelPricing(true))
+  afterEach(() => setShowModelPricing(false))
+
+  it('keeps a name floor and wraps secondary tags instead of squeezing the name', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          models: ['anthropic/claude-sonnet-5'],
+          name: 'Nous Portal',
+          slug: 'nous',
+          pricing: {
+            'anthropic/claude-sonnet-5': {
+              input: '$1.60',
+              output: '$8.00',
+              cache: '$0.16',
+              free: false,
+              discount_percent: 20
+            }
+          }
+        }
+      ]
+    })
+
+    renderMenu()
+
+    const row = (await screen.findByText('Sonnet 5')).closest('[role="menuitem"]')!
+    const name = row.querySelector('span.min-w-0.truncate')
+    const nameGroup = name?.parentElement
+    const price = row.querySelector('[data-slot="model-price"]')
+
+    // One row, two independent columns: the name grows inside its floor while
+    // the price/sale/effort column wraps as a unit rather than stealing width.
+    expect(name?.className).toContain('min-w-0')
+    // The name sizes to its text so the variant tag and row badge stay snug
+    // against it; only a genuinely narrow row shrinks it.
+    expect(name?.className).not.toContain('flex-1')
+    expect(nameGroup?.className).toContain('min-w-28')
+    expect(nameGroup?.className).toContain('flex-1')
+    expect(price?.parentElement?.className).toContain('flex-wrap')
+    expect(price?.parentElement?.contains(name)).toBe(false)
+  })
+
+  it('keeps the variant tag snug against the name instead of stranding it at the row edge', async () => {
+    renderMenu()
+
+    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
+    const name = row.querySelector('span.min-w-0.truncate')
+    const tag = name?.nextElementSibling as HTMLElement | null
+
+    expect(tag?.textContent).toBe('Flash')
+    expect(name?.className).not.toContain('flex-1')
+  })
+
+  it('omits the empty trailing column when a row has no rates, badges, or settings', async () => {
+    renderMenu()
+
+    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
+
+    expect(row.querySelector('.flex-wrap')).toBeNull()
   })
 })
 

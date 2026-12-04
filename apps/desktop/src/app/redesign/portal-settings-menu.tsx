@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -11,14 +11,17 @@ import { DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 import { $activeConnectionId } from '@/store/connections'
-import { $globalNavCollapsed, $globalSettingsMenuOpen } from '@/store/global-nav'
+import { $globalNavEffectiveWidth, $globalSettingsMenuOpen, globalNavProgress } from '@/store/global-nav'
 import { $activeGatewayProfile } from '@/store/profile'
 
 import { agentPageHref } from '../agent-settings/landing'
+import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
+import { agentSettingsHref } from '../agent-settings/settings-routes'
 import { SETTINGS_ROUTE } from '../routes'
 import { REDESIGN_SETTINGS_SECTIONS, redesignSettingsLabels } from '../settings/redesign-navigation'
 import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 
+import { $widthClass } from './breakpoints'
 import { useRailMenuCollisionPadding } from './portal-status-menu'
 
 interface PortalSettingsMenuProps {
@@ -36,7 +39,9 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
   const { locale, t } = useI18n()
   const navigate = useNavigate()
   const { pathname, search } = useLocation()
-  const collapsed = useStore($globalNavCollapsed)
+  const width = useStore($globalNavEffectiveWidth)
+  const compact = useStore($widthClass) === 'compact'
+  const collapsed = globalNavProgress(width) === 0 || compact
   const open = useStore($globalSettingsMenuOpen)
   const activeConnectionId = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
@@ -45,11 +50,14 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
   const collisionPadding = useRailMenuCollisionPadding()
   const navCopy = redesignNavigationCopy(locale)
   const labels = redesignSettingsLabels(t, navCopy)
+  const editorCopy = useAgentSettingsEditorCopy()
 
   const currentTab =
     pathname === SETTINGS_ROUTE
       ? (new URLSearchParams(search).get('tab') ?? REDESIGN_SETTINGS_SECTIONS[0])
       : null
+  // Providers & Keys is an agent page however it is reached: the menu opens the active agent's.
+  const providersActive = currentTab === 'providers' || currentTab === 'agent:providers'
 
   useEffect(() => {
     $globalSettingsMenuOpen.set(false)
@@ -89,21 +97,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
     }
   }
 
-  const trigger = collapsed ? (
-    <Button
-      aria-current={active ? 'page' : undefined}
-      aria-expanded={open}
-      aria-haspopup="menu"
-      aria-label={t.commandCenter.settings}
-      className="portal-chrome-button"
-      data-slot="global-nav-settings"
-      size="icon"
-      type="button"
-      variant="ghost"
-    >
-      <Codicon name="settings-gear" />
-    </Button>
-  ) : (
+  const trigger = (
     <button
       aria-current={active ? 'page' : undefined}
       aria-expanded={open}
@@ -122,13 +116,9 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
 
   return (
     <Popover onOpenChange={setOpen} open={open}>
-      {collapsed ? (
-        <Tip label={t.commandCenter.settings} placement="left-rail">
-          <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-        </Tip>
-      ) : (
+      <Tip disabled={!collapsed} label={t.commandCenter.settings} placement="left-rail">
         <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      )}
+      </Tip>
       <PopoverContent
         align="end"
         aria-label={statusOpen ? t.commandCenter.sections.system : t.commandCenter.settings}
@@ -166,20 +156,41 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
               const selected = currentTab === section
 
               return (
-                <button
-                  aria-current={selected ? 'page' : undefined}
-                  className="portal-settings-menu-item"
-                  data-active={selected || undefined}
-                  key={section}
-                  onClick={() => {
-                    setOpen(false)
-                    void navigate(`${SETTINGS_ROUTE}?tab=${section}`)
-                  }}
-                  role="menuitem"
-                  type="button"
-                >
-                  <span className="truncate">{labels[section]}</span>
-                </button>
+                <Fragment key={section}>
+                  <button
+                    aria-current={selected ? 'page' : undefined}
+                    className="portal-settings-menu-item"
+                    data-active={selected || undefined}
+                    onClick={() => {
+                      setOpen(false)
+                      void navigate(`${SETTINGS_ROUTE}?tab=${section}`)
+                    }}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <span className="truncate">{labels[section]}</span>
+                  </button>
+                  {section === 'billing' && (
+                    <button
+                      aria-current={providersActive ? 'page' : undefined}
+                      className="portal-settings-menu-item"
+                      data-active={providersActive || undefined}
+                      onClick={() => {
+                        setOpen(false)
+                        void navigate(
+                          agentSettingsHref(
+                            { connectionId: activeConnectionId, profile: activeProfile || 'default' },
+                            'providers'
+                          )
+                        )
+                      }}
+                      role="menuitem"
+                      type="button"
+                    >
+                      <span className="truncate">{editorCopy.providers}</span>
+                    </button>
+                  )}
+                </Fragment>
               )
             })}
             <div className="portal-settings-menu-divider" role="separator" />

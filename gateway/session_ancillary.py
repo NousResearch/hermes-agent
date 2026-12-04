@@ -333,8 +333,8 @@ async def reload_mcp(connection, ref, params):
         raise AuthorityRefusal('permission_denied')
     if params.get('confirm') is not True:
         return {'status': 'confirm_required', 'message': 'Reloading MCP refreshes every chat of this profile.'}
-    from tools.mcp.oauth import suppress_interactive_oauth
-    from tools.mcp import discovery
+    from tools.mcp.auth import suppress_interactive_oauth
+    from tools.mcp import manager as discovery
 
     def reconcile():
         with suppress_interactive_oauth():
@@ -342,7 +342,11 @@ async def reload_mcp(connection, ref, params):
             # only a user's reload skips the connect backoff, or the watcher would bypass it.
             if 'rev' not in params:
                 discovery.retry_mcp_connections_now()
-            return (discovery.reconcile_mcp_servers_with_config(), discovery.mcp_servers_not_connected(),
+            reconciled = discovery.reconcile_mcp_servers_with_config()
+            if 'rev' not in params:
+                from tools.mcp.runtime import wake_disconnected_mcp_servers  # health: allow PLC0415 -- keep mcp lazy
+                wake_disconnected_mcp_servers()
+            return (reconciled, discovery.mcp_servers_not_connected(),
                     discovery.mcp_servers_ready())
     result, failed, ready = await asyncio.to_thread(reconcile)
     # ``added`` is what reconcile attempted: only those now registered (live or lazy) changed anything.

@@ -24,7 +24,6 @@ export const esRedesign: RedesignOverlay = {
       nousLine: 'Las apps de Nous siguen a tu cuenta, no al agente.',
       rulesSignIn: 'Inicia sesión para cambiar lo que el agente puede hacer aquí.',
       appSwitch: (name: string) => `El agente puede usar ${name}`,
-      bothOn: (name: string) => `Ambos están activados, así que el agente ve cada herramienta de ${name} dos veces.`
     },
     accounts: {
       removeBody:

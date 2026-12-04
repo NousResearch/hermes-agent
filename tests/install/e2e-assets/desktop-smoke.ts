@@ -34,7 +34,6 @@ type SmokeOptions = z.infer<typeof optionsSchema>
 
 const launchSpecSchema = z.object({
   argv: z.array(z.string()).min(1), cwd: absolutePath,
-  // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- This is the existing launch-capture wire field.
   env: z.record(z.string(), z.string()), matchedShape: z.enum(['source', 'packaged']),
 })
 
@@ -123,7 +122,6 @@ export function resolveSmokeLaunch(options: SmokeOptions): Launch {
       throw new Error('Source launch cwd is outside the expected installation')
     }
     cwd = spec.cwd
-    // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- This is the existing launch-capture wire field.
     if (spec.matchedShape === 'source') {
       const index = spec.argv.indexOf('electron')
       if (index < 0 || !spec.argv.includes('.')) {
@@ -394,7 +392,11 @@ export async function runInstalledDesktopSmoke(options: SmokeOptions, launchApp:
     page = await pickAppWindow(app, (message: string): void => { consoleLines.push(redact(message)) })
     page.on('pageerror', (error: Error): void => { consoleLines.push(redact(error.message)) })
     await prepareWindowForInput(app, page)
-    await waitForChatReady(page, readyTimeoutMs(options))
+    let discoverySplashDismissed: 'first-time' | 'rename' | null = null
+    await waitForChatReady(page, readyTimeoutMs(options), {
+      discoverySplash: options.phase === 'relaunch' ? 'forbid' : 'dismiss',
+      onDiscoverySplashDismissed: (kind): void => { discoverySplashDismissed = kind },
+    })
     const running = await verifyRunningDesktop(app, options, launch, predictedHome)
     const connection = await backendConnection(page)
     const base = new URL(connection.baseUrl)
@@ -422,7 +424,10 @@ export async function runInstalledDesktopSmoke(options: SmokeOptions, launchApp:
     // Trace only chat actions. Connection probes can return credential-bearing logs.
     await app.context().tracing.start({ screenshots: true, snapshots: false, sources: false })
     const reusedBuildCommit = reusedDesktopBuildCommit(options.root, options.origin, provenanceCommit)
-    const chat = await runDesktopChatSmoke(page, { mockUrl, phase: options.phase, outDir: out, expectCommit: options['expect-commit'], provenanceCommit, reusedBuildCommit })
+    const chat = await runDesktopChatSmoke(page, {
+      mockUrl, phase: options.phase, outDir: out, expectCommit: options['expect-commit'],
+      provenanceCommit, reusedBuildCommit, discoverySplash: 'forbid', discoverySplashDismissed,
+    })
     fs.writeFileSync(receiptPath, `${JSON.stringify({ ...chat, status: 'closing' }, null, 2)}\n`)
     const result = { ...chat, origin: options.origin, root: options.root, executable: options.exe, running, predictedHome,
       localModeConfigured: true, backend: { ...backend, command: redact(backend.command) }, launchKind: LAUNCH_KIND[options.phase] }

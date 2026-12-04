@@ -97,7 +97,8 @@ export function RenameSplash({ reopened }: RenameSplashProps) {
       <section
         aria-describedby={subtitleId}
         aria-labelledby={titleId}
-        className="discovery-welcome-stage"
+        className="discovery-splash"
+        data-slot="discovery-splash"
         data-splash="rename"
         data-step="style"
         ref={styleFrame}

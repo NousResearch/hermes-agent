@@ -1,12 +1,18 @@
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
+import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { newSessionInAgent, newSessionInProfile } from '@/store/profile'
 
 import { agentKey, sessionAgentKey, type SimplifiedAgent } from './use-simplified-agents'
 
 export function startSimplifiedAgentSession(
-  agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>
+  agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>,
+  options?: { preservePendingProject?: boolean }
 ): void {
+  if (!options?.preservePendingProject) {
+    clearPendingPortalProjectNewChat()
+  }
+
   setWorkspaceScope('sessions')
 
   if (agent.connectionId) {

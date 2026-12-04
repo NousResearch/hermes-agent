@@ -446,12 +446,14 @@ def test_banner_and_shared_metrics_read_root_channel_from_named_profile(official
     assert fields["release_channel"] == "main"
 
 
-def test_doctor_checks_root_records_and_warns_on_ignored_profile_installs(official_checkout, capsys):
+def test_doctor_checks_root_records_and_warns_on_ignored_profile_installs(official_checkout, monkeypatch, capsys):
+    from hermes_cli import update_channel
     from hermes_cli.doctor import Finding
     from hermes_cli.doctor_config import _check_channel_record_hygiene
     from hermes_cli.update_channel import install_id
 
     env = official_checkout
+    monkeypatch.setattr(update_channel, "install_root", lambda: env.repo)  # doctor runs from env.repo
     gone = env.repo.parent / "missing-install"
     sha16 = install_id(env.repo)
     _write_yaml(env.root / "config.yaml", {
@@ -484,6 +486,33 @@ def test_doctor_checks_root_records_and_warns_on_ignored_profile_installs(offici
     assert "update.installs" in out or "update:" in out
     assert any("hermes update --set-channel stable" in item for item in finding.manual_issues)
     assert worker_cfg.read_bytes() == worker_before
+
+
+def test_doctor_offers_set_channel_only_for_the_running_checkout(official_checkout, tmp_path, monkeypatch, capsys):
+    """A profile record for another checkout must not suggest a bare command: run here, it
+    would set THIS checkout's channel."""
+    from hermes_cli import update_channel
+    from hermes_cli.doctor import Finding
+    from hermes_cli.doctor_config import _check_channel_record_hygiene
+
+    env = official_checkout
+    other = tmp_path / "other-checkout"
+    other.mkdir()
+    monkeypatch.setattr(update_channel, "install_root", lambda: env.repo)
+    _write_yaml(env.root / "config.yaml", {})
+    _write_yaml(env.worker / "config.yaml", {"update": {"installs": {
+        update_channel.install_id(env.repo): {"path": str(env.repo), "channel": "stable"},
+        update_channel.install_id(other): {"path": str(other), "channel": "main"},
+    }}})
+
+    finding = Finding()
+    _check_channel_record_hygiene(finding)
+    out = capsys.readouterr().out
+
+    assert "`hermes update --set-channel stable`" in out
+    assert "`hermes update --set-channel main`" not in out
+    other_issue = next(i for i in finding.manual_issues if update_channel.install_id(other) in i)
+    assert str(other) in other_issue and "that checkout" in other_issue
 
 
 def test_profile_clone_and_clone_all_strip_update_installs(isolated_profile_env, tmp_path, monkeypatch):

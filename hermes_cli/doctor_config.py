@@ -708,7 +708,7 @@ _CONFIG_DRIFT_STEPS = (
 def _warn_ignored_profile_channel_records(f: Finding | None) -> None:
     """Warn (read-only) when a named profile's config.yaml contains ignored ``update.installs``."""
     from hermes_cli.config import require_readable_config_before_write
-    from hermes_cli.update_channel import _install_records, channel_config_path
+    from hermes_cli.update_channel import _install_records, channel_config_path, install_id
     from hermes_constants import get_hermes_home
 
     active_home = get_hermes_home()
@@ -723,13 +723,17 @@ def _warn_ignored_profile_channel_records(f: Finding | None) -> None:
     records = _install_records(profile_cfg)
     if not records:
         return
+    here = install_id()
     for sha16, record in records.items():
-        channel = record.get("channel") if isinstance(record, dict) else None
-        reapply = (
-            f"Run `hermes update --set-channel {channel}` to apply it at the root if intended, and "
-            if isinstance(channel, str) and channel.strip()
-            else ""
-        )
+        record = record if isinstance(record, dict) else {}
+        channel = record.get("channel")
+        if not (isinstance(channel, str) and channel.strip()):
+            reapply = ""
+        elif sha16 == here:
+            reapply = f"Run `hermes update --set-channel {channel}` to apply it at the root if intended, and "
+        else:  # --set-channel sets the checkout it runs from, so a bare command here would retarget this one
+            reapply = (f"It names channel {channel} for the checkout at {record.get('path') or '<no path>'}; "
+                       "set it there with that checkout's own `hermes update --set-channel` if intended, and ")
         detail = (
             f"(update.installs.{sha16} in {profile_cfg_path} is ignored; update channels are "
             f"install-wide in {root_cfg_path}. {reapply}"

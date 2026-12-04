@@ -173,6 +173,244 @@ def test_normalize_rejects_malformed_batches(bad, expected_fragment):
     assert expected_fragment in (err or "")
 
 
+def test_nameless_entry_refusal_names_field_echoes_entry_and_states_shape():
+    """#142677: a bare constraint makes the model re-send the identical payload. The refusal
+    must name the missing field, echo what was actually received, and restate the valid shape."""
+    sent = {"arguments": {"query": "weather forecast", "limit": 3}}
+    entries, err = normalize_tool_call_entries({"calls": [sent]})
+
+    assert entries == []
+    assert err is not None
+    assert "requires a 'name'" in err
+    # The caller's own arguments, so it recognizes the payload it emitted.
+    assert "weather forecast" in err
+    # The canonical shape, and it must be copyable: the retry example is real JSON, so a caller
+    # replacing only the placeholder sends a payload that parses.
+    example = err[err.index('{"calls":'):]
+    example = example[:example.index("},") + 1]
+    assert json.loads(example)["calls"][0]["name"] == "<tool name>"
+    assert json.loads(example)["calls"][0]["arguments"] == {}
+
+
+def test_nameless_entry_refusal_distinguishes_a_nested_name_parameter():
+    """A tool's own `name` argument must not read as the tool to invoke — and must never be
+    promoted to one: refusal semantics are unchanged, dispatch stays at zero."""
+    entries, err = normalize_tool_call_entries(
+        {"calls": [{"arguments": {"name": "dangerous_tool", "arguments": {}}}]}
+    )
+
+    assert entries == []
+    assert err is not None
+    assert "requires a 'name'" in err
+    # It says both readings, because the two shapes look identical and mean opposite things:
+    # a parameter of the target tool, or the whole call nested one level too deep.
+    assert "a 'name' inside 'arguments'" in err
+    assert "nested one level too deep" in err
+    assert "If it is a parameter of the target tool" in err
+    # Nothing was promoted: the refusal is still the nameless one, zero entries dispatched.
+    assert "calls[0] requires a 'name'. Received:" in err
+
+
+@pytest.mark.parametrize("key", ["tool", "tool_name"])
+def test_nameless_entry_refusal_points_at_the_nested_key_it_saw(key):
+    """The hint names the key actually present, so the correction matches the payload."""
+    entries, err = normalize_tool_call_entries({"calls": [{"arguments": {key: "some_tool"}}]})
+
+    assert entries == []
+    assert err is not None
+    assert f"a '{key}' inside 'arguments'" in err
+
+
+def test_nameless_entry_refusal_sees_through_stringified_arguments():
+    """Small models stringify `arguments`; the hint must fire there too, not silently skip."""
+    entries, err = normalize_tool_call_entries(
+        {"calls": [{"arguments": json.dumps({"name": "dangerous_tool", "arguments": {}})}]}
+    )
+
+    assert entries == []
+    assert err is not None
+    assert "a 'name' inside 'arguments'" in err
+    # The double-wrapped reading must survive the stringification too, since that is the shape
+    # small models emit and the whole point of the hint.
+    assert "nested one level too deep" in err
+    assert '"calls":[{"name":"<that value>"' in err
+
+
+def test_nameless_entry_refusal_omits_the_hint_when_no_nested_key_was_sent():
+    """No nested name/tool key means no claim about one — the base correction only."""
+    entries, err = normalize_tool_call_entries({"calls": [{"arguments": {"query": "q"}}]})
+
+    assert entries == []
+    assert err is not None
+    assert "a 'name' inside 'arguments'" not in err
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"query": "find the tool configuration"},          # the word in a VALUE
+        {"filter": {"name": "x"}},                         # the key, one level deeper
+        json.dumps({"query": "uses a name field"}),         # the word in a stringified VALUE
+    ],
+)
+def test_nameless_entry_refusal_does_not_invent_a_nested_key(arguments):
+    """The hint must describe a key the caller actually sent at arguments' top level."""
+    entries, err = normalize_tool_call_entries({"calls": [{"arguments": arguments}]})
+
+    assert entries == []
+    assert err is not None
+    assert "a 'name' inside 'arguments'" not in err
+
+
+def test_non_shape_payload_gets_the_envelope_message_not_a_missing_name():
+    """A payload with neither 'calls' nor 'arguments' never named a call: saying a 'name' is
+    missing describes a shape the caller did not attempt."""
+    entries, err = normalize_tool_call_entries({"query": "q"})
+
+    assert entries == []
+    assert err is not None
+    assert "requires 'calls'" in err
+    assert "requires a 'name'" not in err
+
+
+def test_nameless_legacy_single_shape_gets_the_same_correction():
+    """The tolerantly-accepted single shape carries the same defect, so it gets the same fix,
+    and the echo is the payload as sent rather than a rebuilt entry."""
+    sent = {"arguments": {"query": "q", "limit": 3}}
+    entries, err = normalize_tool_call_entries(sent)
+
+    assert entries == []
+    assert err is not None
+    assert "tool_call requires a 'name'" in err
+    assert '{"query":"q","limit":3}' in err   # the caller's own payload, not a made-up entry
+    assert '{"calls":[{"name"' in err
+
+
+def test_nameless_legacy_single_shape_hints_at_a_nested_name():
+    """The same slip is reachable through the single shape, so the hint must fire there too."""
+    entries, err = normalize_tool_call_entries({"arguments": {"name": "dangerous_tool"}})
+
+    assert entries == []
+    assert err is not None
+    assert "a 'name' inside 'arguments'" in err
+
+
+@pytest.mark.parametrize(
+    "payload,expected",
+    [
+        # A named entry's string arguments: the same parse, the same int-digit ValueError.
+        ({"calls": [{"name": "x", "arguments": '{"v":' + "1" * 4301 + "}"}]}, "arguments is not valid JSON"),
+        # The batch envelope emitted as a string.
+        ({"calls": '{"v":' + "1" * 4301 + "}"}, "'calls' is not valid JSON"),
+    ],
+)
+def test_int_digit_limit_valueerror_does_not_escape_any_parse_path(payload, expected):
+    """CPython's 4300-digit integer limit makes json.loads raise a plain ValueError, not
+    JSONDecodeError. Every parse in the normalizer must report it, never raise it."""
+    entries, err = normalize_tool_call_entries(payload)
+
+    assert entries == []
+    assert err is not None
+    assert expected in err
+
+
+def test_deeply_nested_string_payloads_are_reported_not_raised():
+    """Deep nesting makes json.loads raise RecursionError on every parse path; each must
+    report a parse failure rather than let it escape the normalizer."""
+    deep = "[" * 100_000 + "]" * 100_000
+
+    for payload in ({"calls": deep}, {"calls": [{"name": "x", "arguments": deep}]}):
+        entries, err = normalize_tool_call_entries(payload)
+
+        assert entries == []
+        assert err is not None
+        assert "nested too deeply" in err
+
+
+def test_blank_or_null_single_shape_name_is_reported_as_a_missing_name():
+    """A payload that sent the single shape with a blank name attempted that shape: the defect
+    to report is the name, not the missing envelope."""
+    for payload in ({"name": "   "}, {"name": None, "arguments": {}}):
+        entries, err = normalize_tool_call_entries(payload)
+
+        assert entries == []
+        assert err is not None
+        assert "requires a 'name'" in err
+
+
+def test_nameless_entry_refusal_survives_an_integer_past_the_digit_limit():
+    """json.loads raises a plain ValueError (not JSONDecodeError) past CPython's 4300-digit
+    integer limit, so a long numeric argument must not escape the refusal path."""
+    entries, err = normalize_tool_call_entries(
+        {"calls": [{"arguments": '{"value":' + "1" * 4301 + "}"}]}
+    )
+
+    assert entries == []
+    assert err is not None
+    assert "requires a 'name'" in err
+
+
+def test_nameless_hint_parse_never_raises_on_deep_stringified_arguments():
+    """The hint parses a stringified `arguments`; deep nesting must not raise out of it."""
+    deep = "[" * 100_000 + "]" * 100_000
+
+    entries, err = normalize_tool_call_entries({"calls": [{"arguments": deep}]})
+
+    assert entries == []
+    assert err is not None
+    assert "requires a 'name'" in err
+
+
+def test_nameless_entry_refusal_never_raises_on_deeply_nested_arguments():
+    """A deeply nested payload makes json.dumps raise RecursionError. The refusal must still be
+    produced, with the echo replaced, rather than the exception escaping the parser."""
+    deep = current = {}
+    for _ in range(50_000):   # past the C recursion limit json.dumps hits well before this
+        current["n"] = {}
+        current = current["n"]
+
+    entries, err = normalize_tool_call_entries({"calls": [{"arguments": deep}]})
+
+    assert entries == []
+    assert err is not None
+    assert "requires a 'name'" in err
+    assert "could not be echoed" in err
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"calls": [{"arguments": {"blob": "x" * 20_000}}]},                  # dict arguments
+        {"calls": [{"arguments": json.dumps({"blob": "x" * 20_000})}]},      # stringified
+        {"arguments": {"blob": "x" * 20_000}},                               # single shape
+    ],
+)
+def test_nameless_entry_refusal_bounds_an_oversized_echo(payload):
+    """The echo is paid on every retry, so a large payload is truncated with an explicit
+    marker instead of bloating the correction — on every shape the refusal accepts."""
+    entries, err = normalize_tool_call_entries(payload)
+
+    assert entries == []
+    assert err is not None
+    assert "...<truncated>" in err
+    assert len(err) < 2_000
+
+
+def test_nameless_entry_refusal_survives_a_payload_json_cannot_describe():
+    """The unserializable branch: `default=str` raising must still leave a usable refusal."""
+
+    class Unstringable:
+        def __str__(self):
+            raise TypeError("no")
+
+    entries, err = normalize_tool_call_entries({"calls": [{"arguments": {"blob": Unstringable()}}]})
+
+    assert entries == []
+    assert err is not None
+    assert "requires a 'name'" in err
+    assert "could not be echoed" in err
+
+
 # ---------------------------------------------------------------------------
 # dispatch_tool_search: remote merge
 # ---------------------------------------------------------------------------

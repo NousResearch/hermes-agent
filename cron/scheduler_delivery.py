@@ -851,8 +851,15 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
                 return f"{target} queued (receipt {key}): target profile not running; admitted once it is"
             if owner is None:
                 return f"bot-chat delivery to profile '{profile_label}' unverified: no canonical Bot Chat"
+            # Scheduled output is not the user's own words: name a bot author so a memory
+            # provider files the turn as machine-generated instead of the human's. The id has
+            # every other bot author's shape (``bot:<origin>/<profile>``); the job id is stable
+            # where the job name is not.
+            from agent.turn_author import bot_author_id
+            author = {"id": bot_author_id(str(job_id), "cron"),
+                      "name": f"cron:{job.get('name') or job_id}", "is_bot": True}
             # A failure notice rides as ``diagnostic`` so the target's reply stays muted.
-            receipt = deliver_to_live_owner(home, owner, message, delivery_id=key,
+            receipt = deliver_to_live_owner(home, owner, message, delivery_id=key, author=author,
                 **({"notification_category": "diagnostic"} if for_failure else {}))
         if (receipt["message"] != message
                 or receipt.get("notification_category", "result") != ("diagnostic" if for_failure else "result")):

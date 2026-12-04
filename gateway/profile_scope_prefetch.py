@@ -36,11 +36,11 @@ async def prepare_profile_scope(profile_home: Path, *, fresh: bool = False) -> t
 
 
 @contextlib.asynccontextmanager
-async def prepared_profile_runtime_scope(profile_home: Path, *, fresh: bool = False):
+async def prepared_profile_runtime_scope(profile_home: Path):
     """``gateway.run._async_profile_runtime_scope``: bind *profile_home*'s scope with its secrets and
     terminal policy read off the loop, and record them for the body."""
     from gateway.run import _profile_runtime_scope
-    secrets, terminal, generation = await prepare_profile_scope(profile_home, fresh=fresh)
+    secrets, terminal, generation = await prepare_profile_scope(profile_home)
     with _profile_runtime_scope(Path(profile_home), secrets, prepared_terminal_scope=terminal), \
             remember_prepared(profile_home, (secrets, terminal), generation):
         yield

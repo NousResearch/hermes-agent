@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
+import ntpath
 import os
 from pathlib import Path
 
@@ -38,6 +39,12 @@ def _w():
     from hermes_cli import gateway_windows  # facade binding is the seam for tests
 
     return gateway_windows
+
+
+def _python() -> str:
+    from hermes_cli.gateway import get_python_path
+
+    return get_python_path()
 
 
 def is_packaged_program(path: str) -> bool:
@@ -90,6 +97,13 @@ def logon_program(python_exe: str) -> LogonProgram:
     if present is None:
         raise AliasUnavailable(alias_unavailable_message())
     return LogonProgram((present,))
+
+
+def is_own_alias(executable: str) -> bool:
+    """Whether ``executable`` is one of this Store install's own alias paths (``alias_candidates`` of
+    the interpreter the launchers are rendered for); always False off a Store install."""
+    key = ntpath.normcase(ntpath.normpath(executable))
+    return any(key == ntpath.normcase(ntpath.normpath(path)) for path in alias_candidates(_python()))
 
 
 def refresh_dead_launcher(home: Path, task_name: str) -> bool:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fast changed-files-only pre-push check: ruff, oxlint, tsrs, and diff-scoped guards.
+"""Fast changed-files-only pre-push check: ruff, oxlint, tsrs, and diff/path-scoped guards.
 
 Runs only the checks relevant to files changed in the pushed range (destination remote SHA when
 available from git hook stdin, else merge-base with ``origin/main``), executing Python and
@@ -17,12 +17,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ast
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,15 +32,67 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
+from hermes_agent.compat.paths import current_path
 from pm.filesystem import is_junction
+from scripts.check_detached_spawns import (
+    SCAN_ROOT_FILES as _DETACHED_ROOT_FILES,
+    SCAN_TREES as _DETACHED_TREES,
+    SKIP_PARTS as _DETACHED_SKIP_PARTS,
+)
 from scripts.ci.check_dockerfile_downloads import matches_dockerfile
 from scripts.code_health import gitio
+from scripts.code_health.guard_runner import SCOPED_PY_GUARD_SCRIPTS
 from scripts.code_health.ruff_runner import resolve_ruff
 
 _JS_EXTS = frozenset({".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mts"})
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tgz")
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-_SHEBANG_ARG_LIMIT = 500
+_PATH_ARG_LIMIT = 500
+# Mirrors ALL_ROOTS in scripts/check-windows-footguns.py so scoped footguns match `--all` scope.
+_FOOTGUN_ROOTS = (
+    "hermes_cli",
+    "gateway",
+    "tools",
+    "browser",
+    "speech",
+    "approval",
+    "bots",
+    "terminal_backends",
+    "cron",
+    "agent",
+    "plugins",
+    "scripts",
+    "acp_adapter",
+)
+# Blocking checks in scripts/check that the fast pre-push path covers (scoped or trigger-gated).
+# Any check in scripts/check outside this set (e.g. `ty`) is reported via `not run: ...`.
+_COVERED_CHECK_NAMES = frozenset(
+    {
+        "footguns",
+        "shebangs",
+        "no-tmp",
+        "detached-spawns",
+        "install-root",
+        "config-writers",
+        "config-readers",
+        "profile-create-entry",
+        "tool-discovery",
+        "packaged-imports",
+        "os-marker-fakes",
+        "agents-md",
+        "shims",
+        "case-collisions",
+        "line-endings",
+        "dockerfile-downloads",
+        "lazy-deps",
+        "profile-archives",
+        "desktop-design-tokens",
+        "backend-imports",
+        "blob-size",
+        "ruff",
+        "health",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -225,18 +279,99 @@ def _has_js_workspace_changes(changed: list[str]) -> bool:
     return False
 
 
-def _select_fast_guards(changed: list[str], *, full_shebangs: bool = False) -> list[str]:
-    # Only git-tracked / diff-scoped guards run on the live checkout; disk-walking archive checks
-    # are replaced by checking the pushed paths directly so ignored local archives do not block.
+def _worktree_is_clean(repo: Path, *, allow_untracked: bool) -> bool:
+    args = ("status", "--porcelain", "--untracked-files=no") if allow_untracked else ("status", "--porcelain")
+    return not gitio.git(repo, *args, check=False).strip()
+
+
+def _footgun_py_files(py_files: list[str]) -> list[str]:
+    prefixes = tuple(current_path(top) + "/" for top in _FOOTGUN_ROOTS)
+    return [rel for rel in py_files if rel.startswith(prefixes)]
+
+
+def _detached_spawn_py_files(py_files: list[str]) -> list[str]:
+    prefixes = tuple(current_path(tree) + "/" for tree in _DETACHED_TREES)
+    root_files = {current_path(name) for name in _DETACHED_ROOT_FILES}
+    out: list[str] = []
+    for rel in py_files:
+        if rel not in root_files and not rel.startswith(prefixes):
+            continue
+        path = Path(rel)
+        if _DETACHED_SKIP_PARTS.intersection(path.parts) or path.name.startswith("test_"):
+            continue
+        out.append(rel)
+    return out
+
+
+def _full_guard_triggers(
+    changed: list[str], py_files: list[str], existing_sorted: list[str]
+) -> dict[str, bool]:
+    """Guards whose config/definition/scale changed enough to require their full-repo run."""
+    too_many_py = len(py_files) > _PATH_ARG_LIMIT
+    changed_set = set(changed)
+    return {
+        "shebangs": len(existing_sorted) > _PATH_ARG_LIMIT or "scripts/check_bash_shebangs.py" in changed_set,
+        "footguns": too_many_py or "scripts/check-windows-footguns.py" in changed_set,
+        "detached-spawns": too_many_py or "scripts/check_detached_spawns.py" in changed_set,
+        "config-writers": too_many_py or "scripts/check_config_yaml_writers.py" in changed_set,
+        "config-readers": too_many_py or "scripts/check_config_yaml_readers.py" in changed_set,
+        "profile-create-entry": too_many_py or "scripts/check_profile_create_entry.py" in changed_set,
+        "install-root": too_many_py
+        or bool(
+            changed_set
+            & {
+                "pyproject.toml",
+                ".gitattributes",
+                "scripts/install_root_lint.py",
+                "scripts/install_root_lint_baseline.json",
+            }
+        ),
+        "packaged-imports": too_many_py
+        or "pyproject.toml" in changed_set
+        or "scripts/check_packaged_imports.py" in changed_set
+        or any(Path(p).name == "__init__.py" for p in changed),
+        "backend-imports": too_many_py
+        or any(
+            p.startswith("persistence/")
+            or p
+            in {
+                "persistence_assembly.py",
+                "hermes_state_loop_guard.py",
+                "tools/session_search_tool.py",
+                "scripts/ci/check_backend_imports.py",
+            }
+            for p in changed
+        ),
+        "lazy-deps": too_many_py or "scripts/ci/check_lazy_deps_imports.py" in changed_set,
+    }
+
+
+def _select_fast_guards(
+    changed: list[str],
+    *,
+    full_shebangs: bool = False,
+    extra_full: Iterable[str] = (),
+) -> list[str]:
+    # Only git-tracked / diff-scoped / trigger-scoped guards run via scripts/check on the live checkout;
+    # disk-walking archive checks are replaced by checking pushed paths directly so ignored archives do not block.
     guards: list[str] = ["blob-size", "case-collisions"]
     has_py = any(p.endswith(".py") for p in changed)
     has_ts = any(Path(p).suffix in _JS_EXTS for p in changed)
+    tools_prefix = current_path("tools") + "/"
     if has_py or has_ts:
         guards.append("health")
     if has_py or any(p in {".gitattributes", "pyproject.toml", "scripts/move/generate_shims.py"} for p in changed):
         guards.append("shims")
     if full_shebangs or "scripts/check_bash_shebangs.py" in changed:
         guards.append("shebangs")
+    if any(p.startswith(tools_prefix) or p == "scripts/check_tool_discovery.py" for p in changed):
+        guards.append("tool-discovery")
+    if any(
+        (p.startswith("tests/") and Path(p).name.startswith("test_") and p.endswith(".py"))
+        or p == "scripts/ci/check_os_marker_fakes.py"
+        for p in changed
+    ):
+        guards.append("os-marker-fakes")
     if any(matches_dockerfile(p) or p == "scripts/ci/check_dockerfile_downloads.py" for p in changed):
         guards.append("dockerfile-downloads")
     if any(
@@ -248,7 +383,8 @@ def _select_fast_guards(changed: list[str], *, full_shebangs: bool = False) -> l
         guards.append("agents-md")
     if any(
         (p.startswith("apps/desktop/src/") and Path(p).suffix in {".css", ".ts", ".tsx", ".mts"})
-        or p in {
+        or p
+        in {
             "apps/desktop/DESIGN.md",
             "scripts/desktop_design_tokens_baseline.json",
             "scripts/check_desktop_design_tokens.py",
@@ -256,7 +392,132 @@ def _select_fast_guards(changed: list[str], *, full_shebangs: bool = False) -> l
         for p in changed
     ):
         guards.append("desktop-design-tokens")
+    for name in extra_full:
+        if name not in guards:
+            guards.append(name)
     return guards
+
+
+def _scripts_check_names(repo: Path) -> list[str]:
+    """Read guard/check names declared in ``scripts/check`` without executing it."""
+    check_path = repo / "scripts/check"
+    if not check_path.is_file():
+        return []
+    try:
+        tree = ast.parse(check_path.read_text(encoding="utf-8-sig"), filename=str(check_path))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return []
+    names: list[str] = []
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Dict):
+            continue
+        if not any(isinstance(t, ast.Name) and t.id in {"_GUARDS", "_DIFF_GUARDS"} for t in node.targets):
+            continue
+        for key in node.value.keys:
+            if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value not in names:
+                names.append(key.value)
+    return names
+
+
+def _omitted_checks(repo: Path, changed: list[str], scheduled_guards: set[str] | None = None) -> list[str]:
+    """Blocking CI checks intentionally omitted from the fast pre-push path."""
+    if not changed:
+        return []
+    ran = scheduled_guards or set()
+    has_py = any(p.endswith(".py") for p in changed)
+    omitted: list[str] = []
+    # `ty` (PR lint.yml / scripts/check ty gate) is intentionally kept out of the <3s fast path.
+    if has_py and "ty" not in ran:
+        omitted.append("ty")
+    for name in _scripts_check_names(repo):
+        if name == "ty" and not has_py:
+            continue
+        if name not in _COVERED_CHECK_NAMES and name not in ran and name not in omitted:
+            omitted.append(name)
+    return omitted
+
+
+def _plan_scoped_guard_jobs(
+    repo: Path,
+    existing_sorted: list[str],
+    py_files: list[str],
+    base: str,
+    full_triggers: dict[str, bool],
+) -> list[CheckJob]:
+    jobs: list[CheckJob] = []
+
+    # Delegate to --base so check_no_tmp_literals keeps its directory exclusions and _BASELINE.
+    if (repo / "scripts/check_no_tmp_literals.py").is_file():
+        no_tmp_argv = [sys.executable, str(repo / "scripts/check_no_tmp_literals.py")]
+        if base != _EMPTY_TREE:
+            no_tmp_argv.extend(["--base", base])
+        jobs.append(CheckJob("no-tmp (--base)", tuple(no_tmp_argv), repo))
+
+    line_endings_script = repo / "scripts/ci/check_line_endings.py"
+    if line_endings_script.is_file():
+        le_argv = [sys.executable, str(line_endings_script), "--root", str(repo)]
+        if base != _EMPTY_TREE:
+            le_argv.extend(["--base", base])
+        jobs.append(CheckJob("line-endings (--base)", tuple(le_argv), repo))
+
+    # Check every changed existing file (extensionless scripts, embedded payloads, etc.) via
+    # check_bash_shebangs.py's own rules instead of narrowing to .sh/.bash filenames.
+    shebang_script = repo / "scripts/check_bash_shebangs.py"
+    if existing_sorted and not full_triggers["shebangs"] and shebang_script.is_file():
+        jobs.append(
+            CheckJob(
+                "shebangs (changed files)",
+                (sys.executable, str(shebang_script), "--root", str(repo), "--", *existing_sorted),
+                repo,
+            )
+        )
+
+    footgun_script = repo / "scripts/check-windows-footguns.py"
+    footgun_files = _footgun_py_files(py_files)
+    if footgun_files and not full_triggers["footguns"] and footgun_script.is_file():
+        jobs.append(
+            CheckJob(
+                "footguns (changed .py)",
+                (sys.executable, str(footgun_script), "--", *footgun_files),
+                repo,
+            )
+        )
+
+    detached_script = repo / "scripts/check_detached_spawns.py"
+    detached_files = _detached_spawn_py_files(py_files)
+    if detached_files and not full_triggers["detached-spawns"] and detached_script.is_file():
+        jobs.append(
+            CheckJob(
+                "detached-spawns (changed .py)",
+                (sys.executable, str(detached_script), "--", *detached_files),
+                repo,
+            )
+        )
+
+    runner = repo / "scripts/code_health/guard_runner.py"
+    scoped_names = [
+        name
+        for name, script_rel in SCOPED_PY_GUARD_SCRIPTS.items()
+        if not full_triggers[name] and (repo / script_rel).is_file()
+    ]
+    if py_files and scoped_names and runner.is_file():
+        jobs.append(
+            CheckJob(
+                f"py guards ({','.join(scoped_names)})",
+                (
+                    sys.executable,
+                    str(runner),
+                    "--root",
+                    str(repo),
+                    "--only",
+                    ",".join(scoped_names),
+                    "--",
+                    *py_files,
+                ),
+                repo,
+            )
+        )
+    return jobs
 
 
 def _plan_js_jobs(
@@ -332,34 +593,18 @@ def plan_checks(
         return [], []
     existing_sorted = sorted(p for p in changed if (repo / p).is_file())
     existing_set = set(existing_sorted)
+    py_files = [p for p in existing_sorted if p.endswith(".py")]
+    full_triggers = _full_guard_triggers(changed, py_files, existing_sorted)
 
     jobs: list[CheckJob] = []
-    py_files = [p for p in existing_sorted if p.endswith(".py")]
     if py_files:
         ruff = ruff_cmd if ruff_cmd is not None else resolve_ruff(repo)
         jobs.append(CheckJob("ruff (changed .py)", (*ruff, "check", "--", *py_files), repo))
 
-    # Delegate to --base so check_no_tmp_literals keeps its directory exclusions and _BASELINE.
-    if (repo / "scripts/check_no_tmp_literals.py").is_file():
-        no_tmp_argv = [sys.executable, str(repo / "scripts/check_no_tmp_literals.py")]
-        if base != _EMPTY_TREE:
-            no_tmp_argv.extend(["--base", base])
-        jobs.append(CheckJob("no-tmp (--base)", tuple(no_tmp_argv), repo))
+    jobs.extend(_plan_scoped_guard_jobs(repo, existing_sorted, py_files, base, full_triggers))
 
-    # Check every changed existing file (extensionless scripts, embedded payloads, etc.) via
-    # check_bash_shebangs.py's own rules instead of narrowing to .sh/.bash filenames.
-    use_full_shebangs = len(existing_sorted) > _SHEBANG_ARG_LIMIT
-    shebang_script = repo / "scripts/check_bash_shebangs.py"
-    if existing_sorted and not use_full_shebangs and shebang_script.is_file():
-        jobs.append(
-            CheckJob(
-                "shebangs (changed files)",
-                (sys.executable, str(shebang_script), "--root", str(repo), "--", *existing_sorted),
-                repo,
-            )
-        )
-
-    guards = _select_fast_guards(changed, full_shebangs=use_full_shebangs)
+    extra_full = [name for name, triggered in full_triggers.items() if triggered and name != "shebangs"]
+    guards = _select_fast_guards(changed, full_shebangs=full_triggers["shebangs"], extra_full=extra_full)
     if guards and (repo / "scripts/check").is_file():
         guards_argv = [sys.executable, str(repo / "scripts/check"), "--only", ",".join(guards)]
         if base != _EMPTY_TREE:
@@ -446,10 +691,16 @@ def _run_for_diff(
     jobs, notes = plan_checks(repo, changed, base, head)
     for note in notes:
         print(f"pre-push: {note}", file=sys.stderr)
+    omitted = _omitted_checks(repo, changed)
     if not jobs:
         print(f"pre-push: 0 checks needed ({len(changed)} changed file(s))")
+        if omitted:
+            print(f"pre-push: not run: {', '.join(omitted)} (run `just check` for full suite)")
         return 0
-    return _execute_jobs(jobs, dry_run=dry_run, env=env, t_start=t_start)
+    rc = _execute_jobs(jobs, dry_run=dry_run, env=env, t_start=t_start)
+    if omitted:
+        print(f"pre-push: not run: {', '.join(omitted)} (run `just check` for full suite)")
+    return rc
 
 
 def _symlink_path(target: Path, link: Path, *, is_dir: bool) -> None:
@@ -605,7 +856,12 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
     if not raw_lines:
         return 0
     head_sha = gitio.commit_or_none(repo, "HEAD")
-    is_clean = not gitio.git(repo, "status", "--porcelain", check=False).strip()
+    clean_cache: dict[bool, bool] = {}
+
+    def _is_clean(allow_untracked: bool) -> bool:
+        if allow_untracked not in clean_cache:
+            clean_cache[allow_untracked] = _worktree_is_clean(repo, allow_untracked=allow_untracked)
+        return clean_cache[allow_untracked]
 
     status = 0
     for line in raw_lines:
@@ -629,12 +885,15 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
         base = _resolve_push_base(repo, base_override, local_sha, remote_sha)
         if base == local_sha:
             continue
-        if local_sha == head_sha and is_clean:
-            if _run_for_diff(repo, base, local_sha, dry_run=dry_run) != 0:
-                status = 1
-        else:
-            if _judge_commit_snapshot(repo, local_sha, base=base, dry_run=dry_run) != 0:
-                status = 1
+        if local_sha == head_sha:
+            changed = _changed_files(repo, base, local_sha)
+            allow_untracked = not _has_js_workspace_changes(changed)
+            if _is_clean(allow_untracked):
+                if _run_for_diff(repo, base, local_sha, changed_override=changed, dry_run=dry_run) != 0:
+                    status = 1
+                continue
+        if _judge_commit_snapshot(repo, local_sha, base=base, dry_run=dry_run) != 0:
+            status = 1
     return status
 
 
@@ -655,7 +914,6 @@ def main(argv: list[str] | None = None) -> int:
         head = gitio.resolve_rev(repo, args.head)
         base = _resolve_push_base(repo, args.base, head, None)
         head_sha = gitio.commit_or_none(repo, "HEAD")
-        is_clean = not gitio.git(repo, "status", "--porcelain", check=False).strip()
         if args.files is not None:
             if head != head_sha:
                 print(
@@ -664,9 +922,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 2
             return _run_for_diff(repo, base, head, explicit_files=args.files, dry_run=args.dry_run)
-        if head != head_sha or not is_clean:
-            return _judge_commit_snapshot(repo, head, base=base, dry_run=args.dry_run)
-        return _run_for_diff(repo, base, head, dry_run=args.dry_run)
+        if head == head_sha:
+            changed = _changed_files(repo, base, head)
+            allow_untracked = not _has_js_workspace_changes(changed)
+            if _worktree_is_clean(repo, allow_untracked=allow_untracked):
+                return _run_for_diff(repo, base, head, changed_override=changed, dry_run=args.dry_run)
+        return _judge_commit_snapshot(repo, head, base=base, dry_run=args.dry_run)
     except RuntimeError as exc:
         print(f"pre-push: {exc}", file=sys.stderr)
         return 2

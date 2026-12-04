@@ -178,7 +178,7 @@ def test_judge_commit_snapshot_runs_pushed_commits_own_checker(tmp_path):
     # Break the working copy of scripts/check; the snapshot fallback must still run pushed_sha's copy.
     (repo / "scripts/check").write_text("syntax error (((\n", encoding="utf-8")
     assert pre_push._judge_commit_snapshot(repo, pushed_sha) == 0
-    assert marker.read_text(encoding="utf-8") == f"--commit {pushed_sha}"
+    assert marker.read_text(encoding="utf-8-sig") == f"--commit {pushed_sha}"
 
 
 def test_from_stdin_checks_actual_push_range_using_remote_sha(tmp_path):
@@ -415,3 +415,175 @@ def test_desktop_design_tokens_skips_gitignored_files(tmp_path):
 
     _, refs = ddt.references(repo / "apps/desktop/src")
     assert "--portal-missing-token" not in refs
+
+
+def test_fast_path_catches_windows_footgun_and_detached_spawn(tmp_path, capsys):
+    repo = _init_repo(tmp_path)
+    shutil.copytree(REPO / "hermes_agent", repo / "hermes_agent", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(REPO / "scripts/check-windows-footguns.py", repo / "scripts/check-windows-footguns.py")
+    shutil.copy2(REPO / "scripts/check_detached_spawns.py", repo / "scripts/check_detached_spawns.py")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "add footguns and detached-spawns scripts")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    # Windows footgun (os.kill(pid, 0)) in a touched production file fails red on clean-HEAD fast path.
+    (repo / "agent").mkdir()
+    (repo / "agent/mod.py").write_text("import os\n\n\ndef probe(pid: int) -> None:\n    os.kill(pid, 0)\n", encoding="utf-8")
+    _git(repo, "add", "agent/mod.py")
+    _git(repo, "commit", "-q", "-m", "planted windows footgun")
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 1
+    out = capsys.readouterr().out
+    assert "footguns (changed .py)" in out and "Windows footgun" in out and "os.kill(pid, 0)" in out
+
+    # Detached spawn (start_new_session=True) in a touched production file fails red on clean-HEAD fast path.
+    (repo / "agent/mod.py").write_text(
+        "import subprocess\n\n\ndef spawn() -> None:\n    subprocess.Popen(['echo', 'hi'], start_new_session=True)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "planted detached spawn")
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 1
+    out = capsys.readouterr().out
+    assert "detached-spawns (changed .py)" in out and "detached spawn" in out and "start_new_session=True" in out
+
+    # Clean production file passes both scoped guards.
+    (repo / "agent/mod.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "clean production file")
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 0
+    out = capsys.readouterr().out
+    assert "footguns (changed .py)" in out
+    assert "detached-spawns (changed .py)" in out
+
+
+def test_fast_path_runs_scoped_py_guards_line_endings_and_trigger_guards(tmp_path, capsys):
+    repo = _init_repo(tmp_path)
+    shutil.copytree(REPO / "hermes_agent", repo / "hermes_agent", ignore=shutil.ignore_patterns("__pycache__"))
+    (repo / "scripts/ci").mkdir(parents=True, exist_ok=True)
+    (repo / "scripts/code_health").mkdir(parents=True, exist_ok=True)
+    for rel in (
+        "scripts/code_health/guard_runner.py",
+        "scripts/ci/check_lazy_deps_imports.py",
+        "scripts/ci/check_backend_imports.py",
+        "scripts/ci/check_line_endings.py",
+    ):
+        shutil.copy2(REPO / rel, repo / rel)
+    (repo / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "add scoped py guards")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    # Scoped lazy-deps and backend-imports fail red on clean-HEAD fast path.
+    (repo / "agent").mkdir()
+    (repo / "agent/bad.py").write_text("import tools.lazy_deps  # noqa: F401\n", encoding="utf-8")
+    _git(repo, "add", "agent/bad.py")
+    _git(repo, "commit", "-q", "-m", "planted lazy_deps import")
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 1
+    out = capsys.readouterr().out
+    assert "py guards (" in out and "tools.lazy_deps" in out and "FAILED" in out
+
+    (repo / "agent/bad.py").write_text("import persistence.sqlite  # noqa: F401\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "planted backend import")
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 1
+    out = capsys.readouterr().out
+    assert "py guards (" in out and "persistence.sqlite" in out and "FAILED" in out
+
+    # Diff-scoped CRLF check catches a committed CRLF blob in line-endings (--base).
+    (repo / "agent/bad.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _git(repo, "add", "agent/bad.py")
+    crlf_sha = subprocess.run(
+        ["git", "hash-object", "-w", "--no-filters", "--stdin"],
+        cwd=repo,
+        env=_env(),
+        input=b"key: value\r\n",
+        capture_output=True,
+        timeout=60,
+        check=True,
+    ).stdout.decode().strip()
+    _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{crlf_sha},notes.yaml")
+    (repo / "notes.yaml").write_bytes(b"key: value\r\n")
+    _git(repo, "commit", "-q", "-m", "planted crlf blob")
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 1
+    out = capsys.readouterr().out
+    assert "line-endings (--base)" in out and "CRLF" in out and "notes.yaml" in out
+
+    # Clean up CRLF blob and verify everything passes green.
+    (repo / "notes.yaml").write_bytes(b"key: value\n")
+    _git(repo, "add", "notes.yaml")
+    _git(repo, "commit", "-q", "-m", "fix crlf")
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 0
+    capsys.readouterr()
+
+    # File-set triggers select tool-discovery and os-marker-fakes when their trees change.
+    assert "tool-discovery" in pre_push._select_fast_guards(["tools/my_tool.py"])
+    assert "os-marker-fakes" in pre_push._select_fast_guards(["tests/unit/test_sample.py"])
+
+
+def test_untracked_files_keep_python_push_fast_but_snapshot_js_push(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    (repo / "scripts/check").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
+    (repo / "apps/desktop/src").mkdir(parents=True)
+    (repo / "apps/desktop/src/app.ts").write_text("export const v: number = 1;\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "base with check and desktop")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    snapped: list[str] = []
+    monkeypatch.setattr(
+        pre_push,
+        "_judge_commit_snapshot",
+        lambda _r, sha, **_kw: snapped.append(sha) or 0,
+    )
+
+    # Python-only push with an untracked NOTES.txt stays on the fast path (no snapshot fallback).
+    (repo / "pkg/a.py").write_text("def a() -> int:\n    return 2\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "python change")
+    py_sha = _git(repo, "rev-parse", "HEAD")
+    (repo / "NOTES.txt").write_text("scratch notes\n", encoding="utf-8")
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/main {py_sha} refs/heads/main {base_sha}\n"))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
+    assert snapped == []
+
+    # JS-workspace push with an untracked .ts file DOES fall back to the isolated snapshot.
+    (repo / "NOTES.txt").unlink()
+    (repo / "apps/desktop/src/app.ts").write_text("export const v: number = 2;\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "ts change")
+    js_sha = _git(repo, "rev-parse", "HEAD")
+    (repo / "apps/desktop/src/scratch.ts").write_text("export const s = 1;\n", encoding="utf-8")
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/main {js_sha} refs/heads/main {py_sha}\n"))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
+    assert snapped == [js_sha]
+
+
+def test_omitted_checks_notice_lists_ty_and_unhandled_scripts_check_guards(tmp_path, capsys):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+
+    # Python push prints an explicit `not run: ty` line in both normal and --dry-run modes.
+    (repo / "pkg/a.py").write_text("def a() -> int:\n    return 2\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "clean python edit")
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 0
+    out = capsys.readouterr().out
+    assert "not run: ty (run `just check` for full suite)" in out
+
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD", "--dry-run"]) == 0
+    dry_out = capsys.readouterr().out
+    assert "not run: ty (run `just check` for full suite)" in dry_out
+
+    # Any extra blocking check declared in scripts/check is also surfaced in `not run: ...`.
+    (repo / "scripts/check").write_text(
+        "#!/usr/bin/env python3\n"
+        "_GUARDS = {'blob-size': ['scripts/ci/check_blob_size.py']}\n"
+        "_DIFF_GUARDS = {'ty': ['scripts/ci/lint_baseline.py', 'ty-gate'], 'future-gate': ['scripts/future.py']}\n",
+        encoding="utf-8",
+    )
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD", "--dry-run"]) == 0
+    future_out = capsys.readouterr().out
+    assert "not run: ty, future-gate (run `just check` for full suite)" in future_out
+
+    # Docs-only push with no unhandled checks prints no `not run:` notice.
+    (repo / "scripts/check").unlink()
+    docs_base = _git(repo, "rev-parse", "HEAD")
+    (repo / "README.md").write_text("# docs\n", encoding="utf-8")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-q", "-m", "docs only")
+    assert pre_push.main(["--repo", str(repo), "--base", docs_base, "--head", "HEAD"]) == 0
+    assert "not run:" not in capsys.readouterr().out

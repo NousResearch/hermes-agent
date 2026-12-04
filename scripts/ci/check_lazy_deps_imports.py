@@ -39,6 +39,7 @@ from __future__ import annotations
 import ast
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 _STUB_MODULE = "tools.lazy_deps"
@@ -140,6 +141,59 @@ def _import_sites(tree: ast.AST, relpath: str) -> list[str]:
                     f"{relpath}:{node.lineno}: from-import of stub module {kind}"
                 )
     return sites
+
+
+def run_check(
+    root: Path,
+    *,
+    paths: Iterable[str] | None = None,
+    read_text=None,
+    parse_ast=None,
+) -> tuple[int, str]:
+    if not root.is_dir():
+        return 2, f"no such directory: {root}"
+    if paths is not None:
+        relpaths = [
+            rel
+            for raw in sorted({p.replace("\\", "/") for p in paths})
+            if (rel := raw).endswith(".py")
+            and not (PurePosixPath(rel).parts and PurePosixPath(rel).parts[0] == "tests")
+            and (root / rel).is_file()
+        ]
+    else:
+        relpaths = _tracked_python_files(root)
+
+    offenders: list[str] = []
+    errors: list[str] = []
+    for relpath in relpaths:
+        path = root / relpath
+        try:
+            if parse_ast is not None:
+                tree = parse_ast(path)
+            else:
+                source = read_text(path) if read_text is not None else path.read_bytes()
+                tree = ast.parse(source, filename=str(path))
+        except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
+            errors.append(f"{relpath}: inventory/read/parse failed: {exc}")
+            continue
+        offenders.extend(_import_sites(tree, relpath))
+
+    if errors:
+        lines = [*(f"inventory error: {err}" for err in errors)]
+        lines.append(
+            f"{len(errors)} tracked file(s) could not be analyzed — "
+            "failing the check rather than scanning a partial inventory"
+        )
+        return 2, "\n".join(lines)
+    if offenders:
+        lines = [
+            *sorted(offenders),
+            f"{len(offenders)} import(s) of '{_STUB_MODULE}' (old-updater stub — "
+            "it never provides dependencies). Migrate to pm.extras "
+            "(available / ensure_import / ensure_and_bind).",
+        ]
+        return 1, "\n".join(lines)
+    return 0, ""
 
 
 def main(argv: list[str]) -> int:

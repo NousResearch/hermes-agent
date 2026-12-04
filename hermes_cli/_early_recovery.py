@@ -66,19 +66,53 @@ def restore_quarantined_shims(
 # process just consumed. Process-local on purpose so children do not inherit the exception.
 _UPDATE_RETRY_RECOVERED = False
 
+# ``hermes kanban`` verbs that call a model in this process (``kanban_specify._call_aux``) and so
+# still resolve external secret sources; every other verb is board I/O (SQLite, files, the gateway
+# socket) and reads no vault value.
+_KANBAN_SECRET_SOURCE_VERBS=frozenset({"specify", "decompose"})
+
+
+def _kanban_verb(argv: list[str]) -> str:
+    """The verb of a ``hermes kanban …`` invocation (``argv`` is ``sys.argv``-shaped, so ``kanban``
+    is ``argv[1]``): the first positional after it, past the parser's pre-verb ``--board <slug>``
+    flag and ``-h``; ``""`` when there is none."""
+    tokens = iter(argv[2:])
+    for token in tokens:
+        if token == "--board":
+            next(tokens, None)
+        elif not token.startswith("-"):
+            return token
+    return ""
+
 
 def _should_skip_external_secret_sources() -> bool:
-    """True inside any ``hermes update`` process (and its import probes).
+    """True inside any ``hermes update`` process (and its import probes), and for a ``hermes kanban``
+    verb that is board I/O.
 
     Every dotenv load in the process — ``hermes_cli.main``, ``run_agent``, ``cli`` — consults
     this, so the updater never resolves external secret sources: on Windows they map
     ``cryptography._rust.pyd`` into the process replacing that venv, and everywhere a slow
     ``op``/``bws``/command helper (up to 120s per source) would run inside the updater's
     120s critical-module import probe and be reported as an import-health timeout.
-    Profile flags are stripped before ``hermes_cli.main`` loads dotenv, so ``argv[1]`` is
-    the authoritative subcommand.
+
+    ``kanban``: a board verb needs no vault value, yet the preamble resolved every configured
+    ``op://`` reference before the verb ran. With the vault locked each ``op read`` sat out its
+    whole timeout (19 references x 30s ≈ 10 min per call, 2026-12-04), and the fetch thread that
+    outlived its wall-clock budget held the process again at exit (the executor's atexit join),
+    so night-shift operators fell back to raw sqlite writes. ``specify`` and ``decompose`` call
+    the auxiliary model in-process and keep resolving. A goal-mode ``complete`` /
+    ``request-review`` judges in-process too, but that judge fails open by design when its client
+    is unavailable, and workers hand off through the in-process ``kanban_*`` tools, which this
+    never touches.
+
+    Profile flags are stripped before ``hermes_cli.main`` loads dotenv, so ``argv[1]`` is the
+    authoritative subcommand.
     """
-    return _UPDATE_RETRY_RECOVERED or sys.argv[1:2] == ["update"]
+    if _UPDATE_RETRY_RECOVERED:
+        return True
+    if sys.argv[1:2] == ["update"]:
+        return True
+    return sys.argv[1:2] == ["kanban"] and _kanban_verb(sys.argv) not in _KANBAN_SECRET_SOURCE_VERBS
 
 
 def _project_root() -> Path:

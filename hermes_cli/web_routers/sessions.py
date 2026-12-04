@@ -811,6 +811,25 @@ async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
     include_compacted: bool = Query(False), inline_images: bool = Query(True)):
+    """One page of a session's message history.
+
+    Paging, which has one genuinely surprising rule:
+
+    * no ``limit`` and no ``order`` — the NEWEST 500 rows (``order: latest``). A transcript is read
+      from its end by default so an unbounded read can never be asked for.
+    * ``order=latest`` — the newest ``limit`` rows; ``offset`` counts back from the newest end
+      (``offset=1`` skips the last row). The page itself is always chronological, oldest first,
+      whichever end it was taken from.
+    * ``order=oldest`` — from the start of the transcript, ``offset`` rows in.
+    * ``limit`` WITHOUT ``order`` — ``oldest``, not ``latest``: naming a limit opts out of the
+      default-to-newest rule, so adding ``?limit=50`` to a working request flips which end of the
+      transcript it reads. Ask for the tail with ``order=latest`` explicitly.
+
+    ``limit`` is capped at 500 and an ``offset`` past the end is an empty page (HTTP 200,
+    ``pagination.returned: 0``), never a 404 and never a wrap-around. ``order`` must be ``oldest``
+    or ``latest``; anything else is HTTP 400. ``pagination.order`` echoes the order actually
+    applied, so a client can tell which end it got without re-deriving this rule.
+    """
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
 

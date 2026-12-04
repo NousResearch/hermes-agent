@@ -156,6 +156,49 @@ async def test_session_messages_default_to_latest_bounded_page(adapter, session_
 
 
 @pytest.mark.asyncio
+async def test_session_messages_pagination_matches_its_documentation(adapter, session_db):
+    """The four pagination cases the endpoint's docs now state, pinned so they stay true.
+
+    The surprising one is the third: adding ``limit`` without ``order`` flips the page from the
+    newest rows to the OLDEST ones, because the default-to-latest rule only applies to a request
+    that asked for no limit at all.
+    """
+    session_id = seed_session(session_db, "documented-pagination", "api_server")
+    session_db.messages.replace_transcript(
+        session_id,
+        [NewMessage.from_live({"role": "user", "content": f"msg {i}"}) for i in range(10)],
+        ReplaceMode.DESTRUCTIVE,
+    )
+
+    async def page(cli, query: str) -> dict:
+        resp = await cli.get(f"/api/sessions/{session_id}/messages{query}")
+        assert resp.status == 200
+        return await resp.json()
+
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        latest_default = await page(cli, "")
+        oldest_explicit = await page(cli, "?order=oldest&limit=3")
+        limit_alone = await page(cli, "?limit=3")
+        latest_explicit = await page(cli, "?limit=3&order=latest")
+        past_the_end = await page(cli, "?limit=3&offset=99")
+
+    # No limit, no order: the newest page, chronological within it.
+    assert latest_default["pagination"]["order"] == "latest"
+    assert [m["content"] for m in latest_default["data"]][-1] == "msg 9"
+    # order=oldest: from the start of the transcript.
+    assert [m["content"] for m in oldest_explicit["data"]] == ["msg 0", "msg 1", "msg 2"]
+    # limit alone: the same oldest rows, NOT the newest ones the default would have given.
+    assert limit_alone["pagination"]["order"] == "oldest"
+    assert [m["content"] for m in limit_alone["data"]] == ["msg 0", "msg 1", "msg 2"]
+    # order=latest: the newest rows, still chronological within the page.
+    assert [m["content"] for m in latest_explicit["data"]] == ["msg 7", "msg 8", "msg 9"]
+    # Past the end: an empty page, not a 404 and not a wrap-around.
+    assert past_the_end["data"] == []
+    assert past_the_end["pagination"]["returned"] == 0
+
+
+@pytest.mark.asyncio
 async def test_forked_session_stays_listable_and_parent_survives_failed_fork(adapter, session_db):
     """A fork is created before the parent is ended (#11030) and carries the explicit branch
     marker, so it still shows in the default listing (the timestamp fallback no longer holds)."""

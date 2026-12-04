@@ -2709,7 +2709,26 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     @_require_auth
     async def _handle_session_messages(self, request: web.Request) -> web.Response:
-        """GET /api/sessions/{session_id}/messages."""
+        """GET /api/sessions/{session_id}/messages.
+
+        Paging, which has one genuinely surprising rule:
+
+        * no ``limit`` and no ``order`` -> the NEWEST 500 rows (``order: latest``). A transcript is
+          read from its end by default so an unbounded read can never be asked for.
+        * ``order=latest`` -> the newest ``limit`` rows. ``offset`` counts back from the newest end
+          (``offset=1`` skips the last row). The page itself is always chronological, oldest first,
+          whichever end it was taken from.
+        * ``order=oldest`` -> from the start of the transcript, ``offset`` rows in.
+        * ``limit`` WITHOUT ``order`` -> ``oldest``, not ``latest``: naming a limit opts out of the
+          default-to-newest rule, so adding ``?limit=50`` to a working request flips which end of
+          the transcript it reads. Clients that want the tail must say ``order=latest`` explicitly.
+
+        ``limit`` is capped at 500 and ``offset`` past the end is an empty page (HTTP 200,
+        ``pagination.returned: 0``), never a 404 and never a wrap-around. ``limit``/``offset`` must
+        be non-negative integers and ``order`` one of ``oldest``/``latest``; anything else is HTTP
+        400 ``invalid_pagination``. ``pagination.order`` echoes the order actually applied, so a
+        client can tell which end it got without re-deriving this rule.
+        """
         session_id = request.match_info["session_id"]
         _, err = await self._get_existing_session_or_404(session_id)
         if err:

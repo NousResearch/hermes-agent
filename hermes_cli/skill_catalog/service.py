@@ -8,7 +8,10 @@ from agent.runtime_scope import bind_profile_scope
 from hermes_cli.skill_catalog.registry import snapshot
 from hermes_cli.skill_catalog.validation import CatalogError, _reference, validate_request, validate_result
 
-_BUDGETS = dict(availability=10, installed=5, search=15, inspect=20, check=20, review=60, confirm=60)
+# Seconds one provider call may take, queueing included: a catalog page sends several routes at once and
+# their provider calls can run one after another. Reads ride the stock catalog responses, so a read
+# budget is also the longest a slow provider can delay them.
+_BUDGETS = dict(availability=10, installed=10, search=15, inspect=20, check=20, review=60, confirm=60)
 
 
 def call(entry, method, payload, *, deadline=None):

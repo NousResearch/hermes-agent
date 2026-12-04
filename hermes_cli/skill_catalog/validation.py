@@ -7,11 +7,11 @@ import re
 _STATUSES = {
     "invalid_request": 400, "invalid_identifier": 400, "not_found": 404,
     "request_too_large": 413,
-    "provider_unavailable": 503, "ownership_state_unavailable": 503,
+    "provider_unavailable": 503,
     "consent_required": 403, "permission_denied": 403, "sign_in_required": 401,
     "policy_denied": 403, "unsupported": 422, "review_required": 409,
     "acknowledgement_required": 409, "review_expired": 409, "review_changed": 409,
-    "ownership_conflict": 409, "busy": 429, "operation_in_progress": 409,
+    "ownership_conflict": 409, "busy": 429,
     "timeout": 504, "outcome_unknown": 202, "provider_error": 502, "invalid_response": 502,
 }
 _MAX_INT = 9007199254740991

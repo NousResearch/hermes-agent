@@ -14,8 +14,8 @@ from hermes_cli.gateway_runtime_service_identity import (
 )
 from tests.hermes_cli.gateway_windows_store.packaged import (
     ALIASES,
-    BARE,
     PER_PACKAGE,
+    SHARED,
     as_unpackaged,
     vbs_lines,
 )
@@ -33,13 +33,15 @@ def channel_launcher(monkeypatch):
     gateway_status._gateway_command_subcommand.cache_clear()
 
 
-@pytest.mark.parametrize("program", [PER_PACKAGE, BARE, BARE.upper(), BARE.replace("\\", "/")])
+@pytest.mark.parametrize("program", [PER_PACKAGE, PER_PACKAGE.upper(), PER_PACKAGE.replace("\\", "/")])
 def test_the_identity_check_accepts_this_install_s_alias(store, program):
     verify_gateway_argv([program, "gateway", "run"], store.home)
 
 
 @pytest.mark.parametrize("program", [
-    rf"{ALIASES}\hermes-canary-acp.exe",  # another launcher of the same package
+    SHARED,  # whichever package claimed the name last
+    rf"{ALIASES}\hermes-canary-acp.exe",
+    rf"{ALIASES}\NousResearchInc.HermesAgent_sznbd6dv1j3v4\hermes-canary-acp.exe",  # another launcher of the package
     rf"{ALIASES}\Contoso.Other_8wekyb3d8bbwe\hermes-canary.exe",  # another package's alias folder
     r"C:\Temp\hermes-canary.exe",
 ])
@@ -57,11 +59,11 @@ def test_off_a_store_install_no_alias_path_is_accepted(store, monkeypatch):
 
 
 def test_the_identity_check_accepts_only_the_alias_check_for_the_program_it_runs(store):
-    store.present.add(BARE)
+    store.present.add(PER_PACKAGE)
     lines = vbs_lines(store.home)
     guard = next(index for index, line in enumerate(lines) if line.startswith("If Not CreateObject"))
-    assert _vbs_identity("\r\n".join(lines))[1][0] == BARE
-    other = lines[:guard] + [lines[guard].replace(BARE, PER_PACKAGE)] + lines[guard + 1:]
+    assert _vbs_identity("\r\n".join(lines))[1][0] == PER_PACKAGE
+    other = lines[:guard] + [lines[guard].replace(PER_PACKAGE, SHARED)] + lines[guard + 1:]
     with pytest.raises(Unverified) as refused:
         _vbs_identity("\r\n".join(other))
     assert "another program than the one it runs" in refused.value.check

@@ -13,7 +13,7 @@ _PACKAGE_PYTHON = (
     r"C:\Program Files\WindowsApps\NousResearchInc.HermesAgent_2026.7512.1650.0_x64__sznbd6dv1j3v4"
     r"\app\resources\agent-payload\tools\python-3.14\python.exe"
 )
-_ALIAS = r"C:\Users\Sam\AppData\Local\Microsoft\WindowsApps\hermes.exe"
+_ALIAS = r"C:\Users\Sam\AppData\Local\Microsoft\WindowsApps\NousResearchInc.HermesAgent_sznbd6dv1j3v4\hermes.exe"
 _HOME = r"C:\Users\Sam\AppData\Local\hermes"
 
 
@@ -27,7 +27,6 @@ def _package_task(monkeypatch, alias_is_file):
     monkeypatch.setattr(gateway, "get_python_path", lambda: _PACKAGE_PYTHON)
     monkeypatch.setattr(gateway_windows_store, "_alias_name", lambda: "hermes")
     monkeypatch.setattr(gateway_windows_store, "alias_present", lambda path: alias_is_file and path == _ALIAS)
-    monkeypatch.setattr(gateway_windows_store, "alias_starts_package", lambda path, family: True)
     return gateway_windows._build_gateway_vbs_script(
         _PACKAGE_PYTHON, _HOME, _HOME, "--profile work",
     )

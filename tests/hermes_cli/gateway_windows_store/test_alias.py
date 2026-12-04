@@ -15,9 +15,9 @@ from hermes_cli.gateway_windows_store import (
 )
 from tests.hermes_cli.gateway_windows_store.packaged import (
     ALIASES,
-    BARE,
     PER_PACKAGE,
     PYTHON,
+    SHARED,
 )
 
 pytestmark = pytest.mark.platforms("any")
@@ -25,17 +25,16 @@ pytestmark = pytest.mark.platforms("any")
 _READ_ALIAS_NAME = gateway_windows_store._alias_name
 
 
-@pytest.mark.parametrize("found, expected", [({PER_PACKAGE, BARE}, PER_PACKAGE), ({BARE}, BARE)])
-def test_a_store_install_runs_its_own_alias_most_specific_first(store, found, expected):
+@pytest.mark.parametrize("found", [{PER_PACKAGE}, {PER_PACKAGE, SHARED}])
+def test_a_store_install_runs_its_per_package_alias(store, found):
     store.present.update(found)
-    assert logon_program(PYTHON).argv == (expected,)
+    assert logon_program(PYTHON) == LogonProgram((PER_PACKAGE,), requires=PER_PACKAGE)
 
 
-def test_a_shared_alias_another_package_claimed_is_not_used(store):
-    """The Store build and the direct-download build declare the same alias name; the shared path
-    starts whichever claimed it, so it counts only when its link names this package."""
-    store.present.add(BARE)
-    store.foreign.add(BARE)
+def test_the_shared_alias_is_never_used(store):
+    """The Store build and the direct-download build declare the same alias name, and the shared path
+    starts whichever package claimed it last: a launcher running it could later start another build."""
+    store.present.add(SHARED)
     with pytest.raises(AliasUnavailable):
         logon_program(PYTHON)
 
@@ -64,4 +63,4 @@ def test_an_unreadable_launcher_name_falls_back_to_the_stable_alias(store, monke
 
     monkeypatch.setattr(environments, "cli_command_name", broken_manifest)
     monkeypatch.setattr(gateway_windows_store, "_alias_name", _READ_ALIAS_NAME)
-    assert gateway_windows_store.alias_candidates(PYTHON)[-1] == rf"{ALIASES}\hermes.exe"
+    assert gateway_windows_store.own_alias(PYTHON) == rf"{ALIASES}\NousResearchInc.HermesAgent_sznbd6dv1j3v4\hermes.exe"

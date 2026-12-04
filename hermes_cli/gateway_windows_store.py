@@ -28,9 +28,7 @@ from hermes_cli.gateway_runtime_service_identity import (
 )
 from hermes_platform.resolver.windows_package import (
     alias_present,
-    alias_starts_package,
-    app_execution_alias_candidates,
-    package_family_name,
+    app_execution_alias,
     package_full_name,
 )
 
@@ -66,18 +64,11 @@ def _alias_name() -> str:
     return own_cli_command_name()
 
 
-def alias_candidates(python_exe: str) -> list[str]:
-    """The alias paths a sign-in launcher may run for the package ``python_exe`` belongs to, in the
-    order the launcher prefers them; empty off a Store install."""
+def own_alias(python_exe: str) -> str | None:
+    """The per-package alias path a sign-in launcher runs for the package ``python_exe`` belongs to;
+    ``None`` off a Store install. Only this package can own that path (see ``app_execution_alias``)."""
     full_name = package_full_name(python_exe, os.environ)
-    return app_execution_alias_candidates(_alias_name(), full_name, os.environ) if full_name else []
-
-
-def _usable_alias(path: str, python_exe: str) -> bool:
-    """Whether ``path`` is an alias Windows will start this package through (``python_exe`` names it)."""
-    full_name = package_full_name(python_exe, os.environ)
-    return (full_name is not None and alias_present(path)
-            and alias_starts_package(path, package_family_name(full_name)))
+    return app_execution_alias(_alias_name(), full_name, os.environ) if full_name else None
 
 
 def alias_unavailable_message() -> str:
@@ -111,17 +102,17 @@ def logon_program(python_exe: str) -> LogonProgram:
     :class:`AliasUnavailable` when no alias is there: a launcher that cannot run is never written."""
     if not is_packaged_program(python_exe):
         return LogonProgram((python_exe, "-m", "hermes_cli.main"))
-    present = next((path for path in alias_candidates(python_exe) if _usable_alias(path, python_exe)), None)
-    if present is None:
+    alias = own_alias(python_exe)
+    if alias is None or not alias_present(alias):
         raise AliasUnavailable(alias_unavailable_message())
-    return LogonProgram((present,), requires=present)
+    return LogonProgram((alias,), requires=alias)
 
 
 def is_own_alias(executable: str) -> bool:
-    """Whether ``executable`` is one of this Store install's own alias paths (``alias_candidates`` of
-    the interpreter the launchers are rendered for); always False off a Store install."""
-    key = ntpath.normcase(ntpath.normpath(executable))
-    return any(key == ntpath.normcase(ntpath.normpath(path)) for path in alias_candidates(_python()))
+    """Whether ``executable`` is this Store install's own alias path (``own_alias`` of the interpreter
+    the launchers are rendered for); always False off a Store install."""
+    alias = own_alias(_python())
+    return alias is not None and ntpath.normcase(ntpath.normpath(executable)) == ntpath.normcase(ntpath.normpath(alias))
 
 
 def _launcher_identity(home: Path, task_name: str) -> tuple[Path, str, str | None] | None:
@@ -137,9 +128,8 @@ def _launcher_identity(home: Path, task_name: str) -> tuple[Path, str, str | Non
 
 def _cannot_start(program: str) -> bool:
     """Whether a sign-in start of a launcher running ``program`` can never reach the gateway: a program
-    inside a package (no identity at sign-in), or one of this install's aliases that Windows no longer
-    starts (turned off, or that path is gone while another is there)."""
-    return is_packaged_program(program) or is_own_alias(program) and not _usable_alias(program, _python())
+    inside a package (no identity at sign-in), or this install's alias while it is turned off."""
+    return is_packaged_program(program) or is_own_alias(program) and not alias_present(program)
 
 
 def launcher_blocked(home: Path, task_name: str) -> bool:
@@ -170,19 +160,19 @@ def autostart_problem() -> str | None:
         return str(exc)
     if program is None:
         return None
-    what = ("Python inside the app package, which Windows does not allow at sign-in" if is_packaged_program(program)
-            else "an app execution alias that is no longer there")
-    return f"the launcher runs {what}. Repair: hermes gateway install (opening the desktop app repairs it too)"
+    # The alias is there, so a launcher that cannot start runs Python inside the package.
+    return ("the launcher runs Python inside the app package, which Windows does not allow at sign-in. "
+            "Repair: hermes gateway install (opening the desktop app repairs it too)")
 
 
 def _needs_repair(program: str) -> bool:
     """Whether a launcher running ``program`` can never start the gateway and is this install's to repair.
 
     A Store install repairs only launchers that cannot start: a program inside a package never starts
-    at sign-in (#154335) and a package update deletes the versioned folder it names (#150448), and an
-    alias path of this install may be gone while another is there. A script install sharing the home
-    keeps its own launcher for its own ``hermes update``, working or not. Elsewhere the rule is
-    unchanged: an interpreter that no longer exists.
+    at sign-in (#154335) and a package update deletes the versioned folder it names (#150448), and
+    this install's alias may be turned off. A script install sharing the home keeps its own launcher
+    for its own ``hermes update``, working or not. Elsewhere the rule is unchanged: an interpreter
+    that no longer exists.
     """
     if is_packaged_program(_python()):
         return _cannot_start(program)

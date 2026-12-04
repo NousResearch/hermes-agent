@@ -7,7 +7,7 @@ from hermes_cli import gateway, gateway_windows, gateway_windows_store
 from hermes_cli import gateway_runtime_service as service
 from hermes_cli import gateway_runtime_service_identity as identity
 from hermes_cli.gateway_runtime_service_identity import _vbs_identity, launcher_text
-from tests.hermes_cli.gateway_windows_store.packaged import BARE, PER_PACKAGE, PYTHON, as_unpackaged
+from tests.hermes_cli.gateway_windows_store.packaged import PER_PACKAGE, PYTHON, SHARED, as_unpackaged
 from tests.hermes_cli.test_gateway_windows_dead_launcher import _fake_schtasks
 
 pytestmark = pytest.mark.platforms("any")
@@ -51,7 +51,7 @@ def _script_install(store, monkeypatch, tmp_path, python_exists=True):
 @pytest.mark.parametrize("python_exists", [True, False])
 def test_a_store_install_leaves_a_script_install_s_launcher_alone(store, monkeypatch, tmp_path, python_exists):
     """Script install and Store app share one home: the script install's launcher is its own business."""
-    store.present.add(BARE)
+    store.present.add(PER_PACKAGE)
     name, vbs, _python = _script_install(store, monkeypatch, tmp_path, python_exists)
     before = vbs.read_bytes()
 
@@ -109,16 +109,19 @@ def test_a_home_that_cannot_be_resolved_leaves_the_launcher(broken, monkeypatch)
     assert broken.vbs.read_bytes() == before
 
 
-def test_a_gone_alias_path_is_repaired_to_the_one_that_is_there(broken):
+def test_a_gone_alias_is_never_swapped_for_the_shared_one(broken):
+    """Package uninstalled, another build still declares the name: the launcher keeps this package's
+    alias and ends at its alias check, instead of starting the other build with this home."""
     broken.present.add(PER_PACKAGE)
     assert gateway_windows_store.refresh_dead_launcher(broken.home, broken.name)
+    healed = broken.vbs.read_bytes()
     broken.present.discard(PER_PACKAGE)
-    broken.present.add(BARE)
+    broken.present.add(SHARED)
 
-    assert gateway_windows_store.refresh_dead_launcher(broken.home, broken.name)
+    assert not gateway_windows_store.refresh_dead_launcher(broken.home, broken.name)
 
-    assert _program(broken.vbs) == BARE
-    assert not gateway_windows_store.launcher_blocked(broken.home, broken.name)
+    assert broken.vbs.read_bytes() == healed and _program(broken.vbs) == PER_PACKAGE
+    assert gateway_windows_store.launcher_blocked(broken.home, broken.name)
 
 
 def test_with_the_alias_off_the_repair_leaves_the_launcher(broken, caplog):

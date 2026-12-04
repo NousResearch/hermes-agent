@@ -52,3 +52,58 @@ def test_a_one_shot_paused_by_a_transfer_stays_paused_once_its_time_passed(herme
 
     assert get_job(copy["id"])["state"] == "paused" and get_job(copy["id"])["paused_reason"] == "transfer"
     assert resume_job(own["id"])["next_run_at"] == run_at
+
+
+def _failed_long_ago(hermes_home, witness):
+    """A script-only interval routine whose last run, 30 hours ago, failed."""
+    (hermes_home / "scripts").mkdir(exist_ok=True)
+    (hermes_home / "scripts/probe.sh").write_text(f"printf 'fired\\n' >> '{witness}'\n")
+    job = create_job("Watch.", "every 1h", name="Watch", no_agent=True, script="probe.sh")
+    rows = load_jobs()
+    next(r for r in rows if r["id"] == job["id"]).update(
+        last_status="error", last_error="boom", last_run_at=(datetime.now(UTC) - timedelta(hours=30)).isoformat())
+    save_jobs(rows)
+    return job
+
+
+def _fired(witness) -> int:
+    return len(witness.read_text().splitlines()) if witness.exists() else 0
+
+
+def test_a_transfer_paused_copy_with_an_old_failed_run_waits_for_its_next_run(hermes_home, tmp_path):
+    """The old failure happened on the other computer: the stale-error re-arm counts from the
+    resume, so the first tick does not run the copy, and its error history stays visible."""
+    from cron.scheduler import tick
+    witness = tmp_path / "fired.txt"
+    job = _failed_long_ago(hermes_home, witness)
+    pause_job(job["id"], reason="transfer", skip_missed=True)
+    resumed = resume_job(job["id"])
+
+    tick(verbose=False, headless=True)
+
+    assert _fired(witness) == 0
+    stored = get_job(job["id"])
+    assert stored["next_run_at"] == resumed["next_run_at"]
+    assert datetime.fromisoformat(stored["next_run_at"]) > datetime.now(UTC)
+    assert stored["last_status"] == "error"
+
+
+def test_a_later_stale_error_on_the_resumed_copy_is_still_re_armed(hermes_home, tmp_path):
+    """The recovery keeps working: a run after the resume that failed and then sat for longer than
+    its cadence is re-armed and runs, as for any job."""
+    from cron.scheduler import tick
+    witness = tmp_path / "fired.txt"
+    job = _failed_long_ago(hermes_home, witness)
+    pause_job(job["id"], reason="transfer", skip_missed=True)
+    resume_job(job["id"])
+    now = datetime.now(UTC)
+    rows = load_jobs()
+    next(r for r in rows if r["id"] == job["id"]).update(
+        skip_missed_resumed_at=(now - timedelta(hours=6)).isoformat(),
+        last_run_at=(now - timedelta(hours=5)).isoformat(), last_status="error",
+        next_run_at=(now + timedelta(hours=20)).isoformat())
+    save_jobs(rows)
+
+    tick(verbose=False, headless=True)
+
+    assert _fired(witness) == 1

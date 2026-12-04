@@ -1241,7 +1241,9 @@ export function rekeyPortalAgentProjects(from: AgentSidebarOwner, to?: AgentSide
   }
 
   rekeyProjectCache($portalProjectSessions, fromKey, toKey)
-  rekeyProjectCache($portalLocalProjectSessions, fromKey, toKey)
+  // Dropped, not moved: each read row is tagged with the old profile, so opening it would target a
+  // profile that no longer exists. The renamed owner's projects read their chats again.
+  rekeyProjectCache($portalLocalProjectSessions, fromKey)
 
   const support = $portalProjectBackendSupport.get()
 

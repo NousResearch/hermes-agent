@@ -85,6 +85,8 @@ function isGoneLookup(error: unknown): boolean {
   return /\b(404|410)\b|session not found/i.test(message)
 }
 
+const failureKeyFor = (key: string, sessionId: string) => `${key}\0${sessionId}`
+
 function scheduleRetry(owner: AgentSidebarOwner, projectId: string, key: string, delayMs: number): void {
   if (retryTimers.has(key)) {
     return
@@ -94,15 +96,20 @@ function scheduleRetry(owner: AgentSidebarOwner, projectId: string, key: string,
     key,
     setTimeout(() => {
       retryTimers.delete(key)
-      void fetchLocalPortalProjectSessions(owner, projectId)
+      void (inFlight.get(key) ?? Promise.resolve()).then(() => fetchLocalPortalProjectSessions(owner, projectId, true))
     }, delayMs)
   )
 }
 
 /** Read this local-only project's filed chats that are not loaded yet; a no-op once every filed id
  *  has settled. A chat the backend says is gone is left out; a failed lookup is retried a bounded
- *  number of times before it is too. */
-export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projectId: string): Promise<void> {
+ *  number of times before it is too. Only the scheduled retry (`retrying`) re-reads a failed id, so a
+ *  sidebar re-render cannot spend the attempts before their waits pass. */
+export function fetchLocalPortalProjectSessions(
+  owner: AgentSidebarOwner,
+  projectId: string,
+  retrying = false
+): Promise<void> {
   const key = portalProjectCacheKey(owner, projectId)
   const existing = inFlight.get(key)
 
@@ -115,7 +122,10 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
   const loaded = $sessions.get().filter(row => sessionRowMatchesPortalOwner(row, owner))
 
   const missing = filedSessionIds(owner, projectId).filter(
-    id => !read.has(id) && !loaded.some(row => sessionMatchesStoredId(row, id))
+    id =>
+      !read.has(id) &&
+      (retrying || !transientFailures.has(failureKeyFor(key, id))) &&
+      !loaded.some(row => sessionMatchesStoredId(row, id))
   )
 
   if (missing.length === 0) {
@@ -133,7 +143,7 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
 
       results.forEach((result, index) => {
         const filedId = missing[index]
-        const failureKey = `${key}\0${filedId}`
+        const failureKey = failureKeyFor(key, filedId)
 
         if (result.status === 'fulfilled' && result.value?.id) {
           rows.set(filedId, { filedId, row: ownerRow(result.value, owner), tombstones })

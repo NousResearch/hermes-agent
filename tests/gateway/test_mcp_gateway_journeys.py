@@ -157,3 +157,34 @@ async def test_gateway_webhook_mcp_event_route_challenge_dedup_and_control_envel
         assert route not in json.loads((hermes_home.path / "webhook_subscriptions.json").read_text(encoding="utf-8"))
         assert route not in json.loads((hermes_home.path / "mcp_event_subscriptions.json").read_text(encoding="utf-8"))
         assert len(dispatched) == 1
+
+
+@pytest.mark.asyncio
+async def test_gateway_headless_discovery_suppresses_interactive_oauth_even_under_force(
+    hermes_home,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+    import webbrowser
+
+    from gateway.run import _discover_gateway_mcp_tools
+    from tests.tools.mcp.fixtures import RunningFakeOAuthServer
+    from tools.mcp.auth import force_interactive_oauth
+
+    browser_opened: list[str] = []
+    monkeypatch.setattr(webbrowser, "open", lambda url, *a, **kw: browser_opened.append(url) or False)
+
+    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer() as oauth_srv:
+        oauth_srv.config.resource_url = mcp_srv.url
+        mcp_srv.faults.require_bearer = oauth_srv.config.access_token
+        mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
+        hermes_home.write_config({
+            "mcp_servers": {
+                "headless_oauth": {"url": mcp_srv.url, "auth": "oauth", "connect_timeout": 5}
+            }
+        })
+        with force_interactive_oauth():
+            await _discover_gateway_mcp_tools(types.SimpleNamespace(multiplex_profiles=False))
+
+    assert browser_opened == []
+    assert "headless_oauth" not in mcp_servers_ready()

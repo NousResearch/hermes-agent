@@ -560,6 +560,22 @@ def test_doctor_offers_set_channel_only_for_the_running_checkout(official_checko
     assert str(other) in other_issue and "that checkout" in other_issue
 
 
+def test_doctor_never_calls_root_records_reached_through_a_profile_symlink_ignored(official_checkout, monkeypatch, capsys):
+    """A profile config.yaml linked to the root's holds the authoritative records: removing them
+    "from the profile" would drop the root's channel."""
+    from hermes_cli import update_channel
+    from hermes_cli.doctor_config import _check_channel_record_hygiene
+
+    env = official_checkout
+    monkeypatch.setattr(update_channel, "install_root", lambda: env.repo)
+    _write_yaml(env.root / "config.yaml", _install_config(env.repo, "main"))
+    (env.worker / "config.yaml").unlink(missing_ok=True)
+    (env.worker / "config.yaml").symlink_to(env.root / "config.yaml")
+
+    _check_channel_record_hygiene()
+    assert "Ignored profile channel record" not in capsys.readouterr().out
+
+
 def test_profile_clone_and_clone_all_strip_update_installs(isolated_profile_env, tmp_path, monkeypatch):
     from hermes_cli.profiles import create_profile
     from hermes_cli.update_channel import install_id

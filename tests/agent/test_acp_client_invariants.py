@@ -20,7 +20,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.acp_client import _ACP_PROBE_CACHE, ACPClient, _acp_supported, _model_selection_request
+from agent.acp_client import _ACP_PROBE_CACHE, ACPClient, _acp_supported, _model_selection_request, _thought_level_request
 from tests.waiting import wait_until
 
 
@@ -551,3 +551,43 @@ def test_model_selection_falls_back_to_legacy_extension():
 
 def test_model_selection_skips_provider_placeholder_slug():
     assert _model_selection_request(_session_with_config_options(), "acme-acp", placeholder="acme-acp") is None
+
+
+# ── session thought level (ACP v1 ``thought_level`` config option) ───────────────────────────
+
+
+def _session_with_thought_levels(values=("low", "medium", "high", "xhigh"), current="medium"):
+    return {"sessionId": "s1", "configOptions": [
+        {"id": "model", "category": "model", "currentValue": "auto", "options": [{"value": "auto"}]},
+        {"id": "effort", "category": "thought_level", "type": "select", "currentValue": current,
+         "options": [{"value": value} for value in values]}]}
+
+
+@pytest.mark.parametrize(("effort", "level"), [
+    ("high", "high"),
+    ("HIGH", "high"),
+    ("max", "xhigh"),     # nearest weaker offered level, never a stronger one
+    ("ultra", "xhigh"),
+    ("minimal", "low"),   # nothing weaker is offered: the weakest level
+    ("none", "low"),      # "thinking off" maps to the lowest level the agent has
+])
+def test_thought_level_request_clamps_onto_the_offered_levels(effort, level):
+    assert _thought_level_request(_session_with_thought_levels(), effort) == (
+        "session/set_config_option", {"sessionId": "s1", "configId": "effort", "value": level})
+
+
+def test_thought_level_request_sends_none_when_the_agent_offers_it():
+    session = _session_with_thought_levels(values=("none", "low", "high"), current="high")
+    assert _thought_level_request(session, "none")[1]["value"] == "none"
+
+
+@pytest.mark.parametrize(("session", "effort"), [
+    ({"sessionId": "s1", "configOptions": [{"id": "model", "category": "model", "options": []}]}, "high"),
+    (_session_with_thought_levels(current="high"), "high"),
+    (_session_with_thought_levels(values=("fast", "deep")), "high"),
+    (_session_with_thought_levels(), ""),
+    (_session_with_thought_levels(), None),
+])
+def test_thought_level_request_is_none_when_nothing_applies(session, effort):
+    """No option, the level already current, only bespoke non-ladder values, or no effort requested."""
+    assert _thought_level_request(session, effort) is None

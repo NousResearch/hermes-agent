@@ -396,3 +396,122 @@ def test_prune_drops_builder_editable_buckets_and_sdist_editable_metadata(tmp_pa
     assert not editable_bucket.exists()
     assert not (cache / "sdists-v10" / "editable").exists()
     assert (real_wheel / "setuptools" / "command" / "editable_wheel.py").is_file()
+
+
+def _write_windows_sdist_cache(cache: Path, *, include_sdist: bool = True, broken_pointer: bool = False) -> None:
+    wheel_bucket = cache / "archive-v0" / "wheelBucket00001"
+    (wheel_bucket / "requests-2.32.3.dist-info").mkdir(parents=True)
+    (wheel_bucket / "requests-2.32.3.dist-info" / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: requests\nVersion: 2.32.3\n", encoding="utf-8"
+    )
+    (wheel_bucket / "requests").mkdir()
+    (wheel_bucket / "requests" / "__init__.py").write_text("# wheel\n", encoding="utf-8")
+
+    wheel_rev = cache / "wheels-v7" / "pypi" / "requests" / "2.32.3" / "rev1"
+    wheel_rev.mkdir(parents=True)
+    (wheel_rev / "requests-2.32.3-py3-none-any").write_text("archive-v0/wheelBucket00001", encoding="utf-8")
+
+    simple = cache / "simple-v27" / "pypi"
+    simple.mkdir(parents=True)
+    (simple / "requests.rkyv").write_bytes(b"index")
+
+    builds = cache / "builds-v0" / "ephemeral"
+    builds.mkdir(parents=True)
+    (builds / "temp.py").write_text("# build\n", encoding="utf-8")
+
+    editable_bucket = cache / "archive-v0" / "editBucket000001"
+    (editable_bucket / "hermes_agent-0.23.6.dist-info").mkdir(parents=True)
+    (editable_bucket / "__editable__.hermes_agent.pth").write_text("C:/runner\n", encoding="utf-8")
+    editable_rev = cache / "sdists-v10" / "editable" / "abc123" / "rev1"
+    editable_rev.mkdir(parents=True)
+    (editable_rev / "hermes_agent-0.23.6-py3-none-any").write_text("archive-v0/editBucket000001", encoding="utf-8")
+
+    if include_sdist:
+        sdist_bucket = cache / "archive-v0" / "sdistBucket00001"
+        (sdist_bucket / "pilk-0.2.4.dist-info").mkdir(parents=True)
+        (sdist_bucket / "pilk-0.2.4.dist-info" / "METADATA").write_text(
+            "Metadata-Version: 2.1\nName: pilk\nVersion: 0.2.4\n", encoding="utf-8"
+        )
+        (sdist_bucket / "pilk").mkdir()
+        (sdist_bucket / "pilk" / "core.pyd").write_bytes(b"MZ-native")
+
+        sdist_rev = cache / "sdists-v10" / "pypi" / "pilk" / "0.2.4" / "rev1"
+        sdist_rev.mkdir(parents=True)
+        pointer = "archive-v0/missingBucket999" if broken_pointer else "archive-v0/sdistBucket00001"
+        (sdist_rev / "pilk-0.2.4-cp314-cp314-win_amd64").write_text(pointer, encoding="utf-8")
+        (sdist_rev / "pilk-0.2.4-cp314-cp314-win_amd64.whl").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+        (sdist_rev / "metadata.msgpack").write_bytes(b"meta")
+        (cache / "sdists-v10" / ".gitignore").write_text("*\n", encoding="utf-8")
+
+    git_dir = cache / "git-v0" / "db" / "repo"
+    git_dir.mkdir(parents=True)
+    (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+    interp_dir = cache / "interpreter-v4"
+    interp_dir.mkdir(parents=True)
+    (interp_dir / "py314.rkyv").write_bytes(b"py")
+
+    (cache / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8")
+    (cache / ".gitignore").write_text("*\n", encoding="utf-8")
+    (cache / ".seeded").write_text("stale-marker\n", encoding="utf-8")
+
+
+def test_prune_to_sdists_drops_registry_wheels_and_keeps_built_sdists(tmp_path):
+    """Windows bundle payloads drop downloadable registry wheels while retaining pre-built native
+    sdists, their referenced archive-v0 buckets, git/interpreter caches, and root metadata."""
+    from pm.uv_cache_prune import prune_uv_cache_to_sdists
+
+    cache = tmp_path / "uv-cache"
+    _write_windows_sdist_cache(cache, include_sdist=True)
+
+    pruned = prune_uv_cache_to_sdists(cache)
+
+    assert pruned is not None and pruned > 0
+    assert (cache / "archive-v0" / "sdistBucket00001" / "pilk" / "core.pyd").is_file()
+    assert (cache / "sdists-v10" / "pypi" / "pilk" / "0.2.4" / "rev1" / "pilk-0.2.4-cp314-cp314-win_amd64.whl").is_file()
+    assert (cache / "sdists-v10" / ".gitignore").is_file()
+    assert (cache / "git-v0" / "db" / "repo" / "HEAD").is_file()
+    assert (cache / "interpreter-v4" / "py314.rkyv").is_file()
+    assert (cache / "CACHEDIR.TAG").is_file()
+    assert (cache / ".gitignore").is_file()
+
+    assert not (cache / "archive-v0" / "wheelBucket00001").exists()
+    assert not (cache / "archive-v0" / "editBucket000001").exists()
+    assert not (cache / "sdists-v10" / "editable").exists()
+    assert not (cache / "wheels-v7").exists()
+    assert not (cache / "simple-v27").exists()
+    assert not (cache / "builds-v0").exists()
+    assert not (cache / ".seeded").exists()
+
+
+def test_prune_to_sdists_removes_archive_and_sdist_dirs_when_no_sdists_exist(tmp_path):
+    """When a lock resolves purely to downloadable wheels, sdist pruning removes archive-v0 and
+    sdists-v* entirely while keeping interpreter/git/root metadata."""
+    from pm.uv_cache_prune import prune_uv_cache_to_sdists
+
+    cache = tmp_path / "uv-cache"
+    _write_windows_sdist_cache(cache, include_sdist=False)
+
+    pruned = prune_uv_cache_to_sdists(cache)
+
+    assert pruned is not None and pruned > 0
+    assert not (cache / "archive-v0").exists()
+    assert not (cache / "sdists-v10").exists()
+    assert not (cache / "wheels-v7").exists()
+    assert not (cache / "simple-v27").exists()
+    assert (cache / "interpreter-v4" / "py314.rkyv").is_file()
+    assert (cache / "CACHEDIR.TAG").is_file()
+
+
+def test_prune_to_sdists_fails_open_when_sdist_layout_unrecognized(tmp_path):
+    """An unresolved sdist pointer or unfamiliar sdists-v* layout fails open without deleting
+    wheels or archive buckets, so a uv cache layout change can never drop compiled sdists."""
+    from pm.uv_cache_prune import prune_uv_cache_to_sdists
+
+    cache = tmp_path / "uv-cache"
+    _write_windows_sdist_cache(cache, include_sdist=True, broken_pointer=True)
+
+    assert prune_uv_cache_to_sdists(cache) is None
+    assert (cache / "archive-v0" / "wheelBucket00001" / "requests" / "__init__.py").is_file()
+    assert (cache / "wheels-v7" / "pypi" / "requests" / "2.32.3" / "rev1" / "requests-2.32.3-py3-none-any").is_file()
+    assert (cache / "simple-v27" / "pypi" / "requests.rkyv").is_file()

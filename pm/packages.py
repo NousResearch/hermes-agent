@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
 from typing import Literal, Optional
@@ -40,6 +40,14 @@ from pm.update import (
     node_latest_versions,
     npm_dist_tags,
     pbs_versions,
+)
+from pm.uv_cache_prune import (
+    _SEED_MARKER_FULL,
+    _SEED_MARKER_SDISTS,
+    _SEED_MARKERS,
+    _pointer_text_bucket,
+    _sdist_tree_buckets,
+    plan_sdist_cache as _plan_sdist_seed,
 )
 
 LOG = logging.getLogger(__name__)
@@ -435,12 +443,6 @@ def _seed_tree(src: Path, dst: Path, root: Path) -> None:
 
 
 UvCacheScope = Literal["full", "sdists"]
-_SEED_MARKER_FULL = ".seeded"
-_SEED_MARKER_SDISTS = ".seeded-sdists"
-_SEED_MARKERS = frozenset({_SEED_MARKER_FULL, _SEED_MARKER_SDISTS})
-_SDIST_NON_POINTER_SUFFIXES = frozenset({
-    ".whl", ".lock", ".http", ".msgpack", ".rev", ".json", ".toml", ".txt", ".gitignore", ".git",
-})
 
 
 def uv_cache_path() -> Path:
@@ -467,129 +469,6 @@ def _read_seed_marker(marker: Path) -> str:
         return marker.read_text(encoding="utf-8-sig").strip()
     except OSError:
         return ""
-
-
-class _UnresolvedPointerError(Exception):
-    """A pointer-shaped sdist entry whose ``archive-v0`` target the payload cache does not hold."""
-
-
-def _pointer_text_bucket(name: str, size: int, read: Callable[[], bytes],
-                         has_bucket: Callable[[str], bool]) -> str | None:
-    """The ``archive-v0`` bucket a uv pointer file's text names, or ``None`` if it is not a pointer.
-
-    The one text rule for both payload formats: a loose ``uv-cache/`` file and a ``uv-cache.hpkg``
-    member. Raises ``_UnresolvedPointerError`` for a bucket *has_bucket* rejects.
-    """
-    if Path(name).suffix.lower() in _SDIST_NON_POINTER_SUFFIXES or not 0 < size <= 256:
-        return None
-    try:
-        text = read().decode("utf-8-sig").strip()
-    except (OSError, UnicodeDecodeError):
-        return None
-    if not text.startswith("archive-v0/"):
-        return None
-    bucket = text[len("archive-v0/"):]
-    if not bucket or "/" in bucket or "\\" in bucket or bucket in (".", "..") or not has_bucket(bucket):
-        raise _UnresolvedPointerError(name)
-    return bucket
-
-
-def _sdist_tree_buckets(revisions: Iterable[tuple[int, list[str | None]]]) -> set[str] | None:
-    """The ``archive-v0`` buckets one ``sdists-v*`` tree's non-editable revisions reference.
-
-    Each revision is its wheel count and each entry's bucket (``None`` for a non-pointer). A
-    revision holding wheels must name one bucket per wheel, and a tree holding files must hold a
-    wheel revision. Returns ``None`` when the layout is unrecognized or a pointer cannot be
-    resolved, so the caller falls back to a full merge instead of risking a compiler-free source
-    build. Both payload formats judge each tree with this rule.
-    """
-    buckets: set[str] = set()
-    saw_revision = saw_whl_revision = False
-    try:
-        for whl_count, pointers in revisions:
-            saw_revision = True
-            found = {bucket for bucket in pointers if bucket is not None}
-            if whl_count:
-                saw_whl_revision = True
-                if len(found) != whl_count:
-                    return None
-            buckets |= found
-    except _UnresolvedPointerError:
-        return None
-    if saw_revision and not saw_whl_revision:
-        return None
-    return buckets
-
-
-def _parse_archive_pointer(path: Path, payload_cache: Path, root: Path) -> str | None:
-    """The validated ``archive-v0`` bucket name *path* references, or ``None`` if it is not a pointer.
-
-    Raises ``_UnresolvedPointerError`` when a pointer-shaped entry cannot resolve inside
-    *payload_cache*: seeding it would publish a pointer to nothing.
-    """
-    archive_root = root / "archive-v0"
-    if path.is_symlink():
-        target = Path(os.path.realpath(path))
-        if target.parent == archive_root and target.is_dir():
-            return target.name
-        if "archive-v0" in Path(os.readlink(path)).parts:
-            raise _UnresolvedPointerError(path)
-        return None
-    if not path.is_file():
-        return None
-    try:
-        size = path.stat().st_size
-    except OSError:
-        return None
-    return _pointer_text_bucket(path.name, size, path.read_bytes,
-                                lambda bucket: (payload_cache / "archive-v0" / bucket).is_dir())
-
-
-def _sdist_dir_revisions(sdist_dir: Path, payload_cache: Path,
-                         root: Path) -> Iterator[tuple[int, list[str | None]]]:
-    """Each non-editable revision directory under one loose ``sdists-v*`` dir, for ``_sdist_tree_buckets``."""
-    for child in sdist_dir.iterdir():
-        if child.name == "editable" or not child.is_dir():
-            continue
-        for dirpath, dirnames, filenames in os.walk(child):
-            current = Path(dirpath)
-            candidates = [*filenames, *(name for name in dirnames if (current / name).is_symlink())]
-            if candidates:
-                yield (sum(name.endswith(".whl") for name in filenames),
-                       [_parse_archive_pointer(current / name, payload_cache, root) for name in candidates])
-
-
-def _plan_sdist_seed(payload_cache: Path) -> tuple[list[str], list[Path]] | None:
-    """Plan a selective seed covering bundled sdist builds, git checkouts, interpreter metadata,
-    and root files.
-
-    Returns ``(archive_buckets, relative_entries)`` where ``archive_buckets`` must be published
-    under ``archive-v0/`` before ``relative_entries``, or ``None`` if the layout is unrecognized
-    and the caller should fall back to a full merge.
-    """
-    root = Path(os.path.realpath(payload_cache))
-    buckets: set[str] = set()
-    entries: list[Path] = []
-    for entry in sorted(payload_cache.iterdir(), key=lambda item: item.name):
-        name = entry.name
-        if name in _SEED_MARKERS:
-            continue
-        if name.startswith("sdists-v") and entry.is_dir() and not entry.is_symlink():
-            found = _sdist_tree_buckets(_sdist_dir_revisions(entry, payload_cache, root))
-            if found is None:
-                return None
-            buckets.update(found)
-            for child in sorted(entry.iterdir(), key=lambda item: item.name):
-                if child.name == "editable":
-                    continue
-                entries.append(Path(name) / child.name)
-        elif (
-            (name.startswith(("git-v", "interpreter-v")) and entry.is_dir() and not entry.is_symlink())
-            or entry.is_symlink()
-            or not entry.is_dir()
-        ):
-            entries.append(Path(name))
-    return sorted(buckets), entries
 
 
 UV_CACHE_ARCHIVE_NAME = "uv-cache.hpkg"
@@ -835,6 +714,12 @@ def _seed_payload_cache_archive(payload_cache: Path, seeded: Path, scope: UvCach
             bucket_members, other_members = plan
             _extract_archive_members(archive, bucket_members, seeded)
             _extract_archive_members(archive, other_members, seeded)
+            # A Windows payload already pruned to pre-built sdists has nothing left to promote;
+            # recording .seeded directly avoids a misleading doomed --offline retry on HTTP errors.
+            if len(bucket_members) + len(other_members) == len(members):
+                full_marker, full_seed, _, _ = _uv_cache_seed("full")
+                if full_seed:
+                    return full_marker, full_seed
             return marker, seed
         _extract_archive_members(archive, members, seeded)
         return marker, seed

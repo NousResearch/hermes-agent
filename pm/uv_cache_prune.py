@@ -10,13 +10,14 @@ the current lock still needs (unlike ``uv cache prune --ci``).
 from __future__ import annotations
 
 import ast
+from collections.abc import Callable, Iterable, Iterator
 from email.parser import HeaderParser
 import os
 import re
 import shutil
 from pathlib import Path
 
-from pm.filesystem import long_root
+from pm.filesystem import is_junction, long_root, remove_tree
 
 _DIST_INFO_RE = re.compile(r"([A-Za-z0-9_.]+?)-(\d[^-]*)\.dist-info")
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
@@ -276,3 +277,194 @@ def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
                 shutil.rmtree(long_root(entry), ignore_errors=True)
                 pruned += 1
     return pruned + _drop_dangling_links(cache)
+
+
+_SEED_MARKER_FULL = ".seeded"
+_SEED_MARKER_SDISTS = ".seeded-sdists"
+_SEED_MARKERS = frozenset({_SEED_MARKER_FULL, _SEED_MARKER_SDISTS})
+_SDIST_NON_POINTER_SUFFIXES = frozenset({
+    ".whl", ".lock", ".http", ".msgpack", ".rev", ".json", ".toml", ".txt", ".gitignore", ".git",
+})
+
+
+class _UnresolvedPointerError(Exception):
+    """A pointer-shaped sdist entry whose ``archive-v0`` target the payload cache does not hold."""
+
+
+def _pointer_text_bucket(name: str, size: int, read: Callable[[], bytes],
+                         has_bucket: Callable[[str], bool]) -> str | None:
+    """The ``archive-v0`` bucket a uv pointer file's text names, or ``None`` if it is not a pointer.
+
+    The one text rule for both payload formats: a loose ``uv-cache/`` file and a ``uv-cache.hpkg``
+    member. Raises ``_UnresolvedPointerError`` for a bucket *has_bucket* rejects.
+    """
+    if Path(name).suffix.lower() in _SDIST_NON_POINTER_SUFFIXES or not 0 < size <= 256:
+        return None
+    try:
+        text = read().decode("utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.startswith("archive-v0/"):
+        return None
+    bucket = text[len("archive-v0/"):]
+    if not bucket or "/" in bucket or "\\" in bucket or bucket in (".", "..") or not has_bucket(bucket):
+        raise _UnresolvedPointerError(name)
+    return bucket
+
+
+def _sdist_tree_buckets(revisions: Iterable[tuple[int, list[str | None]]]) -> set[str] | None:
+    """The ``archive-v0`` buckets one ``sdists-v*`` tree's non-editable revisions reference.
+
+    Each revision is its wheel count and each entry's bucket (``None`` for a non-pointer). A
+    revision holding wheels must name one bucket per wheel, and a tree holding files must hold a
+    wheel revision. Returns ``None`` when the layout is unrecognized or a pointer cannot be
+    resolved, so the caller fails open instead of risking a compiler-free source build.
+    """
+    buckets: set[str] = set()
+    saw_revision = saw_whl_revision = False
+    try:
+        for whl_count, pointers in revisions:
+            saw_revision = True
+            found = {bucket for bucket in pointers if bucket is not None}
+            if whl_count:
+                saw_whl_revision = True
+                if len(found) != whl_count:
+                    return None
+            buckets |= found
+    except _UnresolvedPointerError:
+        return None
+    if saw_revision and not saw_whl_revision:
+        return None
+    return buckets
+
+
+def _parse_archive_pointer(path: Path, payload_cache: Path, root: Path) -> str | None:
+    """The validated ``archive-v0`` bucket name *path* references, or ``None`` if it is not a pointer.
+
+    Raises ``_UnresolvedPointerError`` when a pointer-shaped entry cannot resolve inside
+    *payload_cache*: seeding or pruning against it would leave a dangling pointer.
+    """
+    archive_root = root / "archive-v0"
+    if path.is_symlink():
+        target = Path(os.path.realpath(path))
+        if target.parent == archive_root and target.is_dir():
+            return target.name
+        if "archive-v0" in Path(os.readlink(path)).parts:
+            raise _UnresolvedPointerError(path)
+        return None
+    if not path.is_file():
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    return _pointer_text_bucket(path.name, size, path.read_bytes,
+                                lambda bucket: (payload_cache / "archive-v0" / bucket).is_dir())
+
+
+def _sdist_dir_revisions(sdist_dir: Path, payload_cache: Path,
+                         root: Path) -> Iterator[tuple[int, list[str | None]]]:
+    """Each non-editable revision directory under one loose ``sdists-v*`` dir, for ``_sdist_tree_buckets``."""
+    for child in sdist_dir.iterdir():
+        if child.name == "editable" or not child.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(child):
+            current = Path(dirpath)
+            candidates = [*filenames, *(name for name in dirnames if (current / name).is_symlink())]
+            if candidates:
+                yield (sum(name.endswith(".whl") for name in filenames),
+                       [_parse_archive_pointer(current / name, payload_cache, root) for name in candidates])
+
+
+def plan_sdist_cache(payload_cache: Path) -> tuple[list[str], list[Path]] | None:
+    """Plan the sdist-only cache slice: built sdists, git checkouts, interpreter metadata,
+    and root files.
+
+    Returns ``(archive_buckets, relative_entries)`` where ``archive_buckets`` belong under
+    ``archive-v0/``, or ``None`` if any ``sdists-v*`` layout is unrecognized and the caller
+    should fail open.
+    """
+    root = Path(os.path.realpath(payload_cache))
+    buckets: set[str] = set()
+    entries: list[Path] = []
+    for entry in sorted(payload_cache.iterdir(), key=lambda item: item.name):
+        name = entry.name
+        if name in _SEED_MARKERS:
+            continue
+        if name.startswith("sdists-v") and entry.is_dir() and not entry.is_symlink():
+            found = _sdist_tree_buckets(_sdist_dir_revisions(entry, payload_cache, root))
+            if found is None:
+                return None
+            buckets.update(found)
+            for child in sorted(entry.iterdir(), key=lambda item: item.name):
+                if child.name == "editable":
+                    continue
+                entries.append(Path(name) / child.name)
+        elif (
+            (name.startswith(("git-v", "interpreter-v")) and entry.is_dir() and not entry.is_symlink())
+            or entry.is_symlink()
+            or not entry.is_dir()
+        ):
+            entries.append(Path(name))
+    return sorted(buckets), entries
+
+
+def _remove_cache_entry(path: Path) -> None:
+    target = long_root(path)
+    if target.is_symlink() or not target.is_dir():
+        target.unlink(missing_ok=True)
+    elif is_junction(target):
+        target.rmdir()
+    else:
+        remove_tree(target)
+
+
+def prune_uv_cache_to_sdists(cache: Path) -> int | None:
+    """Prune a staged payload cache to pre-built sdists, git/interpreter metadata, and root files.
+
+    Drops downloadable registry wheels (``wheels-v*``, ``simple-v*``, ``builds-v*``, and
+    ``archive-v0/`` buckets not referenced by any non-editable ``sdists-v*`` revision) so
+    Windows MSIX bundles do not ship a second copy of every public PyPI wheel while keeping
+    compiler-built native sdists intact. Fails open (returns ``None`` without deleting
+    anything) when any ``sdists-v*`` tree has an unrecognized layout or unresolved pointer.
+    """
+    root = long_root(cache)
+    plan = plan_sdist_cache(root)
+    if plan is None:
+        return None
+    keep_buckets = set(plan[0])
+    keep_top: set[str] = set()
+    keep_sdist_children: dict[str, set[str]] = {}
+    for rel in plan[1]:
+        parts = rel.parts
+        if len(parts) == 1:
+            keep_top.add(parts[0])
+        elif len(parts) == 2:
+            keep_top.add(parts[0])
+            keep_sdist_children.setdefault(parts[0], set()).add(parts[1])
+
+    pruned = 0
+    archive = root / "archive-v0"
+    if archive.is_dir() and not archive.is_symlink():
+        for bucket in list(archive.iterdir()):
+            if bucket.name not in keep_buckets:
+                _remove_cache_entry(bucket)
+                pruned += 1
+        if not any(archive.iterdir()):
+            archive.rmdir()
+
+    for entry in list(root.iterdir()):
+        name = entry.name
+        if name == "archive-v0" and entry.is_dir() and not entry.is_symlink():
+            continue
+        if name in keep_sdist_children and entry.is_dir() and not entry.is_symlink():
+            allowed = keep_sdist_children[name]
+            for child in list(entry.iterdir()):
+                if child.name not in allowed:
+                    _remove_cache_entry(child)
+                    pruned += 1
+            continue
+        if name not in keep_top:
+            _remove_cache_entry(entry)
+            pruned += 1
+    return pruned

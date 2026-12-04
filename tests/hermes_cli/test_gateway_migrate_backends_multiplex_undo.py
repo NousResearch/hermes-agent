@@ -193,3 +193,50 @@ def test_the_replay_matches_the_gateways_writer(home):
         m = {"files_after_apply": {"config.yaml": hashlib.sha256(data).hexdigest()}}
         assert engine.note_gateway_config_write(home, m, data) is True, data
         assert m["gateway_config_write"] == _digest(home / "config.yaml")
+
+
+def _failed_manifest(supervisor="manual", was_active=True, stopped=True, kind="apply", state="failed"):
+    return {"state": state, "kind": kind, "home": "/h", "old_address": "127.0.0.1:9230", "dial": {"old_port": 9230},
+            "old_backend": {"supervisor": supervisor, "pid": 7, "was_active": was_active, "unit": "u", "scope": "user",
+                            "unit_path": "/p/u.plist", "unit_file_state": "enabled"},
+            "gateway": {"installed": True, "active": False}, "backups": {}, "files_put_back": {},
+            "entered": ["stop_old_backend"] if stopped else ["write_config"]}
+
+
+def test_steps_that_start_the_old_backend_do_not_send_the_user_into_a_refusing_restore():
+    """``--restore`` finishes the failed rollback first, and that never starts the old backend beside a
+    listener it cannot identify: after the steps started it by hand, it refused. The last step closes the
+    record instead."""
+    steps = engine._manual_rollback_steps(_failed_manifest())
+    assert "start the old backend again" in steps[-2]
+    assert "--restore" not in steps[-1] and "aside to close the failed migration record" in steps[-1]
+
+
+@pytest.mark.parametrize("supervisor", ["manual", "systemd", "launchd"])
+@pytest.mark.parametrize("kind", ["apply", "restore"])
+def test_every_failed_record_whose_steps_start_the_old_backend_is_closed_by_hand(supervisor, kind):
+    steps = engine._manual_rollback_steps(_failed_manifest(supervisor=supervisor, kind=kind))
+    assert any("start" in s or "bootstrap" in s for s in steps[:-1])
+    assert steps[-1].startswith("# once the old backend is answering on 127.0.0.1:9230 again, move ")
+    assert steps[-1].endswith("aside to close the failed migration record") and "--restore" not in steps[-1]
+
+
+@pytest.mark.parametrize("supervisor", ["manual", "systemd", "launchd"])
+def test_a_backend_that_was_never_stopped_still_gets_the_restore_check(supervisor):
+    steps = engine._manual_rollback_steps(_failed_manifest(supervisor=supervisor, stopped=False))
+    assert not any("start" in s or "bootstrap" in s for s in steps[1:-1])
+    assert steps[-1].startswith("# once those steps are done, run ")
+    assert "gateway migrate --backends --restore" in steps[-1]
+
+
+def test_a_systemd_backend_that_was_not_running_still_gets_the_restore_check():
+    steps = engine._manual_rollback_steps(_failed_manifest(supervisor="systemd", was_active=False))
+    assert not any(s.startswith("systemctl --user start") for s in steps)
+    assert steps[-1].startswith("# once those steps are done, run ")
+    assert "gateway migrate --backends --restore" in steps[-1]
+
+
+def test_a_finished_record_is_still_closed_by_hand():
+    """A refused ``--restore`` of a finished move prints these steps too: unchanged."""
+    steps = engine._manual_rollback_steps(_failed_manifest(state="done"))
+    assert steps[-1].endswith("aside to close the migration record") and "--restore" not in steps[-1]

@@ -1234,6 +1234,10 @@ def _manual_close_step(m: dict, hermes: str, raw_home: Optional[str]) -> str:
             else "once those steps are done")
     if m.get("state") == "done":
         return f"# {when}, move {record} aside to close the migration record"
+    if not _old_never_stopped(m) and rec.get("was_active", True):
+        # The steps above start the old backend again, and `--restore` would first finish this rollback,
+        # which never starts the old backend beside a listener it cannot identify: it would refuse.
+        return f"# {when}, move {record} aside to close the failed migration record"
     return (f"# {when}, run `{hermes} gateway migrate --backends --restore` to verify recovery and close the "
             f"failed migration record (or move {record} aside)")
 

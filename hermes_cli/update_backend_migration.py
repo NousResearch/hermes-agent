@@ -63,10 +63,6 @@ RECORD_NAME = "backend-migration-update.json"
 _DRY_RUN_ARGS = ("gateway", "migrate", "--backends", "--apply", "--dry-run", "--json")
 _APPLY_ARGS = ("gateway", "migrate", "--backends", "--apply", "--yes", "--detach", "--json")
 _STATUS_ARGS = ("gateway", "migrate", "--backends", "--status", "--json")
-#: Follow-ups that mean the update did not finish on the new code (``update_receipt.TAIL_FOLLOWUPS`` plus the
-#: fleet restart), for callers from older releases that pass no ``update_complete``.
-_UNFINISHED_FOLLOWUPS = frozenset({"dependencies", "launchers", "build", "maintenance", "profile_sync",
-                                   "config_migration", "completion", "gateway_restart"})
 _EARLIER = {
     "rolled_back": "an earlier move of this profile failed and was rolled back",
     "failed": "an earlier move of this profile failed and its rollback did not finish",
@@ -184,24 +180,40 @@ def gateway_start_rewrites_config(home: Path) -> bool:
     return in_file is not True
 
 
+def _false_alarm_reason() -> str:
+    """The ``gateway_restart`` follow-up text the fleet check records for its dashboard-only false alarm:
+    ``_owed_restart_reason`` with a gateway owed and nothing else (no stopped PID, unit or serve process)."""
+    from hermes_cli.update_cmd_fleet_verify import _GATEWAY_OWED_REASON, _GATEWAY_RECOVERY
+    return _GATEWAY_OWED_REASON + _GATEWAY_RECOVERY
+
+
 def update_finished(restart, update_complete: Optional[bool], plan=None) -> bool:
-    """Is the fleet healthy on the new code? ``update_complete`` from this release's tail; for an older
-    release's tail (None), no unfinished follow-up on this update's receipt. The fleet check's dashboard-only
-    false alarm (:func:`dashboard_only_false_alarm`, and the ``gateway_restart`` follow-up it records) does not
-    count: it is exactly the host this step is for."""
+    """One rule, for this release's tail and an older one's alike: move only after an update that finished with
+    no follow-up, or whose only follow-up is the fleet check's dashboard-only false alarm, recognized by its
+    shape (:func:`dashboard_only_false_alarm`) AND its exact reason text. Read from the update's own receipt
+    (finalized before this step on every path), so an older tail's two-argument call is judged the same way.
+    A missing or unreadable receipt, a run that is not a success, a ``False`` completion: not finished. The
+    next update tries again."""
+    if update_complete is False:
+        return False
+    from hermes_cli.update_receipt import read_latest_receipt
+    receipt = read_latest_receipt()
+    if not isinstance(receipt, dict) or receipt.get("outcome") != "success":
+        return False
+    followups = receipt.get("followups") or []
+    incomplete = bool(getattr(restart, "incomplete", True))
+    if not followups:
+        return not incomplete
+    if not incomplete or len(followups) != 1 or not isinstance(followups[0], dict):
+        return False
+    only = followups[0]
+    if only.get("step") != "gateway_restart" or only.get("reason") != _false_alarm_reason():
+        return False
     try:
-        false_alarm = bool(getattr(restart, "incomplete", True)) and dashboard_only_false_alarm(plan, restart)
+        return dashboard_only_false_alarm(plan, restart)
     except Exception:  # health: allow BLE001 -- an older release's restart record may lack a field: not proven
         logger.debug("Dashboard-only fleet check not judged", exc_info=True)
-        false_alarm = False
-    if getattr(restart, "incomplete", True) and not false_alarm:
         return False
-    if update_complete is not None:
-        return bool(update_complete)
-    from hermes_cli.update_receipt import read_latest_receipt
-    receipt = read_latest_receipt() or {}
-    unfinished = _UNFINISHED_FOLLOWUPS - ({"gateway_restart"} if false_alarm else set())
-    return not any(isinstance(f, dict) and f.get("step") in unfinished for f in receipt.get("followups") or [])
 
 
 def _target(home: Path) -> tuple[str, tuple[str, ...]]:

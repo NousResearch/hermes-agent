@@ -48,7 +48,7 @@ import {
   setSessionsLoading,
   stampMessagingRowsWithListServer
 } from '@/store/session'
-import { liveSessionIdsOutsideSource } from '@/store/session-live-source'
+import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -152,13 +152,15 @@ function sessionsToKeep(scope?: string): Set<string> {
   // This page belongs to the ACTIVE backend, so a row that is busy on another
   // one is not "live, not listed yet" — it is that backend's conversation.
   // Keeping it paints it into this sidebar as if it lived here; the turn
-  // itself is untouched either way, only the row is dropped.
-  const foreignLive = new Set(liveSessionIdsOutsideSource($connection.get()?.connectionId))
+  // itself is untouched either way, only the row is dropped. The same goes
+  // for a turn there that finished a beat before this page landed.
+  const foreign = new Set(sessionIdsOutsideSource($connection.get()?.connectionId))
+  const local = (id: string) => !foreign.has(id)
 
   const keep = new Set<string>([
-    ...$workingSessionIds.get().filter(id => !foreignLive.has(id)),
+    ...$workingSessionIds.get().filter(local),
     ...$pinnedSessionIds.get(),
-    ...getRecentlySettledSessionIds()
+    ...getRecentlySettledSessionIds().filter(local)
   ])
 
   // Open tiles are user-visible state exactly like the selected row: a branch

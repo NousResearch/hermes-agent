@@ -1429,6 +1429,46 @@ describe('live rows stay on the backend that runs them', () => {
     expect($workingSessionIds.get()).toContain('local-running')
   })
 
+  it('drops a compressed row running on the backend the window left', async () => {
+    setConnection(connection('homelab', 'remote'))
+    // The live tip still answers to its lineage root, which the merge also matches.
+    setSessions([row('local-tip', { _lineage_root_id: 'local-root' })])
+    publishSessionState('rt-local', { ...createClientSessionState('local-tip'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-idle')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['remote-idle'])
+  })
+
+  it('drops a row whose turn on the backend the window left finishes mid-refresh', async () => {
+    setConnection(connection('homelab', 'remote'))
+    setSessions([row('local-done')])
+    const running = { ...createClientSessionState('local-done'), busy: true }
+    publishSessionState('rt-local', running)
+
+    const pending = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValue(pending.promise)
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    const refresh = result.current.refreshSessions()
+
+    // The outgoing turn ends before the new backend's page lands: the row
+    // moves from the working set into the settle grace set.
+    publishSessionState('rt-local', { ...running, busy: false })
+    settled.ids = ['local-done']
+
+    await act(async () => {
+      pending.resolve(sidebar({ sessions: [row('remote-idle')] }))
+      await refresh
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['remote-idle'])
+  })
+
   it("keeps a running row the active backend's own socket reported", async () => {
     setConnection(connection('homelab', 'remote'))
     setSessions([row('remote-running')])

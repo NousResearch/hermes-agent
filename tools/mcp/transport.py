@@ -332,9 +332,9 @@ _OSV_TIMEOUT = 3.0
 _OSV_CACHE_MAX_ENTRIES = 256
 _OSV_DISK_CACHE_VERSION = 2
 _OSV_PINNED_SOFT_TTL_S = 86400.0
-_OSV_PINNED_HARD_TTL_S = 604800.0
+_OSV_PINNED_HARD_TTL_S = 172800.0
 _OSV_UNPINNED_SOFT_TTL_S = 3600.0
-_OSV_UNPINNED_HARD_TTL_S = 86400.0
+_OSV_UNPINNED_HARD_TTL_S = 21600.0
 _OSV_MALWARE_TTL_S = 86400.0
 _OSV_ERROR_NEGATIVE_TTL_S = 60.0
 
@@ -437,8 +437,8 @@ def _osv_ttls(version: Optional[str], verdict: Optional[str], is_error: bool) ->
         return _OSV_MALWARE_TTL_S, _OSV_MALWARE_TTL_S
     env_ttl = os.getenv("OSV_CHECK_CACHE_TTL")
     if env_ttl is not None:
-        soft = float(env_ttl)
-        return soft, max(soft, soft * 4.0)
+        ttl = float(env_ttl)
+        return ttl, ttl
     if version is not None:
         return _OSV_PINNED_SOFT_TTL_S, _OSV_PINNED_HARD_TTL_S
     return _OSV_UNPINNED_SOFT_TTL_S, _OSV_UNPINNED_HARD_TTL_S

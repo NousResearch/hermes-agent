@@ -77,6 +77,30 @@ def _ephemeral_child_sql(alias: str = "s") -> str:
         f" AND NOT ({_COMPRESSION_CHILD_SQL.format(a=alias)}) AND NOT ({_RESET_CHILD_SQL.format(a=alias)}))")
 
 
+# Whether the second ``?`` is the first ``?`` or one of its compression ancestors (the continuation edge
+# every lineage walk shares: the parent ended ``compression`` and no marker of the child names it).
+_SEGMENT_OF_SQL = (
+    "WITH RECURSIVE segment(id) AS (SELECT ? UNION SELECT p.id FROM segment JOIN sessions c ON c.id = segment.id "
+    "JOIN sessions p ON p.id = c.parent_session_id WHERE p.end_reason = 'compression'\n"
+    + _non_continuation_child_sql("c.", "p.id") + ") SELECT 1 FROM segment WHERE id = ?")
+
+
+def _rows_marked_with_a_later_segment_of_their_parent(cursor: sqlite3.Cursor) -> list[tuple[str, str]]:
+    """``(id, parent_session_id)`` of each row whose ``_delegate_from`` names a later compression segment
+    of the row's own parent: what a continue wrote once the delegator had rotated (#162922). The parent is
+    the session that delegated the row, so the marker belongs on it.
+
+    Matched by that shape alone, so nothing else is touched: a worker's own continuation copies a marker
+    naming the delegator, which is never a segment after the worker's earlier row, whichever of the two
+    rows lost its ``_subagent_id``. No ``source`` test either: the peer stamp relabels a row a chat was
+    switched onto, and its delegator can still continue it."""
+    marker = _sql_json_extract("model_config", "$._delegate_from")
+    rows = cursor.execute(
+        f"SELECT id, parent_session_id, {marker} FROM sessions "
+        f"WHERE parent_session_id IS NOT NULL AND COALESCE({marker}, '') NOT IN ('', parent_session_id)").fetchall()
+    return [(row[0], row[1]) for row in rows if cursor.execute(_SEGMENT_OF_SQL, (row[2], row[1])).fetchone()]
+
+
 # v32 (#140315): no data migration. #106742 added runtime_epoch, session_admissions, worker_executions,
 # worker_receipts and three columns to SCHEMA_SQL under v31. Drift is detected by the schema read probe
 # (schema_read_probe_statements), never by this number, and its catch-up is the declarative

@@ -45,12 +45,14 @@ def _store_facts(store, session_ids):
 
 
 def _masked_pending(live, rows):
-    """``SessionAuthority._pending_rows``: a settlement not yet published still reads as its started claim."""
-    if not live.settling:
+    """``SessionAuthority._pending_rows``: a settlement not yet published still reads as its started claim,
+    and a reply a full disk ended unsaved (``LiveSession.shown``) is no longer pending."""
+    if not live.settling and not live.shown:
         return rows
     merged = {row['admission_id']: row for row in rows}
     merged.update(live.settling)
-    return sorted(merged.values(), key=lambda row: row['seq'])
+    return sorted((row for row in merged.values() if row['admission_id'] not in live.shown),
+                  key=lambda row: row['seq'])
 
 
 def _execution_state(pending) -> str:

@@ -79,6 +79,10 @@ class LiveSession:
     # (a contended SQLite writer must not stall loop-side lock takers); readers holding that lock
     # still see the claim as started, so no snapshot shows a terminal row without its completion.
     settling: dict = field(default_factory=dict)
+    # admission_id -> (terminal-looking row, stored result) of a reply a full disk ended unsaved: its
+    # claim is still started, but receipt and pending readers see the turn its viewers saw end
+    # (``session_settlement_recovery._settle_when_space_returns``) until the settlement commits.
+    shown: dict = field(default_factory=dict)
     # ``(revision key, payload)`` of the last ``session.context_breakdown``: Desktop re-polls it on
     # every idle mount and reconnect, and a rebuild walks the whole stored transcript (#140667).
     context_breakdown: tuple | None = None
@@ -340,16 +344,17 @@ class SessionAuthority:
 
     def _pending_rows(self, ref):
         """Pending admissions as the event stream presents them: a settlement committed but not yet
-        published (``LiveSession.settling``) still reads as its started claim. Callers that pair the
+        published (``LiveSession.settling``) still reads as its started claim, and a shown one is gone. Callers that pair the
         result with stream state hold ``event_stream.lock``, under which ``settling`` changes."""
         rows = [admission_row(row) for row in authority_persistence(self).admissions.list(session_id=ref.session_id)]
         live = self.sessions.get(ref.session_id)
-        masked = dict(live.settling) if live is not None else {}
-        if not masked:
+        masked, shown = (dict(live.settling), dict(live.shown)) if live is not None else ({}, {})
+        if not masked and not shown:
             return rows
         rows = {row['admission_id']: row for row in rows}
         rows.update(masked)
-        return sorted(rows.values(), key=lambda row: row['seq'])
+        # A reply a full disk ended unsaved (``LiveSession.shown``) is no longer pending for its readers.
+        return sorted((row for row in rows.values() if row['admission_id'] not in shown), key=lambda row: row['seq'])
 
     def _handle(self, ref):
         row = authority_persistence(self).sessions.get(ref.session_id)
@@ -848,7 +853,7 @@ class SessionAuthority:
         with live.event_stream.lock:
             # Read after the row: a terminal row whose completion is not yet published reads as
             # its claim, so a receipt poller never replays events that lack the completion frame.
-            row = live.settling.get(admission_id, row)
+            row = live.shown[admission_id][0] if admission_id in live.shown else live.settling.get(admission_id, row)
         return self._receipt(row)
 
     async def cancel_queued(self, actor, ref, admission_id):

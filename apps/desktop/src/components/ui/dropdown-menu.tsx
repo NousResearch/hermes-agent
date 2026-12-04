@@ -111,6 +111,11 @@ function createHoverSubmenus() {
 
   return {
     cancelOpen,
+    cancelOpenOf: (setOpen: SetSubOpen) => {
+      if (pending === setOpen) {
+        cancelOpen()
+      }
+    },
     dispose: () => {
       cancelOpen()
       keep()
@@ -457,18 +462,26 @@ function DropdownMenuSubTrigger({
   // The submenu tracks its trigger every frame (see SubContent), so when the
   // parent list scrolls it would ride the row up and float detached over the
   // window once the row leaves the list (#158986). Close it on any scroll that
-  // moves this trigger; scrolls inside the portaled submenu or other menus
-  // never contain the trigger, so they leave it alone.
+  // moves this trigger, and drop a hover-open still pending on it so the
+  // submenu cannot open after the row has scrolled away. Scrolls inside the
+  // portaled submenu or other menus never contain the trigger, so they leave
+  // it alone.
   React.useEffect(() => {
     const trigger = triggerRef.current
 
-    if (!subOpen || !setSubOpen || !trigger) {
+    if (!setSubOpen || !trigger) {
       return
     }
 
     const closeOnAncestorScroll = (event: Event) => {
-      if (event.target instanceof Node && event.target.contains(trigger)) {
+      if (!(event.target instanceof Node && event.target.contains(trigger))) {
+        return
+      }
+
+      if (subOpen) {
         setSubOpen(false)
+      } else {
+        hoverSubmenus?.cancelOpenOf(setSubOpen)
       }
     }
 
@@ -476,7 +489,7 @@ function DropdownMenuSubTrigger({
     doc.addEventListener('scroll', closeOnAncestorScroll, true)
 
     return () => doc.removeEventListener('scroll', closeOnAncestorScroll, true)
-  }, [subOpen, setSubOpen])
+  }, [hoverSubmenus, subOpen, setSubOpen])
 
   const hoverProps = useSearchSafeHover(props, {
     enter: () => sub && hoverSubmenus?.enterSub(sub.setOpen, sub.open),

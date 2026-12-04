@@ -3898,7 +3898,6 @@ export const frOverrides = {
     endConversation: 'Terminer la conversation vocale',
     endShort: 'Terminer',
     stopDictation: 'Arrêter la dictée',
-    transcribingDictation: 'Transcription de la dictée',
     voiceControls: 'Voix',
     voiceEngine: 'Moteur de conversation vocale',
     voiceEngineChained: 'Reconnaissance vocale + voix Hermes',

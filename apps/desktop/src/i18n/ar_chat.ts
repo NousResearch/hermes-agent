@@ -31,7 +31,6 @@ export const arChat = {
     endConversation: 'إنهاء المحادثة',
     endShort: 'إنهاء',
     stopDictation: 'إيقاف الإملاء',
-    transcribingDictation: 'جار تفريغ الإملاء',
     voiceControls: 'صوت',
     voiceDictation: 'إملاء صوتي',
     lookupLoading: 'جار البحث...',

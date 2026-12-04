@@ -11,7 +11,7 @@ import { notify, notifyError } from '@/store/notifications'
 import { useComposerScope } from '../scope'
 import type { VoiceActivityState, VoiceStatus } from '../types'
 
-import { useMicRecorder } from './use-mic-recorder'
+import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 
 interface VoiceRecorderOptions {
   maxRecordingSeconds: number
@@ -27,10 +27,17 @@ interface VoiceRecorderOptions {
  * across backends. `warmup` settles when that mic-open warm-up settled.
  */
 interface Dictation {
+  /** Take order. Transcripts reach the draft in this order even when a later,
+   *  shorter take finishes decoding first. */
+  id: number
   owner: ResolvedOwner
   warmup: Promise<void>
   /** Live STT session (stt.streaming): resolves to null when the host has no live wire. */
   live?: () => Promise<DictationStreamSession | null>
+}
+
+function sameOwner(a: ResolvedOwner, b: ResolvedOwner): boolean {
+  return (a.connectionId ?? null) === (b.connectionId ?? null) && (a.profile ?? null) === (b.profile ?? null)
 }
 
 export function useVoiceRecorder({
@@ -41,7 +48,7 @@ export function useVoiceRecorder({
 }: VoiceRecorderOptions) {
   const { t } = useI18n()
   const voiceCopy = t.notifications.voice
-  const { handle, levelStore, recording } = useMicRecorder(voiceCopy)
+  const { handle, levelStore } = useMicRecorder(voiceCopy)
   // The scope's session owner (a Bot tile's own connection + profile); the
   // main composer leaves it unset and the ambient scope fills it at mic-open.
   const { connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
@@ -53,12 +60,28 @@ export function useVoiceRecorder({
   const startedAtRef = useRef(0)
   const intervalRef = useRef<number | null>(null)
   const timeoutRef = useRef<number | null>(null)
-  // The live dictation. stop() awaits its warm-up before transcribing (a cold
-  // model load must not run inside the transcription request's decode
-  // budget, #105955) and checks it is still the live one after every await:
-  // unmount clears it, so a warm-up or transcript settling afterwards cannot
-  // transcribe, insert text or move focus.
-  const dictationRef = useRef<Dictation | null>(null)
+  // Every take this hook still owns: the one holding the microphone (at most
+  // one, see `micOpenRef`) plus every one still decoding. The microphone is
+  // released the moment the user stops, so a take still in flight must not
+  // block the next one — dictating a second thought while the first
+  // transcribes is the point, and only the MIC state may refuse a start.
+  const takesRef = useRef(new Map<number, Dictation>())
+  // Which take owns the preview text on screen. A take paints the preview only
+  // while it owns it, so a late partial from a finished take can never land in
+  // the next take's preview, and committing a transcript clears the preview at
+  // the moment its words move into the composer.
+  const partialTakeRef = useRef<number | null>(null)
+  // The take whose microphone is open. Set before `handle.start()` and cleared
+  // only once `handle.stop()` has resolved, so a fast double-press can never
+  // open a second recorder on top of the first.
+  const micOpenRef = useRef<Dictation | null>(null)
+  const stoppingRef = useRef(false)
+  const nextIdRef = useRef(1)
+  // Insertion is ordered by take id: `nextToInsertRef` is the next take whose
+  // text may go into the draft, and `readyRef` holds takes that settled early.
+  const nextToInsertRef = useRef(1)
+  const readyRef = useRef(new Map<number, string | null>())
+  const unmountedRef = useRef(false)
 
   const clearTimers = () => {
     if (intervalRef.current) {
@@ -72,38 +95,142 @@ export function useVoiceRecorder({
     }
   }
 
+  // Status is derived from what is actually live, never from one take:
+  // 'recording' while the mic is open, 'transcribing' while any take is still
+  // settling, 'idle' once everything landed.
+  const syncStatus = () => {
+    if (unmountedRef.current) {
+      return
+    }
+
+    setVoiceStatus(micOpenRef.current ? 'recording' : takesRef.current.size > 0 ? 'transcribing' : 'idle')
+  }
+
+  const alive = (dictation: Dictation) => !unmountedRef.current && takesRef.current.has(dictation.id)
+
   useEffect(
     () => () => {
+      unmountedRef.current = true
       clearTimers()
-      const dictation = dictationRef.current
-      dictationRef.current = null
+      micOpenRef.current = null
+      partialTakeRef.current = null
+      const takes = [...takesRef.current.values()]
+      takesRef.current.clear()
+      readyRef.current.clear()
+      const owners = new Map<string, ResolvedOwner>()
 
-      if (dictation) {
-        void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
+      for (const dictation of takes) {
+        owners.set(`${dictation.owner.connectionId ?? ''}::${dictation.owner.profile ?? ''}`, dictation.owner)
         void dictation.live?.().then(session => session?.cancel())
+      }
+
+      for (const owner of owners.values()) {
+        void syncSttLease(VOICE_INPUT_LEASE, false, owner)
       }
     },
     []
   )
 
-  const stop = async () => {
-    clearTimers()
-    const dictation = dictationRef.current
-    const result = await handle.stop()
-    const live = () => dictation !== null && dictationRef.current === dictation
-
-    if (!dictation || !live()) {
-      return // unmounted (or never started) while the recorder stopped
+  // The engine is held for as long as any take of `owner` needs it and
+  // released once the last one settles. Released to the owner that acquired
+  // it; the backend keeps the shared model resident regardless.
+  const releaseIfNoTakeFor = (owner: ResolvedOwner) => {
+    for (const dictation of takesRef.current.values()) {
+      if (sameOwner(dictation.owner, owner)) {
+        return
+      }
     }
 
-    if (!result || !onTranscribeAudio) {
-      finish(dictation)
-      setVoiceStatus('idle')
+    void syncSttLease(VOICE_INPUT_LEASE, false, owner)
+  }
+
+  // Transcripts land in TAKE order. A second, shorter take can decode before
+  // the first, and inserting whatever finished first would put the second
+  // thought above the first; takes that settle early wait their turn here.
+  const queueInsert = (dictation: Dictation, transcript: string | null) => {
+    if (unmountedRef.current) {
+      return
+    }
+
+    readyRef.current.set(dictation.id, transcript)
+
+    while (readyRef.current.has(nextToInsertRef.current)) {
+      const id = nextToInsertRef.current
+      const settled = readyRef.current.get(id) ?? null
+      readyRef.current.delete(id)
+      nextToInsertRef.current = id + 1
+
+      if (settled) {
+        onTranscript(settled)
+      }
+    }
+  }
+
+  // This take is done: transcribed, silent, failed, or abandoned. Drop it, hand
+  // its text to the ordered inserter, and release the engine only when no take
+  // of that owner is left.
+  const settle = (dictation: Dictation, transcript: string | null) => {
+    takesRef.current.delete(dictation.id)
+    void dictation.live?.().then(session => session?.cancel())
+
+    // The words are in the composer now, so the preview goes blank with them; a
+    // newer take may already own the preview, in which case it keeps its text.
+    if (partialTakeRef.current === dictation.id) {
+      partialTakeRef.current = null
+      setPartial('')
+    }
+
+    queueInsert(dictation, transcript)
+    releaseIfNoTakeFor(dictation.owner)
+    syncStatus()
+  }
+
+  const stop = async () => {
+    const dictation = micOpenRef.current
+
+    if (!dictation || stoppingRef.current) {
+      return
+    }
+
+    stoppingRef.current = true
+    clearTimers()
+
+    let result: MicRecording | null
+
+    try {
+      result = await handle.stop()
+    } catch (error) {
+      stoppingRef.current = false
+
+      if (micOpenRef.current === dictation) {
+        micOpenRef.current = null
+      }
+
+      if (alive(dictation)) {
+        notifyError(error, voiceCopy.recordingFailed)
+        settle(dictation, null)
+      }
 
       return
     }
 
-    setVoiceStatus('transcribing')
+    stoppingRef.current = false
+
+    if (micOpenRef.current === dictation) {
+      micOpenRef.current = null
+    }
+
+    syncStatus()
+
+    if (!alive(dictation)) {
+      return // unmounted while the recorder stopped
+    }
+
+    if (!result || !onTranscribeAudio) {
+      settle(dictation, null)
+
+      return
+    }
 
     try {
       // Readiness first: let the mic-open warm-up settle before handing the
@@ -112,30 +239,32 @@ export function useVoiceRecorder({
       // and its budget is the lease request's own 180 s timeout.
       await dictation.warmup
 
-      if (!live()) {
+      if (!alive(dictation)) {
         return
       }
 
       const transcript =
         (await liveTranscript(dictation)) ?? (await onTranscribeAudio(result.audio, dictation.owner)).trim()
 
-      if (!live()) {
+      if (!alive(dictation)) {
         return
       }
 
       if (!transcript) {
         notify({ kind: 'warning', title: voiceCopy.noSpeechDetected, message: voiceCopy.tryRecordingAgain })
+        settle(dictation, null)
       } else {
-        onTranscript(transcript)
+        settle(dictation, transcript)
       }
     } catch (error) {
-      if (live()) {
+      if (alive(dictation)) {
         notifyError(error, voiceCopy.transcriptionFailed)
+        settle(dictation, null)
       }
     } finally {
-      if (live()) {
-        finish(dictation)
-        setVoiceStatus('idle')
+      // Hand the caret back only once nothing is in flight: a newer take may
+      // already be recording, and focusing then would fight the microphone.
+      if (!unmountedRef.current && takesRef.current.size === 0) {
         focusInput()
       }
     }
@@ -157,16 +286,6 @@ export function useVoiceRecorder({
     }
   }
 
-  // The transcript settled (or failed): this dictation no longer needs the
-  // engine held. Released to the owner that acquired it. The backend keeps the
-  // shared model resident regardless.
-  const finish = (dictation: Dictation) => {
-    dictationRef.current = null
-    setPartial('')
-    void dictation.live?.().then(session => session?.cancel())
-    void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
-  }
-
   const start = async () => {
     if (!onTranscribeAudio) {
       notify({ kind: 'warning', title: voiceCopy.unavailable, message: voiceCopy.transcriptionUnavailable })
@@ -174,14 +293,21 @@ export function useVoiceRecorder({
       return
     }
 
-    if (dictationRef.current) {
+    if (micOpenRef.current || unmountedRef.current) {
       return
     }
 
     const owner = resolveOwnerNow(ownerRef.current)
-    const stream = liveStream(owner)
-    const dictation: Dictation = { live: stream.session, owner, warmup: Promise.resolve() }
-    dictationRef.current = dictation
+    const id = nextIdRef.current++
+    const stream = liveStream(owner, id)
+    const dictation: Dictation = { id, live: stream.session, owner, warmup: Promise.resolve() }
+    takesRef.current.set(dictation.id, dictation)
+    micOpenRef.current = dictation
+    // Take the preview over and blank it now, not once the microphone is open:
+    // the previous take's words are already in the composer, and showing them
+    // again while this take starts reads as text being recorded twice.
+    partialTakeRef.current = id
+    setPartial('')
 
     try {
       await handle.start({
@@ -190,7 +316,13 @@ export function useVoiceRecorder({
         onPcmRate: stream.open
       })
 
-      if (dictationRef.current !== dictation) {
+      if (micOpenRef.current !== dictation) {
+        // Stopped (or unmounted) while the microphone was opening: the recorder
+        // is live but has no owner, so close it rather than leave a hot mic.
+        if (!unmountedRef.current) {
+          void handle.stop()
+        }
+
         return
       }
 
@@ -208,12 +340,12 @@ export function useVoiceRecorder({
       const cap = Math.max(1, Math.min(Math.trunc(maxRecordingSeconds), 600))
       timeoutRef.current = window.setTimeout(() => void stop(), cap * 1000)
     } catch (error) {
-      if (dictationRef.current !== dictation) {
+      if (micOpenRef.current !== dictation) {
         return
       }
 
-      finish(dictation)
-      setVoiceStatus('idle')
+      micOpenRef.current = null
+      settle(dictation, null)
       notifyError(error, voiceCopy.recordingFailed)
     }
   }
@@ -221,7 +353,7 @@ export function useVoiceRecorder({
   // Live dictation plumbing for one take: chunks captured before the socket opens are buffered
   // (bounded) and flushed, so the first words reach the provider too. `session()` is null when the
   // host has no live wire, or when the meter never reported a rate (no PCM tap this take).
-  const liveStream = (owner: ResolvedOwner) => {
+  const liveStream = (owner: ResolvedOwner, takeId: number) => {
     let session: DictationStreamSession | null = null
     let settled = false
     let buffered: ArrayBuffer[] = []
@@ -230,7 +362,16 @@ export function useVoiceRecorder({
     const open = (sampleRate: number) => {
       opening = (async () => {
         const config = await fetchVoiceClientConfigFor(owner).catch(() => null)
-        const opened = config?.stt.streaming ? await openDictationStream(owner, sampleRate, setPartial) : null
+
+        const opened = config?.stt.streaming
+          ? await openDictationStream(owner, sampleRate, text => {
+              // A slow take can still be finishing when the next one starts: its
+              // late partial must not paint over the new take's preview.
+              if (partialTakeRef.current === takeId) {
+                setPartial(text)
+              }
+            })
+          : null
 
         for (const chunk of opened ? buffered : []) {
           opened!.pushAudio(chunk)
@@ -255,10 +396,12 @@ export function useVoiceRecorder({
     return { open, push, session: () => opening ?? Promise.resolve(null) }
   }
 
+  // Start/stop the MICROPHONE, never the transcription: once a take is stopped
+  // the button is available again even while that clip is still decoding.
   const dictate = () => {
-    if (recording) {
+    if (micOpenRef.current) {
       void stop()
-    } else if (voiceStatus === 'idle') {
+    } else {
       void start()
     }
   }

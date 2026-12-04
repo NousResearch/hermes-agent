@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import json
 import threading
 from pathlib import Path
@@ -676,6 +677,33 @@ def is_shared_multi_user_session(
     return not (thread_sessions_per_user if source.thread_id else group_sessions_per_user)
 
 
+_MATRIX_LABEL_BIDI = "".join(map(chr, (0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
+                                       0x2066, 0x2067, 0x2068, 0x2069, 0x061c, 0x200e, 0x200f)))
+
+
+def _matrix_safe_display_name(name: str, max_len: int = 64) -> Optional[str]:
+    """A Matrix display name safe to show beside the trusted MXID, or ``None`` if the name
+    asserts an identity and should be dropped so the MXID shows alone. The shared tag sanitizer
+    has already removed the prefix delimiters; this drops a name that still reaches for an
+    identity, so a verified-but-wrong id can never render beside the real one. A name is dropped
+    when it carries an MXID shape ``@localpart:server``, a bracketed ``<...>`` id token, a bidi
+    directional-control char (reverse-render), or a line break. A kept name is length-capped, with
+    stray ``<`` and ``>`` mapped to inert lookalikes so the only real ``<...>`` in the label is the
+    trusted MXID."""
+    if (
+        re.search(r"@[^\s:@]+:[^\s@]+", name)
+        or "\n" in name
+        or "\r" in name
+        or re.search(r"<[^\s<>]*[@:][^\s<>]*>", name)
+        or any(c in _MATRIX_LABEL_BIDI for c in name)
+    ):
+        return None
+    name = name.strip()
+    if len(name) > max_len:
+        name = name[:max_len].rstrip() + "…"
+    return name.replace("<", "❬").replace(">", "❭")
+
+
 def label_shared_sender(
     source: SessionSource, text: str, *, group_sessions_per_user: bool = True,
     thread_sessions_per_user: bool = False,
@@ -684,7 +712,8 @@ def label_shared_sender(
     same label whether the message opens a turn or lands mid-turn (steer / redirect). Display names
     are attacker-influenceable: newlines and control characters are neutralized, or a hostile name
     masquerades as a markdown section. On Slack the speaker's verifiable ``<@U…>`` id rides along, a
-    trusted target for "mention me" (#17916)."""
+    trusted target for "mention me" (#17916); on Matrix the server-set MXID rides along the same
+    way, and a display name that reaches for an identity is dropped for the MXID alone (#133918)."""
     if not (source.user_name and is_shared_multi_user_session(
             source, group_sessions_per_user=group_sessions_per_user,
             thread_sessions_per_user=thread_sessions_per_user)):
@@ -695,6 +724,12 @@ def label_shared_sender(
     name = tag_safe_display_name(source.user_name)
     if source.platform == Platform.SLACK and source.user_id:
         name = f"{name} | Slack user <@{source.user_id}>"
+    elif source.platform == Platform.MATRIX and source.user_id:
+        # The display name is user-set; the MXID is server-set. Drop a name that still asserts an
+        # identity after the delimiter strip, so the trusted id can never be shadowed by a forged one.
+        safe = _matrix_safe_display_name(name)
+        name = (f"{safe} | Matrix user <{source.user_id}>"
+                if safe is not None else f"Matrix user <{source.user_id}>")
     return f"[{name}] {text}"
 
 

@@ -394,7 +394,7 @@ def _canonical_tool_name(function_name: str) -> str:
     """Map legacy tool-name aliases BEFORE agent-loop dispatch."""
     from tools.calls import _LEGACY_TOOL_ALIASES as _lta
 
-    return _lta.get(function_name, function_name)
+    return mapped if isinstance(mapped := _lta.get(function_name), str) else function_name
 
 
 def _unwrap_tool_search_call(

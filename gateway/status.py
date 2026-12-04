@@ -773,8 +773,8 @@ def _record_argv() -> list[str]:
     convention, which is what the ``--run-module`` and store-launcher forms already persist."""
     argv = list(sys.argv)
     entry = sys.modules.get("hermes_cli.main")
-    if argv[:1] == ["-c"] and getattr(entry, "__file__", None):
-        argv[0] = entry.__file__
+    if argv[:1] == ["-c"] and isinstance(entry_file := getattr(entry, "__file__", None), str) and entry_file:
+        argv[0] = entry_file
     return argv
 
 

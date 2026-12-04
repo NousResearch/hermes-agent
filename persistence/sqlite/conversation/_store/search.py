@@ -683,12 +683,14 @@ def search_messages(
     """:meth:`_search_messages_impl` plus one log line per slow search with the routing
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
     started = time.time()
+    searching_from = None
     rows = None
     # Admission rations pooled readers; a handle that never borrows one (read-only, non-WAL) reads on its own
     # connection and must not wait behind other holders' searches on the same file.
     pooled = holder._wal_active and not holder.read_only
     try:
         with holder._read_budget.search_permits if pooled else nullcontext():
+            searching_from = time.time()
             rows = _search_messages_impl(holder,
                 query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
                 limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
@@ -696,11 +698,15 @@ def search_messages(
                 compacted_in_session=compacted_in_session)
         return rows
     finally:
-        elapsed_ms = (time.time() - started) * 1000.0
+        # The slow-search line times the search itself; the wait for admission is reported beside it, so a fast
+        # query that queued behind long ones is not logged as a slow query.
+        ended = time.time()
+        elapsed_ms = (ended - (searching_from or ended)) * 1000.0
+        waited_ms = ((searching_from or ended) - started) * 1000.0
         if elapsed_ms >= _search_slow_ms():
-            logger.info("slow session search: path=%s elapsed=%.0fms rows=%s query=%r",
-                        _describe_search_path(holder, query), elapsed_ms, len(rows) if rows is not None else "err",
-                        query[: 200])
+            logger.info("slow session search: path=%s elapsed=%.0fms admission_wait=%.0fms rows=%s query=%r",
+                        _describe_search_path(holder, query), elapsed_ms, waited_ms,
+                        len(rows) if rows is not None else "err", query[: 200])
 
 
 def _search_messages_stale(holder: StoreHolder, query: str, limit: int, offset: int, sort: Optional[str],

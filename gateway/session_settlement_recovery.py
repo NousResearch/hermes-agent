@@ -185,6 +185,7 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
             result=captured, prepared=prepared, transfers=transfers)
         with live.event_stream.lock:
             live.settling.pop(admission_id, None)
+            live.shown.pop(admission_id, None)  # the committed row answers its readers from here on
             if not settlement.get('shown'):  # a full disk already ended the turn for its viewers
                 _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured)
     finally:
@@ -241,13 +242,22 @@ async def _settle_when_space_returns(authority, live, ref, row, response, outcom
     follows the commit). The viewers get the reply's terminal frame now, saying it is not saved,
     while this owner keeps the claim started and retries the exact settlement: once space is freed
     it commits ``completed`` and the FIFO moves on, so the next message runs with no ``/discard``.
-    External delivery and the waiter still follow the commit (``settle_and_deliver``)."""
+    External delivery and the waiter still follow the commit (``settle_and_deliver``).
+
+    A viewer that missed that frame (a replay gap, a resume while the disk is still full) recovers
+    the turn from its receipt: ``live.shown`` answers receipt and pending readers with the outcome and
+    the stored-to-be result until the commit lands, so it never waits on a frame that is not coming
+    and its exit code still reads the result (``completed: False`` of a ``--max-turns`` stop)."""
     logger.warning('Admission %s: the disk is full; its reply is shown unsaved and settlement retries '
                    'every %.0fs until space is freed', row['admission_id'], _FULL_DISK_RETRY_S)
+    shown_outcome, stored = settlement['prepared']
     with live.event_stream.lock:
-        _publish_completion(authority, live, ref, row, {'outcome': settlement['prepared'][0]}, response,
+        _publish_completion(authority, live, ref, row, {'outcome': shown_outcome}, response,
                             captured, unsaved=unsaved_reply_notice(authority))
         settlement['shown'] = True
+        live.shown[row['admission_id']] = ({**row, 'status': 'terminal', 'outcome': shown_outcome}, stored)
+    if authority.sessions.get(ref.session_id) is live:
+        authority._publish_pending(ref)  # attached viewers stop listing it as running
     while True:
         await asyncio.sleep(_FULL_DISK_RETRY_S)
         try:
@@ -296,6 +306,8 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
         except Exception:
             logger.exception(
                 'Settlement or publication of admission %s failed', admission_id)
+            with live.event_stream.lock:
+                live.shown.pop(admission_id, None)  # its recovery decides what readers see now
             if settled is None:
                 authority.pending_results.setdefault(admission_id, {
                     'result': {'final_response': response, 'failed': outcome == 'failed'}, 'usage': {}})

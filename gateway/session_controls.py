@@ -965,6 +965,9 @@ class AuthorityConnection:
             # dict the in-process one-shot wrote from `run_conversation`.
             from gateway.session_results import admission_result
             saved = admission_result(authority_persistence(self.authority), receipt.admission_id)
+            if saved is None:  # a full disk ended it unsaved: the result settlement will store
+                live = self.authority.sessions.get(ref.session_id)
+                saved = live.shown.get(receipt.admission_id, (None, None))[1] if live is not None else None
             if saved is not None:
                 out['result'] = saved['result']
                 out['usage'] = saved.get('usage') or {}

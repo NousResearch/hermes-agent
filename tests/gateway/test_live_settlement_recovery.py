@@ -176,11 +176,16 @@ async def test_recovered_native_reply_is_sent_only_after_its_outcome_commits(tmp
 @pytest.mark.asyncio
 async def test_full_disk_ends_the_turn_for_its_viewers_and_settles_once_space_returns(tmp_path, monkeypatch):
     """Every write fails on a full disk, the unknown fence's stamp too. The viewer still gets the
-    reply's terminal frame at once, saying it is not saved; once space returns the exact result
-    commits, the FIFO moves on with no /discard, and the head is never completed twice."""
+    reply's terminal frame at once, saying it is not saved, and a viewer that missed that frame
+    recovers the same turn from its receipt, with the result its exit code reads (a ``--max-turns``
+    stop). Once space returns the exact result commits, the FIFO moves on with no /discard, and the
+    head is never completed twice."""
     from gateway import session_results
     from gateway import session_settlement_recovery as recovery
+    from gateway.session_controls import AuthorityConnection
+    from hermes_cli.turn_exit import turn_exit_code
     from persistence.core.errors import DiskFull
+    from tests.waiting import async_wait_until
     db, authority = _authority(tmp_path, monkeypatch)
     monkeypatch.setattr(authority, '_schedule', lambda ref: None)
     monkeypatch.setattr(recovery, '_SETTLE_RETRY_DELAYS_S', (0.01, 0.01), raising=False)
@@ -189,8 +194,8 @@ async def test_full_disk_ends_the_turn_for_its_viewers_and_settles_once_space_re
     authority.sessions['s'].event_stream.observers.add(frames.append)
     async def execute(owner, ref, row):
         calls.append(row['request_id'])
-        owner.pending_results[row['admission_id']] = {
-            'result': {'final_response': row['request_id'] + ' done', 'completed': True}, 'usage': {}}
+        owner.pending_results[row['admission_id']] = {'result': {
+            'final_response': row['request_id'] + ' done', 'completed': row['request_id'] != 'head'}, 'usage': {}}
         return row['request_id'] + ' done'
     monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
     original, disk = session_results.finish_result, {'full': True}
@@ -208,14 +213,22 @@ async def test_full_disk_ends_the_turn_for_its_viewers_and_settles_once_space_re
         head = await authority.submit(ACTOR, Submission('head', REF, {'text': 'head'}, 'queue'))
         follower = await authority.submit(ACTOR, Submission('follower', REF, {'text': 'follower'}, 'queue'))
         drain = asyncio.create_task(authority._drain(REF))
-        for _ in range(250):
-            if completions() or drain.done():
-                break
-            await asyncio.sleep(0.02)
+        await async_wait_until(lambda: completions() or drain.done(), timeout=5, what="the head's completion")
         shown, = completions()
         assert (shown['admission_id'], shown['text'], shown['status']) == (head.admission_id, 'head done', 'complete')
         assert shown['failure_reason'] == 'disk_full' and 'not saved' in shown['warning']
         assert authority.persistence.admissions.get(admission_id=head.admission_id).status == 'started'
+        # A viewer that resumes now (or lost the frame to a replay gap) must not wait for a frame
+        # that is not coming: the head is no longer pending, and its receipt carries the result.
+        late = AuthorityConnection(authority, object(), {'user_id': 'human'})
+        try:
+            resumed = await late.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': 's'}})
+            assert head.admission_id not in [p['admission_id'] for p in resumed['result']['pending']], resumed
+            receipt = await late.receipt(REF, {'admission_id': head.admission_id, 'include_result': True})
+        finally:
+            await late.close()
+        assert (receipt['status'], receipt['outcome']) == ('terminal', 'completed')
+        assert turn_exit_code(receipt['result'], kanban_worker=False) == 1, 'unfinished work must not exit 0'
         disk['full'] = False
         await asyncio.wait_for(drain, 5)
         row = authority.persistence.admissions.get(admission_id=head.admission_id)

@@ -2,7 +2,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import type { GatewayEndpoint } from './local-gateway'
-import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
+import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
 const localGatewayDials = createLocalGatewayDials()
@@ -73,7 +73,7 @@ import {
   REAP_PROBE_TIMEOUT_MS
 } from './backend-claim'
 import { createBackendConnectionState } from './backend-connection-state'
-import { assertDescriptorStillOwned, forgetFailedDescriptor } from './backend-descriptor-cache'
+import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
 import { BackendDialClaims } from './backend-dial-claim'
 import { buildDesktopBackendEnv, POSIX_SANE_PATH_ENTRIES, profileBackendParentEnv } from './backend-env'
 import { isReauthRequiredError, waitForHermesReady } from './backend-health'
@@ -137,7 +137,7 @@ import { createCloudSessionRecovery } from './cloud-session-recovery'
 import { installCommandScreenshot } from './command-screenshot'
 import { composerImageTimestamp } from './composer-image-name'
 import { writeComposerPaste } from './composer-paste'
-import { applyConnectionChange, teardownSshState } from './connection-apply'
+import { applyConnectionChange, cancelSshStateForward, teardownSshState } from './connection-apply'
 import {
   connectionInstallIds,
   evictConnectionCaches,
@@ -262,7 +262,7 @@ import {
   tuiResumeArgs
 } from './external-terminal'
 import { f12ShortcutDecision, toF12KeyboardEventPayload } from './f12-shortcut'
-import { resolveLaunchFacts } from './feature-flags'
+import { resolveLaunchFacts, sshGatewayAttachEnabled } from './feature-flags'
 import {
   installFindShortcut,
   installFoundInPageForwarder,
@@ -371,6 +371,7 @@ import { registerMachineProfile } from './machine-profile'
 import { resolveMainHermesHome } from './main-hermes-home'
 import { createMainProcessLagWatchdog } from './main-process-lag-watchdog'
 import { activateWindow, ensureMainWindow, handleSecondInstance, shouldQuitOnLastChatClosed } from './main-window-lifecycle'
+import { createManagedSshRecoveryJournal } from './managed-ssh-recovery-journal'
 import {
   assertManagedUpdatePreflightClear,
   executeManagedRemoteUpdate,
@@ -378,7 +379,6 @@ import {
   joinManagedUpdatesForApply,
   ManagedConnectionUpdateGate,
   managedSshDrainBlocker,
-  managedSshRecoveryScopes,
   managedSshScopeRole,
   managedSshTokenPersistencePlan,
   managedSshUpdateAllRow,
@@ -387,7 +387,6 @@ import {
   refusedManagedSshUpdate,
   type RemoteUpdateTarget,
   runManagedSshUpdate,
-  validateCorrelationId,
   waitForManagedRemoteClearance,
   waitForManagedSshBootstrapFence,
   waitForManagedUpdateOperations
@@ -591,7 +590,8 @@ import { registerSpellcheckDictionaryIpc } from './spellcheck-dictionary-ipc'
 import { resolveSshBinary, windowsSshEnv } from './ssh-binary'
 import { createBootstrapCoordinator, sshConfigFingerprint } from './ssh-bootstrap-coordinator'
 import { collectSshConfigHosts, parseSshGOutput } from './ssh-config'
-import { createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
+import { assertBootstrapNotSuperseded, createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
+import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor } from './ssh-gateway-attach'
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
@@ -1343,6 +1343,9 @@ const DESKTOP_UPDATE_CONFIG_PATH = path.join(app.getPath('userData'), 'updates.j
 const DESKTOP_WINDOW_STATE_PATH = path.join(app.getPath('userData'), 'window-state.json')
 const DESKTOP_BACKEND_OWNERSHIP_PATH = path.join(app.getPath('userData'), 'backend-ownership.json')
 const DESKTOP_MANAGED_SSH_RECOVERY_PATH = path.join(app.getPath('userData'), 'managed-ssh-update-recovery.json')
+
+const { readManagedSshRecoveryRecords, persistManagedSshRecovery, markManagedSshRecoveryLaunching, recordManagedSshRecoveryAttempt, clearManagedSshRecovery } =
+  createManagedSshRecoveryJournal(DESKTOP_MANAGED_SSH_RECOVERY_PATH)
 // active-profile.json records which Hermes profile the desktop launches its
 // local backend as. When set, startHermes() passes `hermes --profile <name>
 // dashboard …`, which deterministically pins HERMES_HOME (see
@@ -8721,6 +8724,9 @@ async function buildRemoteConnection(
 
 const sshConnections = new Map<string, any>()
 
+// Read once: whether SSH connections attach to the remote host's gateway (feature-flags.ts).
+const SSH_GATEWAY_ATTACH = sshGatewayAttachEnabled(process.argv)
+
 const sshIsolatedKeepalives = createSshIsolatedKeepaliveRegistry({
   log: chunk => sshRememberLog(chunk)
 })
@@ -8759,162 +8765,6 @@ function assertCanMutateManagedPrimaryRouting() {
 
     error.code = 'managed-update-in-progress'
     throw error
-  }
-}
-
-function readManagedSshRecoveryRecords(): any[] {
-  try {
-    const stat = fs.lstatSync(DESKTOP_MANAGED_SSH_RECOVERY_PATH)
-
-    if (!stat.isFile() || stat.isSymbolicLink() || !tightenSecretFileMode(DESKTOP_MANAGED_SSH_RECOVERY_PATH)) {
-      throw new Error('Managed SSH recovery journal is not a safe owner-only file.')
-    }
-
-    const payload = JSON.parse(fs.readFileSync(DESKTOP_MANAGED_SSH_RECOVERY_PATH, 'utf8'))
-
-    if (payload?.version !== 1 || !Array.isArray(payload.records)) {
-      throw new Error('Managed SSH recovery journal has an unsupported shape.')
-    }
-
-    const valid = payload.records.every(record => {
-      if (
-        !record ||
-        typeof record !== 'object' ||
-        typeof record.connectionId !== 'string' ||
-        record.source?.kind !== 'ssh' ||
-        record.source?.id !== record.connectionId ||
-        !['prepared', 'launching'].includes(record.phase) ||
-        (record.attempts !== undefined && (!Number.isSafeInteger(record.attempts) || record.attempts < 0)) ||
-        !Array.isArray(record.scopes) ||
-        record.scopes.length > 256
-      ) {
-        return false
-      }
-
-      try {
-        validateCorrelationId(record.correlationId)
-      } catch {
-        return false
-      }
-
-      const scopesValid = record.scopes.every(
-        scope =>
-          scope &&
-          typeof scope === 'object' &&
-          typeof scope.key === 'string' &&
-          scope.key.length <= 256 &&
-          typeof scope.profile === 'string' &&
-          scope.profile.length > 0 &&
-          scope.profile.length <= 128 &&
-          ['legacy', 'primary', 'registry'].includes(scope.kind) &&
-          (scope.kind === 'primary' || scope.key.length > 0)
-      )
-
-      const identities = record.scopes.map(scope => `${scope.kind}\0${scope.key}\0${scope.profile}`)
-
-      return (
-        scopesValid &&
-        new Set(identities).size === identities.length &&
-        record.scopes.filter(scope => scope.kind === 'primary').length <= 1
-      )
-    })
-
-    if (!valid) {
-      throw new Error('Managed SSH recovery journal contains an invalid record.')
-    }
-
-    return payload.records
-  } catch (cause: any) {
-    if (cause?.code === 'ENOENT') {
-      return []
-    }
-
-    const error: any = new Error(
-      'Managed SSH recovery state is unreadable or malformed; refusing connection startup and edits.'
-    )
-
-    error.code = 'managed-update-recovery-unavailable'
-    error.cause = cause
-    throw error
-  }
-}
-
-function writeManagedSshRecoveryRecords(records) {
-  fs.mkdirSync(path.dirname(DESKTOP_MANAGED_SSH_RECOVERY_PATH), { recursive: true })
-  writeSecretFileAtomic(
-    DESKTOP_MANAGED_SSH_RECOVERY_PATH,
-    JSON.stringify({ version: 1, records, updatedAt: new Date().toISOString() }, null, 2)
-  )
-}
-
-function persistManagedSshRecovery(source, correlationId, scopes) {
-  const prefix = backendScopePrefix(source.id)
-  const recoveryScopes = managedSshRecoveryScopes(scopes, prefix)
-
-  const records = readManagedSshRecoveryRecords().filter(record => record.connectionId !== source.id)
-  records.push({
-    connectionId: source.id,
-    correlationId: validateCorrelationId(correlationId),
-    createdAt: new Date().toISOString(),
-    phase: 'prepared',
-    scopes: recoveryScopes,
-    // Registry secrets are already safeStorage envelopes. Persist the exact
-    // connection snapshot so crash recovery does not silently switch hosts or
-    // credentials after a Settings edit.
-    source
-  })
-  writeManagedSshRecoveryRecords(records)
-}
-
-function markManagedSshRecoveryLaunching(connectionId, correlationId) {
-  const records = readManagedSshRecoveryRecords()
-
-  const index = records.findIndex(
-    record => record.connectionId === connectionId && record.correlationId === correlationId
-  )
-
-  if (index < 0) {
-    throw new Error('Managed SSH recovery record disappeared before remote update launch.')
-  }
-
-  records[index] = { ...records[index], phase: 'launching' }
-  writeManagedSshRecoveryRecords(records)
-}
-
-function recordManagedSshRecoveryAttempt(connectionId, correlationId, attempts) {
-  const records = readManagedSshRecoveryRecords()
-
-  const index = records.findIndex(
-    record => record.connectionId === connectionId && record.correlationId === correlationId
-  )
-
-  if (index >= 0) {
-    records[index] = { ...records[index], attempts }
-    writeManagedSshRecoveryRecords(records)
-  }
-}
-
-function clearManagedSshRecovery(connectionId, correlationId) {
-  const records = readManagedSshRecoveryRecords()
-
-  const remaining = records.filter(
-    record => record.connectionId !== connectionId || record.correlationId !== correlationId
-  )
-
-  if (remaining.length === records.length) {
-    return
-  }
-
-  if (remaining.length > 0) {
-    writeManagedSshRecoveryRecords(remaining)
-  } else {
-    try {
-      fs.unlinkSync(DESKTOP_MANAGED_SSH_RECOVERY_PATH)
-    } catch (error: any) {
-      if (error?.code !== 'ENOENT') {
-        throw error
-      }
-    }
   }
 }
 
@@ -8973,8 +8823,11 @@ async function teardownSshConnection(profile) {
         ownershipId: state.ownershipId || sshOwnershipKey(profile)
       },
       {
-        cleanupRemote:
-          state.remotePlatform === 'Windows'
+        // A connection attached to the host's gateway owns no remote process: it only closes its
+        // ticket command. The gateway and its turns keep running.
+        cleanupRemote: state.gateway
+          ? () => releaseSshGatewayState(state)
+          : state.remotePlatform === 'Windows'
             ? async () => {
                 // connectWindowsRemote does not share POSIX lock/kill. Stay
                 // silent on the kill path, but leave a log so quit is not a
@@ -9185,11 +9038,47 @@ async function bootstrapSshConnection(
   )
 }
 
+// The gateway twin of rollbackSshBootstrapResult: an attached gateway is the host's, never this
+// bootstrap's, so there is nothing to fence. Detach (ticket command + forward) and drop the transport.
+async function rollbackSshGatewayBootstrap(ssh, result, profile) {
+  const scope = sshScopeKey(profile)
+  const state = sshConnections.get(scope)
+
+  if (state?.gateway === result.gateway) {
+    await releaseSshGatewayState(state)
+    sshConnections.delete(scope)
+  }
+
+  await result.gateway.detach()
+
+  try {
+    await ssh.close()
+  } catch {
+    void 0
+  }
+}
+
+// Drop `scope`'s SSH state: release its attachment, if any, then stop its keepalive and forget it.
+async function dropSshConnectionState(scope, state) {
+  if (state.gateway) {
+    await releaseSshGatewayState(state)
+  }
+
+  sshIsolatedKeepalives.stop(scope)
+  sshConnections.delete(scope)
+}
+
 // Tear down a bootstrap result whose publication lost the managed-update
 // fence: exact-terminate the serve this bootstrap owns (never a foreign one),
 // drop its forward and transport, and surface a fence error so the managed
 // updater refuses to mutate a remote install with an unfenced serve.
 async function rollbackSshBootstrapResult(ssh, result, profile, sshConfig, boundaryError) {
+  if (result.gateway) {
+    await rollbackSshGatewayBootstrap(ssh, result, profile)
+
+    return
+  }
+
   const cleanupErrors: string[] = []
   const scope = sshScopeKey(profile)
 
@@ -9233,9 +9122,11 @@ async function rollbackSshBootstrapResult(ssh, result, profile, sshConfig, bound
     cleanupErrors.push(String(error?.message || error))
   }
 
-  if (sshConnections.get(scope)?.ssh === ssh) {
-    sshIsolatedKeepalives.stop(scope)
-    sshConnections.delete(scope)
+  const current = sshConnections.get(scope)
+
+  if (current?.ssh === ssh) {
+    // A previous attachment over this transport is released before its state goes.
+    await dropSshConnectionState(scope, current)
   }
 
   if (cleanupErrors.length > 0) {
@@ -9250,6 +9141,66 @@ async function rollbackSshBootstrapResult(ssh, result, profile, sshConfig, bound
   }
 }
 
+// The connect phase of an SSH bootstrap: the host's own gateway when attaching is on and the host
+// supports it, else this app's private serve (Linux/macOS lifecycle or the Windows twin).
+async function connectSshRemote(ssh, profile, sshConfig, reuseToken, lease) {
+  const platform = await detectRemotePlatform(ssh, sshConfig.remoteHermesPath || '')
+
+  // `--ssh-gateway-attach`: a Linux/macOS host whose Hermes has `gateway tickets` is reached
+  // through its own gateway; any other host (and every host with the switch off) keeps the
+  // private serve below. Windows hosts stay on it until their ticket relay is proven there.
+  const attached =
+    SSH_GATEWAY_ATTACH && platform.os !== 'Windows'
+      ? await connectPosixSshGateway({
+          ssh,
+          profile: resolveRemoteSshDashboardProfile(sshConfig.remoteProfile, profile),
+          remoteHermesPath: sshConfig.remoteHermesPath || '',
+          openForward: (remotePort, remoteHost) =>
+            remoteLifecycle.openForward({ forward: (localPort, port) => ssh.forward(localPort, port, remoteHost), pickLocalPort }, remotePort),
+          cancelForward: (localPort, remotePort, remoteHost) => ssh.cancelForward(localPort, remotePort, remoteHost),
+          rememberLog: sshRememberLog,
+          assertCurrent: () => assertBootstrapNotSuperseded(lease.signal)
+        })
+      : null
+
+  if (attached) {
+    return sshGatewayBootstrapResult(attached, platform, sshOwnershipKey(profile))
+  }
+
+  const lifecycle = platform.os === 'Windows' ? connectWindowsRemote : remoteLifecycle.connect
+
+  return lifecycle({
+    ssh,
+    platform,
+    profile: resolveRemoteSshDashboardProfile(sshConfig.remoteProfile, profile),
+    remoteHermesPath: sshConfig.remoteHermesPath || '',
+    ownershipId: sshOwnershipKey(profile),
+    reuseToken: reuseToken || '',
+    forward: (localPort, remotePort) => ssh.forward(localPort, remotePort),
+    cancelForward: (localPort, remotePort) => ssh.cancelForward(localPort, remotePort),
+    pickLocalPort,
+    waitForHermes: (baseUrl, token) => waitForHermes(baseUrl, token, lease.signal, 'token'),
+    probeReuseProof: sshProbeReuseProof,
+    adoptServedToken: adoptServedDashboardToken,
+    rememberLog: sshRememberLog,
+    devServer: DEV_SERVER,
+    signal: lease.signal
+  })
+}
+
+// Log the published bootstrap and build its connection descriptor: native auth for an attached
+// gateway, the private serve's token otherwise.
+async function sshBootstrapConnection(result, source, hostLabel) {
+  sshRememberLog(
+    `[ssh] connection ${result.gateway ? 'ATTACHED to the host gateway' : result.reused ? 'REUSED dashboard' : 'spawned dashboard'}: ` +
+      `${result.hermesVersion || 'hermes (version unknown)'} at ${result.hermesPath || '?'}`
+  )
+
+  return result.gateway
+    ? sshGatewayConnectionDescriptor({ baseUrl: result.baseUrl, endpoint: result.gateway.endpoint, source, hostLabel, ownershipId: result.ownershipId })
+    : await buildRemoteConnection(result.baseUrl, 'token', result.token, source, hostLabel, 'ssh', result.ownershipId)
+}
+
 async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, source, metadata, fingerprint, lease) {
   const scope = sshScopeKey(profile)
   const hostLabel = sshConfig.user ? `${sshConfig.user}@${sshConfig.host}` : sshConfig.host
@@ -9262,15 +9213,8 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
   let ssh = sshConnections.get(scope)?.ssh
 
   if (ssh && !(await ssh.isAlive())) {
-    try {
-      await ssh.close()
-    } catch {
-      void 0
-    }
-
+    await discardDeadSshState(sshConnections, scope, key => sshIsolatedKeepalives.stop(key))
     ssh = null
-    sshIsolatedKeepalives.stop(scope)
-    sshConnections.delete(scope)
   }
 
   const created = !ssh
@@ -9300,25 +9244,7 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
       managedConnectionUpdateGate.assertCanDial(metadata.registryConnectionId, metadata.managedUpdateCorrelation || '')
     }
 
-    const platform = await detectRemotePlatform(ssh, sshConfig.remoteHermesPath || '')
-    const lifecycle = platform.os === 'Windows' ? connectWindowsRemote : remoteLifecycle.connect
-    result = await lifecycle({
-      ssh,
-      platform,
-      profile: resolveRemoteSshDashboardProfile(sshConfig.remoteProfile, profile),
-      remoteHermesPath: sshConfig.remoteHermesPath || '',
-      ownershipId: sshOwnershipKey(profile),
-      reuseToken: reuseToken || '',
-      forward: (localPort, remotePort) => ssh.forward(localPort, remotePort),
-      cancelForward: (localPort, remotePort) => ssh.cancelForward(localPort, remotePort),
-      pickLocalPort,
-      waitForHermes: (baseUrl, token) => waitForHermes(baseUrl, token, lease.signal, 'token'),
-      probeReuseProof: sshProbeReuseProof,
-      adoptServedToken: adoptServedDashboardToken,
-      rememberLog: sshRememberLog,
-      devServer: DEV_SERVER,
-      signal: lease.signal
-    })
+    result = await connectSshRemote(ssh, profile, sshConfig, reuseToken, lease)
   } catch (error: any) {
     if (created) {
       try {
@@ -9365,14 +9291,20 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
       }
     },
     publish: () => {
-      persistSshConnectionToken(profile, source, result.token, metadata.registryConnectionId)
+      // An attached gateway hands out no reusable token: tickets are minted per request.
+      if (!result.gateway) {
+        persistSshConnectionToken(profile, source, result.token, metadata.registryConnectionId)
+      }
+
       removeForceCleanup()
+      const previous = sshConnections.get(scope)
       sshConnections.set(scope, {
         ssh,
         fingerprint,
         ownershipId: result.ownershipId || sshOwnershipKey(profile),
         localPort: result.localPort,
         remotePort: result.remotePort,
+        remoteHost: result.remoteHost,
         pid: result.pid,
         host: sshConfig.host,
         hostLabel,
@@ -9393,27 +9325,27 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
         // Never infer primary ownership from a non-composite scope key: legacy
         // per-profile pools also use bare keys. Only startHermes' explicit call
         // site may label a registry-qualified SSH scope as the primary backend.
-        primaryRegistryScope: metadata.primaryRegistryScope === true
+        primaryRegistryScope: metadata.primaryRegistryScope === true,
+        ...(result.gateway
+          ? { gateway: result.gateway, unregisterGatewayTickets: registerRemoteGatewayTickets(result.baseUrl, result.gateway.endpoint, result.gateway.tickets) }
+          : {})
       })
-      sshIsolatedKeepalives.start(scope, { baseUrl: result.baseUrl, token: result.token })
+
+      // A re-attach over the same transport replaces the previous attachment: detach it (its
+      // ticket command and forward) now that the new one is published.
+      if (previous?.gateway && previous.gateway !== result.gateway) {
+        void releaseSshGatewayState(previous).then(() => previous.gateway.detach())
+      }
+
+      // The keepalive holds a private serve's idle exit off; the host's gateway owns its lifetime.
+      if (!result.gateway) {
+        sshIsolatedKeepalives.start(scope, { baseUrl: result.baseUrl, token: result.token })
+      }
     },
     rollback: error => rollbackSshBootstrapResult(ssh, result, profile, sshConfig, error)
   })
 
-  sshRememberLog(
-    `[ssh] connection ${result.reused ? 'REUSED' : 'spawned'} dashboard: ` +
-      `${result.hermesVersion || 'hermes (version unknown)'} at ${result.hermesPath || '?'}`
-  )
-
-  const connection = await buildRemoteConnection(
-    result.baseUrl,
-    'token',
-    result.token,
-    source,
-    hostLabel,
-    'ssh',
-    result.ownershipId
-  )
+  const connection = await sshBootstrapConnection(result, source, hostLabel)
 
   return {
     ...connection,
@@ -9999,12 +9931,40 @@ async function forgetLocalGatewayDescriptor(profile, request?: { method?: string
   })
 }
 
+// The stale descriptor of another host's gateway: its pool entry when it is cached there, else the
+// primary when the registry handed out the primary's descriptor (reuseMatchingPrimarySshBackend).
+// Matched by identity; a descriptor that has already been replaced is left alone.
+async function forgetRemoteGatewayDescriptor(connectionId, profile, failed?: unknown) {
+  const key = await forgetStaleConnectionDescriptor(backendPool, p => backendScopeKey(connectionId, p), profile, failed)
+
+  if (key) {
+    rememberLog(`[gateway] forgot stale remote gateway descriptor "${key}"; re-attaching`)
+
+    return
+  }
+
+  const primary = backendConnectionState.getPromise()
+
+  if (primary && failed !== undefined && sameGatewayDescriptor(await primary.catch(() => null), failed) && backendConnectionState.getPromise() === primary) {
+    const attempt = backendConnectionState.startAttempt()
+    attempt.promise = primary
+    backendConnectionState.clearPromiseForAttempt(attempt)
+    rememberLog('[gateway] forgot stale remote gateway descriptor of the primary; re-attaching')
+  }
+}
+
 // Registry twin of forgetLocalGatewayDescriptor: a 'local' registry connection
 // either delegates to the v1 profile route or pools a forced-local child under
 // its composite key, so the stale descriptor lives wherever ensureRegistryBackend
 // put it.
-async function forgetRegistryLocalGatewayDescriptor(connectionId, profile) {
+async function forgetRegistryLocalGatewayDescriptor(connectionId, profile, failed?) {
   const profileKey = String(profile ?? '').trim() || 'default'
+
+  // Any other connection (an SSH host attached to its own gateway) caches its descriptor under its
+  // own key, or rides the primary: retire exactly the one that failed. This machine's route stays.
+  if (backendScopeKey(connectionId, profile) !== profileKey) {
+    return forgetRemoteGatewayDescriptor(connectionId, profile, failed)
+  }
 
   const localRoute = resolveRegistryLocalRoute(profileKey, {
     globalRemote: globalRemoteActive(),
@@ -10645,7 +10605,7 @@ async function drainManagedSshScope(scope) {
     terminalIpc.disposeTerminalSessionsForSshScope(scope.key)
 
     if (state.localPort && state.remotePort) {
-      await state.ssh.cancelForward(state.localPort, state.remotePort)
+      await cancelSshStateForward(state)
       forwardClosed = true
     }
 
@@ -10708,8 +10668,8 @@ async function drainManagedSshScope(scope) {
       }
 
       if (state && sshConnections.get(scope.key) === state) {
-        sshIsolatedKeepalives.stop(scope.key)
-        sshConnections.delete(scope.key)
+        // An attachment never reaches a drain (managedSshDrainBlocker); released all the same.
+        await dropSshConnectionState(scope.key, state)
       }
     }
   }
@@ -11009,18 +10969,13 @@ async function restartLocalGatewayOwner(ownerProfile: string): Promise<void> {
 const restartStaleLocalGateway = createStaleGatewayRestarter(restartLocalGatewayOwner, rememberLog)
 
 // Models-page "Restart Hermes": restart the local gateway behind `profile`'s cached descriptor.
-// A remote/SSH descriptor has no gatewayEndpoint, so nothing local is touched for it.
+// A descriptor without an endpoint, or whose endpoint is another host's, touches nothing here.
 async function restartAttachedLocalGateway(profile: string): Promise<void> {
   const pending = profile === primaryProfileKey()
     ? backendConnectionState.getPromise()
     : localProfilePoolKeys(profile).map(key => backendPool.get(key)?.connectionPromise).find(Boolean)
 
-  const connection = await pending?.catch(() => null)
-  const endpoint = connection?.gatewayEndpoint
-
-  if (endpoint) {
-    await restartLocalGatewayOwner(gatewayOwnerProfile(endpoint))
-  }
+  await restartLocalGatewayBehind(await pending?.catch(() => null), restartLocalGatewayOwner)
 }
 
 // Forget a cached descriptor. Nothing is killed: the gateway behind it owns its
@@ -14487,7 +14442,7 @@ ipcMain.handle('hermes:gateway:ws-url-for', async (_event, payload) => {
 
     if (connection.gatewayEndpoint) {
       return localGatewayDial({ ensure: () => ensureRegistryBackend(payload?.connectionId, payload?.profile), launchHome: HERMES_HOME,
-        forget: () => forgetRegistryLocalGatewayDescriptor(payload?.connectionId, payload?.profile), profile: String(payload?.profile ?? ''),
+        forget: failed => forgetRegistryLocalGatewayDescriptor(payload?.connectionId, payload?.profile, failed), profile: String(payload?.profile ?? ''),
         prepare: (baseUrl, ticket) => localGatewayDials.prepare(baseUrl, ticket, _event.sender.id) })
     }
 
@@ -15401,7 +15356,7 @@ async function dispatchRegistryApiRequest(
       : backendDialClaims.run(backendScopeKey(registryConnectionId, routeProfile), () => ensureRegistryBackend(registryConnectionId, routeProfile)),
     fetch: (current, currentPath) => fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
       upload: request?.upload, timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS) }),
-    forget: () => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile),
+    forget: failed => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile, failed),
     pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET')
   })
 
@@ -17399,12 +17354,19 @@ function quitStopsBackendWork(): boolean {
     return true
   }
 
+  // An SSH connection attached to its host's gateway owns nothing there: the turn keeps running.
+  const sshStates = [...sshConnections.values()]
+  const ownedSshCount = sshStates.filter(state => !state?.gateway).length
+
   const ownedBackendCount =
     (backendConnectionState.getProcess() ? 1 : 0) +
     [...backendPool.values()].filter(entry => entry?.process).length +
-    sshConnections.size
+    ownedSshCount
 
-  return backendOwnedByApp({ ownedBackendCount, primaryRouteKind })
+  // Unknown (no SSH state yet) stays owned: the lost-work warning is the safe side.
+  const primarySshAttached = sshStates.length > 0 && ownedSshCount === 0
+
+  return backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached })
 }
 
 // Ask before a quit kills a turn in flight. True when the quit was intercepted

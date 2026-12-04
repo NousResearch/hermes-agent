@@ -298,7 +298,10 @@
     --composer-input-max-height: var(--composer-input-max-height-tight);
   }
 
-  :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-model-row'] {
+  /* An open menu keeps its row, as in the browser-signal rule below. */
+  :root[data-shell='portal']
+    [data-redesigned-composer]
+    [data-slot='composer-model-row']:not(:has([aria-expanded='true'])) {
     display: none;
   }
 
@@ -326,9 +329,12 @@
   --composer-input-max-height: var(--composer-input-max-height-tight);
 }
 
+/* Not while one of its menus is open: the model menu's search field takes focus and can raise the
+   keyboard itself, and hiding the row would pull the menu's anchor out from under it. The pill's
+   tooltip owns its data-state, so the open menu shows only in aria-expanded. */
 :root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
   [data-redesigned-composer]
-  [data-slot='composer-model-row'] {
+  [data-slot='composer-model-row']:not(:has([aria-expanded='true'])) {
   display: none;
 }
 

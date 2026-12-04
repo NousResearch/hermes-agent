@@ -360,7 +360,10 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
       // 5) Compact under 125% Webapp UI scale: sticky clip and edge stay aligned.
       await page.setViewportSize({ height: 800, width: 520 })
       await page.evaluate(async () => {
-        window.hermesDesktop?.zoom?.setPercent?.(125)
+        const desktop = (window as Window & { hermesDesktop?: { zoom?: { setPercent: (percent: number) => void } } })
+          .hermesDesktop
+
+        desktop!.zoom!.setPercent(125)
         await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
         const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
         const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
@@ -381,10 +384,12 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         return {
           edgeActive: edge.hasAttribute('data-sticky-prompt-edge'),
           edgeDelta: Math.abs(edge.getBoundingClientRect().top - prompt.getBoundingClientRect().bottom),
-          replyClipped: reply.hasAttribute('data-sticky-prompt-clip')
+          replyClipped: reply.hasAttribute('data-sticky-prompt-clip'),
+          uiScale: Number(document.documentElement.style.getPropertyValue('--browser-ui-scale'))
         }
       })
 
+      expect(scaledCompact.uiScale).toBe(1.25)
       expect(scaledCompact.replyClipped).toBe(true)
       expect(scaledCompact.edgeActive).toBe(true)
       expect(scaledCompact.edgeDelta).toBeLessThanOrEqual(4)

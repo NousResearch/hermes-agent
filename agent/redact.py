@@ -22,6 +22,7 @@ from agent.redact_connstr import _CONNSTR_GATE, _CONNSTR_SECRET_KEY_RE, _KV_CONN
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
+from agent.redact_env_dump import command_reads_environment, redact_all_caps_secret_lines
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
@@ -1731,10 +1732,14 @@ def _command_reads_secret_file(command: str | None) -> bool:
 
 
 def is_env_dump_command(command: str | None) -> bool:
-    """True if any pipeline/sequence segment starts with an _ENV_DUMP_COMMANDS
-    token. Conservative: unrecognized → False (callers fall back to code_file=True)."""
+    """True if any pipeline/sequence segment (``| ; & && ||``, newline, after a heredoc)
+    starts with an _ENV_DUMP_COMMANDS token, or an interpreter in the command reads the
+    process environment (``os.environ``, ``getenv(``, ``process.env``, ``%ENV``, ``env:``).
+    Conservative: unrecognized → False (callers fall back to code_file=True)."""
     if not command or not isinstance(command, str):
         return False
+    if command_reads_environment(command):
+        return True
     for seg in _command_segments(command):
         try:
             tokens = shlex.split(seg)
@@ -1782,9 +1787,13 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     """Single redaction policy for ALL terminal-output surfaces: the ENV/YAML-assignment
     pass runs only when ``command`` is an env dump or reads a secret-bearing file (``.env``,
     shell rc, a credential store like ``.netrc``, Hermes ``config.yaml``); otherwise
-    code_file=True avoids false positives on source/config dumps."""
+    code_file=True avoids false positives on source/config dumps.
+    ``redact_all_caps_secret_lines`` runs regardless of the command."""
     if not output:
         return output
+    if force or _redact_enabled():
+        # First, so the separator survives (``NAME = ***``); later passes skip ``***`` values.
+        output = redact_all_caps_secret_lines(output)
     secret_file = _command_reads_secret_file(command)
     code_file = not (secret_file or is_env_dump_command(command))
     redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)

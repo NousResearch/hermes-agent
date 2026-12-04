@@ -447,6 +447,10 @@ export const deOverrides = {
       methodNotAllowed:
         'Das Desktop-Backend hat diese Anfrage abgelehnt (405 Method Not Allowed). Starten Sie Hermes Desktop neu.',
       microphonePermission: 'Die Mikrofonberechtigung wurde verweigert.',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'Der Server hat einen Fehler zurückgegeben. Versuchen Sie es erneut.'
+          : `Der Server hat einen Fehler zurückgegeben (${status}). Versuchen Sie es erneut.`,
       openaiRejectedApiKey:
         'OpenAI hat Ihren API-Key abgelehnt. Aktualisieren Sie ihn unter Einstellungen → Schlüssel und versuchen Sie es erneut.',
       openaiTtsNeedsKey: 'OpenAI-TTS braucht VOICE_TOOLS_OPENAI_KEY oder OPENAI_API_KEY.',

@@ -2322,6 +2322,7 @@
     "notifications.errors.diskFull",
     "notifications.errors.elevenLabsNeedsKey",
     "notifications.errors.elevenLabsRejectedKey",
+    "notifications.errors.errorPage",
     "notifications.errors.gatewayAuthFailed",
     "notifications.errors.methodNotAllowed",
     "notifications.errors.microphonePermission",

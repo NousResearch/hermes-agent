@@ -4,12 +4,12 @@ import pytest
 
 
 @pytest.mark.parametrize("provider", ["minimax", "minimax-cn", "minimax-oauth"])
-def test_catalog_keeps_m3_default_and_lists_flash(provider):
+def test_catalog_keeps_m4_default_and_lists_flash(provider):
     from hermes_cli.models import get_default_model_for_provider
     from hermes_cli.models_catalog_static import _PROVIDER_MODELS
 
-    assert _PROVIDER_MODELS[provider] == ["MiniMax-M3", "MiniMax-M3.1-Flash"]
-    assert get_default_model_for_provider(provider) == "MiniMax-M3"
+    assert _PROVIDER_MODELS[provider][:3] == ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash"]
+    assert get_default_model_for_provider(provider) == "MiniMax-M4"
 
 
 def test_context_length_is_1m():
@@ -36,9 +36,10 @@ def test_custom_route_never_sends_effort_none(reasoning_config):
     import providers
 
     profile = providers.get_provider_profile("custom")
-    _, top = profile.build_api_kwargs_extras(
-        reasoning_config=reasoning_config, model="MiniMax-M3.1-Flash", base_url="https://api.minimaxi.com/v1")
-    assert top == {"reasoning_effort": "low"}
+    for model in ("MiniMax-M3.1-Flash", "MiniMax-M4"):
+        _, top = profile.build_api_kwargs_extras(
+            reasoning_config=reasoning_config, model=model, base_url="https://api.minimaxi.com/v1")
+        assert top == {"reasoning_effort": "low"}, model
     _, top = profile.build_api_kwargs_extras(
         reasoning_config=reasoning_config, model="MiniMax-M3", base_url="https://api.minimaxi.com/v1")
     assert top == {"reasoning_effort": "none"}

@@ -28,8 +28,8 @@ def _looks_like_ollama_endpoint(base_url: str | None) -> bool:
 
 
 def _always_thinks(model: str | None) -> bool:
-    """Models that reject ``reasoning_effort: "none"`` (MiniMax-M3.1-Flash via any OpenAI-compatible host)."""
-    return str(model or "").strip().lower().rsplit("/", 1)[-1] == "minimax-m3.1-flash"
+    """Models that reject ``reasoning_effort: "none"`` (MiniMax-M4 / M3.1-Flash via any OpenAI-compatible host)."""
+    return str(model or "").strip().lower().rsplit("/", 1)[-1] in {"minimax-m4", "minimax-m3.1-flash"}
 
 
 class CustomProfile(ProviderProfile):
@@ -76,7 +76,7 @@ class CustomProfile(ProviderProfile):
         if reasoning_config and isinstance(reasoning_config, dict):
             effort = (reasoning_config.get("effort") or "").strip().lower()
             if effort == "none" or reasoning_config.get("enabled", True) is False:
-                # See #14820. MiniMax-M3.1-Flash always thinks and 400s on "none", so it gets its lowest level.
+                # See #14820. MiniMax-M4 / M3.1-Flash always think and 400 on "none", so they get the lowest level.
                 top_level["reasoning_effort"] = "low" if _always_thinks(ctx.get("model")) else "none"
                 if _looks_like_ollama_endpoint(ctx.get("base_url")):
                     extra_body["think"] = False

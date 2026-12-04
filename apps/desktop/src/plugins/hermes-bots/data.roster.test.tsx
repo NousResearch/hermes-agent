@@ -77,7 +77,7 @@ interface UnionAgent {
 interface Union {
   agents: UnionAgent[]
   primaryConnectionId?: string
-  sources?: Array<{ connectionId: string; error?: string; kind: string; reachable?: boolean }>
+  sources?: Array<{ connectionId: string; error?: string; installId?: string; kind: string; reachable?: boolean }>
 }
 
 /** Gateway rows carry a session id on `last_session` that the plugin's
@@ -349,6 +349,56 @@ describe('the active source annotates; other sources append', () => {
       connectionId: 'local',
       handle: 'default-this-device'
     })
+  })
+
+  it('annotates a collapsed backend when the live window uses its other registered address', async () => {
+    // Native buildAgentRoster picks the registry primary for an installation,
+    // even when this window is viewing it through another saved connection.
+    const names = ['default', 'research']
+    const canonical = { id: 'bot-chat', last_active: 7, preview: 'Keep this conversation' }
+
+    const rows = await mergedRoster(
+      { profiles: names.map(name => ({ name, canonical_session: canonical })) },
+      {
+        agents: [
+          ...names.map(profile => ({ connectionId: 'spark-lan', connectionKind: 'remote', handle: profile, profile })),
+          { connectionId: 'local', connectionKind: 'local', handle: 'default-this-device', profile: 'default' }
+        ],
+        primaryConnectionId: 'spark-lan',
+        sources: [
+          { connectionId: 'spark-lan', installId: 'spark-install', kind: 'remote', reachable: true },
+          { connectionId: 'spark-tailnet', installId: 'spark-install', kind: 'remote', reachable: true },
+          { connectionId: 'local', installId: 'separate-install', kind: 'local', reachable: true }
+        ]
+      },
+      'spark-tailnet'
+    )
+
+    expect(identities(rows)).toEqual(['spark-lan:default', 'spark-lan:research', 'local:default'])
+    expect(rows.filter(row => !row.remoteSource).map(row => row.canonical_session)).toEqual([canonical, canonical])
+    expect(rows.find(row => row.connectionId === 'spark-lan')?.route).toMatchObject({
+      connectionId: 'spark-lan', profile: 'default', targetProfile: 'default'
+    })
+    expect(rows.find(row => row.connectionId === 'local')).toMatchObject({ remoteSource: true, sourceScoped: true })
+  })
+
+  it('does not retain the old address of a profile now annotated under its canonical connection', async () => {
+    $lastRoster.set([{ name: 'default', connectionId: 'spark-tailnet', remoteSource: true, sourceScoped: true }])
+
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default', canonical_session: { id: 'same-chat' } }] },
+      {
+        agents: [{ connectionId: 'spark-lan', connectionKind: 'remote', handle: 'hermes', profile: 'default' }],
+        sources: [
+          { connectionId: 'spark-lan', installId: 'spark-install', kind: 'remote', reachable: true },
+          { connectionId: 'spark-tailnet', installId: 'spark-install', kind: 'remote', reachable: true }
+        ]
+      },
+      'spark-tailnet'
+    )
+
+    expect(identities(rows)).toEqual(['spark-lan:default'])
+    expect(rows[0].canonical_session?.id).toBe('same-chat')
   })
 
   it('keeps single-source behavior on a primary-local desktop', async () => {

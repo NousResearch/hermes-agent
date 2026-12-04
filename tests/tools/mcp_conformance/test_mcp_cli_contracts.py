@@ -9,7 +9,7 @@ import pytest
 
 from hermes_cli.mcp_config import mcp_command
 from hermes_cli.subcommands.mcp import build_mcp_parser
-from tools.mcp.oauth import HermesTokenStorage
+from tools.mcp.auth import HermesTokenStorage
 
 
 def _parse(argv: list[str]) -> argparse.Namespace:
@@ -90,19 +90,36 @@ def test_mcp_get_and_list_redact_url_credentials_and_logout_all_clears_plugin_se
 ):
     from hermes_cli import mcp_config
     from mcp.shared.auth import OAuthToken
-    from tools.mcp.oauth import HermesTokenStorage
+    from tools.mcp.auth import HermesTokenStorage
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "config.yaml").write_text(
-        "mcp_servers:\n  secret_srv:\n    url: https://mcp.example.com/mcp?token=sk-live-supersecret999\n"
+        "mcp_servers:\n"
+        "  secret_srv:\n"
+        "    url: https://mcp.example.com/mcp?token=sk-live-supersecret999\n"
+        "  secret_cmd:\n"
+        "    command: env MCP_TOKEN=sk-live-cmdsecret888 ./server\n"
+        "    args: ['https://api.example.com/mcp?token=argsecret777']\n"
     )
     mcp_command(_parse(["list", "--json"]))
     list_out = capsys.readouterr().out
     assert "sk-live-supersecret999" not in list_out
+    assert "sk-live-cmdsecret888" not in list_out
 
     mcp_command(_parse(["get", "secret_srv", "--json"]))
     get_out = capsys.readouterr().out
     assert "sk-live-supersecret999" not in get_out
+
+    mcp_command(_parse(["get", "secret_cmd", "--json"]))
+    cmd_out = capsys.readouterr().out
+    assert "sk-live-cmdsecret888" not in cmd_out
+    assert "argsecret777" not in cmd_out
+
+    mcp_command(_parse(["list"]))
+    plain_list_out = capsys.readouterr().out
+    assert "sk-live-supersecret999" not in plain_list_out
+    assert "sk-live-cmdsecret888" not in plain_list_out
+    assert "argsecret777" not in plain_list_out
 
     asyncio.run(HermesTokenStorage("plugin_srv", hermes_home=tmp_path).set_tokens(OAuthToken(access_token="t1", token_type="Bearer")))
     assert (tmp_path / "mcp-tokens" / "plugin_srv.json").exists()

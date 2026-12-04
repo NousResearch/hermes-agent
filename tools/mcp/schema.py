@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, List, Optional
 from utils.text import strip_tool_metadata_text
-from tools.mcp.common import mcp_field
+from tools.mcp.state import mcp_field
 
 logger = logging.getLogger("tools.mcp.client")
 
@@ -397,7 +397,7 @@ def get_live_mcp_server_tools(name: str, *, include_runtime: bool = True) -> dic
     if not include_runtime:
         return None
     from tools.mcp import client as _core  # health: allow PLC0415 -- avoid schema<->client cycle
-    from tools.mcp.scope import _resolve_server_key  # health: allow PLC0415 -- avoid schema<->scope cycle
+    from tools.mcp.state import _resolve_server_key  # health: allow PLC0415 -- avoid schema<->scope cycle
     with _core._lock:
         key = _resolve_server_key(name)
         server = _core._servers.get(key)

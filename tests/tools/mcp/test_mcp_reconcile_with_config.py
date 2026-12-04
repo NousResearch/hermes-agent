@@ -12,7 +12,7 @@ def test_reconcile_tears_down_server_dropped_from_config(monkeypatch, tmp_path):
     from tools.mcp import client as mcp_tool
     from tools.mcp import config as _config
     from tools.mcp import discovery as disc
-    from tools.mcp import loop as _loop
+    from tools.mcp import runtime as _loop
     from tools.mcp.client import MCPServerTask
 
     configured = {"linear": {"url": "https://mcp.example.test/mcp", "auth": "oauth"}}
@@ -56,7 +56,7 @@ def test_disabled_lazy_and_connecting_entries(monkeypatch, tmp_path):
     from tools.mcp import client as mcp_tool
     from tools.mcp import config as _config
     from tools.mcp import discovery as disc
-    from tools.mcp import lifecycle as _lifecycle
+    from tools.mcp import runtime as _lifecycle
     from tools.mcp import registration as _registration
 
     monkeypatch.setattr(_config, "_load_mcp_config", lambda: {"linear": {"url": "https://x/mcp", "enabled": False}})
@@ -97,7 +97,7 @@ def test_reconcile_retries_failed_first_connect_only_after_cooldown(monkeypatch,
     from tools.mcp import client as mcp_tool
     from tools.mcp import config as _config
     from tools.mcp import discovery as disc
-    from tools.mcp import loop as _loop
+    from tools.mcp import runtime as _loop
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(_config, "_load_mcp_config", lambda: {"ghost": {"url": "https://x/mcp"}})
@@ -164,7 +164,7 @@ def test_reconcile_restarts_only_transport_changed_server_and_hot_applies_view_p
     from tools.mcp import client as mcp_tool
     from tools.mcp import config as _config
     from tools.mcp import discovery as disc
-    from tools.mcp import lifecycle as _lifecycle
+    from tools.mcp import runtime as _lifecycle
     from tools.mcp import registration as _reg
     from tools.registry import registry
 
@@ -282,7 +282,7 @@ def test_reconcile_tears_down_on_sampling_edit_or_unconnected_policy_change(monk
     from tools.mcp import client as mcp_tool
     from tools.mcp import config as _config
     from tools.mcp import discovery as disc
-    from tools.mcp import lifecycle as _lifecycle
+    from tools.mcp import runtime as _lifecycle
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(mcp_tool, "_mcp_registry_scope", lambda: None)

@@ -786,9 +786,12 @@ class _SlowProgress:
     def set_progress_handler(self, handler, n):
         import time
 
+        if handler is None:  # only the code's own budgeted reads run slowly; unbudgeted ones would just add wall time
+            return self._conn.set_progress_handler(None, 0)
+
         def slow():
             time.sleep(0.01)  # health: allow HX013 -- the slowed VM IS the behaviour under test (cold disk)
-            return handler() if handler is not None else 0
+            return handler()
         return self._conn.set_progress_handler(slow, 5)
 
     def close(self):

@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from tools.mcp.client import _DEFAULT_TOOL_TIMEOUT
-from tools.mcp.common import _resolve_tool_timeout
+from tools.mcp.state import _resolve_tool_timeout
 
 
 class TestMcpToolTimeoutResolution:

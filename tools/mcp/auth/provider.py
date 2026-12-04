@@ -15,10 +15,12 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
-from tools.mcp.oauth import force_interactive_oauth
+from tools.mcp.auth import callback as _mo_callback
+from tools.mcp.auth.callback import force_interactive_oauth
+from tools.mcp.state import _sanitize_error
 
 if TYPE_CHECKING:
-    from tools.mcp.oauth import HermesTokenStorage
+    from tools.mcp.auth.storage import HermesTokenStorage
 logger = logging.getLogger(__name__)
 
 # Authorization servers that advertise ``authorization_response_iss_parameter_supported`` and then
@@ -167,7 +169,7 @@ class HermesProviderMixin:
         grants = getattr(info, "grant_types", None) or []
         if (getattr(self, "_hermes_oauth_flow", "browser") == "device"
                 or ("urn:ietf:params:oauth:grant-type:device_code" in grants and "authorization_code" not in grants)):
-            from tools.mcp.oauth import OAuthNonInteractiveError
+            from tools.mcp.auth.callback import OAuthNonInteractiveError
             raise OAuthNonInteractiveError(
                 "MCP device authorization requires `hermes mcp login <server> --flow device`; "
                 "background reconnects cannot start a device login")
@@ -385,7 +387,7 @@ class HermesProviderMixin:
         if not info:
             return
         from mcp.shared.auth import OAuthClientInformationFull
-        from tools.mcp.oauth import HermesTokenStorage
+        from tools.mcp.auth.storage import HermesTokenStorage
         data = info.model_dump(mode="json", exclude_none=True)
         if HermesTokenStorage._coerce_secret_auth_method(data):
             self.context.client_info = OAuthClientInformationFull.model_validate(data)
@@ -526,7 +528,7 @@ class HermesProviderMixin:
         be POSTed. A stale fence from an aborted attempt is replaced rather
         than stacked, so a crashed generator cannot leak ownership.
         """
-        from tools.mcp.oauth import acquire_refresh_fence
+        from tools.mcp.auth.storage import acquire_refresh_fence
 
         await self._hermes_release_refresh_fence()
         storage = self.context.storage
@@ -537,7 +539,7 @@ class HermesProviderMixin:
 
     async def _hermes_release_refresh_fence(self) -> None:
         """Release the fence if held. Idempotent and never raises."""
-        from tools.mcp.oauth import release_refresh_fence
+        from tools.mcp.auth.callback import release_refresh_fence
 
         fd, self._hermes_fence = self._hermes_fence, None
         if fd is not None:
@@ -582,7 +584,7 @@ class HermesProviderMixin:
         then enforce refresh-token issuer binding."""
         await super()._initialize()
         storage = self.context.storage
-        from tools.mcp.oauth import HermesTokenStorage
+        from tools.mcp.auth.storage import HermesTokenStorage
         if isinstance(storage, HermesTokenStorage) and self.context.oauth_metadata is None:
             meta = storage.load_oauth_metadata()
             if meta is not None:
@@ -603,7 +605,6 @@ class HermesProviderMixin:
         tag-stripped, redacted excerpt rides along with the status."""
         from mcp.client.auth.oauth2 import OAuthTokenError
         if not (200 <= response.status_code < 300):
-            from tools.mcp.common import _sanitize_error
             excerpt = " ".join(re.sub(r"<[^>]+>", " ", response.text).split())[:200]
             raise OAuthTokenError(f"Token exchange failed ({response.status_code}): {_sanitize_error(excerpt)}".rstrip(": "))
         from httpx import HTTPError
@@ -862,7 +863,7 @@ def google_offline_access_params(context: Any) -> dict[str, str]:
 def bind_issuer_from_context(context: Any) -> None:
     """Record the discovered issuer so the next ``storage.set_tokens`` (exchange or refresh) carries
     it. No-op when metadata is not discovered yet or storage is not Hermes'."""
-    from tools.mcp.oauth import HermesTokenStorage
+    from tools.mcp.auth.storage import HermesTokenStorage
     storage = getattr(context, "storage", None)
     issuer = _metadata_issuer(context)
     if isinstance(storage, HermesTokenStorage) and issuer:
@@ -878,7 +879,7 @@ def enforce_refresh_token_issuer(context: Any) -> None:
     access token stays usable; full re-authorization happens at expiry. Token files predating the field
     adopt the current issuer once rather than forcing a re-login. Runs after ``_initialize`` restored
     tokens + metadata, before the SDK's ``can_refresh_token()`` decision."""
-    from tools.mcp.oauth import HermesTokenStorage
+    from tools.mcp.auth.storage import HermesTokenStorage
     storage = getattr(context, "storage", None)
     tokens = getattr(context, "current_tokens", None)
     if not isinstance(storage, HermesTokenStorage) or tokens is None or not getattr(tokens, "refresh_token", None):
@@ -898,32 +899,22 @@ def enforce_refresh_token_issuer(context: Any) -> None:
 
 
 def prepare_oauth_config(server_name: str, server_url: str, oauth_config: dict | None) -> tuple[dict, HermesTokenStorage]:
-    """Copy the ``oauth:`` block, apply provider defaults, open its token storage. The copy
-    matters: later steps record ``_resolved_port`` / ``_cimd_url`` in the dict, which must
-    never leak back into the caller's config."""
-    from tools.mcp import oauth as mo
     cfg = dict(oauth_config or {})
-    mo.apply_oauth_provider_defaults(cfg, server_name=server_name, server_url=server_url)
-    return cfg, mo.HermesTokenStorage(server_name)
+    _mo_callback.apply_oauth_provider_defaults(cfg, server_name=server_name, server_url=server_url)
+    return cfg, _mo_callback.HermesTokenStorage(server_name)
 
 
 def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_hint: bool) -> dict[str, Any]:
-    """Resolve the callback port and return the shared provider constructor kwargs. Order
-    matters: metadata needs the resolved port, pre-registration needs the metadata.
-    ``ssh_proxy_hint`` lets the redirect handler tailor its remote-session hint to a configured
-    proxy ``redirect_uri``. Helpers are looked up on ``tools.mcp.oauth`` so tests can patch them."""
-    from tools.mcp import oauth as mo
-    port = mo._configure_callback_port(cfg, storage)
-    client_metadata = mo._build_client_metadata(cfg)
-    mo._maybe_preregister_client(storage, cfg, client_metadata)
+    port = _mo_callback._configure_callback_port(cfg, storage)
+    client_metadata = _mo_callback._build_client_metadata(cfg)
+    _mo_callback._maybe_preregister_client(storage, cfg, client_metadata)
     redirect_uri = (cfg.get("redirect_uri") or None) if ssh_proxy_hint else None
     return {
         "client_metadata": client_metadata,
         "storage": storage,
-        "redirect_handler": mo._make_redirect_handler(port, redirect_uri=redirect_uri, redirect_host=cfg.get("redirect_host")),
-        # mcp 2.0 dropped OAuthClientProvider's own `timeout`; the configured
-        # `oauth.timeout` bounds the callback waiter's poll loop instead.
-        "callback_handler": mo._make_callback_waiter(port, cfg.get("_cimd_url"), timeout=float(cfg.get("timeout", 300))),
-        "token_user_agent": mo.token_request_user_agent(cfg),
+        "redirect_handler": _mo_callback._make_redirect_handler(port, redirect_uri=redirect_uri, redirect_host=cfg.get("redirect_host")),
+        "callback_handler": _mo_callback._make_callback_waiter(port, cfg.get("_cimd_url"), timeout=float(cfg.get("timeout", 300))),
+        "token_user_agent": _mo_callback.token_request_user_agent(cfg),
         "oauth_flow": cfg.get("flow", "browser"),
-        **mo.cimd_provider_kwargs(cfg)}
+        **_mo_callback.cimd_provider_kwargs(cfg),
+    }

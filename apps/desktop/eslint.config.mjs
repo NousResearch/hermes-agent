@@ -1,5 +1,15 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+
 import shared from '../../eslint.config.shared.mjs'
 import globals from 'globals'
+
+// eslint --cache keys results on each plugin's meta name@version, never on its code: versioning the
+// in-repo plugin by this file's content makes an edit to its rule re-lint every file.
+const LOCAL_PLUGIN_META = {
+  name: 'hermes-desktop',
+  version: createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex').slice(0, 16)
+}
 
 // Drift guard G2 (DESIGN.md "Portal design language"): redesign-only TSX takes its look from the
 // tokens in src/app/redesign/tokens/, not from arbitrary Tailwind values. Flags, inside className /
@@ -127,7 +137,7 @@ export default [
       'src/app/settings/appearance-overview.tsx'
     ],
     ignores: ['src/**/*.test.tsx', 'src/app/agent-settings/classic-settings.tsx'],
-    plugins: { 'hermes-desktop': { rules: { 'no-portal-arbitrary': noPortalArbitrary } } },
+    plugins: { 'hermes-desktop': { meta: LOCAL_PLUGIN_META, rules: { 'no-portal-arbitrary': noPortalArbitrary } } },
     rules: { 'hermes-desktop/no-portal-arbitrary': 'error' }
   },
   {

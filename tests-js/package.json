@@ -6,10 +6,10 @@
   },
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json --incremental --tsBuildInfoFile .cache/checks/tests.tsbuildinfo",
     "test": "vitest run",
     "check": "pnpm run typecheck && pnpm run test && pnpm run lint",
-    "lint": "eslint .",
+    "lint": "eslint --cache --cache-strategy content --cache-location .cache/checks/eslintcache .",
     "lint:fix": "eslint . --fix",
     "fix": "pnpm run lint:fix"
   },

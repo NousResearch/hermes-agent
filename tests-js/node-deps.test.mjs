@@ -334,6 +334,18 @@ function slowPnpm(delay) {
   return { started, env: env => ({ ...env, PATH: `${dir}${delimiter}${env.PATH}` }) }
 }
 
+// A killed run leaves a lock nobody refreshes; the next run breaks it after the stale limit.
+// The tests below prove that it is broken, not how long the production limit is.
+function pastDeadLock(fn) {
+  const timing = { ...lockTiming }
+  Object.assign(lockTiming, { stale: 1_500 })
+  try {
+    return fn()
+  } finally {
+    Object.assign(lockTiming, timing)
+  }
+}
+
 async function until(check) {
   for (let tries = 0; !check(); tries++) {
     if (tries > 300) throw new Error('timed out')
@@ -382,7 +394,7 @@ test.skipIf(process.platform === 'win32')('a run killed mid-install gets the pre
   // A launch on the old inputs (the pull rolled back): the trees that were in place are back.
   writeFileSync(join(source, 'pnpm-lock.yaml'), old.lock)
   writeFileSync(join(source, 'web/package.json'), old.manifest)
-  prepareNodeDependencies({ ...options, install: false })
+  pastDeadLock(() => prepareNodeDependencies({ ...options, install: false }))
   expect(createRequire(join(source, 'web/package.json'))('web-only')).toBe('web-only')
   expect(readdirSync(join(source, '.cache'))).toEqual([])
   expect(installs(source)).toBe(1)
@@ -607,7 +619,7 @@ test.skipIf(process.platform === 'win32').each([['Ctrl-C reaches the job', 'grou
     expect(readFileSync(join(dir, 'got'), 'utf8')).toBe(`${signal.slice(3)}\n`)
     // Nothing of the run is left, and the next run gets the previous trees back.
     await until(() => !run.alive())
-    expect(() => prepareNodeDependencies({ source, workspaces: ['web'], reuse: true, env, install: false })).toThrow(/disabled/)
+    expect(() => pastDeadLock(() => prepareNodeDependencies({ source, workspaces: ['web'], reuse: true, env, install: false }))).toThrow(/disabled/)
     expect(createRequire(join(source, 'web/package.json'))('web-only')).toBe('web-only')
     expect(readdirSync(join(source, '.cache'))).toEqual([])
   }, 60000)
@@ -757,7 +769,7 @@ test.skipIf(process.platform === 'win32')('a run killed while recording the move
   const run = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href,
     ...cli(source, '--workspace', 'web', '--reuse', '--native-toolchain', 'second')], { env, stdio: 'pipe' })
   expect(run.signal).toBe('SIGKILL')
-  prepareNodeDependencies({ source, workspaces: ['web'], reuse: true, env, install: false })
+  pastDeadLock(() => prepareNodeDependencies({ source, workspaces: ['web'], reuse: true, env, install: false }))
   expect(createRequire(join(source, 'web/package.json'))('web-only')).toBe('web-only')
   expect(readdirSync(join(source, '.cache'))).toEqual([])
 }, 60000)
@@ -773,7 +785,7 @@ test.skipIf(process.platform === 'win32')('a run killed mid-install does not res
   run.kill()
   await run.exit
   execFileSync(pnpmCommand(), ['install', '--frozen-lockfile'], { cwd: source, env, stdio: 'pipe' })
-  expect(() => prepareNodeDependencies({ source, workspaces: ['web'], reuse: true, env, install: false })).toThrow(/disabled/)
+  expect(() => pastDeadLock(() => prepareNodeDependencies({ source, workspaces: ['web'], reuse: true, env, install: false }))).toThrow(/disabled/)
   expect(createRequire(join(source, 'web/package.json'))('extra-only')).toBe('extra-only')
   expect(readdirSync(join(source, '.cache'))).toEqual([])
 }, 60000)
@@ -808,7 +820,7 @@ test.skipIf(process.platform === 'win32')('a run killed while deleting the previ
     ...cli(source, '--workspace', 'web', '--reuse', '--native-toolchain', 'second')],
   { env: { ...env, KILL_UNDER: join(source, '.cache') }, stdio: 'pipe' })
   expect(run.signal).toBe('SIGKILL')
-  prepareNodeDependencies({ source, workspaces: ['web'], reuse: true, env, install: false })
+  pastDeadLock(() => prepareNodeDependencies({ source, workspaces: ['web'], reuse: true, env, install: false }))
   expect(execFileSync(process.execPath, ['-e', "console.log(require('web-only'))"], { cwd: join(source, 'web') }).toString().trim()).toBe('web-only')
   expect(readdirSync(join(source, '.cache'))).toEqual([])
 }, 60000)

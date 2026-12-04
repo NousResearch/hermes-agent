@@ -23,6 +23,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_topics import TopicLinkedElsewhere
 from gateway.session import SessionSource, build_session_key, is_shared_multi_user_session
 from gateway.session_transcript import TranscriptReadError
+from gateway.session_usage import publish_compacted_context
 from gateway.slash_commands_branch_thread import (
     BRANCH_THREAD_PLATFORMS, branch_dest_source, branch_thread_parent, format_thread_ref, parse_branch_args,
 )
@@ -897,6 +898,9 @@ class GatewaySessionCommandsMixin:
             await self._persist_manual_compression(tmp_agent, session_entry, source, result.after_messages)
             finalize_context_engine_compression_notification(tmp_agent, committed=True)
             compressor = tmp_agent.context_compressor
+            # Off the viewer's turn (cache edge, idle, a messaging /compress): its bar still shows the
+            # pre-compaction context until told, since no turn of its own publishes usage.
+            await asyncio.to_thread(publish_compacted_context, self, session_key, tmp_agent, result.after_messages)
             summary = result.summary
         finally:
             finalize_context_engine_compression_notification(tmp_agent, committed=False)

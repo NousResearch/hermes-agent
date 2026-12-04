@@ -146,6 +146,10 @@ class GatewayAgent:
         # Set by the CLI: paints a turn another surface sent into this session (``gateway_tools_notify``)
         # from frames this agent reads between or ahead of its own turns.
         self.viewer_turn_callback = None
+        # Set by the CLI: repaints its bar once a usage frame is applied. The idle bar redraws only on
+        # input or its cache timer, so a frame landing between turns (a background compaction's new
+        # size and cold cache) otherwise stays unseen until the next keypress.
+        self.usage_update_callback = None
         self.suppress_status_output = False
         self._print_fn = None
         # Inert private attributes main's CLI writes (CALLMAP §3.2).
@@ -542,6 +546,8 @@ class GatewayAgent:
             self.model = usage["model"]
         if usage.get("provider"):
             self.provider = usage["provider"]
+        if self.usage_update_callback is not None:
+            self.usage_update_callback()
 
     # -- no-ops: the gateway owns persistence, prompt cache, memory and clients --------------
     def _flush_messages_to_session_db(self, *a, **k):

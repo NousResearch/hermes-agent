@@ -63,6 +63,18 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
                 logger.debug("Session housekeeping error: %s", e)
             await _interruptible_sleep(self, interval)
 
+    async def _cache_edge_watcher(self):
+        """Claim each idle chat's cache edge on the owners' cadence (``CHECK_INTERVAL_SECONDS``), not the
+        300 s housekeeping pass: the edge falls ~50 s before a 5m entry dies, so a 5-minute scan
+        summarised the chat after its cache was gone and a message in between paid the full cold prompt."""
+        from agent.prompt_cache_lifecycle import CHECK_INTERVAL_SECONDS
+        while self._running:
+            try:
+                await self._compact_idle_sessions_before_cache_expiry()
+            except Exception:
+                logger.debug("Cache-edge scan failed", exc_info=True)
+            await _interruptible_sleep(self, int(CHECK_INTERVAL_SECONDS))
+
     async def _session_housekeeping(self) -> None:
         """Idle/pressure agent-cache sweeps plus the hourly SessionStore prune."""
         try:
@@ -70,7 +82,6 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
                 logger.info("Agent cache idle sweep: evicted %d agent(s)", evicted)
         except Exception as e:
             logger.debug("Idle agent sweep failed: %s", e)
-        await self._compact_idle_sessions_before_cache_expiry()
         # Neither LRU cap nor idle TTL knows what a cached transcript costs in memory.
         try:
             # Neither the LRU cap nor the idle TTL is aware of how much memory a cached transcript costs, so

@@ -267,6 +267,33 @@ def publish_cold_cache(live, session_id) -> None:
     live.event_stream.publish(session_id, {"prompt_cache_warm_until": 0.0}, event_type="session.usage")
 
 
+def publish_compacted_context(runner, session_key, compacting_agent, messages) -> None:
+    """A compaction no viewer's turn ran (cache edge, idle, a messaging ``/compress``) committed: tell the
+    session's viewers the cache is cold and show the compacted transcript's size, an estimate until the
+    next request reports real usage. A partial frame, so every other figure a viewer holds stays. No
+    live session (a messaging-only chat) publishes nothing; never raises into the compaction."""
+    with contextlib.suppress(Exception):
+        from agent.conversation_compression_manual import estimate_request_tokens
+        from gateway.session_contract import SessionRef
+        authority, _entry, owner = runner._cache_expiry_route(session_key)
+        if authority is None or (live := authority.sessions.get(owner)) is None:
+            return
+        ref = SessionRef(authority.profile_id, owner)
+        # The session's own agent prices the system prompt and tools its next request sends; the
+        # throwaway agent that compacted loads the default toolsets and would overstate them.
+        priced_by = authority.agent(ref) or compacting_agent
+        note_compression(authority, ref, live)
+        frame: dict = {"prompt_cache_warm_until": 0.0, "compression_count": live.compression_count}
+        tokens = estimate_request_tokens(priced_by, messages)
+        length = max(0, getattr(priced_by.context_compressor, "context_length", 0) or 0)
+        if tokens > 0:
+            shown = min(tokens, length) if length else tokens
+            frame.update(last_prompt_tokens=shown, context_tokens=shown, context_source="local_estimate")
+        if length:
+            frame["context_length"] = length
+        live.event_stream.publish(owner, frame, event_type="session.usage")
+
+
 _STORED_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
 
 

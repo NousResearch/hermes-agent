@@ -428,6 +428,16 @@ def shared_route_adapters_for_current_home(primary_adapters, own_adapters=None, 
                                own_adapters=own_adapters, owned=owned)
 
 
+def routed_primary_adapter(primary_adapters, profile_routes, profile, platform, target):
+    """The primary's adapter for *target* when the primary's already-loaded route table maps it exactly
+    to *profile* and dispatch would pick it (``SharedRouteAdapters.get``), else None: cron's target-scoped
+    native grant for a caller holding the runner's parsed routes instead of reading a home's YAML."""
+    routes = [route for route in profile_routes or () if route.enabled]
+    return SharedRouteAdapters(primary_adapters, [route for route in routes if route.profile == profile],
+                               dispatch_routes=[route for route in routes if route.bot_profile is None]
+                               ).get(platform, target)
+
+
 def cron_delivery_adapters(own_adapters, owned, primary_adapters):
     """The adapter map a secondary profile's cron output leaves through (the tick and the restart-safe
     drain). A credentialless satellite rides the routed primary; a profile with a bot of its own keeps

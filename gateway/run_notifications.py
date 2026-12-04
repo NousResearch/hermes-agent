@@ -459,7 +459,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         channel with a live transport — the launch profile's (``profile`` ``None``) first."""
         for platform, platform_cfg, home, transport in self._home_channel_transports():
             yield None, platform, platform_cfg, home, transport
-        relay = self._primary_adapters().get(Platform.RELAY)
+        from cron.scheduler_preflight import routed_primary_adapter
+        primary, routes = self._primary_adapters(), getattr(self.config, "profile_routes", None)
+        relay = primary.get(Platform.RELAY)
         for profile, profile_cfg in (getattr(self, "_profile_configs", None) or {}).items():
             adapters = (getattr(self, "_profile_adapters", None) or {}).get(profile) or {}
             owned = {*adapters, *((getattr(self, "_profile_bot_platforms", None) or {}).get(profile) or ())}
@@ -468,11 +470,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 if not home or not home.chat_id:
                     continue
                 candidates = adapters
-                if relay is not None and platform not in owned:
-                    # No bot of its own on this platform (connected or not): the process Relay, one
-                    # connector socket for every profile that only the primary's map holds on a shared
-                    # host, resolved against ITS config so its own Relay opt-out holds (cron's grant).
-                    candidates = {Platform.RELAY: relay, **adapters}
+                if platform not in owned:
+                    # No bot of its own on this platform (connected or not): cron's grants, resolved against
+                    # ITS config so its own opt-outs hold: the primary's bot for an exactly routed home, else
+                    # the process Relay (one connector socket that only the primary's map holds on a shared host).
+                    lent = routed_primary_adapter(
+                        primary, routes, profile, platform, {"chat_id": home.chat_id, "thread_id": home.thread_id})
+                    candidates = {**({Platform.RELAY: relay} if relay is not None else {}),
+                                  **({platform: lent} if lent is not None else {}), **adapters}
                 transport = _safe_delivery_transport(platform, profile_cfg, candidates, profile=profile)
                 if transport is None:
                     continue

@@ -208,3 +208,40 @@ async def test_distinct_native_bots_still_each_notify_the_same_dm_id(tmp_path, m
     await runner._send_home_channel_startup_notifications()
 
     assert (root_bot.sent, worker_bot.sent) == ([TG_DM], [TG_DM])
+
+
+def _routed(chat_id=TG_DM, **route):
+    return {"gateway": {"multiplex_profiles": True, "profile_routes": [
+        {"platform": "telegram", "profile": "worker", "chat_id": chat_id, **route}]}}
+
+
+@pytest.mark.asyncio
+async def test_an_exactly_routed_home_rides_the_primarys_native_bot(tmp_path, monkeypatch):
+    """The primary routes the served profile's home DM to it: the home notice leaves through the
+    primary's native bot, the same target-scoped grant cron uses (no Relay on this host)."""
+    monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
+    runner = _telegram_host(tmp_path, monkeypatch, root_cfg=_routed(), worker_cfg=_tg_home(enabled=True))
+    native = _Native()
+    runner.adapters, runner._profile_adapters = {Platform.TELEGRAM: native}, {"worker": {}}
+
+    await runner._send_home_channel_startup_notifications()
+
+    assert native.sent == [TG_DM]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["sibling-chat", "dropped-own-bot"])
+async def test_the_native_grant_stays_target_scoped(tmp_path, monkeypatch, case):
+    """A route for another chat lends nothing, and a Telegram bot the profile owns (down) is never
+    replaced by the primary's."""
+    monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
+    root_cfg = _routed(chat_id="5550002222") if case == "sibling-chat" else _routed()
+    runner = _telegram_host(tmp_path, monkeypatch, root_cfg=root_cfg, worker_cfg=_tg_home(enabled=True))
+    native = _Native()
+    runner.adapters, runner._profile_adapters = {Platform.TELEGRAM: native}, {"worker": {}}
+    if case == "dropped-own-bot":
+        runner._profile_bot_platforms = {"worker": {Platform.TELEGRAM}}
+
+    await runner._send_home_channel_startup_notifications()
+
+    assert native.sent == []

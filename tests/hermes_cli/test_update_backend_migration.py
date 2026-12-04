@@ -413,21 +413,79 @@ def test_one_profiles_failure_does_not_hide_the_next(tmp_path, monkeypatch, caps
     assert "profile a" in out and "boom" in out and engine.applies == [TOKEN]
 
 
-def test_the_update_names_sibling_backends_it_saw(tmp_path, monkeypatch):
+def _ledger(monkeypatch, *rows):
+    """The spawn ledger's live rows: ``(purpose, pid, port, home)``; *home* is the process's real HERMES_HOME."""
+    from hermes_cli import process_identity
+    from hermes_constants import hermes_home_key
+    monkeypatch.setattr(process_identity, "ledger_entries", lambda **_kw: [
+        {"purpose": purpose, "pid": pid, "port": port, "hermes_home": hermes_home_key(home)}
+        for purpose, pid, port, home in rows])
+
+
+def _profiles(monkeypatch, tmp_path, *names):
     from hermes_cli import profiles
-    work = tmp_path / "work"
-    work.mkdir()
     monkeypatch.setattr(profiles, "get_active_profile_name", lambda: "default")
     monkeypatch.setattr(profiles, "get_profile_dir", lambda name: tmp_path / name)
+    for name in names:
+        (tmp_path / name).mkdir()
+
+
+def test_the_update_names_sibling_backends_it_saw(tmp_path, monkeypatch):
+    _profiles(monkeypatch, tmp_path, "work")
+    work = tmp_path / "work"
+    _ledger(monkeypatch, ("dashboard", 7, 9300, work), ("dashboard", 8, 9400, tmp_path / "gone"))
     plan = UpdatePlan(profiles=["default", "work", "gone"],
-                      runtimes=[RuntimeRecord("dashboard", "work", 7, "systemd"),
-                                RuntimeRecord("dashboard", "gone", 8, "systemd")])
+                      runtimes=[RuntimeRecord("dashboard", "default", 7, "systemd"),
+                                RuntimeRecord("dashboard", "default", 8, "systemd")])
     assert update_backend_notice.sibling_profiles_with_old_backend(plan, _restart()) == (("work", work),)
     assert update_backend_notice.update_saw_old_backend(plan, _restart()) is False
     seen = {}
     monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw, notice=notice))
     update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=True)
     assert seen == {"update_complete": True, "siblings": (("work", work),), "notice": None}
+
+
+def test_a_backend_is_attributed_to_the_home_it_runs_in_not_its_open_profile_label(tmp_path, monkeypatch):
+    """`hermes -p work dashboard` (no --isolated) re-execs as `-p default dashboard --open-profile work`: the
+    machine dashboard runs in the default home and the ledger labels it `work`. The update met THAT backend,
+    so it is this (default) profile's; `work`, whose home the update met nothing in, is not planned."""
+    from hermes_constants import get_hermes_home
+    _profiles(monkeypatch, tmp_path, "work")
+    plan = UpdatePlan(profiles=["default", "work"], runtimes=[RuntimeRecord(
+        "dashboard", "work", 7, "manual-serve", detail={"port": 9119})])
+    _ledger(monkeypatch, ("dashboard", 7, 9119, get_hermes_home()))
+    assert update_backend_notice.update_saw_old_backend(plan, _restart()) is True
+    assert update_backend_notice.sibling_profiles_with_old_backend(plan, _restart()) == ()
+    # The update restarted it: a new PID on the same port is the same backend.
+    _ledger(monkeypatch, ("dashboard", 70, 9119, get_hermes_home()), ("serve", 71, 9119, tmp_path / "work"))
+    assert update_backend_notice.update_saw_old_backend(plan, _restart()) is True
+    assert update_backend_notice.sibling_profiles_with_old_backend(plan, _restart()) == ()
+
+
+def test_an_isolated_profiles_backend_is_its_own_whatever_the_label_says(tmp_path, monkeypatch):
+    """`hermes -p work dashboard --isolated` runs in work's home with no label (read as `default`)."""
+    _profiles(monkeypatch, tmp_path, "work")
+    plan = UpdatePlan(profiles=["default", "work"], runtimes=[RuntimeRecord(
+        "dashboard", "default", 7, "manual-serve", detail={"port": 9300})])
+    _ledger(monkeypatch, ("dashboard", 7, 9300, tmp_path / "work"))
+    assert update_backend_notice.update_saw_old_backend(plan, _restart()) is False
+    assert update_backend_notice.sibling_profiles_with_old_backend(plan, _restart()) == (("work", tmp_path / "work"),)
+
+
+def test_a_label_alone_never_picks_another_profile_to_move(tmp_path, monkeypatch):
+    """No live ledger row says where the backend runs: its label names no home, so no other profile is
+    planned on it (the engine would move whatever old backend that home has, met or not); this profile's own
+    read-only detection still runs for a backend the label does not give to another profile."""
+    _profiles(monkeypatch, tmp_path, "work")
+    labeled = UpdatePlan(profiles=["default", "work"], runtimes=[RuntimeRecord("dashboard", "work", 7, "manual-serve")])
+    assert update_backend_notice.sibling_profiles_with_old_backend(labeled, _restart()) == ()
+    assert update_backend_notice.update_saw_old_backend(labeled, _restart()) is False
+    plain = UpdatePlan(profiles=["default", "work"], runtimes=[RuntimeRecord("dashboard", "default", 7, "manual-serve")])
+    assert update_backend_notice.update_saw_old_backend(plain, _restart()) is True
+    seen = {}
+    monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw))
+    update_backend_notice.print_old_backend_notice(labeled, _restart(), update_complete=True)
+    assert seen == {}  # nothing planned, nothing moved
 
 
 @pytest.mark.parametrize("error", [RuntimeError("boom"), SystemExit(3)])

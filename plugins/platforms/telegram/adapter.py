@@ -201,6 +201,7 @@ from plugins.platforms.telegram.telegram_media_fetch import (
 from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id, parse_send_target, parse_telegram_message_id
 from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_prompt
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
+from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
 from plugins.platforms.telegram.telegram_clarify_multi import handle_multi_token, multi_prompt_extras, resolve_clarify_choice
 from plugins.platforms.telegram.telegram_topic_transfer import TopicTransferFn, apply_root_dm_topic_transfer
 from gateway.approval_actor import picker_refusal, update_prompt_refusal
@@ -602,6 +603,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._slash_confirm_state: dict[str, str] = {}  # confirm_id → session_key
         self._clarify_state: dict[str, ClarifyPrompt] = {}  # clarify_id → prompt bound to its sent message
         self._clarify_multi: dict[str, set[int]] = {}  # clarify_id → checked indices (multi-select only)
+        self._dm_prompt_index = DmPromptIndex()  # restores the card of a message-less DM-Topic tap
         # "important" (default): only final responses, approvals and slash confirmations notify;
         # "all": every message notifies (display.platforms.telegram.notifications).
         self._notifications_mode: str = "important"
@@ -3780,6 +3782,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             msg = await self._send_control_message(
                 chat_id, text, parse_mode=parse_mode if parse_mode is not None else ParseMode.MARKDOWN_V2,
                 reply_markup=keyboard, thread_id=thread_id, metadata=metadata, reply_to_mode=reply_to_mode)
+            self._dm_prompt_index.remember(keyboard, msg)
             if on_sent is not None:
                 on_sent(msg)
             return SendResult(success=True, message_id=str(msg.message_id))
@@ -4305,6 +4308,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not query:
             return
         self._accept_update()
+        # DM Topics can omit the tapped card (#162919); edits of our DM cards keep its index current.
+        query = self._dm_prompt_index.track(query, self._bot)
         data = query.data or ""
         cb = self._callback_ctx(query)
         # Model picker / generic choice picker (/reasoning, /fast) need a chat id.
@@ -4312,9 +4317,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             (("mp:", "mpg:", "mpv:", "mm:", "mc:", "mb", "mx", "mg:"), self._handle_model_picker_callback, "_model_picker_state"),
             (("cp:",), self._handle_choice_picker_callback, "_choice_picker_state")):
             if data.startswith(prefixes):
-                chat_id = str(query.message.chat_id) if query.message else None
+                if query.message is None:  # no card to bind to: answer, or the tap spins forever (#163068)
+                    await answer_callback(query, _toast("platform.telegram.picker.expired_rerun"))
+                    return
+                chat_id = str(query.message.chat_id)
                 state = getattr(self, states).get(chat_id) or {}  # one gate for every picker: admitted, then its opener or an admin
-                if chat_id and await self._callback_authorized(query, cb, _unauthorized()):
+                if await self._callback_authorized(query, cb, _unauthorized()):
                     # Old cards keep their callback_data after a restart; bind taps to the sent message.
                     tapped = getattr(query.message, "message_id", None)
                     if state and None not in (state.get("msg_id"), tapped) and str(state["msg_id"]) != str(tapped):
@@ -4325,12 +4333,17 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                             extra=self.config.extra)):
                         await handler(query, data, chat_id)
                 return
-        for prefix, handler in (
-            ("gt:", self._handle_gmail_triage_callback), ("ea:", self._handle_exec_approval_callback),
-            ("sc:", self._handle_slash_confirm_callback), ("cl:", self._handle_clarify_callback),
-            ("update_prompt:", self._handle_update_prompt_callback)):
+        # Prompt cards are bound to the chat that got them; a tap with no card (one this process did not
+        # send to the tapper's own DM) fails closed. gt: cards come from a script and need none.
+        for prefix, handler, needs_card in (
+            ("gt:", self._handle_gmail_triage_callback, False), ("ea:", self._handle_exec_approval_callback, True),
+            ("sc:", self._handle_slash_confirm_callback, True), ("cl:", self._handle_clarify_callback, True),
+            ("update_prompt:", self._handle_update_prompt_callback, True)):
             if data.startswith(prefix):
-                await handler(query, data, cb)
+                if needs_card and query.message is None:
+                    await answer_callback(query, _toast("platform.telegram.slash_confirm.already_resolved"))
+                else:
+                    await handler(query, data, cb)
                 return
         logger.debug("[%s] unhandled callback query (data=%r)", self.name, data[:64])
         await answer_callback(query)  # no handler owns it (stale build, data-less game tap): ack anyway or it spins (#78788)

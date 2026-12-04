@@ -14,6 +14,7 @@ import os
 import threading
 import time
 from typing import Any, Optional
+from hermes_constants import get_hermes_home
 from tools.mcp.common import _core
 from tools.mcp import lifecycle as _lifecycle
 
@@ -69,15 +70,8 @@ def _try_acquire_mcp_discovery_lock() -> Any:
     # The cached path lives on the ORIGIN module (tests reset ``tools.mcp.client._MCP_DISCOVERY_LOCK_PATH``).
     # A routed profile (multiplexed gateway) locks under ITS home: the launch profile's lock file
     # would serialize discovery across profiles and never coordinate with B's own single-profile processes.
-    from tools.mcp import client as _origin
     try:
-        from hermes_constants import get_hermes_home, get_hermes_home_override
-        if get_hermes_home_override() is not None:
-            lock_path = str(get_hermes_home() / ".mcp-discovery.lock")
-        else:
-            if _origin._MCP_DISCOVERY_LOCK_PATH is None:
-                _origin._MCP_DISCOVERY_LOCK_PATH = str(get_hermes_home() / ".mcp-discovery.lock")
-            lock_path = _origin._MCP_DISCOVERY_LOCK_PATH
+        lock_path = str(get_hermes_home() / ".mcp-discovery.lock")
         fh = open(lock_path, "w", encoding="utf-8")
     except Exception:
         return _core._LOCK_UNAVAILABLE
@@ -262,6 +256,9 @@ def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
         loop.close()
     except Exception as exc:
         logger.warning("Unable to close MCP event loop cleanly: %s", exc)
-    # The loop is gone, so no session can be in flight: reap active too.
+    from tools.mcp.auth.coordinator import get_manager as _get_oauth_manager  # health: allow PLC0415 -- avoid loop<->auth.coordinator import cycle
+    with _core._lock:
+        no_replacement_loop = _origin._mcp_loop is None
+    _get_oauth_manager().close(loop=loop, clear_entries=no_replacement_loop)
     _lifecycle._kill_orphaned_mcp_children(include_active=True)
     return True

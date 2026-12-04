@@ -340,6 +340,7 @@
   color: var(--portal-text-primary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
 }
 
 .portal-subagent-popover-row[data-done='true'] .portal-subagent-popover-id {
@@ -355,6 +356,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
 }
 
 /* ── Reduced motion & renderer-animations-paused (WCAG 2.2.2) ───────────────────────────────── */

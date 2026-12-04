@@ -307,6 +307,52 @@ def test_lifecycle_settles_all_overlapping_http_calls(connected, event):
     assert core._mcp_loop.is_running()
 
 
+def test_a_call_during_reconnect_teardown_waits_for_the_fresh_session(connected, monkeypatch):
+    """The closing session's transport exit can take seconds; a call arriving meanwhile must not be
+    dispatched on it, but wait for the session the reconnect publishes."""
+    from tools.mcp import client as core
+    from tools.mcp import loop as mcp_loop
+
+    _, connect = connected
+    assert core._ensure_mcp_sdk()
+    tearing_down, release, held = threading.Event(), threading.Event(), [None]
+
+    class _HeldTeardown(core.ClientSession):
+        async def __aexit__(self, *exc):
+            out = await super().__aexit__(*exc)
+            if self is held[0]:
+                tearing_down.set()
+                await asyncio.to_thread(release.wait, 15)
+            return out
+
+    monkeypatch.setattr(core, "ClientSession", _HeldTeardown)
+    server, handler = connect()
+    closing = held[0] = server.session
+    parked = threading.Event()
+    real_wait = mcp_loop._wait_for_server_session_ready
+
+    def wait_ready(srv, **kwargs):
+        parked.set()
+        return real_wait(srv, **kwargs)
+
+    monkeypatch.setattr(mcp_loop, "_wait_for_server_session_ready", wait_ready)
+
+    async def reconnect():
+        server._reconnect_event.set()
+
+    mcp_loop._run_on_mcp_loop(reconnect)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            assert tearing_down.wait(10), "reconnect teardown never started"
+            future = pool.submit(handler, {"label": "after"})
+            wait_until(lambda: parked.is_set() or future.done(), timeout=10,
+                       what="the call to wait for a session or finish")
+        finally:
+            release.set()
+        assert json.loads(future.result(15)) == {"result": "answer:after"}
+    assert server.session is not closing
+
+
 def test_overlapping_timeout_cleans_up_every_call(connected):
     from tools.mcp.handlers import _make_tool_handler
 

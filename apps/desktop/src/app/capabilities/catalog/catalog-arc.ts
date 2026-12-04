@@ -8,7 +8,6 @@
 
 const CARD = '[data-catalog-card]'
 const TURN_MS = 2400
-const FADE_MS = 400
 const SCROLL_QUIET_MS = 180
 
 const arcs = new WeakMap<HTMLElement, { animation: Animation; timer: number }>()
@@ -26,12 +25,15 @@ function start(card: HTMLElement) {
   const current = arcs.get(card)
 
   if (current) {
-    clearTimeout(current.timer)
-    current.timer = 0
+    if (current.animation.playState === 'running') {
+      clearTimeout(current.timer)
+      current.timer = 0
 
-    return
+      return
+    }
+
+    cancelNow(card)
   }
-
   if (reduced()) {
     return
   }
@@ -59,21 +61,9 @@ function cancelNow(card: HTMLElement) {
 }
 
 function stop(card: HTMLElement) {
-  const current = arcs.get(card)
-
-  if (!current || current.timer) {
-    return
-  }
-
-  current.timer = window.setTimeout(() => {
-    if (card.matches(':hover, :focus-within') && performance.now() >= scrollingUntil) {
-      current.timer = 0
-
-      return
-    }
-
-    cancelNow(card)
-  }, FADE_MS)
+  // The ::after pseudo-element is hover/focus-only (catalog.css) so idle cards hold zero masked
+  // compositing layers; cancel immediately on leave so rapid re-hover always starts a live sweep.
+  cancelNow(card)
 }
 
 function onScroll() {

@@ -93,9 +93,15 @@ describe('OverviewPane', () => {
     expect(screen.getByText('No routines yet')).toBeTruthy()
     expect(screen.getByText('Files from this chat show up here')).toBeTruthy()
 
+    const routines = container.querySelector<HTMLElement>('[data-section="routines"]')
     const items = container.querySelector<HTMLElement>('[data-section="items"]')
 
+    expect(routines).not.toBeNull()
+    expect(routines!.querySelector('.portal-overview-card .portal-overview-empty')?.textContent).toBe('No routines yet')
     expect(items).not.toBeNull()
+    expect(items!.querySelector('.portal-overview-card .portal-overview-empty')?.textContent).toBe(
+      'Files from this chat show up here'
+    )
     expect(within(items!).queryByRole('button')).toBeNull()
     expect(items!.querySelector('.portal-overview-count')).toBeNull()
     expect(screen.getByRole('button', { name: /Routines/ })).toBeTruthy()
@@ -179,5 +185,40 @@ describe('OverviewPane', () => {
 
     expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
     expect(document.activeElement).toBe(allow)
+  })
+
+  it('filters multi-kind items inline inside Overview without opening a separate Items tab', async () => {
+    setSessions([row('multi', 'Research notes')])
+    setSelectedStoredSessionId('multi')
+    api.getSessionMessages.mockResolvedValue({
+      messages: [
+        {
+          content: 'Check https://nousresearch.com/docs for details.',
+          role: 'assistant'
+        }
+      ],
+      session_id: 'multi'
+    })
+    upsertArtifact('multi', { kind: 'code', language: 'ts', title: 'Helper.ts' }, 'export const x = 1')
+
+    const { container } = renderPane()
+
+    const items = await waitFor(() => {
+      const section = container.querySelector<HTMLElement>('[data-section="items"]')
+      expect(section?.querySelector('.portal-overview-count')?.textContent).toBe('2')
+
+      return section!
+    })
+
+    expect(within(items).getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true')
+    expect(within(items).getByRole('button', { name: /Helper\.ts/ })).toBeTruthy()
+    expect(within(items).getByRole('button', { name: /docs/ })).toBeTruthy()
+
+    fireEvent.click(within(items).getByRole('button', { name: /Web/ }))
+    expect(within(items).queryByRole('button', { name: /Helper\.ts/ })).toBeNull()
+    expect(within(items).getByRole('button', { name: /docs/ })).toBeTruthy()
+
+    fireEvent.click(within(items).getByRole('button', { name: 'All' }))
+    expect(within(items).getByRole('button', { name: /Helper\.ts/ })).toBeTruthy()
   })
 })

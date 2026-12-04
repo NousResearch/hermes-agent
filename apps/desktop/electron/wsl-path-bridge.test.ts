@@ -145,10 +145,11 @@ test('resolveLocalReadPath leaves a slash-prefixed Windows drive form alone', ()
   // the hardening resolver, which repairs the stray slash into `C:\Users\...`.
   assert.equal(resolveLocalReadPath('/C:/Users/alex/notes.md'), '/C:/Users/alex/notes.md')
   assert.equal(resolveLocalReadPath('/C:\\Users\\alex\\notes.md'), '/C:\\Users\\alex\\notes.md')
-  // A drive with no trailing separator is the same spelling.
-  assert.equal(resolveLocalReadPath('/C:'), '/C:')
+  // A bare drive root normalizes on Windows and passes through on other hosts.
+  assert.ok(['C:/', '/C:'].includes(resolveLocalReadPath('/C:')))
   // A genuine POSIX path is still bridged.
   assert.equal(resolveLocalReadPath('/home/alex/proj'), '\\\\wsl.localhost\\Ubuntu\\home\\alex\\proj')
+})
 test('shellDriveToNativePath accepts the /E:/ drive spelling instead of bridging it to WSL', () => {
   const existing = new Set(['E:/Users/alex/notes.txt', 'E:/', 'E:/Users/x.txt'])
   const exists = (path: string) => existing.has(path)

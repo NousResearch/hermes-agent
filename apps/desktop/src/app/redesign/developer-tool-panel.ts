@@ -278,11 +278,24 @@ export function prepareDeveloperToolPanel(paneId: string): void {
 
   if (panel && panelInRoot) {
     const inPanel = new Set(panel.panes)
+    let gathered = false
 
     for (const id of [OVERVIEW_PANE_ID, ...TOOLS, paneId]) {
       if (!inPanel.has(id) && findGroupOfPane(tree, id)) {
         moveTreePane(id, { groupId: panel.id, pos: 'center' })
         inPanel.add(id)
+        gathered = true
+      }
+    }
+
+    // moveTreePane fronts each arrival (it is the gesture path), so a top-up that
+    // pulled a neighbour into the panel would leave THAT tab in front — the band's
+    // Show asks for Overview. Put the caller's pane back in front.
+    if (gathered) {
+      const settled = findGroupOfPane($layoutTree.get() ?? tree, paneId)
+
+      if (settled && settled.active !== paneId) {
+        activateTreePane(settled.id, paneId)
       }
     }
 

@@ -3,7 +3,8 @@ import type { RedesignOverlay } from './types'
 // English wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const enRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'When a routine finishes, its result lands here.',
+    emptyDesc:
+      "This Inbox shows results that this agent's routines send here. Check a routine's delivery settings and recent runs in Routines.",
     newResultsTitle: (count: number) => `${count} new routine results`
   },
   sharedMetrics: {

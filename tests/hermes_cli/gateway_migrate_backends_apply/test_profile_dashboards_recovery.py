@@ -188,6 +188,46 @@ def test_the_owner_gateways_environment_is_read_from_the_owners_own_service(home
 # --------------------------------------------------------------------------- the primary's guards cover them too
 
 
+def test_a_retire_only_plan_run_inside_the_dashboards_own_unit_is_refused(home, capsys, monkeypatch):
+    from hermes_cli import update_cmd_posix_pause as pause
+    host = _served_profile(home)
+    host.unit_cgroup = "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-dashboard.service"
+    monkeypatch.setattr(pause, "_pid_cgroup", lambda pid="self": host.unit_cgroup + "/terminal")
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_BLOCKED
+    assert any("runs inside hermes-dashboard.service itself" in b and "--detach" in b
+               for b in out["plan"]["blockers"])
+
+
+class LaunchdProfilesHost(ProfilesHost):
+    """B2 with profile work's dashboard as a LaunchAgent (its plist a real file)."""
+
+    def backends(self):
+        items = [i for i in super().backends() if i.unit != _WORK]
+        o = self.others[_WORK]
+        items.append(BackendItem(supervisor="launchd", running=True, pid=o["pid"], argv=list(o["argv"]),
+                                 unit="ai.hermes.dashboard-work", scope="gui/501", unit_path=self.plist,
+                                 state="enabled", hermes_home=str(o["home"]), this_home=False))
+        return items
+
+
+def test_a_parked_launchagent_plist_keeps_the_profile_dashboard(home, capsys):
+    host = LaunchdProfilesHost(home)
+    host.add(_WORK, pid=6161, port=9300, home=_work_home(home), argv_extra=("-p", "work", "dashboard", "--isolated"))
+    host.serves.add("work")
+    host.plist = str(home / "ai.hermes.dashboard-work.plist")
+    Path(host.plist).write_text("<plist/>", encoding="utf-8")
+    Path(host.plist + ".disabled").write_text("an earlier backup", encoding="utf-8")
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_OK
+    (entry,) = out["plan"]["secondaries"]
+    assert entry["retire"] is False and ".plist.disabled already exists" in entry["reason"]
+
+
 class ManualProfilesHost(ProfilesHost):
     """B2 with profile work's dashboard started by hand (no unit)."""
 

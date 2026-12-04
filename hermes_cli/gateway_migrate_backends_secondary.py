@@ -23,6 +23,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -260,6 +261,8 @@ def _problem(plan, sec_host, item, kind, rec, env, address, home, primary_signat
         return f"{item.unit} is {rec.get('unit_file_state') or 'in an unknown state'}, which a restore could not put back"
     if (guard := sec_host.old_unit_dropin_path(rec)) and Path(guard).exists():
         return f"{guard} already exists"
+    if kind == "launchd" and rec.get("unit_path") and os.path.lexists(parked := f"{rec['unit_path']}.disabled"):
+        return f"{parked} already exists (disabling it would replace that file)"
     turns = sec_host.running_turns(item.pid, rec.get("start_time")) if item.pid else 0
     if not force_interrupt and turns != 0:
         return ("its chat activity cannot be read" if turns is None else f"{turns} turn(s) are running on it") + \
@@ -689,6 +692,11 @@ def plan_retire_only(plan, host, force_interrupt: bool) -> bool:
         plan.blockers.append("This profile's dashboard command line cannot be read, so the address it serves is "
                              "unknown. Nothing changed.")
         return True
+    from hermes_cli.gateway_migrate_backends_plan import _own_cgroup_inside
+    if plan.rec["supervisor"] == "systemd" and _own_cgroup_inside(plan):
+        plan.blockers.append(f"This command runs inside {plan.rec['unit']} itself, so stopping that unit would end "
+                             f"the run. Run it from a terminal that is not part of that unit, or re-run with "
+                             f"--detach.")
     (plan.old_host, plan.old_port), (plan.new_host, plan.new_port) = address, (settings.host, settings.port)
     plan.keep_webapp = True  # the owner's Webapp stays where it is; nothing is written in either home
     owner_env, unknown = owner.gateway_environment()  # the owner home's own service (SystemHost.for_home)

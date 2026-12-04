@@ -65,6 +65,7 @@ test('tall resizes-content phone keyboard collapses composer while keeping draft
     await expect(html).not.toHaveAttribute('data-viewport-short', /.*/)
     await expect(modelRow).toBeHidden()
     await expect(input).toContainText('keep this draft across keyboard resize')
+    await expect(input).toBeFocused()
 
     const typingHeight = (await surface.boundingBox())?.height ?? 0
 
@@ -75,6 +76,7 @@ test('tall resizes-content phone keyboard collapses composer while keeping draft
     await expect(html).not.toHaveAttribute('data-virtual-keyboard', /.+/)
     await expect(modelRow).toBeVisible()
     await expect(input).toContainText('keep this draft across keyboard resize')
+    await expect(input).toBeFocused()
 
     // The model menu's search field takes focus and can raise the keyboard itself. The row that
     // anchors the menu stays on screen while the menu is open.
@@ -124,6 +126,10 @@ test('tall resizes-content phone keyboard collapses composer while keeping draft
     await expect(desktopInput).toBeVisible({ timeout: 120_000 })
     await desktopInput.click()
     await desktopPage.setViewportSize({ height: 650, width: 1200 })
+    // The viewport update runs on the next animation frame; let it land before the negative check.
+    await desktopPage.evaluate(
+      () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    )
     await expect(desktopPage.locator('html')).not.toHaveAttribute('data-virtual-keyboard', /.+/)
     await desktopCtx.close()
 

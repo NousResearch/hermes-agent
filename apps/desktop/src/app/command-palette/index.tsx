@@ -992,13 +992,19 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
       {
         heading: cc.commandCenter,
         items: [
-          {
-            icon: Archive,
-            id: 'cc-sessions',
-            keywords: ['command center', 'sessions', 'pin'],
-            label: cc.sections.sessions,
-            run: go(`${COMMAND_CENTER_ROUTE}?section=sessions`)
-          },
+          // The redesign's Command Center panels live in Settings (Usage, System) and Chats, which
+          // its own Settings destinations already search — so these three rows retire with it.
+          ...(portal
+            ? []
+            : [
+                {
+                  icon: Archive,
+                  id: 'cc-sessions',
+                  keywords: ['command center', 'sessions', 'pin'],
+                  label: cc.sections.sessions,
+                  run: go(`${COMMAND_CENTER_ROUTE}?section=sessions`)
+                }
+              ]),
           {
             icon: Download,
             id: 'session-import',
@@ -1006,20 +1012,24 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             label: t.sessionImport.action,
             run: go(SESSION_IMPORT_ROUTE)
           },
-          {
-            icon: Activity,
-            id: 'cc-system',
-            keywords: ['command center', 'system', 'status', 'logs'],
-            label: cc.sections.system,
-            run: go(`${COMMAND_CENTER_ROUTE}?section=system`)
-          },
-          {
-            icon: BarChart3,
-            id: 'cc-usage',
-            keywords: ['command center', 'usage', 'tokens', 'cost'],
-            label: cc.sections.usage,
-            run: go(`${COMMAND_CENTER_ROUTE}?section=usage`)
-          },
+          ...(portal
+            ? []
+            : [
+                {
+                  icon: Activity,
+                  id: 'cc-system',
+                  keywords: ['command center', 'system', 'status', 'logs'],
+                  label: cc.sections.system,
+                  run: go(`${COMMAND_CENTER_ROUTE}?section=system`)
+                },
+                {
+                  icon: BarChart3,
+                  id: 'cc-usage',
+                  keywords: ['command center', 'usage', 'tokens', 'cost'],
+                  label: cc.sections.usage,
+                  run: go(`${COMMAND_CENTER_ROUTE}?section=usage`)
+                }
+              ]),
           {
             icon: RefreshCw,
             id: 'cc-restart-gateway',

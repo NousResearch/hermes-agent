@@ -14,6 +14,7 @@ import { openExternalLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import {
+  Activity,
   Archive,
   BarChart3,
   Bell,
@@ -80,7 +81,9 @@ import { redesignNavigationCopy } from './redesign-navigation-copy'
 import { SessionsSettings } from './sessions-settings'
 import { SettingsSubpageHeader } from './subpage-navigation'
 import { resolveSettingsSubpage, settingsSubpageIcon, settingsSubpages } from './subpages'
+import { SystemSettings } from './system'
 import type { SettingsPageProps, SettingsView as SettingsViewId } from './types'
+import { UsageSettings } from './usage'
 import { vaultOwnerKey, VaultSettings } from './vault-settings'
 import { useWebAccessAvailable, WebAccessSettings } from './web-access-settings'
 
@@ -97,6 +100,8 @@ const SETTINGS_VIEWS: readonly SettingsViewId[] = [
   'vault',
   'notifications',
   'billing',
+  'usage',
+  'system',
   'sessions',
   'backup',
   'plugins',
@@ -113,6 +118,12 @@ const SUBPAGE_VIEWS: Partial<Record<SettingsViewId, ComponentType<{ subpage?: st
   gateway: GatewaySettings,
   keybinds: KeybindSettings,
   notifications: NotificationsSettings
+}
+
+// Redesign-only Settings pages whose content the Command Center used to own.
+const REDESIGN_SETTINGS_PAGES: Partial<Record<SettingsViewId, ComponentType>> = {
+  system: SystemSettings,
+  usage: UsageSettings
 }
 
 /** The Settings pages that carry the page hero band (Account & Plan's overview 18563:12067, Machines
@@ -261,6 +272,40 @@ function settingsPageDescription(t: Translations, view: SettingsViewId, subpage:
   }
 
   return undefined
+}
+
+function redesignPageFor(simplified: boolean, view: SettingsViewId): ComponentType | undefined {
+  return simplified ? REDESIGN_SETTINGS_PAGES[view] : undefined
+}
+
+/** The redesign-only rail rows (Usage, System) that the Command Center's pages became. Classic keeps
+ *  those panels where they are, so this contributes nothing there. */
+function redesignDestinationGroups(
+  simplified: boolean,
+  t: ReturnType<typeof useI18n>['t'],
+  activeView: SettingsViewId,
+  setActiveView: (view: SettingsViewId) => void
+): OverlayNavGroup[] {
+  if (!simplified) {
+    return []
+  }
+
+  return [
+    {
+      active: activeView === 'usage',
+      icon: BarChart3,
+      id: 'usage',
+      label: t.commandCenter.sections.usage,
+      onSelect: () => setActiveView('usage')
+    },
+    {
+      active: activeView === 'system',
+      icon: Activity,
+      id: 'system',
+      label: t.commandCenter.sections.system,
+      onSelect: () => setActiveView('system')
+    }
+  ]
 }
 
 export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: SettingsPageProps) {
@@ -466,6 +511,9 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
             label: t.settings.nav.billing,
             onSelect: () => setActiveView('billing')
           },
+          // Redesign-only destinations: the Command Center's Usage and System pages, folded into
+          // Settings. Classic keeps them where they are.
+          ...redesignDestinationGroups(simplified, t, activeView, setActiveView),
           {
             active: activeView === 'providers',
             children: [
@@ -618,6 +666,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       keysView,
       plugins,
       providerView,
+      simplified,
       subpage,
       t,
       webAccessAvailable,
@@ -668,6 +717,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
   )
 
   const SubpageView = SUBPAGE_VIEWS[activeView]
+  const RedesignSettingsPage = redesignPageFor(simplified, activeView)
 
   const activeSettingsContent = SubpageView ? (
     <SubpageView subpage={subpage} />
@@ -693,6 +743,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     <KeysSettings view={keysView} />
   ) : activeView === 'billing' ? (
     <BillingSettings />
+  ) : RedesignSettingsPage ? (
+    <RedesignSettingsPage />
   ) : activeView === 'web-access' ? (
     <WebAccessSettings />
   ) : activeView === 'plugins' ? (

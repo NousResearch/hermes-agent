@@ -10,8 +10,8 @@
 
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
-import { type CSSProperties, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { type ComponentProps, type CSSProperties, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef } from 'react'
+import { Navigate, useLocation, useNavigate } from 'react-router'
 
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { StartupOverlay } from '@/components/boot-failure-overlay'
@@ -80,6 +80,7 @@ import {
   setMessages
 } from '@/store/session'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
+import { usePortalShell } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { armWakeWord, stopClientCapture } from '@/store/wake-word'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows'
@@ -124,7 +125,6 @@ import { PersistentTerminal } from '../right-sidebar/terminal/persistent'
 import { closeAllTerminals } from '../right-sidebar/terminal/terminals'
 import {
   CRON_ROUTE,
-  navigateToWorkspacePage,
   routeSessionId,
   sessionRoute,
   SETTINGS_ROUTE,
@@ -148,6 +148,7 @@ import { useSessionListActions } from '../session/hooks/use-session-list-actions
 import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
 import { startWorkspaceSession } from '../session/workspace-session-target'
+import { commandCenterRedirectTarget } from '../settings/command-center-redirect'
 import { PluginInstallModal } from '../settings/plugin-install-modal'
 import { useTitlebarClusterCounts } from '../shell/band-tools'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
@@ -240,22 +241,16 @@ function useStatusbarSurfaces(
   chatOpen: boolean,
   commandCenterOpen: boolean
 ) {
-  const renderStatusbar = useCallback(
-    (onClose?: () => void) => (
-      <StatusbarSurface
-        actions={actions}
-        agentsOpen={agentsOpen}
-        chatOpen={chatOpen}
-        commandCenterOpen={commandCenterOpen}
-        onClose={onClose}
-      />
-    ),
-    [actions, agentsOpen, chatOpen, commandCenterOpen]
-  )
-
   return useMemo(
     () => ({
-      statusbarNode: renderStatusbar(),
+      statusbarNode: (
+        <StatusbarSurface
+          actions={actions}
+          agentsOpen={agentsOpen}
+          chatOpen={chatOpen}
+          commandCenterOpen={commandCenterOpen}
+        />
+      ),
       globalNavNode: (
         <SimplifiedNavigationSurface
           footer={
@@ -272,11 +267,10 @@ function useStatusbarSurfaces(
             </>
           }
           onNavigate={item => actions.onNavigate(item)}
-          renderStatus={renderStatusbar}
         />
       )
     }),
-    [actions, agentsOpen, chatOpen, commandCenterOpen, renderStatusbar]
+    [actions, agentsOpen, chatOpen, commandCenterOpen]
   )
 }
 // Recovery actions raised by toast buttons (Restart Hermes, Open Billing, cron
@@ -357,11 +351,28 @@ function useTitlebarControlsVars(controlsPos: { left: number; top: number }): CS
   } as CSSProperties
 }
 
+/** Classic keeps the Command Center overlay; the redesign redirects its deep links into Settings. */
+function CommandCenterOverlay({
+  portal,
+  search,
+  ...props
+}: ComponentProps<typeof CommandCenterView> & { portal: boolean; search: string }) {
+  if (portal) {
+    return <Navigate replace to={commandCenterRedirectTarget(search)} />
+  }
+
+  return (
+    <Suspense fallback={<PageFrameFallback frame="page" onClose={props.onClose} />}>
+      <CommandCenterView {...props} />
+    </Suspense>
+  )
+}
+
 export function ContribWiring({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const location = useLocation()
   const navigate = useStableNavigateSource()
-
+  const portal = usePortalShell()
   const busyRef = useRef(false)
   const creatingSessionRef = useRef(false)
   const activeTranscriptSignatureRef = useRef(new Map<string, string>())
@@ -1362,16 +1373,15 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         )}
 
         {commandCenterOpen && (
-          <Suspense fallback={<PageFrameFallback frame="page" onClose={closeOverlayToPreviousRoute} />}>
-            <CommandCenterView
-              initialSection={commandCenterInitialSection}
-              onClose={closeOverlayToPreviousRoute}
-              onDeleteSession={removeSession}
-              onLoadMoreSessions={loadMoreSessions}
-              onNavigateRoute={path => navigateToWorkspacePage(navigate, path)}
-              onOpenSession={openStoredSession}
-            />
-          </Suspense>
+          <CommandCenterOverlay
+            initialSection={commandCenterInitialSection}
+            onClose={closeOverlayToPreviousRoute}
+            onDeleteSession={removeSession}
+            onLoadMoreSessions={loadMoreSessions}
+            onOpenSession={openStoredSession}
+            portal={portal}
+            search={location.search}
+          />
         )}
 
         {agentsOpen && (

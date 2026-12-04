@@ -631,6 +631,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       mcp: string
       archivedChats: string
       sessions: string
+      usage: string
+      system: string
       backup: string
       backupOnly: string
       about: string
@@ -2160,6 +2162,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     commandCenter: string
     appearance: string
     settings: string
+    allAgents: string
+    agentLabel: string
+    portalBilling: string
+    status: string
+    troubleshooting: string
+    logs: string
+    thisDevice: string
+    activeChats: string
+    versionLabel: string
     changeTheme: string
     changeColorMode: string
     pets: {

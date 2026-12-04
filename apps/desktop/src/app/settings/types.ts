@@ -16,6 +16,8 @@ export type SettingsView =
   | 'plugins'
   | 'providers'
   | 'sessions'
+  | 'system'
+  | 'usage'
   | 'vault'
   | 'web-access'
   | `config:${string}`

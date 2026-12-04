@@ -9,7 +9,7 @@
 
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, memo, type ReactNode, Suspense, useMemo, useState } from 'react'
-import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
+import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -48,7 +48,8 @@ import {
   MESSAGING_ROUTE,
   NEW_CHAT_ROUTE,
   ROUTES_AREA,
-  sessionRoute
+  sessionRoute,
+  SETTINGS_ROUTE
 } from '../routes'
 import { backupSettingsHrefForLegacy } from '../settings/backup-palette'
 import { useStatusSnapshot } from '../shell/hooks/use-status-snapshot'
@@ -185,6 +186,7 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   const gatewayScope = `${activeConnectionId ?? ''}\0${activeGatewayProfile}`
 
   const requestStatus = useStatusRequester(actions.requestGateway)
+  const navigate = useNavigate()
 
   const { inferenceStatus, statusSnapshot } = useStatusSnapshot(gatewayState, requestStatus, gatewayScope)
   const extraLeftItems = useStatusbarContributions('left')
@@ -226,7 +228,12 @@ export const StatusbarSurface = memo(function StatusbarSurface({
           inferenceStatus={inferenceStatus}
           key={gatewayScope}
           onClose={onClose}
-          onOpenSystem={() => actions.openCommandCenterSection('system')}
+          onOpenLogs={() =>
+            portal ? navigate(`${SETTINGS_ROUTE}?tab=system#logs`) : actions.openCommandCenterSection('system')
+          }
+          onOpenSystem={() =>
+            portal ? navigate(`${SETTINGS_ROUTE}?tab=system`) : actions.openCommandCenterSection('system')
+          }
           statusSnapshot={statusSnapshot}
         />
         {(advanced || statusbarVisible) && (

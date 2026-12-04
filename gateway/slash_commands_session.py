@@ -855,7 +855,7 @@ class GatewaySessionCommandsMixin:
             return t("gateway.compress.failed", error=e)
 
     async def _run_manual_compression(self, source, session_entry, history: list, request, *,
-                                      trigger: Optional[str] = None) -> str:
+                                      trigger: Optional[str] = None, session_agent=None) -> str:
         """Build a temporary agent, run the shared compress core, persist, and describe the outcome."""
         from agent.conversation_compression import finalize_context_engine_compression_notification
         from agent.conversation_compression_manual import compress_now, render_compress_result
@@ -903,7 +903,7 @@ class GatewaySessionCommandsMixin:
             # pre-compaction context until told, since no turn of its own publishes usage.
             if result.committed:
                 await asyncio.to_thread(publish_compacted_context, self, session_key, compacted_id, tmp_agent,
-                                        result.after_messages)
+                                        result.after_messages, session_agent)
             summary = result.summary
         finally:
             finalize_context_engine_compression_notification(tmp_agent, committed=False)

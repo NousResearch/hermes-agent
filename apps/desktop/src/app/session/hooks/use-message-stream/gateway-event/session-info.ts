@@ -1,5 +1,6 @@
 import { mergeUsage, usageFromTick } from '@hermes/shared'
 
+import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { finalizeInterruptedMessages } from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import { modelOptionsQueryKey } from '@/lib/model-options'
@@ -459,6 +460,40 @@ export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
   return true
 }
 
+/** session.usage: a live usage tick (mid-turn, or a gateway compaction between turns). */
+function handleSessionUsageTick(ctx: GatewayEventContext): boolean {
+  const { deps, payload, sessionId, isActiveEvent } = ctx
+  const { sessionStateByRuntimeIdRef, updateSessionState } = deps
+
+  // Live usage tick emitted while a turn is mid-flight (see tui_gateway
+  // _start_usage_ticker) so the status-bar context window tracks growth
+  // during the turn instead of only jumping at message.complete.
+  const usage = usageFromTick(payload)
+
+  if (usage && sessionId) {
+    const before = sessionStateByRuntimeIdRef.current.get(sessionId)?.usage?.compressions ?? 0
+
+    // Per-session twin first: a focused secondary tile reads this cache,
+    // while the primary-only global mirrors the active session.
+    updateSessionState(sessionId, state => ({
+      ...state,
+      usage: mergeUsage({ calls: 0, input: 0, output: 0, total: 0, ...state.usage }, usage)
+    }))
+
+    if (isActiveEvent) {
+      setCurrentUsage(current => mergeUsage(current, usage))
+    }
+
+    // A compaction this window did not run (the gateway's cache-edge or idle pass) shrank the
+    // transcript: the cached breakdown the gauge prefers is now the pre-compaction size, so refetch.
+    if (typeof usage.compressions === 'number' && usage.compressions > before) {
+      invalidateContextBreakdown(sessionId)
+    }
+  }
+
+  return true
+}
+
 /** session.info / session.usage / session.title. */
 export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, explicitSid, isActiveEvent, occurredAt, fromActiveSource } = ctx
@@ -820,25 +855,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (event.type === 'session.usage') {
-    // Live usage tick emitted while a turn is mid-flight (see tui_gateway
-    // _start_usage_ticker) so the status-bar context window tracks growth
-    // during the turn instead of only jumping at message.complete.
-    const usage = usageFromTick(payload)
-
-    if (usage && sessionId) {
-      // Per-session twin first: a focused secondary tile reads this cache,
-      // while the primary-only global mirrors the active session.
-      updateSessionState(sessionId, state => ({
-        ...state,
-        usage: mergeUsage({ calls: 0, input: 0, output: 0, total: 0, ...state.usage }, usage)
-      }))
-
-      if (isActiveEvent) {
-        setCurrentUsage(current => mergeUsage(current, usage))
-      }
-    }
-
-    return true
+    return handleSessionUsageTick(ctx)
   }
 
   if (event.type === 'session.title') {

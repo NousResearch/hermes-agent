@@ -522,7 +522,9 @@ class GatewayAgent:
         if "config_context_length" in usage:
             pin = usage.get("config_context_length")
             compressor._config_context_length = self._config_context_length = pin if isinstance(pin, int) else None
+        compacted = False
         if isinstance(usage.get("compression_count"), int):
+            compacted = usage["compression_count"] > (compressor.compression_count or 0)
             compressor.compression_count = usage["compression_count"]
         source = usage.get("context_source")
         if source is not None:
@@ -531,7 +533,12 @@ class GatewayAgent:
                 None if source == "provider_usage" else compressor.last_prompt_tokens + 1)
         if isinstance(usage.get("context_tokens"), int):
             self._context_tokens = usage["context_tokens"]
-            self._anchor_display()
+            if compacted:
+                # The figure prices the compacted context; this viewer's transcript is still the
+                # pre-compaction one, so an anchor over it would rebuild the old size.
+                self._turn_base_usage_anchor = None
+            else:
+                self._anchor_display()
         latency, tps = usage.get("avg_latency_s"), usage.get("tokens_per_s")
         if isinstance(latency, (int, float)) and latency > 0 and isinstance(tps, (int, float)):
             # The bar averages these deques (mean latency, sum/sum velocity): one aligned sample each.

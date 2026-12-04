@@ -1,6 +1,7 @@
-import { act, cleanup } from '@testing-library/react'
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import type { ClientSessionState } from '@/app/types'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { cacheHitLabel, contextBarLabel, tokensPerSecondLabel, usageContextLabel } from '@/lib/statusbar'
@@ -335,6 +336,42 @@ describe('useMessageStream status-bar usage scoping', () => {
     $currentUsage.set({ ...BASELINE, plan_gauge: gauge })
     act(() => stream.handleEvent({ payload: GATEWAY_FRAME, session_id: SID, type: 'session.usage' }))
     expect($currentUsage.get().plan_gauge).toBeUndefined()
+  })
+
+  it('refetches the gauge breakdown when a background compaction lands between turns', async () => {
+    mountStream()
+    // What session.context_breakdown measures: the whole transcript before the compaction, its summary after.
+    let used = 90_000
+
+    const requestGateway = vi.fn(async () => {
+      return {
+        categories: [],
+        context_max: 100_000,
+        context_percent: used / 1_000,
+        context_used: used,
+        estimated_total: used
+      }
+    }) as unknown as Parameters<typeof useContextBreakdown>[0]['requestGateway']
+
+    const { result } = renderHook(() =>
+      useContextBreakdown({ busy: false, enabled: true, requestGateway, sessionId: SID })
+    )
+    await vi.waitFor(() => expect(result.current.breakdown?.context_used).toBe(90_000))
+
+    // The gateway's cache-edge compaction frame (gateway/session_usage.py::publish_compacted_context).
+    const frame = {
+      compression_count: 2,
+      context_length: 100_000,
+      context_source: 'local_estimate',
+      context_tokens: 5_000,
+      last_prompt_tokens: 5_000,
+      prompt_cache_warm_until: 0
+    }
+
+    used = 5_000
+    act(() => stream.handleEvent({ payload: frame, session_id: SID, type: 'session.usage' }))
+    await vi.waitFor(() => expect(result.current.breakdown?.context_used).toBe(5_000))
+    expect(usageContextLabel({ calls: 0, input: 0, output: 0, total: 0, ...result.current.breakdown! })).toBe('5k/100k')
   })
 
   it('ignores message.complete usage from a background session', () => {

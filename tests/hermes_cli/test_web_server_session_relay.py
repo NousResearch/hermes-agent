@@ -99,8 +99,8 @@ class TestGatewayLifecycle:
         from websockets.asyncio.client import connect
         dials = []
 
-        async def dial(home, subject):
-            dials.append(subject)
+        async def dial(home, subject, *, start=True):
+            dials.append((subject, start))
             return await connect(f"ws://127.0.0.1:{gateway.port}", max_size=None)
 
         monkeypatch.setattr(relay_mod, "dial_gateway", dial)
@@ -112,7 +112,7 @@ class TestGatewayLifecycle:
                 if relay.snapshot()["state"] == "ready":
                     break
                 await asyncio.sleep(0.05)
-            assert relay.snapshot()["state"] == "ready" and dials == [None]
+            assert relay.snapshot()["state"] == "ready" and dials == [(None, True)]
             await asyncio.to_thread(gateway.kick, 1012)  # a gateway restart: the keeper redials
             for _ in range(100):
                 if len(dials) >= 2:
@@ -122,14 +122,53 @@ class TestGatewayLifecycle:
             return relay
 
         relay = asyncio.run(scenario())
-        assert len(dials) == 2
+        # Ensured once at startup; the redial only attaches (a gateway the user stopped stays stopped).
+        assert dials == [(None, True), (None, False)]
         assert relay._keeper.done()
+
+    def test_keeper_never_restarts_a_gateway_the_user_stopped(self, monkeypatch, tmp_path):
+        """Review finding: with no client connected, a stopped gateway is not started again by the
+        keeper; a client's own socket still ensures one (``relay`` dials with the default start)."""
+        import asyncio
+
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        starts = []
+
+        def resolve(home, settle_s=None, *, start=True):
+            starts.append(start)
+            return GatewayDiscovery("absent", reason_code="not_running")
+
+        monkeypatch.setattr(relay_mod, "_resolve_gateway", resolve)
+
+        async def scenario():
+            relay = relay_mod.SessionRelay(tmp_path)
+            relay.start()
+            for _ in range(100):  # the keeper retries after 1 s
+                if len(starts) >= 2:
+                    break
+                await asyncio.sleep(0.05)
+            await relay.stop()
+
+        asyncio.run(scenario())
+        assert starts[:2] == [True, False]
+
+    def test_a_discovery_only_resolve_never_ensures(self, monkeypatch, tmp_path):
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda *a, **k: pytest.fail("the keeper's redial started a gateway"))
+        monkeypatch.setattr(gateway_runtime, "discover_gateway_endpoint",
+                            lambda home, timeout: GatewayDiscovery("absent", reason_code="not_running"))
+        found = relay_mod._resolve_gateway(tmp_path, settle_s=0, start=False)
+        assert found.state == "absent" and found.reason_code == "not_running"
 
     def test_an_unreachable_gateway_is_named_on_status_and_recovers(self, monkeypatch, tmp_path):
         import asyncio
         outcomes = [relay_mod.GatewayUnavailable("gateway_inaccessible:service_masked", "/path/hint")]
 
-        async def dial(home, subject):
+        async def dial(home, subject, *, start=True):
             if outcomes:
                 raise outcomes.pop()
             raise asyncio.CancelledError

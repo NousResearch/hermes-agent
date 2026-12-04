@@ -157,6 +157,10 @@
   }
 }
 
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open']) [data-slot='portal-status-bar'] {
+  display: none;
+}
+
 /* ── The System popover's rows, under the machine card ──────────────────────────────────────── */
 
 :root[data-shell='portal'] [data-slot='portal-system-status'] {

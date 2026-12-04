@@ -2,22 +2,20 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import type { TestProjectConfiguration } from 'vitest/config'
+import type { TestProjectConfiguration, TestProjectInlineConfiguration } from 'vitest/config'
 import { configDefaults, defineConfig } from 'vitest/config'
 
 const DESKTOP_ROOT = path.dirname(fileURLToPath(import.meta.url))
-// Match Vitest's own `@vitest-environment jsdom` / `@jest-environment jsdom` comment directive
-// in the file header. Reading the first 2 KiB covers leading comments without loading whole files.
+// Match Vitest's `@vitest-environment jsdom` / `@jest-environment jsdom` comment directive
+// anywhere in the file so a long leading header never hides a directive Vitest would honor.
 const JSDOM_DIRECTIVE_RE = /(?:^|\r?\n)\s*(?:\/\/|\/\*+|\*)\s*@(?:vitest|jest)-environment\s+jsdom\b/
-const HEADER_READ_BYTES = 2048
 
 // Pure TypeScript unit tests (`src/**/*.test.ts`) default to plain `node` (`ui-node`) so they
 // skip jsdom construction and @testing-library/react setup. Any `.test.ts` file that touches
-// DOM/window/document/localStorage opts into `ui` via `// @vitest-environment jsdom` at the top,
+// DOM/window/document/localStorage opts into `ui` via `// @vitest-environment jsdom`,
 // keeping the partition self-maintaining with zero config edits.
-function discoverJsdomTsFiles(): string[] {
-  const srcRoot = path.join(DESKTOP_ROOT, 'src')
-  const buf = Buffer.allocUnsafe(HEADER_READ_BYTES)
+export function discoverJsdomTsFiles(desktopRoot = DESKTOP_ROOT): string[] {
+  const srcRoot = path.join(desktopRoot, 'src')
   const jsdomFiles: string[] = []
 
   for (const entry of fs.readdirSync(srcRoot, { recursive: true, withFileTypes: true })) {
@@ -26,64 +24,64 @@ function discoverJsdomTsFiles(): string[] {
     }
 
     const abs = path.join(entry.parentPath, entry.name)
-    const fd = fs.openSync(abs, 'r')
-
-    try {
-      const bytesRead = fs.readSync(fd, buf, 0, HEADER_READ_BYTES, 0)
-
-      if (JSDOM_DIRECTIVE_RE.test(buf.toString('utf8', 0, bytesRead))) {
-        jsdomFiles.push(path.relative(DESKTOP_ROOT, abs).replaceAll('\\', '/'))
-      }
-    } finally {
-      fs.closeSync(fd)
+    if (JSDOM_DIRECTIVE_RE.test(fs.readFileSync(abs, 'utf8'))) {
+      jsdomFiles.push(path.relative(desktopRoot, abs).replaceAll('\\', '/'))
     }
   }
 
   return jsdomFiles.sort()
 }
 
-const UI_JSDOM_TS_FILES = discoverJsdomTsFiles()
+export function createUiTestProjects(
+  desktopRoot = DESKTOP_ROOT
+): [TestProjectInlineConfiguration, TestProjectInlineConfiguration] {
+  const jsdomTsFiles = discoverJsdomTsFiles(desktopRoot)
 
-const reactUi: TestProjectConfiguration = {
-  extends: './vite.config.ts',
-  test: {
-    name: 'ui',
-    environment: 'jsdom',
-    isolate: false,
-    sequence: { shuffle: true },
-    // Keep padding regressions observable instead of mocking the stylesheet away.
-    css: { include: [/status-stack\.css$/] },
-    setupFiles: ['./vitest.setup.ts'],
-    include: ['src/**/*.test.tsx', ...UI_JSDOM_TS_FILES],
-    globals: true,
-    // React 19.1+ stubs `react`.act to undefined in the production build;
-    // @testing-library/react's act() delegates to it and throws
-    // "React.act is not a function" when NODE_ENV=production. Force the
-    // development build for the test worker so `act` resolves to a real
-    // function, regardless of any ambient NODE_ENV (e.g. a shell that
-    // inherited NODE_ENV=production from a desktop launch).
-    env: { NODE_ENV: 'development' },
-    testTimeout: 30_000,
-    hookTimeout: 30_000
+  const reactUi: TestProjectInlineConfiguration = {
+    extends: './vite.config.ts',
+    test: {
+      name: 'ui',
+      environment: 'jsdom',
+      isolate: false,
+      sequence: { shuffle: true },
+      // Keep padding regressions observable instead of mocking the stylesheet away.
+      css: { include: [/status-stack\.css$/] },
+      setupFiles: ['./vitest.setup.ts'],
+      include: ['src/**/*.test.tsx', ...jsdomTsFiles],
+      globals: true,
+      // React 19.1+ stubs `react`.act to undefined in the production build;
+      // @testing-library/react's act() delegates to it and throws
+      // "React.act is not a function" when NODE_ENV=production. Force the
+      // development build for the test worker so `act` resolves to a real
+      // function, regardless of any ambient NODE_ENV (e.g. a shell that
+      // inherited NODE_ENV=production from a desktop launch).
+      env: { NODE_ENV: 'development' },
+      testTimeout: 30_000,
+      hookTimeout: 30_000
+    }
   }
+
+  const uiNode: TestProjectInlineConfiguration = {
+    extends: './vite.config.ts',
+    test: {
+      name: 'ui-node',
+      environment: 'node',
+      isolate: false,
+      sequence: { shuffle: true },
+      setupFiles: ['./vitest.node-setup.ts'],
+      include: ['src/**/*.test.ts'],
+      exclude: [...configDefaults.exclude, ...jsdomTsFiles],
+      globals: true,
+      env: { NODE_ENV: 'development' },
+      testTimeout: 30_000,
+      hookTimeout: 30_000
+    }
+  }
+
+  return [reactUi, uiNode]
 }
 
-const uiNode: TestProjectConfiguration = {
-  extends: './vite.config.ts',
-  test: {
-    name: 'ui-node',
-    environment: 'node',
-    isolate: false,
-    sequence: { shuffle: true },
-    setupFiles: ['./vitest.node-setup.ts'],
-    include: ['src/**/*.test.ts'],
-    exclude: [...configDefaults.exclude, ...UI_JSDOM_TS_FILES],
-    globals: true,
-    env: { NODE_ENV: 'development' },
-    testTimeout: 30_000,
-    hookTimeout: 30_000
-  }
-}
+const [reactUi, uiNode] = createUiTestProjects()
 
 const electronNative: TestProjectConfiguration = {
   test: {

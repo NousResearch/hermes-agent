@@ -430,8 +430,8 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
       return
     }
 
-    const fallbackHeight = inner.scrollHeight || Math.max(0, lastClampHeightRef.current)
-    const fullHeight = Math.ceil(measuredHeight ?? fallbackHeight)
+    // Read `scrollHeight` only when no observed size came in (see measureClamp).
+    const fullHeight = Math.ceil(measuredHeight ?? (inner.scrollHeight || Math.max(0, lastClampHeightRef.current)))
 
     if (!force && fullHeight === lastClampHeightRef.current) {
       return

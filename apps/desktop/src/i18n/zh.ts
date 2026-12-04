@@ -1644,7 +1644,7 @@ export const zhOverrides = {
       perMonth: amount => `${amount}/月`,
       creditsPerMonth: amount => `${amount} 额度/月`,
       usageLabel: label => `${label}用量`,
-      freeTier: {
+  freeTier: {
         signIn: '登录',
         title: '你正在使用 Nous 免费服务',
         message: '登录 Nous 账户以解锁更多模型和工具。',
@@ -3918,6 +3918,16 @@ export const zhOverrides = {
   },
 
   onboarding: zhOnboarding,
+
+  pageDescriptions: {
+    library: '你的智能体生成或保存的图片、文件和链接，都集中在这里。',
+    agent: '这个智能体可以做什么、知道什么，以及何时自主工作。',
+    providers: '你的智能体所依赖的 AI 服务。使用账号登录或添加密钥。',
+    toolsKeys: '让你的智能体使用外部工具（如网页搜索或语音）的密钥。',
+    mainModel: '新对话开始使用的模型，以及它的思考强度。',
+    behavior: '你的智能体如何与你交流，以及在对话中显示什么。',
+    projectsDiscovery: '你的智能体在这台电脑上的工作位置，以及 Hermes 检查哪些文件夹来查找项目。'
+  },
 
   // Not yet translated — English fallbacks so the free-tier surfaces stay
   // readable until a zh pass lands.

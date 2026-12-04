@@ -215,7 +215,6 @@ export const ja: ConnectionsCopy = {
   tools: {
     allAreas: 'すべての領域',
     areaChipLabel: '領域',
-    back: '接続に戻る',
     emptyBody: 'このアプリはツールを公開していません。',
     emptyTitle: 'ツールはまだありません',
     errorBody: 'ツール一覧を読み取れませんでした。もう一度お試しください。',
@@ -459,7 +458,6 @@ export const zh: ConnectionsCopy = {
   tools: {
     allAreas: '所有领域',
     areaChipLabel: '领域',
-    back: '返回连接',
     emptyBody: '此应用尚未提供任何工具。',
     emptyTitle: '还没有工具',
     errorBody: '无法读取工具列表。请重试。',
@@ -703,7 +701,6 @@ export const zhHant: ConnectionsCopy = {
   tools: {
     allAreas: '所有領域',
     areaChipLabel: '領域',
-    back: '返回連線',
     emptyBody: '此應用程式尚未提供任何工具。',
     emptyTitle: '尚無工具',
     errorBody: '無法讀取工具清單。請再試一次。',
@@ -967,7 +964,6 @@ export const ru: ConnectionsCopy = {
   tools: {
     allAreas: 'Все области',
     areaChipLabel: 'Область',
-    back: 'Назад к подключениям',
     emptyBody: 'Это приложение не предоставило инструментов.',
     emptyTitle: 'Инструментов пока нет',
     errorBody: 'Не удалось прочитать список инструментов. Повторите попытку.',
@@ -1214,7 +1210,6 @@ export const ar: ConnectionsCopy = {
   tools: {
     allAreas: 'كل المجالات',
     areaChipLabel: 'المجال',
-    back: 'العودة إلى الاتصالات',
     emptyBody: 'لم يشارك هذا التطبيق أي أدوات.',
     emptyTitle: 'لا أدوات بعد',
     errorBody: 'تعذّرت قراءة قائمة الأدوات. أعد المحاولة.',

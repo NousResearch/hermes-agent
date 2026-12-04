@@ -587,6 +587,7 @@ function baseToolsProps(overrides: Partial<ConnectionToolsPageProps> = {}): Conn
     },
     onBack: vi.fn(),
     onDisconnect: vi.fn(),
+    onOpenApp: vi.fn(),
     onReconnect: vi.fn(),
     profile: 'default',
     ...overrides
@@ -676,12 +677,15 @@ describe('ConnectionToolsPage', () => {
     expect(screen.getByRole('switch', { name: 'Turn list_issues off' }).hasAttribute('disabled')).toBe(false)
   })
 
-  it('goes back to the app from the tools page', () => {
+  it('opens the app from the trail, and goes back to Connections from its root', () => {
     const onBack = vi.fn()
-    renderTools({ onBack })
+    const onOpenApp = vi.fn()
+    renderTools({ onBack, onOpenApp })
 
     fireEvent.click(screen.getByRole('button', { name: 'Gmail' }))
+    expect(onOpenApp).toHaveBeenCalledTimes(1)
 
+    fireEvent.click(screen.getByRole('button', { name: 'Connections' }))
     expect(onBack).toHaveBeenCalledTimes(1)
   })
 })

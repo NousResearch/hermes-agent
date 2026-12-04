@@ -1199,8 +1199,11 @@
     padding-block: 1rem var(--portal-page-end-space);
   }
 
-  :root[data-shell='portal'] .conn-page[data-owns-header='true'],
   :root[data-shell='portal'] .conn-tools-page {
+    padding-block-start: calc(var(--titlebar-height) + var(--portal-page-top-breadcrumb));
+  }
+
+  :root[data-shell='portal'] .conn-page[data-owns-header='true'] {
     padding-block-start: calc(var(--titlebar-height) + var(--portal-page-top));
   }
 

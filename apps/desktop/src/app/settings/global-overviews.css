@@ -757,13 +757,8 @@
   line-height: var(--portal-settings-h1-line);
 }
 
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  :is(.portal-page-header-description, [data-slot='page-description']) {
-  color: var(--ui-text-quaternary);
-  font-family: var(--portal-settings-meta-font);
-}
+/* Page descriptions (header or in-content) take the one HADESK-387 type: portal-pages.css sets it
+   for every page, Settings included, so Settings pages need no override here. */
 
 :root[data-shell='portal']
   [data-page-surface]

@@ -37,6 +37,7 @@ import { $settingsScopeProfile } from '@/store/settings-scope'
 import { CLOUD_AGENT_PARAM } from './backup-palette'
 import { AgentList, ConfirmPanel, OrgPicker, Outcome, ProgressSteps } from './backup-transfer-views'
 import { SettingsContent, SettingsSection } from './primitives'
+import { SettingsPageDescription } from './settings-card'
 import { WebappOauthPasteField } from './webapp-oauth-paste-field'
 
 type Copy = BackupTransferTranslations
@@ -357,7 +358,7 @@ export function BackupSettings() {
 
   return (
     <SettingsContent>
-      {transfer && <p className="mb-4 pt-2 text-xs text-muted-foreground">{copy.intro}</p>}
+      {transfer && <SettingsPageDescription>{copy.intro}</SettingsPageDescription>}
       <BackupCard copy={copy} owner={owner} />
       {transfer && <TransferCard copy={copy} hint={hint} owner={owner} />}
     </SettingsContent>

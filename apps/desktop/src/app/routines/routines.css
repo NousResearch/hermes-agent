@@ -22,6 +22,12 @@
   padding-block: var(--portal-page-top) var(--portal-page-end-space);
 }
 
+/* A routine's detail opens with its breadcrumb, which sits inside the page top band: the stage
+   gives that band back so the H1 lands at the same y as the list's (HADESK-387). */
+.routines-stage:has(.routines-detail > .portal-page-header[data-breadcrumb]) {
+  padding-block-start: var(--portal-page-top-breadcrumb);
+}
+
 .routines-detail {
   display: flex;
   min-width: 0;
@@ -59,7 +65,6 @@
   display: flex;
   flex-direction: column;
   gap: 2.1875rem;
-  margin-top: var(--portal-page-header-gap);
 }
 
 .routines-section {

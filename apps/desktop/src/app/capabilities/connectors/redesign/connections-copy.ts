@@ -158,7 +158,6 @@ export interface ConnectionsCopy {
   tools: {
     allAreas: string
     areaChipLabel: string
-    back: string
     emptyBody: string
     emptyTitle: string
     errorBody: string
@@ -400,7 +399,6 @@ export const en: ConnectionsCopy = {
   tools: {
     allAreas: 'All areas',
     areaChipLabel: 'Area',
-    back: 'Back to connections',
     emptyBody: 'This app has not shared any tools.',
     emptyTitle: 'No tools yet',
     errorBody: 'The tool list could not be read. Try again.',

@@ -4397,6 +4397,17 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
   }
 
+  /** The one-line description under each page's H1 (HADESK-387). */
+  pageDescriptions: {
+    library: string
+    agent: string
+    providers: string
+    toolsKeys: string
+    mainModel: string
+    behavior: string
+    projectsDiscovery: string
+  }
+
   errors: {
     genericFailure: string
     boundaryTitle: string

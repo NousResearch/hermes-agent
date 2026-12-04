@@ -202,6 +202,7 @@ export function ConnectionsView({
           key={cardKey(toolsCard)}
           onBack={() => setToolsCardKey(null)}
           onDisconnect={() => disconnectFromTools(toolsCard)}
+          onOpenApp={() => openSheet(toolsCard)}
           onOpenPlugins={onOpenPlugins}
           onReconnect={() => onReconnect(toolsCard)}
           onRemoveLocalServer={() => onRemoveLocalServer(toolsCard)}

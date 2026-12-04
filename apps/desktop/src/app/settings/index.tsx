@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { codiconIcon } from '@/components/ui/codicon'
 import { KbdCombo } from '@/components/ui/kbd'
 import { Tip } from '@/components/ui/tooltip'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
@@ -238,6 +238,31 @@ function SettingsSearchButton() {
 }
 
 
+/** The Settings pages that carry a one-line description under their H1 (HADESK-387). */
+function settingsPageDescription(t: Translations, view: SettingsViewId, subpage: string | undefined) {
+  if (view === 'providers') {
+    return t.pageDescriptions.providers
+  }
+
+  if (view === 'keys') {
+    return t.pageDescriptions.toolsKeys
+  }
+
+  if (view === 'config:model' && subpage === 'main') {
+    return t.pageDescriptions.mainModel
+  }
+
+  if (view === 'config:chat' && subpage === 'behavior') {
+    return t.pageDescriptions.behavior
+  }
+
+  if (view === 'config:workspace' && subpage === 'projects') {
+    return t.pageDescriptions.projectsDiscovery
+  }
+
+  return undefined
+}
+
 export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: SettingsPageProps) {
   const simplified = usePortalShell()
   const scopeProfile = useStore($settingsScopeProfile)
@@ -286,6 +311,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
   if (subpage) {
     subpageSearch.set('page', subpage)
   }
+
+  const pageDescription = settingsPageDescription(t, activeView, subpage)
 
   const openSettingsPage = useCallback(
     (view: SettingsViewId, page?: string) => {
@@ -702,7 +729,9 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
         )}
         <SettingsMain hero={settingsHeroArt(simplified, activeView, billingView, canViewPlans)}>
           <SettingsBreadcrumbContext.Provider value>
-            {headerGroup && <SettingsSubpageHeader child={headerChild} group={headerGroup} />}
+            {headerGroup && (
+              <SettingsSubpageHeader child={headerChild} description={pageDescription} group={headerGroup} />
+            )}
             {needsSubpageRedirect ? (
               <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
             ) : (

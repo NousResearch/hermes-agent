@@ -18,6 +18,7 @@ import { Tip } from '@/components/ui/tooltip'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 
+import { PageBreadcrumb } from '../../../redesign/page-breadcrumb'
 import { StatusLabel } from '../../../redesign/status-label'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { connectorToolRows, memberDisabledTools, memberRevision } from '../data/join'
@@ -54,6 +55,8 @@ export interface ConnectionToolsPageProps {
   hosted: HostedConnectorsView
   onBack: () => void
   onDisconnect: () => void
+  /** Reopens this app's sheet from the trail's app step (HADESK-387). */
+  onOpenApp: () => void
   onOpenPlugins?: (plugin: string) => void
   onReconnect: () => void
   onRemoveLocalServer?: () => void
@@ -107,12 +110,14 @@ export function ConnectionToolsPage({
   hosted,
   onBack,
   onDisconnect,
+  onOpenApp,
   onOpenPlugins,
   onReconnect,
   onRemoveLocalServer,
   profile
 }: ConnectionToolsPageProps) {
   const copy = useConnectionsCopy()
+  const { t } = useI18n()
   const { canEdit, connected, editor, localMode, name, rows, saver, tools } = useConnectionToolsSource(
     card,
     controller,
@@ -151,30 +156,36 @@ export function ConnectionToolsPage({
 
   return (
     <section className="conn-tools-page" data-slot="connection-tools-page">
-      <button className="conn-back-link" onClick={onBack} type="button">
-        <Codicon aria-hidden className="conn-back-glyph" name="arrow-left" size="0.875rem" /> {card.name}
-      </button>
-
-      <header className="conn-tools-header">
-        <div className="conn-tools-title-row">
-          <h1 className="conn-tools-title">{copy.tools.pageTitle(card.name)}</h1>
-          {connected ? <StatusLabel tone="ok">{copy.card.connected}</StatusLabel> : null}
-          {connected ? (
-            <ToolsMenu
-              canReconnect={canReconnectLocal}
-              copy={copy}
-              local={localMode}
-              onDisconnect={onDisconnect}
-              onOpenPlugins={openPlugins}
-              onReconnect={reconnect}
-              onRefresh={refreshTools}
-              onRemove={onRemoveLocalServer}
-              plugin={plugin}
-            />
-          ) : null}
-        </div>
-        <p className="conn-tools-subtitle">{subtitle}</p>
-      </header>
+      <div className="conn-tools-top">
+        <PageBreadcrumb
+          items={[
+            { label: copy.page.title, onClick: onBack },
+            { label: card.name, onClick: onOpenApp },
+            { label: t.connectorsPage.tools.title }
+          ]}
+          label={copy.page.title}
+        />
+        <header className="conn-tools-header">
+          <div className="conn-tools-title-row">
+            <h1 className="conn-tools-title">{copy.tools.pageTitle(card.name)}</h1>
+            {connected ? <StatusLabel tone="ok">{copy.card.connected}</StatusLabel> : null}
+            {connected ? (
+              <ToolsMenu
+                canReconnect={canReconnectLocal}
+                copy={copy}
+                local={localMode}
+                onDisconnect={onDisconnect}
+                onOpenPlugins={openPlugins}
+                onReconnect={reconnect}
+                onRefresh={refreshTools}
+                onRemove={onRemoveLocalServer}
+                plugin={plugin}
+              />
+            ) : null}
+          </div>
+          <p className="conn-tools-subtitle">{subtitle}</p>
+        </header>
+      </div>
 
       {isReadyPhase(phase) ? (
         rows.length === 0 ? (

@@ -177,3 +177,31 @@ it('draws Safety as one page under Advanced, whichever subpage a link names', ()
   expect(classic.groups[0].children).toEqual([approvals, checkpoints])
   expect(classic.headerChild).toBe(checkpoints)
 })
+
+it('keeps Providers and Tools & Keys as top-level pages, with no breadcrumb', () => {
+  const accounts = group('pview:accounts', undefined, true)
+  const tools = group('kview:tools', undefined, true)
+  const providers = group('providers', [accounts], true)
+  const keys = group('keys', [tools], true)
+  const source = [providers, keys, group('config:advanced')]
+
+  const providerPage = settingsNavigationPresentation(source, true, 'providers', 'accounts')
+  expect(providerPage.headerGroup?.label).toBe('providers')
+  expect(providerPage.headerChild).toBeUndefined()
+
+  const keysPage = settingsNavigationPresentation(
+    [group('providers'), group('keys', [tools], true), group('config:advanced')],
+    true,
+    'keys',
+    'tools'
+  )
+  expect(keysPage.headerGroup?.label).toBe('keys')
+  expect(keysPage.headerChild).toBeUndefined()
+
+  // A Settings subpage keeps its trail: Settings › Section › Page.
+  const main = group('config:model:main', undefined, true)
+  const model = group('config:model', [main], true)
+  const subpage = settingsNavigationPresentation([model, group('config:advanced')], true, 'config:model', 'main')
+  expect(subpage.headerGroup?.label).toBe('config:model')
+  expect(subpage.headerChild?.label).toBe('config:model:main')
+})

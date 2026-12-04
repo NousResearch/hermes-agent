@@ -26,6 +26,10 @@
       "tasks": {
         "description": "One entry per subagent; several run in parallel. The user sets the entry limit with delegation.max_concurrent_children. Required when spawning.",
         "items": {
+          "dag": {
+            "description": "Optional '<run>/<node>' handed out by the dag tool (action=ready): binds this child's session to that DAG node, so its write_file/patch calls are confined to the node's write_scope (enforced by tools/dag_scope_guard.py).",
+            "type": "string"
+          },
           "properties": {
             "context": {
               "description": "Background THIS child needs: file paths, error messages, constraints. Each child sees only its own context — repeat shared background in every task that needs it.",

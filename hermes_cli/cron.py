@@ -754,11 +754,28 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
     return issues
 
 
+def _print_read_only_note() -> None:
+    """Informational note when the read-only dispatch boundary is ON for cron runs."""
+    try:
+        from tools.read_only_guard import _approvals_config, _flag_value, _mcp_servers_value
+        cfg = _approvals_config()
+        if _flag_value(cfg.get("cron_read_only")):
+            servers = sorted(_mcp_servers_value(cfg.get("read_only_mcp_servers")))
+            print(color(
+                "  Note: read-only dispatch is ON for cron runs — non-read-only tools are refused "
+                f"at dispatch (allowed MCP servers: {', '.join(servers) or 'none'}). "
+                "Per-job override: `hermes cron create --read-only` / `hermes cron edit <id> --no-read-only`.",
+                Colors.DIM))
+    except Exception:
+        pass
+
+
 def cron_doctor() -> int:
     """Run read-only cron health checks and return a shell-friendly status."""
     from cron.jobs import list_jobs
     jobs = list_jobs(include_disabled=False)
     findings = [(job, issues) for job in jobs if (issues := _cron_doctor_issues_for_job(job))]
+    _print_read_only_note()
     if not findings:
         print(color("✓ Cron doctor found no issues", Colors.GREEN))
         note = f"  Checked {len(jobs)} active job(s)." if jobs else "  No active jobs configured."
@@ -783,6 +800,7 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
                    ("grace_minutes", "grace_minutes"), ("catch_up", "catch_up"),
+                   ("read_only", "read_only"),
                    ("wrap_response", "wrap_response"))
 
 
@@ -799,7 +817,8 @@ _JOB_DETAIL_LINES = (
     ("continuity", "  Continuity: on (each run sees the previous run's output)"),
     ("timezone", "  Timezone: {} (schedule runs on this zone's wall clock)"),
     ("workdir", "  Workdir: {}"),
-    ("interpreter", "  Python: {}"))
+    ("interpreter", "  Python: {}"),
+    ("read_only", "  Read-only: on (runs limited to read-only tools; others refused at dispatch)"))
 
 
 def _print_job_details(job_data: dict[str, Any]) -> None:

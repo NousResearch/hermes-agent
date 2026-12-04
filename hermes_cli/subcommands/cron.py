@@ -128,6 +128,12 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
             "reported and continue where the last run left off (scouts, "
             "monitors, incremental digests). First run is unchanged.")
 
+    cron_create.add_argument("--read-only", dest="read_only", action="store_true", default=None,
+        help="Restrict this job's runs to read-only tools: effect-capable tools "
+            "(write_file, terminal, delegate_task, messaging, non-allowlisted MCP) are "
+            "refused at dispatch. Per-job override of approvals.cron_read_only.")
+    cron_create.add_argument("--no-read-only", dest="read_only", action="store_false", default=None,
+        help="Explicitly disable read-only for this job (default when unset).")
     _flag(cron_create, "--paused", default=False,
         help="Create disabled in one write; resume to schedule, or explicitly run now.")
     cron_create.add_argument("--paused-reason", help="Auditable reason; requires --paused.")
@@ -142,6 +148,13 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
         help="Override target for failure notices (same grammar as --deliver; "
             "'local' suppresses; '' clears the override)")
     cron_edit.add_argument("--repeat", type=int, help="New repeat count")
+    cron_edit.add_argument("--read-only", dest="read_only", action="store_true", default=None,
+        help="Restrict this job's runs to read-only tools: effect-capable tools "
+            "(write_file, terminal, delegate_task, messaging, non-allowlisted MCP) are "
+            "refused at dispatch. Per-job override of approvals.cron_read_only.")
+    cron_edit.add_argument("--no-read-only", dest="read_only", action="store_false", default=None,
+        help="Explicitly disable read-only for this job (default when unset).")
+
     _add_catch_up(cron_edit)
     _add_wrap_response(cron_edit, allow_inherit=True)
     cron_edit.add_argument("--skill", dest="skills", action="append",

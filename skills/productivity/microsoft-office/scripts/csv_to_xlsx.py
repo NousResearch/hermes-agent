@@ -21,10 +21,14 @@ import csv
 import json
 import sys
 from datetime import date, datetime
+from pathlib import Path
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from csv_safe import sanitize_xlsx_cell
 
 MAX_COL_WIDTH = 60
 COL_PADDING = 2
@@ -72,9 +76,9 @@ def main(argv=None):
     ws.title = args.sheet_name
     for i, row in enumerate(rows):
         if args.no_infer or i == 0:
-            ws.append(row)
+            ws.append([sanitize_xlsx_cell(cell) for cell in row])
         else:
-            ws.append([infer(cell) for cell in row])
+            ws.append([sanitize_xlsx_cell(infer(cell)) for cell in row])
 
     if rows and not args.plain:
         header_font = Font(bold=True)

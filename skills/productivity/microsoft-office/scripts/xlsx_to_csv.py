@@ -17,8 +17,12 @@ import csv
 import json
 import sys
 from datetime import date, datetime, time
+from pathlib import Path
 
 from openpyxl import load_workbook
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from csv_safe import sanitize_csv_cell
 
 
 def to_text(value):
@@ -53,7 +57,7 @@ def main(argv=None):
         writer = csv.writer(fh, delimiter=args.delimiter)
         count = 0
         for row in ws.iter_rows(values_only=True):
-            writer.writerow([to_text(v) for v in row])
+            writer.writerow([sanitize_csv_cell(to_text(v)) for v in row])
             count += 1
 
     print(json.dumps({"ok": True, "output": args.output, "sheet": ws.title,

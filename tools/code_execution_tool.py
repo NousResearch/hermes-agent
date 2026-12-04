@@ -719,6 +719,67 @@ def _execute_remote(code: str, task_id: Optional[str], enabled_tools: Optional[l
 # ---- Main entry point ----
 
 
+def _protected_paths_config() -> dict:
+    """Effective config for the protected_paths guard (top-level keys)."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
+    except Exception:
+        logger.exception("protected_paths: config read failed - using defaults")
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _protected_code_error(code: str) -> str | None:
+    """Refuse code that writes into or deletes a protected system path.
+
+    Deterministic deny, evaluated BEFORE the script runs and independent of the
+    approval mode (yolo / mode=off included). Fail-closed: a guard that cannot
+    be evaluated refuses the script.
+    """
+    try:
+        from tools.protected_paths import (
+            block_message, find_protected_in_code, load_protected_config)
+        enabled, patterns = load_protected_config(_protected_paths_config())
+        if not enabled:
+            return None
+        hits = find_protected_in_code(code, patterns)
+    except Exception:
+        logger.exception("protected_paths guard failed - failing closed for this code")
+        return ("BLOCKED: the protected_paths guard could not be evaluated "
+                "(internal error).")
+    if not hits:
+        return None
+    logger.warning("protected_paths rule blocked an execute_code script: %s", hits)
+    return block_message(hits)
+
+
+def _dry_run_code_error(code: str) -> str | None:
+    """F2 dry-run: when dry-run mode is ON, a script with destructive filesystem
+    ops is reported, not executed. Independent of the approval mode; a script
+    carrying the '# hermes-force-run' marker runs for real. Fail-open on
+    internal error unless the env var explicitly enables the mode."""
+    import os as _os
+
+    try:
+        from tools.dry_run import (
+            code_is_forced, dry_run_message, is_destructive_code,
+            load_dry_run_enabled)
+        if not load_dry_run_enabled(_protected_paths_config()):
+            return None
+        if code_is_forced(code) or not is_destructive_code(code):
+            return None
+    except Exception:
+        logger.exception("dry_run guard failed on an execute_code script")
+        env_val = _os.environ.get("HERMES_DRY_RUN_DESTRUCTIVE", "").strip().lower()
+        if env_val in ("1", "true", "yes", "on"):
+            return ("DRY-RUN: the dry_run guard could not be evaluated (internal "
+                    "error); script NOT executed.")
+        return None
+    logger.warning("dry_run: execute_code script NOT executed (destructive op)")
+    return dry_run_message("script", "execute_code payload")
+
+
 def execute_code(
     code: str,
     task_id: Optional[str] = None,
@@ -745,6 +806,15 @@ def execute_code(
     if not code or not code.strip():
         return tool_error("No code provided. execute_code requires a non-empty 'code' "
                           "parameter containing Python source. To run shell commands, use terminal(command=...) instead.")
+    # Protected system paths: a deterministic deny BEFORE the script runs and
+    # independent of the approval mode (yolo / mode=off included).
+    protected_err = _protected_code_error(code)
+    if protected_err:
+        return _error_result(protected_err)
+    # F2 dry-run: in dry-run mode, destructive scripts are reported, not executed.
+    dry_err = _dry_run_code_error(code)
+    if dry_err:
+        return _error_result(dry_err)
     # Gated on PID-file ownership, not the inherited env marker.
     # Hard-block gateway-lifecycle commands, mirroring the terminal_tool guard (#68289): without this,
     # execute_code is a straight bypass — the terminal() path refuses `launchctl bootout ai.hermes.gateway`,

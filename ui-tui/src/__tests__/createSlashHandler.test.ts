@@ -1523,10 +1523,10 @@ interface GatewayOverride {
   gw?: {
     getLogTail?: () => string
     isCanonical?: boolean
-    kill?: (...args: never[]) => unknown
-    request?: (...args: never[]) => unknown
+    kill?: (reason?: string) => void
+    request?: (method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>
   }
-  rpc?: (...args: never[]) => unknown
+  rpc?: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown> | null>
 }
 
 interface CtxOverrides {

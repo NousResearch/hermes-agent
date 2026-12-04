@@ -214,3 +214,21 @@ def test_mcp_picker_minimal_actions_sanitization_and_glob_preservation(tmp_path:
     ) == 0
     assert saved_calls == [("linear", {0})]
     assert ran_actions == [("linear", "disable")]
+
+    # Plugin sign-in passes persist_config=False so it never creates a shadow config.yaml entry.
+    from hermes_cli import mcp_config as _mcp_cfg
+    from hermes_cli.mcp_picker import execute_server_action
+
+    seen_persist: list[bool] = []
+    monkeypatch.setattr(
+        _mcp_cfg,
+        "server_configs_with_sources",
+        lambda _raw: ({"figma": {"url": "https://mcp.figma.com/mcp"}}, {"figma": "figma"}),
+    )
+    monkeypatch.setattr(
+        _mcp_cfg,
+        "_reauth_oauth_server",
+        lambda _name, _cfg, *, flow=None, persist_config=True: (seen_persist.append(persist_config), True)[1],
+    )
+    assert "Authenticated 'figma'" in execute_server_action("figma", "authenticate")
+    assert seen_persist == [False]

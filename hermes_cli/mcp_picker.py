@@ -285,8 +285,11 @@ def _act_disable(server_name: str, on_reload: Callable[[], None] | None) -> str:
 
 def _act_reconnect(server_name: str, on_reload: Callable[[], None] | None) -> str:
     if on_reload is not None:
+        from tools.mcp.runtime import reconnect_mcp_server
+
+        reconnect_mcp_server(server_name)
         on_reload()
-        return f"Reloaded '{server_name}'"
+        return f"Reconnected '{server_name}'"
     from hermes_cli.mcp_config import _get_mcp_servers, probe_or_live_mcp_server, server_configs_with_sources
 
     servers_cfg, _plugins = server_configs_with_sources(_get_mcp_servers())
@@ -302,11 +305,11 @@ def _act_reconnect(server_name: str, on_reload: Callable[[], None] | None) -> st
 def _act_authenticate(server_name: str, on_reload: Callable[[], None] | None) -> str:
     from hermes_cli.mcp_config import _get_mcp_servers, _reauth_oauth_server, server_configs_with_sources
 
-    servers_cfg, _plugins = server_configs_with_sources(_get_mcp_servers())
+    servers_cfg, plugins = server_configs_with_sources(_get_mcp_servers())
     cfg = servers_cfg.get(server_name)
     if not isinstance(cfg, dict):
         raise KeyError(f"Server '{server_name}' not found")
-    if not _reauth_oauth_server(server_name, cfg):
+    if not _reauth_oauth_server(server_name, cfg, persist_config=plugins.get(server_name) is None):
         raise RuntimeError(f"Authentication did not complete for '{server_name}'")
     if on_reload is not None:
         on_reload()

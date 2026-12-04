@@ -1260,7 +1260,13 @@ def _app_published_token(name: str) -> bool:
     return liveness_for(name).kind == "server_json"
 
 
-def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = None) -> bool:
+def _reauth_oauth_server(
+    name: str,
+    server_config: dict,
+    *,
+    flow: str | None = None,
+    persist_config: bool = True,
+) -> bool:
     """Force a fresh OAuth flow for one server. Returns True on success.
 
     Browser login clears cached state and re-probes. Device login replaces state only after
@@ -1357,7 +1363,7 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
             _success(f"Authenticated — {len(tools)} tool(s) available")
         else:
             _success("Authenticated (server reported no tools)")
-        if adopt_oauth and _save_mcp_server(name, server_config):
+        if adopt_oauth and persist_config and _save_mcp_server(name, server_config):
             _success(f"Saved auth: oauth for '{name}' in {display_hermes_home()}/config.yaml")
         return True
     except Exception as exc:
@@ -1372,9 +1378,17 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
 
 def cmd_mcp_login(args):
     """Run an explicit browser or device authorization for an OAuth-based MCP server."""
-    cfg = _lookup_server(args.name, _get_mcp_servers())
+    merged, plugins = server_configs_with_sources(_get_mcp_servers())
+    cfg = merged.get(args.name)
+    if cfg is None:
+        cfg = _lookup_server(args.name, _get_mcp_servers())
     if cfg is not None:
-        _reauth_oauth_server(args.name, cfg, flow=getattr(args, "flow", None))
+        _reauth_oauth_server(
+            args.name,
+            cfg,
+            flow=getattr(args, "flow", None),
+            persist_config=plugins.get(args.name) is None,
+        )
 
 
 def cmd_mcp_reauth(args):

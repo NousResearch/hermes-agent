@@ -630,3 +630,40 @@ def test_registered_tool_schemas_stay_inside_llama_cpp_repetition_limit():
                 if isinstance(val, int) and val >= 2000:
                     offenders.append((name, key, val))
     assert not offenders, offenders
+
+
+def test_strip_nullable_unions_without_hint_drops_preexisting_nullable_in_schema_positions_only():
+    """When keep_nullable_hint=False, pre-existing OpenAPI nullable booleans (injected by earlier
+    Stage 1/2 sanitization) are stripped from schema positions while preserving property names
+    called ``nullable`` and literal instance data inside ``default`` / ``const``."""
+    from tools.schema_sanitizer import strip_nullable_unions
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "pre_stripped": {"type": "string", "nullable": True},
+            "union_field": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+            "nullable": {"type": "boolean", "nullable": False},
+            "cfg": {
+                "type": "object",
+                "default": {"nullable": True},
+                "const": {"nullable": True},
+                "properties": {
+                    "nested": {"type": "string", "nullable": True},
+                },
+            },
+        },
+        "required": ["nullable"],
+    }
+
+    out = strip_nullable_unions(schema, keep_nullable_hint=False)
+    props = out["properties"]
+    assert props["pre_stripped"] == {"type": "string"}
+    assert props["union_field"] == {"type": "integer"}
+    # Parameter named "nullable" stays, while its own schema-position boolean nullable is stripped.
+    assert props["nullable"] == {"type": "boolean"}
+    assert out["required"] == ["nullable"]
+    assert props["cfg"]["default"] == {"nullable": True}
+    assert props["cfg"]["const"] == {"nullable": True}
+    assert props["cfg"]["properties"]["nested"] == {"type": "string"}
+

@@ -202,11 +202,53 @@ def _carry_union_meta(outer: dict, replacement: dict, *, skip_default_on_ref: bo
             replacement[meta_key] = outer[meta_key]
 
 
+_SCHEMA_MAP_KEYS = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
+_SCHEMA_LIST_KEYS = frozenset({"anyOf", "oneOf", "allOf", "prefixItems"})
+_SCHEMA_SINGLE_KEYS = frozenset({
+    "items",
+    "additionalProperties",
+    "unevaluatedProperties",
+    "unevaluatedItems",
+    "contains",
+    "not",
+    "if",
+    "then",
+    "else",
+    "propertyNames",
+})
+
+
+def _strip_openapi_nullable(schema: Any) -> Any:
+    """Recursively remove OpenAPI 3.0 ``nullable`` boolean hints from schema-object positions only.
+
+    Never mutates property names inside ``properties`` / ``$defs`` maps (so a parameter legitimately
+    named ``"nullable"`` is preserved) or instance data inside ``const`` / ``enum`` / ``default`` /
+    ``examples``.
+    """
+    if not isinstance(schema, dict):
+        return schema
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key == "nullable" and isinstance(value, bool):
+            continue
+        if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
+            out[key] = {k: _strip_openapi_nullable(v) for k, v in value.items()}
+        elif key in _SCHEMA_LIST_KEYS and isinstance(value, list):
+            out[key] = [_strip_openapi_nullable(item) for item in value]
+        elif key in _SCHEMA_SINGLE_KEYS and isinstance(value, dict):
+            out[key] = _strip_openapi_nullable(value)
+        else:
+            out[key] = value
+    return out
+
+
 def strip_nullable_unions(schema: Any, *, keep_nullable_hint: bool = True) -> Any:
     """Collapse ``anyOf``/``oneOf`` nullable unions (MCP/Pydantic optional fields) to the single
     non-null branch: Anthropic rejects the null branch and optionality already lives in the parent's
     ``required``. Only when a null branch was dropped AND exactly one non-null branch survives.
-    ``keep_nullable_hint`` sets ``nullable: true`` for runtime ``"null"`` → ``None`` coercion."""
+    ``keep_nullable_hint`` sets ``nullable: true`` for runtime ``"null"`` → ``None`` coercion;
+    when ``False``, also removes pre-existing OpenAPI ``nullable`` boolean hints injected by
+    earlier normalization stages (e.g. ``sanitize_tool_schemas`` or ``_convert_mcp_schema``)."""
     def collapse(stripped: dict) -> Any:
         for key in _UNION_KEYS:
             variants = stripped.get(key)
@@ -220,7 +262,10 @@ def strip_nullable_unions(schema: Any, *, keep_nullable_hint: bool = True) -> An
                 _carry_union_meta(stripped, replacement, skip_default_on_ref=True)
                 return _rewrite(replacement, collapse)  # the survivor may itself be a union
         return stripped
-    return _rewrite(schema, collapse)
+    result = _rewrite(schema, collapse)
+    if not keep_nullable_hint:
+        result = _strip_openapi_nullable(result)
+    return result
 
 
 _CONST_PRIMITIVE_TYPES: dict[type, str] = {

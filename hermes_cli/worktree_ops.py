@@ -26,6 +26,7 @@ from hermes_cli.git_commit_graph import (
     refresh_commit_graph,
     run_bounded_git,
 )
+from hermes_cli.worktree_archive import ARCHIVE_PREFIX, ArchiveError, snapshot_branch
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write
 
@@ -112,9 +113,10 @@ def _cleanup_failed_worktree_add(repo_root: str, wt_path: Path, branch_name: str
         _git_quiet(["worktree", "remove", "--force", str(wt_path)], repo_root, timeout=15)
         if wt_path.exists():
             shutil.rmtree(wt_path, ignore_errors=True)
-        # `remove` needs the dir; `prune` drops the admin entry when it is already gone.
-        _git_quiet(["worktree", "prune"], repo_root, timeout=15,
-                   stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+            # A half-made tree fails `remove`'s validation while its dir exists; with the dir gone
+            # the same command drops this one admin entry. Never a blanket `worktree prune`: it
+            # also drops every tree whose directory is merely absent (an unmounted disk).
+            _git_quiet(["worktree", "remove", "--force", str(wt_path)], repo_root, timeout=15)
         # A ref update runs the repository's reference-transaction hook (core.hooksPath).
         _git_quiet(["branch", "-D", branch_name], repo_root, timeout=15,
                    stdin=subprocess.DEVNULL, env=noninteractive_git_env())
@@ -159,9 +161,6 @@ def _maintain_pack_health(repo_root: str) -> None:
             clear_stale_tmp_packs(git_dir)
             logger.info("git pack sprawl (%d packs) — repacking in background", packs)
             _run_bounded_repack(repo_root)
-            # Repacking can strand now-duplicated admin files; prune on the same pass.
-            _git(["worktree", "prune"], repo_root, timeout=60, check=False,
-                 stdin=subprocess.DEVNULL, env=noninteractive_git_env())
         if claim_commit_graph_refresh(git_dir):
             refresh_commit_graph(repo_root, git_dir)
     except Exception as e:
@@ -1206,13 +1205,51 @@ def _warn_worktree_footprint(repo_root: str) -> None:
         logger.debug("worktree summary failed", exc_info=True)
 
 
-def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None) -> None:
-    """Delete local ``hermes/hermes-*`` and ``pr-*`` branches with no worktree, except *protect*."""
+def _branches_holding_unique_commits(repo_root: str, tips: dict, held_by: list) -> Optional[set]:
+    """The branches of *tips* (``{name: sha}``) whose tip no remote-tracking ref, no worktree
+    archive and none of *held_by* reaches: deleting one drops the only ref to its commits.
+    None = git could not tell, so the caller keeps every branch."""
     try:
-        listing = _git_out(["branch", "--format=%(refname:short)"], repo_root)
+        out = _git_out(["rev-list", *tips.values(), "--not", "--remotes", f"--glob={ARCHIVE_PREFIX}*", *held_by],
+                       repo_root, timeout=60, stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+    except Exception:
+        return None
+    if out is None:
+        return None
+    unreachable = set(out.split())
+    return {name for name, sha in tips.items() if sha in unreachable}
+
+
+def _archive_orphaned_branches(repo_root: str, branches: list) -> set:
+    """Archive each branch tip ahead of its deletion -> the branches whose archive failed (kept)."""
+    kept: set = set()
+    archived = 0
+    for branch in branches:
+        try:
+            snapshot_branch(repo_root, branch, reason="branch without a worktree; commits on no remote")
+            archived += 1
+        except (ArchiveError, OSError, subprocess.SubprocessError) as exc:
+            logger.warning("Keeping branch %s: its commits are on no remote and the archive failed (%s)", branch, exc)
+            kept.add(branch)
+    if archived:
+        logger.warning("Archived %d branch(es) that had no worktree and commits on no remote; restore any with "
+                       "`hermes worktree restore <name>` (`hermes worktree list` shows archives).", archived)
+    return kept
+
+
+def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None) -> None:
+    """Delete local ``hermes/hermes-*`` and ``pr-*`` branches with no worktree, except *protect*.
+
+    "No worktree" also describes a tree whose admin entry was pruned while its directory was
+    away (an unmounted disk), so a branch holding commits found nowhere else is archived first
+    (``refs/hermes/archive/<tree>``, restorable) and kept when that fails.
+    """
+    try:
+        listing = _git_out(["branch", "--format=%(objectname) %(refname:short)"], repo_root)
         if listing is None:
             return
-        all_branches = [b.strip() for b in listing.split("\n") if b.strip()]
+        tips = {name.strip(): sha for sha, _, name in (line.partition(" ") for line in listing.split("\n"))
+                if name.strip()}
     except Exception:
         return
 
@@ -1226,19 +1263,24 @@ def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None) -> N
         return  # can't determine active branches: bail
 
     # Also protect the checked-out branch and main.
+    trunks = {"main"}
     try:
-        current = _git(["branch", "--show-current"], repo_root, timeout=5).stdout.strip()
-        if current:
-            active_branches.add(current)
+        trunks.add(_git(["branch", "--show-current"], repo_root, timeout=5).stdout.strip())
     except Exception:
         pass
-    active_branches.add("main")
+    active_branches |= trunks
 
-    orphaned = [b for b in all_branches if b not in active_branches and b not in (protect or ())
+    orphaned = [b for b in tips if b not in active_branches and b not in (protect or ())
                 and (b.startswith("hermes/hermes-") or b.startswith("pr-"))]
 
     if not orphaned:
         return
+    unique = _branches_holding_unique_commits(repo_root, {b: tips[b] for b in orphaned},
+                                              [f"refs/heads/{b}" for b in sorted(trunks & tips.keys())])
+    if unique is None:
+        return  # pushed and unpushed cannot be told apart: delete nothing
+    kept = _archive_orphaned_branches(repo_root, sorted(unique))
+    orphaned = [b for b in orphaned if b not in kept]
     for i in range(0, len(orphaned), 50):
         _git_quiet(["branch", "-D"] + orphaned[i:i + 50], repo_root, timeout=30,
                    log="Failed to prune orphaned branches",

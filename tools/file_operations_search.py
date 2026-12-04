@@ -1427,24 +1427,28 @@ class SearchMixin:
 
     def _window_long_matches(self, result: SearchResult, pattern: str, rg_executable: str) -> None:
         """A long matched line previewed its first 500 characters, which in a minified bundle or a
-        JSON dump rarely include the match. Re-read just those lines in one fenced shell call and
-        let rg itself cut the window around the first match (``-o`` over ``.{0,N}(?:pattern).{0,N}``),
-        so the pattern is only ever evaluated by rg and a multi-MB line still never crosses the
-        transport whole. Rows whose window does not come back keep their head preview."""
+        JSON dump rarely include the match. Re-read just those lines in one fenced shell call: rg
+        (``-o -b``, the caller's pattern unchanged) reports the first match's byte offset and the
+        shell cuts the bytes around it, so the pattern is only ever evaluated by rg and a multi-MB
+        line never crosses the transport whole. Rows whose window does not come back keep their
+        head preview."""
         long_rows = [m for m in result.matches if len(m.content) >= _PREVIEW_CHARS][:_MATCH_WINDOW_ROWS]
         if not long_rows:
             return
-        half = (_PREVIEW_CHARS - 6) // 2
-        window = self._escape_shell_arg(f".{{0,{half}}}(?:{pattern}).{{0,{half}}}", translate_path=False)
-        rg = self._quote_executable(rg_executable)
-        reads = [f"sed -n '{m.line_number}{{p;q;}}' -- {self._escape_shell_arg(m.path)} 2>/dev/null"
-                 f" | {rg} -o -b --max-columns 0 -e {window} 2>/dev/null | head -c 4000 | head -n 1"
-                 for m in long_rows]
+        room, rg = _PREVIEW_CHARS - 6, self._quote_executable(rg_executable)
+        pat = self._escape_shell_arg(pattern, translate_path=False)
+        reads = []
+        for m in long_rows:
+            line = f"sed -n '{m.line_number}{{p;q;}}' -- {self._escape_shell_arg(m.path)} 2>/dev/null"
+            reads.append(
+                f"o=$({line} | {rg} -o -b -e {pat} 2>/dev/null | head -c 64 | head -n 1 | cut -d: -f1); "
+                f"case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {room // 2} ? o - {room // 2} : 0)); "
+                f"echo \"$s\"; {line} | tail -c +$((s + 1)) | head -c {room};; esac")
         segments, _, _ = self._fenced_read(*reads)
         for m, out in zip(long_rows, segments or ()):
-            offset, sep, text = out.strip("\r\n").partition(":")  # ``-b``: the window's byte offset
-            if sep and offset.isdigit() and text:  # the window starts <= `half` chars before the match
-                m.content = ("..." if offset != "0" else "") + text[:_PREVIEW_CHARS - 6] + "..."
+            start, sep, text = out.strip("\r\n").partition("\n")  # first line: the window's byte offset
+            if sep and start.isdigit() and text.strip():
+                m.content = ("..." if start != "0" else "") + text.rstrip("\r\n") + "..."
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:

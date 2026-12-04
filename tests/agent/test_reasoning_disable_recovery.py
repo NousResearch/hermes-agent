@@ -121,6 +121,7 @@ class _WireAgent(_Agent):
         # ``_Agent.__getattr__`` fabricates callables for unknown names; wire flags must read False.
         self._ephemeral_reasoning_off = False
         self._reasoning_effort_rejected = False
+        self._reasoning_effort_levels = ()
         self._fast_until = 0.0
         self.service_tier = None
 
@@ -170,3 +171,24 @@ def test_rejected_reasoning_level_retries_without_the_effort():
     _recover(agent, _REVERSED_400)
     assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "high"}
     assert any("rejects disabling reasoning" in n for n in agent.notices)
+
+
+# #164122: llama-server checks the level against the model's chat template and lists the ones it
+# accepts. The retry (and every later request on the route) takes the nearest listed level, never
+# a stronger one, instead of dropping reasoning to the template default.
+_LLAMACPP_TEMPLATE_400 = (
+    "Error code: 400 - {'error': {'code': 400, 'message': 'reasoning_effort \"medium\" is not supported "
+    "by the chat template, supported levels: low, high, xhigh', 'type': 'invalid_request_error'}}"
+)
+
+
+def test_rejection_listing_levels_retries_at_the_nearest_listed_level():
+    agent = _WireAgent({"enabled": True, "effort": "medium"})
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "medium"}  # the request that 400ed
+    _recover(agent, _LLAMACPP_TEMPLATE_400)
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "low"}
+    assert any("using low (it accepts low, high, xhigh)" in n for n in agent.notices)
+    agent.reasoning_config = {"enabled": True, "effort": "max"}  # a later /reasoning pick on the same route
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "xhigh"}
+    agent.reasoning_config = {"enabled": False, "effort": "none"}  # a disable passes through untouched
+    assert _wire_reasoning_config(agent) == {"enabled": False, "effort": "none"}

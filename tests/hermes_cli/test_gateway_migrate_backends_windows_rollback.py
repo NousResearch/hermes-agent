@@ -172,3 +172,18 @@ def test_a_task_end_refused_in_another_language_is_judged_by_the_process(monkeyp
             gw.stop_backend(host, rec)
     else:
         gw.stop_backend(host, rec)  # gone already: nothing to end
+
+
+def test_another_installations_startup_entry_beside_the_task_is_never_named_for_a_move(tmp_path, monkeypatch):
+    """An entry with the same arguments whose ``hermes.exe`` is another installation's is not this backend's
+    to move: the steps must never tell the user to move it into this home's folder."""
+    monkeypatch.setattr(gw, "_on_path", lambda name: r"C:\B\hermes.exe")
+    (tmp_path / "other.cmd").write_text(r"C:\B\hermes.exe " + _ARGS)
+    monkeypatch.setattr(gw, "startup_dirs", lambda: [tmp_path])
+    monkeypatch.setattr(gw, "_schedule_service_pid", lambda: None)
+    monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "<xml/>")
+    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv: [("Hermes Dashboard", True)])
+    sup, unit, path = gw.supervisor(42, list(_BACKEND))
+    assert (sup, unit, path) == ("scheduled-task", "Hermes Dashboard", None)
+    item = BackendItem(supervisor=sup, running=True, argv=list(_BACKEND), unit=unit, unit_path=path)
+    assert not any("other.cmd" in step for step in gw.manual_steps("0.0.0.0", 9119, item, home=r"C:\h"))

@@ -136,6 +136,53 @@ def _clip_to_context_budget(text: str) -> str:
     return f"{text[:keep]}\n\n[... {omitted} chars omitted ...]\n\n{text[-keep:]}"
 
 
+# The three seams written by cron.scheduler._run_no_agent_job: success divider,
+# failure status followed by output, or a silent status alone at EOF. Exclude
+# the same line breaks as the fallback's splitlines() sees in job titles.
+_SCRIPT_RUN_HEADER_RE = re.compile(
+    r"\A# Cron Job: [^\x0a-\x0d\x1c-\x1e\x85\u2028\u2029]+\n\n"
+    r"\*\*Job ID:\*\* (?P<job_id>[0-9a-f]+)\n"
+    r"\*\*Run Time:\*\* [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\n"
+    r"\*\*Mode:\*\* no_agent \(script\)\n"
+    r"(?:(?:\n---\n|\*\*Status:\*\* script failed\n)\n"
+    r"|(?P<silent>\*\*Status:\*\* silent \((?:wakeAgent=false|empty output)\)\n)\Z)"
+)
+
+
+def _script_archive_is_silent(archive: str, source_job_id: str) -> bool | None:
+    """Read a script's audit status, or return None if the archive is unclassified."""
+    header = _SCRIPT_RUN_HEADER_RE.match(archive)
+    if header is None or header["job_id"] != source_job_id:
+        return None
+    # A multiline title can quote a complete script header. The actual run
+    # metadata (or the metadata-less config refusal) still follows the title.
+    # Don't guess which is real, even if the second Job ID differs from ours.
+    after_id = header.end("job_id")
+    if (archive.find("\n\n**Job ID:** ", after_id) != -1
+            or archive.find("\n\nError: ", after_id) != -1):
+        return None
+    return header["silent"] is not None
+
+
+def _context_archive_answer(archive: str, source_job_id: str) -> str | None:
+    """Select reusable context without treating script stdout as agent markup."""
+    script_silent = _script_archive_is_silent(archive, source_job_id)
+    if script_silent is not None:
+        return None if script_silent else archive.strip()
+
+    # Only the run header describes suppression; script/agent payloads can
+    # quote these markers. Keep error documents useful for recovery context.
+    header = archive.split("\n---\n", 1)[0].split("\n## Prompt", 1)[0]
+    silent_audit = archive.startswith("# Cron Job:") and any(
+        line.startswith(("**Status:** no_change", "**Status:** silent",
+                         "Script gate returned `wakeAgent=false`"))
+        for line in header.splitlines()
+    )
+    if not archive.strip() or silent_audit:
+        return None
+    return _archive_answer(archive)
+
+
 def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
     """Prepend the latest output of each ``context_from`` job; returns ``(prompt, injected)``."""
     context_from = job.get("context_from")
@@ -167,17 +214,7 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
             latest_output = ""
             for output_file in output_files:
                 candidate = output_file.read_text(encoding="utf-8-sig")
-                # Only the run header describes suppression; script/agent payloads can
-                # quote these markers. Keep error documents useful for recovery context.
-                header = candidate.split("\n---\n", 1)[0].split("\n## Prompt", 1)[0]
-                silent_audit = candidate.startswith("# Cron Job:") and any(
-                    line.startswith(("**Status:** no_change", "**Status:** silent",
-                                     "Script gate returned `wakeAgent=false`"))
-                    for line in header.splitlines()
-                )
-                if not candidate.strip() or silent_audit:
-                    continue
-                answer = _archive_answer(candidate)
+                answer = _context_archive_answer(candidate, source_job_id)
                 if answer is None:
                     continue  # [SILENT]/blank response — try an older archive
                 latest_output = answer

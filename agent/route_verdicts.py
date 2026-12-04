@@ -17,7 +17,7 @@ from typing import Any
 
 ROUTE_REJECTION_FIELDS = (
     "_reasoning_disable_rejected", "_reasoning_floor_required", "_reasoning_effort_rejected",
-    "_stream_options_unsupported",
+    "_reasoning_effort_levels", "_stream_options_unsupported",
 )
 # Everything ``reset_route_verdicts`` touches, for code that saves and restores a route's verdicts.
 ROUTE_VERDICT_FIELDS = (

@@ -410,6 +410,30 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
       }
     }
 
+    // Every page on the shared page column has one text edge, whether its stage scrolls itself
+    // (Routines, Library), hands its paddings to a scroller that reserves both scrollbar gutters
+    // (Agents, the agent page) or reaches the column through --page-content-max-width (Market,
+    // Connections).
+    const sharedColumn = ['agents', 'agent-overview', 'connections-apps', 'connections-messaging', 'library', 'market']
+    const anchors = results.filter(m => m.page === 'routines')
+    let compared = 0
+
+    for (const anchor of anchors) {
+      const peers = results.filter(
+        r => sharedColumn.includes(r.page) && r.mode === anchor.mode && r.width === anchor.width
+      )
+
+      for (const m of peers) {
+        const at = `${m.page} ${m.mode}@${m.width} text edge ${JSON.stringify(m.textEdge)} vs routines ${JSON.stringify(anchor.textEdge)}`
+
+        expect(Math.abs((m.textEdge?.left ?? -999) - (anchor.textEdge?.left ?? 999)), at).toBeLessThanOrEqual(1)
+        expect(Math.abs((m.textEdge?.right ?? -999) - (anchor.textEdge?.right ?? 999)), at).toBeLessThanOrEqual(1)
+        compared += 1
+      }
+    }
+
+    expect(compared, 'every shared-column page was compared at every width').toBe(anchors.length * sharedColumn.length)
+
     // A table wider than its card in a medium window (the 36rem Library table at 660px) scrolls
     // inside the card instead of being cut off at the card's rounded edge.
     await page.setViewportSize({ height: 900, width: 660 })

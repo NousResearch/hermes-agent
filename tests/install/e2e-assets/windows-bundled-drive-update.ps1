@@ -120,6 +120,7 @@ while ((Get-Date) -lt $deadline -and -not $clicked) {
     $win = Find-AppWindow -Pids $pids
     if ($win) {
         $hit = Find-InvokableButton -Root $win -Patterns @(
+            '^Restart to update',     # en: pre-staged packaged update ready for instant restart
             '^Update now',            # en: the packaged overlay's primary action
             'Update Hermes',          # en settings: About surface
             '^Update$'

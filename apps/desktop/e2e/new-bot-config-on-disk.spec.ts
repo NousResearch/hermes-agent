@@ -29,8 +29,6 @@ test.beforeAll(async () => {
   fixture = await setupMockBackend()
   await waitForAppReady(fixture, 120_000)
 })
-
-// eslint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
   if (!fixture) {
     return

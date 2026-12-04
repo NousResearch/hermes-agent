@@ -37,7 +37,9 @@ import {
 } from '@/store/connections'
 import { managedUpdatesSupported } from '@/store/managed-updates'
 import { notify, notifyError, readableError } from '@/store/notifications'
+import { requestRoute } from '@/store/recovery-requests'
 import { usePortalShell } from '@/store/shell-variant'
+import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
 import { cloudTeamChanged, reconnectMovedCloudAgent } from './cloud-team-change'
 import { ConnectionsRegistrySection } from './connections-registry'
@@ -46,11 +48,12 @@ import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
 import { KeychainEncryptionSetting, useKeychainEncryption } from './keychain-encryption-setting'
 import { ManagedUpdatesSection } from './managed-updates-section'
 import { EmptyState, ListRow, Pill, SettingsContent, SettingsSkeleton } from './primitives'
-import { SettingsCard, SettingsPageDescription } from './settings-card'
+import { SettingsCard, SettingsLinkRow, SettingsOverview, SettingsPageDescription } from './settings-card'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 import { useSettingsPagesCopy } from './settings-pages-copy'
 import { enrichSelectedSshHost, selectSshHost } from './ssh-host-selection'
 import { useSettingDeepLink } from './use-setting-deep-link'
+import { useWebAccessAvailable } from './web-access-settings'
 import { WebappGatewaySettings } from './webapp-gateway-settings'
 
 type Mode = GatewayMode
@@ -136,7 +139,9 @@ export function GatewaySettings({ embedded = false, subpage }: GatewaySettingsPr
   if (!embedded && subpage === 'devices') {
     return (
       <SettingsContent>
-        <ConnectionsRegistrySection />
+        <SettingsOverview>
+          <ConnectionsRegistrySection />
+        </SettingsOverview>
       </SettingsContent>
     )
   }
@@ -207,6 +212,77 @@ function GatewayManagedUpdates() {
         />
       )}
     </SettingsContent>
+  )
+}
+
+interface GatewayConnectionActionsProps {
+  embedded: boolean
+  envOverride: boolean
+  mode: Mode
+  onSave: (apply: boolean) => void
+  onTestRemote: () => void
+  onTestSsh: () => void
+  redesign: boolean
+  remoteCanTest: boolean
+  remoteTesting: boolean
+  saving: boolean
+  sshHost: string
+  testing: boolean
+}
+
+/** Test/Save under the connection form. Cloud connects from the agent picker, so it has none. */
+function GatewayConnectionActions({
+  embedded,
+  envOverride,
+  mode,
+  onSave,
+  onTestRemote,
+  onTestSsh,
+  redesign,
+  remoteCanTest,
+  remoteTesting,
+  saving,
+  sshHost,
+  testing
+}: GatewayConnectionActionsProps) {
+  const { t } = useI18n()
+  const g = t.settings.gateway
+
+  return (
+    <div className={cn('flex flex-wrap items-center justify-end gap-4', !redesign && 'mt-6')}>
+      {mode === 'remote' ? (
+        <Button
+          className="mr-auto"
+          disabled={envOverride || saving || remoteTesting || !remoteCanTest}
+          onClick={onTestRemote}
+          size="sm"
+          variant="text"
+        >
+          {remoteTesting ? <Loader2 className="animate-spin" /> : null}
+          {g.testRemote}
+        </Button>
+      ) : mode === 'ssh' ? (
+        <Button
+          className="mr-auto"
+          disabled={testing || !sshHost.trim()}
+          onClick={onTestSsh}
+          size="sm"
+          variant="text"
+        >
+          {testing ? <Loader2 className="animate-spin" /> : null}
+          {g.sshTestConnection}
+        </Button>
+      ) : null}
+      {embedded ? null : (
+        <Button disabled={envOverride || saving} onClick={() => onSave(false)} size="sm" variant="textStrong">
+          {g.saveForRestart}
+        </Button>
+      )}
+      <Button disabled={envOverride || saving} onClick={() => onSave(true)} size="sm">
+        {saving ? <Loader2 className="animate-spin" /> : null}
+        {g.saveAndReconnect}
+      </Button>
+    </div>
   )
 }
 
@@ -441,7 +517,7 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
     return () => void (cancelled = true)
   }, [state.mode])
 
-  // eslint-disable-next-line no-restricted-syntax -- monotonic request-sequence counters, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- monotonic request-sequence counters, not an atom mirror
   useEffect(() => {
     contextSeq.current += 1
     sshTestSeq.current += 1
@@ -762,6 +838,8 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
 
     try {
       await desktop.cloud.logout()
+      // Signing out of the portal invalidates every cached sidebar page.
+      clearAllSidebarSnapshots()
 
       if (seq !== signingSeq.current) {
         return
@@ -1005,17 +1083,18 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
         </div>
       )}
 
-      {state.envOverride ? (
-        <div className="mb-5 flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-[length:var(--conversation-caption-font-size)] text-destructive">
-          <AlertCircle className="mt-0.5 size-4 shrink-0" />
-          <div>
-            <div className="font-medium">{g.envOverrideTitle}</div>
-            <div className="mt-1 leading-5">{g.envOverrideDesc}</div>
+      <SettingsOverview>
+        {state.envOverride ? (
+          <div className={cn('flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-[length:var(--conversation-caption-font-size)] text-destructive', !redesign && 'mb-5')}>
+            <AlertCircle className="mt-0.5 size-4 shrink-0" />
+            <div>
+              <div className="font-medium">{g.envOverrideTitle}</div>
+              <div className="mt-1 leading-5">{g.envOverrideDesc}</div>
+            </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
 
-      <GatewayModeSection
+        <GatewayModeSection
         disabled={state.envOverride}
         mode={state.mode}
         onSelect={mode => setState(current => ({ ...current, mode }))}
@@ -1024,8 +1103,8 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
       {/* Hermes Cloud panel: one portal sign-in, then a discovered-agent picker
           whose selection drives the silent per-agent cascade + a cloud
           connection. Replaces the URL/token form while in cloud mode. */}
-      {state.mode === 'cloud' && !state.envOverride ? (
-        <div className="mt-5 grid gap-1">
+        {state.mode === 'cloud' && !state.envOverride ? (
+          <SettingsCard classicClassName="mt-5 grid gap-1" className="portal-connection-panel">
           {savedCloudConnections.length > 0 ? (
             <div className="mb-4 grid gap-1">
               <div className="text-[length:var(--conversation-caption-font-size)] font-medium text-(--ui-text-secondary)">
@@ -1201,8 +1280,8 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
               </div>
             )
           ) : null}
-        </div>
-      ) : null}
+          </SettingsCard>
+        ) : null}
 
       {/* An env-pinned remote (HERMES_DESKTOP_REMOTE_URL) still renders this
           block: the override pins the URL/mode, but the browser SESSION is not
@@ -1211,20 +1290,20 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
           no sign-in anywhere in Settings, and the boot-recovery card routes
           every remote failure here, so "Use local gateway" became the only way
           back in (#114856). The URL input and Save/Test stay env-gated. */}
-      {state.mode === 'remote' ? (
-        <div className="mt-5">
-          <RemoteSetupFields disabled={saving} setup={remote} urlDisabled={state.envOverride} />
-          {remote.credentials.authMode === 'token' && state.remoteTokenPlainText ? (
-            <div className="mt-2 text-sm text-destructive">
-              <div className="font-medium">{g.plainTextStoredTitle}</div>
-              <div>{g.plainTextStoredDesc}</div>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+        {state.mode === 'remote' ? (
+          <SettingsCard classicClassName="mt-5" className="portal-connection-panel">
+            <RemoteSetupFields disabled={saving} setup={remote} urlDisabled={state.envOverride} />
+            {remote.credentials.authMode === 'token' && state.remoteTokenPlainText ? (
+              <div className="mt-2 text-sm text-destructive">
+                <div className="font-medium">{g.plainTextStoredTitle}</div>
+                <div>{g.plainTextStoredDesc}</div>
+              </div>
+            ) : null}
+          </SettingsCard>
+        ) : null}
 
-      {state.mode === 'ssh' && !state.envOverride ? (
-        <div className="mt-5 grid gap-1">
+        {state.mode === 'ssh' && !state.envOverride ? (
+          <SettingsCard classicClassName="mt-5 grid gap-1" className="portal-connection-panel">
           {sshHostSuggestions.length > 0 && !sshCustomHost ? (
             <ListRow
               action={
@@ -1330,57 +1409,33 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
             description={g.sshHermesPathDesc}
             title={g.sshHermesPathTitle}
           />
-        </div>
-      ) : null}
+          </SettingsCard>
+        ) : null}
 
-      {lastTest ? <div className="mt-4 text-xs text-primary">{lastTest}</div> : null}
+        {lastTest ? <div className={cn('text-xs text-primary', !redesign && 'mt-4')}>{lastTest}</div> : null}
 
       {/* Test/Save apply to local + remote. Cloud connects via the agent picker
           above (which applies a cloud connection on select), so its only
           bottom-row action would be redundant — hidden in cloud mode. */}
-      {state.mode !== 'cloud' ? (
-        <div className="mt-6 flex flex-wrap items-center justify-end gap-4">
-          {state.mode === 'remote' ? (
-            <Button
-              className="mr-auto"
-              disabled={state.envOverride || saving || remote.testing || !remote.canTest}
-              onClick={() => void remote.test()}
-              size="sm"
-              variant="text"
-            >
-              {remote.testing ? <Loader2 className="animate-spin" /> : null}
-              {g.testRemote}
-            </Button>
-          ) : state.mode === 'ssh' ? (
-            <Button
-              className="mr-auto"
-              disabled={testing || !state.sshHost.trim()}
-              onClick={() => void testSsh()}
-              size="sm"
-              variant="text"
-            >
-              {testing ? <Loader2 className="animate-spin" /> : null}
-              {g.sshTestConnection}
-            </Button>
-          ) : null}
-          {embedded ? null : (
-            <Button
-              disabled={state.envOverride || saving}
-              onClick={() => void save(false)}
-              size="sm"
-              variant="textStrong"
-            >
-              {g.saveForRestart}
-            </Button>
-          )}
-          <Button disabled={state.envOverride || saving} onClick={() => void save(true)} size="sm">
-            {saving ? <Loader2 className="animate-spin" /> : null}
-            {g.saveAndReconnect}
-          </Button>
-        </div>
-      ) : null}
+        {state.mode !== 'cloud' ? (
+          <GatewayConnectionActions
+            embedded={embedded}
+            envOverride={state.envOverride}
+            mode={state.mode}
+            onSave={apply => void save(apply)}
+            onTestRemote={() => void remote.test()}
+            onTestSsh={() => void testSsh()}
+            redesign={redesign}
+            remoteCanTest={remote.canTest}
+            remoteTesting={remote.testing}
+            saving={saving}
+            sshHost={state.sshHost}
+            testing={testing}
+          />
+        ) : null}
 
-      {embedded ? null : <GatewayPageTail keychain={keychainEncryption} standalone={standalone} />}
+        {embedded ? null : <GatewayPageTail keychain={keychainEncryption} standalone={standalone} />}
+      </SettingsOverview>
 
       {/* Plain-text token opt-in: gated when secure storage is unavailable and a
           new token would be persisted. Confirm resumes the remembered save/apply. */}
@@ -1434,15 +1489,17 @@ interface GatewayPageTailProps {
 
 /** Below the connection form: diagnostics, then the saved-connections registry and managed updates. */
 function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
+  const { t } = useI18n()
   const redesign = usePortalShell()
+  const webAccessAvailable = useWebAccessAvailable()
 
   return redesign ? (
     standalone ? (
-      <SettingsCard className="mt-9">
+      <SettingsCard>
         <GatewayDiagnosticsRows keychain={keychain} />
       </SettingsCard>
     ) : (
-      <div className="mt-9">
+      <>
         {/* Redesign (856:5142): keychain, diagnostics and managed SSH updates sit under the saved
           connections' Advanced disclosure. */}
         <ConnectionsRegistrySection
@@ -1456,7 +1513,17 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
           }
           advancedCount={2}
         />
-      </div>
+        {/* The hidden rail drops its Web access destination; this keeps the pane one click away. */}
+        {webAccessAvailable && (
+          <SettingsCard>
+            <SettingsLinkRow
+              description={t.settings.gateway.webAccess.intro}
+              onClick={() => requestRoute('/settings?tab=web-access')}
+              title={t.settings.gateway.webAccess.title}
+            />
+          </SettingsCard>
+        )}
+      </>
     )
   ) : (
     <>

@@ -19,7 +19,7 @@ import { PluginSettingsPane, usePluginSettingsRoute } from '../settings/plugin-s
 import { SettingsBreadcrumbContext } from '../settings/primitives'
 import { SettingsOwnerContext } from '../settings/profile-scope'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from '../settings/providers-settings'
-import { SettingsDisclosure } from '../settings/settings-card'
+import { SettingsDisclosure, SettingsOverview } from '../settings/settings-card'
 import type { SettingsPageProps } from '../settings/types'
 import { VaultSettings } from '../settings/vault-settings'
 
@@ -363,6 +363,7 @@ function AgentProviderSettings({
 
   const providers = (view: ProviderView) => (
     <ProvidersSettings
+      embedded
       onClose={onClose}
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}
@@ -376,7 +377,7 @@ function AgentProviderSettings({
   }
 
   return (
-    <>
+    <SettingsOverview>
       {PROVIDER_SECTIONS.map(view => (
         <section className="agent-settings-group" id={`agent-providers-${view}`} key={view}>
           <h3>{titles[view]}</h3>
@@ -393,7 +394,7 @@ function AgentProviderSettings({
       {requested === 'local' && (
         <Button onClick={() => onViewChange('local')}>{t.settings.nav.providerLocalModels}</Button>
       )}
-    </>
+    </SettingsOverview>
   )
 }
 

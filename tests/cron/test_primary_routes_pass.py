@@ -48,7 +48,8 @@ def _counting(monkeypatch):
 
     reads, resolves = [], []
     real_routes, real_get_dir = preflight._primary_routes, profiles.get_profile_dir
-    monkeypatch.setattr(preflight, "_primary_routes", lambda home: reads.append(home) or real_routes(home))
+    monkeypatch.setattr(preflight, "_primary_routes",
+                        lambda home, **kw: reads.append(home) or real_routes(home, **kw))
     # Imported at call time by the lookup, so the module attribute is the seam.
     monkeypatch.setattr(profiles, "get_profile_dir", lambda name: resolves.append(name) or real_get_dir(name))
     return reads, resolves
@@ -122,7 +123,7 @@ def test_racing_first_reads_keep_the_first_published_table(root, monkeypatch):
     fixture_rows = preflight._primary_routes(root)
     early, late = list(fixture_rows), list(fixture_rows)
 
-    def read(_home):
+    def read(_home, **_kw):
         if not started.is_set():
             started.set()
             assert release.wait(10)
@@ -188,6 +189,178 @@ def test_racing_directory_resolutions_keep_published_result(root, monkeypatch, s
             release.set()
         assert worker.result(timeout=10) == ["sat-a-0", "sat-a-1"]
         assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+
+
+def test_unreadable_managed_layer_is_not_shared_across_the_pass(root, tmp_path, monkeypatch):
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    (managed / "config.yaml").write_text("gateway: [unclosed\n", encoding="utf-8")
+    sat = root / "profiles" / "sat-a"
+    with preflight.primary_routes_pass():
+        assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+        (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
+            {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
+            encoding="utf-8")
+        assert _routes_for(sat) == ["managed-a"]
+
+
+def test_managed_failure_during_the_read_is_not_shared(root, tmp_path, monkeypatch):
+    # The managed file is healthy before and after, but the read that applies the overlay fails.
+    from gateway import config_loader
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
+        {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
+        encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    real_layers, real_load = config_loader.read_yaml_layers, managed_scope.load_managed_config
+    state = {"inside": False, "failures": 1}
+
+    def layers(home, **kw):
+        state["inside"] = True
+        try:
+            return real_layers(home, **kw)
+        finally:
+            state["inside"] = False
+
+    def load(*, strict=False):
+        if state["inside"] and state["failures"]:
+            state["failures"] -= 1
+            if strict:
+                raise OSError("managed config.yaml briefly unreadable")
+            return {}
+        return real_load(strict=strict)
+
+    monkeypatch.setattr(config_loader, "read_yaml_layers", layers)
+    monkeypatch.setattr(managed_scope, "load_managed_config", load)
+    with preflight.primary_routes_pass():
+        _routes_for(root / "profiles" / "sat-a")
+        assert _routes_for(root / "profiles" / "sat-a") == ["managed-a"]
+
+
+def test_failed_strict_read_adopts_a_table_published_meanwhile(root, monkeypatch):
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started, release = Event(), Event()
+    published = list(preflight._primary_routes(root))
+
+    def read(_home, *, strict_managed=False):
+        if not strict_managed:
+            return []  # the fail-open retry: a table without the managed layer
+        if not started.is_set():
+            started.set()
+            assert release.wait(10)
+            raise OSError("managed config.yaml briefly unreadable")
+        return published
+
+    monkeypatch.setattr(preflight, "_primary_routes", read)
+    with preflight.primary_routes_pass(), ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(contextvars.copy_context().run, _routes_for, root / "profiles" / "sat-a")
+        try:
+            assert started.wait(10)
+            assert _routes_for(root / "profiles" / "sat-b") == ["sat-b-0", "sat-b-1"]
+        finally:
+            release.set()
+        assert worker.result(timeout=10) == ["sat-a-0", "sat-a-1"]
+
+
+def test_failed_fallback_adopts_a_table_published_meanwhile(root, monkeypatch):
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started, release = Event(), Event()
+    published = list(preflight._primary_routes(root))
+
+    def read(_home, *, strict_managed=False):
+        if not started.is_set():
+            if strict_managed:
+                raise OSError("managed config.yaml briefly unreadable")
+            started.set()  # the fail-open retry, racing another lookup's publication
+            assert release.wait(10)
+            raise OSError("config.yaml briefly unreadable")
+        return published
+
+    monkeypatch.setattr(preflight, "_primary_routes", read)
+    with preflight.primary_routes_pass(), ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(contextvars.copy_context().run, _routes_for, root / "profiles" / "sat-a")
+        try:
+            assert started.wait(10)
+            assert _routes_for(root / "profiles" / "sat-b") == ["sat-b-0", "sat-b-1"]
+        finally:
+            release.set()
+        assert worker.result(timeout=10) == ["sat-a-0", "sat-a-1"]
+
+
+@pytest.mark.parametrize("text", ["- gateway\n", "[]\n", "false\n", "0\n"])
+def test_non_mapping_managed_layer_is_not_shared_across_the_pass(root, tmp_path, monkeypatch, text):
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    (managed / "config.yaml").write_text(text, encoding="utf-8")
+    assert managed_scope.load_managed_config() == {}
+    with pytest.raises(ValueError):
+        managed_scope.load_managed_config(strict=True)
+    sat = root / "profiles" / "sat-a"
+    with preflight.primary_routes_pass():
+        assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+        (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
+            {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
+            encoding="utf-8")
+        assert _routes_for(sat) == ["managed-a"]
+
+
+def test_unreadable_managed_dir_is_not_shared_across_the_pass(root, tmp_path, monkeypatch):
+    # Path.is_dir() answers False when the stat fails; that must not read as "no managed scope".
+    from pathlib import Path
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
+        {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
+        encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    broken = {"on": True}
+    real_dir, real_stat = managed_scope.get_managed_dir, Path.stat
+
+    def stat(self, *a, **kw):
+        if broken["on"] and self == managed:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_stat(self, *a, **kw)
+
+    monkeypatch.setattr(managed_scope, "get_managed_dir", lambda: None if broken["on"] else real_dir())
+    monkeypatch.setattr(Path, "stat", stat)
+    with pytest.raises(PermissionError):
+        managed_scope.load_managed_config(strict=True)
+    assert managed_scope.load_managed_config() == {}
+    sat = root / "profiles" / "sat-a"
+    with preflight.primary_routes_pass():
+        assert _routes_for(sat) == ["sat-a-0", "sat-a-1"]
+        broken["on"] = False
+        assert _routes_for(sat) == ["managed-a"]
+
+
+def test_readable_managed_layer_is_read_once_per_pass(root, tmp_path, monkeypatch):
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text(yaml.safe_dump({"gateway": {"profile_routes": [
+        {"name": "managed-a", "platform": "telegram", "chat_id": "-1007", "profile": "sat-a"}]}}),
+        encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    reads, _ = _counting(monkeypatch)
+    with preflight.primary_routes_pass():
+        assert _routes_for(root / "profiles" / "sat-a") == ["managed-a"]
+        assert _routes_for(root / "profiles" / "sat-b") == []
+    assert len(reads) == 1
 
 
 def test_primary_home_inside_a_pass_consults_nothing(root, monkeypatch):

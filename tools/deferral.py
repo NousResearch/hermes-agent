@@ -447,7 +447,7 @@ _DIRECT_SURFACE_TOOLSETS = CLIENT_SURFACE_TOOLSETS | TOOLSET_SESSION_PLATFORMS.k
 # deferred only because its catalog line names both of its jobs: with the old first sentence a
 # weak model installed MCP servers through the terminal (18/20 -> 10/20); with the line naming
 # MCP installs it matched eager (18/20, evals/tts_connections_deferral). Keep that sentence.
-_DEFAULT_DEFERRED_TOOLS = frozenset(DEFAULT_CONFIG["tools"]["tool_search"]["defer"])
+_DEFAULT_DEFERRED_TOOLS: frozenset[str] = frozenset(DEFAULT_CONFIG["tools"]["tool_search"]["defer"])
 
 
 def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None) -> bool:
@@ -743,9 +743,9 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
     config = config or load_config()
     queries, err = _string_list_arg(args, "queries", dedupe=False, max_items=_MAX_QUERIES_PER_CALL,
                                     retry_hint="Retry with fewer, more targeted queries.")
-    if err:
+    if err or queries is None:
         _record_search_metric(current_tool_defs, hits=0, outcome="error")
-        return err
+        return err or tool_error("queries must be a non-empty list of strings")
     raw_limit = args.get("limit")
     limit = (config.search_default_limit if raw_limit is None
              else _clamped_int(raw_limit, config.search_default_limit, 1, config.max_search_limit))
@@ -801,8 +801,8 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
     names, err = _string_list_arg(
         args, "names", dedupe=True, max_items=_MAX_DESCRIBE_NAMES_PER_CALL,
         retry_hint="Retry with fewer names per call.")
-    if err:
-        return err
+    if err or names is None:
+        return err or tool_error("names must be a non-empty list of strings")
     deferrable = _deferrable_in(current_tool_defs)
     by_name = {name: _fn(td) for td, name in zip(deferrable, _tool_def_names(deferrable)) if name}
     remote_schemas, hosted_failure = remote_schemas_for(names, current_tool_defs, connector_describe, call=call)
@@ -964,7 +964,8 @@ _TOOL_SEARCH_LISTING_FORMS = {
 def _active_model_config() -> tuple[str, dict[str, Any]]:
     """(model_id, model section) from config.yaml; model_id is "" when unset."""
     cfg = hermes_config.load_config() or {}
-    model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
+    raw_model = cfg.get("model")
+    model_cfg: dict[str, Any] = raw_model if isinstance(raw_model, dict) else {}
     raw_model_id = model_cfg.get("model") or model_cfg.get("default") or ""
     if isinstance(raw_model_id, dict):
         raw_model_id, _ = hermes_config.split_model_config_default(raw_model_id)

@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { $botMeta } from '@/plugins/hermes-bots/data'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $portalAgentOrderByMachine, $portalMachineOrder } from '@/store/portal-agent-order'
@@ -27,6 +28,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete window.document.documentElement.dataset.hermesDesktopHost
+  $botMeta.set({})
   $fleetRoster.set(null)
   $apiRequestScope.set({ connectionId: null, profile: null })
   $portalMachineOrder.set([])
@@ -132,4 +134,68 @@ it('renders one machine’s agents in the persisted custom order', () => {
   const { result } = renderHook(() => useSimplifiedAgents([]))
 
   expect(result.current.agents.map(agent => agent.profile)).toEqual(['research', 'default'])
+})
+
+it('names another machine’s agent by the title that machine reports', () => {
+  $fleetRoster.set({
+    ...roster([{ connectionId: 'remote-1', label: 'Homelab' }]),
+    agents: [
+      {
+        connectionId: 'remote-1',
+        connectionKind: 'remote',
+        connectionLabel: 'Homelab',
+        profile: 'ops',
+        profileMetadata: { title: 'Night Shift' }
+      }
+    ]
+  } as unknown as NonNullable<typeof $fleetRoster.value>)
+
+  const { result } = renderHook(() => useSimplifiedAgents([]))
+
+  expect(result.current.agents.find(agent => agent.connectionId === 'remote-1')?.label).toBe('Night Shift')
+})
+
+it('falls back to another machine’s display name, then the profile name', () => {
+  $fleetRoster.set({
+    ...roster([{ connectionId: 'remote-1', label: 'Homelab' }]),
+    agents: [
+      {
+        connectionId: 'remote-1',
+        connectionKind: 'remote',
+        connectionLabel: 'Homelab',
+        profile: 'ops',
+        profileMetadata: { display_name: 'Ops Buddy' }
+      },
+      { connectionId: 'remote-1', connectionKind: 'remote', connectionLabel: 'Homelab', profile: 'scout' }
+    ]
+  } as unknown as NonNullable<typeof $fleetRoster.value>)
+
+  const { result } = renderHook(() => useSimplifiedAgents([]))
+  const labels = result.current.agents
+    .filter(agent => agent.connectionId === 'remote-1')
+    .map(agent => [agent.profile, agent.label])
+
+  expect(labels).toEqual([
+    ['ops', 'Ops Buddy'],
+    ['scout', 'scout']
+  ])
+})
+
+it('shows a rename saved in this window before the profile list catches up', () => {
+  $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+  // Edit Profile writes the local record first; the sidebar must not wait for
+  // a `/api/profiles` round trip (or a gateway that cannot store ui_meta).
+  $botMeta.set({ 'local::default': { title: 'Nova' } })
+
+  const { result } = renderHook(() => useSimplifiedAgents([]))
+
+  expect(result.current.agents[0].label).toBe('Nova')
+})
+
+it('still shows the backend’s title when this window has no local record', () => {
+  $profiles.set([{ bot_title: 'Concierge', is_default: true, name: 'default' }] as typeof $profiles.value)
+
+  const { result } = renderHook(() => useSimplifiedAgents([]))
+
+  expect(result.current.agents[0].label).toBe('Concierge')
 })

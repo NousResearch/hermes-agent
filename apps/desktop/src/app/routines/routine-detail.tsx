@@ -8,6 +8,7 @@ import { useI18n } from '@/i18n'
 
 import { jobIsScriptOnly } from '../cron/cron-job-model'
 import { PageHeader } from '../redesign/page-header'
+import { PageCard } from '../redesign/page-section'
 
 import { deliveryTargets, routinePaused, routineSpent, routineStatus, routineTitle } from './routine-model'
 import { RoutineBanner, StatusChip, useAgentLabel } from './routine-parts'
@@ -63,16 +64,20 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
 
   return (
     <div className="routines-detail">
-      <nav aria-label={t.cron.title} className="routines-breadcrumb">
+      <nav aria-label={t.cron.title} className="portal-page-breadcrumb">
         {onBack ? (
-          <button onClick={onBack} type="button">
+          <button className="portal-page-breadcrumb-link" onClick={onBack} type="button">
             {t.cron.title}
           </button>
         ) : (
           <span>{t.cron.title}</span>
         )}
-        <Codicon aria-hidden name="chevron-right" size="0.75rem" />
-        <span aria-current="page">{agentLabel(job.profile ?? '')}</span>
+        <span aria-hidden className="portal-page-breadcrumb-sep">
+          /
+        </span>
+        <span aria-current="page" className="truncate">
+          {agentLabel(job.profile ?? '')}
+        </span>
       </nav>
       <PageHeader
         actions={<RoutineHeaderActions actions={actions} job={job} />}
@@ -174,7 +179,7 @@ function RoutineSummary({ job }: { job: CronJob }) {
   ]
 
   return (
-    <section aria-label={routineTitle(job)} className="routines-summary">
+    <PageCard aria-label={routineTitle(job)} as="section" className="routines-summary">
       <div className="routines-summary-instruction">
         <h2>{copy.instruction}</h2>
         <p data-folded={long && !expanded ? '' : undefined}>{instruction}</p>
@@ -192,6 +197,6 @@ function RoutineSummary({ job }: { job: CronJob }) {
           </div>
         ))}
       </dl>
-    </section>
+    </PageCard>
   )
 }

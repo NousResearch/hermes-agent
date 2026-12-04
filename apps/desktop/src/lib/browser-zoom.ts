@@ -7,8 +7,13 @@ type ZoomState = { level: number; percent: number }
  * zoom is the browser's). Under it a measured box is in screen pixels and a CSS length is not, so
  * a length written from a measurement is divided by this first.
  */
-export const browserUiScale = (): number =>
-  Number(document.documentElement.style.getPropertyValue('--browser-ui-scale')) || 1
+export const browserUiScale = (element?: Element | null): number => {
+  const zoom = element && 'currentCSSZoom' in element ? (element as { currentCSSZoom?: number }).currentCSSZoom : 0
+
+  return Number.isFinite(zoom) && zoom && zoom > 0
+    ? zoom
+    : Number(document.documentElement.style.getPropertyValue('--browser-ui-scale')) || 1
+}
 
 /** App scale is independent of browser zoom and monitor pixel density. */
 export function createBrowserZoom(basePath: string): NonNullable<Window['hermesDesktop']['zoom']> {

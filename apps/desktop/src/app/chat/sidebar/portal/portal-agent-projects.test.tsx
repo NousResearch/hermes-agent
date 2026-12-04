@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
+import { I18nProvider } from '@/i18n'
+import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import type * as GatewayStore from '@/store/gateway'
+import { $portalProjectOrderByAgent } from '@/store/portal-agent-order'
 import {
   $portalAgentProjects,
   $portalProjectExpanded,
@@ -13,13 +16,19 @@ import {
   createPortalProject,
   mergeBackendPortalProjects,
   mergePortalProjectView,
-  portalProjectCacheKey
+  moveSessionToPortalProject,
+  portalProjectCacheKey,
+  recordPortalBackendProjectSupport,
+  setPortalProjectSessionsFailed,
+  setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import { stubMenuDomApis } from '@/test/jsdom'
 
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
 import { PortalAgentProjects } from './portal-agent-projects'
+import { portalProjectsCopy } from './portal-projects-copy'
 
 const requestGatewayForAgent = vi.fn()
 
@@ -44,6 +53,8 @@ function renderProjectList(opts: {
   agent?: SimplifiedAgent
   onResume?: (id: string, row: SessionInfo) => void
   gatewayOpen?: boolean
+  sessionsByProject?: ReadonlyMap<string, SessionInfo[]>
+  wrapper?: (props: { children: React.ReactNode }) => React.ReactElement
 }) {
   const owner = opts.owner ?? remoteOwner
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
@@ -73,6 +84,11 @@ function renderProjectList(opts: {
     projectFailed.set(project.id, view.failed)
   }
 
+  for (const [projectId, sessions] of opts.sessionsByProject ?? []) {
+    sessionsByProject.set(projectId, sessions)
+    projectCounts.set(projectId, sessions.length)
+  }
+
   return render(
     <TooltipProvider>
       <PortalAgentProjects
@@ -97,15 +113,18 @@ function renderProjectList(opts: {
         searching={false}
         sessionsByProject={sessionsByProject}
       />
-    </TooltipProvider>
+    </TooltipProvider>,
+    opts.wrapper ? { wrapper: opts.wrapper } : undefined
   )
 }
 
 beforeEach(() => {
   window.localStorage.clear()
+  stubMenuDomApis()
   $portalAgentProjects.set({})
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
+  $portalProjectOrderByAgent.set({})
   requestGatewayForAgent.mockReset()
 })
 
@@ -237,6 +256,26 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     )
   })
 
+  it('lists only active projects: an archived projects.list row stays in the store but not the sidebar', () => {
+    mergeBackendPortalProjects(remoteOwner, [
+      { created_at: 1, folders: [{ path: '/srv/live' }], id: 'p_live', name: 'Alpha Live', primary_path: '/srv/live' },
+      {
+        archived: true,
+        created_at: 2,
+        folders: [{ path: '/srv/old' }],
+        id: 'p_old',
+        name: 'Beta Archived',
+        primary_path: '/srv/old'
+      }
+    ])
+
+    renderProjectList({})
+
+    expect(screen.getByRole('button', { name: /^Alpha Live/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Beta Archived/ })).toBeNull()
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), remoteOwner).projects.map(p => p.id)).toContain('p_old')
+  })
+
   it('does not issue RPCs for local-only projects when expanded', () => {
     const localOwner = { connectionId: null, profile: 'default' }
     const created = createPortalProject(localOwner, 'Local scratch')!
@@ -276,4 +315,201 @@ describe('PortalAgentProjects (HADESK-230)', () => {
       )
     })
   })
+
+  it('fetches a collapsed project again on open after a sync found new members, also after a failed refresh', async () => {
+    const project = { id: 'p_cutover', name: 'hermes-gateway-cutover' }
+    mergeBackendPortalProjects(remoteOwner, [project])
+    // Fetched while open earlier, then a refresh failed; the project is collapsed now.
+    setPortalProjectSessionsLoaded(remoteOwner, 'p_cutover', [], [], 0)
+    setPortalProjectSessionsFailed(remoteOwner, 'p_cutover')
+    requestGatewayForAgent.mockImplementation((_connection: unknown, _profile: unknown, method: string) =>
+      Promise.resolve(
+        method === 'projects.list'
+          ? { projects: [project] }
+          : method === 'projects.tree'
+            ? {
+                projects: [
+                  { id: 'p_cutover', isAuto: false, isNoProject: false, sessionCount: 1, sessionIds: ['s-new'] }
+                ]
+              }
+            : { project: null }
+      )
+    )
+    await syncPortalAgentProjects(remoteOwner)
+    requestGatewayForAgent.mockClear()
+
+    $portalProjectExpanded.set({ p_cutover: true })
+    renderProjectList({})
+
+    await waitFor(() => {
+      expect(requestGatewayForAgent).toHaveBeenCalledWith(
+        'ham',
+        'default',
+        'projects.project_sessions',
+        { profile: 'default', project_id: 'p_cutover' },
+        15_000
+      )
+    })
+  })
+})
+
+describe('PortalAgentProjects reordering', () => {
+  const PROJECT_DRAG_TYPE = 'application/x-hermes-portal-project'
+  const localOwner = { connectionId: null, profile: 'default' }
+  const localAgent = { ...remoteAgent, connectionId: null }
+
+  function seedProjects(...names: string[]): string[] {
+    return names.map(name => createPortalProject(localOwner, name)!.project.id)
+  }
+
+  function projectNames(): (string | null)[] {
+    return Array.from(document.querySelectorAll('[data-slot="portal-project-item"] .portal-project-name')).map(
+      node => node.textContent
+    )
+  }
+
+  function item(name: string): HTMLElement {
+    return screen.getByRole('button', { name: new RegExp(`^${name}`) }).closest('.portal-project-item')!
+  }
+
+  function transfer(types: string[] = [PROJECT_DRAG_TYPE]) {
+    return { dropEffect: '', effectAllowed: '', setData: vi.fn(), types }
+  }
+
+  function openMenu(name: string) {
+    const trigger = screen.getByRole('button', { name: `Project actions: ${name}` })
+
+    // Radix's dropdown trigger opens on the full mouse sequence, not a lone click.
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+  }
+
+  it('keeps the backend order until dragged, then persists the drop across rerenders', () => {
+    const [alphaId, betaId, gammaId] = seedProjects('Alpha', 'Beta', 'Gamma')
+    const view = renderProjectList({ agent: localAgent, owner: localOwner })
+
+    expect(projectNames()).toEqual(['Alpha', 'Beta', 'Gamma'])
+
+    const dataTransfer = transfer()
+
+    fireEvent.dragStart(item('Alpha'), { dataTransfer })
+    expect(dataTransfer.setData).toHaveBeenCalledWith(PROJECT_DRAG_TYPE, alphaId)
+    expect(item('Alpha').getAttribute('data-dragging')).toBe('true')
+
+    fireEvent.dragOver(item('Gamma'), { dataTransfer })
+    expect(item('Gamma').getAttribute('data-drop-hover')).toBe('true')
+
+    fireEvent.drop(item('Gamma'), { dataTransfer })
+
+    expect(projectNames()).toEqual(['Beta', 'Gamma', 'Alpha'])
+    expect($portalProjectOrderByAgent.get()[agentSidebarKey(localOwner)]).toEqual([betaId, gammaId, alphaId])
+
+    view.unmount()
+    renderProjectList({ agent: localAgent, owner: localOwner })
+
+    expect(projectNames()).toEqual(['Beta', 'Gamma', 'Alpha'])
+  })
+
+  it('moves projects from the ⋯ menu and disables the edge moves', async () => {
+    const [alphaId, betaId, gammaId] = seedProjects('Alpha', 'Beta', 'Gamma')
+
+    renderProjectList({ agent: localAgent, owner: localOwner })
+    expect(projectNames()).toEqual(['Alpha', 'Beta', 'Gamma'])
+
+    openMenu('Alpha')
+
+    expect((await screen.findByRole('menuitem', { name: 'Move up' })).getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move down' }))
+
+    await waitFor(() => expect(projectNames()).toEqual(['Beta', 'Alpha', 'Gamma']))
+    expect($portalProjectOrderByAgent.get()[agentSidebarKey(localOwner)]).toEqual([betaId, alphaId, gammaId])
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Move up' })).toBeNull())
+
+    openMenu('Alpha')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move up' }))
+
+    await waitFor(() => expect(projectNames()).toEqual(['Alpha', 'Beta', 'Gamma']))
+    expect($portalProjectOrderByAgent.get()[agentSidebarKey(localOwner)]).toEqual([alphaId, betaId, gammaId])
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Move up' })).toBeNull())
+
+    openMenu('Gamma')
+    expect((await screen.findByRole('menuitem', { name: 'Move down' })).getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('leaves a lone project out of the reorder affordances', () => {
+    seedProjects('Solo')
+
+    renderProjectList({ agent: localAgent, owner: localOwner })
+
+    expect(item('Solo').getAttribute('draggable')).toBe('false')
+    expect(projectNames()).toEqual(['Solo'])
+  })
+
+  it('never starts a project drag from row actions, chats, or another drag type', () => {
+    const [alphaId] = seedProjects('Alpha', 'Beta')
+    $portalProjectExpanded.set({ [alphaId]: true })
+
+    const rendered = renderProjectList({
+      agent: localAgent,
+      owner: localOwner,
+      sessionsByProject: new Map([
+        [alphaId, [{ id: 'session-1', title: 'Chat in Alpha' } as unknown as SessionInfo]]
+      ])
+    })
+    const orderKey = agentSidebarKey(localOwner)
+    const dataTransfer = transfer()
+
+    fireEvent.dragStart(screen.getByRole('button', { name: 'New chat in Alpha' }), { dataTransfer })
+    fireEvent.dragStart(screen.getByRole('button', { name: 'Chat in Alpha' }), { dataTransfer })
+
+    expect(dataTransfer.setData).not.toHaveBeenCalled()
+    expect($portalProjectOrderByAgent.get()[orderKey]).toBeUndefined()
+
+    // A chat/agent drag carried over a project row is not a project reorder.
+    const foreign = transfer(['application/x-hermes-portal-agent'])
+
+    fireEvent.dragOver(item('Beta'), { dataTransfer: foreign })
+    fireEvent.drop(item('Beta'), { dataTransfer: foreign })
+
+    expect($portalProjectOrderByAgent.get()[orderKey]).toBeUndefined()
+
+    // A project drag stops at its row, so an enclosing agent/machine handler never sees it.
+    const parentDragStart = vi.fn()
+
+    document.body.addEventListener('dragstart', parentDragStart)
+
+    try {
+      fireEvent.dragStart(item('Alpha'), { dataTransfer })
+
+      expect(dataTransfer.setData).toHaveBeenCalledWith(PROJECT_DRAG_TYPE, alphaId)
+      expect(parentDragStart).not.toHaveBeenCalled()
+    } finally {
+      document.body.removeEventListener('dragstart', parentDragStart)
+    }
+
+    expect(rendered.container.querySelectorAll('[data-slot="portal-project-item"]')).toHaveLength(2)
+  })
+})
+
+it('offers the legacy project-filing import in the selected language', async () => {
+  const french = { display: { language: 'fr' } }
+  const configClient = { getConfig: async () => french, saveConfig: async () => ({ ok: true }) }
+  requestGatewayForAgent.mockResolvedValue({ project: null, projects: [] })
+  recordPortalBackendProjectSupport(remoteOwner, true)
+  mergeBackendPortalProjects(remoteOwner, [{ id: 'p_one', name: 'One' }])
+  moveSessionToPortalProject(remoteOwner, 's-old', 'p_one')
+  const copy = portalProjectsCopy('fr')
+
+  renderProjectList({
+    wrapper: ({ children }) => (
+      <I18nProvider configClient={configClient as never} initialLocale="fr">
+        {children}
+      </I18nProvider>
+    )
+  })
+
+  expect(await screen.findByText(copy.importPrompt(1))).toBeTruthy()
+  expect(screen.getByRole('button', { name: copy.importSync })).toBeTruthy()
+  expect(screen.getByRole('button', { name: copy.importDismiss })).toBeTruthy()
 })

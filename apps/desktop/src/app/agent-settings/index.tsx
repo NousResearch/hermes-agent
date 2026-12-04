@@ -45,7 +45,8 @@ import { openSession } from '../open-session'
 import { Panel } from '../overlays/panel'
 import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from '../redesign/page-header'
 import { PageHero } from '../redesign/page-hero'
-import { CRON_ROUTE, SETTINGS_ROUTE } from '../routes'
+import { PageCard, PageSection } from '../redesign/page-section'
+import { CRON_ROUTE, PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
 import { useRoutinesPageLinks, useScheduleWords } from '../routines/agent-routines'
 import { getNested } from '../settings/helpers'
 import { SettingsOwnerContext, settingsScopeLabel } from '../settings/profile-scope'
@@ -55,7 +56,6 @@ import { AgentChannelWarnings } from './channel-warning'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
 import { useIsDefaultAgent } from './default-agent'
-import { AgentNavigation } from './directory'
 import { AgentHistory } from './history'
 import { agentMachine, rememberViewedAgent } from './landing'
 import { AgentOverviewActions } from './overview-actions'
@@ -127,7 +127,14 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     // keeps its frame (the Agents panel, the agent's name) around that one action.
     return (
       <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
-        <AgentNavigation connectionId={owner.connectionId} profile={owner.profile} />
+        <nav aria-label={t.simplifiedAgents.agents} className="portal-page-breadcrumb">
+          <button className="portal-page-breadcrumb-link" onClick={() => navigate(PROFILES_ROUTE)} type="button">
+            {t.simplifiedAgents.agents}
+          </button>
+          <span aria-hidden className="portal-page-breadcrumb-sep">
+            /
+          </span>
+        </nav>
         <EmptyState
           action={
             <Button disabled={opening} onClick={() => void activate()}>
@@ -176,19 +183,21 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
 function Section({ title, children, onOpen }: { title: string; children: ReactNode; onOpen?: () => void }) {
   return (
-    <section className="agent-overview-section">
-      <h2>
-        {onOpen ? (
+    <PageSection
+      className="agent-overview-section"
+      title={
+        onOpen ? (
           <button className="agent-overview-section-link" onClick={onOpen} type="button">
             {title}
             <Codicon name="chevron-right" />
           </button>
         ) : (
           title
-        )}
-      </h2>
-      <div className="agent-overview-card">{children}</div>
-    </section>
+        )
+      }
+    >
+      <PageCard className="agent-overview-card">{children}</PageCard>
+    </PageSection>
   )
 }
 
@@ -307,7 +316,7 @@ function SettingRow({
   onClick: () => void
 }) {
   return (
-    <RowButton className="agent-overview-row" onClick={onClick}>
+    <RowButton className="agent-overview-row portal-row-bleed-hover" onClick={onClick}>
       <span className="min-w-0 flex-1">
         <span className="block truncate">{title}</span>
         {subtitle && (
@@ -355,7 +364,12 @@ function AgentManagementHeader({ gateway, onOpenChat, owner, profile }: AgentMan
       description={isDefault && <span className="agent-management-role">{generalPage.defaultAgent}</span>}
       eyebrow={profile?.path && <PathText className="agent-management-path" path={profile.path} />}
       leading={
-        <AgentOrb className="agent-management-avatar" profile={owner.profile} size={56} />
+        <AgentOrb
+          className="agent-management-avatar"
+          connectionId={owner.connectionId}
+          profile={owner.profile}
+          size={56}
+        />
       }
       title={profile ? settingsScopeLabel(profile) : owner.profile}
     />
@@ -546,13 +560,18 @@ function AgentSettingsContent({
 
   return (
     <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
-      {/* The agents list is the page's sidebar on every tab: it is how one moves between agents,
-          while the tabs move within one. Settings adds its section list inside the tab itself. */}
-      <AgentNavigation connectionId={connectionId} profile={owner.profile} />
       <div className="agent-page-scroll" data-slot="page-scroll" ref={setScrollNode}>
         {/* The tide artwork starts the single scroller, so it leaves with the title instead of
             staying pinned behind a header that does. */}
         <PageHero art="tide" />
+        <nav aria-label={t.simplifiedAgents.agents} className="portal-page-breadcrumb">
+          <button className="portal-page-breadcrumb-link" onClick={() => navigate(PROFILES_ROUTE)} type="button">
+            {t.simplifiedAgents.agents}
+          </button>
+          <span aria-hidden className="portal-page-breadcrumb-sep">
+            /
+          </span>
+        </nav>
         <AgentManagementHeader gateway={machine} onOpenChat={openChat} owner={owner} profile={profile} />
         <PageHeaderSentinel ref={setSentinelNode} />
         <PageStickyBar
@@ -567,7 +586,6 @@ function AgentSettingsContent({
                 { id: 'settings', label: t.commandCenter.settings }
               ]}
               value={selectedTab}
-              variant="segmented"
             />
           }
           title={agentName}
@@ -580,100 +598,101 @@ function AgentSettingsContent({
           </div>
         ) : (
           <div className="agent-management-scroll">
-          {failed && (
-            <div className="agent-management-error" role="alert">
-              <span>{c.unavailable}</span>
-              <Button
-                onClick={() => {
-                  void Promise.all([
-                    config.refetch(),
-                    skills.refetch(),
-                    tools.refetch(),
-                    jobs.refetch(),
-                    messaging.refetch(),
-                    recent.refetch(),
-                    soul.refetch()
-                  ])
-                  connectors.retry()
-                  plugins.retry()
-                }}
-                variant="secondary"
-              >
-                {c.retry}
-              </Button>
-            </div>
-          )}
-          <AgentChannelWarnings messaging={messaging.data} />
-          <div className="agent-overview-grid">
-            <div className="agent-overview-column">
-              <AgentInstructions
-                content={soul.data?.content}
-                loading={soul.isPending}
-                onOpen={() => openPanel('settings', 'agent:instructions')}
-                path={profile?.path}
-                status={soul.isError ? c.unavailable : t.profiles.notSet}
-              />
-              <AgentBehavior
-                config={config}
-                model={value(configText('model.default') ? 'model.default' : 'model')}
-                onSettings={settings}
-                value={value}
-              />
-              <Section onOpen={() => openPanel('capabilities')} title={c.capabilities}>
-                {/* One count per capability, the same number the settings menu shows (settings-counts.ts). */}
-                <SettingRow
-                  detail={pending(tools.isError, tools.isPending, counts.tools?.toolsets)}
-                  onClick={() => openPanel('capabilities', 'toolsets')}
-                  title={c.tools}
+            {failed && (
+              <div className="agent-management-error" role="alert">
+                <span>{c.unavailable}</span>
+                <Button
+                  onClick={() => {
+                    void Promise.all([
+                      config.refetch(),
+                      skills.refetch(),
+                      tools.refetch(),
+                      jobs.refetch(),
+                      messaging.refetch(),
+                      recent.refetch(),
+                      soul.refetch()
+                    ])
+                    connectors.retry()
+                    plugins.retry()
+                  }}
+                  variant="secondary"
+                >
+                  {c.retry}
+                </Button>
+              </div>
+            )}
+            <AgentChannelWarnings messaging={messaging.data} />
+            <div className="agent-overview-grid">
+              <div className="agent-overview-column">
+                <AgentInstructions
+                  content={soul.data?.content}
+                  loading={soul.isPending}
+                  onOpen={() => openPanel('settings', 'agent:instructions')}
+                  path={profile?.path}
+                  status={soul.isError ? c.unavailable : t.profiles.notSet}
                 />
-                <SettingRow
-                  detail={pending(skills.isError, skills.isPending, counts.skills)}
-                  onClick={() => openPanel('capabilities', 'skills')}
-                  title={c.skills}
+                <AgentBehavior
+                  config={config}
+                  model={value(configText('model.default') ? 'model.default' : 'model')}
+                  onOpenProviders={() => openPanel('settings', 'agent:providers')}
+                  onSettings={settings}
+                  value={value}
                 />
-                <SettingRow
-                  detail={pending(connectors.failed, counts.connectors === undefined, counts.connectors)}
-                  // Connectors are set up on Capabilities, not in an agent's settings: there, for this agent.
-                  onClick={() => navigate(agentConnectorsHref(owner))}
-                  title={c.connectors}
-                />
-                <SettingRow
-                  detail={pending(plugins.failed, counts.nav.plugins === undefined, counts.nav.plugins)}
-                  onClick={() => openPanel('capabilities', 'plugins')}
-                  title={t.skills.tabPlugins}
-                />
-                <SettingRow
-                  detail={pending(jobs.isError, jobs.isPending, counts.nav.schedules)}
-                  onClick={() => navigate(CRON_ROUTE)}
-                  title={t.cron.title}
-                />
-                {botMode && <ScreenRow onOpened={props.onClose} owner={owner} />}
-              </Section>
-              <AgentRoutines jobs={jobs} owner={owner} />
-            </div>
-            <div className="agent-overview-column">
-              <AgentChannels messaging={messaging} onOpen={() => openPanel('messaging')}>
-                <SettingRow detail={value('tts.provider')} onClick={() => settings('voice')} title={c.voice} />
-              </AgentChannels>
-              <Section onOpen={() => settings('safety')} title={c.approvals}>
-                <SettingRow
-                  detail={value('approvals.mode')}
-                  onClick={() => settings('safety', 'approvals')}
-                  title={c.approvalMode}
-                />
-              </Section>
-              <Section onOpen={() => openPanel('history')} title={c.recent}>
-                {sessionRows.length ? sessionRows : emptySessions}
-                <div className="agent-overview-footer">
-                  <Button onClick={() => openPanel('history')} variant="textStrong">
-                    {c.viewHistory}
-                  </Button>
-                </div>
-              </Section>
+                <Section onOpen={() => openPanel('capabilities')} title={c.capabilities}>
+                  {/* One count per capability, the same number the settings menu shows (settings-counts.ts). */}
+                  <SettingRow
+                    detail={pending(tools.isError, tools.isPending, counts.tools?.toolsets)}
+                    onClick={() => openPanel('capabilities', 'toolsets')}
+                    title={c.tools}
+                  />
+                  <SettingRow
+                    detail={pending(skills.isError, skills.isPending, counts.skills)}
+                    onClick={() => openPanel('capabilities', 'skills')}
+                    title={c.skills}
+                  />
+                  <SettingRow
+                    detail={pending(connectors.failed, counts.connectors === undefined, counts.connectors)}
+                    // Connectors are set up on Capabilities, not in an agent's settings: there, for this agent.
+                    onClick={() => navigate(agentConnectorsHref(owner))}
+                    title={c.connectors}
+                  />
+                  <SettingRow
+                    detail={pending(plugins.failed, counts.nav.plugins === undefined, counts.nav.plugins)}
+                    onClick={() => openPanel('capabilities', 'plugins')}
+                    title={t.skills.tabPlugins}
+                  />
+                  <SettingRow
+                    detail={pending(jobs.isError, jobs.isPending, counts.nav.schedules)}
+                    onClick={() => navigate(CRON_ROUTE)}
+                    title={t.cron.title}
+                  />
+                  {botMode && <ScreenRow onOpened={props.onClose} owner={owner} />}
+                </Section>
+                <AgentRoutines jobs={jobs} owner={owner} />
+              </div>
+              <div className="agent-overview-column">
+                <AgentChannels messaging={messaging} onOpen={() => openPanel('messaging')}>
+                  <SettingRow detail={value('tts.provider')} onClick={() => settings('voice')} title={c.voice} />
+                </AgentChannels>
+                <Section onOpen={() => settings('safety')} title={c.approvals}>
+                  <SettingRow
+                    detail={value('approvals.mode')}
+                    onClick={() => settings('safety', 'approvals')}
+                    title={c.approvalMode}
+                  />
+                </Section>
+                <Section onOpen={() => openPanel('history')} title={c.recent}>
+                  {sessionRows.length ? sessionRows : emptySessions}
+                  <div className="agent-overview-footer">
+                    <Button onClick={() => openPanel('history')} variant="textStrong">
+                      {c.viewHistory}
+                    </Button>
+                  </div>
+                </Section>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
       </div>
     </Panel>
   )
@@ -693,7 +712,7 @@ function AgentInstructions({ content, loading, path, status, onOpen }: AgentInst
 
   return (
     <Section onOpen={onOpen} title={c.instructions}>
-      <button className="agent-instructions-preview" onClick={onOpen} type="button">
+      <button className="agent-instructions-preview portal-row-bleed-hover" onClick={onOpen} type="button">
         {loading ? (
           // The preview clamps to three lines; hold all three while SOUL.md loads.
           <p aria-hidden className="agent-instructions-skeleton">
@@ -741,12 +760,7 @@ function AgentRoutines({ jobs, owner }: AgentRoutinesProps) {
     <div>
       <Section title={t.cron.title}>
         {jobs.data?.map(job => (
-          <SettingRow
-            detail={schedule(job)}
-            key={job.id}
-            onClick={() => links.open(job)}
-            title={job.name || job.id}
-          />
+          <SettingRow detail={schedule(job)} key={job.id} onClick={() => links.open(job)} title={job.name || job.id} />
         ))}
         {jobs.isPending ? (
           <SkeletonRows count={1} />
@@ -817,11 +831,13 @@ interface AgentBehaviorProps {
   config: UseQueryResult<HermesConfigRecord>
   model: ReactNode
   value: (path: string) => ReactNode
+  onOpenProviders: () => void
   onSettings: (tab: string, page?: string) => void
 }
 
-function AgentBehavior({ config, model, value, onSettings }: AgentBehaviorProps) {
+function AgentBehavior({ config, model, value, onOpenProviders, onSettings }: AgentBehaviorProps) {
   const c = useAgentSettingsCopy()
+  const editor = useAgentSettingsEditorCopy()
   const fallbacks = getNested(config.data ?? {}, 'fallback_providers')
 
   return (
@@ -840,6 +856,7 @@ function AgentBehavior({ config, model, value, onSettings }: AgentBehaviorProps)
         onClick={() => onSettings('model', 'fallbacks')}
         title={c.fallbacks}
       />
+      <SettingRow onClick={onOpenProviders} title={editor.providers} />
       <SettingRow detail={value('memory.provider')} onClick={() => onSettings('memory')} title={c.memory} />
     </Section>
   )

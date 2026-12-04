@@ -108,6 +108,7 @@ export const fr: ConnectionsCopy = {
     title: 'Filtres'
   },
   page: {
+    appsTab: 'Applis',
     subtitle: 'Les applis et outils que Hermes peut utiliser pour vous.',
     title: 'Connexions'
   },
@@ -129,7 +130,9 @@ export const fr: ConnectionsCopy = {
     accounts: 'Comptes',
     addAnAccount: '+ Ajouter un compte',
     addAnotherAccount: '+ Ajouter un autre compte',
-    availableSubtitle: 'En pause pour tous les agents ; restez connecté.',
+    availableLocalSubtitle: 'Désactivé, cet agent ne voit plus les outils du serveur. Il reste installé et configuré.',
+    availableLocalTitle: 'Disponible pour cet agent',
+    availableSubtitle: "Désactivé, les agents connectés à ce compte ne voient plus les outils de l'app. Le compte reste connecté.",
     availableToAgents: 'Disponible pour les agents',
     cancelConnection: 'Annuler la connexion',
     changeAfterConnect: 'Vous pourrez les modifier après la connexion.',
@@ -349,6 +352,7 @@ export const de: ConnectionsCopy = {
     title: 'Filter'
   },
   page: {
+    appsTab: 'Apps',
     subtitle: 'Apps und Werkzeuge, die Hermes für dich nutzen kann.',
     title: 'Verbindungen'
   },
@@ -370,7 +374,9 @@ export const de: ConnectionsCopy = {
     accounts: 'Konten',
     addAnAccount: '+ Konto hinzufügen',
     addAnotherAccount: '+ Weiteres Konto hinzufügen',
-    availableSubtitle: 'Für alle Agenten pausiert; angemeldet bleiben.',
+    availableLocalSubtitle: 'Wenn aus, sieht dieser Agent die Tools des Servers nicht mehr. Er bleibt installiert und konfiguriert.',
+    availableLocalTitle: 'Für diesen Agenten verfügbar',
+    availableSubtitle: 'Wenn aus, sehen Agenten mit diesem Konto die Tools der App nicht mehr. Das Konto bleibt verbunden.',
     availableToAgents: 'Für Agenten verfügbar',
     cancelConnection: 'Verbindung abbrechen',
     changeAfterConnect: 'Du kannst dies nach dem Verbinden ändern.',
@@ -592,6 +598,7 @@ export const es: ConnectionsCopy = {
     title: 'Filtros'
   },
   page: {
+    appsTab: 'Apps',
     subtitle: 'Las apps y herramientas que Hermes puede usar por ti.',
     title: 'Conexiones'
   },
@@ -613,7 +620,9 @@ export const es: ConnectionsCopy = {
     accounts: 'Cuentas',
     addAnAccount: '+ Añadir una cuenta',
     addAnotherAccount: '+ Añadir otra cuenta',
-    availableSubtitle: 'En pausa para todos los agentes; sigue con la sesión iniciada.',
+    availableLocalSubtitle: 'Si está desactivado, este agente deja de ver las herramientas del servidor. Sigue instalado y configurado.',
+    availableLocalTitle: 'Disponible para este agente',
+    availableSubtitle: 'Si está desactivado, los agentes con esta cuenta dejan de ver las herramientas de la app. La cuenta sigue conectada.',
     availableToAgents: 'Disponible para los agentes',
     cancelConnection: 'Cancelar conexión',
     changeAfterConnect: 'Puedes cambiarlas después de conectar.',

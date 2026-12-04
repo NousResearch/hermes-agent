@@ -251,13 +251,22 @@ class RowOutcome:
 
     def as_row_annotation(self) -> dict[str, JsonValue]:
         """The keys the store stamps on a written batch dict, ``None`` meaning the key is absent."""
+        tool_call_uids: dict[str, JsonValue] | None = None
+        if self.tool_call_uids is not None:
+            tool_call_uids = {}
+            for key, value in self.tool_call_uids.items():
+                if isinstance(value, list):
+                    uids_list: list[JsonValue] = list(value)
+                    tool_call_uids[key] = uids_list
+                else:
+                    tool_call_uids[key] = value
         return {
             "_row_id": int(self.id),
             "timestamp": self.timestamp,
             "_db_row_snapshot": self.db_row_snapshot,
             "_canonical_row": self.canonical_row,
             "message_uid": self.message_uid,
-            "_tool_call_uids": None if self.tool_call_uids is None else dict(self.tool_call_uids),
+            "_tool_call_uids": tool_call_uids,
             "_tool_call_uid": self.tool_call_uid,
         }
 

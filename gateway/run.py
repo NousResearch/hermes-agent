@@ -1521,7 +1521,7 @@ def _cron_tick_profile_homes(config: object) -> list[tuple[str, Path]]:
     profile: ``profiles_to_serve`` lists default + every live named profile, but a ``--profile
     <name>`` gateway's own profile may sit outside ``profiles/`` (custom HERMES_HOME). One host
     process ticks all of them regardless of ``gateway.multiplex_profiles``. Adapter startup
-    already skips ``active``; a deprecated standalone launch ticks only itself (``standalone_cron_homes``)."""
+    already skips ``active``; a named launch, never the host, ticks only itself (``standalone_cron_homes``)."""
     from hermes_cli.profiles import get_active_profile_name, get_profile_dir
     from hermes_cli.gateway_multiplex_mode import standalone_cron_homes
     if (own := standalone_cron_homes()) is not None:

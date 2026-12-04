@@ -47,10 +47,34 @@ def test_host_gateway_still_ticks_every_served_profile_and_never_the_standalone(
     assert sorted(_tick_homes(monkeypatch, hermes_root, multiplex=True)) == ["alice", "default"]
 
 
-def test_a_named_host_launch_still_ticks_the_roster(hermes_root, monkeypatch):
-    """Preservation: a named profile launching the multiplexer (custom host root) is not standalone."""
-    assert sorted(_tick_homes(monkeypatch, hermes_root / "profiles" / "alice", multiplex=True)) \
-        == ["alice", "default"]
+def test_a_downgraded_named_launch_ticks_only_its_own_profile(hermes_root, monkeypatch):
+    """A named launch without ``gateway.standalone`` is still never the host: boot downgrades it to
+    serve only itself (``_launch_home_may_multiplex``), so its ticker must not take the roster."""
+    from gateway.run import _cron_tick_profile_homes
+    from gateway.run_bootstrap import _launch_home_may_multiplex
+
+    monkeypatch.setenv("HERMES_HOME", str(hermes_root / "profiles" / "alice"))
+    config = GatewayConfig(multiplex_profiles=True)
+    assert _launch_home_may_multiplex(config) and not config.multiplex_profiles
+    assert [name for name, _home in _cron_tick_profile_homes(config)] == ["alice"]
+
+
+def test_a_running_standalone_keeps_its_own_store_after_a_config_edit(hermes_root, monkeypatch):
+    """Ownership is the process's launch, not today's YAML: clearing ``standalone`` on disk does not
+    widen a running standalone ticker to the host roster before it restarts."""
+    from gateway.run import _cron_tick_profile_homes
+
+    bob = hermes_root / "profiles" / "bob"
+    monkeypatch.setenv("HERMES_HOME", str(bob))
+    config = GatewayConfig(multiplex_profiles=False)
+    before = [name for name, _home in _cron_tick_profile_homes(config)]
+    (bob / "config.yaml").write_text(yaml.safe_dump({"gateway": {"standalone": False}}), encoding="utf-8")
+    assert before == [name for name, _home in _cron_tick_profile_homes(config)] == ["bob"]
+
+
+def test_a_default_host_without_multiplex_still_ticks_the_roster(hermes_root, monkeypatch):
+    """Preservation: ``multiplex_profiles: false`` on the default host is not a standalone identity."""
+    assert sorted(_tick_homes(monkeypatch, hermes_root, multiplex=False)) == ["alice", "default"]
 
 
 def test_standalone_relay_never_reaches_another_profiles_cron(hermes_root, monkeypatch):

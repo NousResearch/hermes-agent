@@ -41,8 +41,8 @@ def test_cron_profile_homes_serve_every_live_profile(tmp_path, monkeypatch):
 
 
 def test_cron_tick_homes_include_active_named_host(tmp_path, monkeypatch):
-    """A named-profile host running the multiplexer ticks its own store exactly once:
-    it is part of the served set, and cron must not union it a second time."""
+    """A named-profile launch ticks its own store exactly once. Boot never lets it multiplex
+    (only the default profile runs the multiplexer), so it ticks nothing else either."""
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
     default_home = tmp_path / ".hermes"
     for name in ("host", "worker"):
@@ -59,7 +59,7 @@ def test_cron_tick_homes_include_active_named_host(tmp_path, monkeypatch):
     cron_by_name = dict(cron_homes)
 
     assert adapter_names == ["default", "host", "worker"]
-    assert cron_names == ["default", "host", "worker"]
+    assert cron_names == ["host"]
     assert cron_by_name["host"] == default_home / "profiles" / "host"
 
 

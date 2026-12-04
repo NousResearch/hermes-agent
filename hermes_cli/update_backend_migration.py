@@ -199,7 +199,9 @@ def _command(home: Path, args) -> list[str]:
 
 
 def _child_env(home: Path) -> dict:
-    env = dict(os.environ)  # health: allow PS-P05 -- the engine runs for this same home, as `hermes -p` would
+    from terminal_backends.local import strip_launch_profile_env
+    env = dict(os.environ)  # health: allow PS-P05 -- `hermes -p` loads the target's .env; another profile's is stripped
+    strip_launch_profile_env(env, home)  # this process loaded its own profile's .env: no-op when home is that profile
     env["HERMES_HOME"] = _target(home)[0]
     return env
 

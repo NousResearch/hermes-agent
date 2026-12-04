@@ -42,7 +42,8 @@ import { openRouteTile } from '@/store/route-tiles'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
-import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
+// Hidden for now: the left-rail "Connections" (connectors/apps) row is commented out below.
+// import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
 import { $pageHasSidebar, togglePageSidebar } from '../../overlays/page-sidebar'
 import { preloadRailPage } from '../../page-views'
 import { $widthClass } from '../../redesign/breakpoints'
@@ -51,7 +52,7 @@ import {
   appViewForPath,
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
-  CONNECTIONS_ROUTE,
+  // CONNECTIONS_ROUTE,
   CRON_ROUTE,
   NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
@@ -437,7 +438,8 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
   const sessionId = useStore($focusedStoredSessionId)
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
   const panelFor = usePanelToggle()
-  const connCopy = useConnectionsCopy()
+  // Hidden for now: the left-rail "Connections" (connectors/apps) row is commented out.
+  // const connCopy = useConnectionsCopy()
   const { collapsed, collapsingPreview, dragging, effectiveWidth, onResizePointerDown, resizeHint } = useGlobalNavResize()
   const routeView =
     pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
@@ -474,21 +476,22 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
   ] as const
 
   const movable = [
-    {
-      // The redesign's Connections keeps the splash's capability spotlight: its "connections" row
-      // points at the apps surface this rail button opens.
-      id: 'connections',
-      label: connCopy.page.title,
-      icon: 'symbol-misc',
-      area: 'connections',
-      route: CONNECTIONS_ROUTE,
-      active: view === 'connections',
-      metric: 'ia.rail.capabilities',
-      spot: 'capabilities'
-    },
+    // Hidden for now: the left-rail "Connections" (connectors/apps) row.
+    // {
+    //   // The redesign's Connections keeps the splash's capability spotlight: its "connections" row
+    //   // points at the apps surface this rail button opens.
+    //   id: 'connections',
+    //   label: connCopy.page.title,
+    //   icon: 'symbol-misc',
+    //   area: 'connections',
+    //   route: CONNECTIONS_ROUTE,
+    //   active: view === 'connections',
+    //   metric: 'ia.rail.capabilities',
+    //   spot: 'capabilities'
+    // },
     {
       id: 'capabilities',
-      label: 'Plugins & skills',
+      label: t.sidebar.nav.capabilities,
       icon: 'plug',
       area: 'capabilities',
       route: CAPABILITIES_ROUTE,

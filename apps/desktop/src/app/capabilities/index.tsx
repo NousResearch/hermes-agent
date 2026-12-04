@@ -118,10 +118,12 @@ export function CapabilitiesView({
   const surface = requestedSurface ?? 'all'
   const modes = capabilityModes(redesign, Boolean(fixedProfile), surface)
   const tabContributions = useContributions(CAPABILITIES_TABS_AREA)
+
   const pluginTabs = useMemo(
     () => tabContributions.filter(contribution => typeof contribution.render === 'function'),
     [tabContributions]
   )
+
   const selectableModes = useMemo(() => [...modes, ...pluginTabs.map(tab => tab.id)], [modes, pluginTabs])
   const [selectedMode, setMode] = useSelectedMode(selectableModes, embedded)
   const mode = fixedMode ?? selectedMode
@@ -151,6 +153,7 @@ export function CapabilitiesView({
   const wantsPlugins = modes.includes('plugins')
   const { data: skills, isError: skillsFailed, error: skillsError } = useSkillsQuery(scope.profile, wantsSkills)
   const { data: toolsets, isError: toolsetsFailed } = useToolsetsQuery(scope.profile, wantsToolsets)
+
   const refreshCapabilities = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: SKILLS_QUERY_KEY }),
@@ -180,10 +183,12 @@ export function CapabilitiesView({
   // never falls back to the ambient remote connection (see api/client.ts `capabilityScoped`).
   const messagingConnectionId = profileScopeConnectionId(scope.profile) ?? undefined
   const messagingProfile = typeof scope.profile === 'string' ? scope.profile : (scope.profile?.profile ?? 'default')
+
   const messagingOwner = useMemo(
     () => ({ connectionId: messagingConnectionId, profile: messagingProfile }),
     [messagingConnectionId, messagingProfile]
   )
+
   // MCP and Plugins load independently of the installed Skills/Tools lists.
   const pending = mode === 'toolsets' && !(skills && toolsets)
   const redesignedInventory = presentation.inventoryFrame
@@ -272,6 +277,7 @@ export function CapabilitiesView({
     mode,
     connectorsSubview
   )
+
   const meta = capabilitiesShellMeta({
     connCopy,
     connectorsDrilldown,
@@ -345,10 +351,12 @@ function CountedCapabilitiesShell({ pluginsReachable, scope, tabs, ...props }: C
   const hasConnectorsTab = Boolean(tabs?.some(tab => tab.id === 'connectors'))
   const plugins = usePluginsCount(scope, pluginsReachable && hasPluginsTab)
   const connectors = useConnectorsCount(scope, hasConnectorsTab)
+
   const counts: Partial<Record<string, CapabilityCount>> = {
     ...(hasConnectorsTab && { connectors }),
     ...(pluginsReachable && hasPluginsTab && { plugins })
   }
+
   const counted = tabs?.map((tab): PageShellTab => {
     const count = counts[tab.id]
 
@@ -591,7 +599,7 @@ function capabilitiesShellMeta({
   return {
     hideHeader: false,
     pageDescription: presentation.pageTitle ? description : undefined,
-    pageTitle: presentation.pageTitle ? 'Plugins & skills' : undefined,
+    pageTitle: presentation.pageTitle ? t.sidebar.nav.capabilities : undefined,
     tabs
   }
 }
@@ -675,6 +683,7 @@ function capabilityTabs(
     messaging: { label: t.sidebar.nav.messaging },
     toolsets: { label: t.skills.tabToolsets, meta: toolsets ? visibleToolsetCount(toolsets) : null }
   }
+
   return modes.map(id => ({ id, ...tabs[id] }))
 }
 

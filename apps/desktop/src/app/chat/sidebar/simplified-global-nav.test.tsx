@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { connectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
+// import { connectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
@@ -18,7 +18,8 @@ import { usePageSidebarOpen } from '../../overlays/page-sidebar'
 import { $widthClass } from '../../redesign/breakpoints'
 
 import { SimplifiedGlobalNav } from './simplified-global-nav'
-const CONNECTIONS = connectionsCopy('en').page.title
+// Hidden for now: the left-rail "Connections" row is commented out in SimplifiedGlobalNav.
+// const CONNECTIONS = connectionsCopy('en').page.title
 
 afterEach(() => {
   cleanup()
@@ -54,8 +55,8 @@ function mount(route = '/', page?: ReactNode) {
 
 it.each([
   [en.profiles.title, '/profiles'],
-  [CONNECTIONS, '/connections'],
-  ['Plugins & skills', '/capabilities'],
+  // [CONNECTIONS, '/connections'],
+  ['Capabilities', '/capabilities'],
   [en.simplifiedAgents.library, '/artifacts'],
   [en.cron.title, '/cron']
 ])('opens %s using its existing destination', (label, route) => {
@@ -64,7 +65,7 @@ it.each([
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route }))
 })
 
-it('keeps the six redesign destinations in order, each with its own glyph', () => {
+it('keeps the five redesign destinations in order, each with its own glyph', () => {
   mount('/')
 
   const core = screen.getByRole('navigation').querySelector('[data-slot="rail-core"]') as HTMLElement
@@ -72,13 +73,13 @@ it('keeps the six redesign destinations in order, each with its own glyph', () =
   expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual([
     en.simplifiedAgents.chats,
     en.profiles.title,
-    CONNECTIONS,
-    'Plugins & skills',
+    // CONNECTIONS,
+    'Capabilities',
     en.simplifiedAgents.library,
     en.cron.title
   ])
-  expect(screen.getByRole('button', { name: CONNECTIONS }).querySelector('.codicon-symbol-misc')).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'Plugins & skills' }).querySelector('.codicon-plug')).toBeTruthy()
+  // expect(screen.getByRole('button', { name: CONNECTIONS }).querySelector('.codicon-symbol-misc')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Capabilities' }).querySelector('.codicon-plug')).toBeTruthy()
 })
 
 it('does not add the fork-hidden Nous sign-in chip for a free-tier guest', () => {
@@ -87,9 +88,9 @@ it('does not add the fork-hidden Nous sign-in chip for a free-tier guest', () =>
   expect(screen.queryByRole('button', { name: en.freeTier.signIn })).toBeNull()
 })
 
-it.each(['skills', 'plugins'])('keeps Plugins & skills active for its %s tab without a dropdown', tab => {
+it.each(['skills', 'plugins'])('keeps Capabilities active for its %s tab without a dropdown', tab => {
   const navigate = mount(`/capabilities?tab=${tab}`)
-  const button = screen.getByRole('button', { name: 'Plugins & skills' })
+  const button = screen.getByRole('button', { name: 'Capabilities' })
   expect(button.getAttribute('aria-current')).toBe('page')
   expect(screen.queryByRole('button', { name: 'Skills' })).toBeNull()
   fireEvent.click(button)
@@ -97,14 +98,15 @@ it.each(['skills', 'plugins'])('keeps Plugins & skills active for its %s tab wit
   expect(screen.queryByRole('menu')).toBeNull()
 })
 
-it.each(['connectors', 'messaging'])('keeps Connections active for its %s tab', tab => {
-  const navigate = mount(`/connections?tab=${tab}`)
-  const button = screen.getByRole('button', { name: CONNECTIONS })
-  expect(button.getAttribute('aria-current')).toBe('page')
-  expect(screen.getByRole('button', { name: 'Plugins & skills' }).hasAttribute('aria-current')).toBe(false)
-  fireEvent.click(button)
-  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/connections' }))
-})
+// Hidden for now: the left-rail "Connections" row is commented out in SimplifiedGlobalNav.
+// it.each(['connectors', 'messaging'])('keeps Connections active for its %s tab', tab => {
+//   const navigate = mount(`/connections?tab=${tab}`)
+//   const button = screen.getByRole('button', { name: CONNECTIONS })
+//   expect(button.getAttribute('aria-current')).toBe('page')
+//   expect(screen.getByRole('button', { name: 'Capabilities' }).hasAttribute('aria-current')).toBe(false)
+//   fireEvent.click(button)
+//   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/connections' }))
+// })
 
 it.each([
   ['/settings?agentProfile=research&panel=settings&tab=config:model', en.profiles.title],
@@ -160,7 +162,7 @@ it('follows the focused chat tile instead of the workspace page underneath it', 
   )
   noteActiveTreeGroup('workspace-group')
   mount('/capabilities?tab=skills')
-  const capabilities = screen.getByRole('button', { name: 'Plugins & skills' })
+  const capabilities = screen.getByRole('button', { name: 'Capabilities' })
   const chats = screen.getByRole('button', { name: 'Chats' })
   expect(capabilities.getAttribute('aria-current')).toBe('page')
   act(() => noteActiveTreeGroup('chat-group'))
@@ -237,7 +239,7 @@ describe('the open destination folds its own panel (Figma 1054:20985 / 1054:2166
   it('re-picks non-chat destinations directly without a page panel (HADESK-265)', () => {
     $widthClass.set('wide')
     const navigate = mount('/capabilities', <PanelPage />)
-    const capabilities = screen.getByRole('button', { name: 'Plugins & skills' })
+    const capabilities = screen.getByRole('button', { name: 'Capabilities' })
 
     expect(capabilities.hasAttribute('aria-expanded')).toBe(false)
     fireEvent.click(capabilities)

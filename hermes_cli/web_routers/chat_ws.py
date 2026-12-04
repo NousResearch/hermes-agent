@@ -672,7 +672,7 @@ async def gateway_ws(ws: WebSocket) -> None:
         return
     relay = getattr(ws.app.state, "session_relay", None)
     if relay is not None:
-        # Standalone process with HERMES_SERVE_SESSIONS=gateway: the gateway runs every turn
+        # Standalone process with dashboard.sessions=gateway: the gateway runs every turn
         # (``web_server_session_relay``), except on a host where no gateway runs and none may be
         # started from here: there this process stays the owner, as on main. A profile-bound ticket closes
         # as below: only the gateway mints one.

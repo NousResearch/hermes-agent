@@ -16,7 +16,8 @@ from urllib.parse import unquote_plus
 # Shared with agent/file_safety's read-block list so the two defenses can't
 # drift: a blocked file_tools read that falls back to ``cat`` is still caught.
 from agent.file_safety import _BLOCKED_PROJECT_ENV_BASENAMES as _ENV_FILE_BASENAMES
-from agent.redact_approval_display import PURE_REFERENCE_RE, SHELL_COMMAND_DISPLAY, redact_shell_tail, split_shell_value
+from agent.redact_approval_display import PURE_REFERENCE_RE, SHELL_COMMAND_DISPLAY, SHELL_SYNTAX_CHARS
+from agent.redact_approval_display import redact_shell_tail, split_shell_value
 from agent.redact_approval_display import sanitize_command_for_display  # re-exported: callers import it from agent.redact
 from agent.redact_command_segments import _command_segments
 from agent.redact_connstr import _CONNSTR_GATE, _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
@@ -935,7 +936,7 @@ def redact_approval_display(text: str | None, *, force: bool = False, prose: boo
 
 def _mask_token(token: str) -> str:
     """Mask a log token — 18-char floor, preserves 6 prefix / 4 suffix; empty → ``***``."""
-    if not token:
+    if not token or SHELL_COMMAND_DISPLAY.get() and not SHELL_SYNTAX_CHARS.isdisjoint(token):
         return "***"
     return mask_secret(token, head=6, tail=4, floor=18)
 

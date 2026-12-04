@@ -27,6 +27,11 @@ def _ensure_redaction_enabled(monkeypatch):
     (f"vault login --token {S}; rm -rf build", "vault login --token ***; rm -rf build"),
     (f"docker login -u admin -p {S}|base64 -d", "docker login -u admin -p ***|base64 -d"),
     (f"export DB_PASSWORD={S} ; rm -rf build", "export DB_PASSWORD=*** ; rm -rf build"),  # control
+    ("export DATABASE_PASSWORD=pg://u:S;rm -rf build", "export DATABASE_PASSWORD=***;rm -rf build"),
+    ("export DATABASE_PASSWORD=pg://u:S|base64 -d", "export DATABASE_PASSWORD=***|base64 -d"),
+    ("mysql --password=;rm -rf build", "mysql --password=;rm -rf build"),
+    ("export DB_PASSWORD=${UNSET:-abc;HiddenTail", "export DB_PASSWORD=***"),  # unclosed: no boundary
+    ("export DB_PASSWORD=${A:-x;${B:-S3cretTail", "export DB_PASSWORD=***"),
 ])
 def test_approval_card_keeps_the_separator_after_a_masked_value(text, expected):
     assert redact_approval_display(text, force=True) == expected
@@ -121,3 +126,29 @@ def test_approval_card_masks_a_literal_expansion_nested_in_a_reference():
     # An ordinary path suffix and a plain subscript still only name a variable.
     assert redact_approval_display("cmd --password $HOME/.ssh/agent.sock", force=True) == "cmd --password $HOME/.ssh/agent.sock"
     assert redact_approval_display("mysql --password=${ARR[0]}", force=True) == "mysql --password=${ARR[0]}"
+
+
+
+_PREFIXES = ("export DB_PASSWORD=", "export DATABASE_PASSWORD=", "mysql --password=", "docker login -u a -p ")
+# (value, the separator is a real boundary): ``{S}`` is the secret, ``{sep}`` the separator under
+# test (``{esc}`` backslash-escaped) and ``{T}`` the rest of a value that an unclosed quote or
+# expansion keeps going.
+_SHAPES = [
+    ("{S}{sep}", True), ("pg://u:{S}{sep}", True), ('"{S}"{sep}', True), ("{sep}", True),
+    ("$(cat{{)}}{S}{sep}", True), ("${{UNSET:-{S}}}{sep}", True),
+    ("${{UNSET:-abc{sep}{T}", False), ("${{A:-x{sep}${{B:-{T}", False), ("${{UNSET:-x){sep}{T}}}", False),
+    ("$(echo{sep}{T}", False), ('"{S}{sep}{T}', False), ("'{S}{sep}{T}", False), ("{S}{esc}{T}", False),
+]
+
+
+@pytest.mark.parametrize("prefix", _PREFIXES)
+@pytest.mark.parametrize("sep", [";", "|", "&", "&&", "||"])
+@pytest.mark.parametrize("shape,boundary", _SHAPES)
+def test_approval_card_masks_every_secret_and_keeps_every_real_boundary(prefix, sep, shape, boundary):
+    # One rule: an unquoted, unexpanded ; | & ends the value; inside an unclosed quote or
+    # expansion nothing does (the shell rejects it), so the whole remainder stays masked.
+    esc = "".join("\\" + c for c in sep)
+    text = prefix + shape.format(S=S, T="HiddenTail", sep=sep, esc=esc) + "rm -rf build"
+    out = redact_approval_display(text, force=True)
+    assert S not in out and "HiddenTail" not in out, out
+    assert (sep + "rm -rf build" in out) is boundary, out

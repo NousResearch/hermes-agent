@@ -70,10 +70,12 @@ SHELL_COMMAND_DISPLAY = contextvars.ContextVar("redact_shell_command_display", d
 
 def split_shell_value(value: str) -> tuple[str, str]:
     """``(head, tail)`` of an unquoted value on an approval surface; ``tail`` starts at its first
-    shell separator outside quotes and ``$(…)``/``${…}``. Elsewhere, or for a URL, ``(value, "")``."""
-    if not SHELL_COMMAND_DISPLAY.get() or "://" in value:
+    shell separator outside quotes and ``$(…)``/``${…}`` (a URL too: unquoted, the shell ends it
+    there). Inside a quote or expansion that never closes nothing ends the value: an unclosed one
+    is a syntax error, so a ``;`` in it is no boundary. Elsewhere ``(value, "")``."""
+    if not SHELL_COMMAND_DISPLAY.get():
         return value, ""
-    quote, stack, i, first_inner_sep = "", [], 0, None
+    quote, stack, i = "", [], 0
     while i < len(value):
         c = value[i]
         if c == "\\" and quote != "'":
@@ -96,16 +98,14 @@ def split_shell_value(value: str) -> tuple[str, str]:
         elif stack and c == stack[-1]:
             stack.pop()
         elif c in ";|&)" and not stack:
-            return (value[:i], value[i:]) if i else (value, "")
-        elif c in ";|&" and first_inner_sep is None:
-            first_inner_sep = i
+            return value[:i], value[i:]
         i += 1
-    if stack and first_inner_sep is not None:
-        # The value ends inside an expansion that never closes: it is a fragment (an
-        # earlier mask already replaced part of it), not a value the shell would run,
-        # so the first separator inside it still marks the command boundary.
-        return value[:first_inner_sep], value[first_inner_sep:]
     return value, ""
+
+
+# A partial mask (``$(cat{...rd!x``) would cut an expansion or quote open and a later pass would
+# read the next command as part of it, so on an approval surface such a value masks whole.
+SHELL_SYNTAX_CHARS = frozenset("$`'\"(){}\\")
 
 
 # A value that only NAMES a variable (``$DB_PASS``, ``${TOKEN}``, ``$HOME/.ssh/agent.sock``)

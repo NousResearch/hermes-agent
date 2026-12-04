@@ -110,6 +110,14 @@ def test_a_repository_inside_a_dependency_folder_keeps_the_folder_and_its_tree(r
     assert not (tree / "node_modules").exists()  # the rest of the tree's dependencies still go
 
 
+def test_branches_only_cannot_be_turned_into_a_tree_prune(repo, capsys):
+    """``--branches-only`` promises to leave worktrees alone; ``--emergency`` removes them."""
+    tree = _tree(repo, "hermes-idle")
+    assert _prune_emergency("--branches-only", "--repo", str(repo)) == 1
+    assert "--branches-only" in capsys.readouterr().out
+    assert all((tree / rel).exists() for rel in _DEPS)
+
+
 def test_it_reaches_every_repo_on_record_when_run_outside_a_repository(repo, tmp_path, monkeypatch):
     """Whoever hits a full disk is rarely standing in the repo whose worktrees filled it."""
     from hermes_cli.worktree_registry import record_worktree_repo

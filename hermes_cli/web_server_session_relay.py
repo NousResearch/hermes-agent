@@ -141,9 +141,10 @@ def attach_only_reason(home: Path | None = None) -> str | None:
 _SETTLE_S = 60.0
 
 
-def _resolve_gateway(home: Path, settle_s: float | None = None):
+def _resolve_gateway(home: Path, settle_s: float | None = None, *, start: bool = True):
     """The gateway serving ``home``: ensured (started if absent, as a client's own start: it ends
-    itself once idle), or only discovered where a start here would be wrong (``attach_only_reason``).
+    itself once idle), or only discovered where a start here would be wrong (``attach_only_reason``)
+    or not asked for (``start`` False: the keeper's redial, so a gateway the user stopped stays stopped).
     A gateway that is going away or coming up (a restart under a connected client) is waited out, so the
     client's reconnect lands on the next one instead of a refusal. ``settle_s`` (default ``_SETTLE_S``)
     bounds the whole call: each ensure/discover is given the time left."""
@@ -156,7 +157,7 @@ def _resolve_gateway(home: Path, settle_s: float | None = None):
     deadline = time.monotonic() + (_SETTLE_S if settle_s is None else settle_s)
     while True:
         left = max(deadline - time.monotonic(), 0.5)
-        found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True) if why is None
+        found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True) if why is None and start
                  else discover_gateway_endpoint(owner_home, timeout=min(left, 5.0)))
         if attachable(found) or found.state not in {"draining", "starting"} or time.monotonic() >= deadline:
             break
@@ -174,15 +175,16 @@ def _local_owner(found) -> bool:
     return found.state == "absent" and str(found.reason_code or "").startswith("attach_only_")
 
 
-async def dial_gateway(home: Path, subject: str | None):
-    """Ensure, mint a host-scoped ticket for ``subject`` and open the gateway's ``/api/ws``."""
+async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
+    """Ensure (only discover when ``start`` is False), mint a host-scoped ticket for ``subject`` and open
+    the gateway's ``/api/ws``."""
     from websockets.asyncio.client import connect
 
     from hermes_cli.gateway_client import GATEWAY_WS_PROTOCOL, _session_ticket, gateway_ws_target
     from hermes_cli.gateway_runtime import attachable, gateway_profile_home
     from hermes_cli.web_server_boundary import _DESKTOP_ATTACHMENT_WS_MAX_BYTES
 
-    found = await asyncio.to_thread(_resolve_gateway, home)
+    found = await asyncio.to_thread(_resolve_gateway, home, start=start)
     if not attachable(found):
         raise GatewayUnavailable(f"gateway_{found.state}:{found.reason_code or 'not_ready'}", found.detail,
                                  local=_local_owner(found))
@@ -306,27 +308,31 @@ class SessionRelay:
             await asyncio.gather(self._keeper, return_exceptions=True)
 
     async def _keep_gateway(self) -> None:
-        """Ensure the launch home's gateway at startup, then hold one ticketed socket to it while this
-        process runs. The gateway counts a live ticketed socket as an attached client
+        """Ensure the launch home's gateway once at startup, then hold one ticketed socket to it while
+        this process runs. The gateway counts a live ticketed socket as an attached client
         (``gateway/run_idle_exit.py``), so one it auto-started never idle-exits under a running serve,
-        whatever its window; once this process ends it exits on its own. Redials after a drop."""
+        whatever its window; once this process ends it exits on its own. Redials after a drop by
+        discovery only: a gateway the user stopped is not started again for the keeper, only when a
+        client's own socket dials (``relay``)."""
         from websockets.exceptions import ConnectionClosed
-        delay = 1.0
+        delay, start = 1.0, True
         while True:
             try:
-                gateway = await dial_gateway(self.home, None)
+                gateway = await dial_gateway(self.home, None, start=start)
             except GatewayUnavailable as exc:
+                start = False
                 self._note(exc.reason, exc.detail, "local" if exc.local else None)
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, _KEEPER_MAX_DELAY)
                 continue
             except Exception as exc:  # health: allow BLE001 -- the keeper outlives any one failed attempt
                 _log.warning("session relay: keeper dial failed", exc_info=True)
+                start = False
                 self._note("keeper_error", type(exc).__name__)
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, _KEEPER_MAX_DELAY)
                 continue
-            delay = 1.0
+            delay, start = 1.0, False
             self._note(None)
             try:
                 with contextlib.suppress(ConnectionClosed):

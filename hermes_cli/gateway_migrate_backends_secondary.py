@@ -112,9 +112,9 @@ def _dashboard_section(cfg: dict) -> dict:
     return out
 
 
-def _effective_keys(home_host, env: dict, carry: Optional[dict] = None) -> Optional[dict]:
-    """The sign-in keys a process of *home_host*'s home ends up with when it starts with *env*: *env*'s own,
-    then *carry* (keys a move writes into the ``.env``), then the home's ``.env`` loaded over them with each
+def _process_env(home_host, env: dict, carry: Optional[dict] = None) -> Optional[dict]:
+    """The environment a process of *home_host*'s home ends up with when it starts with *env*: *env*, then
+    *carry* (keys a move writes into the ``.env``), then the home's ``.env`` loaded over them with each
     ``${VAR}`` resolved in *env* (``env_loader._resolve_dotenv_assignments``, as the process loads it), then
     the managed ``.env``. None when the ``.env`` cannot be read or a compared key's template reads a variable
     *env* does not set: what it resolves to cannot be told."""
@@ -125,29 +125,64 @@ def _effective_keys(home_host, env: dict, carry: Optional[dict] = None) -> Optio
     reads = _outside_reads(assignments)
     if any(name in _COMPARED_KEYS and any(v not in env for v in reads.get(name, ())) for name, _v in assignments):
         return None
-    keys = {k: v for k, v in env.items() if k in _COMPARED_KEYS}
-    keys.update({k: v for k, v in (carry or {}).items() if k in _COMPARED_KEYS})
+    out = {**env, **(carry or {})}
     resolved = _resolve_dotenv_assignments(assignments, env, override=True)
-    keys.update({k: v for k, v in resolved.items() if k in _COMPARED_KEYS and v is not None})
-    keys.update({k: v for k, v in (home_host.managed_env() or {}).items() if k in _COMPARED_KEYS})
-    return {k: v for k, v in keys.items() if v}
+    out.update({k: v for k, v in resolved.items() if v is not None})
+    out.update(home_host.managed_env() or {})
+    return out
+
+
+def _expand_in(value, env: dict, missing: list):
+    """*value* with each ``${VAR}``/``${env:VAR}`` resolved in *env* (as ``config._expand_env_vars`` resolves it
+    in the process's own environment); a name *env* does not set goes to *missing*."""
+    from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name
+    if isinstance(value, dict):
+        return {k: _expand_in(v, env, missing) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_expand_in(v, env, missing) for v in value]
+    if not isinstance(value, str):
+        return value
+
+    def one(m) -> str:
+        name = _env_ref_var_name(m.group(1).strip())
+        if name is None:
+            return m.group(0)  # another secret source: compared as written
+        if name not in env:
+            missing.append(name)
+            return m.group(0)
+        return env[name]
+    return _ENV_REF_RE.sub(one, value)
+
+
+def _dashboard_settings(home_host, process_env: dict) -> Optional[dict]:
+    """The home's ``dashboard:`` settings as a process with *process_env* reads them (``effective_config``'s
+    merge, with ``${VAR}`` resolved in that environment, not this command's). None when one names a
+    variable that environment does not set."""
+    import copy
+    from hermes_cli.config import DEFAULT_CONFIG, _canonicalize_config, _deep_merge, _merge_managed_overlay
+    cfg = _canonicalize_config(_deep_merge(copy.deepcopy(DEFAULT_CONFIG), home_host.read_config()))
+    missing: list[str] = []
+    cfg["dashboard"] = _expand_in(cfg.get("dashboard"), process_env, missing)
+    return None if missing else _dashboard_section(_merge_managed_overlay(cfg)[0])
 
 
 def signin_signature(home_host, launcher_env: Optional[dict], status: Optional[dict], *,
                      carry: Optional[dict] = None) -> Optional[str]:
     """A digest of the sign-in a backend of *home_host*'s home offers (never its values): the sign-in values
-    its process ends up with (:func:`_effective_keys`), the home's ``dashboard:`` settings, and what its
+    its process ends up with (:func:`_process_env`), the home's ``dashboard:`` settings resolved in that same
+    environment (:func:`_dashboard_settings`), and what its
     ``/api/health`` says (sign-in required, provider names). None when anything of it cannot be read."""
     if launcher_env is None or status is None or status.get("health") == "missing":
         return None
     try:
-        keys = _effective_keys(home_host, launcher_env, carry)
-        section = _dashboard_section(home_host.effective_config())
+        full = _process_env(home_host, launcher_env, carry)
+        section = None if full is None else _dashboard_settings(home_host, full)
     except Exception:  # an unreadable .env or config.yaml: the sign-in is unknown
         logger.debug("sign-in settings of %s could not be read", home_host.home, exc_info=True)
         return None
-    if keys is None:
+    if full is None or section is None:
         return None
+    keys = {k: v for k, v in full.items() if k in _COMPARED_KEYS and v}
     providers = status.get("auth_providers")
     blob = {"keys": keys, "dashboard": section,
             "auth_required": bool(status.get("auth_required")),
@@ -656,7 +691,8 @@ def plan_retire_only(plan, host, force_interrupt: bool) -> bool:
         return True
     (plan.old_host, plan.old_port), (plan.new_host, plan.new_port) = address, (settings.host, settings.port)
     plan.keep_webapp = True  # the owner's Webapp stays where it is; nothing is written in either home
-    signature = signin_signature(owner, owner.gateway_environment()[0], status)
+    owner_env, unknown = owner.gateway_environment()  # the owner home's own service (SystemHost.for_home)
+    signature = None if unknown is not None else signin_signature(owner, owner_env, status)
     name = Path(plan.home).name
     if reason := _problem(plan, host, item, _supervisor_kind(item, host), plan.rec, env, address, None, signature,
                           force_interrupt, standalone=False, elsewhere=False):

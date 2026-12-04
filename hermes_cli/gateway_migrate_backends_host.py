@@ -839,7 +839,20 @@ class SystemHost:
         in memory), and why it cannot be told (None when it can): a systemd user service gets the user
         manager's environment, then its unit's ``Environment=`` and ``EnvironmentFile=``; a LaunchAgent its
         plist's ``EnvironmentVariables``. One not installed yet (a first move installs it) gets what
-        ``hermes gateway install`` would write: :func:`_future_gateway_environment`."""
+        ``hermes gateway install`` would write: :func:`_future_gateway_environment`. For another home than this
+        command's (:meth:`for_home`), the service names are that home's."""
+        from agent.runtime_scope import bind_profile_scope
+        from hermes_constants import get_hermes_home
+        if Path(self.home).resolve() == Path(get_hermes_home()).resolve():
+            return self._gateway_environment()
+        try:
+            with bind_profile_scope(self.home, hydrate_secrets=False):
+                return self._gateway_environment()
+        except Exception:  # e.g. a hosted scope that refuses the switch: not known
+            logger.debug("cannot read the gateway environment of %s", self.home, exc_info=True)
+            return {}, f"the gateway service of {self.home} cannot be read from this profile"
+
+    def _gateway_environment(self) -> tuple[dict[str, str], Optional[str]]:
         from hermes_cli import gateway as gw
         kind = self.gateway_kind()
         if kind == "systemd":

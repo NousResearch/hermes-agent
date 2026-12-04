@@ -143,6 +143,48 @@ def test_a_profile_dashboard_not_put_back_after_a_failed_retirement_comes_back_w
     assert host.others[_WORK]["active"] and host.old["active"]
 
 
+# --------------------------------------------------------------------------- sign-in read per process
+
+
+_TEMPLATE = "dashboard:\n  basic_auth:\n    username: spike\n    password: ${LOGIN_PASSWORD}\n"
+
+
+@pytest.mark.parametrize(("gateway_value", "work_value", "retire"), [("pw-a", "pw-b", False), ("pw-a", "pw-a", True),
+                                                                     (None, "pw-a", False)])
+def test_a_config_template_is_resolved_in_each_processs_own_environment(home, capsys, monkeypatch, gateway_value,
+                                                                        work_value, retire):
+    monkeypatch.delenv("LOGIN_PASSWORD", raising=False)  # this command's environment does not decide it
+    host = _b2(home, env={**_SAME_ENV, "LOGIN_PASSWORD": work_value})
+    for h in (home, home / "profiles" / "work"):
+        with open(h / "config.yaml", "a", encoding="utf-8") as fh:
+            fh.write(_TEMPLATE)
+    host.gateway_env = {"PATH": "/usr/bin", **({"LOGIN_PASSWORD": gateway_value} if gateway_value else {})}
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_OK
+    assert out["plan"]["secondaries"][0]["retire"] is retire, out["plan"]["secondaries"][0]["reason"]
+
+
+def test_the_owner_gateways_environment_is_read_from_the_owners_own_service(home, monkeypatch):
+    from hermes_cli import gateway as gw
+    work = _work_home(home)
+    monkeypatch.setenv("HERMES_HOME", str(work))  # the command runs from profile work
+    asked: list[str] = []
+    monkeypatch.setattr(SystemHost, "gateway_kind", lambda self: "systemd")
+    monkeypatch.setattr(SystemHost, "unit_environment",
+                        lambda self, unit, scope: (asked.append(unit), ({"UNIT": unit}, None))[1])
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: Path(home))  # it exists
+    from agent.runtime_scope import bind_profile_scope
+    with bind_profile_scope(home, hydrate_secrets=False):
+        owners = gw.get_service_name()
+    assert owners != gw.get_service_name()  # the two homes' services have different names
+
+    env, why = SystemHost(work).for_home(home).gateway_environment()
+
+    assert why is None and asked == [owners] and env == {"UNIT": owners}
+
+
 # --------------------------------------------------------------------------- the primary's guards cover them too
 
 

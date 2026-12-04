@@ -84,10 +84,23 @@ vi.mock('@/store/hub-actions', async importOriginal => ({
 // so the deep-link target is assertable.
 const navigateSpy = vi.fn()
 
-vi.mock('react-router', async importOriginal => ({
-  ...(await importOriginal<typeof ReactRouterDom>()),
-  useNavigate: () => navigateSpy
-}))
+vi.mock('react-router', async importOriginal => {
+  const actual = await importOriginal<typeof ReactRouterDom>()
+
+  return {
+    ...actual,
+    // Keep recording for tests that assert where a control goes, but still navigate: a tab click
+    // must actually switch the page under test (HADESK-336).
+    useNavigate: () => {
+      const navigate = actual.useNavigate()
+
+      return (...args: Parameters<typeof navigate>) => {
+        navigateSpy(...args)
+        navigate(...args)
+      }
+    }
+  }
+})
 
 // Import at module scope (after the hoisted vi.mock calls) so the heavy
 // component-tree transform is paid during collection, not billed against the
@@ -284,9 +297,10 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
       )
     })
 
-    fireEvent.click(await screen.findByRole('button', { name: TRANSLATIONS.en.skills.openAgentSettings }))
+    const link = await screen.findByRole('link', { name: TRANSLATIONS.en.skills.openAgentSettings })
 
-    expect(navigateSpy).toHaveBeenCalledWith(expect.stringContaining('agentProfile=ops&panel=capabilities&tab=skills'))
+    expect(link.closest('.portal-page-header-description')).not.toBeNull()
+    expect(link.getAttribute('href')).toContain('agentProfile=ops&panel=capabilities&tab=skills')
   })
 
   describe('Plugins for one agent', () => {
@@ -1164,6 +1178,204 @@ describe('CapabilitiesView plugins and tab counts', { timeout: 60_000 }, () => {
       expect(within(screen.getByRole('combobox')).getByText('inbox-bot — Homelab')).toBeTruthy()
     } finally {
       delete (window as { hermesDesktop?: unknown }).hermesDesktop
+    }
+  })
+})
+
+// HADESK-336: Plugins & skills keeps the tab row page-level (tabs + view toggle) and gives each tab
+// its own tools row directly below it.
+describe('Plugins & skills two-row header (HADESK-336)', { timeout: 60_000 }, () => {
+  const slot = (name: string) => document.querySelector<HTMLElement>(`[data-slot="${name}"]`)
+
+  beforeEach(() => {
+    // PageTabs scrolls the selected tab into view; jsdom has no layout.
+    Element.prototype.scrollIntoView = vi.fn()
+  })
+
+  async function renderCapabilities(path = '/capabilities') {
+    let result!: ReturnType<typeof render>
+    await act(async () => {
+      result = render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={[path]}>
+            <CapabilitiesPage />
+          </MemoryRouter>
+        </QueryClientProvider>
+      )
+    })
+
+    await screen.findAllByRole('tab')
+    await waitFor(() => expect(slot('page-sticky-row-secondary')).not.toBeNull())
+
+    return result
+  }
+
+  const tabLabels = (row: HTMLElement) =>
+    within(row)
+      .getAllByRole('tab')
+      .map(tab => tab.textContent?.replace(/,\s*\d+$/, '').replace(/\d+$/, ''))
+
+  const library = ['alpha-plugin', 'beta-plugin'].map(name => ({
+    name,
+    identifier: `official/${name}`,
+    source: 'official',
+    tier: 'official',
+    category: 'utilities',
+    description: `${name} description`,
+    tags: [],
+    repo: `https://github.com/example/${name}`
+  }))
+
+  it('keeps the tab row to tabs + view toggle and puts the tab tools on the row below', async () => {
+    queryClient.setQueryData(['public-catalog', 'plugins'], parseCatalog('plugins', library))
+    await renderCapabilities()
+
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Search plugins' })).toBeTruthy())
+
+    const tabRow = slot('page-sticky-row')!
+    const toolsRow = slot('page-sticky-row-secondary')!
+
+    expect(tabLabels(tabRow)).toEqual(['Plugins', 'Skills'])
+    expect(within(tabRow).getByRole('button', { name: 'List view' })).toBeTruthy()
+    expect(within(tabRow).queryByRole('textbox')).toBeNull()
+    expect(within(tabRow).queryByRole('button', { name: 'Filters' })).toBeNull()
+    expect(within(tabRow).queryByRole('button', { name: 'Sort by' })).toBeNull()
+
+    expect(within(toolsRow).getByRole('textbox', { name: 'Search plugins' })).toBeTruthy()
+    expect(within(toolsRow).getByRole('button', { name: 'Filters' })).toBeTruthy()
+    expect(within(toolsRow).getByRole('button', { name: 'Install from Git' })).toBeTruthy()
+    expect(within(toolsRow).getByRole('button', { name: 'Show more' })).toBeTruthy()
+    // Plugins has no sort options of its own: the control stays out of its row.
+    expect(within(toolsRow).queryByRole('button', { name: 'Sort by' })).toBeNull()
+  })
+
+  it('changes only the tools row when the tab changes, leaving the tab row and the view alone', async () => {
+    await renderCapabilities()
+    const tabRow = slot('page-sticky-row')!
+    const toolsRow = slot('page-sticky-row-secondary')!
+
+    expect($catalogCardView.get()).toBe(true)
+    expect(within(toolsRow).getByRole('textbox', { name: 'Search plugins' })).toBeTruthy()
+
+    fireEvent.click(within(tabRow).getByRole('tab', { name: /^Skills/ }))
+
+    await waitFor(() => expect(within(toolsRow).getByRole('textbox', { name: 'Search skills' })).toBeTruthy())
+
+    expect(slot('page-sticky-bar')).toBe(tabRow.parentElement)
+    expect(slot('page-sticky-row')).toBe(tabRow)
+    expect(slot('page-sticky-row-secondary')).toBe(toolsRow)
+    expect(tabLabels(tabRow)).toEqual(['Plugins', 'Skills'])
+    expect(within(tabRow).getByRole('button', { name: 'List view' })).toBeTruthy()
+    expect($catalogCardView.get()).toBe(true)
+    // Skills swaps in its own tools: Search, Filters, Sort — and no Plugins-only actions.
+    expect(within(toolsRow).getByRole('button', { name: 'Filters' })).toBeTruthy()
+    expect(within(toolsRow).getByRole('button', { name: 'Sort by' })).toBeTruthy()
+    expect(within(toolsRow).queryByRole('button', { name: 'Install from Git' })).toBeNull()
+  })
+
+  it('keeps both rows where they are when card and list swap', async () => {
+    queryClient.setQueryData(['public-catalog', 'plugins'], parseCatalog('plugins', library))
+    const { container } = await renderCapabilities()
+    const bar = slot('page-sticky-bar')!
+    const tabRow = slot('page-sticky-row')!
+    const toolsRow = slot('page-sticky-row-secondary')!
+
+    fireEvent.click(within(tabRow).getByRole('button', { name: 'List view' }))
+
+    await waitFor(() => expect(container.querySelector('[data-catalog-list="plugins"]')).not.toBeNull())
+
+    expect(slot('page-sticky-bar')).toBe(bar)
+    expect(slot('page-sticky-row')).toBe(tabRow)
+    expect(slot('page-sticky-row-secondary')).toBe(toolsRow)
+    expect(tabRow.contains(toolsRow)).toBe(false)
+    expect(bar.contains(tabRow)).toBe(true)
+    expect(bar.contains(toolsRow)).toBe(true)
+    expect(toolsRow.compareDocumentPosition(tabRow) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
+    expect(within(tabRow).getByRole('button', { name: 'Card view' })).toBeTruthy()
+  })
+
+  it('stands Sort beside Filters on Skills, never inside the Filters popover', async () => {
+    queryClient.setQueryData(
+      ['public-catalog', 'skills'],
+      parseCatalog(
+        'skills',
+        ['alpha-skill', 'beta-skill'].map(name => ({
+          name,
+          identifier: `official/${name}`,
+          installIdentifier: `official/${name}`,
+          source: 'official',
+          category: 'memory',
+          description: `${name} description`,
+          tags: ['alpha-tag'],
+          repo: `https://github.com/example/${name}`
+        }))
+      )
+    )
+    await renderCapabilities('/capabilities?tab=skills')
+    const toolsRow = slot('page-sticky-row-secondary')!
+    const sort = await within(toolsRow).findByRole('button', { name: 'Sort by' })
+
+    fireEvent.click(within(toolsRow).getByRole('button', { name: 'Filters' }))
+
+    const panel = await waitFor(() => {
+      const filters = document.querySelector<HTMLElement>('[data-catalog-expanded-filters]')
+      expect(filters).not.toBeNull()
+
+      return filters!
+    })
+
+    expect(panel.contains(sort)).toBe(false)
+    expect(within(panel).queryByRole('button', { name: 'Sort by' })).toBeNull()
+    expect(within(panel).queryByText('Sort by')).toBeNull()
+    // The tab's own groups stay inside the popover.
+    expect(within(panel).getByRole('button', { name: 'Installed' })).toBeTruthy()
+    expect(within(panel).getByText('Source')).toBeTruthy()
+    expect(within(panel).getByText('Category')).toBeTruthy()
+    expect(within(panel).getByText('Tags')).toBeTruthy()
+  })
+
+  it('links to Agent settings from the page description, not from either row', async () => {
+    await renderCapabilities('/capabilities?tab=skills&agentProfile=ops')
+
+    const link = await screen.findByRole('link', { name: TRANSLATIONS.en.skills.openAgentSettings })
+
+    expect(link.closest('.portal-page-header-description')).not.toBeNull()
+    expect(link.getAttribute('href')).toContain('agentProfile=ops')
+    expect(slot('page-sticky-row')!.contains(link)).toBe(false)
+    expect(slot('page-sticky-row-secondary')!.contains(link)).toBe(false)
+    expect(screen.queryByRole('button', { name: TRANSLATIONS.en.skills.openAgentSettings })).toBeNull()
+  })
+
+  it('mounts the second row for Plugins and Skills only, keeping Connections at one row', async () => {
+    const renderTab = async (path: string, View: ComponentType) => {
+      await act(async () => {
+        render(
+          <QueryClientProvider client={queryClient}>
+            <MemoryRouter initialEntries={[path]}>
+              <View />
+            </MemoryRouter>
+          </QueryClientProvider>
+        )
+      })
+      await screen.findAllByRole('tab')
+    }
+
+    for (const path of ['/capabilities?tab=plugins', '/capabilities?tab=skills']) {
+      await renderTab(path, CapabilitiesPage)
+
+      expect(document.querySelector('[data-secondary]')).not.toBeNull()
+      expect(slot('page-sticky-row-secondary')).not.toBeNull()
+      cleanup()
+    }
+
+    for (const path of ['/connections?tab=connectors', '/connections?tab=messaging']) {
+      await renderTab(path, ConnectionsView)
+
+      // Connections owns a one-row toolbar: no second row appears, and the scope stays in row one.
+      expect(document.querySelector('[data-secondary]')).toBeNull()
+      expect(slot('page-sticky-row-secondary')).toBeNull()
+      expect(document.querySelector('[data-slot="capability-scope"]')).not.toBeNull()
+      cleanup()
     }
   })
 })

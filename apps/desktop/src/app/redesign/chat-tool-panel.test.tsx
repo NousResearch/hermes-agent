@@ -7,7 +7,6 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { $hiddenTreePanes, $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
-import { $chatItemsOpen } from '@/store/chat-items'
 import { $fileBrowserOpen } from '@/store/layout'
 import { $rotatedSessionIds } from '@/store/preview-ownership'
 import { $reviewOpen } from '@/store/review'
@@ -23,7 +22,7 @@ import {
   bindChatToolRouteCollapse
 } from './chat-tool-panel'
 
-const tools = { files: $fileBrowserOpen, review: $reviewOpen, terminal: $terminalTakeover, items: $chatItemsOpen }
+const tools = { files: $fileBrowserOpen, review: $reviewOpen, terminal: $terminalTakeover }
 
 const openTools = () =>
   Object.entries(tools)
@@ -85,19 +84,19 @@ describe('each chat keeps its own tool panel (redesign)', () => {
   it('remembers across a reload through the persisted map', () => {
     act(() => {
       $reviewOpen.set(true)
-      $chatItemsOpen.set(true)
+      $terminalTakeover.set(true)
     })
     focus('chat-b')
-    expect($chatToolPanels.get()).toEqual({ 'chat-a': ['review', 'items'] })
+    expect($chatToolPanels.get()).toEqual({ 'chat-a': ['review', 'terminal'] })
   })
 
   it('hands a new chat its panel on its first send, and the next new chat starts closed', () => {
     focus(null)
     expect(openTools()).toEqual([])
-    act(() => $chatItemsOpen.set(true))
+    act(() => $terminalTakeover.set(true))
     adoptDraftToolPanel('chat-new')
     focus('chat-new')
-    expect(openTools()).toEqual(['items'])
+    expect(openTools()).toEqual(['terminal'])
     focus(null)
     expect(openTools()).toEqual([])
   })

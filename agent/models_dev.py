@@ -722,6 +722,8 @@ _worker_overrides_cache: dict[str, Any] = {}
 
 def _load_model_overrides(*, config: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Load live overrides, or memoize a detached section for a bound frozen worker."""
+    from agent.model_metadata_http import offline_config
+    config = config if config is not None else offline_config()  # an offline read of a session's own config
     if config is not None:
         return _dict_or_empty(_cfg_get("model_overrides", default={}, config=config))
 

@@ -781,6 +781,16 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     def get_portable_mcp_server_plugins(self) -> dict[str, str]:
         return dict(self._portable_mcp_server_plugins)
 
+    def get_portable_mcp_server_descriptions(self) -> dict[str, str]:
+        """Map each portable MCP server name to its owning plugin manifest description."""
+        out: dict[str, str] = {}
+        for server_name, plugin_key in self._portable_mcp_server_plugins.items():
+            loaded = self._plugins.get(plugin_key)
+            desc = (getattr(getattr(loaded, "manifest", None), "description", "") or "").strip()
+            if desc:
+                out[server_name] = desc
+        return out
+
     def remove_plugin_skill(self, qualified_name: str) -> None:
         """Remove a stale registry entry (silently ignores missing keys)."""
         self._plugin_skills.pop(qualified_name, None)

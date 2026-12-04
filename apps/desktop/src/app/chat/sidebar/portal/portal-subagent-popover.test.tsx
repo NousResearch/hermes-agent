@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,9 +10,12 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
 import { releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { $findInPage, closeFindBar, openFindBar } from '@/store/find-in-page'
+import { $liveWorkRoster, $liveWorkRosterRoutes, setLiveWorkRosterSource } from '@/store/live-work-roster'
 import { $sessions } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $subagentsBySession, type SubagentProgress, type SubagentStatus } from '@/store/subagents'
+import { onThreadPageScrollRequest } from '@/store/thread-scroll'
 import { makeCwdSession } from '@/test/session-info'
 
 import {
@@ -89,6 +92,8 @@ const windowEscape = vi.fn()
 
 beforeEach(() => {
   clearAllSessionStates()
+  $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
   $subagentsBySession.set({})
   window.addEventListener('keydown', windowEscape)
 })
@@ -101,6 +106,8 @@ afterEach(() => {
   closeSubagentPopover()
   releaseApprovalKey()
   clearAllSessionStates()
+  $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
   $subagentsBySession.set({})
   $sessions.set([])
 })
@@ -224,5 +231,432 @@ describe('the popover task list', () => {
     expect(stateOf('broke')).toBe('Failed')
     expect(stateOf('cut')).toBe('Failed')
     expect(stateOf('ok')).toBe('Done')
+  })
+
+  it('lists running tasks from the live-work roster for a reloaded row with no live subagent stream', () => {
+    const sid = 's-reloaded'
+
+    $sessions.set([makeCwdSession('/repo', { id: sid, title: 'Reloaded chat' })])
+    setLiveWorkRosterSource(
+      'ambient',
+      [
+        {
+          background: 0,
+          session_id: sid,
+          subagents: 2,
+          tasks: [
+            { goal: 'Verifying token contrast', started_at: 200, status: 'queued', subagent_id: 'tokens' },
+            { goal: 'Checking contrast on 14 screens', started_at: 100, status: 'running', subagent_id: 'audit' }
+          ]
+        }
+      ],
+      500,
+      [sid]
+    )
+
+    render(
+      <MemoryRouter>
+        <div data-testid="row">Reloaded chat</div>
+        <PortalSubagentPopoverHost />
+      </MemoryRouter>
+    )
+
+    act(() =>
+      scheduleSubagentPopoverOpen(
+        { anchorEl: screen.getByTestId('row'), popoverId: subagentPopoverIdFor(sid), sessionId: sid },
+        true
+      )
+    )
+
+    expect(screen.getByRole('tooltip').textContent).toContain('2 subagents running')
+    const rows = screen.getAllByRole('listitem')
+
+    expect(rows.map(item => item.querySelector('.portal-subagent-popover-goal')?.textContent)).toEqual([
+      'Checking contrast on 14 screens',
+      'Verifying token contrast'
+    ])
+    expect(rows.map(item => item.querySelector('.portal-subagent-popover-id')?.textContent)).toEqual([
+      'audit',
+      'tokens'
+    ])
+    expect(rows.map(item => item.querySelector('.portal-subagent-popover-state')?.textContent)).toEqual([
+      'Running',
+      'Running'
+    ])
+  })
+
+  it('keeps rendering a count-only popover when an older backend omits roster tasks', () => {
+    const sid = 's-legacy-roster'
+
+    $sessions.set([makeCwdSession('/repo', { id: sid, title: 'Legacy backend chat' })])
+    setLiveWorkRosterSource('ambient', [{ background: 0, session_id: sid, subagents: 2 }], 500, [sid])
+
+    render(
+      <MemoryRouter>
+        <div data-testid="row">Legacy backend chat</div>
+        <PortalSubagentPopoverHost />
+      </MemoryRouter>
+    )
+
+    act(() =>
+      scheduleSubagentPopoverOpen(
+        { anchorEl: screen.getByTestId('row'), popoverId: subagentPopoverIdFor(sid), sessionId: sid },
+        true
+      )
+    )
+
+    expect(screen.getByRole('tooltip').textContent).toContain('2 subagents running')
+    expect(screen.queryByRole('list')).toBeNull()
+  })
+})
+
+describe('keyboard scrolling of an overflowing subagent popover (HADESK-308)', () => {
+  const longTasks = (count: number, prefix = 'task'): SubagentProgress[] =>
+    Array.from({ length: count }, (_, index) =>
+      task(`${prefix}-${index + 1}`, index < Math.ceil(count / 2) ? 'running' : 'completed', index)
+    )
+
+  function setListGeometry(list: HTMLElement, clientHeight: number, scrollHeight: number) {
+    Object.defineProperty(list, 'clientHeight', { configurable: true, value: clientHeight })
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, value: scrollHeight })
+  }
+
+  function mountLongPopover(options?: {
+    clientHeight?: number
+    extra?: ReactNode
+    focusRow?: boolean
+    scrollHeight?: number
+    sessionId?: string
+    taskCount?: number
+  }) {
+    const sessionId = options?.sessionId ?? SESSION_ID
+    const popoverId = subagentPopoverIdFor(sessionId)
+    const tasks = longTasks(options?.taskCount ?? 12)
+
+    $sessions.set([makeCwdSession('/repo', { id: sessionId, title: 'Delegating chat' })])
+    publishSessionState(`rt-${sessionId}`, { ...createClientSessionState(sessionId), busy: true })
+    $subagentsBySession.set({ [`rt-${sessionId}`]: tasks })
+
+    render(
+      <MemoryRouter>
+        <KeybindHarness />
+        <div data-testid="row">
+          <button aria-describedby={popoverId} type="button">
+            Delegating chat
+          </button>
+        </div>
+        <PortalSubagentPopoverHost />
+        {options?.extra ?? null}
+      </MemoryRouter>
+    )
+
+    const row = screen.getByTestId('row')
+    const rowButton = within(row).getByRole('button', { name: 'Delegating chat' })
+
+    if (options?.focusRow !== false) {
+      act(() => rowButton.focus())
+    }
+
+    act(() => scheduleSubagentPopoverOpen({ anchorEl: row, popoverId, sessionId }, true))
+
+    const tooltip = screen.getByRole('tooltip')
+    const list = within(tooltip).getByRole('list')
+    setListGeometry(list, options?.clientHeight ?? 200, options?.scrollHeight ?? 528)
+
+    return { list, row, rowButton, tooltip }
+  }
+
+  it('pages an overflowing popover with PageDown and PageUp from the focused row without scrolling the conversation', () => {
+    const threadScroll = vi.fn()
+    const stopThreadScroll = onThreadPageScrollRequest(threadScroll, $focusedStoredSessionId.get())
+
+    try {
+      const { list, rowButton, tooltip } = mountLongPopover({ clientHeight: 200, scrollHeight: 528, taskCount: 12 })
+
+      expect(rowButton.getAttribute('aria-describedby')).toBe(tooltip.id)
+      expect(tooltip.textContent).toContain('Goal task-1')
+      expect(tooltip.textContent).toContain('Goal task-12')
+      expect(list.scrollTop).toBe(0)
+
+      act(() => void fireEvent.keyDown(rowButton, { code: 'PageDown', key: 'PageDown' }))
+      const afterFirstPage = list.scrollTop
+
+      expect(afterFirstPage).toBeGreaterThan(0)
+      expect(afterFirstPage).toBeLessThan(200)
+      expect(threadScroll).not.toHaveBeenCalled()
+
+      // Keep paging down until the bottom of the list is reached; an extra press stays clamped
+      // and never spills into the conversation transcript behind the sidebar.
+      for (let i = 0; i < 4; i += 1) {
+        act(() => void fireEvent.keyDown(rowButton, { code: 'PageDown', key: 'PageDown' }))
+      }
+
+      expect(list.scrollTop).toBe(528 - 200)
+      expect(threadScroll).not.toHaveBeenCalled()
+
+      // PageUp returns all the way to the top while keeping focus on the row and the tooltip open.
+      for (let i = 0; i < 5; i += 1) {
+        act(() => void fireEvent.keyDown(rowButton, { code: 'PageUp', key: 'PageUp' }))
+      }
+
+      expect(list.scrollTop).toBe(0)
+      expect(rowButton.matches(':focus')).toBe(true)
+      expect(screen.getByRole('tooltip').id).toBe(tooltip.id)
+      expect(threadScroll).not.toHaveBeenCalled()
+    } finally {
+      stopThreadScroll()
+    }
+  })
+
+  it('leaves PageDown and PageUp to the conversation when focus is outside the row or the list does not overflow', () => {
+    const threadScroll = vi.fn()
+    const stopThreadScroll = onThreadPageScrollRequest(threadScroll, $focusedStoredSessionId.get())
+
+    try {
+      // Hover-only open with focus elsewhere (composer): keyboard ownership follows focus.
+      const { list } = mountLongPopover({
+        clientHeight: 200,
+        extra: <button type="button">Outside control</button>,
+        focusRow: false,
+        scrollHeight: 528
+      })
+
+      const outside = screen.getByRole('button', { name: 'Outside control' })
+      act(() => outside.focus())
+
+      act(() => void fireEvent.keyDown(outside, { code: 'PageDown', key: 'PageDown' }))
+      expect(list.scrollTop).toBe(0)
+      expect(threadScroll).toHaveBeenCalledWith(1)
+
+      cleanup()
+      closeSubagentPopover()
+      threadScroll.mockReset()
+
+      // Focused row whose popover fits without scrolling: PageDown still passes through.
+      const short = mountLongPopover({ clientHeight: 200, scrollHeight: 132, taskCount: 3 })
+
+      act(() => void fireEvent.keyDown(short.rowButton, { code: 'PageDown', key: 'PageDown' }))
+      expect(short.list.scrollTop).toBe(0)
+      expect(threadScroll).toHaveBeenCalledWith(1)
+    } finally {
+      stopThreadScroll()
+    }
+  })
+
+  it('resets the list scroll position when the shared host switches directly to another delegating row', () => {
+    const sessionA = 'pop-row-a'
+    const sessionB = 'pop-row-b'
+
+    $sessions.set([
+      makeCwdSession('/repo', { id: sessionA, title: 'Chat A' }),
+      makeCwdSession('/repo', { id: sessionB, title: 'Chat B' })
+    ])
+    publishSessionState(`rt-${sessionA}`, { ...createClientSessionState(sessionA), busy: true })
+    publishSessionState(`rt-${sessionB}`, { ...createClientSessionState(sessionB), busy: true })
+    $subagentsBySession.set({
+      [`rt-${sessionA}`]: longTasks(12, 'a'),
+      [`rt-${sessionB}`]: longTasks(12, 'b')
+    })
+
+    render(
+      <MemoryRouter>
+        <KeybindHarness />
+        <div data-testid="row-a">
+          <button type="button">Chat A</button>
+        </div>
+        <div data-testid="row-b">
+          <button type="button">Chat B</button>
+        </div>
+        <PortalSubagentPopoverHost />
+      </MemoryRouter>
+    )
+
+    const rowA = screen.getByTestId('row-a')
+    const rowB = screen.getByTestId('row-b')
+    const btnA = within(rowA).getByRole('button', { name: 'Chat A' })
+    const btnB = within(rowB).getByRole('button', { name: 'Chat B' })
+
+    act(() => btnA.focus())
+    act(() =>
+      scheduleSubagentPopoverOpen(
+        { anchorEl: rowA, popoverId: subagentPopoverIdFor(sessionA), sessionId: sessionA },
+        true
+      )
+    )
+
+    const listA = within(screen.getByRole('tooltip')).getByRole('list')
+    setListGeometry(listA, 200, 528)
+    listA.scrollTop = 180
+    expect(listA.scrollTop).toBe(180)
+
+    act(() => btnB.focus())
+    act(() =>
+      scheduleSubagentPopoverOpen(
+        { anchorEl: rowB, popoverId: subagentPopoverIdFor(sessionB), sessionId: sessionB },
+        true
+      )
+    )
+
+    const listB = within(screen.getByRole('tooltip')).getByRole('list')
+    expect(listB.scrollTop).toBe(0)
+  })
+
+  it('resets scrollTop when switching between two rows for the same session (e.g. Pinned and Agent) but keeps it across live task updates', () => {
+    const popoverId = subagentPopoverIdFor(SESSION_ID)
+    const initialTasks = longTasks(12)
+
+    $sessions.set([makeCwdSession('/repo', { id: SESSION_ID, title: 'Pinned delegating chat' })])
+    publishSessionState(`rt-${SESSION_ID}`, { ...createClientSessionState(SESSION_ID), busy: true })
+    $subagentsBySession.set({ [`rt-${SESSION_ID}`]: initialTasks })
+
+    render(
+      <MemoryRouter>
+        <KeybindHarness />
+        <div data-testid="row-pinned">
+          <button type="button">Pinned row</button>
+        </div>
+        <div data-testid="row-agent">
+          <button type="button">Agent row</button>
+        </div>
+        <PortalSubagentPopoverHost />
+      </MemoryRouter>
+    )
+
+    const pinnedRow = screen.getByTestId('row-pinned')
+    const agentRow = screen.getByTestId('row-agent')
+    const pinnedBtn = within(pinnedRow).getByRole('button', { name: 'Pinned row' })
+    const agentBtn = within(agentRow).getByRole('button', { name: 'Agent row' })
+
+    act(() => pinnedBtn.focus())
+    act(() => scheduleSubagentPopoverOpen({ anchorEl: pinnedRow, popoverId, sessionId: SESSION_ID }, true))
+
+    const list = within(screen.getByRole('tooltip')).getByRole('list')
+    setListGeometry(list, 200, 528)
+    list.scrollTop = 180
+
+    // A live task status update on the same row keeps the user's scroll position.
+    act(() => {
+      $subagentsBySession.set({
+        [`rt-${SESSION_ID}`]: [...initialTasks, task('task-13', 'running', 12)]
+      })
+    })
+    expect(within(screen.getByRole('tooltip')).getByRole('list').scrollTop).toBe(180)
+
+    // Moving focus to a second row representing the same session resets scrollTop to 0.
+    act(() => agentBtn.focus())
+    act(() => scheduleSubagentPopoverOpen({ anchorEl: agentRow, popoverId, sessionId: SESSION_ID }, true))
+    expect(within(screen.getByRole('tooltip')).getByRole('list').scrollTop).toBe(0)
+  })
+
+  it('preserves row overlap in very short viewports', () => {
+    const { list, rowButton } = mountLongPopover({ clientHeight: 56, scrollHeight: 448, taskCount: 10 })
+
+    act(() => void fireEvent.keyDown(rowButton, { code: 'PageDown', key: 'PageDown' }))
+
+    // In a 56px viewport, step stays at 56 - 44 = 12px so a 44px row is never skipped across stops.
+    expect(list.scrollTop).toBe(12)
+  })
+
+  it('scrolls even when a PageDown event arrives without a physical code', () => {
+    const { list, rowButton } = mountLongPopover({ clientHeight: 200, scrollHeight: 528, taskCount: 12 })
+
+    act(() => void fireEvent.keyDown(rowButton, { key: 'PageDown' }))
+    expect(list.scrollTop).toBe(156)
+  })
+
+  it('never double-scrolls the conversation even if KeybindHarness mounts while the popover is already open', () => {
+    const threadScroll = vi.fn()
+    const stopThreadScroll = onThreadPageScrollRequest(threadScroll, $focusedStoredSessionId.get())
+    const popoverId = subagentPopoverIdFor(SESSION_ID)
+
+    try {
+      $sessions.set([makeCwdSession('/repo', { id: SESSION_ID, title: 'Delegating chat' })])
+      publishSessionState(`rt-${SESSION_ID}`, { ...createClientSessionState(SESSION_ID), busy: true })
+      $subagentsBySession.set({ [`rt-${SESSION_ID}`]: longTasks(10) })
+
+      const ui = (withKeybinds: boolean) => (
+        <MemoryRouter>
+          <div data-testid="row">
+            <button type="button">Delegating chat</button>
+          </div>
+          <PortalSubagentPopoverHost />
+          {withKeybinds ? <KeybindHarness /> : null}
+        </MemoryRouter>
+      )
+
+      const { rerender } = render(ui(false))
+
+      const row = screen.getByTestId('row')
+      const rowButton = within(row).getByRole('button', { name: 'Delegating chat' })
+
+      act(() => rowButton.focus())
+      act(() => scheduleSubagentPopoverOpen({ anchorEl: row, popoverId, sessionId: SESSION_ID }, true))
+
+      // Mounting KeybindHarness after the popover is open puts its window capture listener second.
+      rerender(ui(true))
+
+      const list = within(screen.getByRole('tooltip')).getByRole('list')
+      setListGeometry(list, 200, 448)
+
+      act(() => void fireEvent.keyDown(rowButton, { code: 'PageDown', key: 'PageDown' }))
+
+      expect(list.scrollTop).toBeGreaterThan(0)
+      expect(threadScroll).not.toHaveBeenCalled()
+    } finally {
+      stopThreadScroll()
+    }
+  })
+
+  it('yields modified PageDown chords, higher layers, open menus, and post-Escape presses', () => {
+    const threadScroll = vi.fn()
+    const stopThreadScroll = onThreadPageScrollRequest(threadScroll, $focusedStoredSessionId.get())
+
+    try {
+      const { list, rowButton } = mountLongPopover({
+        clientHeight: 200,
+        extra: (
+          <div role="menu">
+            <button role="menuitem" type="button">
+              Rename
+            </button>
+          </div>
+        ),
+        scrollHeight: 528
+      })
+
+      // Modified chords (e.g. Ctrl+PageDown for session.next) never scroll the popover.
+      for (const init of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }, { shiftKey: true }]) {
+        act(() => void fireEvent.keyDown(rowButton, { code: 'PageDown', key: 'PageDown', ...init }))
+      }
+
+      expect(list.scrollTop).toBe(0)
+
+      // A higher escape layer (e.g. an in-flight drag) blocks popover scrolling.
+      const releaseDrag = pushEscapeLayer(ESCAPE_PRIORITY.drag)
+
+      try {
+        act(() => void fireEvent.keyDown(rowButton, { code: 'PageDown', key: 'PageDown' }))
+        expect(list.scrollTop).toBe(0)
+      } finally {
+        releaseDrag()
+      }
+
+      // Focus inside an open context/dropdown menu keeps its own keys.
+      const menuItem = screen.getByRole('menuitem', { name: 'Rename' })
+      act(() => menuItem.focus())
+      act(() => void fireEvent.keyDown(menuItem, { code: 'PageDown', key: 'PageDown' }))
+      expect(list.scrollTop).toBe(0)
+
+      // Return focus to the row, dismiss with Escape, and verify PageDown goes back to the conversation.
+      act(() => rowButton.focus())
+      threadScroll.mockReset()
+      act(() => void fireEvent.keyDown(rowButton, { code: 'Escape', key: 'Escape' }))
+      expect(screen.queryByRole('tooltip')).toBeNull()
+
+      act(() => void fireEvent.keyDown(rowButton, { code: 'PageDown', key: 'PageDown' }))
+      expect(threadScroll).toHaveBeenCalledWith(1)
+    } finally {
+      stopThreadScroll()
+    }
   })
 })

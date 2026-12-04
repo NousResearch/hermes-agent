@@ -5,6 +5,7 @@ import logging
 import sys
 import uuid
 
+from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError
 
 logger = logging.getLogger(__name__)
@@ -355,7 +356,8 @@ class GatewayChatView:
         receipt = await self.client.rpc("prompt.submit", session_id=self.session_id,
                                         input_id=uuid.uuid4().hex, text=text,
                                         **({"finite": True} if self.finite else {}),
-                                        **({"unattended": True} if self.finite and self.unattended else {}))
+                                        **({"unattended": True} if self.finite and self.unattended else {}),
+                                        **({"hermes_launched": True} if self.finite and launched_by_hermes_turn() else {}))
         if (receipt or {}).get("voice_stopped") is True:
             # TUI-26: a bare stop phrase typed into this LOCAL session's voice chat (another viewer
             # turned it on) ended the chat on the owner; nothing was admitted and no turn follows.

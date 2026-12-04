@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ وضع YOLO **مُعطّل** لهذه الجلسة — ستتطلّب الأوامر الخطيرة موافقة."
     enabled: "⚡ وضع YOLO **مُفعّل** لهذه الجلسة — كل الأوامر مُوافق عليها تلقائيًا. استخدمه بحذر."
+    admin_only: "يمكن لمسؤولي البوابة فقط تشغيل وضع YOLO."
+    shared_refused: "لا يمكن تشغيل وضع YOLO في محادثة أو سلسلة مشتركة — سيرثه الأعضاء الآخرون. استخدم رسالة مباشرة."
   shared:
     fallback_model_suffix: " — بديل عن `{primary}`"
     session_db_unavailable: "قاعدة بيانات الجلسات غير متاحة."
@@ -3735,9 +3737,9 @@ tips:
   t181: "أصبح Camofox (Firefox مضاد للكشف) إضافة الآن: hermes plugins install camofox."
   t182: "يشغّل browser_exec عدة خطوات متصفح في استدعاء Python واحد — التنقل والاستخراج والنقر معًا."
   t183: "يحدد browser.dialog_policy طريقة التعامل مع مربعات الحوار الأصلية في الصفحة: must_respond (يرد الوكيل عبر browser_dialog) أو auto_dismiss أو auto_accept."
-  t184: "يفتح hermes mcp منتقيًا تفاعليًا لخوادم MCP المعتمدة من Nous يمكنك تثبيتها بضغطة مفتاح واحدة."
-  t185: "يعرض hermes mcp catalog خوادم MCP المعتمدة من Nous والمرفقة مع المستودع."
-  t186: "يثبّت hermes mcp install <name> مدخلًا من الفهرس، ويطلب بيانات الاعتماد، ويتيح لك اختيار الأدوات المفعّلة منه."
+  t184: "يربط hermes mcp add <name> --url <url> --auth oauth خادم MCP بعيدًا ويسجّل دخولك عبر OAuth."
+  t185: "يفتح hermes mcp configure <name> قائمة تحقق لتختار أي أدوات الخادم يراها الوكيل."
+  t186: "يتصل hermes mcp test <name> بخادم MCP مُعدّ ويعرض أدواته, فحص سريع بعد إضافة خادم."
   t187: "تُضبط خوادم MCP في config.yaml — مع دعم وسيلتي النقل stdio وHTTP."
   t188: "تصفية الأدوات لكل خادم: tools.include يسمح بأدوات محددة، وtools.exclude يحظرها."
   t189: "تولّد خوادم MCP مجموعات أدوات تلقائيًا وقت التشغيل — ويمكن لـ hermes tools تبديلها لكل منصة."

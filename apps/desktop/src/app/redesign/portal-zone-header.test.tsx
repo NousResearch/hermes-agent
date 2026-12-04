@@ -1,16 +1,19 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, expect, it } from 'vitest'
 
 import { PORTAL_CHAT_BAR_HEIGHT } from '@/app/shell/titlebar'
+import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { group } from '@/components/pane-shell/tree/model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
 import { registry } from '@/contrib/registry'
 import { setInterfaceMode } from '@/store/interface-mode'
+import { CHAT_SIDEBAR_PANE_ID } from '@/store/layout'
 import { $shellChoice } from '@/store/shell-variant'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
+import { $widthClass } from './breakpoints'
 import { usePortalZoneHeader } from './portal-conversation-header'
 
 // The contrib controller installs this at boot; TreeGroup alone draws only the shared strip.
@@ -33,6 +36,7 @@ const panes = () => {
 
 afterEach(() => {
   cleanup()
+  $widthClass.set('wide')
   $shellChoice.set(null)
   setInterfaceMode('advanced')
 })
@@ -81,6 +85,46 @@ it('Simple mode: hides the 48px chat bar and keeps only the floating right-sideb
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
     expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
   } finally {
+    dispose()
+  }
+})
+
+it('Simple mode at wide widths: only the right-sidebar toggle, no nav toggle', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+
+  try {
+    const { container } = renderZone()
+
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-simple-nav-toggle"]')).toBeNull()
+  } finally {
+    dispose()
+  }
+})
+
+it('Simple mode below wide: the nav toggle opens the left sheet (HADESK-318)', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+  $widthClass.set('medium')
+  setInterfaceMode('simple')
+  const reveals: Array<{ id: string; mode?: string }> = []
+  const onReveal = (event: Event) => reveals.push((event as CustomEvent<{ id: string; mode?: string }>).detail)
+  window.addEventListener(PANE_TOGGLE_REVEAL_EVENT, onReveal)
+
+  try {
+    const { container } = renderZone()
+    const nav = container.querySelector<HTMLButtonElement>('[data-slot="portal-simple-nav-toggle"]')
+
+    expect(nav).not.toBeNull()
+    expect(nav?.className).toContain('portal-simple-panel-toggle-left')
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+
+    fireEvent.click(nav!)
+    expect(reveals).toEqual([{ id: CHAT_SIDEBAR_PANE_ID, mode: 'open' }])
+  } finally {
+    window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, onReveal)
     dispose()
   }
 })

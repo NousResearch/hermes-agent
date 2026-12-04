@@ -293,11 +293,18 @@
   align-self: flex-end;
 }
 
-/* While the wheel scrolls the transcript, its turns sit the gesture out (use-wheel-scroll-hover-rest):
-   the pointer stands still as they pass under it, and re-targeting hover on every frame was most of
-   the script and restyle of a scroll. */
-:root[data-shell='portal'] [data-slot='aui_thread-content'][data-wheel-scrolling] {
+/* While the wheel scrolls the transcript, a 1-node leaf shield absorbs hover hit-testing
+   (use-wheel-scroll-hover-rest) instead of toggling inherited `pointer-events` on
+   `aui_thread-content`, which would force a full-transcript style recalc on every wheel gesture. */
+:root[data-shell='portal'] [data-slot='aui_wheel-scroll-shield'] {
+  position: absolute;
+  inset: 0;
+  display: block;
   pointer-events: none;
+}
+
+:root[data-shell='portal'] [data-slot='aui_wheel-scroll-shield'][data-wheel-scrolling] {
+  pointer-events: auto;
 }
 
 /* Content-sized, borderless, 6px corners. The padding keeps a one-line prompt

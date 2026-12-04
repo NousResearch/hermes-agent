@@ -88,6 +88,7 @@ jobs:
       npm_lock: ${{ steps.gate-lanes.outputs.npm_lock }}
       bootstrap: ${{ steps.gate-lanes.outputs.bootstrap }}
       desktop_updater: ${{ steps.gate-lanes.outputs.desktop_updater }}
+      windows_arm64: ${{ steps.gate-lanes.outputs.windows_arm64 }}
       rust: ${{ steps.gate-lanes.outputs.rust }}
       remote_backends: ${{ steps.gate-lanes.outputs.remote_backends }}
       catalog: ${{ steps.gate-lanes.outputs.catalog }}
@@ -98,20 +99,14 @@ jobs:
       e2e_desktop_update: ${{ steps.gate-lanes.outputs.e2e_desktop_update }}
       event_name: ${{ github.event_name }}
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
-        if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
-        with:
-          ref: ${{ inputs.commit }}
-          sparse-checkout: |
-            .github/actions/detect-changes
-            scripts/ci/classify_changes.py
-            hermes_agent/__init__.py
-            hermes_agent/compat/
-          sparse-checkout-cone-mode: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
+      # Upstream checkout, not Blacksmith's: Blacksmith's post step refreshes its git mirror
+      # (ls-remote of ~3,800 refs, then a repack), 1-38 s with a 9 s mean, and this job sits
+      # in front of every lane. A depth-1 blobless sparse fetch of four paths gains nothing
+      # from the mirror.
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
           sparse-checkout: |
             .github/actions/detect-changes
             scripts/ci/classify_changes.py
@@ -184,7 +179,7 @@ jobs:
     needs: detect
     if: >-
       github.event_name != 'pull_request' && github.event_name != 'push' &&
-      (needs.detect.outputs.python == 'true' || needs.detect.outputs.desktop_updater == 'true' || needs.detect.outputs.e2e == 'true' || needs.detect.outputs.e2e_upgrade == 'true')
+      (needs.detect.outputs.python == 'true' || needs.detect.outputs.desktop_updater == 'true' || needs.detect.outputs.windows_arm64 == 'true' || needs.detect.outputs.e2e == 'true' || needs.detect.outputs.e2e_upgrade == 'true')
     uses: ./.github/workflows/tests-os.yml
     with:
       commit: ${{ inputs.commit }}
@@ -192,6 +187,7 @@ jobs:
       # (tests/test_desktop_update_windows_*.py) only when that surface
       # changed; unit-level platforms("windows") tests always run.
       desktop_updater: ${{ needs.detect.outputs.desktop_updater == 'true' }}
+      windows_arm64: ${{ needs.detect.outputs.windows_arm64 == 'true' }}
       e2e: ${{ needs.detect.outputs.e2e == 'true' }}
       e2e_upgrade: ${{ needs.detect.outputs.e2e_upgrade == 'true' }}
       strict_acceptance: ${{ inputs.strict_acceptance || '' }}
@@ -214,6 +210,7 @@ jobs:
     uses: ./.github/workflows/js-tests.yml
     with:
       commit: ${{ inputs.commit }}
+      base_sha: ${{ github.event_name == 'push' && inputs.commit == '' && github.event.before || '' }}
 
   rust-tests:
     name: Rust tests
@@ -256,26 +253,6 @@ jobs:
     # are platforms("windows") pytest files and run in tests-os.
     if: needs.detect.outputs.bootstrap == 'true'
     uses: ./.github/workflows/bootstrap-installer.yml
-    with:
-      commit: ${{ inputs.commit }}
-
-  e2e-desktop:
-    name: Desktop E2E
-    needs: detect
-    # python_prod (not python): the Playwright suite exercises the built app
-    # + `hermes serve` backend, which never import anything under tests/.
-    # Tests-only PRs (~17% of commits) skip this 5-minute job — the longest
-    # single job in the workflow — while still running the full pytest lanes.
-    #
-    # Re-disabled (Sep 2026): the Sep 1 re-enable is still incredibly flaky.
-    # Keep this a bare `if: false`. The earlier
-    # `${{ false && (... || ...) }}` form on this reusable-workflow job made
-    # GitHub's workflow parser fail at startup ("An unexpected error has
-    # occurred") — every ci.yaml run repo-wide dispatched 0 jobs from
-    # 24f5a60ed1 until this line changed. To re-enable, restore:
-    #   if: ${{ needs.detect.outputs.python_prod == 'true' || needs.detect.outputs.frontend == 'true' }}
-    if: false
-    uses: ./.github/workflows/e2e-desktop.yml
     with:
       commit: ${{ inputs.commit }}
 
@@ -369,7 +346,6 @@ jobs:
       - remote-backends
       - catalog-tests
       - bootstrap-installer
-      - e2e-desktop
       - e2e-desktop-core
       - e2e-desktop-update
       - docs-site
@@ -392,14 +368,15 @@ jobs:
     outputs:
       needs-json: ${{ steps.evaluate.outputs.needs-json }}
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
-        if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
+      # Upstream sparse checkout of the gate's scripts, for the same reason as detect's: the
+      # Blacksmith checkout's post step (1-49 s, 9 s mean) ran last and held this check open.
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ inputs.commit || github.sha }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') }}
-        with:
-          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci/
+          sparse-checkout-cone-mode: false
       - name: Evaluate job results
         id: evaluate
         # Shared with the stable orchestrator (scripts/ci/required_results.py

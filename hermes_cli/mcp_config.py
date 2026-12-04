@@ -21,7 +21,7 @@ from hermes_cli.colors import Colors, color
 from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
 from tools.mcp.config import _ENV_VAR_PATTERN
-from tools.mcp.common import _env_ref_name, mcp_server_enabled
+from tools.mcp.state import _env_ref_name, mcp_server_enabled
 from tools.mcp.liveness import liveness_for
 from hermes_cli.plugins import discover_plugins
 
@@ -443,10 +443,10 @@ def _probe_single_server(
         rejected.failure_class = "config_rejected"  # type: ignore[attr-defined]
         raise rejected
 
-    from tools.mcp.loop import _ensure_mcp_loop, _run_on_mcp_loop
+    from tools.mcp.runtime import _ensure_mcp_loop, _run_on_mcp_loop
     from tools.mcp.discovery import _connect_server
-    from tools.mcp.lifecycle import _stop_mcp_loop_if_idle
-    from tools.mcp.common import _parse_boolish
+    from tools.mcp.runtime import _stop_mcp_loop_if_idle
+    from tools.mcp.state import _parse_boolish
 
     config = _resolve_mcp_server_config(config)
     if connect_timeout is None:
@@ -466,22 +466,20 @@ def _probe_single_server(
     tools_found: list[tuple[str, str]] = []
 
     async def _probe():
-        from tools.mcp import client as _core
+        from tools.mcp.runtime import capture_connected_servers
 
         claimed = []
-        claim_token = _core._connect_server_claim.set(claimed.append)
         if details is not None:
             details["initialized"] = False
         try:
-            server = await asyncio.wait_for(_connect_server(name, config), timeout=connect_timeout)
+            with capture_connected_servers(claimed):
+                server = await asyncio.wait_for(_connect_server(name, config), timeout=connect_timeout)
         except TimeoutError:
-            # str(TimeoutError()) is '' — printed verbatim it was a blank "Authentication failed:".
             raise TimeoutError(
                 f"Connecting to MCP server '{name}' timed out after {float(connect_timeout):.0f}s "
                 "(bounded by connect_timeout; an OAuth login also by oauth.timeout)"
             ) from None
         finally:
-            _core._connect_server_claim.reset(claim_token)
             if details is not None and claimed:
                 details["initialized"] = claimed[0].initialize_result is not None
         try:
@@ -768,7 +766,7 @@ def probe_or_live_mcp_server(name: str, cfg: dict, *, refresh: bool = False) -> 
 def _oauth_tokens_present(name: str) -> bool:
     """True if an OAuth token file exists for ``name`` (a clean probe alone is not proof of auth)."""
     try:
-        from tools.mcp.oauth import HermesTokenStorage
+        from tools.mcp.auth import HermesTokenStorage
         return HermesTokenStorage(name).has_cached_tokens()
     except Exception as exc:  # pragma: no cover — defensive
         logger.debug("Could not check OAuth tokens for '%s': %s", name, exc)
@@ -866,7 +864,7 @@ def _add_probe_timeout(server_config: dict) -> Optional[float]:
     """
     if server_config.get("auth") != "oauth":
         return None
-    from tools.mcp.oauth import login_connect_timeout
+    from tools.mcp.auth import login_connect_timeout
 
     return login_connect_timeout(server_config)
 
@@ -984,7 +982,7 @@ def cmd_mcp_add(args):
         _success(
             f"Saved '{name}' to {display_hermes_home()}/config.yaml ({tool_count}/{len(tools)} tools enabled)"
         )
-        _info("Start a new session to use these tools, or run /reload mcp to load them into open sessions.")
+        _info("Open sessions reconcile MCP server changes automatically.")
 
 
 def cmd_mcp_remove(args):
@@ -1018,7 +1016,8 @@ def cmd_mcp_list(args=None):
                 "transport": "http" if "url" in cfg else "stdio",
                 "target": (
                     redact_sensitive_text(str(cfg["url"]), force=True, redact_url_credentials=True)
-                    if "url" in cfg else str(cfg.get("command") or "")
+                    if "url" in cfg
+                    else redact_sensitive_text(str(cfg.get("command") or ""), force=True, redact_url_credentials=True)
                 ),
                 "enabled": mcp_server_enabled(cfg),
             }
@@ -1042,14 +1041,20 @@ def cmd_mcp_list(args=None):
     print(f"  {'Name':<16} {'Transport':<30} {'Tools':<12} {'Status':<10}")
     print(f"  {'─' * 16} {'─' * 30} {'─' * 12} {'─' * 10}")
 
+    from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- keep CLI startup lean
+
     for name, cfg in servers.items():
         if "url" in cfg:
-            transport = cfg["url"]
+            transport = redact_sensitive_text(str(cfg["url"]), force=True, redact_url_credentials=True)
         elif "command" in cfg:
-            transport = cfg["command"]
+            transport = redact_sensitive_text(str(cfg["command"]), force=True, redact_url_credentials=True)
             cmd_args = cfg.get("args", [])
             if isinstance(cmd_args, list) and cmd_args:
-                transport = f"{transport} {' '.join(str(a) for a in cmd_args[:2])}"
+                redacted_args = [
+                    redact_sensitive_text(str(a), force=True, redact_url_credentials=True)
+                    for a in cmd_args[:2]
+                ]
+                transport = f"{transport} {' '.join(redacted_args)}"
         else:
             transport = "?"
         if len(transport) > 28:
@@ -1216,7 +1221,7 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
             # metadata stays. A fresh discovery still overwrites it, but when the metadata document
             # cannot be re-fetched (WAF-fronted split-host servers) it is the only thing that keeps
             # the announced authorize URL off the SDK's `{mcp-origin}/authorize` guess (#115329).
-            from tools.mcp.oauth import HermesTokenStorage
+            from tools.mcp.auth import HermesTokenStorage
             get_manager().evict(name)
             HermesTokenStorage(name).remove(keep_metadata=True)
     except Exception as exc:
@@ -1233,8 +1238,8 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
     # login` is explicitly user-initiated even when stdin isn't a TTY (desktop / agent-spawned
     # terminals), where _is_interactive() alone would refuse to open a browser.
     try:
-        from tools.mcp.oauth import login_connect_timeout
-        from tools.mcp.oauth_provider import interactive_login
+        from tools.mcp.auth import login_connect_timeout
+        from tools.mcp.auth.provider import interactive_login
 
         if selected_flow == "device":
             from tools.mcp.auth.device import login_device
@@ -1276,7 +1281,7 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
         return True
     except Exception as exc:
         try:
-            from tools.mcp.oauth import humanize_oauth_registration_error
+            from tools.mcp.auth import humanize_oauth_registration_error
             humanized = humanize_oauth_registration_error(name, exc, server_url=url)
         except Exception:
             humanized = None
@@ -1448,14 +1453,16 @@ def cmd_mcp_get(args):
         return cmd_mcp_test(args)
     from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- keep CLI startup lean
     raw_url = cfg.get("url")
+    raw_cmd = cfg.get("command")
     safe_url = redact_sensitive_text(str(raw_url), force=True, redact_url_credentials=True) if raw_url else None
+    safe_cmd = redact_sensitive_text(str(raw_cmd), force=True, redact_url_credentials=True) if raw_cmd else None
     safe_args = [redact_sensitive_text(str(arg), force=True, redact_url_credentials=True) for arg in (cfg.get("args") or [])]
     payload = {
         "name": name,
         "transport": "http" if "url" in cfg else "stdio",
         "enabled": mcp_server_enabled(cfg),
         "url": safe_url,
-        "command": cfg.get("command"),
+        "command": safe_cmd,
         "args": safe_args,
         "tools": cfg.get("tools"),
     }
@@ -1483,7 +1490,7 @@ def cmd_mcp_get(args):
 def cmd_mcp_logout(args):
     """Clear stored OAuth tokens for one or all MCP servers without modifying config.yaml."""
     from hermes_cli.profiles_run_elsewhere import exit_if_profile_runs_elsewhere
-    from tools.mcp.oauth import remove_oauth_tokens
+    from tools.mcp.auth import remove_oauth_tokens
 
     exit_if_profile_runs_elsewhere("mcp logout")
     servers, _plugins = server_configs_with_sources(_get_mcp_servers())

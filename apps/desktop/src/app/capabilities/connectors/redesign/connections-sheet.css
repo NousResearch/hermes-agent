@@ -81,6 +81,21 @@
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-display);
   line-height: 1.05;
+  /* An unbroken app name wraps inside the drawer instead of widening the header, and stops at two
+     lines: the header sits above the only scroll region, so a taller title would push every body
+     control offscreen. The full name stays in the element's `title`. */
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+/* A plugin ID is one unbroken token; it wraps inside the card instead of widening the body. */
+:root[data-shell='portal'] .conn-card-local h3 {
+  overflow-wrap: anywhere;
 }
 
 :root[data-shell='portal'] .conn-sheet-subtitle {

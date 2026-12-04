@@ -1058,27 +1058,40 @@ class CLIInfoMixin:
         if (connection := connection_for(self)) is not None:
             return self._reload_gateway_mcp(connection)
         try:
-            from tools.mcp.lifecycle import shutdown_mcp_servers
-            from tools.mcp.discovery import discover_mcp_tools
+            from tools.mcp.runtime import (
+                connected_mcp_server_names,
+                reconcile_mcp_servers_with_config,
+                refresh_live_mcp_server_tools,
+                wake_disconnected_mcp_servers,
+            )
+            from tools.mcp.discovery import retry_mcp_connections_now
             from agent.tool_snapshot import reprobe_tool_availability
-            from tools.mcp.client import _servers, _lock
-            with _lock:
-                old_servers = set(_servers.keys())
+            from tools.registry import registry
+            old_servers = connected_mcp_server_names()
             if not self._command_running:
                 print(t("cli.reload_mcp.reloading"))
 
-            shutdown_mcp_servers()
-            reprobe_tool_availability()  # explicit reload also re-probes check_fn availability
-            new_tools = discover_mcp_tools()  # reads config.yaml fresh
-
-            with _lock:
-                connected_servers = set(_servers.keys())
+            retry_mcp_connections_now()
+            reconciled = reconcile_mcp_servers_with_config() or {}
+            woken = wake_disconnected_mcp_servers()
+            refresh_live_mcp_server_tools()
+            reprobe_tool_availability()
+            connected_servers = connected_mcp_server_names()
+            new_tools = [
+                tool_name
+                for name in sorted(connected_servers)
+                for tool_name in registry.get_tool_names_for_toolset(f"mcp-{name}")
+            ]
+            restarted_names = (
+                (set(reconciled.get("added") or ()) & old_servers)
+                | (set(woken) & connected_servers)
+            )
             # English labels are model-facing (the [IMPORTANT: …] note below); the printed lines
             # resolve their own localized key per bucket.
             diff = {
-                "Added": connected_servers - old_servers,
+                "Added": connected_servers - old_servers - restarted_names,
                 "Removed": old_servers - connected_servers,
-                "Reconnected": connected_servers & old_servers}
+                "Reconnected": restarted_names}
             for label, key in (("Reconnected", "cli.reload_mcp.reconnected"), ("Added", "cli.reload_mcp.added"),
                                ("Removed", "cli.reload_mcp.removed")):
                 if diff[label]:

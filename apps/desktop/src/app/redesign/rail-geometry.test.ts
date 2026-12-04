@@ -63,7 +63,8 @@ it('keeps the rail glyph larger than the chrome family', () => {
   ).toContain('font-size: var(--portal-rail-glyph)')
 })
 
-it('pins the rail alert dot only on collapsed icon buttons', () => {
+it('anchors the rail alert dot to the icon box at every width (HADESK-326)', () => {
+  // Chrome buttons outside the nav (band, developer rail) keep their own pinned dot.
   const collapsed = rule(
     SHELL,
     ":root[data-shell='portal'] .portal-chrome-button > [data-slot='rail-alert']"
@@ -72,18 +73,29 @@ it('pins the rail alert dot only on collapsed icon buttons', () => {
   expect(collapsed).toContain('position: absolute')
   expect(collapsed).toContain('inset-block-start: 0.1875rem')
   expect(collapsed).toContain('inset-inline-end: 0.1875rem')
-  expect(collapsed).toContain('box-shadow: 0 0 0 2px var(--portal-surface-canvas)')
 
-  // The expanded row's dot is a flex child at the trailing edge, so no rule may lift it out of
-  // flow: every absolutely positioned rail alert must be scoped to the collapsed chrome button.
-  expect(rule(SHELL, ":root[data-shell='portal'] .portal-nav-row-dot")).not.toContain('position: absolute')
+  // The global nav has one row tree: its dot rides the icon box's top-right corner at every width.
+  const rowDot = rule(SHELL, ":root[data-shell='portal'] .portal-nav-row-dot")
+
+  expect(rowDot).toContain('position: absolute')
+  expect(rowDot).toContain('inset-block-start: -0.125rem')
+  expect(rowDot).toContain('inset-inline-end: -0.25rem')
+  expect(rowDot).toContain('box-shadow: 0 0 0 2px var(--portal-surface-canvas)')
+
+  const iconDot = rule(SHELL, ":root[data-shell='portal'] .portal-nav-row-icon > [data-slot='rail-alert']")
+
+  expect(iconDot).toContain('position: absolute')
+  expect(iconDot).toContain('inset-block-start: -0.125rem')
+  expect(iconDot).toContain('inset-inline-end: -0.25rem')
 
   for (const match of SHELL.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     const selector = match[1] ?? ''
     const declarations = match[2] ?? ''
 
     if (selector.includes("[data-slot='rail-alert']") && declarations.includes('position: absolute')) {
-      expect(selector).toContain(":root[data-shell='portal'] .portal-chrome-button > [data-slot='rail-alert']")
+      expect(selector).toMatch(
+        /\.portal-chrome-button > \[data-slot='rail-alert'\]|\.portal-nav-row-icon > \[data-slot='rail-alert'\]/
+      )
     }
   }
 
@@ -91,4 +103,49 @@ it('pins the rail alert dot only on collapsed icon buttons', () => {
   expect(rule(SHELL, ":root[data-shell='portal'] [data-slot='rail-alert'][data-tone='news']")).toContain(
     'background: var(--portal-surface-brand)'
   )
+})
+
+it('drives every rail dimension from the one progress value (HADESK-326)', () => {
+  // One row-gap rule: the progress interpolation, not a later token override.
+  const groupSelector = /\[data-slot='global-nav'\] \.portal-rail-group\s*\{/g
+  expect(SHELL.match(groupSelector)).toHaveLength(1)
+  expect(rule(SHELL, ":root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-group")).toContain(
+    'gap: calc(0.5rem - 0.375rem * var(--nav-p))'
+  )
+
+  // The 20px badge centre travels 40px → 28px without a late recentre.
+  const header = rule(SHELL, ":root[data-shell='portal'] .portal-nav-header")
+  expect(header).toContain('justify-content: flex-start')
+  expect(header).toContain('padding-inline-start: calc(1.125rem - 0.75rem * var(--nav-p))')
+  expect(rule(SHELL, ":root[data-shell='portal'] .portal-nav-brand")).toContain('flex: 1 1 0')
+
+  // All nav codicons scale with the glyph box instead of staying at 16px.
+  expect(
+    rule(
+      SHELL,
+      ":root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-icon .codicon[class*='codicon-']"
+    )
+  ).toContain('font-size: var(--nav-glyph-size)')
+
+  // Rest 500 → selected 600 is a real weight step.
+  expect(rule(SHELL, ":root[data-shell='portal'] .portal-nav-row")).toContain(
+    'font-weight: var(--portal-weight-regular)'
+  )
+  const selected = SHELL.match(/\.portal-nav-row:is\(\[aria-current='page'\][^}]*\{([^}]*)\}/)?.[1] ?? ''
+  expect(selected).toContain('font-weight: var(--portal-weight-semibold)')
+
+  // The collapsed rail keeps the stretched groups and the same foot inset: nothing jumps at p = 0.
+  const collapsedRail = rule(
+    SHELL,
+    ":root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='true'].portal-rail"
+  )
+
+  expect(collapsedRail).not.toContain('align-items: center')
+  expect(collapsedRail).not.toContain('padding:')
+
+  // One scrollbar gutter at every progress: no collapsed/expanded flip to shift plugin icons.
+  expect(rule(SHELL, ":root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins")).toContain(
+    'scrollbar-gutter: stable both-edges'
+  )
+  expect(SHELL).not.toContain("[data-collapsed='false'] .portal-rail-plugins")
 })

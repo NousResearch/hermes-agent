@@ -37,6 +37,7 @@ import {
   $portalProjectBackendSupport,
   $portalProjectExpanded,
   $portalProjectImportDismissed,
+  activePortalProjects,
   agentPortalProjectsFor,
   armPortalProjectNewChat,
   dismissPortalProjectImport,
@@ -634,7 +635,7 @@ export function PortalAgentProjects({
   const [dragProject, setDragProject] = useState<null | string>(null)
   const [dropTarget, setDropTarget] = useState<null | string>(null)
   const ownerKey = agentSidebarKey(owner)
-  const ordered = sortPortalProjects(projects, projectOrder[ownerKey])
+  const ordered = sortPortalProjects(activePortalProjects(projects), projectOrder[ownerKey])
   const keys = ordered.map(project => project.id)
   const reorderable = keys.length > 1
   const entry = agentPortalProjectsFor(allProjects, owner)
@@ -643,7 +644,7 @@ export function PortalAgentProjects({
   const showImportBanner = !searching && legacyCandidates.length > 0 && !importDismissed[ownerKey]
   const isImporting = Boolean(importing[ownerKey])
 
-  if (projects.length === 0 && !showImportBanner) {
+  if (ordered.length === 0 && !showImportBanner) {
     return null
   }
 

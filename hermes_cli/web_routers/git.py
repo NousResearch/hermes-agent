@@ -7,6 +7,7 @@ wrappers (git/gh can block).
 """
 
 import asyncio
+import contextvars
 import shutil
 import time
 from functools import partial
@@ -17,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from hermes_cli import web_git as _web_git
 from hermes_cli._subprocess_compat import bounded_probe_run
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_files import _fs_path, _hosted_fs_path_allowed, _hosted_fs_read_guard
 from hermes_cli.web_models import (
@@ -39,7 +41,10 @@ async def _git_op(fn, *args):
     disk has no room for to 507 (the client may retry with ``ignoreDiskSpace``)."""
     loop = asyncio.get_running_loop()
     try:
-        return await loop.run_in_executor(None, fn, *args)
+        # The request's profile scope rides the hop: worktree_add reads that profile's config.
+        return await loop.run_in_executor(None, contextvars.copy_context().run, fn, *args)
+    except ConfigBackendUnavailable as exc:  # a SystemExit: no `except Exception` stops it
+        raise HTTPException(status_code=503, detail=f"Hermes could not read its settings: {exc}") from None
     except _web_git.WorktreeLowDisk as exc:
         raise HTTPException(status_code=507, detail={
             "code": "worktree_low_disk",

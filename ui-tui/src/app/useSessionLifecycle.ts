@@ -70,19 +70,33 @@ const reportNewSessionNotices = (info: null | SessionInfo, msg: string | undefin
   }
 }
 
-// `unsaved`: the storage cause once a reply of this session was not saved (message.complete), so
-// the shell epilogue offers no resume command that would come back without it.
+// Session id -> the storage cause once one of its replies was not saved (message.complete). Kept
+// for the process so a later write of the same session (reconnect, resume) still carries it.
+const unsavedCauses = new Map<string, string>()
+
+// `unsaved` reaches the shell epilogue, which then offers no resume command that would come back
+// without that reply.
 export const writeActiveSessionFile = (
   sessionId: null | string,
   file = process.env.HERMES_TUI_ACTIVE_SESSION_FILE,
   unsaved: null | string = null
 ) => {
-  if (!file || !sessionId) {
+  if (!sessionId) {
+    return
+  }
+
+  if (unsaved) {
+    unsavedCauses.set(sessionId, unsaved)
+  }
+
+  const cause = unsavedCauses.get(sessionId)
+
+  if (!file) {
     return
   }
 
   try {
-    writeFileSync(file, JSON.stringify(unsaved ? { session_id: sessionId, unsaved } : { session_id: sessionId }), {
+    writeFileSync(file, JSON.stringify(cause ? { session_id: sessionId, unsaved: cause } : { session_id: sessionId }), {
       mode: 0o600
     })
   } catch {

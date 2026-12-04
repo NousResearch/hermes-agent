@@ -21,7 +21,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -139,31 +139,31 @@ def _free_space_now(repo_root: str) -> None:
     cmd_worktree(argparse.Namespace(repo=repo_root, emergency=True, dry_run=False))
 
 
-_CHOICES = ("  [1] Free space now (hermes worktree prune --emergency)\n"
-            "  [2] Create the worktree anyway (this time only)\n"
-            "  [3] Cancel")
+_CHOICES = ["Free space now (hermes worktree prune --emergency)",
+            "Create the worktree anyway (this time only)",
+            "Cancel"]
+_FREE, _ANYWAY, _CANCEL = range(3)
 
 
-def resolve_shortfall(repo_root: str, *, ask: Callable[[str], str] = input) -> bool:
+def resolve_shortfall(repo_root: str) -> bool:
     """True when a fresh worktree of *repo_root* may be created. On a terminal a shortfall is
-    put to the user (free space and re-measure / create anyway / cancel; Enter, EOF and Ctrl-C
-    cancel); otherwise it is printed to stderr and refused. Call it on the main thread before any
-    full-screen UI owns the terminal."""
+    put to the user (free space and re-measure / create anyway / cancel, the default, also on
+    Esc and Ctrl-C); otherwise it is printed to stderr and refused. Call it on the main thread
+    before any full-screen UI owns the terminal."""
     s = worktree_space_shortfall(repo_root)
     if s is None:
         return True
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print(shortfall_message(s), file=sys.stderr)
         return False
+    from hermes_cli.curses_ui import curses_radiolist
     while s is not None:
-        print(f"\n{shortfall_message(s)}\n\n{_CHOICES}")
-        try:
-            choice = ask("Choose 1, 2 or 3 [3]: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            choice = ""
-        if choice == "2":
+        print(f"\n{shortfall_message(s)}")
+        choice = curses_radiolist("Not enough disk space for a new worktree", list(_CHOICES), _CANCEL,
+                                  cancel_returns=_CANCEL, description=shortfall_message(s))
+        if choice == _ANYWAY:
             return True
-        if choice != "1":
+        if choice != _FREE:
             print("Cancelled: no worktree was created.")
             return False
         before = s.free_bytes

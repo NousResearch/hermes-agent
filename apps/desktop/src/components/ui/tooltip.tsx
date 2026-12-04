@@ -275,15 +275,7 @@ interface TipProps extends Omit<TooltipContentProps, 'content'> {
 // tried and reverted. `asChild` puts `data-slot="tooltip-trigger"` on the
 // child element itself, so arming REPLACES that node — which broke 18 tests
 // encoding that contract, and risks focus/ref identity at every call site.
-function Tip({
-  disabled,
-  label,
-  children,
-  delayDuration = TIP_DELAY_MS,
-  open,
-  onOpenChange,
-  ...props
-}: TipProps) {
+function Tip({ disabled, label, children, delayDuration = TIP_DELAY_MS, open, onOpenChange, ...props }: TipProps) {
   // A component rendered in isolation (every unit test, and any surface
   // mounted outside the app root) has no provider above it, and Radix throws
   // "`Tooltip` must be used within `TooltipProvider`". Fall back to a local

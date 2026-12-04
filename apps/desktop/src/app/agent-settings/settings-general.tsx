@@ -372,9 +372,7 @@ function normalizeAvatarPhoto(file: File, edge = 256): Promise<string> {
         canvas.width = edge
         canvas.height = edge
         const side = Math.min(width, height)
-        canvas
-          .getContext('2d')!
-          .drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, edge, edge)
+        canvas.getContext('2d')!.drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, edge, edge)
         resolve(canvas.toDataURL('image/png'))
       } catch (error) {
         reject(error)

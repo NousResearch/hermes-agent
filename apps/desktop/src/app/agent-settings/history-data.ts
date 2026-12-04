@@ -98,8 +98,7 @@ interface AgentGroupChatFacts {
  *  sessions a room drives are hidden `bot_room` plumbing — so History lists the rooms themselves:
  *  a canonical gateway room (bound, then opened by its key) or a Desktop room record (by name). */
 export type AgentGroupChat =
-  | (AgentGroupChatFacts & { kind: 'gateway'; room: CanonicalRoom })
-  | (AgentGroupChatFacts & { kind: 'local' })
+  (AgentGroupChatFacts & { kind: 'gateway'; room: CanonicalRoom }) | (AgentGroupChatFacts & { kind: 'local' })
 
 /** Whether a stored member descriptor is this owner: members are keyed `connectionId::profile`
  *  (`botRosterKey`), and the unsourced descriptors legacy rooms hold are this machine's own

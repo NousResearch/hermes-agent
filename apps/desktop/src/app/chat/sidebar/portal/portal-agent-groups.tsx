@@ -146,7 +146,8 @@ function AgentCard({
   const c = useHiddenAgentCopy()
   const hydratingConnections = useStore($hydratingSecondaryConnections)
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
-  const hydrating = chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
+  const hydrating =
+    chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
   const collapsedLive = useCollapsedLiveSummary(open, collapsedSessions)
   const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
   const collapsedRollup = collapsedLive.summary.dominant ? (
@@ -580,7 +581,8 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                           listed={
                             collapsedSessions.length > 0 ||
                             (!props.filtering &&
-                              activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length > 0)
+                              activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects)
+                                .length > 0)
                           }
                           onOpenAgent={props.onOpenAgent}
                           onToggle={props.onToggle}
@@ -588,7 +590,10 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                           order={agentOrderFor(agentDragState, machineKey, group, agent)}
                           pending={props.pending}
                           projectCount={
-                            props.filtering ? 0 : activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length
+                            props.filtering
+                              ? 0
+                              : activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects)
+                                  .length
                           }
                           selected={agentKey(agent) === activeAgentKey}
                         />

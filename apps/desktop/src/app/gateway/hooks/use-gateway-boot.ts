@@ -40,6 +40,7 @@ import {
   setDesktopBootStep
 } from '@/store/boot'
 import { resetBackgroundPollingGuard } from '@/store/composer-status'
+import { warnIfConfigIssues } from '@/store/config-issues-warning'
 import { primaryWireSource, recordConnectionWire } from '@/store/connection-wire'
 import { noteBackendDrop, noteBackendExited } from '@/store/desktop-metrics'
 import {
@@ -1075,6 +1076,8 @@ export function useGatewayBoot({
         // A Docker/SSH terminal backend that fails its probe means shell
         // commands silently cannot run — say so once, with a way out.
         void warnIfTerminalBackendUnavailable()
+        // config.yaml problems the gateway only printed to its own stderr.
+        void warnIfConfigIssues()
       } catch (err) {
         const mayPublishFailure =
           !cancelled && (switchToken === null ? !$gatewaySwitching.get() : isCurrentGatewaySwitch(switchToken))
@@ -1798,6 +1801,8 @@ export function useGatewayBoot({
         // commands silently cannot run — say so once, with a way out. Cold
         // launch is the common path, so it must warn too, not only softSwitch.
         void warnIfTerminalBackendUnavailable()
+        // config.yaml problems the gateway only printed to its own stderr.
+        void warnIfConfigIssues()
       } catch (err) {
         if (!cancelled) {
           const message = err instanceof Error ? err.message : String(err)
@@ -1877,6 +1882,8 @@ export function useGatewayBoot({
       }
 
       void warnIfTerminalBackendUnavailable()
+      // config.yaml problems the gateway only printed to its own stderr.
+      void warnIfConfigIssues()
     }
 
     if (adoptedFromHmr) {

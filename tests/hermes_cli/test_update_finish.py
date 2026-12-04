@@ -28,17 +28,14 @@ def _put(root, name, content):
     return path
 
 
-@pytest.fixture
-def completion(tmp_path, monkeypatch):
-    from hermes_cli.config_defaults import DEFAULT_CONFIG
-    from pm.environments import install_state_dir, runtime_facts_path, site_packages
-
-    home = tmp_path / "home"
+@pytest.fixture(scope="module")
+def selected_checkout(tmp_path_factory):
+    """The committed selected checkout, built once. Tests copy it and never write to it: copying
+    and committing ~2,800 files per test was most of this file's wall time."""
+    base = tmp_path_factory.mktemp("selected-checkout")
+    home = base / "home"
     home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
-    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "store"))
-    source = tmp_path / "selected source"
+    source = base / "selected source"
     source.mkdir()
     # Copies give bootstrap/main a genuine selected checkout identity. No file
     # in the working checkout is modified, even by import-time self-heals.
@@ -53,10 +50,36 @@ def completion(tmp_path, monkeypatch):
                     ignore=shutil.ignore_patterns("__pycache__"))
     _put(source, "pyproject.toml", '[project]\nname="takeover-fixture"\nversion="2.0"\n')
     # Successful completion stamps the selected checkout's own git identity.
-    git_env = {**os.environ, "GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+    git_env = {**os.environ, "HOME": str(home),
+               "GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
                "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid"}
-    for command in (["init", "-q"], ["add", "--all"], ["-c", "commit.gpgsign=false", "commit", "-qm", "selected"]):
+    # A copy keeps every file's size and mtime but not its inode or ctime. Comparing only the
+    # former lets git read each test's copy as the clean checkout it is, without re-hashing it.
+    for command in (["init", "-q"], ["config", "core.trustctime", "false"], ["config", "core.checkStat", "minimal"],
+                    ["add", "--all"], ["-c", "commit.gpgsign=false", "commit", "-qm", "selected"]):
         subprocess.run(["git", *command], cwd=source, env=git_env, check=True, capture_output=True)
+    yield source
+    # A test that wrote here instead of into its own copy would hand its leftovers to later tests.
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=source, env=git_env,
+                            check=True, capture_output=True, text=True)
+    assert status.stdout == "", f"a test modified the shared selected checkout:\n{status.stdout}"
+
+
+@pytest.fixture
+def completion(tmp_path, monkeypatch, selected_checkout):
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    from pm.environments import install_state_dir, runtime_facts_path, site_packages
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "store"))
+    # Each test owns a private copy, .git included: it may write into it, and so may the completion.
+    # cp, not shutil: the suite's home I/O guard resolves every path of an in-process copy, which
+    # costs several times the copy itself. -p keeps the mtimes the copied git index records.
+    source = tmp_path / "selected source"
+    subprocess.run(["cp", "-Rp", str(selected_checkout), str(source)], check=True, capture_output=True)
     # The selected interpreter is dependency-free, not the pytest environment. A symlink, not a
     # copy: a relocatable build (python-build-standalone) locates its stdlib beside the resolved
     # executable, so a lone copied binary cannot even import ``encodings``.

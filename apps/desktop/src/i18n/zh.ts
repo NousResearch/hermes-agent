@@ -1595,7 +1595,14 @@ export const zhOverrides = {
     },
     search: {
       placeholder: '搜索所有设置...',
-      pill: '搜索'
+      pill: '搜索',
+      menuPlaceholder: '搜索设置...',
+      menuLabel: '搜索设置',
+      appearancePlaceholder: '搜索外观...',
+      advancedPlaceholder: '搜索高级设置...',
+      noResults: query => `没有匹配「${query}」的设置。`,
+      searchAll: '搜索所有设置',
+      agentPrefix: '智能体'
     },
     profileScope: {
       appliesTo: '应用于',

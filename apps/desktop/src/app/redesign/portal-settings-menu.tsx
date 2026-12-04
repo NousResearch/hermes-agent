@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -9,7 +9,10 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
+import { IS_MAC } from '@/lib/keybinds/combo'
+import { typeToFocusChar } from '@/lib/keybinds/composer-focus-keys'
 import { cn } from '@/lib/utils'
+import { openCommandPalettePage } from '@/store/command-palette'
 import { $activeConnectionId } from '@/store/connections'
 import { $globalNavEffectiveWidth, $globalSettingsMenuOpen, globalNavProgress } from '@/store/global-nav'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -56,6 +59,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
     pathname === SETTINGS_ROUTE
       ? (new URLSearchParams(search).get('tab') ?? REDESIGN_SETTINGS_SECTIONS[0])
       : null
+
   // Providers & Keys is an agent page however it is reached: the menu opens the active agent's.
   const providersActive = currentTab === 'providers' || currentTab === 'agent:providers'
 
@@ -65,6 +69,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
   }, [pathname, search])
 
   useEffect(() => () => $globalSettingsMenuOpen.set(false), [])
+
   const setOpen = (next: boolean) => {
     $globalSettingsMenuOpen.set(next)
 
@@ -73,7 +78,12 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
     }
   }
 
-  const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+  const openSearch = (seed?: string) => {
+    setOpen(false)
+    openCommandPalettePage('settings', seed)
+  }
+
+  const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])]
 
     if (items.length === 0) {
@@ -94,6 +104,16 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
     } else if (event.key === 'End') {
       event.preventDefault()
       items[items.length - 1]?.focus()
+    } else {
+      // Type-to-search: the menu is chrome, not a field, so the first printable
+      // key hands over to the palette with that character, exactly like typing
+      // on a Settings page.
+      const char = typeToFocusChar(event.nativeEvent)
+
+      if (char && char !== ' ') {
+        event.preventDefault()
+        openSearch(char)
+      }
     }
   }
 
@@ -152,6 +172,21 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
             ref={menuRef}
             role="menu"
           >
+            <button
+              aria-label={t.settings.search.menuLabel}
+              className="portal-settings-menu-item portal-settings-menu-search"
+              data-slot="portal-settings-menu-search"
+              onClick={() => openSearch()}
+              role="menuitem"
+              type="button"
+            >
+              <Codicon aria-hidden name="search" />
+              <span className="truncate">{t.settings.search.menuPlaceholder}</span>
+              <span aria-hidden className="portal-settings-menu-search-hint">
+                {IS_MAC ? '⌘K' : 'Ctrl K'}
+              </span>
+            </button>
+            <div className="portal-settings-menu-divider" role="separator" />
             {REDESIGN_SETTINGS_SECTIONS.map(section => {
               const selected = currentTab === section
 

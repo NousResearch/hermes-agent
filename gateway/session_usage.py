@@ -267,7 +267,7 @@ def publish_cold_cache(live, session_id) -> None:
     live.event_stream.publish(session_id, {"prompt_cache_warm_until": 0.0}, event_type="session.usage")
 
 
-def publish_compacted_context(runner, session_key, compacting_agent, messages) -> None:
+def publish_compacted_context(runner, session_key, compacted_id, compacting_agent, messages) -> None:
     """A compaction no viewer's turn ran (cache edge, idle, a messaging ``/compress``) committed: tell the
     session's viewers the cache is cold and show the compacted transcript's size, an estimate until the
     next request reports real usage. A partial frame, so every other figure a viewer holds stays. No
@@ -275,8 +275,14 @@ def publish_compacted_context(runner, session_key, compacting_agent, messages) -
     with contextlib.suppress(Exception):
         from agent.conversation_compression_manual import estimate_request_tokens
         from gateway.session_contract import SessionRef
-        authority, _entry, owner = runner._cache_expiry_route(session_key)
-        if authority is None or (live := authority.sessions.get(owner)) is None:
+        from gateway.session_detached import _route_authority
+        # The conversation that compacted (its id from before the commit), never the key's current
+        # route: a /resume during the summary points the key at another conversation.
+        authority = _route_authority(runner, runner.session_store, session_key)
+        if authority is None:
+            return
+        owner = authority.logical_owner(compacted_id)
+        if (live := authority.sessions.get(owner)) is None:
             return
         ref = SessionRef(authority.profile_id, owner)
         # The session's own agent prices the system prompt and tools its next request sends; the

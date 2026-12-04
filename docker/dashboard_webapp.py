@@ -286,8 +286,8 @@ def serving(host: str, port: int) -> bool:
     import urllib.request
     dial = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
     url = f"http://{f'[{dial}]' if ':' in dial else dial}:{port}/api/status"
-    try:
-        with urllib.request.urlopen(url, timeout=5):
+    try:  # straight to the address: a container's http_proxy would otherwise answer for it
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=5):
             return True
     except urllib.error.HTTPError as exc:
         return exc.code != 503

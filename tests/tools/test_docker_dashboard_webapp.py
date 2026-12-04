@@ -395,3 +395,38 @@ def test_main_runs_the_named_step_and_refuses_anything_else(helper, tmp_path, ca
     assert capsys.readouterr().err.splitlines()[-1] == (
         "usage: dashboard_webapp.py remove OVERLAY | plan OVERLAY | apply OVERLAY DECISION | forget HOME | "
         "start-gateway HOME SERVICE | port-free HOST PORT | serving HOST PORT")
+
+
+def test_serving_asks_the_address_not_a_proxy(tmp_path):
+    """The slot runs the check in the container's environment: an http_proxy there must not answer for the
+    gateway (its 502 would pass for a gateway still answering 503 gateway_not_ready)."""
+    import os
+    import subprocess
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    def answering(code):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(code)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    gateway, proxy = answering(503), answering(502)
+    env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-I", str(REPO / "docker" / "dashboard_webapp.py"), "serving", "127.0.0.1",
+             str(gateway.server_address[1])],
+            env={**env, "http_proxy": f"http://127.0.0.1:{proxy.server_address[1]}"}, timeout=30, check=False)
+    finally:
+        for server in (gateway, proxy):
+            server.shutdown()
+            server.server_close()
+    assert ran.returncode == 1  # still starting: not serving

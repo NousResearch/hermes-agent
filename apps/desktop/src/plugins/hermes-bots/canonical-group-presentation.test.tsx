@@ -224,4 +224,42 @@ describe('a reply\'s tool record', () => {
     const classic = render(<CanonicalGroupHistory binding={binding} events={[reply, record]} members={members} />)
     expect(classic.container.innerHTML).toBe(html)
   })
+
+  // A fresh message id per case: a row's open state persists under its message, as in a chat.
+  let nextReply = 0
+  const withTools = (tools: { name: string; status: string; duration_s?: number }[]) => {
+    const id = `dmessage:edit-${++nextReply}`
+
+    return [{ ...reply, event_id: id }, { ...record, payload: { ...record.payload, message_event_id: id, tools } }]
+  }
+
+  const summaryOf = (container: HTMLElement) => container.querySelector('[data-room-message] [data-tool-summary] button')
+
+  it('shows a reply that only edited files as one plain row per edit, each counted', () => {
+    $shellChoice.set(true)
+    const events = withTools([{ name: 'patch', status: 'ok', duration_s: 0.2 }, { name: 'write_file', status: 'ok', duration_s: 0.3 },
+      { name: 'edit_file', status: 'error', duration_s: 0.1 }])
+    const { container } = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
+
+    const summary = summaryOf(container)
+    expect(summary, 'a run summary counting every call').not.toBeNull()
+    expect(summary!.textContent).toContain('3 steps')
+    fireEvent.click(summary!)
+    expect(toolRows(container)).toHaveLength(3)
+    // The failed edit keeps its error state.
+    expect(toolRows(container).filter(row => row.querySelector('.text-destructive'))).toHaveLength(1)
+  })
+
+  it('counts an edit beside a read in the same summary', () => {
+    $shellChoice.set(true)
+    const events = withTools([{ name: 'read_file', status: 'ok', duration_s: 0.2 }, { name: 'patch', status: 'ok', duration_s: 0.3 }])
+    const { container } = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
+
+    const summary = summaryOf(container)
+    expect(summary, 'a run summary counting every call').not.toBeNull()
+    expect(summary!.textContent).toContain('2 steps')
+    fireEvent.click(summary!)
+    expect(toolRows(container)).toHaveLength(2)
+  })
 })
+

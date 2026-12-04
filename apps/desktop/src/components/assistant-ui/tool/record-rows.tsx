@@ -8,7 +8,7 @@ import {
 import { useStore } from '@nanostores/react'
 import { useMemo } from 'react'
 
-import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
+import { ToolFallback, ToolGroupSlot, ToolRecordViewContext } from '@/components/assistant-ui/tool/fallback'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $portalShell } from '@/store/shell-variant'
 
@@ -72,9 +72,11 @@ function ToolRecordThread({ id, records }: { id: string; records: readonly ToolR
     // The thread-content slot carries the chat's tool-row styling (the redesigned shell scopes it there);
     // its transcript padding and width cap are the host's, not this inset's.
     <div className="mt-1 grid min-w-0 max-w-none! gap-0.5 px-0!" data-slot="aui_thread-content" data-tool-records="">
-      <AssistantRuntimeProvider runtime={runtime}>
-        <ThreadPrimitive.Messages components={RECORD_MESSAGE_COMPONENTS} />
-      </AssistantRuntimeProvider>
+      <ToolRecordViewContext.Provider value>
+        <AssistantRuntimeProvider runtime={runtime}>
+          <ThreadPrimitive.Messages components={RECORD_MESSAGE_COMPONENTS} />
+        </AssistantRuntimeProvider>
+      </ToolRecordViewContext.Provider>
     </div>
   )
 }

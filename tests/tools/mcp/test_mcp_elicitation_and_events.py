@@ -142,3 +142,89 @@ def test_events_state_grant_cursor_params_and_route_persistence(hermes_home) -> 
     routes = _load_routes("my-srv")
     assert isinstance(routes, dict)
     drop_state("my-srv")
+
+
+def test_mcp_events_real_wire_list_subscribe_refresh_terminal_evict_and_unsubscribe(hermes_home) -> None:
+    import json
+    from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+    from tools.mcp import runtime as mcp_runtime
+    from tools.mcp.events import _load_state, _subscribe_event, _unsubscribe_event, refresh_server_subscriptions
+    from tools.mcp.manager import discover_mcp_tools
+    from tools.mcp.models import get_runtime_store
+    from tools.registry import registry
+
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        srv.faults.handle_events_rpc = True
+        hermes_home.write_config({
+            "platforms": {"webhook": {"extra": {"public_url": "https://hook.example"}}},
+            "mcp_servers": {"evsrv": {"url": srv.url, "trust": "full", "events": True}},
+        })
+        discover_mcp_tools()
+        list_entry = registry.get_entry("mcp__evsrv__list_event_types")
+        sub_entry = registry.get_entry("mcp__evsrv__subscribe_event")
+        unsub_entry = registry.get_entry("mcp__evsrv__unsubscribe_event")
+        assert list_entry is not None and sub_entry is not None and unsub_entry is not None
+
+        listed = json.loads(list_entry.handler({}))
+        assert [e["name"] for e in listed["events"]] == ["issue.opened", "pr.merged"]
+
+        denied = json.loads(sub_entry.handler({"name": "issue.opened", "arguments": {"repo": "hermes"}}))
+        assert "error" in denied
+
+        store = get_runtime_store()
+        with store.lock:
+            server_task = next(iter(store.servers.values()))
+
+        sub_out = mcp_runtime._run_on_mcp_loop(
+            lambda: _subscribe_event(server_task.session, {"name": "issue.opened", "arguments": {"repo": "hermes"}, "deliver": "log"}, "evsrv"),
+            timeout=10.0,
+        )
+        assert "error" not in sub_out, sub_out
+        routes = _load_routes("evsrv")
+        assert len(routes) == 1
+        route_key = next(iter(routes))
+        assert _load_state().get(route_key, {}).get("subscription_id") == "sub-wire-1"
+
+        next_due = mcp_runtime._run_on_mcp_loop(lambda: refresh_server_subscriptions(server_task, force=True), timeout=10.0)
+        assert next_due > 0
+
+        srv.faults.events_subscribe_error_code = -32024
+        mcp_runtime._run_on_mcp_loop(lambda: refresh_server_subscriptions(server_task, force=True), timeout=10.0)
+        assert _load_routes("evsrv") == {}
+
+        srv.faults.events_subscribe_error_code = None
+        sub_out2 = mcp_runtime._run_on_mcp_loop(
+            lambda: _subscribe_event(server_task.session, {"name": "pr.merged", "arguments": {}}, "evsrv"),
+            timeout=10.0,
+        )
+        assert "error" not in sub_out2
+        unsub_out = mcp_runtime._run_on_mcp_loop(
+            lambda: _unsubscribe_event(server_task.session, {"name": "pr.merged", "arguments": {}}, "evsrv"),
+            timeout=10.0,
+        )
+        assert "error" not in unsub_out
+        assert _load_routes("evsrv") == {}
+
+
+def test_elicitation_invalid_answer_retry_and_sampling_handler_config() -> None:
+    handler = ElicitationHandler("srv", {"elicitation": {"enabled": True}})
+    params = SimpleNamespace(
+        mode="form",
+        message="Need integer",
+        requested_schema={"type": "object", "required": ["count"], "properties": {"count": {"type": "integer", "minimum": 1, "maximum": 10}}},
+    )
+    attempts = {"n": 0}
+
+    def retry_asker(questions):
+        attempts["n"] += 1
+        val = "999" if attempts["n"] == 1 else "4"
+        return {"outcome": "submitted", "answers": {questions[0]["qid"]: val}}
+
+    with bound_form_asker(retry_asker):
+        res = asyncio.run(handler(None, params))
+    assert res.action == "accept"
+    assert res.content["count"] == 4
+    assert attempts["n"] == 2
+
+    sampling = SamplingHandler("srv", {"enabled": True, "max_rpm": 5, "max_tokens_cap": 256})
+    assert sampling.session_kwargs()["sampling_callback"] is sampling

@@ -480,7 +480,9 @@ def test_derive_caller_kind_matrix(monkeypatch):
         return _record(source="cli", chat_type=None)
 
     assert _run(_Agent("sess-1"), lookup=_clean) == "operator"
-    assert _run(_Agent("sess-1"), lookup=lambda session_id: None) == "operator"
+    # A row we cannot read fails closed: no record is not proof of an operator,
+    # and "operator" is the only kind allowed to reach cronjob_manage.
+    assert _run(_Agent("sess-1"), lookup=lambda session_id: None) == "oneshot"
 
     def _explode(session_id):
         raise RuntimeError("db down")

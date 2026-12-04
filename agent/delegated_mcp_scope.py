@@ -133,7 +133,10 @@ def _classify_context(agent: Any) -> str | None:
 
 def _classify_record(record: Any) -> str:
     if record is None:
-        return "operator"
+        # No row is not evidence of an operator. Every other unreadable case in
+        # derive_caller_kind degrades to the restricted kind, so do the same
+        # here: "operator" is the only key to cronjob_manage.
+        return "oneshot"
     from persistence.conversation.sessions import SessionLineageKind
 
     source = getattr(record, "source", None)

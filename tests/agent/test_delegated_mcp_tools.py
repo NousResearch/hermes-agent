@@ -28,6 +28,11 @@ from hermes_constants import (
 )
 
 _PROBE = contextvars.ContextVar("delegated_mcp_tools_probe", default="driver")
+
+
+def _operator_row():
+    """The stored row shape of a direct CLI session."""
+    return SimpleNamespace(source="cli", chat_type=None, lineage_kind=None, model_config={})
 _SECRET = "ghp_" + ("b" * 20)
 
 
@@ -54,7 +59,9 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     token = set_hermes_home_override(tmp_path)
     reset_hermes_home_key_cache()
-    monkeypatch.setattr(scope, "_lookup_session", lambda session_id: None)
+    # A live turn always has its session row by the time a lease is issued
+    # (turn start creates it), so these tests stand in for a real CLI session.
+    monkeypatch.setattr(scope, "_lookup_session", lambda session_id: _operator_row())
     with scope._LOCK:
         scope._ROWS.clear()
     yield
@@ -403,6 +410,21 @@ def test_non_operator_kinds_forbid_cron(monkeypatch, kind_name):
     assert lease.caller_kind == kind_name
     assert _body(invoke_session_tool("cronjob_manage", {"action": "create", "prompt": "p", "schedule": "every 1h"}, lease))["error"] == "caller_forbidden"
     assert calls == {"cron": 0}
+
+
+def test_missing_session_row_fails_closed_and_cannot_touch_cron(monkeypatch):
+    """A row we cannot read is not proof of an operator; cron stays refused."""
+    cron_calls = []
+    monkeypatch.setattr(
+        tools, "_cronjob_handler",
+        lambda *a, **kw: cron_calls.append(a) or json.dumps({"ok": True}),
+    )
+    monkeypatch.setattr(scope, "_lookup_session", lambda session_id: None)
+    _agent, lease = _lease(_Agent("sess-missing"))
+    assert lease.caller_kind == "oneshot"
+    body = _body(invoke_session_tool("cronjob_manage", {"action": "list"}, lease))
+    assert body == {"error": "caller_forbidden", "tool": "cronjob_manage"}
+    assert cron_calls == []
 
 
 def test_operator_cron_runs_in_turn_context_and_rejects_model_override(monkeypatch):

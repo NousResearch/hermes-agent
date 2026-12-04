@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $widthClass } from '@/app/redesign/breakpoints'
 import { $touchPointer } from '@/lib/touch-interaction'
 
 import {
@@ -79,7 +80,9 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $touchPointer.set(false)
+  $widthClass.set('wide')
   delete window.document.documentElement.dataset.hermesDesktopHost
+  vi.restoreAllMocks()
 })
 
 describe('touch user bubble clamp', () => {
@@ -114,6 +117,60 @@ describe('touch user bubble clamp', () => {
     await screen.findByText(PROMPT)
 
     const body = layOutPrompt(20)
+
+    expect(body.dataset.clamped).toBeUndefined()
+    expect(screen.queryByRole('button', { name: 'Expand message' })).toBeNull()
+  })
+
+  it('re-measures the clamp when crossing between medium and compact width classes', async () => {
+    $widthClass.set('medium')
+    let clampMaxHeight = '92px'
+    const originalGetComputedStyle = window.getComputedStyle.bind(window)
+
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const style = originalGetComputedStyle(element, pseudo)
+
+      if (element instanceof HTMLElement && element.classList.contains('sticky-human-clamp')) {
+        return new Proxy(style, {
+          get(target, prop, receiver) {
+            if (prop === 'maxHeight') {
+              return clampMaxHeight
+            }
+
+            const value = Reflect.get(target, prop, receiver)
+
+            return typeof value === 'function' ? value.bind(target) : value
+          }
+        })
+      }
+
+      return style
+    })
+
+    renderTouchThread()
+    await screen.findByText(PROMPT)
+
+    // A 3-line prompt (~68px) fits inside desktop/medium's 4-line clamp (92px).
+    const body = layOutPrompt(68)
+    expect(body.dataset.clamped).toBeUndefined()
+    expect(screen.queryByRole('button', { name: 'Expand message' })).toBeNull()
+
+    // Crossing into compact (< 640px) tightens .sticky-human-clamp to 2 lines (~47.2px):
+    // the same 3-line prompt must now clamp and offer the touch expand toggle.
+    clampMaxHeight = '47.2px'
+    act(() => {
+      $widthClass.set('compact')
+    })
+
+    expect(body.dataset.clamped).toBe('true')
+    const toggle = screen.getByRole('button', { name: 'Expand message' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+
+    // Returning to medium (>= 640px) lifts the clamp and hides the toggle again.
+    clampMaxHeight = '92px'
+    act(() => {
+      $widthClass.set('medium')
+    })
 
     expect(body.dataset.clamped).toBeUndefined()
     expect(screen.queryByRole('button', { name: 'Expand message' })).toBeNull()

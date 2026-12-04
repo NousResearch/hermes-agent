@@ -64,8 +64,12 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # `taskkill` / `Stop-Process` are the Windows spellings of the same operation; `\bp?kill\b`
     # cannot reach inside `taskkill`, so they are named outright. Service-control forms (`net stop`,
     # `sc stop`) presuppose a service install this guard has no evidence of and stay uncovered.
-    r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bhermes\b[^\n]*\bgateway)"
-    r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bgateway\b[^\n]*\bhermes)"
+    # The killer must be a command word: `-` and `.` are non-word characters, so a bare \b still
+    # matches the `kill` inside `timeout --kill-after=3s` (the option only names the grace period
+    # of timeout's own child) and inside a Python member call (`p.kill()`). A real killer never
+    # follows a hyphen or a dot.
+    r"|(?:(?<![\w.-])(?:p?kill|taskkill|stop-process)\b[^\n]*\bhermes\b[^\n]*\bgateway)"
+    r"|(?:(?<![\w.-])(?:p?kill|taskkill|stop-process)\b[^\n]*\bgateway\b[^\n]*\bhermes)"
 )
 
 # Branch E: process killers whose TARGET is the interpreter image hosting the gateway. A supervised

@@ -83,3 +83,16 @@ def test_the_old_task_is_run_again_and_keeps_its_enablement(monkeypatch, state):
     gw.start_backend(None, rec, None, None)
 
     assert task == {"enabled": state == "enabled", "runs": 1}
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_task_whose_enablement_cannot_be_read_is_refused_before_anything_changes(home, capsys, dry_run):
+    """A rollback puts the task's enablement back as recorded: an unreadable one (schtasks failed) would be
+    taken as enabled and could enable a task the user had disabled."""
+    host = WindowsHost(home)
+    host.task_writable = True
+    host.windows_task_state = lambda name: None
+    code = engine.cmd_apply(host, _args(dry_run=dry_run))
+    out = " ".join(capsys.readouterr().out.split())
+    assert code == engine.EXIT_BLOCKED and host.calls == [], out
+    assert "Whether the task Hermes Dashboard is enabled cannot be read" in out

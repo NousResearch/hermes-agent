@@ -1651,6 +1651,7 @@
     "desktop.skillCommandsAvailable",
     "desktop.slashCommandIgnoredBody",
     "desktop.slashCommandIgnoredTitle",
+    "desktop.steerAttachmentsIgnoredBody",
     "desktop.stopFailed",
     "desktop.sttDisabled",
     "desktop.unarchiveFailed",

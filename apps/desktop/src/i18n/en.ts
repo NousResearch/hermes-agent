@@ -4890,6 +4890,7 @@ export const en: Translations = {
     slashCommandIgnoredTitle: 'Command not sent',
     slashCommandIgnoredBody:
       'Slash commands cannot be combined with attachments. Remove the attachment or send the command separately.',
+    steerAttachmentsIgnoredBody: "Steer can't carry attachments; use /queue or send it after the turn.",
     desktopCommands: 'Desktop commands',
     skillCommandsAvailable: count => `${count} skill commands available.`,
     warningLine: message => `warning: ${message}`,

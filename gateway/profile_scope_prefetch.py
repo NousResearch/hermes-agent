@@ -57,8 +57,8 @@ async def prefetched_profile_scopes(profile_homes: Iterable[Any], *, launch: boo
                 secrets, terminal, generation = await prepare_profile_scope(Path(home), fresh=fresh)
             except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the body's own bind meets it where it is handled
                 logger.debug("Off-loop scope preparation for %s failed; the body binds it inline", home, exc_info=True)
-                # Nor may an older record (the one a fresh re-read replaces) answer for it instead.
-                stack.enter_context(remember_prepared(home, None, scope_generation()))
+                if fresh:  # nor may the record this re-read replaces answer for it instead
+                    stack.enter_context(remember_prepared(home, None, scope_generation()))
                 continue
             stack.enter_context(remember_prepared(home, (secrets, terminal), generation))
         launch_scope: Optional[tuple] = None

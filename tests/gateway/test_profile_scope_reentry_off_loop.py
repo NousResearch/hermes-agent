@@ -161,6 +161,15 @@ async def test_a_config_outage_while_prefetching_is_left_to_the_body(profile_hom
 
 
 @pytest.mark.asyncio
+async def test_a_home_that_cannot_be_keyed_leaves_the_prefetch_best_effort():
+    """A prefetch is best effort: a home whose preparation fails before it can even be keyed (an
+    unknown ``~user``) is left to the body's own bind, never raised out of the prefetch."""
+    from gateway.profile_scope_prefetch import prefetched_profile_scopes
+
+    async with prefetched_profile_scopes([Path("~no-such-user-164109/profile")]):
+        pass
+
+@pytest.mark.asyncio
 async def test_a_failed_fresh_prefetch_never_serves_the_older_record(profile_home, monkeypatch):
     """A fresh re-read that fails leaves its home unprepared, as any failed preparation does: the body's
     own bind reads it, and the record an enclosing prefetch made before the edit never answers."""

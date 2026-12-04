@@ -293,6 +293,34 @@ describe('guardedWatch', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  test('darwin with pre-captured initialSnapshot catches an edit made right after start without a spurious emit', async () => {
+    let snap = 'v1'
+    const onPollChange = vi.fn()
+    const guard = guardedWatch({
+      platform: 'darwin',
+      watch: vi.fn(() => ({ close: vi.fn() })),
+      onEvent: vi.fn(),
+      pollMs: 500,
+      initialSnapshot: 'v1',
+      snapshot: () => Promise.resolve(snap),
+      onPollChange
+    })
+
+    // Unchanged on first tick: no spurious reload on open
+    vi.advanceTimersByTime(500)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onPollChange).not.toHaveBeenCalled()
+
+    // Edit lands immediately after start: detected on the next poll
+    snap = 'v2'
+    vi.advanceTimersByTime(500)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(onPollChange).toHaveBeenCalledTimes(1)
+    guard.close()
+  })
+
   test('close() stops the poll and is idempotent', () => {
     const { fw, guard, onPollChange, setSnap } = setup('win32')
 

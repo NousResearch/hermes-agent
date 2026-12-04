@@ -55,6 +55,8 @@ export interface GuardedWatchOptions {
   onEvent: WatchListener
   /** Cheap fingerprint of the watched target, compared between polls. */
   snapshot: () => string | Promise<string>
+  /** Pre-captured baseline for poll-only mode so edits right after start are never absorbed. */
+  initialSnapshot?: string | null
   /** Called in poll mode when the snapshot changed since the last poll. */
   onPollChange: () => void
   /** Called once when the win32 storm breaker trips (logging). */
@@ -135,28 +137,30 @@ export function guardedWatch(options: GuardedWatchOptions): GuardedWatch {
 
   const startPolling = (intervalMs: number, emitOnAsyncBaseline = false) => {
     state = 'poll'
-    let last: string | null = null
-    let baselineReady = false
+    let last: string | null = options.initialSnapshot !== undefined ? options.initialSnapshot : null
+    let baselineReady = options.initialSnapshot !== undefined
     let inFlight = false
     let baselinePending = false
 
-    baselinePending = readSnapshot(options.snapshot, value => {
-      inFlight = false
+    if (!baselineReady) {
+      baselinePending = readSnapshot(options.snapshot, value => {
+        inFlight = false
 
-      if (state === 'closed') {
-        return
+        if (state === 'closed') {
+          return
+        }
+
+        last = value
+        baselineReady = true
+
+        if (emitOnAsyncBaseline && baselinePending) {
+          options.onPollChange()
+        }
+      })
+
+      if (baselinePending) {
+        inFlight = true
       }
-
-      last = value
-      baselineReady = true
-
-      if (emitOnAsyncBaseline && baselinePending) {
-        options.onPollChange()
-      }
-    })
-
-    if (baselinePending) {
-      inFlight = true
     }
 
     pollHandle = startInterval(() => {

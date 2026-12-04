@@ -5702,6 +5702,7 @@ async function watchPreviewFile(owner, rawUrl) {
       }, PREVIEW_WATCH_DEBOUNCE_MS)
     },
     snapshot: () => fileWatchSnapshot(filePath),
+    initialSnapshot: process.platform === 'darwin' ? await fileWatchSnapshot(filePath).catch(() => null) : undefined,
     pollMs: process.platform === 'darwin' ? 500 : undefined,
     onPollChange: emit,
     onTrip: ({ events, windowMs }) =>
@@ -5758,7 +5759,7 @@ function requestOptionsWithHeaders(options: any = {}, headers = {}) {
  *  readdir poll. Same registry + change channel as the preview file watchers
  *  (the renderer reconciles on any tick; per-file edits stay on their own
  *  watches), so stopPreviewFileWatch/closePreviewWatchers manage these too. */
-function watchDirectory(owner, rawDir) {
+async function watchDirectory(owner, rawDir) {
   const watchDir = path.resolve(String(rawDir || ''))
 
   if (!fs.existsSync(watchDir) || !fs.statSync(watchDir).isDirectory()) {
@@ -5793,6 +5794,7 @@ function watchDirectory(owner, rawDir) {
       }, PREVIEW_WATCH_DEBOUNCE_MS)
     },
     snapshot: () => dirWatchSnapshot(watchDir),
+    initialSnapshot: process.platform === 'darwin' ? await dirWatchSnapshot(watchDir).catch(() => null) : undefined,
     pollMs: process.platform === 'darwin' ? 2000 : undefined,
     onPollChange: emit,
     onTrip: ({ events, windowMs }) =>

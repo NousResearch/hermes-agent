@@ -161,6 +161,11 @@ docs-install:
 docs-build:
     npm run build:fast --prefix website
 
+# Typecheck the docs site TypeScript sources
+[group('docs')]
+docs-typecheck:
+    npm run typecheck --prefix website
+
 # Regenerate the skills dashboard data and the per-skill docs pages
 [group('docs')]
 docs-generate:

@@ -51,6 +51,9 @@ jobs:
       - name: Lint docs diagrams
         run: just docs-lint-diagrams
 
+      - name: Typecheck website TypeScript sources
+        run: just docs-typecheck
+
       - name: Build Docusaurus
         # Build only the default (en) locale in CI — the full bilingual
         # build runs in deploy-site.yml on push-to-main / release.

@@ -109,6 +109,24 @@ function Test-ProcessIdentityExact([int64]$ProcessId, $RecordedCt) {
     return (Get-ProcessIdentity $ProcessId $RecordedCt) -eq 'live'
 }
 
+function Open-ProcessPin([int64]$ProcessId, $RecordedCt) {
+    # Hold process $ProcessId by an open handle, checked against $RecordedCt
+    # through that handle. While a handle is open Windows cannot give the pid
+    # to a new process, so every later probe of it reads this process (running
+    # or exited), never one that reused the pid. State: pinned | gone (exited,
+    # or the pid already names another process) | unpinned (no handle: judge
+    # it by pid).
+    $p = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if (-not $p) { return @{ State = 'gone'; Process = $null } }
+    try { [void]$p.Handle } catch { return @{ State = 'unpinned'; Process = $null } }
+    $ct = try { ConvertTo-UnixCt $p.StartTime } catch { Get-ProcessCreationCt $ProcessId }
+    if ($null -ne $ct -and $null -ne $RecordedCt -and [Math]::Abs($ct - [double]$RecordedCt) -gt $script:MarkerCtTolerance) {
+        $p.Dispose()
+        return @{ State = 'gone'; Process = $null }
+    }
+    return @{ State = 'pinned'; Process = $p }
+}
+
 # -- parsing ----------------------------------------------------------------
 
 function Read-MarkerText {

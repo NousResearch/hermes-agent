@@ -25,7 +25,7 @@ from agent.secret_sources.base import (
     SECRET_SOURCE_API_VERSION, ErrorKind, FetchResult, SecretSource, is_valid_env_name,
     reset_source_environment, set_source_environment,
 )
-from hermes_constants import hermes_home_key, normalize_scope
+from hermes_constants import hermes_home_key, is_launch_only_env_key, normalize_scope
 
 logger = logging.getLogger(__name__)
 
@@ -340,7 +340,7 @@ class _Applier:
         if not is_valid_env_name(var):
             sr.skipped_invalid.append(var)
             return False
-        if var in self.protected:
+        if var in self.protected or is_launch_only_env_key(var):
             sr.skipped_protected.append(var)
             return False
         if var in self.claimed:
@@ -350,15 +350,27 @@ class _Applier:
                                          "remove one binding or reorder secrets.sources)")
             return False
         existed = bool(self.env.get(var))
-        if existed and (var in self.preserve or not override):
+        if existed and not overrides_existing(var, override, self.preserve):
             sr.skipped_existing.append(var)
             return False
         self.env[var] = value
         self.claimed[var] = source.name
         sr.applied.append(var)
         self.report.provenance[var] = AppliedVar(var, source.name, source.shape, overrode_env=existed,
-                                                 authoritative=override and var not in self.preserve)
+                                                 authoritative=overrides_existing(var, override, self.preserve))
         return True
+
+
+def preserve_existing_names(secrets_cfg: Optional[dict]) -> frozenset:
+    """``secrets.preserve_existing``: names whose pre-existing value no source replaces."""
+    raw = secrets_cfg.get("preserve_existing") if isinstance(secrets_cfg, dict) else None
+    return frozenset(n.strip() for n in raw if isinstance(n, str) and n.strip()) if isinstance(raw, list) else frozenset()
+
+
+def overrides_existing(var: str, override: bool, preserve: frozenset) -> bool:
+    """Whether a source with *override* (its ``override_existing``) replaces a value *var* already has.
+    The one rule startup applies and ``hermes secrets <source> sync`` previews and applies."""
+    return override and var not in preserve
 
 
 def apply_all(secrets_cfg: dict, home_path: Path,
@@ -388,9 +400,7 @@ def apply_all(secrets_cfg: dict, home_path: Path,
     if not enabled:
         return report
 
-    preserve_raw = secrets_cfg.get("preserve_existing")
-    preserve = frozenset(n.strip() for n in preserve_raw if isinstance(n, str) and n.strip()
-                         ) if isinstance(preserve_raw, list) else frozenset()
+    preserve = preserve_existing_names(secrets_cfg)
     profile = _active_profile_name(home_path) if secrets_cfg.get("profile_alias", True) else ""
 
     # Mapped outranks bulk regardless of list order.

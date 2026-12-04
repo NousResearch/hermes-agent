@@ -10,6 +10,7 @@ import { publishPackagingInputs } from './prepared-packaging.mjs'
 import { ensureWindowsBundleTools } from './windows-bundle-tools.mjs'
 import { prepareDmgbuild } from './prepare-dmgbuild.mjs'
 import { prepareElectronRuntime } from '../../../scripts/build/electron-runtime.mjs'
+import { retryTransient } from '../../../scripts/build/transient-failures.mjs'
 
 /** @param {string} source @param {string} name @returns {string} */
 export function pinnedPackageRoot(source, name) {
@@ -55,6 +56,18 @@ function copyTool(from, to) {
 }
 
 /**
+ * electron-builder's bundled icon-tool.js is CommonJS (uses require()).
+ * The desktop package.json declares "type":"module", which would make Node
+ * treat icon-tool.js as a module and die with 'require is not defined in ES
+ * module scope'. The icons package.json overrides the parent type for that
+ * directory only, so the script runs as CommonJS (#132172).
+ * @param {string} out packaged tools output root
+ */
+export function markIconsToolsetCommonJS(out) {
+  fs.writeFileSync(path.join(out, 'icons', 'package.json'), '{"type":"commonjs"}\n')
+}
+
+/**
  * Acquire bytes without signing credentials. Builder modules are loaded only
  * after the explicit cache root has been selected, before their lazy state runs.
  * @param {{ source: string, out: string, cache: string, target?: string, formats?: string[], dmgbuild?: string }} options
@@ -79,7 +92,13 @@ async function preparePackagingTools({ source, out, cache, target = `${process.p
   const previousCache = process.env.ELECTRON_BUILDER_CACHE
   process.env.ELECTRON_BUILDER_CACHE = path.join(cache, 'builder')
   try {
-    return await acquirePackagingTools({ source, out, cache, target, formats, builderRoot, config, dmgbuild: dmg })
+    // electron-builder does not retry its toolset downloads (its retry checks a different HttpError
+    // class than @electron/get throws), and GitHub's release CDN answers 618 (jwt:expired) to a
+    // stale redirect that a fresh request passes. Its cache keeps what already arrived, so a retry
+    // fetches only what failed, here instead of failing the whole build (or install, or update).
+    return await retryTransient(
+      () => acquirePackagingTools({ source, out, cache, target, formats, builderRoot, config, dmgbuild: dmg }),
+      { label: 'Acquiring packaging tools' })
   } finally {
     if (previousCache === undefined) delete process.env.ELECTRON_BUILDER_CACHE
     else process.env.ELECTRON_BUILDER_CACHE = previousCache
@@ -113,7 +132,10 @@ async function acquirePackagingTools({ source, out, cache, target, formats, buil
   /** @type {import('./prepared-packaging.mjs').PackagingToolsets} */
   const toolsets = {}
   if (archiveTool) toolsets.sevenZip = copyTool(path.dirname(path.dirname(archiveTool)), path.join(out, 'sevenZip'))
-  if (iconTools) toolsets.icons = copyTool(iconTools, path.join(out, 'icons'))
+  if (iconTools) {
+    toolsets.icons = copyTool(iconTools, path.join(out, 'icons'))
+    markIconsToolsetCommonJS(out)
+  }
   let windows = null
   if (process.platform === 'win32') {
     const builder = await load('toolsets/winCodeSign.js')

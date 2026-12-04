@@ -14,7 +14,7 @@ triggers:
 - ``osascript <<'EOF' ... set x to "a" & b ... EOF``  (AppleScript concat)
 - ``python3 <<'EOF' ... z = a & b ... EOF``            (Python bitwise-and)
 
-The fix masks heredoc bodies via ``tools.shell_heredoc`` — conservatively.
+The fix masks heredoc bodies via ``approval.detection.shell_heredoc`` — conservatively.
 The guard may ignore ampersands only in quoted heredoc bodies sent to known
 non-shell interpreters. Unknown, expandable (unquoted delimiter), nested,
 backgrounded, or shell-consumed bodies stay visible so process-management
@@ -24,7 +24,7 @@ hiding a real background operator is not.
 
 import pytest
 
-from tools.shell_heredoc import strip_inert_heredoc_bodies
+from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 from tools.terminal_tool import (
     _foreground_background_guidance as guidance,
 )
@@ -302,3 +302,23 @@ class TestStripHelpers:
         stripped = strip_inert_heredoc_bodies(cmd)
         assert "sleep 7 " + AMP not in stripped
         assert "echo after" in stripped
+
+    @pytest.mark.parametrize(
+        ("opener", "delimiter"),
+        [("python3 - <<'PY'", "PY"), ("osascript <<'EOF'", "EOF")],
+    )
+    def test_strict_view_keeps_code_consumer_bodies_visible(self, opener, delimiter):
+        # #127698: a python/osascript body is executable payload, not data — a
+        # security scanner must be able to see it (mask_code_consumers=False).
+        cmd = opener + NL + "os.system('x')" + NL + delimiter
+        assert strip_inert_heredoc_bodies(cmd, mask_code_consumers=False) == cmd
+
+    def test_strict_view_still_masks_cat_body(self):
+        cmd = "cat <<'EOF'" + NL + "payload text" + NL + "EOF"
+        assert "payload" not in strip_inert_heredoc_bodies(cmd, mask_code_consumers=False)
+
+    def test_default_view_still_masks_code_consumers(self):
+        # The lenient default is unchanged: the #63788 guidance fix keeps treating a
+        # python bitwise-and inside a quoted body as payload, not a background operator.
+        cmd = "python3 - <<'PY'" + NL + "z = a " + AMP + " b" + NL + "PY"
+        assert (" " + AMP + " ") not in strip_inert_heredoc_bodies(cmd)

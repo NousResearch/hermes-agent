@@ -92,6 +92,27 @@ test('returns built-in names even though they have no local skin file', () => {
   }
 })
 
+test('passes customCSS through on the boot path and caps it at 32 KiB (HADESK-255)', () => {
+  const home = makeHome()
+
+  try {
+    fs.mkdirSync(path.join(home, 'skins'))
+    fs.writeFileSync(path.join(home, 'config.yaml'), 'display:\n  skin: loud\n')
+    const css = 'body { outline: 4px solid magenta; }\n' + '/* pad */ '.repeat(4_000)
+    fs.writeFileSync(
+      path.join(home, 'skins', 'loud.yaml'),
+      `name: loud\ncolors:\n  background: "#101020"\ncustomCSS: |\n  ${css.replaceAll('\n', '\n  ')}\n`
+    )
+
+    const skin = readLocalDisplaySkin(home, null)
+
+    assert.ok(skin?.customCSS?.startsWith('body { outline: 4px solid magenta; }'))
+    assert.equal(skin?.customCSS?.length, 32_768)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('fails closed for malformed config and traversal-like skin names', () => {
   const home = makeHome()
 

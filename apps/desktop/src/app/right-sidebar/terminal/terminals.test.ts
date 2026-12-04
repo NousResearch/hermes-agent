@@ -1,5 +1,5 @@
 import { atom } from 'nanostores'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const STORAGE_KEY = 'hermes.desktop.terminals.v1'
 
@@ -12,6 +12,10 @@ async function loadTerminalStore() {
 
   return { ...(await import('./terminals')), $currentCwd }
 }
+
+afterAll(() => {
+  vi.doUnmock('@/store/session')
+})
 
 describe('terminal store persistence', () => {
   beforeEach(() => {

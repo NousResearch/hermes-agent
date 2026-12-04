@@ -25,13 +25,20 @@ from typing import Any, NamedTuple
 
 # Third-party modules nearly every test file imports. The fork server imports
 # them once; product code and tests/conftest.py stay out so each file imports
-# them fresh. pytest plugins (anyio, pytest_asyncio) stay out too: pytest must
-# import them itself to rewrite their asserts.
+# them fresh. pytest plugin modules (anyio.pytest_plugin, pytest_asyncio) stay
+# out too: pytest must import them itself to rewrite their asserts. The anyio
+# package itself is in (most files import it through httpx/starlette); pytest
+# then warns it cannot rewrite it, which each forked child ignores (_ANYIO_PRELOADED).
 _FORK_PRELOAD = (
     "pytest", "_pytest.python", "_pytest.fixtures", "_pytest.assertion.rewrite",
     "asyncio", "email.message", "importlib.metadata", "psutil", "pygments",
     "pydantic", "httpx", "urllib3", "rich", "ruamel.yaml",
+    # "pydantic" alone is a lazy facade: pydantic.main is what every model import loads.
+    "pydantic.main", "annotated_types", "jiter", "dotenv", "anyio", "requests",
+    "charset_normalizer", "prompt_toolkit", "wcwidth", "starlette.applications",
+    "cryptography.x509", "httpcore", "h11",
 )
+_ANYIO_PRELOADED = "ignore:Module already imported so cannot be rewritten; anyio:pytest.PytestAssertRewriteWarning"
 # Process.start() is not thread-safe, and it also polls every live child
 # (multiprocessing.process._cleanup). A child's exit status is 8 bytes the fork
 # server writes once: if that poll and the owning thread's join() read it at the
@@ -152,7 +159,11 @@ def start_pytest(
     # The first files copied os.environ before the knob was popped; no test sees it.
     env.pop("HERMES_TEST_FORKSERVER", None)
     if server is not None:
-        proc = _ForkedPytest(server, [server.argv0, str(file), *pytest_args], repo_root, env, scratch_dir)
+        # After the caller's own -W, so it outranks -W error (only a forked child has
+        # anyio preloaded), and before a "--" they passed through, which ends pytest's options.
+        end = pytest_args.index("--") if "--" in pytest_args else len(pytest_args)
+        argv = [server.argv0, str(file), *pytest_args[:end], "-W", _ANYIO_PRELOADED, *pytest_args[end:]]
+        proc = _ForkedPytest(server, argv, repo_root, env, scratch_dir)
         # The child's first act is setsid(), so its pid is its group. Never ask
         # getpgid here: until setsid runs it reports the fork server's group,
         # which is the runner's own.

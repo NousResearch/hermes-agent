@@ -421,6 +421,30 @@ def test_root_config_outage_only_drops_the_channel_from_display_reads(official_c
     assert "Channel-record hygiene unreadable" in capsys.readouterr().out
 
 
+def test_root_config_outage_leaves_update_status_reports_unknown(official_checkout, monkeypatch, capsys):
+    """`hermes --version` / `/version` and the REST check report no status on a root outage:
+    the version lines still print, and REST answers its normal `behind: null` payload."""
+    from hermes_cli import _startup_fast, update_channel
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    env = official_checkout
+
+    def outage(home=None):
+        raise ConfigBackendUnavailable("Remote Config: no Nous access token for the root (auth.json)")
+
+    client = _rest_client(env.repo, env.root, env.worker, monkeypatch)
+    monkeypatch.setattr(update_channel, "read_channel_config", outage)
+    monkeypatch.setenv("HERMES_HOME", str(env.worker))
+
+    _startup_fast.print_fast_version_info(check_updates=True)
+    out = capsys.readouterr().out
+    assert "Python:" in out and "Up to date" not in out
+
+    response = client.get("/api/hermes/update/check", params={"profile": "worker", "force": "true"})
+    assert response.status_code == 200
+    assert response.json()["behind"] is None
+
+
 def test_banner_and_shared_metrics_read_root_channel_from_named_profile(official_checkout, monkeypatch):
     from hermes_cli import banner
     from hermes_cli.observability import shared_metrics_install

@@ -799,8 +799,8 @@ _OVERFLOW_AS_5XX_RULES = (
     (_CONTEXT_OVERFLOW_PATTERNS, _V_CONTEXT_OVERFLOW),
 )
 
-# 404: Nous API surfaces credit depletion as a paid model vanishing from the
-# Free Tier (billing, not missing model); policy block before model_not_found.
+# 404: Billing (including the Nous free-tier credit wall) and policy checks come first.
+# _status_404 handles explicit codes itself: it never falls through to _by_error_code.
 _404_RULES = (
     (_403_404_WALL_PATTERNS, _V_BILLING), (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED),
     (_MODEL_NOT_FOUND_PATTERNS, _V_MODEL_NOT_FOUND),
@@ -834,13 +834,13 @@ _MESSAGE_TAIL_RULES = (
     (_TIMEOUT_MESSAGE_PATTERNS, _V_TIMEOUT), (_CONNECTION_MESSAGE_PATTERNS, _V_TIMEOUT),
 )
 
-# Structured error code → verdict. The error-code rate_limit verdict rotates
-# but does not set should_fallback (unlike the message/status paths).
+_MODEL_NOT_FOUND_CODES = ("model_not_found", "model_not_available", "invalid_model")
+# Unlike the message/status paths, the error-code rate_limit verdict only rotates.
 _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
     **dict.fromkeys(("resource_exhausted", "throttled", "rate_limit_exceeded"),
                     _v(_R.rate_limit, should_rotate_credential=True)),
     **dict.fromkeys(_BILLING_ERROR_CODES, _V_BILLING),
-    **dict.fromkeys(("model_not_found", "model_not_available", "invalid_model"), _V_MODEL_NOT_FOUND),
+    **dict.fromkeys(_MODEL_NOT_FOUND_CODES, _V_MODEL_NOT_FOUND),
     **dict.fromkeys(("context_length_exceeded", "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
     **dict.fromkeys(_MEMORY_CEILING_ERROR_CODES, _V_OVERLOADED),
     "invalid_encrypted_content": _V_INVALID_ENCRYPTED,
@@ -1403,16 +1403,20 @@ def _status_403(c: _Ctx) -> Verdict:
 
 
 def _status_404(c: _Ctx) -> Verdict:
-    # Structured billing code first, as in _status_429: this handler always returns,
-    # so _by_error_code never sees it; a bare "Not Found" message has nothing to match.
     if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
-    verdict = _first_match(c.msg, _404_RULES)
-    if verdict is not None:
+    if verdict := _first_match(c.msg, _404_RULES):
         return verdict
-    # Bare id the catalogue only knows prefixed → malformed id (NVIDIA NIM "404
-    # page not found", #78796). A generic 404 (wrong path, proxy glitch) stays
-    # unknown so the real error surfaces instead of a silent misreported fallback.
+    err = _error_payload(c.body)
+    code = _explicit_error_code_field(c.body)
+    # Generic not_found also covers wrong paths and other resources. Require model scope;
+    # llama-swap omits the param, so its exact error.message supplies that scope (#164015).
+    param = err.get("param")
+    model_param = param == "model" and (code == "not_found" or err.get("code") in (None, ""))
+    unrouted = param is None and code == "not_found" and err.get("message") == "no router for requested model"
+    if code in _MODEL_NOT_FOUND_CODES or (err.get("type") == "invalid_request_error" and (model_param or unrouted)):
+        return _V_MODEL_NOT_FOUND
+    # A bare model ID the catalogue only knows prefixed is also a model miss (#78796).
     return _V_MODEL_NOT_FOUND if _model_id_missing_known_prefix(c.model_slug, c.provider_slug) else _V_UNKNOWN
 
 

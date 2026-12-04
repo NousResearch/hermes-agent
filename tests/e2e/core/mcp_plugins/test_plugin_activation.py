@@ -197,8 +197,10 @@ def test_resource_only_plugin_activated_live_is_reported_connected(tmp_path: Pat
             host.new_session()
             rows = _toggle_on(host, PLUGIN)
             methods = [m.get("method") for m in inbound(log) if isinstance(m, dict)]
-            # Guard: the server really completed the MCP handshake with this host.
-            assert "initialize" in methods and "notifications/initialized" in methods, methods
+            # Guard: the server really completed the MCP handshake with this host
+            # (v2 SDK uses server/discover; v1 uses initialize + notifications/initialized).
+            assert ("server/discover" in methods
+                    or ("initialize" in methods and "notifications/initialized" in methods)), methods
             assert [r["name"] for r in rows] == [SERVER], rows
             with known_gate(KNOWN, request.node.name, raises=KnownSymptom):
                 symptom(rows[0]["connected"] is True and not rows[0].get("error"),

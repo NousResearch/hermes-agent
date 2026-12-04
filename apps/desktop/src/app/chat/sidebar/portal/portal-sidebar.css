@@ -438,8 +438,23 @@
   min-height: 0;
 }
 
+.portal-sidebar [data-slot='projects-section'][data-open='true'] {
+  flex: 0 1 auto;
+  min-height: 6rem;
+}
+
+.portal-projects-scroll {
+  overflow-y: auto;
+}
+
+.portal-projects-owner-label {
+  padding: 0.5rem 0.25rem 0.25rem;
+  color: var(--portal-sidebar-label);
+  font-size: var(--portal-sidebar-label-size);
+}
+
 .portal-sidebar [data-slot='agent-section'][data-open='true'] {
-  flex: 1 1 0%;
+  flex: 0 1 auto;
   min-height: 6rem;
 }
 

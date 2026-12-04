@@ -40,6 +40,12 @@ export const $hiddenSidebarAgentsExpanded = persistentAtom(
   Codecs.bool
 )
 
+export const $portalProjectsSectionOpen = persistentAtom(
+  'hermes.desktop.portalSidebar.projectsOpen.global.v1',
+  false,
+  Codecs.bool
+)
+
 /** Redesign-only Agents section disclosure. Global: one window presentation preference, never shared
  *  with classic's section atoms, so collapsing in one shell leaves the other untouched. */
 export const $portalAgentsSectionOpen = persistentAtom(

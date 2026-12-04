@@ -6,9 +6,11 @@ import { type ComponentProps, type KeyboardEvent, type ReactNode, useEffect, use
 
 import { $sessionTileDragging } from '@/components/pane-shell/tree/store'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
+import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import {
   $portalAgentChatOrder,
+  $portalProjectsSectionOpen,
   agentSidebarKey,
   type AgentSidebarOwner,
   setAgentChatOrder
@@ -59,7 +61,7 @@ import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
 import { sessionRowKey } from '../simplified-session-identity'
 import { SimplifiedSessionList } from '../simplified-session-list'
 import { useAgentSidebar } from '../use-agent-sidebar'
-import { agentKey, agentOwner, sessionAgentLabeler } from '../use-simplified-agents'
+import { agentKey, agentOwner, sessionAgentLabeler, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
 import { arrangeAgentChats } from './agent-chat-order'
@@ -509,6 +511,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   // Session-only stepped expansion (+10 per click) so one lookup never permanently blows up the sidebar.
   const [extraChatsByAgent, setExtraChatsByAgent] = useState<Record<string, number>>({})
   const allProjects = useStore($portalAgentProjects)
+  const projectsOpen = useStore($portalProjectsSectionOpen)
   const backendSupport = useStore($portalProjectBackendSupport)
   const optimisticMap = useStore($portalOptimisticSessionProject)
   const expandedProjects = useStore($portalProjectExpanded)
@@ -664,6 +667,143 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   // A search answers from every section: chats (pinned or under an agent), agents by name, and
   // group chats; only when none of them holds a match does it say so.
   const sections = (groups?: GroupChatMatches) => {
+    const renderAgentContents = (sessions: SessionInfo[], agent: SimplifiedAgent, mode: 'chats' | 'projects') => {
+      const owner = agentOwner(agent)
+      const key = agentSidebarKey(owner)
+      const extraChats = extraChatsByAgent[key] ?? 0
+      const baseLimit = Math.max(5, Math.min(7, dynamicLimits[key] ?? AGENT_CHAT_CAP))
+      const agentProjects = agentPortalProjectsFor(allProjects, owner)
+      const listedSessions = searching ? sessions : sessions.filter(row => !shared.pinnedIds.has(sessionRowKey(row)))
+      const ordered = sortPortalSessions(listedSessions, ordering, dotStates, chatOrder[key])
+      const looseSessions = ordered
+
+      if (mode === 'chats') {
+        return (
+          <SimplifiedSessionList
+            {...shared}
+            cap={{
+              extra: extraChats,
+              limit: baseLimit,
+              showAll: false,
+              onShowLess: () =>
+                setExtraChatsByAgent(current => {
+                  const { [key]: _dropped, ...rest } = current
+
+                  return rest
+                }),
+              onShowMore: () =>
+                setExtraChatsByAgent(current => {
+                  const remaining = Math.max(0, looseSessions.length - (baseLimit + (current[key] ?? 0)))
+
+                  return { ...current, [key]: (current[key] ?? 0) + computeShowMoreStep(remaining) }
+                }),
+              onToggle: () =>
+                setExtraChatsByAgent(current =>
+                  (current[key] ?? 0) > 0
+                    ? Object.fromEntries(Object.entries(current).filter(([k]) => k !== key))
+                    : {
+                        ...current,
+                        [key]: Math.max(
+                          looseSessions.length - baseLimit,
+                          computeShowMoreStep(looseSessions.length - baseLimit)
+                        )
+                      }
+                )
+            }}
+            onReorder={
+              ordering === 'updated' || ordering === 'manual'
+                ? rows => setAgentChatOrder(owner, arrangeAgentChats(rows))
+                : undefined
+            }
+            sessions={looseSessions}
+          />
+        )
+      }
+
+      const backendSupportsProjectId = ownerSupportsProjectMembership(owner, sessions, backendSupport)
+      const resolvedMap = resolvedProjectsByAgent.get(agentKey(agent))
+      const backendOwnerMap = backendOwnersByAgent.get(agentKey(agent))
+      const allAgentSessionsById = new Map(sessions.map(row => [row.id, row]))
+      const loadedByProject = new Map<string, typeof ordered>()
+
+      if (!showArchived) {
+        for (const row of ordered) {
+          const projectId = resolvedMap?.has(row.id)
+            ? (resolvedMap.get(row.id) ?? null)
+            : resolvePortalProjectForSession(agentProjects, row, backendOwnerMap, {
+                backendSupportsProjectId,
+                optimistic: optimisticMap[portalOptimisticKey(owner, row.id)]
+              })
+
+          if (projectId) {
+            const list = loadedByProject.get(projectId) ?? []
+            list.push(row)
+            loadedByProject.set(projectId, list)
+          }
+        }
+      }
+
+      const sessionsByProject = new Map<string, typeof ordered>()
+      const projectCounts = new Map<string, number>()
+      const projectHydrated = new Map<string, boolean>()
+      const projectLoading = new Map<string, boolean>()
+      const projectFailed = new Map<string, boolean>()
+      const filterProjectRow =
+        statusFilter.length > 0
+          ? (row: (typeof ordered)[number]) => filterPortalSessions([row], statusFilter, dotStates).length > 0
+          : undefined
+
+      if (!showArchived) {
+        for (const project of agentProjects.projects) {
+          const view = mergePortalProjectView({
+            agentProjects,
+            allAgentSessionsById,
+            archivedIds: archivedSessionIds,
+            backendEntry: portalProjectSessionsEntry(project, owner, projectSessionsCache, localProjectSessions),
+            backendOwnerMap,
+            backendSupportsProjectId,
+            filtering,
+            filterSession: filterProjectRow,
+            isPinned: (id, row) => isOwnerSessionPinned(shared.pinnedIds, owner, id, row),
+            loadedProjectSessions: loadedByProject.get(project.id) ?? [],
+            optimisticMap,
+            owner,
+            project,
+            removedIds: removedSessionIds,
+            searching
+          })
+          const sortedProjectSessions = sortPortalSessions(view.sessions, ordering, dotStates, chatOrder[key])
+          sessionsByProject.set(project.id, sortedProjectSessions)
+          projectCounts.set(project.id, view.count)
+          projectHydrated.set(project.id, view.hydrated)
+          projectLoading.set(project.id, view.loading)
+          projectFailed.set(project.id, view.failed)
+        }
+      }
+
+      const allAgentSessionIds =
+        allSessionIdsByOwner.get(ownerBucketKey(owner.connectionId, owner.profile)) ?? NO_SESSION_IDS
+
+      return (
+        <PortalAgentProjects
+          agent={agent}
+          allAgentSessionIds={allAgentSessionIds}
+          gatewayOpen={gatewayState === 'open'}
+          owner={owner}
+          projectCounts={projectCounts}
+          projectFailed={projectFailed}
+          projectHydrated={projectHydrated}
+          projectLoading={projectLoading}
+          projects={agentProjects.projects}
+          renderChats={projectChats => (
+            <SimplifiedSessionList {...shared} searching={searching} sessions={projectChats} />
+          )}
+          searching={searching || filtering}
+          sessionsByProject={sessionsByProject}
+        />
+      )
+    }
+
     const nothingFound =
       searching &&
       settled &&
@@ -740,155 +880,41 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
             pinnedKeys={shared.pinnedIds}
             query={query}
-            renderSessions={(sessions, agent) => {
-              const owner = agentOwner(agent)
-              const key = agentSidebarKey(owner)
-              const extraChats = extraChatsByAgent[key] ?? 0
-              const baseLimit = dynamicLimits[key] ?? AGENT_CHAT_CAP
-              const agentProjects = agentPortalProjectsFor(allProjects, owner)
-              // A resting agent list leaves pinned chats to the Pinned section above it, so its
-              // rows and its cap count unpinned chats only; a search still lists every match.
-              const listedSessions = searching
-                ? sessions
-                : sessions.filter(row => !shared.pinnedIds.has(sessionRowKey(row)))
-              const ordered = sortPortalSessions(listedSessions, ordering, dotStates, chatOrder[key])
-              const backendSupportsProjectId = ownerSupportsProjectMembership(owner, sessions, backendSupport)
-              const resolvedMap = resolvedProjectsByAgent.get(agentKey(agent))
-              const backendOwnerMap = backendOwnersByAgent.get(agentKey(agent))
-              const allAgentSessionsById = new Map(sessions.map(row => [row.id, row]))
-              const loadedByProject = new Map<string, typeof ordered>()
-              const looseSessions: typeof ordered = []
-
-              if (showArchived) {
-                looseSessions.push(...ordered)
-              } else {
-                for (const row of ordered) {
-                  const projectId = resolvedMap?.has(row.id)
-                    ? (resolvedMap.get(row.id) ?? null)
-                    : resolvePortalProjectForSession(agentProjects, row, backendOwnerMap, {
-                        backendSupportsProjectId,
-                        optimistic: optimisticMap[portalOptimisticKey(owner, row.id)]
-                      })
-
-                  if (projectId) {
-                    const list = loadedByProject.get(projectId) ?? []
-                    list.push(row)
-                    loadedByProject.set(projectId, list)
-                  } else {
-                    looseSessions.push(row)
-                  }
-                }
-              }
-
-              const sessionsByProject = new Map<string, typeof ordered>()
-              const projectCounts = new Map<string, number>()
-              const projectHydrated = new Map<string, boolean>()
-              const projectLoading = new Map<string, boolean>()
-              const projectFailed = new Map<string, boolean>()
-              const filterProjectRow =
-                statusFilter.length > 0
-                  ? (row: (typeof ordered)[number]) => filterPortalSessions([row], statusFilter, dotStates).length > 0
-                  : undefined
-
-              if (!showArchived) {
-                for (const project of agentProjects.projects) {
-                  const view = mergePortalProjectView({
-                    agentProjects,
-                    allAgentSessionsById,
-                    archivedIds: archivedSessionIds,
-                    backendEntry: portalProjectSessionsEntry(
-                      project,
-                      owner,
-                      projectSessionsCache,
-                      localProjectSessions
-                    ),
-                    backendOwnerMap,
-                    backendSupportsProjectId,
-                    filtering,
-                    filterSession: filterProjectRow,
-                    isPinned: (id, row) => isOwnerSessionPinned(shared.pinnedIds, owner, id, row),
-                    loadedProjectSessions: loadedByProject.get(project.id) ?? [],
-                    optimisticMap,
-                    owner,
-                    project,
-                    removedIds: removedSessionIds,
-                    searching
-                  })
-                  const sortedProjectSessions = sortPortalSessions(view.sessions, ordering, dotStates, chatOrder[key])
-                  sessionsByProject.set(project.id, sortedProjectSessions)
-                  projectCounts.set(project.id, view.count)
-                  projectHydrated.set(project.id, view.hydrated)
-                  projectLoading.set(project.id, view.loading)
-                  projectFailed.set(project.id, view.failed)
-                }
-              }
-
-              const allAgentSessionIds =
-                allSessionIdsByOwner.get(ownerBucketKey(owner.connectionId, owner.profile)) ?? NO_SESSION_IDS
-
-              return (
-                <div className="portal-agent-sessions">
-                  {!showArchived && (
-                    <PortalAgentProjects
-                      agent={agent}
-                      allAgentSessionIds={allAgentSessionIds}
-                      gatewayOpen={gatewayState === 'open'}
-                      owner={owner}
-                      projectCounts={projectCounts}
-                      projectFailed={projectFailed}
-                      projectHydrated={projectHydrated}
-                      projectLoading={projectLoading}
-                      projects={agentProjects.projects}
-                      renderChats={projectChats => (
-                        <SimplifiedSessionList {...shared} searching={searching} sessions={projectChats} />
-                      )}
-                      searching={searching || filtering}
-                      sessionsByProject={sessionsByProject}
-                    />
-                  )}
-                  <SimplifiedSessionList
-                    {...shared}
-                    cap={{
-                      extra: extraChats,
-                      limit: baseLimit,
-                      showAll: false,
-                      onShowLess: () =>
-                        setExtraChatsByAgent(current => {
-                          const { [key]: _dropped, ...rest } = current
-
-                          return rest
-                        }),
-                      onShowMore: () =>
-                        setExtraChatsByAgent(current => {
-                          const remaining = Math.max(0, looseSessions.length - (baseLimit + (current[key] ?? 0)))
-
-                          return { ...current, [key]: (current[key] ?? 0) + computeShowMoreStep(remaining) }
-                        }),
-                      onToggle: () =>
-                        setExtraChatsByAgent(current =>
-                          (current[key] ?? 0) > 0
-                            ? Object.fromEntries(Object.entries(current).filter(([k]) => k !== key))
-                            : {
-                                ...current,
-                                [key]: Math.max(
-                                  looseSessions.length - baseLimit,
-                                  computeShowMoreStep(looseSessions.length - baseLimit)
-                                )
-                              }
-                        )
-                    }}
-                    onReorder={
-                      ordering === 'updated' || ordering === 'manual'
-                        ? rows => setAgentChatOrder(owner, arrangeAgentChats(rows))
-                        : undefined
-                    }
-                    sessions={looseSessions}
-                  />
-                </div>
-              )
-            }}
+            renderSessions={(sessions, agent) => (
+              <div className="portal-agent-sessions">{renderAgentContents(sessions, agent, 'chats')}</div>
+            )}
             revealSession={revealSession}
           />
+          {!showArchived && (
+            <section
+              aria-label={t.commandCenter.projects}
+              className="portal-section"
+              data-open={projectsOpen}
+              data-slot="projects-section"
+            >
+              <PortalSectionHeader
+                label={t.commandCenter.projects}
+                onToggle={() => $portalProjectsSectionOpen.set(!projectsOpen)}
+                open={projectsOpen}
+              />
+              {projectsOpen && (
+                <div className="portal-section-scroll portal-projects-scroll">
+                  {agents.agents
+                    .filter(agent => agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length > 0)
+                    .map(agent => (
+                      <div className="portal-projects-owner" key={agentKey(agent)}>
+                        <div className="portal-projects-owner-label">
+                          {agent.label} · {agent.gateway}
+                        </div>
+                        <div className="portal-agent-sessions">
+                          {renderAgentContents(agents.sessionsByAgent.get(agentKey(agent)) ?? [], agent, 'projects')}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       </>
     )

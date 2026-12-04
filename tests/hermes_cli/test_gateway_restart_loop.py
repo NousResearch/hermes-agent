@@ -76,6 +76,8 @@ class TestGatewayLifecyclePattern:
         "pgrep python",
         # #163927: timeout's `--kill-after` option is not a kill verb feeding the enumerator.
         "timeout --kill-after=3s 10s pgrep -a python",
+        # `skill` is not a kill verb feeding the enumerator either.
+        "pgrep -a python && hermes skill list",
         "hermes.exe gateway start",
         "my-hermes.exe gateway restart",
         "python -m pytest tests/ -k kill",
@@ -232,6 +234,7 @@ class TestGatewayLifecyclePattern:
         # the "kill" inside `timeout --kill-after=3s` (the grace period of
         # timeout's own child).
         "timeout --kill-after=3s 10s true example/hermes/tests/gateway/sample.txt",
+        "timeout --kill-after=3s 10s true example/gateway/tests/hermes/sample.txt",
         # #77173/#77536: a file path with embedded spaces containing the
         # lifecycle words must not match — `hermes` is a path component
         # there, not a command.

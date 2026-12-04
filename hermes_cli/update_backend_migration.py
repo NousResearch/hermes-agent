@@ -224,8 +224,9 @@ def _run_json(home: Path, args, timeout: float, what: str) -> tuple[Optional[dic
     if timeout <= 0:
         return None, f"the update's time for this step ran out before {what}"
     try:
-        res = subprocess.run(_command(home, args), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             encoding="utf-8", errors="replace", timeout=timeout, env=_child_env(home), check=False)
+        res = subprocess.run(_command(home, args), stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, encoding="utf-8", errors="replace",
+                             timeout=timeout, env=_child_env(home), check=False)
     except subprocess.TimeoutExpired:
         return None, f"{what} did not finish within {int(timeout)} s"
     except OSError as exc:

@@ -252,6 +252,24 @@ def test_b2_restore_brings_back_the_primary_and_the_profile_dashboard(home, caps
     assert "profile work's dashboard answers on 0.0.0.0:9300 again" in out
 
 
+def test_b2_a_restore_finished_by_a_later_run_brings_the_profile_dashboard_back_too(home, capsys, monkeypatch):
+    host = _b2(home)
+    assert _apply(host, capsys)[0] == engine.EXIT_OK
+    real = host.old_start
+    monkeypatch.setattr(host, "old_start", lambda rec, env, argv=None: None if rec["unit"] == "hermes-dashboard.service"
+                        else real(rec, env, argv))  # the primary does not come up the first time
+
+    assert engine.restore(host, yes=True) == engine.EXIT_ROLLBACK_INCOMPLETE
+    assert host.others["hermes-dashboard-work.service"]["active"] is False  # never beside a primary not back
+    monkeypatch.setattr(host, "old_start", real)
+
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_ROLLED_BACK
+
+    out = capsys.readouterr().out
+    assert host.old["active"] and host.others["hermes-dashboard-work.service"]["active"] is True, out
+    assert engine.read_manifest(home)["secondaries"][0]["state"] == "restored"
+
+
 def test_b2_restore_from_the_profiles_own_home_names_the_owners_command(home, capsys):
     host = _b2(home)
     assert _apply(host, capsys)[0] == engine.EXIT_OK

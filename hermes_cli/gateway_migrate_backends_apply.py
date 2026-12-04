@@ -1485,7 +1485,8 @@ def recover_interrupted(host, m: dict) -> int:
         return retire_only_recover(host, m)
     run = Run(host, m)
     code = rollback(host, run, reason=f"interrupted at {m.get('step')}")
-    return EXIT_ROLLBACK_INCOMPLETE if code == EXIT_ROLLBACK_INCOMPLETE else EXIT_ROLLED_BACK
+    from hermes_cli.gateway_migrate_backends_secondary import after_recovery
+    return EXIT_ROLLBACK_INCOMPLETE if after_recovery(host, run, code) == EXIT_ROLLBACK_INCOMPLETE else EXIT_ROLLED_BACK
 
 
 def _in_progress(host, m: dict) -> bool:

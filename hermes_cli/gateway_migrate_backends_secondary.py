@@ -412,6 +412,15 @@ def restore_all(host, run, code: int) -> int:
     return EXIT_ROLLBACK_INCOMPLETE if failed else code
 
 
+def after_recovery(host, run, code: int) -> int:
+    """A ``--restore`` that stopped half-way and is finished by a later run: once the primary answers again,
+    the profile dashboards that move retired come back too."""
+    from hermes_cli.gateway_migrate_backends_apply import EXIT_OK, EXIT_ROLLBACK_INCOMPLETE
+    if code == EXIT_ROLLBACK_INCOMPLETE or run.data.get("kind") != "restore":
+        return code
+    return restore_all(host, run, EXIT_OK)
+
+
 def owner_restore_hint(host) -> Optional[str]:
     """For a profile home with no record of its own whose dashboard the default profile's move retired: the
     command that brings it back, else None."""

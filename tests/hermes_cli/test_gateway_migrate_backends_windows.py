@@ -742,11 +742,35 @@ def test_the_by_hand_rollback_steps_name_the_task_or_the_entry(tmp_path):
     task = {"old_backend": {"supervisor": "scheduled-task", "unit": "Dash", "unit_file_state": "enabled"}}
     assert gw.rollback_steps(task) == ['schtasks /Change /TN "Dash" /ENABLE', 'schtasks /Run /TN "Dash"']
     task["old_backend"]["unit_file_state"] = "disabled"
-    assert gw.rollback_steps(task) == ['schtasks /Run /TN "Dash"']
+    assert gw.rollback_steps(task) == ['schtasks /Change /TN "Dash" /ENABLE', 'schtasks /Run /TN "Dash"',
+                                       'schtasks /Change /TN "Dash" /DISABLE']
     entry = r"C:\S\Dash.lnk"
     steps = gw.rollback_steps({"home": r"C:\h", "old_address": "127.0.0.1:9230",
                                "old_backend": {"supervisor": "startup-folder", "unit_path": entry}})
     assert steps[0].startswith('move "') and steps[0].endswith(f'"{entry}"') and "127.0.0.1:9230" in steps[1]
+
+
+@pytest.mark.parametrize("state", ["enabled", "disabled"])
+def test_the_old_task_is_run_again_and_keeps_its_enablement(monkeypatch, state):
+    """Task Scheduler refuses to run a disabled task ("could not run because it is disabled"), and a task can be
+    disabled while its instance runs: the rollback enables it for the run and disables it again."""
+    task = {"enabled": False, "runs": 0}  # the move disabled it
+
+    def schtasks(args):
+        if args[0] == "/Change":
+            task["enabled"] = args[-1] == "/ENABLE"
+        elif args[0] == "/Run" and not task["enabled"]:
+            return 1, "", 'ERROR: The scheduled task "Dash" could not run because it is disabled.'
+        elif args[0] == "/Run":
+            task["runs"] += 1
+        return 0, "SUCCESS", ""
+
+    monkeypatch.setattr(gw, "_schtasks", schtasks)
+    rec = {"supervisor": "scheduled-task", "unit": "Dash", "unit_file_state": state}
+    gw.enable_backend(None, rec)  # the rollback's re-enable step, then its start step
+    gw.start_backend(None, rec, None, None)
+
+    assert task == {"enabled": state == "enabled", "runs": 1}
 
 
 # --------------------------------------------------------------------------- Microsoft Store (MSIX) installs

@@ -778,7 +778,16 @@ def start_backend(host, rec: dict, launcher_env: Optional[dict], argv: Optional[
     """A task is run again by Task Scheduler (with its own environment); a Startup-folder or hand-started
     backend is started again from its recorded command line and environment, as on other systems."""
     if rec["supervisor"] == "scheduled-task":
-        _schtasks_required(["/Run", "/TN", rec["unit"]], f"run the task {rec['unit']}")
+        # Task Scheduler refuses to run a disabled task, and a task may have been disabled while it ran:
+        # enable it for the run, then disable it again (the instance keeps running).
+        disabled = rec.get("unit_file_state") == "disabled"
+        if disabled:
+            _schtasks_required(["/Change", "/TN", rec["unit"], "/ENABLE"], f"enable the task {rec['unit']} to run it")
+        try:
+            _schtasks_required(["/Run", "/TN", rec["unit"]], f"run the task {rec['unit']}")
+        finally:
+            if disabled:
+                _schtasks_required(["/Change", "/TN", rec["unit"], "/DISABLE"], f"disable the task {rec['unit']} again")
         return None
     return host._respawn_manual(rec, launcher_env, argv)
 
@@ -788,8 +797,9 @@ def rollback_steps(m: dict) -> list[str]:
     rec = m["old_backend"]
     sup, unit = rec.get("supervisor"), rec.get("unit")
     if sup == "scheduled-task" and unit:
-        enable = [f'schtasks /Change /TN "{unit}" /ENABLE'] if rec.get("unit_file_state") != "disabled" else []
-        return [*enable, f'schtasks /Run /TN "{unit}"']
+        run = [f'schtasks /Change /TN "{unit}" /ENABLE', f'schtasks /Run /TN "{unit}"']
+        # A disabled task cannot be run: it is enabled for the run and disabled again, as it was.
+        return run + ([f'schtasks /Change /TN "{unit}" /DISABLE'] if rec.get("unit_file_state") == "disabled" else [])
     if sup == "startup-folder" and rec.get("unit_path") and m.get("home"):
         backup = startup_backup(m["home"], rec["unit_path"])
         return [f'move "{backup}" "{rec["unit_path"]}"',

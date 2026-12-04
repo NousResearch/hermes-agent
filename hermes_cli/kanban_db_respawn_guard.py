@@ -209,7 +209,8 @@ def _is_handoff_event(kind: str, payload: Optional[str]) -> bool:
     if kind != "assigned":
         return True
     data = _kb._json_or(payload, {})
-    if not isinstance(data, dict) or data.get("source") == "kanban.default_assignee":
+    if not isinstance(data, dict) or data.get("source") in (
+            "kanban.default_assignee", "kanban.assignee_aliases"):
         return False
     to = data.get("assignee")
     return bool(to) and "from" in data and data["from"] != to

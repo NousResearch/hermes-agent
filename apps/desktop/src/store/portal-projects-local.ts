@@ -1,47 +1,42 @@
-import { atom } from 'nanostores'
-
 import { getSession } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import {
   $portalAgentProjects,
+  $portalLocalProjectSessions,
   agentPortalProjectsFor,
+  type PortalLocalProjectReads,
   type PortalProject,
   type PortalProjectBackendSessions,
   portalProjectCacheKey
 } from '@/store/portal-projects'
 import { scopeForPortalOwner, sessionRowMatchesPortalOwner } from '@/store/portal-projects-sync'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
-import {
-  captureSessionTombstoneGenerations,
-  sessionRemovalIntersected,
-  type SessionTombstoneGenerationSnapshot,
-  tombstoneRowIds
-} from '@/store/session-removal'
+import { captureSessionTombstoneGenerations, sessionRemovalIntersected, tombstoneRowIds } from '@/store/session-removal'
 
-interface LocalProjectReads {
-  rows: { row: SessionInfo; tombstones: SessionTombstoneGenerationSnapshot }[]
-  sessionIds: string[]
-}
+// Chats filed in a local-only project that `$sessions` had not loaded when the project was opened.
+// The backend cannot list a local-only project (its membership is the local filing), so the filed
+// chats are read by id into `$portalLocalProjectSessions` and rendered like a backend project's
+// hydrated rows; without this, a chat older than the recents window was missing from its project
+// after a reload.
 
-/** Chats filed in a local-only project that `$sessions` had not loaded when the project was opened.
- *  The backend cannot list a local-only project (its membership is the local filing), so the filed
- *  chats are read by id and rendered like a backend project's hydrated rows; without this, a chat
- *  older than the recents window was missing from its project after a reload. Keyed like
- *  `$portalProjectSessions`; `sessionIds` are the filed ids already read. Each row keeps the tombstone
- *  generations from before its read: deleting or archiving the chat since then hides it, also after a
- *  tree refresh prunes the tombstone. */
-export const $portalLocalProjectSessions = atom<Readonly<Record<string, LocalProjectReads>>>({})
+/** Waits before re-reading a chat whose lookup failed without saying it is gone (unreachable,
+ *  timeout, a 5xx); once they are spent the chat is left out for this window. */
+const RETRY_DELAYS_MS = [2_000, 8_000, 30_000]
 
 const inFlight = new Map<string, Promise<void>>()
+const transientFailures = new Map<string, number>()
+const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 /** The fetched rows a project view merges: the backend list for a backend project, the by-id reads
- *  for a local-only one. */
+ *  for a local-only one. A read chat no longer filed to the project (detached, moved) is left out:
+ *  its row carries no `project_id`, so the folder fallback would otherwise keep it here. Deleting or
+ *  archiving a chat since its read hides it, also after a tree refresh prunes the tombstone. */
 export function portalProjectSessionsEntry(
   project: Pick<PortalProject, 'backend' | 'id'>,
   owner: AgentSidebarOwner,
   backendCache: Readonly<Record<string, PortalProjectBackendSessions>>,
-  localCache: Readonly<Record<string, LocalProjectReads>>
+  localCache: Readonly<Record<string, PortalLocalProjectReads>>
 ): PortalProjectBackendSessions | undefined {
   const key = portalProjectCacheKey(owner, project.id)
 
@@ -55,7 +50,10 @@ export function portalProjectSessionsEntry(
     return undefined
   }
 
+  const { sessionProject } = agentPortalProjectsFor($portalAgentProjects.get(), owner)
+
   const sessions = reads.rows
+    .filter(({ filedId }) => sessionProject[filedId] === project.id)
     .filter(({ row, tombstones }) => !tombstoneRowIds(row).some(id => sessionRemovalIntersected(tombstones, id)))
     .map(({ row }) => row)
 
@@ -80,8 +78,30 @@ function ownerRow(row: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
   }
 }
 
+/** Only a not-found answer proves the chat is gone; anything else may answer on a later try. */
+function isGoneLookup(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+
+  return /\b(404|410)\b|session not found/i.test(message)
+}
+
+function scheduleRetry(owner: AgentSidebarOwner, projectId: string, key: string, delayMs: number): void {
+  if (retryTimers.has(key)) {
+    return
+  }
+
+  retryTimers.set(
+    key,
+    setTimeout(() => {
+      retryTimers.delete(key)
+      void fetchLocalPortalProjectSessions(owner, projectId)
+    }, delayMs)
+  )
+}
+
 /** Read this local-only project's filed chats that are not loaded yet; a no-op once every filed id
- *  has been read. A chat that fails to load (deleted, unreachable) is left out. */
+ *  has settled. A chat the backend says is gone is left out; a failed lookup is retried a bounded
+ *  number of times before it is too. */
 export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projectId: string): Promise<void> {
   const key = portalProjectCacheKey(owner, projectId)
   const existing = inFlight.get(key)
@@ -107,20 +127,39 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
   const job = Promise.allSettled(missing.map(id => getSession(id, scopeForPortalOwner(owner))))
     .then(results => {
       const current = $portalLocalProjectSessions.get()[key]
-      const rows = new Map((current?.rows ?? []).map(read => [read.row.id, read]))
+      const rows = new Map((current?.rows ?? []).map(entry => [entry.filedId, entry]))
+      const settled = new Set(current?.sessionIds ?? [])
+      let retryDelay: number | undefined
 
-      for (const result of results) {
+      results.forEach((result, index) => {
+        const filedId = missing[index]
+        const failureKey = `${key}\0${filedId}`
+
         if (result.status === 'fulfilled' && result.value?.id) {
-          rows.set(result.value.id, { row: ownerRow(result.value, owner), tombstones })
-        }
-      }
+          rows.set(filedId, { filedId, row: ownerRow(result.value, owner), tombstones })
+        } else if (result.status === 'rejected' && !isGoneLookup(result.reason)) {
+          const failures = (transientFailures.get(failureKey) ?? 0) + 1
 
-      const sessionIds = [...new Set([...(current?.sessionIds ?? []), ...missing])]
+          if (failures <= RETRY_DELAYS_MS.length) {
+            transientFailures.set(failureKey, failures)
+            retryDelay = Math.max(retryDelay ?? 0, RETRY_DELAYS_MS[failures - 1])
+
+            return
+          }
+        }
+
+        transientFailures.delete(failureKey)
+        settled.add(filedId)
+      })
 
       $portalLocalProjectSessions.set({
         ...$portalLocalProjectSessions.get(),
-        [key]: { rows: [...rows.values()], sessionIds }
+        [key]: { rows: [...rows.values()], sessionIds: [...settled] }
       })
+
+      if (retryDelay !== undefined) {
+        scheduleRetry(owner, projectId, key, retryDelay)
+      }
     })
     .finally(() => {
       inFlight.delete(key)

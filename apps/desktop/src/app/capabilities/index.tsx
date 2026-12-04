@@ -135,6 +135,7 @@ export function CapabilitiesView({
   // The agent's switches are not on this page: its settings are one inline link in the description
   // (HADESK-336), not a control in either row of the tab header.
   const pageCopy = useCapabilitiesPageCopy(mode === 'connectors')
+
   const pageDescription =
     pageCopy.beforeAgentSettings === undefined ? (
       pageCopy.what
@@ -155,6 +156,7 @@ export function CapabilitiesView({
   const wantsPlugins = modes.includes('plugins')
   const { data: skills, isError: skillsFailed, error: skillsError } = useSkillsQuery(scope.profile, wantsSkills)
   const { data: toolsets, isError: toolsetsFailed } = useToolsetsQuery(scope.profile, wantsToolsets)
+
   const refreshCapabilities = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: SKILLS_QUERY_KEY }),
@@ -185,10 +187,12 @@ export function CapabilitiesView({
   // never falls back to the ambient remote connection (see api/client.ts `capabilityScoped`).
   const messagingConnectionId = profileScopeConnectionId(scope.profile) ?? undefined
   const messagingProfile = typeof scope.profile === 'string' ? scope.profile : (scope.profile?.profile ?? 'default')
+
   const messagingOwner = useMemo(
     () => ({ connectionId: messagingConnectionId, profile: messagingProfile }),
     [messagingConnectionId, messagingProfile]
   )
+
   // MCP and Plugins load independently of the installed Skills/Tools lists.
   const pending = mode === 'toolsets' && !(skills && toolsets)
   const redesignedInventory = presentation.inventoryFrame
@@ -277,6 +281,7 @@ export function CapabilitiesView({
     mode,
     connectorsSubview
   )
+
   const meta = capabilitiesShellMeta({
     connCopy,
     connectorsDrilldown,
@@ -347,10 +352,12 @@ function CountedCapabilitiesShell({ pluginsReachable, scope, tabs, ...props }: C
   const hasConnectorsTab = Boolean(tabs?.some(tab => tab.id === 'connectors'))
   const plugins = usePluginsCount(scope, pluginsReachable && hasPluginsTab)
   const connectors = useConnectorsCount(scope, hasConnectorsTab)
+
   const counts: Partial<Record<string, CapabilityCount>> = {
     ...(hasConnectorsTab && { connectors }),
     ...(pluginsReachable && hasPluginsTab && { plugins })
   }
+
   const counted = tabs?.map((tab): PageShellTab => {
     const count = counts[tab.id]
 
@@ -501,11 +508,7 @@ function useReloadsOwnerChat(): boolean {
 /** The modes the page addresses. An agent's own settings pin this view to that agent and address
  *  every mode, Tools included; classic keeps its single page. The redesign's two pages each own
  *  one half. */
-const capabilityModes = (
-  redesign: boolean,
-  pinned: boolean,
-  surface: CapabilitySurface
-): readonly CapabilityMode[] => {
+const capabilityModes = (redesign: boolean, pinned: boolean, surface: CapabilitySurface): readonly CapabilityMode[] => {
   if (pinned) {
     return CAPABILITY_MODES
   }
@@ -574,8 +577,7 @@ function capabilitiesShellMeta({
   t,
   toolsets
 }: CapabilitiesShellMetaInput): CapabilitiesShellMeta {
-  const tabs =
-    fixedMode || connectorsDrilldown ? [] : capabilityTabs(modes, t, skills, toolsets, connectorsLabel)
+  const tabs = fixedMode || connectorsDrilldown ? [] : capabilityTabs(modes, t, skills, toolsets, connectorsLabel)
 
   if (connectorsFrame) {
     return {
@@ -680,6 +682,7 @@ function capabilityTabs(
     messaging: { label: t.sidebar.nav.messaging },
     toolsets: { label: t.skills.tabToolsets, meta: toolsets ? visibleToolsetCount(toolsets) : null }
   }
+
   return modes.map(id => ({ id, ...tabs[id] }))
 }
 

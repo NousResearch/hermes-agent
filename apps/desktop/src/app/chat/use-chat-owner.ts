@@ -44,6 +44,7 @@ export function useChatOwner(sessionId: null | string): ChatOwner {
     () => [...sessions, ...cronSessions, ...messagingSessions, ...unlistedSessionOwnerRows],
     [sessions, cronSessions, messagingSessions, unlistedSessionOwnerRows]
   )
+
   const row = sessionId ? rows.find(session => sessionMatchesStoredId(session, sessionId)) : undefined
   const route = sessionId ? (tileOwnerRoute(tiles, rows, sessionId) ?? knownSessionOwner(rows, sessionId)) : undefined
 

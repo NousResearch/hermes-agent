@@ -223,6 +223,7 @@ function recency(row: SessionInfo): number {
 function boundedRows(rows: readonly SessionInfo[]): SessionInfo[] {
   const seen = new Set<string>()
   const unique: SessionInfo[] = []
+
   const identity = (row: SessionInfo): string =>
     JSON.stringify([row.connection_id?.trim() || 'local', normalizeProfileKey(row.profile), row.id])
 
@@ -242,8 +243,10 @@ function boundedRows(rows: readonly SessionInfo[]): SessionInfo[] {
   return unique
 }
 
-const number = (value: unknown, fallback = 0): number => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
-const optionalNumber = (value: unknown): null | number => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+const number = (value: unknown, fallback = 0): number =>
+  typeof value === 'number' && Number.isFinite(value) ? value : fallback
+const optionalNumber = (value: unknown): null | number =>
+  typeof value === 'number' && Number.isFinite(value) ? value : null
 const optionalString = (value: unknown): null | string => (typeof value === 'string' ? value : null)
 
 const stringList = (value: unknown): string[] | undefined =>

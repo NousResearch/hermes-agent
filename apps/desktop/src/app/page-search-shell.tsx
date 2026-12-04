@@ -57,9 +57,7 @@ function stickyControlsValue(
   hasSecondary: boolean,
   secondary: HTMLElement | null
 ): PageStickyControlsSlot | null {
-  return show
-    ? { node, secondary: hasSecondary ? secondary : null, secondaryEnabled: hasSecondary }
-    : null
+  return show ? { node, secondary: hasSecondary ? secondary : null, secondaryEnabled: hasSecondary } : null
 }
 
 /** Renders a page's search/filter controls in the shell's sticky bar when there is one, and in the
@@ -287,8 +285,8 @@ export function PageSearchShell({
   searchTrailingAction,
   ...props
 }: PageSearchShellProps) {
-  const redesigned =
-    usePortalShell() && [Boolean(pageTitle), hideHeader, headerless].some(Boolean)
+  const redesigned = usePortalShell() && [Boolean(pageTitle), hideHeader, headerless].some(Boolean)
+
   const search = !searchHidden && onSearchChange && (
     <SearchField
       containerClassName={redesigned ? 'w-full min-w-0' : 'max-w-[45vw]'}
@@ -328,10 +326,10 @@ export function PageSearchShell({
   ) : null
 
   const singleScroll = redesigned && !headerless
+
   const showStickyBar =
-    singleScroll &&
-    !hideHeader &&
-    [tabs?.length, search, searchTrailingAction, filters, secondaryAction].some(Boolean)
+    singleScroll && !hideHeader && [tabs?.length, search, searchTrailingAction, filters, secondaryAction].some(Boolean)
+
   // HADESK-336: a tab that declares its own tools gets a second row under the tab row. The row is
   // part of the same pinned bar, so the tools stay reachable while the page scrolls.
   const showSecondary = hasSecondaryRow(showStickyBar, secondaryAction)
@@ -348,15 +346,26 @@ export function PageSearchShell({
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== '/' || event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey) {
-        return
-      }
       if (
-        isEditableTarget(event.target) ||
-        document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]') !== null
+        event.key !== '/' ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
       ) {
         return
       }
+
+      if (
+        isEditableTarget(event.target) ||
+        document.querySelector(
+          '[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]'
+        ) !== null
+      ) {
+        return
+      }
+
       const input = scrollNode.querySelector<HTMLInputElement>(
         '[data-slot="page-sticky-bar"] input[type="search"], [data-slot="page-sticky-bar"] [data-slot="search-field"] input'
       )
@@ -371,6 +380,7 @@ export function PageSearchShell({
 
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [scrollNode, showStickyBar])
+
   return (
     <section
       {...props}

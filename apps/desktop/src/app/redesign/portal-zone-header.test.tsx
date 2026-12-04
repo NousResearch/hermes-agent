@@ -34,7 +34,13 @@ const panes = () => {
       data: { placement: 'main', newTab: () => {} },
       render: () => null
     }),
-    registry.register({ area: 'panes', id: 'test-tool', title: 'Tool', data: { placement: 'main' }, render: () => null })
+    registry.register({
+      area: 'panes',
+      id: 'test-tool',
+      title: 'Tool',
+      data: { placement: 'main' },
+      render: () => null
+    })
   ]
 
   return () => act(() => disposers.forEach(dispose => dispose()))
@@ -175,6 +181,7 @@ it('switches between Simple and Engineer bar controls without remounting the zon
 it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and restores the 48px chat bar in Engineer mode', () => {
   const groupPaneId = 'plugin-workspace:hermes-bots:group:design-team'
   const dispose = panes()
+
   const disposeGroup = registry.register({
     area: 'panes',
     data: { placement: 'main' },
@@ -182,6 +189,7 @@ it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and re
     render: () => <div data-testid="group-room" />,
     title: 'Design Team'
   })
+
   $shellChoice.set(true)
 
   try {
@@ -194,7 +202,11 @@ it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and re
     act(() => setInterfaceMode('advanced'))
     rerender(
       <MemoryRouter>
-        <TreeGroup node={group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' })} parentAxis="column" topEdge />
+        <TreeGroup
+          node={group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' })}
+          parentAxis="column"
+          topEdge
+        />
       </MemoryRouter>
     )
     expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
@@ -273,6 +285,7 @@ it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leadin
         <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="column" topEdge />
       </MemoryRouter>
     )
+
     const bar = header(container)!
     const toggle = bar.querySelector<HTMLButtonElement>('[data-slot="portal-workspace-page-nav-toggle"]')
     const pageHdr = bar.querySelector('[data-panel-page-header]')
@@ -379,6 +392,7 @@ it('compact workspace pages with neither headerContent nor PageStickyBar still r
         <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="column" topEdge />
       </MemoryRouter>
     )
+
     const toggle = container.querySelector<HTMLButtonElement>('[data-slot="portal-workspace-page-nav-toggle"]')
 
     expect(toggle).not.toBeNull()
@@ -391,13 +405,30 @@ it('compact workspace pages with neither headerContent nor PageStickyBar still r
 
 it('Portal CompactTabPicker hides the count for 1 tab and shows a concise count badge for multiple tabs (HADESK-367)', () => {
   const disposers = [
-    registry.register({ area: 'panes', data: { placement: 'main' }, id: 'workspace', render: () => null, title: 'Primary chat' }),
-    registry.register({ area: 'panes', data: { placement: 'main' }, id: 'session-tile:two', render: () => null, title: 'Second chat' })
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main' },
+      id: 'workspace',
+      render: () => null,
+      title: 'Primary chat'
+    }),
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main' },
+      id: 'session-tile:two',
+      render: () => null,
+      title: 'Second chat'
+    })
   ]
+
   const origMatchMedia = window.matchMedia
 
   globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
-  window.matchMedia = (() => ({ addEventListener: () => {}, matches: true, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+  window.matchMedia = (() => ({
+    addEventListener: () => {},
+    matches: true,
+    removeEventListener: () => {}
+  })) as unknown as typeof window.matchMedia
   $shellChoice.set(true)
   $widthClass.set('compact')
   $narrowViewport.set(true)
@@ -412,7 +443,11 @@ it('Portal CompactTabPicker hides the count for 1 tab and shows a concise count 
 
     rerender(
       <MemoryRouter>
-        <TreeGroup node={group(['workspace', 'session-tile:two'], { active: 'workspace', id: 'main' })} parentAxis="column" topEdge />
+        <TreeGroup
+          node={group(['workspace', 'session-tile:two'], { active: 'workspace', id: 'main' })}
+          parentAxis="column"
+          topEdge
+        />
       </MemoryRouter>
     )
     const multiPicker = container.querySelector<HTMLButtonElement>('[data-slot="compact-tab-picker"]')!
@@ -438,7 +473,11 @@ it('Portal CompactTabPicker keeps the full "1 tab" count once a touch window cro
   const origMatchMedia = window.matchMedia
 
   globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
-  window.matchMedia = (() => ({ addEventListener: () => {}, matches: true, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+  window.matchMedia = (() => ({
+    addEventListener: () => {},
+    matches: true,
+    removeEventListener: () => {}
+  })) as unknown as typeof window.matchMedia
   $shellChoice.set(true)
   $widthClass.set('compact')
   $narrowViewport.set(true)
@@ -464,14 +503,30 @@ it('Portal CompactTabPicker keeps the full "1 tab" count once a touch window cro
 
 it('Classic CompactTabPicker keeps its "N tabs" count at compact touch widths (HADESK-367)', () => {
   const disposers = [
-    registry.register({ area: 'panes', data: { placement: 'main' }, id: 'workspace', render: () => null, title: 'Primary chat' }),
-    registry.register({ area: 'panes', data: { placement: 'main' }, id: 'session-tile:two', render: () => null, title: 'Second chat' })
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main' },
+      id: 'workspace',
+      render: () => null,
+      title: 'Primary chat'
+    }),
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main' },
+      id: 'session-tile:two',
+      render: () => null,
+      title: 'Second chat'
+    })
   ]
 
   const origMatchMedia = window.matchMedia
 
   globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
-  window.matchMedia = (() => ({ addEventListener: () => {}, matches: true, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+  window.matchMedia = (() => ({
+    addEventListener: () => {},
+    matches: true,
+    removeEventListener: () => {}
+  })) as unknown as typeof window.matchMedia
   $shellChoice.set(false)
   $widthClass.set('compact')
   $narrowViewport.set(true)

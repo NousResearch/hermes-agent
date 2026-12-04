@@ -439,6 +439,7 @@ function HistoryGroupChats({
 }) {
   const b = useBots()
   const botMode = useBotModeLoaded()
+
   // The agent's group chats live in the group store, not in its profile sessions (their member
   // sessions are hidden plumbing), so they are a read of their own beside the conversations — and
   // outside the history key, so a chat rename or delete does not refetch the rooms. With Bot Mode
@@ -448,11 +449,13 @@ function HistoryGroupChats({
     queryFn: () => getAgentGroupChats(owner),
     enabled: botMode
   })
+
   const chats = botMode ? (groupChats.data ?? []) : []
 
   if (!chats.length) {
     return null
   }
+
   return (
     <section aria-label={b.roster.groupChats} className="agent-history-groups">
       <h3 className="agent-history-groups-title">{b.roster.groupChats}</h3>
@@ -939,7 +942,10 @@ function HistoryOutcome({ outcome, onDismiss }: { outcome: HistoryDeleteOutcome;
     <div className="agent-history-outcome" data-tone={outcome.errors.length ? 'warn' : 'ok'} role="status">
       <div>
         <p>
-          {[`${c.deleted}: ${outcome.deleted.length}`, ...parts.filter(([, ids]) => ids.length).map(([label, ids]) => `${label}: ${ids.length}`)].join(' · ')}
+          {[
+            `${c.deleted}: ${outcome.deleted.length}`,
+            ...parts.filter(([, ids]) => ids.length).map(([label, ids]) => `${label}: ${ids.length}`)
+          ].join(' · ')}
         </p>
         {outcome.errors.length > 0 && (
           <>

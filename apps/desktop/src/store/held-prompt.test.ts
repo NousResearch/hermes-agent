@@ -95,12 +95,14 @@ describe('a message held until sign up', () => {
 
   it('gives two tabs claiming at once the message only once', async () => {
     const queued: Array<() => void> = []
+
     const request = vi.fn((_name: string, task: () => unknown) => {
       const gate = Promise.withResolvers<unknown>()
       queued.push(() => gate.resolve(task()))
 
       return gate.promise
     })
+
     vi.stubGlobal('navigator', { locks: { request } })
     const store = await load()
     store.holdPrompt('only one')

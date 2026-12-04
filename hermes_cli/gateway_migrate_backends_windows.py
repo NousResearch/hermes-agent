@@ -215,9 +215,14 @@ def _entry_install(command: list[str]) -> Optional[str]:
     i = _entry_index(command)
     if i is None or i != 0:
         return None
-    import shutil
-    found = shutil.which(command[0].strip("\"'"))
+    found = _on_path(command[0].strip("\"'"))
     return _install([found]) if found else None
+
+
+def _on_path(name: str) -> Optional[str]:
+    """Where PATH resolves the bare command *name* (the shared resolver), else None."""
+    from hermes_platform.resolver import locate_command
+    return next(iter(locate_command(name).command), None)
 
 
 def _runs_hermes(command: list[str]) -> bool:

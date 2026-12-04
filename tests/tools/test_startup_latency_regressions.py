@@ -103,12 +103,12 @@ class TestVisionCheckUsesProbeMode:
 
 class TestLazyMcpSdk:
     def test_module_import_does_not_import_mcp_sdk(self):
-        """Importing tools.mcp.client must not pull in the `mcp` package."""
+        """Importing tools.mcp.connection must not pull in the `mcp` package."""
         import subprocess
 
         code = (
             "import sys; sys.modules.pop('mcp', None); "
-            "import tools.mcp.client; "
+            "import tools.mcp.connection; "
             "assert 'mcp' not in sys.modules, 'mcp imported eagerly'; "
             "print('ok')"
         )
@@ -122,7 +122,7 @@ class TestLazyMcpSdk:
 
     def test_lazy_symbol_getattr_resolves_via_ensure(self):
         import importlib.util
-        from tools.mcp import client as mcp_tool
+        from tools.mcp import connection as mcp_tool
 
         if importlib.util.find_spec("mcp") is None:
             pytest.skip("mcp SDK not installed")

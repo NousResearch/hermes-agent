@@ -11,7 +11,7 @@ const { client } = vi.hoisted(() => ({
     currentVersion: { version: '9.9.9' },
     on: vi.fn(),
     setFeedURL: vi.fn(),
-    checkForUpdates: vi.fn(async () => null)
+    checkForUpdates: vi.fn(async (): Promise<unknown> => null)
   }
 }))
 

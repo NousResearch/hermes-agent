@@ -79,8 +79,8 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   signInWith: provider => `Mit ${provider} anmelden`,
   openedBrowser: provider => `Wir haben ${provider} in Ihrem Browser geöffnet.`,
   authorizeThere: 'Autorisieren Sie Hermes dort.',
-  copyAuthCode: 'Kopieren Sie den Autorisierungscode und fügen Sie ihn unten ein.',
-  pasteAuthCode: 'Autorisierungscode einfügen',
+  copyAuthCode: 'Falls der Browser nicht automatisch hierher zurückkehrt, kopieren Sie den Autorisierungscode oder die vollständige Callback-URL aus der Adressleiste des Browsers und fügen Sie sie unten ein.',
+  pasteAuthCode: 'Autorisierungscode oder Callback-URL einfügen',
   reopenAuthPage: 'Autorisierungsseite erneut öffnen',
   waitingAuthorize: 'Warten auf Ihre Autorisierung…',
   externalPending: provider =>

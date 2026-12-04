@@ -24,7 +24,7 @@ import {
 // Minimal WebSocket double: records listeners synchronously (the probe attaches
 // them in its executor) and exposes emit() so the test can replay events.
 function makeFakeWs(): { FakeWs: new (url: string) => any; instances: any[] } {
-  const instances = []
+  const instances: FakeWs[] = []
 
   class FakeWs {
     url: string

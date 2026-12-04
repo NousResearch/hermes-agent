@@ -23,8 +23,7 @@ import { registry } from '@/contrib/registry'
 import { $modeShadowed, setInterfaceMode } from '@/store/interface-mode'
 import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
-import { $previewTabs, closeRightRail, openBrowserTab } from '@/store/preview'
-import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import { closeRightRail } from '@/store/preview'
 import { $shellChoice } from '@/store/shell-variant'
 
 import {
@@ -236,38 +235,82 @@ it('never takes a zone of Browser tabs for the panel', () => {
 // HADESK-82: Simple mode rests every built-in tool closed (SIMPLE_POLICY shadows them), so the
 // panel's reveal used to surface only Files and a Browser the user had open stayed away — with no
 // developer rail in Simple (Advanced chrome, by design) to bring it back.
-it('fronts the open Browser from the panel toggle in Simple mode, without surfacing Files or writing a preference', () => {
+it('opens Overview from the panel toggle in Simple mode, without surfacing Files or writing a preference', () => {
   $shellChoice.set(true)
   setInterfaceMode('simple')
-  openBrowserTab()
-  const browser = `${PREVIEW_TILE_PREFIX}:${$previewTabs.get()[0]!.id}`
-  const stop = registry.register({ id: browser, area: 'panes', data: { placement: 'main' }, render: () => null })
+  const stop = registry.register({
+    id: 'portal-overview',
+    area: 'panes',
+    data: { placement: 'right', uncloseable: true },
+    render: () => null
+  })
 
-  // Simple's resting shape for it: the tool panel beside the chat, folded, with Files resting closed.
-  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group([browser, 'files'])]))
-  setTreePaneHidden(browser, true)
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files'])]))
+  setTreePaneHidden('portal-overview', true)
   setTreePaneHidden('files', true)
   $collapsedTreeSides.set(new Set(['right']))
 
   expect(toggleDeveloperToolPanel()).toBe(true)
 
-  expect(isPaneVisible(browser)).toBe(true)
+  expect(isPaneVisible('portal-overview')).toBe(true)
   // The mode still decides what rests: no developer instrumentation was turned on.
   expect(isPaneVisible('files')).toBe(false)
   expect($modeShadowed('fileBrowserOpen').get()).toBe(true)
   expect($fileBrowserOpen.get()).toBe(false)
-  expect($collapsedTreeSides.get().has('right')).toBe(true)
+  expect($collapsedTreeSides.get().has('right')).toBe(false)
 
   stop()
 })
 
-it('still reveals Files when no Browser is open', () => {
+it('defaults to Overview when no Browser is open in Advanced mode', () => {
   $shellChoice.set(true)
-  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['files'])]))
+  const stop = registry.register({
+    id: 'portal-overview',
+    area: 'panes',
+    data: { placement: 'right', uncloseable: true },
+    render: () => null
+  })
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files'])]))
+  setTreePaneHidden('portal-overview', true)
   setTreePaneHidden('files', true)
 
   expect(toggleDeveloperToolPanel()).toBe(true)
-  expect(isPaneVisible('files')).toBe(true)
+  expect(isPaneVisible('portal-overview')).toBe(true)
+  stop()
+})
+it('docks tool-panel plugin panes (e.g. Bot Screen) into the right-hand tool panel in Portal and main workspace in Classic', async () => {
+  const { openPluginWorkspace } = await import('@/sdk/open-workspace')
+  $shellChoice.set(true)
+  const stopOverview = registry.register({
+    id: 'portal-overview',
+    area: 'panes',
+    data: { placement: 'right', uncloseable: true },
+    render: () => null
+  })
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files'])]))
+
+  const closePortal = openPluginWorkspace('hermes-bots:screen:ops', {
+    render: () => null,
+    surface: 'tool-panel',
+    title: 'Ops · Screen'
+  })
+
+  const registeredPortal = registry.getArea('panes').find(p => p.id === 'plugin-workspace:hermes-bots:screen:ops')
+  expect((registeredPortal?.data as { placement?: string })?.placement).toBe('right')
+  expect((registeredPortal?.data as { dock?: { pane: string } })?.dock?.pane).toBe('portal-overview')
+  closePortal()
+
+  $shellChoice.set(false)
+  const closeClassic = openPluginWorkspace('hermes-bots:screen:ops', {
+    render: () => null,
+    surface: 'tool-panel',
+    title: 'Ops · Screen'
+  })
+  const registeredClassic = registry.getArea('panes').find(p => p.id === 'plugin-workspace:hermes-bots:screen:ops')
+  expect((registeredClassic?.data as { placement?: string })?.placement).toBe('main')
+  expect((registeredClassic?.data as { dock?: { pane: string } })?.dock?.pane).toBe('workspace')
+  closeClassic()
+  stopOverview()
 })
 
 it('leaves the classic tree alone', () => {
@@ -277,4 +320,43 @@ it('leaves the classic tree alone', () => {
 
   expect(toggleDeveloperToolPanel()).toBe(false)
   expect($layoutTree.get()).toBe(tree)
+})
+
+// HADESK-194 follow-up: a tool-panel plugin pane (Bot Screen) has no rail tile, so the side toggle
+// hid its tab along with the built-in tools and left it mounted but unreachable.
+it('restores a tool-panel plugin pane (Bot Screen) when the side is hidden and shown again', async () => {
+  const { openPluginWorkspace } = await import('@/sdk/open-workspace')
+  $shellChoice.set(true)
+  const stopOverview = registry.register({
+    id: 'portal-overview',
+    area: 'panes',
+    data: { placement: 'right', uncloseable: true },
+    render: () => null
+  })
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files'])]))
+
+  const paneId = 'plugin-workspace:hermes-bots:screen:a'
+  const close = openPluginWorkspace('hermes-bots:screen:a', {
+    render: () => null,
+    surface: 'tool-panel',
+    tabLead: () => null,
+    title: 'A · Screen'
+  })
+
+  expect(findGroupOfPane($layoutTree.get()!, paneId)?.id).toBe(findGroupOfPane($layoutTree.get()!, 'portal-overview')?.id)
+  expect(isPaneVisible(paneId)).toBe(true)
+
+  expect(toggleDeveloperToolPanel()).toBe(true)
+  expect(isPaneVisible(paneId)).toBe(false)
+  expect($hiddenTreePanes.get().has(paneId)).toBe(true)
+
+  expect(toggleDeveloperToolPanel()).toBe(true)
+  expect($hiddenTreePanes.get().has(paneId)).toBe(false)
+  expect(isPaneVisible(paneId)).toBe(true)
+  expect((registry.getArea('panes').find(p => p.id === paneId)?.data as { tabLead?: unknown })?.tabLead).toBeTypeOf(
+    'function'
+  )
+
+  close()
+  stopOverview()
 })

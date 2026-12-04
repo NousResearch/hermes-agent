@@ -28,7 +28,7 @@ export function useFrameStore<T>(
   const [value, setValue] = useState<T>(() => store.get())
   const frame = useRef<number | null>(null)
 
-  // eslint-disable-next-line no-restricted-syntax -- a frame id, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- a frame id, not an atom mirror
   useEffect(() => {
     const schedule = () => {
       const next = store.get()

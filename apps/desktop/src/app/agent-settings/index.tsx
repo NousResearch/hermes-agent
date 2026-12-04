@@ -10,10 +10,10 @@ import { $apiRequestScope } from '@/api/client'
 import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { AgentScreenThumbnail, useAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
 import { useBotModeLoaded } from '@/app/chat/sidebar/simplified-bot-chat-row'
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { EmptyState } from '@/components/ui/empty-state'
-import { FigmaAgentIcon } from '@/components/ui/figma-agent-icon'
 import { PathText } from '@/components/ui/path-text'
 import { RowButton } from '@/components/ui/row-button'
 import { CountSkeleton } from '@/components/ui/skeleton'
@@ -21,7 +21,6 @@ import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { platformStatusTone } from '@/lib/platform-status'
-import { profileColorSoft, resolveProfileColor } from '@/lib/profile-color'
 import { asText } from '@/lib/text'
 import { formatDateTime } from '@/lib/time'
 import { withTimeout } from '@/lib/with-timeout'
@@ -32,7 +31,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
-import { $activeGatewayProfile, $profileColors, $profiles, ensureGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profiles, ensureGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import type { HermesConfigRecord, ProfileInfo } from '@/types/hermes'
 
@@ -46,7 +45,7 @@ import { openSession } from '../open-session'
 import { Panel } from '../overlays/panel'
 import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from '../redesign/page-header'
 import { PageHero } from '../redesign/page-hero'
-import { CRON_ROUTE, SETTINGS_ROUTE } from '../routes'
+import { CRON_ROUTE, PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
 import { useRoutinesPageLinks, useScheduleWords } from '../routines/agent-routines'
 import { getNested } from '../settings/helpers'
 import { SettingsOwnerContext, settingsScopeLabel } from '../settings/profile-scope'
@@ -55,7 +54,7 @@ import type { SettingsPageProps } from '../settings/types'
 import { AgentChannelWarnings } from './channel-warning'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
-import { AgentNavigation } from './directory'
+import { useIsDefaultAgent } from './default-agent'
 import { AgentHistory } from './history'
 import { agentMachine, rememberViewedAgent } from './landing'
 import { AgentOverviewActions } from './overview-actions'
@@ -127,7 +126,14 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     // keeps its frame (the Agents panel, the agent's name) around that one action.
     return (
       <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
-        <AgentNavigation connectionId={owner.connectionId} profile={owner.profile} />
+        <nav aria-label={t.simplifiedAgents.agents} className="portal-page-breadcrumb">
+          <button className="portal-page-breadcrumb-link" onClick={() => navigate(PROFILES_ROUTE)} type="button">
+            {t.simplifiedAgents.agents}
+          </button>
+          <span aria-hidden className="portal-page-breadcrumb-sep">
+            /
+          </span>
+        </nav>
         <EmptyState
           action={
             <Button disabled={opening} onClick={() => void activate()}>
@@ -332,8 +338,8 @@ interface AgentManagementHeaderProps {
 function AgentManagementHeader({ gateway, onOpenChat, owner, profile }: AgentManagementHeaderProps) {
   const c = useAgentSettingsCopy()
   const { generalPage } = useAgentSettingsEditorCopy()
-  const colors = useStore($profileColors)
   const connected = useStore($gatewayState) === 'open'
+  const isDefault = useIsDefaultAgent(owner, profile)
 
   return (
     <PageHeader
@@ -352,14 +358,14 @@ function AgentManagementHeader({ gateway, onOpenChat, owner, profile }: AgentMan
           <span className="sr-only">{connected ? c.connected : c.disconnected}</span>
         </span>
       }
-      description={
-        profile?.is_default && <span className="agent-management-role">{generalPage.defaultAgent}</span>
-      }
+      description={isDefault && <span className="agent-management-role">{generalPage.defaultAgent}</span>}
       eyebrow={profile?.path && <PathText className="agent-management-path" path={profile.path} />}
       leading={
-        <FigmaAgentIcon
-          className="agent-management-avatar [&>img]:brightness-0 dark:[&>img]:brightness-100"
-          color={profileColorSoft(resolveProfileColor(owner.profile, colors) ?? 'var(--portal-surface-brand)', 30)}
+        <AgentOrb
+          className="agent-management-avatar"
+          connectionId={owner.connectionId}
+          profile={owner.profile}
+          size={56}
         />
       }
       title={profile ? settingsScopeLabel(profile) : owner.profile}
@@ -551,13 +557,18 @@ function AgentSettingsContent({
 
   return (
     <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
-      {/* The agents list is the page's sidebar on every tab: it is how one moves between agents,
-          while the tabs move within one. Settings adds its section list inside the tab itself. */}
-      <AgentNavigation connectionId={connectionId} profile={owner.profile} />
       <div className="agent-page-scroll" data-slot="page-scroll" ref={setScrollNode}>
         {/* The tide artwork starts the single scroller, so it leaves with the title instead of
             staying pinned behind a header that does. */}
         <PageHero art="tide" />
+        <nav aria-label={t.simplifiedAgents.agents} className="portal-page-breadcrumb">
+          <button className="portal-page-breadcrumb-link" onClick={() => navigate(PROFILES_ROUTE)} type="button">
+            {t.simplifiedAgents.agents}
+          </button>
+          <span aria-hidden className="portal-page-breadcrumb-sep">
+            /
+          </span>
+        </nav>
         <AgentManagementHeader gateway={machine} onOpenChat={openChat} owner={owner} profile={profile} />
         <PageHeaderSentinel ref={setSentinelNode} />
         <PageStickyBar
@@ -572,7 +583,6 @@ function AgentSettingsContent({
                 { id: 'settings', label: t.commandCenter.settings }
               ]}
               value={selectedTab}
-              variant="segmented"
             />
           }
           title={agentName}
@@ -621,6 +631,7 @@ function AgentSettingsContent({
               <AgentBehavior
                 config={config}
                 model={value(configText('model.default') ? 'model.default' : 'model')}
+                onOpenProviders={() => openPanel('settings', 'agent:providers')}
                 onSettings={settings}
                 value={value}
               />
@@ -822,11 +833,13 @@ interface AgentBehaviorProps {
   config: UseQueryResult<HermesConfigRecord>
   model: ReactNode
   value: (path: string) => ReactNode
+  onOpenProviders: () => void
   onSettings: (tab: string, page?: string) => void
 }
 
-function AgentBehavior({ config, model, value, onSettings }: AgentBehaviorProps) {
+function AgentBehavior({ config, model, value, onOpenProviders, onSettings }: AgentBehaviorProps) {
   const c = useAgentSettingsCopy()
+  const editor = useAgentSettingsEditorCopy()
   const fallbacks = getNested(config.data ?? {}, 'fallback_providers')
 
   return (
@@ -845,6 +858,7 @@ function AgentBehavior({ config, model, value, onSettings }: AgentBehaviorProps)
         onClick={() => onSettings('model', 'fallbacks')}
         title={c.fallbacks}
       />
+      <SettingRow onClick={onOpenProviders} title={editor.providers} />
       <SettingRow detail={value('memory.provider')} onClick={() => onSettings('memory')} title={c.memory} />
     </Section>
   )

@@ -1,10 +1,21 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { createContext, type Dispatch, type ReactNode, type SetStateAction, useContext, useState } from 'react'
+import {
+  createContext,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+  useContext,
+  useEffect,
+  useRef,
+  useState
+} from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { CodeEditor } from '@/components/chat/code-editor'
 import { PageLoader } from '@/components/page-loader'
+import { AgentOrb } from '@/components/ui/agent-orb'
+import { AgentOrbPicker } from '@/components/ui/agent-orb-picker'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { ErrorState } from '@/components/ui/error-state'
@@ -12,8 +23,15 @@ import { PathText } from '@/components/ui/path-text'
 import { Switch } from '@/components/ui/switch'
 import { getProfileSoul, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { PORTAL_AGENT_HUES, portalAgentSwatch } from '@/lib/portal-profile-color'
+import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
 import { PROFILE_SWATCHES, resolveProfileColor } from '@/lib/profile-color'
+import { notifyError } from '@/store/notifications'
+import { $portalAgentAvatars, $portalAgentPhotos, resolvePortalAgentAvatar } from '@/store/portal-agent-avatar'
+import {
+  persistPortalAgentAppearance,
+  type PortalAgentAppearancePatch,
+  syncProfileAvatarFromGateway
+} from '@/store/portal-agent-avatar-sync'
 import { $profileColors, setProfileColor } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -117,7 +135,7 @@ export function AgentGeneralSettings({
         <ListRow
           action={
             redesign ? (
-              <PortalColorSwatches isDefault={profile.is_default} label={g.colorSwatch} profile={owner.profile} />
+              <PortalColorSwatches label={g.colorSwatch} owner={owner} />
             ) : (
               <AgentColorSwatches label={g.colorSwatch} profile={owner.profile} />
             )
@@ -125,6 +143,7 @@ export function AgentGeneralSettings({
           description={g.colorDescription}
           title={g.color}
         />
+        {redesign ? <PortalAvatarRow label={g.colorSwatch} owner={owner} /> : null}
       </AgentSettingsGroup>
       {profile.path && (
         <AgentSettingsGroup title={g.profile}>
@@ -312,33 +331,183 @@ interface AgentColorSwatchesProps {
   label: string
 }
 
-interface PortalColorSwatchesProps extends AgentColorSwatchesProps {
-  isDefault: boolean
+interface PortalAppearanceProps {
+  owner: AgentRouteOwner
+  label: string
 }
 
-/** The stored colour for a picked primary: the classic swatch that snaps back to it, so a pick
- *  reads the same in both shells and the stored value stays one classic understands. */
-const storedSwatch = (hue: string) => PROFILE_SWATCHES.find(swatch => portalAgentSwatch(swatch).hue === hue)
+const MAX_AVATAR_BYTES = 15_000_000
+const ALLOWED_AVATAR_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
-/** Figma's five primaries (895:9675), the current one ringed. The default agent always wears the
- *  brand colour, so it offers no other. */
-function PortalColorSwatches({ profile, label, isDefault }: PortalColorSwatchesProps) {
+/** Downscale a picked photo to a 256×256 centre crop for profiles.set_asset. */
+function normalizeAvatarPhoto(file: File, edge = 256): Promise<string> {
+  if (file.size > MAX_AVATAR_BYTES) {
+    return Promise.reject(new Error('Image too large (max 15 MB).'))
+  }
+
+  if (file.type && !ALLOWED_AVATAR_MIME.has(file.type.toLowerCase())) {
+    return Promise.reject(new Error('Unsupported image type. Use PNG, JPEG, WebP, or GIF.'))
+  }
+
+  const { promise, reject, resolve } = Promise.withResolvers<string>()
+  const reader = new FileReader()
+
+  reader.onerror = () => reject(reader.error ?? new Error('Could not read the photo.'))
+  reader.onload = () => {
+    const image = new Image()
+
+    image.onerror = () => reject(new Error('Could not read the photo.'))
+    image.onload = () => {
+      try {
+        const width = image.naturalWidth || image.width
+        const height = image.naturalHeight || image.height
+
+        if (width <= 0 || height <= 0) {
+          reject(new Error('Could not read the photo dimensions.'))
+
+          return
+        }
+
+        const canvas = document.createElement('canvas')
+        canvas.width = edge
+        canvas.height = edge
+        const side = Math.min(width, height)
+        canvas
+          .getContext('2d')!
+          .drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, edge, edge)
+        resolve(canvas.toDataURL('image/png'))
+      } catch (error) {
+        reject(error)
+      }
+    }
+    image.src = typeof reader.result === 'string' ? reader.result : ''
+  }
+  reader.readAsDataURL(file)
+
+  return promise
+}
+
+/** Figma's eight cyanotype theme color masks (17032:1351) with HADESK-233 light-mode contrast. */
+function PortalColorSwatches({ owner, label }: PortalAppearanceProps) {
+  const { connectionId, profile } = owner
+  const storedAvatars = useStore($portalAgentAvatars)
   const colors = useStore($profileColors)
-  const current = portalAgentSwatch(resolveProfileColor(profile, colors)).hue
-
+  const current = resolvePortalAgentAvatar(profile, storedAvatars, colors, undefined, connectionId).mask.id
   return (
     <div aria-label={label} className="agent-color-swatches" data-variant="portal" role="group">
-      {PORTAL_AGENT_HUES.map((hue, index) => (
+      {PORTAL_AGENT_MASKS.map(mask => (
         <button
-          aria-label={`${label} ${index + 1}`}
-          aria-pressed={hue === current}
-          disabled={isDefault && hue !== current}
-          key={hue}
-          onClick={() => setProfileColor(profile, storedSwatch(hue) ?? hue)}
-          style={{ color: hue }}
+          aria-label={`${label}: ${mask.label}`}
+          aria-pressed={mask.id === current}
+          key={mask.id}
+          onClick={() => void persistPortalAgentAppearance({ connectionId, profile }, { color: mask.hue })}
+          style={{ color: mask.token }}
           type="button"
         />
       ))}
+    </div>
+  )
+}
+
+/** Redesign artwork orb selector inside Agent Settings → General → Identity (HADESK-232). */
+function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
+  const { connectionId, profile } = owner
+  const storedAvatars = useStore($portalAgentAvatars)
+  useStore($portalAgentPhotos)
+  const colors = useStore($profileColors)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const resolved = resolvePortalAgentAvatar(profile, storedAvatars, colors, undefined, connectionId)
+  useEffect(() => {
+    void syncProfileAvatarFromGateway({ connectionId, profile })
+  }, [connectionId, profile])
+
+  const applyAppearance = (patch: PortalAgentAppearancePatch) =>
+    persistPortalAgentAppearance({ connectionId, profile }, patch)
+
+  const uploadPhoto = async (file: File | undefined) => {
+    if (!file || uploading) {
+      return
+    }
+
+    setUploading(true)
+
+    try {
+      const image = await normalizeAvatarPhoto(file)
+      await applyAppearance({ image })
+    } catch (error) {
+      notifyError(error, 'Could not save that photo.')
+    } finally {
+      setUploading(false)
+
+      if (fileRef.current) {
+        fileRef.current.value = ''
+      }
+    }
+  }
+
+  return (
+    <div className="agent-avatar-setting">
+      <ListRow
+        action={
+          <div className="agent-avatar-setting-actions">
+            <AgentOrb connectionId={connectionId} profile={profile} size={36} />
+            <Button
+              aria-expanded={pickerOpen}
+              onClick={() => setPickerOpen(open => !open)}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {pickerOpen ? 'Done' : 'Choose artwork'}
+            </Button>
+            <Button
+              disabled={uploading}
+              onClick={() => fileRef.current?.click()}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {uploading ? 'Uploading…' : 'Upload photo'}
+            </Button>
+            {resolved.image ? (
+              <Button
+                disabled={uploading}
+                onClick={() => void applyAppearance({ image: null })}
+                size="sm"
+                type="button"
+                variant="ghost"
+              >
+                Remove photo
+              </Button>
+            ) : null}
+            <input
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              className="hidden"
+              onChange={event => void uploadPhoto(event.target.files?.[0])}
+              ref={fileRef}
+              tabIndex={-1}
+              type="file"
+            />
+          </div>
+        }
+        description="Pick one of 256 cyanotype artworks and mask mode for this agent."
+        title="Artwork"
+      />
+      {pickerOpen ? (
+        <div className="agent-avatar-picker-panel">
+          <AgentOrbPicker
+            color={resolved.mask.hue}
+            colorLabel={label}
+            index={resolved.index}
+            inverted={resolved.inverted}
+            onColor={hue => void applyAppearance({ color: hue })}
+            onIndex={index => void applyAppearance({ image: null, index, inverted: resolved.inverted })}
+            onInverted={inverted => void applyAppearance({ image: null, index: resolved.index, inverted })}
+          />
+        </div>
+      ) : null}
     </div>
   )
 }

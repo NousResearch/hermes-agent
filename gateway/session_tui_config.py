@@ -150,6 +150,7 @@ def _write_profile_config(connection, edit):
     holds (the managed value still wins). Runs off the loop."""
     from gateway.run import _profile_runtime_scope
     from hermes_cli.config import atomic_config_replace, get_config_path, read_user_config_raw
+    from hermes_cli.config_backend import ConfigIgnoredError
     with _profile_runtime_scope(Path(connection.authority.profile_id)), _WRITE_LOCK:
         path = get_config_path()
         try:
@@ -164,6 +165,8 @@ def _write_profile_config(connection, edit):
         if cfg != before:
             try:
                 atomic_config_replace(path, cfg)
+            except ConfigIgnoredError as exc:
+                raise AuthorityRefusal('permission_denied', field='config', detail=str(exc)) from exc
             except Exception as exc:
                 raise AuthorityRefusal('storage_unavailable') from exc
         return result
@@ -360,6 +363,9 @@ async def _set_command_setting(connection, ref, params):
     _authorize_write(connection, ref, params)
     connection.authority.authorize(connection.actor, ref, 'session:control')
     value, scope = _word(params.get('value')), params.get('scope', 'session')
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+    if scope == 'global' and user_config_ignored():  # every global form saves config.yaml, refused in this run
+        raise AuthorityRefusal('permission_denied', field='config', detail=str(ConfigIgnoredError()))
     if params['key'] == 'yolo':
         if scope != 'global':
             raise AuthorityRefusal('invalid_params')

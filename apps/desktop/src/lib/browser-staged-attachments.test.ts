@@ -153,7 +153,7 @@ describe('browser staged attachment transport', () => {
       expect(uploadUrl.searchParams.get('profile')).toBe('owner')
 
       if (flow === 'paste') {
-        const uploadedFile = (init?.body as FormData).get('file') as File
+        const uploadedFile = (init?.body as FormData | undefined)?.get('file') as File
         expect(uploadedFile.name).toMatch(/\.txt$/)
         expect(uploadedFile.type).toBe('text/plain')
 

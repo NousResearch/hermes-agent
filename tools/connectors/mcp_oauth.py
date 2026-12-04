@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
+from tools.mcp.auth.coordinator import interactive_login
+
 logger = logging.getLogger(__name__)
 
 URL_TIMEOUT_SECONDS = 30.0
@@ -27,9 +29,9 @@ def probe_with_rollback(
     ``on_commit`` runs right after the configuration is saved: a card install persists its setup
     values there, so they land with the authorization and never before it."""
     from hermes_cli.mcp_config import _oauth_tokens_present, _probe_single_server
-    from tools.mcp.dashboard_oauth import exception_message
-    from tools.mcp.oauth import HermesTokenStorage, login_connect_timeout
-    from tools.mcp.oauth_manager import get_manager
+    from tools.mcp.auth.flows import exception_message
+    from tools.mcp.auth import HermesTokenStorage, login_connect_timeout
+    from tools.mcp.auth.coordinator import get_manager
     manager = get_manager()
     storage = HermesTokenStorage(server_name)
     # An attempt that replaced a still-running one starts from that one's half-written files, so
@@ -79,7 +81,7 @@ def probe_with_rollback(
     if discovery_error:
         return
     if reconnect_live:
-        from tools.mcp.loop import reconnect_mcp_server
+        from tools.mcp.runtime import reconnect_mcp_server
         reconnect_mcp_server(server_name)
 
 
@@ -113,8 +115,9 @@ def _commit(server_name: str, cfg: dict, on_commit: Optional[Callable[[], None]]
     with _COMMIT_GUARD:
         if flow is not None and getattr(flow, "cancelled", False):
             raise AttemptCanceled("canceled")
-        if not _save_mcp_server(server_name, cfg):
-            raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
+        if getattr(flow, "persist_config", True):
+            if not _save_mcp_server(server_name, cfg):
+                raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
         if on_commit is not None:
             on_commit()
         if flow is not None:
@@ -129,7 +132,7 @@ def _reuse_saved_authorization(
     must not delete the working grant first. Any failure here falls through to the interactive
     flow, which replaces the grant."""
     from hermes_cli.mcp_config import _oauth_tokens_present, _probe_single_server
-    from tools.mcp.oauth import suppress_interactive_oauth
+    from tools.mcp.auth import suppress_interactive_oauth
 
     if not _oauth_tokens_present(server_name):
         return False
@@ -162,8 +165,7 @@ def run_worker(
     try:
         from agent.secret_scope import (
             build_profile_secret_scope, reset_secret_scope, set_secret_scope)
-        from tools.mcp.dashboard_oauth import dashboard_oauth_flow
-        from tools.mcp.oauth import force_interactive_oauth
+        from tools.mcp.auth.flows import dashboard_oauth_flow
         home_token = secret_token = None
         try:
             home_token = set_hermes_home_override(hermes_home)
@@ -171,7 +173,7 @@ def run_worker(
                 {**build_profile_secret_scope(Path(hermes_home)), **(env or {})}, profile_home=hermes_home)
             if not (reuse_saved and flow is not None
                     and _reuse_saved_authorization(server_name, cfg, flow, on_commit)):
-                with force_interactive_oauth(), dashboard_oauth_flow(flow):
+                with interactive_login(), dashboard_oauth_flow(flow):
                     probe_with_rollback(
                         server_name, cfg, hermes_home, flow, reconnect_live, on_commit=on_commit)
         finally:
@@ -181,10 +183,10 @@ def run_worker(
                 reset_hermes_home_override(home_token)
     except Exception as exc:
         from hermes_cli.mcp_config import probe_failure_class
-        from tools.mcp.dashboard_oauth import exception_message
+        from tools.mcp.auth.flows import exception_message
         msg = exception_message(exc)
         with suppress(Exception):
-            from tools.mcp.oauth import humanize_oauth_registration_error
+            from tools.mcp.auth import humanize_oauth_registration_error
             msg = humanize_oauth_registration_error(
                 server_name, exc, server_url=cfg.get("url") if isinstance(cfg, dict) else None
             ) or msg
@@ -218,7 +220,7 @@ def _validate_client_redirect_uri(uri: str) -> str:
 
 def _start_loopback_receiver(flow) -> http.server.HTTPServer:
     """Bind the single backend-hosted one-shot receiver and feed its callback into ``flow``."""
-    from tools.mcp.oauth import _parse_redirect_query
+    from tools.mcp.auth import _parse_redirect_query
 
     class _Handler(http.server.BaseHTTPRequestHandler):
         # Connections are served on their own threads, so an idle browser preconnect never blocks the
@@ -281,7 +283,7 @@ def choose_callback_receiver(flow, cfg: dict, client_redirect_uri: Optional[str]
 def _ssh_detail(redirect_uri: str) -> str:
     if not (os.environ.get("SSH_CLIENT") or os.environ.get("SSH_TTY")) or not redirect_uri:
         return ""
-    from tools.mcp.oauth import _SSH_HINT_LOOPBACK
+    from tools.mcp.auth import _SSH_HINT_LOOPBACK
     parsed = urlparse(redirect_uri)
     return _SSH_HINT_LOOPBACK.format(host=parsed.hostname or "127.0.0.1", port=parsed.port or 0).strip()
 
@@ -315,7 +317,7 @@ def start(
     ``cfg`` is an install's in-memory configuration; without it the saved one is authorized."""
     from hermes_cli.mcp_config import _get_mcp_servers
     from hermes_constants import get_hermes_home
-    from tools.mcp.dashboard_oauth import DashboardOAuthFlow
+    from tools.mcp.auth.flows import DashboardOAuthFlow
     from tui_gateway import mcp_oauth_sessions
 
     cfg = dict(cfg if cfg is not None else _get_mcp_servers().get(server_name) or {})

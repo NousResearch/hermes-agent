@@ -17,6 +17,36 @@ def test_cuda_archives_name_the_toolkit_upstream_built_that_tag_with(version, to
         assert all(f"-cuda-{toolkit}-" in name for name in package._asset_names(version, target))
 
 
+@pytest.mark.parametrize(("version", "driver", "capabilities", "loads"), [
+    ("12969", (13, 4), ((12, 0),), True),           # device code for the card: any CUDA 13 driver
+    ("12969", (13, 4), ((7, 5),), False),           # compiled at load, from a 13.5 build
+    ("12969", (13, 5), ((7, 5),), True),
+    ("12969", (13, 4), ((12, 0), (7, 5)), False),   # one such card among several is enough
+    ("12969", (13, 2), ((10, 3),), True),           # device code for 10.3 from b12367
+    ("12366", (13, 2), ((10, 3),), False),
+    ("12144", (13, 4), ((7, 5),), True),            # a 13.4 build on a 13.4 driver
+    ("12144", (13, 3), ((7, 5),), False),
+    ("12969", None, ((7, 5),), True),               # a driver that does not answer is no evidence
+    ("12969", (13, 4), (), True),
+    ("12969", (12, 9), ((8, 9),), False),           # a driver from before CUDA 13 runs no CUDA 13 build
+    ("12969", (13, 0), ((6, 1),), False),           # older than any architecture the build has code for
+])
+def test_cuda_build_loads_unless_the_driver_must_compile_it_and_is_older_than_its_toolkit(
+        version, driver, capabilities, loads):
+    """A GPU the build has device code for runs on any CUDA 13 driver. Any other GPU compiles the
+    build's PTX at load, which only a driver at least as new as the toolkit accepts."""
+    package = pm.get_package("llamacpp-cuda")
+    assert (package.driver_reason(version, driver, capabilities) is None) == loads
+
+
+def test_the_reason_asks_for_a_driver_only_when_a_newer_one_would_run_the_build():
+    package = pm.get_package("llamacpp-cuda")
+    toolkit = package.toolkit("12969")
+    assert "CUDA {}.{}".format(*toolkit) in package.driver_reason("12969", (toolkit[0], toolkit[1] - 1), ((7, 5),))
+    assert f"CUDA {toolkit[0]}," in package.driver_reason("12969", (toolkit[0] - 1, 9), ((8, 9),))
+    assert "driver" not in package.driver_reason("12969", (toolkit[0], 0), ((6, 1),))
+
+
 def test_llamacpp_backends_have_pins_for_their_supported_targets():
     lock = Lockfile(paths.lockfile_path())
     backends = ("cpu", "cuda", "vulkan", "metal", "hip")

@@ -83,6 +83,16 @@ def test_friction_detail_is_checked_against_its_own_kind_and_capped_per_day(mark
     _assert_valid(marks.rows)
 
 
+def test_free_plan_impression_and_click_keep_only_closed_dimensions(marks):
+    _rpc("shared_metrics.desktop_friction", kind="limit_card_shown", detail="free_plan_limit")
+    _rpc("shared_metrics.desktop_daily", day="2026-09-26",
+         actions=[{"action": "view_plans", "via": "click", "count": 1}])
+
+    assert marks.rows == [(contract.DESKTOP_FRICTION_MARK, {"kind": "limit_card_shown", "detail": "free_plan_limit"})]
+    assert [dims["action"] for _, dims, _ in _stored(contract.DESKTOP_ACTION_USE_METRIC)] == ["view_plans"]
+    _assert_valid(marks.rows)
+
+
 def test_onboarding_is_once_per_step_event_across_processes(marks, monkeypatch):
     _rpc("shared_metrics.desktop_onboarding", step="provider_setup", event="reached")
     monkeypatch.setattr(desktop, "_daily", {})  # a fresh backend process: only the file latch remains
@@ -157,7 +167,6 @@ def test_a_day_and_an_area_count_once_across_windows_and_backend_restarts_in_the
            "actions": [{"action": "composer.send", "count": 4, "via": "shortcut"}]}
     for _ in range(2):  # two windows / a restarted backend: nothing of the first process survives
         monkeypatch.setattr(desktop, "_daily", {})
-        monkeypatch.setattr(desktop, "_reported_days", set(), raising=False)
         assert _rpc("shared_metrics.desktop_daily", **day)["result"] == {"recorded": True}
         _rpc("shared_metrics.desktop_feature_use", area="terminal_pane")
 

@@ -275,7 +275,7 @@ test('settleRemoteProfileSessions returns healthy rows while a dead remote hits 
   assert.equal(result.length, 2)
   assert.deepEqual(result[0], { profile: 'taro', list: healthy, error: null })
   assert.equal(result[1].list, null)
-  assert.match(result[1].error, /did not respond within 10ms/)
+  assert.match(result[1].error ?? '', /did not respond within 10ms/)
 })
 
 test('settleRemoteProfileSessions settles a rejecting remote as an error entry', async () => {

@@ -53,11 +53,23 @@ export function normalizeProfileKey(name: string | null | undefined): string {
   return value || 'default'
 }
 
+/** What the canonical `default` profile is called in the UI. The id itself
+ *  stays `default` everywhere (RPC, storage, keys). */
+export const DEFAULT_AGENT_DISPLAY_NAME = 'Hermes'
+
+/** Presentation-only name for an agent/profile: the default profile reads as
+ *  `Hermes`, every other name is returned untouched (including whitespace —
+ *  callers that care trim first). Never use the result as an identity. */
+export function defaultAgentDisplayName(name: string): string {
+  return name.trim().toLowerCase() === 'default' ? DEFAULT_AGENT_DISPLAY_NAME : name
+}
+
 // Presentation-only label: the display_name from profile.yaml when set (e.g. a
-// renamed default profile), else the canonical name. Never used for
-// comparison or routing — canonical `name` remains the identity everywhere.
+// renamed default profile), else the canonical name — with the untouched
+// default profile reading as "Hermes". Never used for comparison or routing —
+// canonical `name` remains the identity everywhere.
 export function profileLabel(profile: Pick<ProfileInfo, 'display_name' | 'name'>): string {
-  return (profile.display_name ?? '').trim() || profile.name
+  return (profile.display_name ?? '').trim() || defaultAgentDisplayName(profile.name)
 }
 
 // The profile the running local backend is actually scoped to (mirrors

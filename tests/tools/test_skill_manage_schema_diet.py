@@ -12,6 +12,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from tools.skill_manager_tool import SKILL_MANAGE_SCHEMA
+from tools.skills_tool import SKILLS_LIST_SCHEMA, SKILL_VIEW_SCHEMA
 
 
 class TestSkillManageSchemaDiet(unittest.TestCase):
@@ -77,6 +78,27 @@ class TestSkillManagePerActionShapes(unittest.TestCase):
         additionalProperties:false a grammar-constrained backend refuses any key the delete
         branch does not advertise, and the delete guard then fail-closes every consolidation."""
         self.assertEqual(len(self._matches({"name": "s", "action": "delete", "absorbed_into": "umbrella"})), 1)
+
+
+def _pagination_properties(schema, path="parameters"):
+    if isinstance(schema, dict):
+        for name in schema.get("properties", {}):
+            if name in {"offset", "limit"}:
+                yield f"{path}.properties.{name}"
+        for name, child in schema.items():
+            if name not in {"const", "default", "enum", "example", "examples"}:
+                yield from _pagination_properties(child, f"{path}.{name}")
+    elif isinstance(schema, list):
+        for index, child in enumerate(schema):
+            yield from _pagination_properties(child, f"{path}[{index}]")
+
+
+def test_instructional_tools_do_not_paginate():
+    """Skill-loading and skill-management schemas never expose offset or limit parameters."""
+    violations = [f"{schema['name']}: {path}"
+                  for schema in (SKILLS_LIST_SCHEMA, SKILL_VIEW_SCHEMA, SKILL_MANAGE_SCHEMA)
+                  for path in _pagination_properties(schema["parameters"])]
+    assert not violations, "Instructional pagination truncates instructions:\n" + "\n".join(violations)
 
 
 if __name__ == "__main__":

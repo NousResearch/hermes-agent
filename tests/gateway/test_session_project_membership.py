@@ -415,6 +415,38 @@ class TestHttpSessionProjectMembership:
         assert response.status_code >= 400, response.text
         assert lookups == []
 
+    def test_http_import_at_the_session_limit_keeps_its_project_lookups(self, monkeypatch):
+        """The over-limit short-circuit is exclusive: an import of exactly the limit still files its rows."""
+        from persistence.sqlite.conversation._store.core import _IMPORT_MAX_SESSIONS
+        from persistence.sqlite.housekeeping import _portability
+
+        active_id = _create_project(self.home, "Bundles")
+        lookups = []
+        real = _portability.is_active_project_id
+        monkeypatch.setattr(_portability, "is_active_project_id",
+                            lambda home, project_id: lookups.append(project_id) or real(home, project_id))
+
+        response = self.auth_client.post("/api/sessions/import", json={
+            "request_id": "http-import-at", "expected_revision": 0,
+            "sessions": [{"id": f"at-{i}", "source": "gui", "project_id": active_id}
+                         for i in range(_IMPORT_MAX_SESSIONS)],
+        })
+        assert response.status_code == 200, response.text
+        assert len(lookups) == _IMPORT_MAX_SESSIONS
+
+    def test_http_import_over_the_limit_keeps_the_transactions_refusal_order(self):
+        """The size refusal stays inside the write transaction: a stale revision still answers as a revision
+        conflict, not as invalid params, however many rows the import carries."""
+        from persistence.sqlite.conversation._store.core import _IMPORT_MAX_SESSIONS
+
+        def post(n, request_id):
+            return self.auth_client.post("/api/sessions/import", json={
+                "request_id": request_id, "expected_revision": 7,
+                "sessions": [{"id": f"{request_id}-{i}", "source": "gui"} for i in range(n)]})
+
+        within, over = post(1, "stale-within"), post(_IMPORT_MAX_SESSIONS + 1, "stale-over")
+        assert [(r.status_code, r.json()) for r in (within, over)] == [(409, {"detail": "revision_conflict"})] * 2
+
     def test_http_patch_list_and_mutation_snapshot_preserve_tristate(self):
         from persistence_assembly import open_persistence, profile_scope
 

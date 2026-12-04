@@ -259,3 +259,18 @@ def test_an_engine_reused_across_agents_survives_its_last_owners_closed_handle(s
         assert engine._persistence is store
     finally:
         agent.close()
+
+
+@pytest.mark.parametrize("call, expected", [
+    (lambda engine: engine._durable_read("get_compression_fallback_streak", "streak", int, 0), (False, 0)),
+    (lambda engine: engine._durable_write("set_compression_fallback_streak", "streak", 3), False),
+])
+def test_durable_state_on_a_closed_handle_is_best_effort(call, expected):
+    """Every durable read and write, not only the init path, reads a closed store handle as no value."""
+    from agent.context_compressor import ContextCompressor
+
+    engine = ContextCompressor(model="test-model", quiet_mode=True, config_context_length=40960, provider="test")
+    handle = open_persistence(profile_scope(), eager=True)
+    engine._persistence, engine._session_db, engine._session_id = handle, handle, "s1"
+    handle.close()
+    assert call(engine) == expected

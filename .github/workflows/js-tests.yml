@@ -151,7 +151,10 @@ jobs:
           SHARD: ${{ matrix.shard }}
           LOCKFILE: ${{ hashFiles('pnpm-lock.yaml') }}
           LINT_CONFIG: ${{ hashFiles('eslint.config.shared.mjs', 'apps/*/eslint.config.*', 'tests-js/eslint.config.*', 'ui-tui/eslint.config.*', 'ui-tui/packages/*/eslint.config.*', 'web/eslint.config.*') }}
-        run: echo "prefix=js-check-caches-${RUNNER_OS}-shard${SHARD}-${LOCKFILE}-${LINT_CONFIG}" >> "$GITHUB_OUTPUT"
+          # tsc reuses a file's diagnostics while the set of files it imports is unchanged, so an exports
+          # or paths edit that swaps two targets it already imports keeps a stale pass: key on what resolves.
+          RESOLUTION: ${{ hashFiles('package.json', 'apps/*/package.json', 'apps/*/tsconfig*.json', 'tests-js/package.json', 'tests-js/tsconfig*.json', 'ui-tui/package.json', 'ui-tui/tsconfig*.json', 'ui-tui/packages/*/package.json', 'ui-tui/packages/*/tsconfig*.json', 'web/package.json', 'web/tsconfig*.json') }}
+        run: echo "prefix=js-check-caches-${RUNNER_OS}-shard${SHARD}-${LOCKFILE}-${LINT_CONFIG}-${RESOLUTION}" >> "$GITHUB_OUTPUT"
       - name: Restore lint and typecheck caches
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

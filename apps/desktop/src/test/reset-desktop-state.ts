@@ -391,6 +391,8 @@ export function captureBaselineDomState(): void {
       rafTimer = null
       const frameIds = [...pendingRafs.keys()]
       const now = performance.now()
+      let firstError: unknown
+      let hasError = false
 
       for (const id of frameIds) {
         const callback = pendingRafs.get(id)
@@ -400,7 +402,19 @@ export function captureBaselineDomState(): void {
         }
 
         pendingRafs.delete(id)
-        callback(now)
+
+        try {
+          callback(now)
+        } catch (error) {
+          if (!hasError) {
+            firstError = error
+            hasError = true
+          }
+        }
+      }
+
+      if (hasError) {
+        throw firstError
       }
     }
 

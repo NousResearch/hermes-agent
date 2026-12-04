@@ -64,8 +64,7 @@ async function drainIdle() {
   for (let pass = 0; pass < 40; pass += 1) {
     if (idle.size === 0) {
       await act(async () => {
-        await Promise.resolve()
-        await Promise.resolve()
+        await vi.dynamicImportSettled()
       })
 
       if (idle.size === 0) {
@@ -79,10 +78,12 @@ async function drainIdle() {
     for (const [, task] of batch) {
       await act(async () => {
         task()
-        await Promise.resolve()
+        await vi.dynamicImportSettled()
       })
     }
   }
+
+  throw new Error('drainIdle did not settle within 40 passes')
 }
 
 describe('rail page preloading', () => {

@@ -68,6 +68,10 @@ def append_streamed_reasoning_detail(details_acc: list, detail: Any) -> None:
             return
     dtype = detail.get("type")
     merge_key = _MERGEABLE_DETAIL_TEXT_KEYS.get(dtype)
+    if merge_key and detail.get(merge_key) is None and isinstance(detail.get("signature"), str) and detail["signature"]:
+        # OpenRouter ends a Claude thinking block with a signature-only delta (no text field): it is the
+        # block's last fragment, so it must merge and sign the block, not trail it as a bare entry.
+        detail = {**detail, merge_key: ""}
     last = details_acc[-1] if details_acc else None
     if (last is not None and merge_key and last.get("type") == dtype
             and isinstance(detail.get(merge_key), str)

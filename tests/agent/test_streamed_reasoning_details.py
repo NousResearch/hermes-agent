@@ -68,6 +68,14 @@ def test_fragment_identity_backfill_retains_zero_index_and_signature():
         {"type": "reasoning.text", "text": "Second", "index": 1, "id": "second", "signature": "sig2"},
     ]
 
+    # OpenRouter's Claude stream (pi issue 12615): each block ends with a delta carrying only its signature.
+    acc = []
+    for d in ({"type": "reasoning.text", "index": 0, "text": "", "signature": "S0", "format": "anthropic-claude-v1"},
+              {"type": "reasoning.text", "index": 1, "text": "Checking the calendar.", "format": "anthropic-claude-v1"},
+              {"type": "reasoning.text", "index": 1, "signature": "S1", "format": "anthropic-claude-v1"}):
+        append_streamed_reasoning_detail(acc, d)
+    assert [(d["index"], d["text"], d["signature"]) for d in acc] == [(0, "", "S0"), (1, "Checking the calendar.", "S1")]
+
 
 def _agent():
     from run_agent import AIAgent

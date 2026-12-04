@@ -19,7 +19,7 @@ import { PromptOverlays } from '@/components/prompt-overlays'
 import { TitleMenuTrigger } from '@/components/ui/title-menu-trigger'
 import { type HermesGateway, type ResolvedOwner } from '@/hermes'
 import { useI18n } from '@/i18n'
-import type { ChatMessage } from '@/lib/chat-messages'
+import { type ChatMessage, retireSupersededErrorCards } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -238,6 +238,22 @@ function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled
   return messages
 }
 
+/** The transcript as painted: superseded error cards retired against the session's own route. */
+function usePaintedMessages(messages: ChatMessage[], runtimeId: null | string): ChatMessage[] {
+  // One string, so only a model/provider change in $sessionStates re-renders.
+  const routeKey = useStoreSelector($sessionStates, states => {
+    const state = runtimeId ? states[runtimeId] : undefined
+
+    return state ? `${state.provider}\n${state.model}` : '\n'
+  })
+
+  return useMemo(() => {
+    const [provider = '', model = ''] = routeKey.split('\n')
+
+    return retireSupersededErrorCards(messages, { model, provider })
+  }, [messages, routeKey])
+}
+
 /**
  * Owns the $messages subscription and the assistant-ui external-store runtime.
  *
@@ -340,6 +356,7 @@ export function ChatRuntimeBoundary({
   }, [messages, windowPages])
 
   const currentMessages = history.page?.messages ?? windowedMessages
+  const paintedMessages = usePaintedMessages(currentMessages, runtimeId)
   // Release the store's paged-through history (persisted rows older than the
   // window) instead of retaining it for the window's lifetime (#77311). A
   // static history page is not the live store, and neither is a suppressed
@@ -351,7 +368,7 @@ export function ChatRuntimeBoundary({
     runtimeId,
     storedSessionId: storedId
   })
-  const runtimeMessageRepository = useRuntimeMessageRepository(currentMessages)
+  const runtimeMessageRepository = useRuntimeMessageRepository(paintedMessages)
   // Subscribed (not read imperatively) so the "Show earlier" affordance
   // appears/retires as tail hydrations and backfill pages record their state.
   const transcriptTailStates = useStore($transcriptTailBySessionId)

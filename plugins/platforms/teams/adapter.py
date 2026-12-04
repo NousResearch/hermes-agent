@@ -92,7 +92,38 @@ _WEBHOOK_PATH = "/api/messages"
 _DEFAULT_TEAMS_SERVICE_URL = "https://smba.trafficmanager.net/teams/"
 # Explicit opt-in syntax for native user mentions. Plain @names are never interpreted as mentions.
 _TEAMS_MENTION_TOKEN_RE = re.compile(r"\[\[teams-mention:([0-9a-fA-F-]{36})\|([^\]\r\n]{1,120})\]\]")
+_TEAMS_MENTION_NAME_TOKEN_RE = re.compile(r"\[\[teams-mention-name:([^\]\r\n]{1,120})\]\]")
 _AAD_OBJECT_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+_MEMBER_PAGE_LIMIT = 100
+
+
+def _resolve_member_name(members: list[Any], name: str) -> Optional[str]:
+    """Return the sole exact, non-bot member AAD UUID for a display name."""
+    matches = [member for member in members
+               if getattr(member, "name", None) == name and getattr(member, "user_role", None) != "bot"]
+    if len(matches) != 1:
+        return None
+    aad_id = getattr(matches[0], "aad_object_id", None)
+    return aad_id if isinstance(aad_id, str) and _AAD_OBJECT_ID_RE.fullmatch(aad_id) else None
+
+
+async def _paged_members(conversations: Any, chat_id: str) -> list[Any]:
+    """Fetch a complete bounded conversation roster; never return a partial roster."""
+    members, token, seen = [], None, set()
+    for _ in range(_MEMBER_PAGE_LIMIT):
+        page = await conversations.get_paged_members(chat_id, page_size=100, continuation_token=token)
+        page_members = getattr(page, "members", None)
+        if not isinstance(page_members, (list, tuple)) or not hasattr(page, "continuation_token"):
+            raise ValueError("invalid member page")
+        members.extend(page_members)
+        next_token = page.continuation_token
+        if not next_token:
+            return members
+        if next_token in seen:
+            raise ValueError("incomplete member pagination")
+        seen.add(next_token)
+        token = next_token
+    raise ValueError("member pagination limit exceeded")
 
 
 def _teams_message_payload(message: str) -> dict[str, Any]:
@@ -412,6 +443,8 @@ class TeamsAdapter(BasePlatformAdapter):
         self._dedup = MessageDeduplicator(max_size=1000)
         # chat_id → ConversationReference so proactive cards use the right conversation type.
         self._conv_refs: dict[str, Any] = {}
+        # In-memory proof that the authenticated inbound transport observed this chat as groupChat.
+        self._observed_group_chats: set[str] = set()
         self._require_mention: bool = self._parse_require_mention(config)
         # Outbound activity ids (bounded) so require_mention can exempt replies to our own messages.
         self._sent_ids: deque = deque(maxlen=500)
@@ -429,6 +462,13 @@ class TeamsAdapter(BasePlatformAdapter):
         if isinstance(configured, bool):
             return configured
         return str(configured).strip().lower() not in {"false", "0", "no", "off"}
+
+    def _mention_lookup_chat_id(self) -> str:
+        """Exact per-profile opt-in target; deliberately separate from the Cron home channel."""
+        configured = self._extra.get("mention_lookup_chat_id")
+        if configured is None:
+            configured = _get_scoped_secret("TEAMS_MENTION_LOOKUP_CHAT_ID", "")
+        return configured.strip() if isinstance(configured, str) else ""
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         # Reconnect paths reach here without create_adapter()'s installer — re-run to bind SDK globals.
@@ -553,6 +593,12 @@ class TeamsAdapter(BasePlatformAdapter):
             return
         conv = activity.conversation
         conv_id = getattr(conv, "id", None)
+        # App.initialize() keeps Bot Framework JWT validation enabled; the SDK's HTTP handler
+        # authenticates the Bearer token before this callback. Record only the configured target.
+        target_chat_id = self._mention_lookup_chat_id()
+        if (conv_id and conv_id == target_chat_id and _TEAMS_CONV_ID_RE.fullmatch(target_chat_id)
+                and getattr(conv, "conversation_type", None) == "groupChat"):
+            self._observed_group_chats.add(conv_id)
         if conv_id:  # cache the conversation reference for proactive sends (approval cards, etc.)
             self._conv_refs[conv_id] = ctx.conversation_ref
         text = activity.text if hasattr(activity, "text") and activity.text else ""
@@ -807,8 +853,25 @@ class TeamsAdapter(BasePlatformAdapter):
     ) -> SendResult:
         if not self._app:
             return SendResult(success=False, error="Teams app not initialized")
+        formatted = self.format_message(content)
+        target = self._mention_lookup_chat_id()
+        matches = list(_TEAMS_MENTION_NAME_TOKEN_RE.finditer(formatted))
+        if matches:
+            if (not isinstance(target, str) or not target or not _TEAMS_CONV_ID_RE.fullmatch(target)
+                    or chat_id != target or chat_id not in self._observed_group_chats):
+                return SendResult(success=False, retryable=False, error="Teams mention resolution unavailable")
+            try:
+                members = await _paged_members(self._app.api.conversations, chat_id)
+                for match in reversed(matches):
+                    name = match.group(1)
+                    aad_id = _resolve_member_name(members, name)
+                    if not aad_id or any(c in name for c in "<>`\\"):
+                        raise ValueError("member could not be resolved")
+                    formatted = formatted[:match.start()] + f"[[teams-mention:{aad_id}|{name}]]" + formatted[match.end():]
+            except Exception:  # health: allow BLE001 -- every SDK lookup failure must fail closed before delivery
+                return SendResult(success=False, retryable=False, error="Teams mention resolution failed")
         last_message_id = None
-        for chunk in self.truncate_message(self.format_message(content)):
+        for chunk in self.truncate_message(formatted):
             try:
                 mention_payload = _teams_message_payload(chunk)
                 if mention_payload.get("entities"):
@@ -960,13 +1023,10 @@ def register(ctx) -> None:
             "markdown — bold (**text**), italic (*text*), and inline code "
             "(`code`) work, but complex tables or raw HTML do not. Keep "
             "responses clear and professional.\n\n"
-            "When the user explicitly asks you to notify or @mention a person, use the native "
-            "structured mention token: [[teams-mention:<exact AAD object UUID>|<exact display name>]]. "
-            "Do not add mentions unrequested. Emit this token only "
-            "when BOTH the exact UUID and its matching display name are present in trusted Teams "
-            "identity context or explicitly provided by the user. Never look up, guess, or infer an "
-            "ID from a name. Ordinary text such as @Name is plain text and does not notify anyone. "
-            "If a requested recipient's exact ID is missing, ask for it or say you cannot send a "
-            "native notification; do not claim that a plain @Name notified them. For scheduled Cron "
-            "delivery, the saved Cron prompt must include the exact token and instruct the response "
-            "to include it verbatim; Cron will not infer mentions from names."))
+            "When the user explicitly asks you to notify or @mention a person, use a native mention "
+            "token; do not add mentions unrequested. In the single configured mention_lookup_chat_id "
+            "group only, use [[teams-mention-name:<exact display name>]] for an explicitly requested "
+            "recipient; the adapter performs exact unique lookup on demand after observing that "
+            "authenticated groupChat. Outside that group—including DMs, other groups, and Cron—use "
+            "[[teams-mention:<exact AAD object UUID>|<exact display name>]] only when both values "
+            "are already trusted/provided. Never infer an identity. Plain @Name is plain text."))

@@ -3426,10 +3426,9 @@ class GatewayRunner(
                 except Exception:
                     _profile = None
         from gateway.session_dm_threads import dm_thread_key_source, telegram_extra_for
-        group_sessions_per_user, thread_sessions_per_user = session_isolation_policy(source, config)
-        return build_session_key(dm_thread_key_source(source, telegram_extra_for(source, config), self._sync_session_db),
-            group_sessions_per_user=group_sessions_per_user,
-            thread_sessions_per_user=thread_sessions_per_user, profile=_profile)
+        return build_session_key(
+            dm_thread_key_source(source, telegram_extra_for(source, config), self._sync_session_db),
+            *session_isolation_policy(source, config), profile=_profile)
 
     # Telegram General topic in forum-enabled private chats: clients omit message_thread_id or send "1"; both = root.
     _TELEGRAM_GENERAL_TOPIC_IDS = frozenset({"", "1"})

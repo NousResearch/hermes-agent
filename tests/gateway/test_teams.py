@@ -288,11 +288,11 @@ class TestTeamsPluginRegistration:
         hint = ctx.register_platform.call_args.kwargs["platform_hint"]
         assert "[[teams-mention:<exact AAD object UUID>|<exact display name>]]" in hint
         assert "explicitly asks you to notify or @mention a person" in hint
-        assert "Do not add mentions unrequested" in hint
-        assert "Never look up, guess, or infer an ID from a name" in hint
-        assert "Ordinary text such as @Name is plain text" in hint
-        assert "ask for it or say you cannot send a native notification" in hint
-        assert "saved Cron prompt must include the exact token" in hint
+        assert "do not add mentions unrequested" in hint
+        assert "[[teams-mention-name:<exact display name>]]" in hint
+        assert "Outside that group—including DMs, other groups, and Cron" in hint
+        assert "Never infer an identity" in hint
+        assert "Plain @Name is plain text" in hint
 
 
 # ---------------------------------------------------------------------------
@@ -514,8 +514,29 @@ class TestTeamsMessageHandling:
         assert event.source.chat_type == "group"
 
     @pytest.mark.anyio
+    async def test_only_configured_group_is_retained_as_lookup_observation(self):
+        target = "19:target@thread.v2"
+        adapter = TeamsAdapter(_make_config(
+            client_id="bot-id", client_secret="secret", tenant_id="tenant",
+            mention_lookup_chat_id=target))
+        adapter._app = MagicMock()
+        adapter._app.id = "bot-id"
+        adapter.handle_message = AsyncMock()
+
+        for index, chat_id in enumerate(("19:other@thread.v2", target)):
+            await adapter._on_message(self._make_ctx(self._make_activity(
+                conversation_id=chat_id, conversation_type="groupChat", activity_id=f"group-{index}")))
+        await adapter._on_message(self._make_ctx(self._make_activity(
+            conversation_id=target, conversation_type="personal", activity_id="personal")))
+        assert adapter._observed_group_chats == {target}
+
+    @pytest.mark.anyio
     async def test_aad_user_route_survives_conversation_changes(self, monkeypatch):
         from gateway.profile_routing import parse_profile_routes
+        # The checkout is nested under ~/.hermes on this host. Keep entry-point bootstrap from
+        # probing a real-install manifest while importing GatewayRunner under the home-I/O guard.
+        from pm import environments
+        monkeypatch.setattr(environments, "_payload_manifest", lambda _root: None)
         from gateway.run import GatewayRunner
 
         routes = parse_profile_routes([
@@ -1054,6 +1075,101 @@ def _install_fake_aiohttp(monkeypatch, session):
 
 
 class TestTeamsStandaloneSend:
+
+    def test_name_resolver_requires_one_exact_valid_nonbot_identity(self):
+        aad_id = "11111111-2222-3333-4444-555555555555"
+        member = lambda name="Jane Doe", aad_object_id=aad_id, user_role="user": SimpleNamespace(
+            name=name, aad_object_id=aad_object_id, user_role=user_role)
+        assert _teams_mod._resolve_member_name([member()], "Jane Doe") == aad_id
+        assert _teams_mod._resolve_member_name([member("Jane Doe Jr")], "Jane Doe") is None
+        assert _teams_mod._resolve_member_name([member(), member()], "Jane Doe") is None
+        assert _teams_mod._resolve_member_name(
+            [member(), member(aad_object_id="bad")], "Jane Doe") is None
+        assert _teams_mod._resolve_member_name([member(aad_object_id="bad")], "Jane Doe") is None
+        assert _teams_mod._resolve_member_name([member(user_role="bot")], "Jane Doe") is None
+
+    @pytest.mark.asyncio
+    async def test_paged_member_lookup_requires_complete_nonrepeating_bounded_pages(self, monkeypatch):
+        calls = []
+        async def page(chat_id, page_size=None, continuation_token=None):
+            calls.append(continuation_token)
+            return SimpleNamespace(members=[], continuation_token={None: "next", "next": None}[continuation_token])
+        result = await _teams_mod._paged_members(SimpleNamespace(get_paged_members=page), "target")
+        assert result == []
+        assert calls == [None, "next"]
+
+        async def repeated(chat_id, page_size=None, continuation_token=None):
+            return SimpleNamespace(members=[], continuation_token="loop")
+        with pytest.raises(ValueError):
+            await _teams_mod._paged_members(SimpleNamespace(get_paged_members=repeated), "target")
+
+        monkeypatch.setattr(_teams_mod, "_MEMBER_PAGE_LIMIT", 2)
+        async def endless(chat_id, page_size=None, continuation_token=None):
+            return SimpleNamespace(members=[], continuation_token=f"next-{continuation_token}")
+        with pytest.raises(ValueError):
+            await _teams_mod._paged_members(SimpleNamespace(get_paged_members=endless), "target")
+        async def unavailable(*args, **kwargs):
+            return None
+        with pytest.raises(ValueError):
+            await _teams_mod._paged_members(SimpleNamespace(get_paged_members=unavailable), "target")
+
+    @pytest.mark.asyncio
+    async def test_name_mention_is_group_target_scoped_and_fails_before_any_send(self, monkeypatch):
+        target = "19:authorized@thread.v2"
+        aad_id = "11111111-2222-3333-4444-555555555555"
+        lookup = AsyncMock(return_value=SimpleNamespace(
+            members=[SimpleNamespace(name="Jane Doe", aad_object_id=aad_id, user_role="user")],
+            continuation_token=None))
+        api = SimpleNamespace(conversations=SimpleNamespace(get_paged_members=lookup))
+        app = SimpleNamespace(api=api, send=AsyncMock(return_value=SimpleNamespace(id="sent")))
+        adapter = TeamsAdapter(PlatformConfig(enabled=True, extra={"mention_lookup_chat_id": target}))
+        adapter._app = app
+        content = "hello [[teams-mention-name:Jane Doe]]"
+
+        assert (await adapter.send(target, content)).success is False
+        lookup.assert_not_awaited()
+        adapter._observed_group_chats.add("other")
+        assert (await adapter.send(target, content)).success is False
+        lookup.assert_not_awaited()
+        adapter._observed_group_chats.add(target)
+        result = await adapter.send(target, content)
+        assert result.success is True
+        lookup.assert_awaited_once_with(target, page_size=100, continuation_token=None)
+        sent = app.send.call_args.args[1]
+        assert sent.text == "hello <at>Jane Doe</at>"
+        assert sent.entities[0]["mentioned"]["id"] == aad_id
+
+        app.send.reset_mock()
+        lookup.reset_mock()
+        second_aad_id = "22222222-3333-4444-5555-666666666666"
+        lookup.return_value = SimpleNamespace(members=[
+            SimpleNamespace(name="Jane Doe", aad_object_id=aad_id, user_role="user"),
+            SimpleNamespace(name="John Doe", aad_object_id=second_aad_id, user_role="user"),
+        ], continuation_token=None)
+        result = await adapter.send(target, "[[teams-mention-name:Jane Doe]] and [[teams-mention-name:John Doe]]")
+        assert result.success is True
+        sent = app.send.call_args.args[1]
+        assert sent.text == "<at>Jane Doe</at> and <at>John Doe</at>"
+        assert [entity["mentioned"]["id"] for entity in sent.entities] == [aad_id, second_aad_id]
+
+        app.send.reset_mock()
+        lookup.reset_mock()
+        lookup.return_value = SimpleNamespace(members=[SimpleNamespace(
+            name="Jane Doe", aad_object_id="bad", user_role="user")], continuation_token=None)
+        assert (await adapter.send(target, content)).success is False
+        assert app.send.await_count == 0
+
+        lookup.return_value = SimpleNamespace(members=[SimpleNamespace(
+            name="Jane Doe", aad_object_id=aad_id, user_role="user")]*2, continuation_token=None)
+        assert (await adapter.send(target, content)).success is False
+        assert app.send.await_count == 0
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("private lookup error")
+        api.conversations.get_paged_members = broken
+        result = await adapter.send(target, "prefix " + content * 1000)
+        assert result.success is False and result.retryable is False
+        assert app.send.await_count == 0
 
     def test_explicit_mention_syntax_builds_native_entity_and_plain_at_name_does_not(self):
         aad_id = "11111111-2222-3333-4444-555555555555"

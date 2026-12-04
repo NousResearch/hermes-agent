@@ -22,6 +22,8 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from hermes_platform.host.memory_pressure import pressure_stall
+
 logger = logging.getLogger(__name__)
 
 
@@ -80,18 +82,10 @@ _PSI_ROOT = Path("/proc/pressure")
 
 
 def _psi_fields(path: Path) -> dict[str, float]:
-    """``{some_avg10, some_avg60, full_avg10, full_avg60}`` from one PSI file, whose lines read
-    ``some avg10=0.00 avg60=0.00 avg300=0.00 total=0``."""
-    fields: dict[str, float] = {}
-    with open(path, encoding="utf-8-sig") as fh:
-        for line in fh:
-            kind, *pairs = line.split() or [""]
-            if kind not in ("some", "full"):
-                continue
-            for key, _, value in (pair.partition("=") for pair in pairs):
-                if key in ("avg10", "avg60"):
-                    fields[f"{kind}_{key}"] = float(value)
-    return fields
+    """``{some_avg10, some_avg60, full_avg10, full_avg60}`` from one PSI file; ``{}`` when it is
+    missing or unparsable."""
+    return {f"{kind}_{key}": values[key] for kind, values in pressure_stall(path).items()
+            for key in ("avg10", "avg60") if key in values}
 
 
 def sample_pressure_stall(root: Optional[Path] = None) -> dict[str, dict[str, float]]:
@@ -99,14 +93,7 @@ def sample_pressure_stall(root: Optional[Path] = None) -> dict[str, dict[str, fl
     (``root`` overrides it for tests).  A resource whose file is missing or unparsable is left
     out, so off Linux the result is ``{}``.  Never raises."""
     base = _PSI_ROOT if root is None else root
-    sample: dict[str, dict[str, float]] = {}
-    for resource in ("memory", "io"):
-        try:
-            if fields := _psi_fields(base / resource):
-                sample[resource] = fields
-        except (OSError, ValueError):
-            continue
-    return sample
+    return {resource: fields for resource in ("memory", "io") if (fields := _psi_fields(base / resource))}
 
 
 _VMSTAT_PATH = "/proc/vmstat"

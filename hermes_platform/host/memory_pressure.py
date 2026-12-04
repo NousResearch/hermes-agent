@@ -1,5 +1,6 @@
-"""Live Linux memory readings: the memory pressure-stall figures, a cgroup's memory limit and
-usage (its own and its siblings'), and the memory held by whole process sessions.
+"""Live Linux memory readings: the pressure-stall files (the one parser of their format, for
+any resource), a cgroup's memory limit and usage (its own and its siblings'), and the memory
+held by whole process sessions.
 
 Unlike the cached facts next door these change every second, so every call reads the kernel
 again. Off Linux, on cgroup v1, or where a file is missing, a reader answers ``None`` (or zero
@@ -70,19 +71,32 @@ class MemoryStall(NamedTuple):
     total_us: int  # microseconds stalled since boot (or since the cgroup was created)
 
 
-def memory_stall(path: Path) -> MemoryStall | None:
-    """Read ``/proc/pressure/memory`` or a cgroup's ``memory.pressure``, whose lines read
-    ``full avg10=0.00 avg60=0.00 avg300=0.00 total=0``; ``None`` without such a line."""
+def pressure_stall(path: Path) -> dict[str, dict[str, float]]:
+    """Every ``key=value`` of the ``some`` and ``full`` lines of a pressure-stall file
+    (``/proc/pressure/<resource>``, a cgroup's ``<resource>.pressure``), whose lines read
+    ``full avg10=0.00 avg60=0.00 avg300=0.00 total=0``:
+    ``{"some": {"avg10": 0.0, ...}, "full": {...}}``. ``{}`` when the file is missing, has no
+    such line, or holds a value that is not a number: half a record is no reading."""
+    lines: dict[str, dict[str, float]] = {}
     for line in _read(path).splitlines():
         kind, *pairs = line.split() or [""]
-        if kind != "full":
+        if kind not in ("some", "full"):
             continue
-        fields = dict(pair.split("=", 1) for pair in pairs if "=" in pair)
         try:
-            return MemoryStall(float(fields["avg10"]), int(fields["total"]))
-        except (KeyError, ValueError):
-            return None
-    return None
+            lines[kind] = {key: float(value) for key, found, value in (pair.partition("=") for pair in pairs) if found}
+        except ValueError:
+            return {}
+    return lines
+
+
+def memory_stall(path: Path) -> MemoryStall | None:
+    """The ``full`` line of ``/proc/pressure/memory`` or of a cgroup's ``memory.pressure``;
+    ``None`` without one."""
+    full = pressure_stall(path).get("full", {})
+    try:
+        return MemoryStall(full["avg10"], int(full["total"]))
+    except (KeyError, ValueError, OverflowError):  # no such field, or a total of nan / inf
+        return None
 
 
 def session_memory_bytes(session_ids: Iterable[int]) -> dict[int, int]:

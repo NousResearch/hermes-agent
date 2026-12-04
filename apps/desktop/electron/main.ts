@@ -16563,7 +16563,7 @@ registerFsIpc({
 })
 
 // Git-driven features (worktrees, review pane, repo scan) — see git-ipc.ts.
-registerGitIpc({ resolveGitBinary, resolveGhBinary })
+registerGitIpc({ primaryProfileKey, resolveGhBinary, resolveGitBinary, root: HERMES_HOME, windowConnectionRoutes })
 
 // Client-side loopback callback for MCP OAuth against remote backends — see
 // mcp-oauth-callback-ipc.ts.

@@ -14,8 +14,15 @@ from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
+from storage_errors import is_disk_full_error
 
 logger = logging.getLogger(__name__)
+
+
+def _storage_failure_data(exc: BaseException | None) -> dict:
+    """The ``error.data`` for a store failure. The reason stays ``storage_unavailable`` (clients retry on
+    it); a full disk adds ``cause`` so the client can say so instead of blaming the model connection."""
+    return {'reason': 'storage_unavailable'} | ({'cause': 'disk_full'} if is_disk_full_error(exc) else {})
 
 
 # A refusal names the check that fired: the client prints ``field``/``detail`` beside the reason
@@ -23,7 +30,7 @@ logger = logging.getLogger(__name__)
 def _refusal_data(exc: AuthorityRefusal) -> dict:
     """The ``error.data`` for one ``AuthorityRefusal``: always the reason, plus the field and the
     detail when the raiser named them."""
-    data = {'reason': exc.reason}
+    data = _storage_failure_data(exc.__cause__) if exc.reason == 'storage_unavailable' else {'reason': exc.reason}
     for key in ('field', 'detail'):
         value = getattr(exc, key, None)
         if value:
@@ -431,7 +438,7 @@ class AuthorityConnection:
             _log_storage_failure(getattr(self.actor, 'profile_id', None), method,
                                  params.get('session_id'), exc)
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
-                'code': 5001, 'message': 'storage_unavailable', 'data': {'reason': 'storage_unavailable'}}}
+                'code': 5001, 'message': 'storage_unavailable', 'data': _storage_failure_data(exc)}}
 
     async def a2a_forward(self, ref, params):
         from gateway.session_a2a import forward

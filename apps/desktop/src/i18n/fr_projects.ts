@@ -57,6 +57,14 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'Impossible de créer le worktree',
   worktreeStaleBackend:
     'Mettez à jour le backend Hermes pour créer des worktrees depuis Desktop — votre backend est plus ancien que cette application (Paramètres → Mises à jour → Backend).',
+  lowDiskTitle: 'Espace disque insuffisant pour un nouveau worktree',
+  lowDiskBody: (free, need) =>
+    `Un nouveau worktree a besoin de ${need} libres sur ce disque et il ne reste que ${free}. Libérez de l’espace avec \`hermes worktree prune --emergency\`, ou mettez \`worktree_min_free_gb: 0\` dans config.yaml pour désactiver cette vérification.`,
+  lowDiskFree: 'Libre',
+  lowDiskNeeded: 'Nécessaire',
+  lowDiskRepo: 'Dépôt',
+  lowDiskCreateAnyway: 'Créer quand même',
+  lowDiskCreating: 'Création…',
   worktreeProjectLabel: 'Projet',
   worktreeProjectPlaceholder: 'Rechercher des projets…',
   worktreeProjectNone: 'Aucun projet avec un dossier',

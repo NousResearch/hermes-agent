@@ -109,6 +109,7 @@ class GatewayChatView:
         self.finite = False
         self.unattended = False  # `-z`: the classic one-shot auto-approves; `-q` stays single-query
         self.resume_footer = False  # `chat -q` without -Q: main's "Resume this session with:" block
+        self.unsaved = None  # ``unsaved`` cause of any message.complete this run
         self.launch_api_key = None  # `--api-key` of this terminal's launch; never durable (/new reuses it)
         self.finite_admission = None
         self._finite_events = []
@@ -231,8 +232,11 @@ class GatewayChatView:
         verdict = settled(receipt) if self.session_id == sid and admission not in self.completions else False
         if verdict:
             outcome = {"interrupted": "cancelled"}.get(receipt.get("outcome"), receipt.get("outcome"))
+            result = receipt.get("result") or {}
+            # The finalizer's unsaved stamp rides in the stored result: carry it like the live frame.
+            marks = {k: result[k] for k in ("unsaved", "warning") if isinstance(result.get(k), str) and result[k]}
             self._complete(admission, {"outcome": outcome, "_receipt": receipt,
-                                       "text": (receipt.get("result") or {}).get("final_response") or ""})
+                                       "text": result.get("final_response") or "", **marks})
             self.changed.set()
         elif verdict is None and self.finite:  # unreadable: fails as before (interactive: the next gap retries)
             self._fail(GatewayClientError("session_replay_gap"))
@@ -336,7 +340,8 @@ class GatewayChatView:
         # A turn the owner's restart/stop interrupted names that cause (#134889 F1); other
         # message.complete warnings stay Ink/Desktop-only as before.
         warning = payload.get("warning")
-        if payload.get("status") == "interrupted" and isinstance(warning, str) and warning.strip():
+        self.unsaved = payload.get("unsaved") or self.unsaved  # sticky: a lost reply never comes back
+        if (payload.get("status") == "interrupted" or self.unsaved) and isinstance(warning, str) and warning.strip():
             print(warning.strip(), file=sys.stderr, flush=True)
         self.completions[admission] = payload
 
@@ -567,7 +572,10 @@ class GatewayChatView:
         `-z` (unattended) printed only the reply: no id line."""
         if not self.unattended:
             print(f"\nsession_id: {self.session_id}", file=sys.stderr, flush=True)
-        if self.resume_footer:
+        if self.resume_footer and self.unsaved:
+            from storage_user_copy import unsaved_exit_notice
+            print(f"\n{unsaved_exit_notice(self.unsaved)}", flush=True)
+        elif self.resume_footer:
             print(resume_footer(self.session_id), flush=True)
 
     @staticmethod
@@ -688,7 +696,9 @@ class GatewayChatView:
                         self._program_resume.keep()
                         return 0
                     except GatewayClientError as exc:
-                        print(f"Error: {exc}", file=sys.stderr)
+                        from storage_user_copy import disk_full_notice, says_disk_full
+                        lost = "Your message was not sent."
+                        print(f"Error: {disk_full_notice(lost) if says_disk_full(exc) else exc}", file=sys.stderr)
                 raise self.failure
         finally:
             renderer.cancel()

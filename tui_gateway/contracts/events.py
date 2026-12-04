@@ -306,6 +306,9 @@ class MessageCompletePayload(Payload):
     persisted_turn: PersistedTurn | None = None
     #: An interrupted turn its interrupter will continue (``session.interrupt`` ``resume``): not stopped for good.
     paused: bool | None = None
+    #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
+    #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
+    unsaved: str | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")

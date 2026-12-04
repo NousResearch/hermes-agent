@@ -16,6 +16,7 @@ SQLite failures cross the repository boundary only as the contract's error famil
 from __future__ import annotations
 
 import dataclasses
+import logging
 import os
 import sqlite3
 import threading
@@ -34,9 +35,13 @@ from persistence import (
     StoreQuarantined, StoreReplaced, StoreUnavailable, TransientStoreError,
 )
 from storage_errors import is_disk_full_error, is_fts_scoped_corruption_error, is_sqlite_lock_error
+from storage_space import release_reserve
+from storage_user_copy import reserve_release_notice
 
 from . import _registry
 from ._holder import StoreHolder
+
+logger = logging.getLogger("hermes_state")
 
 if TYPE_CHECKING:
     from .admin import SQLiteProfileRepairAdmin, SQLiteStoreAdmin
@@ -144,7 +149,11 @@ def translated() -> Iterator[None]:
     except StateDbCorruptError as exc:
         raise StoreQuarantined(str(exc)) from exc
     except sqlite3.Error as exc:
-        raise _store_error(exc) from exc
+        error = _store_error(exc)
+        # Give back the emergency reserve so the writes after this one (and the log line) have room.
+        if isinstance(error, DiskFull) and release_reserve():
+            logger.warning("%s", reserve_release_notice())
+        raise error from exc
 
 
 # The SQLite backend's own pool for the awaitable form, shared by every backend in the process. Its size is the

@@ -46,6 +46,20 @@ describe('writeActiveSessionFile', () => {
 
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ session_id: 'actual_session' })
   })
+
+  it('keeps an unsaved reply on later writes of the same session, as a reconnect makes', () => {
+    dir = mkdtempSync(join(tmpdir(), 'hermes-tui-active-'))
+    const path = join(dir, 'active.json')
+
+    writeActiveSessionFile('lossy_session', path, 'disk_full')
+    writeActiveSessionFile('lossy_session', path)
+
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ session_id: 'lossy_session', unsaved: 'disk_full' })
+
+    writeActiveSessionFile('other_session', path)
+
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ session_id: 'other_session' })
+  })
 })
 
 describe('live session activation in-flight state', () => {

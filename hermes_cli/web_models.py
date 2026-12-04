@@ -217,6 +217,7 @@ class GitWorktreeAddBody(BaseModel):
     branch: Optional[str] = None
     base: Optional[str] = None
     existingBranch: Optional[str] = None
+    ignoreDiskSpace: bool = False  # create it even when the disk is below worktree_min_free_gb
 
 class GitWorktreeRemoveBody(BaseModel):
     path: str

@@ -129,6 +129,36 @@ MCP servers, builds) keep glibc's default. An explicit `MALLOC_ARENA_MAX` (or
 before launch or set in the profile's `.env`. Set the value to `0`, `false`, or `null` to keep
 glibc's default. Other platforms ignore it.
 
+### Emergency disk reserve
+
+A completely full disk stops Hermes from saving a session, writing a log line or even starting,
+which also stops it from running the commands that would free space. To stay recoverable, the
+gateway keeps a small file of real data, `.disk_reserve`, in the Hermes root directory:
+
+```yaml
+runtime:
+  disk_reserve_mb: 16
+```
+
+When a command starts, a session write fails or the gateway's housekeeping runs and finds the
+disk full, Hermes deletes that file, says so, and carries on in the room it gave back. That is
+enough to start, record what happened and clean up, not to keep working: free space soon.
+`hermes worktree prune --emergency` reclaims what Hermes itself is holding (see
+[Git Worktrees](./git-worktrees.md#emergency-reclaim-on-a-full-disk)).
+
+The reserve is written only while at least 16 times its size is free, so it never causes the
+shortage and is not recreated until space has really been freed. There is one per Hermes root,
+shared by every profile, so the value is read from the root profile's `config.yaml`;
+`hermes backup` and `hermes profile create --clone-all` leave it out. Set `0`,
+`false`, or `null` to keep none. On filesystems with snapshots (APFS local Time Machine
+snapshots, btrfs, ZFS), deleting a file a snapshot still references frees nothing, so the
+reserve cannot help there.
+
+A reply you were shown but Hermes could not save is flagged under it ("This reply was not
+saved…") in the CLI, the TUI and the desktop app. The chat keeps it in mind for the rest of that
+run, but the stored session does not have it, so the exit summary prints no `--resume` command
+for that session: resuming would bring the conversation back without that reply.
+
 ## Database Settings
 
 The `database:` section controls how Hermes opens its SQLite state database
@@ -1117,6 +1147,12 @@ By default the new worktree branches from the **freshly-fetched remote tip** (th
 ```yaml
 worktree_sync: true    # Default — branch from the fetched remote tip
 # worktree_sync: false # Branch from local HEAD (offline / pinned base)
+```
+
+Hermes refuses to create a new worktree when the disk is nearly full: the disk holding `.worktrees/` must keep `worktree_min_free_gb` free plus twice the size of the checkout (agents that create worktrees in a loop are a common way to fill a disk). The refusal says how much is free and how to get past it: free space with `hermes worktree prune --emergency`, lower or turn off the margin, or go ahead once (see [Git Worktrees](./git-worktrees.md#when-the-disk-is-nearly-full)).
+
+```yaml
+worktree_min_free_gb: 2   # Default; 0 turns the check off
 ```
 
 You can also list gitignored files to copy into worktrees via `.worktreeinclude` in your repo root:

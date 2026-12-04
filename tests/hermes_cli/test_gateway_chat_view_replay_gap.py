@@ -86,6 +86,31 @@ async def test_adopted_approval_ends_the_oneshot_only_while_the_snapshot_lists_i
 
 
 @pytest.mark.asyncio
+async def test_a_reply_recovered_from_its_receipt_keeps_its_unsaved_note(capsys):
+    """The finalizer stamps ``unsaved`` + ``warning`` on a reply the store did not take; a completion
+    lost in the gap and rebuilt from the receipt must say so exactly like the live frame."""
+    from storage_user_copy import unsaved_exit_notice, unsaved_reply_notice
+
+    async def answer(method, params):
+        if method == "prompt.submit":
+            return {"admission_id": "a", "status": "queued"}
+        if method == "session.resume":
+            return {"pending": [], "prompts": []}
+        return {"admission_id": "a", "status": "terminal", "outcome": "completed",
+                "result": {"final_response": "DONE", "completed": True, "unsaved": "disk",
+                           "warning": unsaved_reply_notice("disk")}}
+
+    async def oneshot(view):
+        view.resume_footer = True
+        return await view.run("q", oneshot=True)
+
+    _view, code = await gapped(answer, oneshot)
+    out = capsys.readouterr()
+    assert code == 0 and unsaved_exit_notice("disk") in out.out and "--resume" not in out.out
+    assert unsaved_reply_notice("disk") in out.err
+
+
+@pytest.mark.asyncio
 async def test_unknown_row_settles_the_interactive_turn(capsys):
     async def answer(method, params):
         if method == "prompt.submit":

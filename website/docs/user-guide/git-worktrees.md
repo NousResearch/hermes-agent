@@ -53,7 +53,8 @@ into it — no restart needed. Omit the name to get a random `hermes-<id>`
 tree. `/worktree` alone shows the active tree; `/worktree list` lists all of
 them. On exit a clean, pushed tree is removed; a tree with uncommitted changes
 or unpushed commits triggers the same keep / archive / remove question as
-`hermes -w`.
+`hermes -w`. On a nearly full disk it refuses instead (see
+[When the disk is nearly full](#when-the-disk-is-nearly-full)); `/worktree new --anyway [name]` creates the tree regardless.
 
 ### Manually with git
 
@@ -182,6 +183,31 @@ hermes -w -z "Fix issue #123"
 
 For parallel agents, open multiple terminals and run `hermes -w` in each — every invocation gets its own worktree and branch automatically.
 
+### When the disk is nearly full
+
+Hermes does not create a new worktree when the disk holding `.worktrees/` would be left with less
+than `worktree_min_free_gb` (default 2 GB) free plus twice the checkout's size. It says how much is
+free and what a new tree needs, then lists the ways past it. Measuring downloads nothing: in a
+partial clone (`--filter=blob:none`) a file whose contents were never fetched is counted at the
+average size of the files that were. Below `worktree_min_free_gb` alone it refuses without
+measuring.
+
+- `hermes -w` and `hermes --tui -w` on a terminal ask what to do: **[1] Free space now** runs
+  `hermes worktree prune --emergency` (below) and measures again, **[2] Create the worktree anyway**
+  (this time only), **[3] Cancel** (also Enter, Ctrl-C and end of input). Without a terminal the
+  launch prints the refusal and exits with status 1.
+- A resume that recreates a `-w` tree a quit removed (`hermes --resume`, `-c`) goes through the
+  same check and the same choice on a terminal; without one it prints the refusal and the `git
+  worktree add` command that recreates the tree by hand, and the session resumes without it.
+- The check measures the branch the new tree checks out (an existing branch, or the base a new
+  branch starts from), not the current one.
+- `/worktree new` inside a session prints the refusal; `/worktree new --anyway [name]` creates the
+  tree regardless.
+- A subagent asked for its own worktree runs in the parent's directory instead, and a warning is
+  logged.
+
+`hermes config set worktree_min_free_gb 0` turns the check off; a smaller number lowers the margin.
+
 ### Leaving a session with unfinished work
 
 When an interactive `hermes -w` session (classic CLI or `--tui`) exits and its
@@ -220,7 +246,9 @@ repositories' `.worktrees/`:
 
 **Ignored files.** Ignored files (`.env` copies, caches, build and test output)
 are not archived and are deleted with the tree. A nested git repository inside
-an ignored folder is the one exception: it keeps the tree.
+an ignored folder is the one exception: it keeps the tree, also inside `node_modules` or
+`.venv` (`pip install -e git+...` clones into `.venv/src/<pkg>`). A folder too big to search
+fully (over 200,000 entries) or one that cannot be read keeps the tree too.
 
 The same checks run on clean merged trees, and every dirty check counts files
 that `status.showUntrackedFiles=no` would hide and skip-worktree /
@@ -270,6 +298,35 @@ evicts idle trees past their tier.
 Subagent worktrees (`delegation.worktree_isolation: true`) follow the same
 rule when the child finishes: a clean tree is removed, and a tree with commits
 or edits is archived and removed with its branch kept for the parent to merge.
+
+### Emergency reclaim on a full disk
+
+Every worktree carries its own `node_modules`, `.venv` and caches, so worktrees are usually
+where the space went. Archiving a tree needs free space, which a full disk does not have, so
+the emergency mode starts with what can simply be deleted:
+
+```bash
+hermes worktree prune --emergency --dry-run   # what would go, with sizes; changes nothing
+hermes worktree prune --emergency
+```
+
+1. In every repository Hermes has made a worktree in (not only the one you are standing in),
+   it deletes the git-ignored dependency directories of each idle tree: `node_modules`,
+   `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`,
+   `.next`, `.turbo`, `.cache` and `.gradle`. A reinstall or the next run rebuilds them.
+   One that holds a git repository (an editable install's clone, say) is kept and listed,
+   as is one that cannot be searched fully.
+   Tracked files, untracked files and every other ignored file are left alone, so no work
+   is touched, whatever the tree's age.
+2. With that space back, it runs the regular tree prune described above, as `--trees-only`:
+   trees are removed exactly as in a regular prune (a merged tree's branch goes with it);
+   only the separate sweep of merged local branches is skipped. There is no `--json` output.
+
+Trees in use are skipped: one whose session is still running, one a live process is working
+in (including the shell you run the command from), one a resumable subagent owns, and Kanban
+`t_<hex>` trees. A dependency directory that is a symlink into the main checkout is never
+followed. When the disk is completely full, Hermes first deletes its
+[emergency disk reserve](./configuration.md#emergency-disk-reserve) so this command has room to run.
 
 ## Putting It All Together
 

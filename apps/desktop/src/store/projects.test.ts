@@ -9,6 +9,7 @@ import { $currentCwd, $selectedStoredSessionId, $sessions, applyConfiguredDefaul
 import { deferred } from '@/test/deferred'
 import type { ProjectInfo } from '@/types/hermes'
 
+import { $confirmRequest, runConfirm, settleConfirm } from './confirm'
 import { $projectScope, ALL_PROJECTS, exitProjectScope } from './project-scope'
 import {
   $activeProjectId,
@@ -417,6 +418,38 @@ describe('startWorkInRepo remote capability gate (#81724)', () => {
     } as never)
 
     await expect(startWorkInRepo('/srv/repo', { branch: 'x' })).rejects.toThrow('not a commit')
+  })
+})
+
+describe('startWorkInRepo on a nearly full disk', () => {
+  it('asks the same question for the Electron and REST refusals and "Create anyway" retries with ignoreDiskSpace', async () => {
+    const detail = { code: 'worktree_low_disk', path: '/srv/repo', free_bytes: 1024 ** 3, need_bytes: 3 * 1024 ** 3 }
+
+    const refusals = [
+      `Error invoking remote method 'hermes:git:worktreeAdd': Error: worktree_low_disk: ${JSON.stringify(detail)}`,
+      `Error invoking remote method 'hermes:api': Error: 507: ${JSON.stringify({ detail: { ...detail, message: 'low' } })}`
+    ]
+
+    for (const refusal of refusals) {
+      const worktreeAdd = vi.fn(async (_repo: string, options?: { ignoreDiskSpace?: boolean }) => {
+        if (!options?.ignoreDiskSpace) {
+          throw new Error(refusal)
+        }
+
+        return { branch: 'x', path: '/srv/repo/.worktrees/x', repoRoot: '/srv/repo' }
+      })
+
+      desktopGit.mockReturnValue({ worktreeAdd } as never)
+      const pending = startWorkInRepo('/srv/repo', { branch: 'x', name: 'x' })
+      await waitFor(() => expect($confirmRequest.get()?.title).toBe('sidebar.projects.lowDiskTitle'))
+      const request = $confirmRequest.get()!
+      expect(request.details?.map(row => row.value)).toEqual(['1.0 GB', '3.0 GB', '/srv/repo'])
+      await runConfirm(request)
+      settleConfirm(true, request)
+
+      await expect(pending).resolves.toEqual({ branch: 'x', path: '/srv/repo/.worktrees/x' })
+      expect(worktreeAdd).toHaveBeenLastCalledWith('/srv/repo', { branch: 'x', ignoreDiskSpace: true, name: 'x' })
+    }
   })
 })
 

@@ -25,6 +25,7 @@ TOP_LEVEL_NEUTRAL = (
     "sqlite_support",
     "storage_errors",
     "storage_limits",
+    "storage_space",
     "storage_user_copy",
 )
 

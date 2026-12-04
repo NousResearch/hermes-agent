@@ -1,11 +1,12 @@
 """``hermes worktree`` — audit (``list [--json] [--older-than DAYS]``), reclaim
-(``prune [--dry-run] [--json] [--older-than DAYS] [--trees-only | --branches-only]``) and
-``restore <name> [--path DIR]`` accumulated git worktrees/branches. ``--json`` output is the only
-thing written to stdout in that mode so scripts can consume it."""
+(``prune [--dry-run] [--json] [--older-than DAYS] [--trees-only | --branches-only | --emergency]``)
+and ``restore <name> [--path DIR]`` accumulated git worktrees/branches. ``--json`` output is the
+only thing written to stdout in that mode so scripts can consume it."""
 
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict
 from typing import Optional
 
@@ -178,6 +179,31 @@ def _restore(_worktree_gc, repo_root: str, args) -> int:
     return 0
 
 
+def _emergency(worktree_gc, repo_root: Optional[str], args) -> int:
+    """``prune --emergency``: in every repo Hermes made worktrees in, first delete what needs no free
+    space to delete (reinstallable dependency directories of idle trees), then run the regular tree
+    reclaim, whose archives now have room to be written."""
+    from hermes_cli.worktree_registry import registered_repos
+    if getattr(args, "branches_only", False):
+        print("--branches-only leaves worktrees alone and --emergency removes them; nothing was done. "
+              "Run `hermes worktree prune --emergency` or `hermes worktree prune --branches-only`.")
+        return 1
+    repos = list(dict.fromkeys(os.path.realpath(r) for r in [repo_root, *registered_repos()] if r))
+    if not repos:
+        print("No git repository here and none with Hermes worktrees on record (or pass --repo <path>).")
+        return 1
+    # Trees only: the merged-branch sweep frees nothing worth the risk. Plain text: a person's last resort.
+    args.trees_only, args.branches_only, args.json = True, False, False
+    for repo in repos:
+        print(f"{repo}: reinstallable dependency folders of idle worktrees")
+        deleted = worktree_gc.reclaim_dependencies(repo, dry_run=bool(getattr(args, "dry_run", False)))
+        print("\n".join(f"  {line}" for line in deleted or ["nothing to delete"]))
+    for repo in repos:
+        print(f"\n{repo}: idle worktrees")
+        _prune(worktree_gc, repo, args)
+    return 0
+
+
 _ACTIONS = {"list": _list, "prune": _prune, "restore": _restore}
 
 
@@ -187,6 +213,8 @@ def cmd_worktree(args) -> int:
     if not repo_root:
         import cli as _cli
         repo_root = _cli._git_repo_root()
+    if getattr(args, "emergency", False):
+        return _emergency(worktree_gc, repo_root, args)
     if not repo_root:
         print("Not inside a git repository (or pass --repo <path>).")
         return 1

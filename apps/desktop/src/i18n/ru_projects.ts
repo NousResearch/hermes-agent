@@ -55,6 +55,14 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'Не удалось создать worktree',
   worktreeStaleBackend:
     'Обновите бэкенд Hermes, чтобы создавать worktrees по этому удалённому соединению — он старше git worktree API.',
+  lowDiskTitle: 'Недостаточно места на диске для нового worktree',
+  lowDiskBody: (free, need) =>
+    `Новому worktree нужно ${need} свободного места на этом диске, а осталось только ${free}. Освободите место командой \`hermes worktree prune --emergency\` или задайте \`worktree_min_free_gb: 0\` в config.yaml, чтобы отключить эту проверку.`,
+  lowDiskFree: 'Свободно',
+  lowDiskNeeded: 'Нужно',
+  lowDiskRepo: 'Репозиторий',
+  lowDiskCreateAnyway: 'Всё равно создать',
+  lowDiskCreating: 'Создание…',
   worktreeProjectLabel: 'Проект',
   worktreeProjectPlaceholder: 'Поиск проектов…',
   worktreeProjectNone: 'Нет проектов с папкой',

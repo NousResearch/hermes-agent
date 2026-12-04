@@ -1,5 +1,6 @@
-"""Gateway housekeeping chores that keep the data disk healthy: stale media-cache cleanup and the
-home-channel prompt for the low-disk auto-prune decision (see ``hermes_cli/prune_advisor.py``).
+"""Gateway housekeeping chores that keep the data disk healthy: stale media-cache cleanup, the
+emergency disk reserve, and the home-channel prompt for the low-disk auto-prune decision (see
+``hermes_cli/prune_advisor.py``).
 
 A headless gateway on a small VPS is where a disk fills up, and its owner may never open the CLI,
 so the question goes to each served profile's home channel; Desktop and Ink TUI viewers of local
@@ -40,6 +41,23 @@ def housekeeping_media_caches() -> None:
             if removed:
                 logger.info("%s cache cleanup: removed %d stale file(s)", name, removed)
         _housekeeping_chore(f"{cache_name} cache cleanup", _one)
+
+
+def tend_reserve() -> None:
+    """Every tick: keep the emergency disk reserve (``storage_space``) at its configured size, or, on a
+    disk that has filled, give it back so a gateway whose writes already fail has room to log why."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.resource_limits import configured_disk_reserve_mb
+    from storage_space import ensure_reserve, release_reserve_if_full
+    from storage_user_copy import reserve_release_notice
+
+    if release_reserve_if_full():
+        logger.warning("%s", reserve_release_notice())
+        return
+    try:
+        ensure_reserve(configured_disk_reserve_mb())
+    except ConfigBackendUnavailable:  # a SystemExit, which would end the housekeeping loop: keep the reserve as it is
+        logger.debug("Disk reserve: config backend unavailable")
 
 
 def maybe_post_auto_prune_prompt(runner, loop) -> None:

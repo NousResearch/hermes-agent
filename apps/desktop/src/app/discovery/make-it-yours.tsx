@@ -28,7 +28,7 @@ const MODES = ['light', 'dark'] as const
  * spacing, and the artworks (including a plain no-background option). Shared across first-time
  * onboarding, returning-user splash, and Settings › Appearance.
  */
-export function MakeItYours() {
+export function MakeItYours({ showArtwork = true }: { showArtwork?: boolean } = {}) {
   const { locale, t } = useI18n()
   const copy = useFirstTimeCopy().splash.theme
   const [spacingTitle] = appearanceAdvancedCopy(locale).density
@@ -53,10 +53,7 @@ export function MakeItYours() {
     activeArtwork && activeArtwork !== NO_ARTWORK && modeArtworks.includes(activeArtwork) ? activeArtwork : null
 
   // Stable order: "No background" always leads, followed by the mode's artworks without jumping on selection.
-  const orderedItems = useMemo<Array<Artwork | typeof NO_ARTWORK>>(
-    () => [NO_ARTWORK, ...modeArtworks],
-    [modeArtworks]
-  )
+  const orderedItems = useMemo<Array<Artwork | typeof NO_ARTWORK>>(() => [NO_ARTWORK, ...modeArtworks], [modeArtworks])
 
   const syncScrollEdges = useCallback(() => {
     const el = trackRef.current
@@ -189,7 +186,7 @@ export function MakeItYours() {
           </fieldset>
         </div>
       </div>
-      {ownsArtwork && (
+      {showArtwork && ownsArtwork && (
         <fieldset className="discovery-artworks">
           <legend className="discovery-welcome-lead-title">{copy.artwork.title}</legend>
           <div className="discovery-artworks-shell">

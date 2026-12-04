@@ -24,7 +24,8 @@ from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionSource, SessionStore
 from gateway.run_profile_home import completion_event_scope_or_refuse
-from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_target_key, _send_error, _send_failed
+from gateway.run_shutdown import _log_suppressed, _notice_target_key, _send_error, _send_failed
+from gateway.run_shutdown_home_notice import online_notice_chat_key, online_notice_sender
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
 from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
 from gateway.run_notifications_restart import GatewayRestartNoticeMixin
@@ -42,12 +43,6 @@ def _served_notice_target_key(profile: Optional[str], platform_value: str, chat_
     """
     return _notice_target_key(
         platform_value if profile is None else f"{profile}:{platform_value}", chat_id, thread_id)
-
-
-def _sender(profile: Optional[str], transport) -> Optional[str]:
-    """Whose bot a home notice leaves through, for the delivered-chat key: the process Relay is ONE
-    connector identity whichever served profile it carries; a native adapter is its profile's bot."""
-    return "relay" if transport.is_relay else profile
 
 
 def _safe_delivery_transport(platform, config, adapters, *, profile: Optional[str] = None):
@@ -563,13 +558,12 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         delivered: set[tuple[str, str, Optional[str]]] = set()
         skipped = skip_targets or set()
         message = t("gateway.startup.online")
-        targets = list(self._served_home_channel_transports())
-        # A chat already notified for ANOTHER profile is not notified again.
+        targets, primary = list(self._served_home_channel_transports()), self._primary_adapters()
+        # A chat already notified for ANOTHER profile is not notified again; a receipt names no bot.
         notified_chats = {
-            _delivery_target_key(platform.value, home.chat_id, home.thread_id, profile=_sender(profile, transport))
-            for profile, platform, _cfg, home, transport in targets
+            online_notice_chat_key(platform, home, None) for profile, platform, _cfg, home, _t in targets
             if _served_notice_target_key(profile, platform.value, home.chat_id, home.thread_id) in skipped
-        }
+        } - {None}
         for profile, platform, platform_cfg, home, transport in targets:
             if not platform_cfg.gateway_restart_notification:
                 logger.info(
@@ -580,7 +574,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             target = _served_notice_target_key(profile, platform.value, home.chat_id, home.thread_id)
             if target in skipped or target in delivered:
                 continue
-            chat = _delivery_target_key(platform.value, home.chat_id, home.thread_id, profile=_sender(profile, transport))
+            chat = online_notice_chat_key(platform, home, online_notice_sender(profile, platform, transport, primary))
             if chat in notified_chats:
                 delivered.add(target)
                 continue

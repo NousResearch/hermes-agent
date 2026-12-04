@@ -146,13 +146,16 @@ def test_standalone_launch_profile_transports_are_unchanged(shared_host):
 TG_DM = "5550001111"
 
 
-def _telegram_host(tmp_path, monkeypatch, *, root_cfg, worker_cfg):
+def _telegram_host(tmp_path, monkeypatch, *, root_cfg, worker_cfg, name="worker"):
     from cron.scheduler_provider import _profile_cron_scope
+    from hermes_cli.profiles import validate_profile_name
 
+    validate_profile_name(name)
     root = tmp_path / "custom"
-    worker = root / "profiles" / "worker"
+    worker = root / "profiles" / name
     worker.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr("gateway.run._hermes_home", root)  # the planned marker's reader
     (root / "config.yaml").write_text(yaml.safe_dump(root_cfg), encoding="utf-8")
     (worker / "config.yaml").write_text(yaml.safe_dump(worker_cfg), encoding="utf-8")
     runner = object.__new__(GatewayRunner)
@@ -161,7 +164,7 @@ def _telegram_host(tmp_path, monkeypatch, *, root_cfg, worker_cfg):
     with _profile_cron_scope(root):
         runner.config = load_gateway_config()
     with _profile_cron_scope(worker):
-        runner._profile_configs = {"worker": load_gateway_config()}
+        runner._profile_configs = {name: load_gateway_config()}
     return runner
 
 
@@ -189,12 +192,13 @@ async def test_one_shared_relay_dm_gets_one_notice_and_settles_both_profiles(tmp
 
     assert [chat for _p, chat, *_ in relay.sent] == [TG_DM]
     assert len(delivered) == 2
-    # A replay that already delivered the root's key owes the profile nothing more.
+    # A receipt proves only its own target: it never recorded WHICH bot reached this DM, so a pass
+    # that finds only the root's key still owes (and sends) the profile's notice.
     relay.sent.clear()
     root_key = next(key for key in delivered if not str(key[0]).startswith("worker:"))
     assert await runner._send_home_channel_startup_notifications(skip_targets={root_key}) == {
         key for key in delivered if key != root_key}
-    assert relay.sent == []
+    assert [chat for _p, chat, *_ in relay.sent] == [TG_DM]
 
 
 @pytest.mark.asyncio
@@ -245,3 +249,128 @@ async def test_the_native_grant_stays_target_scoped(tmp_path, monkeypatch, case)
     await runner._send_home_channel_startup_notifications()
 
     assert native.sent == []
+
+
+# --- Planned-restart marker accounting: who sent, not who was owed --------------------------------
+# Real ``write_planned_restart_marker`` + ``_replay_pending_planned_restart_notification`` (marker
+# write, partial save, read back, unlink); only the bots are fakes.
+
+def _with_relay(cfg):
+    cfg.setdefault("platforms", {})["relay"] = {"enabled": True, "extra": {"relay_url": "wss://connector.invalid/relay"}}
+    return cfg
+
+
+def _planned_marker(tmp_path, delivered=None):
+    import json
+
+    from gateway.restart_notice import write_planned_restart_marker
+
+    write_planned_restart_marker()
+    marker = tmp_path / "custom" / ".restart_pending.json"
+    assert marker.is_file()
+    if delivered is not None:  # a receipt from an earlier pass: the shape every marker has carried
+        marker.write_text(json.dumps({**json.loads(marker.read_text()), "delivered_targets": delivered}))
+    return marker
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["relay", "worker"])
+async def test_a_profiles_own_bot_is_never_the_shared_relay(tmp_path, monkeypatch, name):
+    """``relay`` is a legal profile name. Its own Telegram bot and the root's process Relay reaching
+    the same DM id are two conversations whatever the profile is called: each sends once."""
+    monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
+    runner = _telegram_host(tmp_path, monkeypatch, name=name, root_cfg=_with_relay(_tg_home(enabled=True)),
+                            worker_cfg=_tg_home(enabled=True, token="12345:synthetic"))
+    assert Platform.TELEGRAM in runner._profile_configs[name].get_connected_platforms()
+    relay, own = _TelegramRelay(), _Native()
+    runner.adapters, runner._profile_adapters = {Platform.RELAY: relay}, {name: {Platform.TELEGRAM: own}}
+    marker = _planned_marker(tmp_path)
+
+    await runner._replay_pending_planned_restart_notification()
+
+    assert ([chat for _p, chat, *_ in relay.sent], own.sent, marker.exists()) == ([TG_DM], [TG_DM], False)
+
+
+@pytest.mark.asyncio
+async def test_a_borrowed_primary_bot_sends_once_and_settles_both_profiles(tmp_path, monkeypatch):
+    """Root's home and the exactly routed served home are the same DM on the primary's one native bot:
+    one conversation, so one send, and the real marker is discharged for both owed keys."""
+    monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
+    root_cfg = {**_tg_home(enabled=True, token="54321:synthetic"), **_routed()}
+    runner = _telegram_host(tmp_path, monkeypatch, root_cfg=root_cfg, worker_cfg=_tg_home(enabled=True))
+    native = _Native()
+    runner.adapters, runner._profile_adapters = {Platform.TELEGRAM: native}, {"worker": {}}
+    marker = _planned_marker(tmp_path)
+
+    await runner._replay_pending_planned_restart_notification()
+
+    assert (native.sent, marker.exists()) == ([TG_DM], False)
+
+
+class _FlakyRelay(_TelegramRelay):
+    ready = False
+
+    async def send_for_platform(self, *args, **kw):
+        if not self.ready:
+            return SimpleNamespace(success=False, error="not ready", message_id=None)
+        return await super().send_for_platform(*args, **kw)
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_never_credits_the_sender_that_is_up_now(tmp_path, monkeypatch):
+    """First pass: root's native DM notice lands, the served profile's Relay notice is refused. The
+    receipt says root's target was reached, not by which bot; with the native bot gone and the Relay
+    ready, the replay still owes the profile its notice and sends it."""
+    import json
+
+    monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
+    runner = _telegram_host(tmp_path, monkeypatch, root_cfg=_with_relay(_tg_home(enabled=True, token="54321:synthetic")),
+                            worker_cfg=_tg_home(enabled=True))
+    native, relay = _Native(), _FlakyRelay()
+    runner.adapters, runner._profile_adapters = {Platform.RELAY: relay, Platform.TELEGRAM: native}, {"worker": {}}
+    marker = _planned_marker(tmp_path)
+
+    await runner._replay_pending_planned_restart_notification()
+    assert json.loads(marker.read_text())["delivered_targets"] == [["telegram", TG_DM, None]]
+    assert (native.sent, relay.sent) == ([TG_DM], [])
+
+    del runner.adapters[Platform.TELEGRAM]
+    relay.ready = True
+    await runner._replay_pending_planned_restart_notification()
+
+    assert ([chat for _p, chat, *_ in relay.sent], native.sent, marker.exists()) == ([TG_DM], [TG_DM], False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("receipt, sends", [
+    ([["telegram", TG_DM, None]], 1),                               # covers the root's own target only
+    ([["telegram", TG_DM, None], ["worker:telegram", TG_DM, None]], 0),
+], ids=["root-only", "both"])
+async def test_a_legacy_receipt_covers_exactly_its_own_target(tmp_path, monkeypatch, receipt, sends):
+    monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
+    runner = _telegram_host(tmp_path, monkeypatch, root_cfg=_with_relay(_tg_home(enabled=True)),
+                            worker_cfg=_tg_home(enabled=True))
+    relay = _TelegramRelay()
+    runner.adapters, runner._profile_adapters = {Platform.RELAY: relay}, {"worker": {}}
+    marker = _planned_marker(tmp_path, delivered=receipt)
+
+    await runner._replay_pending_planned_restart_notification()
+
+    assert (len(relay.sent), marker.exists()) == (sends, False)
+
+
+@pytest.mark.asyncio
+async def test_a_shared_group_receipt_still_covers_every_profile(tmp_path, monkeypatch):
+    """Preservation: a group chat is one destination whatever bot reaches it, so a receipt for the
+    root's group home settles the served profile's identical group home without a second post."""
+    group = "-1005550001111"
+    monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
+    runner = _telegram_host(tmp_path, monkeypatch, root_cfg=_with_relay(_tg_home(group, enabled=True)),
+                            worker_cfg=_tg_home(group, enabled=True))
+    relay = _TelegramRelay()
+    runner.adapters, runner._profile_adapters = {Platform.RELAY: relay}, {"worker": {}}
+    marker = _planned_marker(tmp_path, delivered=[["telegram", group, None]])
+
+    await runner._replay_pending_planned_restart_notification()
+
+    assert (relay.sent, marker.exists()) == ([], False)

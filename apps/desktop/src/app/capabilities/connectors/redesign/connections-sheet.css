@@ -123,6 +123,12 @@
   cursor: pointer;
 }
 
+:root[data-shell='portal'] .conn-sheet-close {
+  transition:
+    background-color var(--portal-motion-tab),
+    color var(--portal-motion-tab);
+}
+
 :root[data-shell='portal'] .conn-sheet-close:hover,
 :root[data-shell='portal'] .conn-sheet-menu:hover,
 :root[data-shell='portal'] .conn-tools-menu:hover {

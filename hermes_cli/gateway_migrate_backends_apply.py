@@ -668,8 +668,11 @@ def _put_back_checked(home: Path, m: dict, key: str, name: str) -> None:
     if now != "unreadable" and now == _backup_digest(m, key):
         return  # already as before the migration (an earlier, interrupted rollback put it back)
     recorded = m.get("files_after_apply")
-    if isinstance(recorded, dict) and recorded.get(name, False) == _backup_digest(m, key):
-        return  # the migration never wrote it (its record still holds the backup's digest): nothing to undo
+    if isinstance(recorded, dict) and recorded.get(name, False) == _backup_digest(m, key) and \
+            now not in _accepted_digests(m, name) - {recorded.get(name)}:
+        # The migration never changed it (its record still holds the backup's digest), and neither did the
+        # gateway it started: nothing to undo.
+        return
     if isinstance(recorded, dict) and recorded.get(name) == "writing":
         raise StepFailed(f"the migration stopped while writing {target}, so it may hold the migration's changes; "
                          f"it was not written back")

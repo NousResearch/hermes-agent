@@ -36,7 +36,7 @@ from hermes_cli.gateway_migrate import set_multiplex_flag
 from hermes_cli.gateway_migrate_backends_plan import (
     _LEGACY_ENV_DROPIN, _SECRET_KEY, APPLY_STEPS, EXIT_BLOCKED, EXIT_OK, EXIT_UNSUPPORTED, EXIT_USAGE, BackendPlan,
     _forceable, build_plan, format_address, format_plan, is_system_launchd, manual_steps, parse_address,
-    idle_gateway, provider_names,
+    idle_gateway, provider_names, running_on,
 )
 from hermes_cli.gateway_migrate_backends_detach import (
     clear_refusal, detach, read_refusal, record_refusal, refusal_status,
@@ -493,7 +493,7 @@ def _late_activity(host, rec: dict, seen: Optional[dict] = None) -> Optional[str
 
 
 def _chats_started(stray: dict) -> str:
-    return "A chat whose state cannot be read started" if stray["chats"] is None else f"{stray['chats']} chat(s) started"
+    return "A chat whose state cannot be read started" if stray["chats"] is None else f"{running_on(stray)} started"
 
 
 def _stop_stray_gateway(run: Run, *, consent: bool) -> None:

@@ -22,6 +22,9 @@ from tempfile import TemporaryDirectory
 from typing import Optional, Dict, Any
 
 from utils import is_truthy_value
+import pm.extras as _pm_extras
+import pm.install as _pm_install
+import tools.tool_backend_helpers as _tool_backend_helpers
 from speech.transcription.settings import (
     BUILTIN_STT_PROVIDERS, CLOUD_STT_PROVIDERS, DEFAULT_ELEVENLABS_STT_MODEL,
     DEFAULT_GROQ_STT_MODEL, DEFAULT_LOCAL_MODEL, DEFAULT_MISTRAL_STT_MODEL, DEFAULT_PROVIDER,
@@ -246,27 +249,41 @@ def _resolve_explicit_provider(provider: str) -> str:
     return "none"
 
 
+def _explicit_stt_provider(stt_config: dict) -> Optional[str]:
+    """Configured explicit ``stt.provider`` (normalized), or None when auto-detecting."""
+    if "provider" not in stt_config:
+        return None
+    provider = stt_config.get("provider", DEFAULT_PROVIDER)
+    # The managed "Nous Subscription" selection is the OpenAI backend routed via the managed gateway.
+    if isinstance(provider, str) and provider.strip().lower() == "nous":
+        provider = "openai"
+    if provider == "local" and _tool_backend_helpers.read_selection("stt") is None:
+        # Legacy DEFAULT_CONFIG seeded ``stt.provider: local`` on every install, so only a
+        # raw config.yaml selection counts as explicit; otherwise autodetect (local-first anyway).
+        return None
+    return provider
+
+
+def _local_stt_installable() -> bool:
+    """Passive probe: True when ``stt-whisper`` is supported on this target and lazy installs are allowed."""
+    return bool(_pm_extras.extra_supported("stt-whisper") and _pm_install.lazy_installs_allowed())
+
+
+def _can_lazy_install_local_stt(stt_config: dict) -> bool:
+    """Passive probe: True when an unresolved STT config should lazy-install local Whisper on first use."""
+    if not is_stt_enabled(stt_config):
+        return False
+    return _explicit_stt_provider(stt_config) in (None, "local") and _local_stt_installable()
+
+
 def _get_provider(stt_config: dict) -> str:
     """Which STT provider to use: an explicit ``stt.provider`` is honoured (no silent cloud
     fallback); otherwise auto-detect local > groq > openai > mistral > xai > elevenlabs > deepinfra."""
     if not is_stt_enabled(stt_config):
         return "none"
-    explicit = "provider" in stt_config
-    provider = stt_config.get("provider", DEFAULT_PROVIDER)
-    # The managed "Nous Subscription" selection is the OpenAI backend routed via the managed gateway.
-    if isinstance(provider, str) and provider.strip().lower() == "nous":
-        provider = "openai"
-    if explicit and provider == "local":
-        # Legacy DEFAULT_CONFIG seeded ``stt.provider: local`` on every install, so only a
-        # raw config.yaml selection counts as explicit; otherwise autodetect (local-first anyway).
-        try:
-            from tools.tool_backend_helpers import read_selection
-            if read_selection("stt") is None:
-                explicit = False
-        except Exception:  # pragma: no cover — helpers are in-repo
-            pass
-    if explicit:
-        return _resolve_explicit_provider(provider)
+    explicit_provider = _explicit_stt_provider(stt_config)
+    if explicit_provider is not None:
+        return _resolve_explicit_provider(explicit_provider)
     backend = _detect_local_backend()
     if backend:
         return backend
@@ -370,7 +387,9 @@ def _transcribe_local(
 ) -> dict[str, Any]:
     """Transcribe using faster-whisper (local, free)."""
     if not _HAS_FASTER_WHISPER and not _try_lazy_install_stt():
-        return _error_result("faster-whisper not installed")
+        return _error_result(
+            "faster-whisper not installed — run 'hermes tools' and select Local Whisper "
+            "under Speech-to-Text, or configure a cloud STT provider.")
     try:
         stt_config = _load_stt_config()
         local_cfg = stt_config.get("local") or {}
@@ -444,6 +463,8 @@ def _transcribe_prepared_audio(
     if not is_stt_enabled(stt_config):
         return _error_result("STT is disabled in config.yaml (stt.enabled: false).")
     provider = _get_provider(stt_config)
+    if provider == "none" and _can_lazy_install_local_stt(stt_config):
+        provider = "local"
     remote = not _is_local_stt_provider(provider)
     with ExitStack() as cleanup:
         # Never overwrite a neighboring WAV or leave converted voice notes behind.

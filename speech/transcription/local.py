@@ -102,6 +102,8 @@ def _try_lazy_install_stt() -> bool:
         import pm
         pm.ensure_import("stt-whisper")
         if _ilu.find_spec("faster_whisper"):
+            import speech.transcription.transcriber as _transcriber
+            _transcriber._HAS_FASTER_WHISPER = True
             return True
         logger.warning("faster-whisper was installed but importlib still cannot find it (may require Python restart)")
     except Exception as exc:

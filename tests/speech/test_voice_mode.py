@@ -315,6 +315,35 @@ class TestCheckVoiceRequirements:
         assert result["available"] is True
         assert result["stt_available"] is True
 
+    def test_lazy_installable_local_stt_counts_as_ready_passively(self, monkeypatch):
+        import importlib
+        import pm
+
+        ensured: list[str] = []
+        monkeypatch.setattr(pm, "ensure_import", lambda extra: ensured.append(extra))
+        monkeypatch.setattr("speech.voice.mode._audio_available", lambda: True)
+        monkeypatch.setattr("speech.voice.mode.detect_audio_environment",
+                            lambda: {"available": True, "warnings": []})
+        monkeypatch.setattr("speech.transcription.transcriber._load_stt_config", dict)
+        monkeypatch.setattr("speech.transcription.transcriber._get_provider", lambda _cfg: "none")
+        monkeypatch.setattr(importlib.import_module("pm.extras"), "extra_supported", lambda extra, **_kw: extra == "stt-whisper")
+        pm_install = importlib.import_module("pm.install")
+
+        from speech.voice.mode import check_voice_requirements
+
+        monkeypatch.setattr(pm_install, "lazy_installs_allowed", lambda: True)
+        ready = check_voice_requirements()
+        assert ready["stt_available"] is True
+        assert ready["available"] is True
+        assert ensured == []
+
+        monkeypatch.setattr(pm_install, "lazy_installs_allowed", lambda: False)
+        blocked = check_voice_requirements()
+        assert blocked["stt_available"] is False
+        assert blocked["available"] is False
+        assert ensured == []
+
+
 # ============================================================================
 # AudioRecorder
 # ============================================================================

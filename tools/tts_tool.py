@@ -59,7 +59,9 @@ from speech.synthesis.openai_compatible import _generate_deepinfra_tts, _generat
 _SDK_ON_DEMAND: dict[str, tuple[str, Optional[str]]] = {
     "edge": ("edge-tts", None),
     "elevenlabs": ("tts-premium", "ELEVENLABS_API_KEY"),
-    "mistral": ("mistral", "MISTRAL_API_KEY")}
+    "mistral": ("mistral", "MISTRAL_API_KEY"),
+    "kittentts": ("kittentts", None),
+    "piper": ("piper", None)}
 
 # --- Lazy SDK importers -- providers import only when used (headless boxes lack PortAudio etc.) ---
 def _sdk_importer(module: str, attr: Optional[str] = None, feature: Optional[str] = None) -> Callable[[], Any]:
@@ -84,8 +86,8 @@ _import_elevenlabs = _sdk_importer("elevenlabs.client", "ElevenLabs", feature=_S
 _import_openai_client = _sdk_importer("openai", "OpenAI")
 _import_mistral_client = _sdk_importer("mistralai.client", "Mistral", feature=_SDK_ON_DEMAND["mistral"][0])
 _import_sounddevice = _sdk_importer("sounddevice")
-_import_kittentts = _sdk_importer("kittentts", "KittenTTS")
-_import_piper = _sdk_importer("piper", "PiperVoice")  # piper-tts wheels embed espeak-ng
+_import_kittentts = _sdk_importer("kittentts", "KittenTTS", feature=_SDK_ON_DEMAND["kittentts"][0])
+_import_piper = _sdk_importer("piper", "PiperVoice", feature=_SDK_ON_DEMAND["piper"][0])  # piper-tts wheels embed espeak-ng
 
 
 def _importable(importer: Callable[[], Any]) -> bool:

@@ -47,6 +47,8 @@ def warm_stt_provider(
     if stt_config is None:
         stt_config = transcription_tools._load_stt_config()
     name = (provider or transcription_tools._get_provider(stt_config) or "").lower().strip()
+    if not provider and name == "none" and transcription_tools._can_lazy_install_local_stt(stt_config):
+        name = "local"
     result: dict[str, Any] = {"provider": name, "warmed": False, "action": "noop"}
     if name not in {"local", "local_command"}:
         return result

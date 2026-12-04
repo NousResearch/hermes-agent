@@ -312,6 +312,32 @@ def test_tts_ready_is_a_probe_never_an_installer(monkeypatch):
     assert ww._tts_ready() is True
 
 
+def test_stt_and_piper_tts_ready_passively_when_lazy_installable(monkeypatch):
+    from tools import tts_tool
+    from speech.transcription import transcriber
+
+    ensured: list[str] = []
+    monkeypatch.setattr(pm, "ensure_import", lambda extra: ensured.append(extra))
+    monkeypatch.setattr(importlib.import_module("pm.extras"), "extra_supported", lambda *_a, **_kw: True)
+
+    monkeypatch.setattr(transcriber, "_load_stt_config", dict)
+    monkeypatch.setattr(transcriber, "_get_provider", lambda _cfg: "none")
+    monkeypatch.setattr(pm_ensure, "lazy_installs_allowed", lambda: True)
+    assert ww._stt_ready() is True
+    monkeypatch.setattr(pm_ensure, "lazy_installs_allowed", lambda: False)
+    assert ww._stt_ready() is False
+
+    monkeypatch.setattr(tts_tool, "_load_tts_config", lambda: {"provider": "piper"})
+    monkeypatch.setattr(tts_tool, "_resolve_command_provider_config", lambda *_a, **_kw: None)
+    monkeypatch.setattr(tts_tool, "_check_piper_available", lambda: False)
+    monkeypatch.setattr(pm_ensure, "lazy_installs_allowed", lambda: True)
+    assert ww._tts_ready() is True
+    monkeypatch.setattr(pm_ensure, "lazy_installs_allowed", lambda: False)
+    assert ww._tts_ready() is False
+    assert ensured == []
+
+
+
 def test_requirements_fresh_install_lazy_allowed(monkeypatch):
     """Deps missing + lazy installs allowed → available, so /wake on can
     reach the engine constructor's ``pm.ensure_import()`` call.

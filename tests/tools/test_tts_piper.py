@@ -203,6 +203,52 @@ class TestTextToSpeechToolWithPiper:
         assert data["success"] is False
         assert "piper-tts" in data["error"]
 
+    def test_first_use_triggers_lazy_install_of_piper_extra(self, tmp_path, monkeypatch):
+        import importlib
+        import pm
+
+        model = tmp_path / f"{DEFAULT_PIPER_VOICE}.onnx"
+        model.write_bytes(b"model")
+        (tmp_path / f"{DEFAULT_PIPER_VOICE}.onnx.json").write_text("{}")
+
+        for name in list(sys.modules):
+            if name == "piper" or name.startswith("piper."):
+                monkeypatch.delitem(sys.modules, name)
+
+        pkg_root = tmp_path / "lazy_site"
+        ensured: list[str] = []
+
+        def fake_ensure(extra: str):
+            ensured.append(extra)
+            pkg = pkg_root / "piper"
+            pkg.mkdir(parents=True, exist_ok=True)
+            (pkg / "__init__.py").write_text(
+                "class PiperVoice:\n"
+                "    @classmethod\n"
+                "    def load(cls, model_path, use_cuda=False):\n"
+                "        return cls()\n"
+                "    def synthesize_wav(self, text, wav_file, syn_config=None):\n"
+                "        wav_file.setnchannels(1)\n"
+                "        wav_file.setsampwidth(2)\n"
+                "        wav_file.setframerate(22050)\n"
+                "        wav_file.writeframes(b'\\x00\\x00' * 128)\n",
+                encoding="utf-8",
+            )
+            monkeypatch.syspath_prepend(str(pkg_root))
+            importlib.invalidate_caches()
+
+        monkeypatch.setattr(pm, "ensure_import", fake_ensure)
+        monkeypatch.setattr(
+            tts_tool, "_load_tts_config", lambda: {"provider": "piper", "piper": {"voice": str(model)}},
+        )
+
+        result = json.loads(text_to_speech_tool(text="hi", output_path=str(tmp_path / "lazy.wav")))
+        assert ensured and set(ensured) == {"piper"}
+        assert result["success"] is True, result
+        assert result["provider"] == "piper"
+        assert Path(result["file_path"]).exists()
+
+
 
 # ---------------------------------------------------------------------------
 # check_tts_requirements

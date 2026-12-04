@@ -1,7 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useId, useState } from 'react'
 
-import { $widthClass } from '@/app/redesign/breakpoints'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $collapsedStatusDrawers, setStatusDrawerCollapsed, statusDrawerKey } from '@/store/composer-status-drawer'
 import { $activeConnectionId } from '@/store/connections'
@@ -11,9 +10,19 @@ import { knownOwnerForSession } from '@/store/session-states'
 
 import { useComposerScope } from '../scope'
 
-export function useStatusDrawer(sessionKey: string | null) {
+interface StatusDrawerSurface {
+  /** This composer folds into the compact controls (redesigned, not the HUD, compact viewport). */
+  compact: boolean
+  /** The setup chat, which renders no drawer toggle. */
+  setupChat: boolean
+}
+
+/** The compact composer starts its drawer collapsed. Every other composer keeps its saved drawer
+ *  state, at any width: the HUD is 620px wide (compact) and, like the setup chat, renders no toggle
+ *  to reopen a collapsed drawer with. */
+export function useStatusDrawer(sessionKey: string | null, { compact, setupChat }: StatusDrawerSurface) {
+  const compactDefault = compact && !setupChat
   const scope = useComposerScope()
-  const compact = useStore($widthClass) === 'compact'
   const activeProfile = useStore($activeGatewayProfile)
   const activeConnection = useStore($activeConnectionId)
   const owner = knownOwnerForSession(sessionKey)
@@ -45,7 +54,7 @@ export function useStatusDrawer(sessionKey: string | null) {
   }
 
   const desktopCollapsed = key ? saved : draft.key === draftKey && draft.collapsed
-  const collapsed = compact ? (compactLocal.key === draftKey ? compactLocal.collapsed : true) : desktopCollapsed
+  const collapsed = compactDefault ? (compactLocal.key === draftKey ? compactLocal.collapsed : true) : desktopCollapsed
 
   // Stable ids for the two drawer regions (status stack, coding row) their toggles control.
   const statusDrawerId = useId()
@@ -56,7 +65,7 @@ export function useStatusDrawer(sessionKey: string | null) {
     collapsed,
     statusDrawerId,
     toggle: () => {
-      if (compact) {
+      if (compactDefault) {
         setCompactLocal({ key: draftKey, collapsed: !collapsed })
 
         return

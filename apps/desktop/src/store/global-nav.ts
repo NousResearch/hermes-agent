@@ -1,5 +1,6 @@
 import { atom, computed } from 'nanostores'
 
+import { $widthClass } from '@/app/redesign/breakpoints'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
 /** Global nav sidebar geometry (HADESK-265 / Figma 2660:22050). */
@@ -36,10 +37,21 @@ export const $globalNavCollapsed = persistentAtom<boolean>(
 /** Live width during a pointer drag, or null when idle. */
 export const $globalNavDragWidth = atom<null | number>(null)
 
+/** Effective collapsed state: compact viewports always collapse to the 80px rail without
+ *  mutating desktop's persisted `$globalNavCollapsed` preference. */
+export const $globalNavEffectiveCollapsed = computed(
+  [$globalNavCollapsed, $widthClass],
+  (collapsed, widthClass) => collapsed || widthClass === 'compact'
+)
+
 /** Effective painted width of the sidebar right now. */
 export const $globalNavEffectiveWidth = computed(
-  [$globalNavWidth, $globalNavCollapsed, $globalNavDragWidth],
-  (width, collapsed, dragWidth) => {
+  [$globalNavWidth, $globalNavEffectiveCollapsed, $globalNavDragWidth, $widthClass],
+  (width, collapsed, dragWidth, widthClass) => {
+    if (widthClass === 'compact') {
+      return GLOBAL_NAV_COLLAPSED_WIDTH
+    }
+
     if (dragWidth !== null) {
       return Math.round(Math.min(GLOBAL_NAV_MAX_WIDTH, Math.max(GLOBAL_NAV_COLLAPSED_WIDTH, dragWidth)))
     }

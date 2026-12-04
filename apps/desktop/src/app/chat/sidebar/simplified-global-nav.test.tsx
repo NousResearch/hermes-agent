@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { connectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
+import { NotificationBell } from '@/app/discovery/notification-tray'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
@@ -21,6 +22,7 @@ afterEach(() => {
   cleanup()
   $layoutTree.set(null)
   noteActiveTreeGroup(null)
+  $widthClass.set('wide')
   $globalNavCollapsed.set(false)
   $globalNavWidth.set(GLOBAL_NAV_DEFAULT_WIDTH)
 })
@@ -230,5 +232,71 @@ describe('the open destination folds its own panel (Figma 1054:20985 / 1054:2166
     expect(capabilities.hasAttribute('aria-expanded')).toBe(false)
     fireEvent.click(capabilities)
     expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/capabilities' }))
+  })
+})
+
+describe('compact viewport collapses global nav footer without mutating desktop preference (HADESK-366)', () => {
+  it('renders Notifications and Settings icon-only on compact and restores expanded rows on wide', () => {
+    $widthClass.set('wide')
+    $globalNavCollapsed.set(false)
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <RootTooltipProvider>
+          <SimplifiedGlobalNav footer={<NotificationBell />} onNavigate={vi.fn()} />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    )
+
+    const nav = screen.getByRole('navigation')
+    const notifications = () => nav.querySelector<HTMLButtonElement>('[data-nav-spot="notifications"]')!
+    const settings = () => nav.querySelector<HTMLButtonElement>('[data-slot="global-nav-settings"]')!
+
+    expect(nav.getAttribute('data-collapsed')).toBe('false')
+    expect(nav.style.width).toBe('200px')
+    expect(notifications().classList.contains('portal-nav-row')).toBe(true)
+    expect(settings().classList.contains('portal-nav-row')).toBe(true)
+
+    act(() => $widthClass.set('compact'))
+
+    expect(nav.getAttribute('data-collapsed')).toBe('true')
+    expect(nav.style.width).toBe('80px')
+    expect($globalNavCollapsed.get()).toBe(false)
+
+    for (const button of [notifications(), settings()]) {
+      expect(button.classList.contains('portal-chrome-button')).toBe(true)
+      expect(button.classList.contains('portal-nav-row')).toBe(false)
+      expect(button.querySelector('.portal-nav-row-label')).toBeNull()
+      expect(button.getAttribute('aria-label')).toBeTruthy()
+    }
+
+    act(() => $widthClass.set('wide'))
+
+    expect($globalNavCollapsed.get()).toBe(false)
+    expect(nav.getAttribute('data-collapsed')).toBe('false')
+    expect(nav.style.width).toBe('200px')
+    expect(notifications().classList.contains('portal-nav-row')).toBe(true)
+    expect(settings().classList.contains('portal-nav-row')).toBe(true)
+  })
+
+  it('preserves a stored desktop collapse across compact and wide transitions', () => {
+    $globalNavCollapsed.set(true)
+    $widthClass.set('compact')
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <RootTooltipProvider>
+          <SimplifiedGlobalNav footer={<NotificationBell />} onNavigate={vi.fn()} />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    )
+
+    const nav = screen.getByRole('navigation')
+    act(() => $widthClass.set('wide'))
+
+    expect($globalNavCollapsed.get()).toBe(true)
+    expect(nav.getAttribute('data-collapsed')).toBe('true')
+    expect(nav.querySelector('[data-nav-spot="notifications"]')?.classList.contains('portal-chrome-button')).toBe(true)
+    expect(nav.querySelector('[data-slot="global-nav-settings"]')?.classList.contains('portal-chrome-button')).toBe(true)
   })
 })

@@ -24,6 +24,7 @@ import { $cronJobs } from '@/store/cron'
 import {
   $globalNavCollapsed,
   $globalNavDragWidth,
+  $globalNavEffectiveCollapsed,
   $globalNavEffectiveWidth,
   $globalNavWidth,
   clampGlobalNavWidth,
@@ -286,11 +287,9 @@ function useRoutinesAlert(): string | undefined {
 function useGlobalNavResize() {
   const widthClass = useStore($widthClass)
   const compact = widthClass === 'compact'
-  const storedCollapsed = useStore($globalNavCollapsed)
-  const collapsed = compact || storedCollapsed
+  const collapsed = useStore($globalNavEffectiveCollapsed)
   const dragWidth = useStore($globalNavDragWidth)
-  const storedEffectiveWidth = useStore($globalNavEffectiveWidth)
-  const effectiveWidth = compact ? GLOBAL_NAV_COLLAPSED_WIDTH : storedEffectiveWidth
+  const effectiveWidth = useStore($globalNavEffectiveWidth)
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<{ moved: boolean; startX: number; startWidth: number } | null>(null)
   const cleanupDragRef = useRef<(() => void) | null>(null)

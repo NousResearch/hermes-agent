@@ -11,7 +11,7 @@ import { DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 import { $activeConnectionId } from '@/store/connections'
-import { $globalNavCollapsed, $globalSettingsMenuOpen } from '@/store/global-nav'
+import { $globalNavEffectiveCollapsed, $globalSettingsMenuOpen } from '@/store/global-nav'
 import { $activeGatewayProfile } from '@/store/profile'
 
 import { agentPageHref } from '../agent-settings/landing'
@@ -36,7 +36,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
   const { locale, t } = useI18n()
   const navigate = useNavigate()
   const { pathname, search } = useLocation()
-  const collapsed = useStore($globalNavCollapsed)
+  const collapsed = useStore($globalNavEffectiveCollapsed)
   const open = useStore($globalSettingsMenuOpen)
   const activeConnectionId = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)

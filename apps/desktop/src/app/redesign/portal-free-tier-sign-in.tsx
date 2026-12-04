@@ -6,9 +6,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { $freeTierSignInOpen } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
-import { $globalNavCollapsed } from '@/store/global-nav'
-
-import { $widthClass } from './breakpoints'
+import { $globalNavEffectiveCollapsed } from '@/store/global-nav'
 
 /** The redesign has no statusbar, so its rail carries the free tier's standing Sign in (the
  *  statusbar chip's job) in every interface mode. Same state, same one sign-in dialog. It sits in
@@ -16,9 +14,7 @@ import { $widthClass } from './breakpoints'
 export function PortalFreeTierSignIn() {
   const { t } = useI18n()
   const open = useStore($freeTierSignInOpen)
-  const storedCollapsed = useStore($globalNavCollapsed)
-  const compact = useStore($widthClass) === 'compact'
-  const collapsed = storedCollapsed || compact
+  const collapsed = useStore($globalNavEffectiveCollapsed)
 
   if (!open) {
     return null

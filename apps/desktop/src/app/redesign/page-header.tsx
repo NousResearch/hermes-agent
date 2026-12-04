@@ -32,11 +32,13 @@ import { cn } from '@/lib/utils'
 
 interface PageHeaderProps extends Omit<ComponentProps<'header'>, 'title'> {
   title: ReactNode
-  /** One line under the H1 (a page description, an agent's status meta). */
+  /** One line under the H1 (a page's description). */
   description?: ReactNode
+  /** The page's trail (`PageBreadcrumb`), 8px above the H1 and inside the page top band. */
+  breadcrumb?: ReactNode
   /** A tile before the titles (the agent avatar); it spans the title and description rows. */
   leading?: ReactNode
-  /** A small line above the H1 (the agent's home path). */
+  /** A small line above the H1 (a page's own eyebrow; the agent page uses its breadcrumb instead). */
   eyebrow?: ReactNode
   /** A chip beside the H1, outside the heading's name (the agent's machine). */
   badge?: ReactNode
@@ -50,6 +52,7 @@ interface PageHeaderProps extends Omit<ComponentProps<'header'>, 'title'> {
 export function PageHeader({
   actions,
   badge,
+  breadcrumb,
   className,
   description,
   eyebrow,
@@ -61,24 +64,32 @@ export function PageHeader({
   const heading = <h1>{title}</h1>
 
   return (
-    <header className={cn('portal-page-header', className)} data-tabs={tabs ? '' : undefined} {...props}>
-      <div
-        className="portal-page-header-title"
-        data-eyebrow={eyebrow ? '' : undefined}
-        data-leading={leading ? '' : undefined}
-      >
-        {leading && <div className="portal-page-header-leading">{leading}</div>}
-        {eyebrow && <div className="portal-page-header-eyebrow">{eyebrow}</div>}
-        {badge ? (
-          <div className="portal-page-header-name">
-            {heading}
-            {badge}
-          </div>
-        ) : (
-          heading
-        )}
-        {description && <div className="portal-page-header-description">{description}</div>}
-        {actions && <div className="portal-page-header-actions">{actions}</div>}
+    <header
+      className={cn('portal-page-header', className)}
+      data-breadcrumb={breadcrumb ? '' : undefined}
+      data-tabs={tabs ? '' : undefined}
+      {...props}
+    >
+      <div className="portal-page-header-block">
+        {breadcrumb}
+        <div
+          className="portal-page-header-title"
+          data-eyebrow={eyebrow ? '' : undefined}
+          data-leading={leading ? '' : undefined}
+        >
+          {leading && <div className="portal-page-header-leading">{leading}</div>}
+          {eyebrow && <div className="portal-page-header-eyebrow">{eyebrow}</div>}
+          {badge ? (
+            <div className="portal-page-header-name">
+              {heading}
+              {badge}
+            </div>
+          ) : (
+            heading
+          )}
+          {description && <div className="portal-page-header-description">{description}</div>}
+          {actions && <div className="portal-page-header-actions">{actions}</div>}
+        </div>
       </div>
       {tabs}
     </header>

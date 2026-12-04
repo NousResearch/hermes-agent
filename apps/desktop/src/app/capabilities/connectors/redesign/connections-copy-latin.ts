@@ -213,7 +213,6 @@ export const fr: ConnectionsCopy = {
   tools: {
     allAreas: 'Tous les domaines',
     areaChipLabel: 'Domaine',
-    back: 'Retour aux connexions',
     emptyBody: 'Cette appli n’a partagé aucun outil.',
     emptyTitle: 'Aucun outil pour l’instant',
     errorBody: 'La liste d’outils n’a pas pu être lue. Réessayez.',
@@ -459,7 +458,6 @@ export const de: ConnectionsCopy = {
   tools: {
     allAreas: 'Alle Bereiche',
     areaChipLabel: 'Bereich',
-    back: 'Zurück zu den Verbindungen',
     emptyBody: 'Diese App hat keine Werkzeuge freigegeben.',
     emptyTitle: 'Noch keine Werkzeuge',
     errorBody: 'Die Werkzeugliste konnte nicht gelesen werden. Versuche es erneut.',
@@ -705,7 +703,6 @@ export const es: ConnectionsCopy = {
   tools: {
     allAreas: 'Todas las áreas',
     areaChipLabel: 'Área',
-    back: 'Volver a conexiones',
     emptyBody: 'Esta app no ha compartido ninguna herramienta.',
     emptyTitle: 'Aún no hay herramientas',
     errorBody: 'No se pudo leer la lista de herramientas. Vuelve a intentarlo.',

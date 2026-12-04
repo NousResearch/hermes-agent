@@ -310,6 +310,30 @@ describe('ConnectionsView directory', () => {
     expect(screen.queryByRole('dialog', { name: 'Slack' })).toBeNull()
   })
 
+  it('reopens the app sheet from the app crumb and closes the tools page', () => {
+    renderDirectory()
+
+    fireEvent.click(within(sectionFor('Connected')).getByRole('button', { name: 'Manage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review all 4' }))
+    expect(screen.getByRole('heading', { level: 1, name: 'Slack Tools' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Slack' }))
+
+    expect(screen.getByRole('dialog', { name: 'Slack' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { level: 1, name: 'Slack Tools' })).toBeNull()
+  })
+
+  it('returns to Connections from the tools root without reopening the app drawer', () => {
+    renderDirectory()
+
+    fireEvent.click(within(sectionFor('Connected')).getByRole('button', { name: 'Manage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Review all 4' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Connections' }))
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Connected' })).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'Slack' })).toBeNull()
+  })
+
   it('filters by status and category, shows the matching count, and clears chips', async () => {
     renderDirectory()
 
@@ -587,6 +611,7 @@ function baseToolsProps(overrides: Partial<ConnectionToolsPageProps> = {}): Conn
     },
     onBack: vi.fn(),
     onDisconnect: vi.fn(),
+    onOpenApp: vi.fn(),
     onReconnect: vi.fn(),
     profile: 'default',
     ...overrides
@@ -676,12 +701,15 @@ describe('ConnectionToolsPage', () => {
     expect(screen.getByRole('switch', { name: 'Turn list_issues off' }).hasAttribute('disabled')).toBe(false)
   })
 
-  it('goes back to the app from the tools page', () => {
+  it('opens the app from the trail, and goes back to Connections from its root', () => {
     const onBack = vi.fn()
-    renderTools({ onBack })
+    const onOpenApp = vi.fn()
+    renderTools({ onBack, onOpenApp })
 
     fireEvent.click(screen.getByRole('button', { name: 'Gmail' }))
+    expect(onOpenApp).toHaveBeenCalledTimes(1)
 
+    fireEvent.click(screen.getByRole('button', { name: 'Connections' }))
     expect(onBack).toHaveBeenCalledTimes(1)
   })
 })

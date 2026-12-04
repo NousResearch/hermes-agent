@@ -806,6 +806,9 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-text-secondary` | `color-mix(in srgb, var(--ui-base) 70%, transparent)` | `color-mix(in srgb, var(--ui-base) 80%, transparent)` |  |
 | `--portal-text-tertiary` | `color-mix(in srgb, var(--ui-base) 64%, transparent)` | `color-mix(in srgb, var(--ui-base) 72%, transparent)` |  |
 | `--portal-text-quaternary` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | `color-mix(in srgb, var(--ui-base) 64%, transparent)` |  |
+| `--portal-breadcrumb-ink` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | ″ | A page's breadcrumb trail (HADESK-387): 60% ink at rest, its parent steps 90% ink and underlined under the pointer, the current page plain text at the trail's own ink. |
+| `--portal-breadcrumb-link-ink` | `color-mix(in srgb, var(--ui-base) 90%, transparent)` | ″ |  |
+| `--portal-page-description-ink` | `color-mix(in srgb, var(--ui-base) 72%, transparent)` | ″ | The one-line description under a page's H1 (HADESK-387): 72% ink, the same on every page. |
 | `--portal-text-quiet-opacity` | `0.6` | `0.64` | The floor as a layer opacity, for a live line that dims as a whole: full-ink regular text quieted by opacity, not a pale ink stacked under a fade (the working row, design review 2026-11-17). Never below 60%: a dimmer line stops being readable (LB-08). |
 | `--portal-backdrop-opacity` | `0.8` | ″ | What the rest of the first-time splash fades to while one of its rows is lit (Figma 18924:28709, 18924:28895: everything but that row dims by a fifth): one value for the card's dimmed ink and, inverted, the navigation veil laid around the place the row points at. |
 | `--portal-surface-canvas` | `var(--portal-skin-window, var(--ui-bg-chrome))` | `var(--portal-skin-window, color-mix(in srgb, var(--ui-base) 5%, var(--ui-bg-chrome)))` | Window canvas (rails, titlebar band): the skin's own canvas, else its chrome. Under the launch's artwork (portal-artwork.css) it is that artwork's ground instead. |
@@ -1012,18 +1015,20 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--page-content-max-width` | `calc(var(--portal-column-page) + 2 * var(--page-content-inset))` | ″ |  |
 | `--portal-scrollbar-size` | `0.5rem` | ″ | The app's scrollbar (styles.css draws every native scroller's at this width): what a scrolling page stage reserves on both sides and gives back from its gutters. |
 | `--portal-page-end-space` | `2rem` | ″ | The space a page scroller keeps below its last row, under its bottom fade. |
-| `--portal-page-top` | `1.125rem` | ″ | The page header (PageHeader, app/redesign/page-header.tsx), one geometry for every routed page so its H1, description and tab bar sit at the same y on all of them: the column's top (856:2827 y 18), a title block that always reserves the agent header's 68 (877:4166: 56 tile, or H1 44 + 6 + one 13px line), 24 to the tabs and from the tabs to the content (877:4166 gap 24), 32h tabs (877:4200) and the page rhythm of 32 between sections and after a heading with no tabs (1036:7405). `(max-width: 639.98px)`: `1rem`. |
+| `--portal-page-top` | `3rem` | ″ | The page header (PageHeader, app/redesign/page-header.tsx), one geometry for every routed page so its H1 sits at the same y on all of them: 48 from the top of the content area (HADESK-387), a title block that always reserves the agent header's 68 (877:4166: 56 tile, or H1 44 + 6 + one 13px line), 24 to the tabs and from the tabs to the content (877:4166 gap 24), 32h tabs (877:4200) and the page rhythm of 24 between sections and after a heading with no tabs. A detail page's breadcrumb (12/16 + 8 above the H1) sits inside that 48 band: its container starts at --portal-page-top-breadcrumb so the H1 never moves. `(max-width: 639.98px)`: `1.5rem`. |
 | `--portal-page-title-block` | `4.25rem` | ″ |  |
 | `--portal-page-header-gap` | `1.5rem` | ″ |  |
-| `--portal-page-rhythm` | `2rem` | ″ |  |
+| `--portal-page-rhythm` | `1.5rem` | ″ |  |
 | `--portal-page-tab-height` | `2rem` | ″ | `(hover: none), (pointer: coarse)` on `html[data-hermes-desktop-host='browser'][data-shell='portal']`: `var(--portal-touch-target)`. |
+| `--portal-breadcrumb-line` | `1rem` | ″ | The breadcrumb's line and the gap under it: together the band a detail page's trail takes out of the page top, so the H1 below it stays at --portal-page-top (0 on compact, where the page top is the same 24 the trail needs). |
+| `--portal-breadcrumb-gap` | `0.5rem` | ″ |  |
+| `--portal-page-top-breadcrumb` | `calc( var(--portal-page-top) - var(--portal-breadcrumb-line) - var(--portal-breadcrumb-gap) )` | ″ |  |
 | `--portal-panel-title-top` | `1.875rem` | ″ | A page's list panel (Agents, Routines) shares the chat sidebar's and the Settings column's header (Top 16292:15498, 16292:16360): its title 30px in and 30px down on a 36px line, its first control 122px under the panel's top, where New chat and the Settings rows start. |
 | `--portal-panel-title-inset` | `1.875rem` | ″ |  |
 | `--portal-panel-title-line` | `2.25rem` | ″ |  |
 | `--portal-panel-first-row` | `7.625rem` | ″ |  |
-| `--portal-settings-column` | `40rem` | ″ | Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447) and shared page cards (HADESK-379): a 640px column centred in the stage, its header 104px under the stage's top; every card bleeds 24px (16px under 640px) past the text edge with 8px block padding, and rows pad 12px top and bottom with no side padding so every page shares one text edge. `(min-width: 1440px)`: `52rem`; `(min-width: 1760px)`: `58rem`. |
-| `--portal-settings-top` | `6.5rem` | ″ | `(max-width: 1023.98px)`: `var(--portal-page-top)`. |
-| `--portal-page-eyebrow-top` | `max(var(--portal-page-top), calc(var(--portal-settings-top) - 1.25rem))` | ″ | A page whose header opens with an eyebrow line (the agent page, 18563:12658) starts that line one eyebrow (a 16px line and its 4px gap) above the Settings top, so its H1 lands where a Settings page's does; below wide it is the page top, as Settings' is. |
+| `--portal-settings-column` | `40rem` | ″ | Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447) and shared page cards (HADESK-379): a 640px column centred in the stage, its header 48px under the stage's top (HADESK-387: the same top as every page), or the page top less the breadcrumb band when a subpage shows one; every card bleeds 24px (16px under 640px) past the text edge with 8px block padding, and rows pad 12px top and bottom with no side padding so every page shares one text edge. `(min-width: 1440px)`: `52rem`; `(min-width: 1760px)`: `58rem`. |
+| `--portal-settings-top` | `3rem` | ″ | `(max-width: 1023.98px)`: `var(--portal-page-top)`. |
 | `--portal-settings-inset` | `1.5rem` | ″ | `(max-width: 639.98px)`: `1rem`. |
 | `--portal-card-pad-block` | `0.5rem` | ″ |  |
 | `--portal-settings-card-pad` | `1rem` | ″ |  |

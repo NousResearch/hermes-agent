@@ -76,19 +76,29 @@
   padding-block: var(--portal-page-top) 0;
 }
 
-/* The agent page's frame starts at its eyebrow top, as the loaded page does (agent-settings.css). */
-:where(:root[data-shell='portal']) [data-page-surface] .management-panel.page-frame-fallback.page-frame-eyebrow {
-  padding-block: var(--portal-page-eyebrow-top) 0;
+/* The agent page's frame starts where the loaded page's breadcrumb does, so the H1 lands at the
+   same y (agent-settings.css). */
+:where(:root[data-shell='portal'])
+  [data-page-surface]
+  .management-panel.page-frame-fallback.page-frame-breadcrumb {
+  padding-block: var(--portal-page-top-breadcrumb) 0;
 }
 
 /* Loading placeholders, on every redesigned surface: the token block, never the classic accent. */
 :root[data-shell='portal'] [data-slot='skeleton'],
 :where(:root[data-shell='portal']) .page-frame-skeleton-title,
 :where(:root[data-shell='portal']) .page-frame-skeleton-line,
+:where(:root[data-shell='portal']) .page-frame-skeleton-breadcrumb,
 :where(:root[data-shell='portal']) .page-frame-skeleton-eyebrow,
 :where(:root[data-shell='portal']) .page-frame-skeleton-tile {
   border-radius: var(--portal-radius-chip);
   background-color: var(--portal-surface-skeleton);
+}
+
+:where(:root[data-shell='portal']) .page-frame-skeleton-breadcrumb {
+  width: 7rem;
+  height: var(--portal-breadcrumb-line);
+  margin-bottom: var(--portal-breadcrumb-gap);
 }
 
 :where(:root[data-shell='portal']) .page-frame-skeleton-title {
@@ -152,18 +162,19 @@
 :root[data-shell='portal'] [data-page-surface] [data-slot='page-description'] {
   margin-top: 0;
   margin-bottom: var(--portal-page-rhythm);
-  color: var(--ui-text-tertiary);
+  color: var(--portal-page-description-ink);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
+  font-size: var(--portal-type-ui-size);
   font-weight: var(--portal-weight-regular);
   line-height: var(--portal-settings-section-line);
 }
 
-/* Page header description: 14 / 20px Medium (500) on every page header (HADESK-332). */
+/* Page header description: 14 / 20px Mona Sans Medium (500), 72% ink on every page header
+   (HADESK-387). */
 :root[data-shell='portal'] [data-page-surface] .portal-page-header-description {
-  color: var(--ui-text-tertiary);
+  color: var(--portal-page-description-ink);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
+  font-size: var(--portal-type-ui-size);
   font-weight: var(--portal-weight-regular);
   line-height: var(--portal-settings-section-line);
 }

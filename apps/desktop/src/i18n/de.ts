@@ -1949,7 +1949,7 @@ export const deOverrides = {
       perMonth: (amount: string) => `${amount}/Monat`,
       creditsPerMonth: (amount: string) => `${amount} Credits/Monat`,
       usageLabel: (label: string) => `${label}-Nutzung`,
-      freeTier: {
+  freeTier: {
         signIn: 'Anmelden',
         title: 'Sie nutzen den kostenlosen Nous-Tarif',
         message: 'Melden Sie sich mit einem Nous-Konto an, um weitere Modelle und Tools freizuschalten.',
@@ -4481,6 +4481,17 @@ export const deOverrides = {
     openLogs: 'Logs öffnen'
   },
   onboarding: deOnboarding,
+  pageDescriptions: {
+    library: 'Bilder, Dateien und Links, die deine Agenten erstellt oder gespeichert haben – alles an einem Ort.',
+    agent: 'Was dieser Agent kann, was er weiß und wann er selbstständig arbeitet.',
+    providers:
+      'Die KI-Dienste, auf denen deine Agenten laufen. Melde dich mit einem Konto an oder füge einen Schlüssel hinzu.',
+    toolsKeys: 'Schlüssel, mit denen deine Agenten externe Werkzeuge wie Websuche oder Sprache nutzen können.',
+    mainModel: 'Das Modell, mit dem neue Chats starten, und wie gründlich es nachdenkt.',
+    behavior: 'Wie deine Agenten mit dir sprechen und was sie in einem Chat anzeigen.',
+    projectsDiscovery:
+      'Wo deine Agenten auf diesem Computer arbeiten und welche Ordner Hermes nach Projekten durchsucht.'
+  },
   freeTier: {
     providerRowTitle: 'Nous · Gratis-Tarif',
     providerRowPitch: 'Melden Sie sich mit einem Nous-Konto an, um mehr Modelle und Tools freizuschalten.',

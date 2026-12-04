@@ -202,6 +202,11 @@ export function ConnectionsView({
           key={cardKey(toolsCard)}
           onBack={() => setToolsCardKey(null)}
           onDisconnect={() => disconnectFromTools(toolsCard)}
+          onOpenApp={() => {
+            // The app's sheet owns the screen again: drop the tools page before it opens.
+            setToolsCardKey(null)
+            openSheet(toolsCard)
+          }}
           onOpenPlugins={onOpenPlugins}
           onReconnect={() => onReconnect(toolsCard)}
           onRemoveLocalServer={() => onRemoveLocalServer(toolsCard)}

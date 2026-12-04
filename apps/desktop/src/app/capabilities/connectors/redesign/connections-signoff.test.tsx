@@ -154,6 +154,7 @@ describe('Desktop Connections sign-off contracts', () => {
             hosted={HOSTED}
             onBack={vi.fn()}
             onDisconnect={vi.fn()}
+            onOpenApp={vi.fn()}
             onReconnect={vi.fn()}
             profile="default"
           />

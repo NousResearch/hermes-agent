@@ -1,13 +1,14 @@
 /* The column is the page stage contract's (portal-pages.css). No bottom padding: the scrollers run
    to the stage's edge and keep their own end space. */
 [data-page-surface] .management-panel.agent-management {
-  /* The page hero's containing block (page-hero.css). */
+  /* The page hero's containing block (page-hero.css). The breadcrumb always opens this page, so the
+     stage starts at the top of its band; the H1 below it lands at --portal-page-top (HADESK-387). */
   position: relative;
-  padding-block: var(--portal-page-eyebrow-top) 0;
+  padding-block: var(--portal-page-top-breadcrumb) 0;
   font-family: var(--portal-font-body);
 }
 
-/* This page's content scrolls as ONE page: the header (avatar, name, badge, eyebrow, actions) and
+/* This page's content scrolls as ONE page: the breadcrumb, header (avatar, name, badge, actions) and
    the hero leave with the content while the slim Overview / History / Settings bar holds the top
    (index.tsx). The stage hands the column's paddings to that scroller (portal-pages.css) and lays
    none itself, so the wheel turns over the blank gutters beside the column. A state with no page
@@ -27,7 +28,7 @@
   [data-page-surface]
   .management-panel.agent-management.page-stage
   > .agent-page-scroll {
-  padding-block-start: var(--portal-page-top);
+  padding-block-start: var(--portal-page-top-breadcrumb);
   padding-inline: var(--page-stage-pad-start) var(--page-stage-pad-end);
 }
 
@@ -53,9 +54,10 @@
 }
 
 /* The title block ends in the page's gap to the sticky bar; the bar separates cleanly from the
-   tab body below and bleeds full width when stuck so scrolled content never peeks around edges. */
+   tab body below and bleeds full width when stuck so scrolled content never peeks around edges. The
+   header lays no top padding of its own: the scroller's breadcrumb band does that (HADESK-387). */
 .agent-page-scroll > .portal-page-header {
-  padding-block-start: 0.5rem;
+  padding-block-start: 0;
   margin-bottom: var(--portal-page-header-gap);
 }
 .agent-page-scroll > .portal-page-sticky-bar {
@@ -109,10 +111,14 @@
   background-color: var(--portal-surface-elevated);
 }
 
-/* The description row is held for every agent (one 14px line at 1.4 and its 6px gap), so the tab
-   bar lands at one y whether the agent is the default (which fills it) or not. */
-:root[data-shell='portal'] .agent-management .portal-page-header-title {
-  grid-template-rows: auto auto minmax(1.6rem, auto);
+
+/* The description line, after the default-agent chip when there is one (HADESK-387). */
+.agent-management-description {
+  display: inline-flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 /* "DEFAULT AGENT" under the name (18563:12868): the 10px caps caption at the quiet ink. */
@@ -471,7 +477,6 @@
   display: flex;
   flex-direction: column;
   gap: 2.1875rem;
-  margin-top: var(--portal-page-header-gap);
 }
 
 .agent-directory-grid {

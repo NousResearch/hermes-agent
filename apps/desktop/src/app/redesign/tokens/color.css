@@ -49,6 +49,12 @@
   --portal-text-secondary: color-mix(in srgb, var(--ui-base) 70%, transparent);
   --portal-text-tertiary: color-mix(in srgb, var(--ui-base) 64%, transparent);
   --portal-text-quaternary: color-mix(in srgb, var(--ui-base) 60%, transparent);
+  /* A page's breadcrumb trail (HADESK-387): 60% ink at rest, its parent steps 90% ink and underlined
+     under the pointer, the current page plain text at the trail's own ink. */
+  --portal-breadcrumb-ink: color-mix(in srgb, var(--ui-base) 60%, transparent);
+  --portal-breadcrumb-link-ink: color-mix(in srgb, var(--ui-base) 90%, transparent);
+  /* The one-line description under a page's H1 (HADESK-387): 72% ink, the same on every page. */
+  --portal-page-description-ink: color-mix(in srgb, var(--ui-base) 72%, transparent);
   /* The floor as a layer opacity, for a live line that dims as a whole: full-ink regular text quieted
      by opacity, not a pale ink stacked under a fade (the working row, design review 2026-11-17).
      Never below 60%: a dimmer line stops being readable (LB-08). */

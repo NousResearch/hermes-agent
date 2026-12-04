@@ -241,10 +241,10 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 1.75rem;
+  gap: var(--portal-page-header-gap);
   width: 100%;
   min-height: 0;
-  padding-block: calc(var(--titlebar-height) + var(--portal-page-top)) var(--portal-page-end-space);
+  padding-block: calc(var(--titlebar-height) + var(--portal-page-top-breadcrumb)) var(--portal-page-end-space);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -257,7 +257,13 @@
   padding-inline: var(--page-content-inset);
 }
 
-:root[data-shell='portal'] .conn-tools-header {
+:root[data-shell='portal'] .conn-tools-top {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.conn-tools-header {
   display: flex;
   flex-direction: column;
   gap: 0.375rem;
@@ -287,11 +293,12 @@
 
 :root[data-shell='portal'] .conn-tools-subtitle {
   margin: 0;
-  color: var(--portal-text-secondary);
+  color: var(--portal-page-description-ink);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
-  letter-spacing: var(--portal-tracking-ui);
-  line-height: 1.5;
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-regular);
+  letter-spacing: 0;
+  line-height: var(--portal-settings-section-line);
 }
 
 :root[data-shell='portal'] .conn-tools-toolbar {

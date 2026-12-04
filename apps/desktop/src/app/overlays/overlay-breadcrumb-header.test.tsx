@@ -41,3 +41,44 @@ it('shares the V2 destination title while retaining breadcrumb and toolbar actio
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
   expect(refresh).toHaveBeenCalledTimes(2)
 })
+
+it('shows Settings › Section › Page with the current page as plain text in the portal', () => {
+  $shellChoice.set(true)
+  const openGroup = vi.fn()
+  const openChild = vi.fn()
+  const group = { id: 'model', label: 'Model', active: true, icon: Wrench, onSelect: openGroup }
+  const child = { ...group, id: 'main', label: 'Main model', onSelect: openChild }
+
+  render(
+    <OverlayBreadcrumbHeader
+      child={child}
+      group={group}
+      onRootClick={vi.fn()}
+      rootLabel="Settings"
+    />
+  )
+
+  const breadcrumb = screen.getByRole('navigation', { name: 'Settings' })
+  expect(screen.getByRole('heading', { level: 1, name: 'Main model' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Model' }))
+  expect(openGroup).toHaveBeenCalledOnce()
+
+  const current = breadcrumb.querySelector('[aria-current="page"]')
+  expect(current?.textContent).toBe('Main model')
+  expect(current?.tagName).toBe('SPAN')
+  expect([...breadcrumb.querySelectorAll('.portal-page-breadcrumb-sep')].map(node => node.textContent)).toEqual([
+    '›',
+    '›'
+  ])
+})
+
+it('draws no trail on a top-level Settings section opened from the menu', () => {
+  $shellChoice.set(true)
+  const group = { id: 'providers', label: 'Providers', active: true, icon: Wrench, onSelect: vi.fn() }
+
+  render(<OverlayBreadcrumbHeader group={group} rootLabel="Settings" />)
+
+  expect(screen.getByRole('heading', { level: 1, name: 'Providers' })).toBeTruthy()
+  expect(screen.queryByRole('navigation')).toBeNull()
+})

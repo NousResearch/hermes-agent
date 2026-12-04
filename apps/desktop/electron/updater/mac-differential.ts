@@ -530,6 +530,14 @@ function openRangeResponse(
           return
         }
 
+        // A throw here would escape this event callback as an uncaught exception and leave the open pending.
+        if (!URL.canParse(location, url)) {
+          fail(new Error('Refusing unparsable redirect Location header'))
+          abortResponse(request, response)
+
+          return
+        }
+
         const nextUrl = new URL(location, url)
 
         if (nextUrl.protocol !== 'https:' && !(url.protocol === 'http:' && nextUrl.protocol === 'http:')) {

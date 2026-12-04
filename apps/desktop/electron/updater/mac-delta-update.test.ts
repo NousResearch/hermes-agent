@@ -949,6 +949,29 @@ describe('macOS differential range requests still waiting for headers', () => {
     await vi.waitFor(() => expect(heldClosed).toBe(true), { timeout: 2000, interval: 20 })
   })
 
+  it('falls back to the full download when a range redirect has an unparsable Location', async () => {
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+
+    singleRangeHook = (start, _req, res) => {
+      if (start !== 0) {
+        return false
+      }
+
+      res.writeHead(302, { Location: 'http://[' })
+      res.end()
+
+      return true
+    }
+
+    const outcome = await Promise.race([
+      runSingleRangeDownload(new CancellationToken(), logger).then(String, (error: unknown) => `rejected: ${error}`),
+      new Promise<string>(resolve => setTimeout(() => resolve('still waiting'), 2000))
+    ])
+
+    expect(outcome).toBe('true')
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('unparsable redirect Location'))
+  })
+
   it('ends a cancelled download whose next range has no response yet', async () => {
     const token = new CancellationToken()
     let heldClosed = false

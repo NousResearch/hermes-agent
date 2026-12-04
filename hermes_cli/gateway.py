@@ -929,13 +929,13 @@ def find_windows_gateway_services(
     return [found[name] for name in sorted(found)]
 
 
-def _gateway_run_args_for_profile(profile: str) -> list[str]:
+def _gateway_run_args_for_profile(profile: str, *, idle_exit: bool = False) -> list[str]:
+    """Restart command outside a service; *idle_exit*: it replaces an on-demand gateway, so it is one too."""
     from hermes_cli._launchers import runtime_command
-    args = []
-    if profile != "default":
-        args.extend(["--profile", profile])
-    args.extend(["gateway", "run", "--replace"])
-    return runtime_command(PROJECT_ROOT, args)
+    from hermes_cli.gateway_runtime_start import ON_DEMAND_RUN_FLAGS
+    selector = ["--profile", profile] if profile != "default" else []
+    return runtime_command(PROJECT_ROOT, [*selector, "gateway", "run", "--replace",
+                                          *(ON_DEMAND_RUN_FLAGS if idle_exit else ())])
 
 
 def _capture_gateway_argv(pid: int) -> list[str] | None:
@@ -991,10 +991,10 @@ def launch_detached_gateway_restart_by_cmdline(old_pid: int, run_argv: list[str]
 
 
 def launch_detached_profile_gateway_restart(profile: str, old_pid: int) -> bool:
-    """Relaunch a manually-run profile gateway after its current PID exits."""
+    """Relaunch a manually-run profile gateway after its current PID exits (on demand if it ran on demand)."""
     return old_pid > 0 and _spawn_gateway_restart_watcher(
         old_pid,
-        _gateway_run_args_for_profile(profile),
+        _gateway_run_args_for_profile(profile, idle_exit="--idle-exit" in (_capture_gateway_argv(old_pid) or ())),
         host=profile == "default",
     )
 

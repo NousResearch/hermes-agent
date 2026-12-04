@@ -186,3 +186,69 @@ describe('push comparison base', () => {
     expect(res.status).toBe(1)
   }, SPAWN_TIMEOUT_MS)
 })
+
+describe('renames and paths with spaces', () => {
+  test('pure git mv and rename+edit preserve pre-existing warnings while catching new ones', () => {
+    const repo = fixtureRepo({
+      'old.js': 'console.log("pre-existing")\nexport const a = 1\nexport const b = 2\nexport const c = 3\n'
+    })
+
+    // Staged pure rename (no content change): pre-existing warning must stay non-blocking.
+    git(repo, 'mv', 'old.js', 'renamed.js')
+    const stagedRename = runCheck(repo)
+    expect(stagedRename.status).toBe(0)
+    expect(stagedRename.stdout).toContain('0 new warning(s)')
+    expect(stagedRename.stdout).toContain('1 pre-existing')
+
+    // Committed pure rename (HEAD^1..HEAD): must also pass.
+    git(repo, 'commit', '-q', '-m', 'pure rename')
+    const committedRename = runCheck(repo)
+    expect(committedRename.status).toBe(0)
+    expect(committedRename.stdout).toContain('0 new warning(s)')
+    expect(committedRename.stdout).toContain('1 pre-existing')
+
+    // Rename + unrelated edit that shifts the pre-existing warning: must pass.
+    git(repo, 'mv', 'renamed.js', 'moved.js')
+    writeFileSync(
+      path.join(repo, 'moved.js'),
+      'export const header = 0\nconsole.log("pre-existing")\nexport const a = 1\nexport const b = 2\nexport const c = 3\n'
+    )
+    const renameAndShift = runCheck(repo)
+    expect(renameAndShift.status).toBe(0)
+    expect(renameAndShift.stdout).toContain('0 new warning(s)')
+    expect(renameAndShift.stdout).toContain('1 pre-existing')
+
+    // Rename + introducing a new warning: must fail with 1 new and 1 pre-existing.
+    writeFileSync(
+      path.join(repo, 'moved.js'),
+      'export const header = 0\nconsole.log("pre-existing")\nconsole.log("added")\nexport const a = 1\nexport const b = 2\nexport const c = 3\n'
+    )
+    const renameAndAdd = runCheck(repo)
+    expect(renameAndAdd.status).toBe(1)
+    expect(renameAndAdd.stdout).toContain('1 new warning(s)')
+    expect(renameAndAdd.stdout).toContain('1 pre-existing')
+  }, SPAWN_TIMEOUT_MS)
+
+  test('diff headers for paths containing spaces match new warnings and keep pre-existing ones', () => {
+    const repo = fixtureRepo({
+      'has space.js': 'console.log("pre-existing")\nexport const a = 1\n'
+    })
+
+    // Unrelated edit on a file whose name contains a space: pre-existing warning stays non-blocking.
+    writeFileSync(path.join(repo, 'has space.js'), 'console.log("pre-existing")\nexport const a = 2\n')
+    const clean = runCheck(repo)
+    expect(clean.status).toBe(0)
+    expect(clean.stdout).toContain('0 new warning(s)')
+    expect(clean.stdout).toContain('1 pre-existing')
+
+    // New warning on a file whose name contains a space: must fail (trailing TAB stripped).
+    writeFileSync(
+      path.join(repo, 'has space.js'),
+      'console.log("pre-existing")\nconsole.log("new")\nexport const a = 2\n'
+    )
+    const dirty = runCheck(repo)
+    expect(dirty.status).toBe(1)
+    expect(dirty.stderr).toContain('has space.js:2:')
+    expect(dirty.stdout).toContain('1 new warning(s)')
+  }, SPAWN_TIMEOUT_MS)
+})

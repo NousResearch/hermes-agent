@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +11,10 @@ import { findOxlintBin, mapHeadLineToBaseLine, parseDiff, parseDiffAddedLines } 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const CHECK_SCRIPT = path.join(REPO_ROOT, 'scripts', 'ci', 'oxlint-check.mjs')
 const OXLINT_BIN = findOxlintBin(REPO_ROOT)
+
+// Each integration test spawns git + real Oxlint processes; vitest's 5 s default
+// flakes when every workspace check runs concurrently on CI.
+const SPAWN_TIMEOUT_MS = 60_000
 
 const tempDirs = []
 
@@ -132,7 +136,7 @@ describe('oxlint-check.mjs diff-scoped warning ratchet', () => {
     const committedRes = runCheck(dir)
     expect(committedRes.status).toBe(1)
     expect(committedRes.stderr).toContain('warning (in diff)')
-  })
+  }, SPAWN_TIMEOUT_MS)
 
   test('fails on warnings in newly added untracked files and on errors anywhere in the workspace', () => {
     const dir = initFixtureRepo('export const a = 1\n')
@@ -156,7 +160,7 @@ describe('oxlint-check.mjs diff-scoped warning ratchet', () => {
     expect(errRes.status).toBe(1)
     expect(errRes.stderr).toContain('sample.js:1:')
     expect(errRes.stderr).toContain('error')
-  })
+  }, SPAWN_TIMEOUT_MS)
 
   test('catches warnings introduced on an unchanged line by a deletion-only edit while keeping shifted pre-existing warnings non-blocking', () => {
     const dir = makeTempDir('oxlint-deletion-only-')
@@ -248,7 +252,7 @@ describe('oxlint-check.mjs diff-scoped warning ratchet', () => {
     expect(cleanRes.status).toBe(0)
     expect(cleanRes.stdout).toContain('0 new warning(s) in diff')
     expect(cleanRes.stdout).toContain('1 pre-existing outside diff')
-  })
+  }, SPAWN_TIMEOUT_MS)
 
   test('catches warnings across multi-commit pushes via explicit base SHA while retaining HEAD^1 for synthetic merge commits', () => {
     const dir = initFixtureRepo('export const a = 1\n')
@@ -287,7 +291,7 @@ describe('oxlint-check.mjs diff-scoped warning ratchet', () => {
     const prMergeRes = runCheck(dir)
     expect(prMergeRes.status).toBe(1)
     expect(prMergeRes.stderr).toContain('first.js:1:')
-  })
+  }, SPAWN_TIMEOUT_MS)
 
   test('keeps newly added lint config active when comparing base files so pre-existing warnings do not block unrelated edits', () => {
     const dir = makeTempDir('oxlint-added-config-')
@@ -310,7 +314,45 @@ describe('oxlint-check.mjs diff-scoped warning ratchet', () => {
     expect(res.status).toBe(0)
     expect(res.stdout).toContain('0 new warning(s) in diff')
     expect(res.stdout).toContain('1 pre-existing outside diff')
-  })
+  }, SPAWN_TIMEOUT_MS)
+
+  test('lints renamed base files at their old path so moving into a stricter override or out of an ignored path fails', () => {
+    const dir = makeTempDir('oxlint-rename-rules-')
+    git(dir, 'init', '-q')
+    writeFileSync(
+      path.join(dir, '.oxlintrc.json'),
+      JSON.stringify({
+        categories: { correctness: 'off' },
+        ignorePatterns: ['ignored/**'],
+        rules: { 'no-console': 'warn' },
+        overrides: [
+          {
+            files: ['**/*.test.js'],
+            rules: { 'no-restricted-globals': ['warn', 'document'] }
+          }
+        ]
+      })
+    )
+    mkdirSync(path.join(dir, 'ignored'), { recursive: true })
+    mkdirSync(path.join(dir, 'src'), { recursive: true })
+    writeFileSync(path.join(dir, 'src', 'plain.js'), 'export const read = () => document.title\n')
+    writeFileSync(path.join(dir, 'ignored', 'legacy.js'), 'console.log("was ignored")\nexport const v = 1\n')
+    git(dir, 'add', '.')
+    git(dir, 'commit', '-q', '-m', 'base')
+
+    // Rename into a warn-level override glob: old path had no warning, new path does -> must fail.
+    git(dir, 'mv', 'src/plain.js', 'src/plain.test.js')
+    const intoOverride = runCheck(dir)
+    expect(intoOverride.status).toBe(1)
+    expect(intoOverride.stderr).toContain('src/plain.test.js:1:')
+    git(dir, 'mv', 'src/plain.test.js', 'src/plain.js')
+
+    // Rename out of an ignored directory: old path was ignored (0 base warnings), new path warns -> must fail.
+    git(dir, 'mv', 'ignored/legacy.js', 'src/legacy.js')
+    const outOfIgnored = runCheck(dir)
+    expect(outOfIgnored.status).toBe(1)
+    expect(outOfIgnored.stderr).toContain('src/legacy.js:1:')
+  }, SPAWN_TIMEOUT_MS)
 })
 
 describe('web React Hooks error rules', () => {
@@ -354,7 +396,7 @@ describe('web React Hooks error rules', () => {
       .map(d => d.code)
     expect(errorCodes).toContain('react(immutability)')
     expect(errorCodes).toContain('react(set-state-in-render)')
-  })
+  }, SPAWN_TIMEOUT_MS)
 })
 
 describe('apps/desktop custom Oxlint plugin rules', () => {
@@ -408,5 +450,5 @@ describe('apps/desktop custom Oxlint plugin rules', () => {
     expect(errorCodes).toContain('hermes-desktop(no-portal-arbitrary)')
     expect(errorCodes).toContain('hermes-desktop(no-atom-mirrored-ref)')
     expect(errorCodes).toContain('hermes-desktop(no-inline-render)')
-  })
+  }, SPAWN_TIMEOUT_MS)
 })

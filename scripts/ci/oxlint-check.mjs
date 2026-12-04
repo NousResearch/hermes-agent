@@ -11,6 +11,12 @@
  *   base vs head diagnostics.
  * - Pre-existing warnings on untouched lines are summarized without failing.
  *
+ * Known limits:
+ * - The base comparison overlay reuses the checkout's current `node_modules` and
+ *   workspace package types rather than reinstalling base dependencies.
+ * - Warnings that a change induces in untouched files are outside the diff
+ *   ratchet scope and remain summarized as pre-existing.
+ *
  * Usage:
  *   node scripts/ci/oxlint-check.mjs [--base <git-ref>] <targets...>
  */
@@ -75,28 +81,58 @@ export function findOxlintBin(startDir) {
 }
 
 /**
- * Parse unified diff (`git diff -U0 --no-renames`) into per-file hunks,
- * inclusive added/modified line ranges, added files, deleted files, and all
- * touched (non-deleted) files — including files with deletion-only hunks.
+ * Parse unified diff (`git diff -U0 -M`) into per-file hunks, inclusive
+ * added/modified line ranges, added files, deleted files, renames
+ * (`newPath -> oldPath`), and all touched (non-deleted) files — including pure
+ * renames and files with deletion-only hunks.
  */
 export function parseDiff(diffText) {
   const rangesByFile = new Map()
   const hunksByFile = new Map()
+  const renamedFromByFile = new Map()
   const touchedFiles = new Set()
   const addedFiles = new Set()
   const deletedFiles = new Set()
   let oldPath = null
   let currentFile = null
+  let renameFrom = null
+
+  const ensureFile = file => {
+    touchedFiles.add(file)
+    if (!rangesByFile.has(file)) {
+      rangesByFile.set(file, [])
+    }
+    if (!hunksByFile.has(file)) {
+      hunksByFile.set(file, [])
+    }
+  }
 
   for (const rawLine of diffText.split('\n')) {
     const line = rawLine.replace(/\r$/, '')
     if (line.startsWith('diff --git ')) {
       oldPath = null
       currentFile = null
+      renameFrom = null
+      continue
+    }
+    if (line.startsWith('rename from ')) {
+      renameFrom = line.slice('rename from '.length)
+      continue
+    }
+    if (line.startsWith('rename to ')) {
+      const target = line.slice('rename to '.length)
+      currentFile = target
+      ensureFile(target)
+      if (renameFrom !== null) {
+        renamedFromByFile.set(target, renameFrom)
+        deletedFiles.add(renameFrom)
+        oldPath = renameFrom
+      }
       continue
     }
     if (line.startsWith('--- a/')) {
-      oldPath = line.slice(6)
+      // Git appends a trailing TAB on diff header paths containing spaces.
+      oldPath = line.slice(6).replace(/\t$/, '')
       continue
     }
     if (line.startsWith('--- /dev/null')) {
@@ -104,16 +140,10 @@ export function parseDiff(diffText) {
       continue
     }
     if (line.startsWith('+++ b/')) {
-      currentFile = line.slice(6)
-      touchedFiles.add(currentFile)
-      if (oldPath === null) {
+      currentFile = line.slice(6).replace(/\t$/, '')
+      ensureFile(currentFile)
+      if (oldPath === null && !renamedFromByFile.has(currentFile)) {
         addedFiles.add(currentFile)
-      }
-      if (!rangesByFile.has(currentFile)) {
-        rangesByFile.set(currentFile, [])
-      }
-      if (!hunksByFile.has(currentFile)) {
-        hunksByFile.set(currentFile, [])
       }
       continue
     }
@@ -141,11 +171,11 @@ export function parseDiff(diffText) {
     }
   }
 
-  return { addedFiles, deletedFiles, hunksByFile, rangesByFile, touchedFiles }
+  return { addedFiles, deletedFiles, hunksByFile, rangesByFile, renamedFromByFile, touchedFiles }
 }
 
 /**
- * Parse unified diff (`git diff -U0 --no-renames`) into inclusive 1-indexed
+ * Parse unified diff (`git diff -U0 -M`) into inclusive 1-indexed
  * added/modified line ranges per repo-relative POSIX path.
  */
 export function parseDiffAddedLines(diffText) {
@@ -228,6 +258,7 @@ export function collectChangedScope({ cwd, base = null }) {
       hunksByFile: new Map(),
       label: 'not a git repository',
       rangesByFile: new Map(),
+      renamedFromByFile: new Map(),
       repoRoot: realCwd,
       touchedFiles: new Set(),
       untrackedFiles: new Set(),
@@ -238,7 +269,7 @@ export function collectChangedScope({ cwd, base = null }) {
   const workspaceRel = toPosix(path.relative(repoRoot, realCwd)) || '.'
 
   if (normalizedBase) {
-    const diffText = runGit(repoRoot, ['diff', '-U0', '--no-renames', normalizedBase, '--', workspaceRel])
+    const diffText = runGit(repoRoot, ['diff', '-U0', '-M', normalizedBase, '--', workspaceRel])
     const parsed = parseDiff(diffText)
     return {
       ...parsed,
@@ -255,7 +286,7 @@ export function collectChangedScope({ cwd, base = null }) {
   if (status.trim().length > 0) {
     const hasHead = tryGit(repoRoot, ['rev-parse', '--verify', '--quiet', 'HEAD']) !== null
     const diffText = hasHead
-      ? runGit(repoRoot, ['diff', '-U0', '--no-renames', 'HEAD', '--', workspaceRel])
+      ? runGit(repoRoot, ['diff', '-U0', '-M', 'HEAD', '--', workspaceRel])
       : ''
     const parsed = parseDiff(diffText)
     const untrackedFiles = listUntrackedFiles(repoRoot, workspaceRel)
@@ -288,6 +319,7 @@ export function collectChangedScope({ cwd, base = null }) {
       hunksByFile: new Map(),
       label: 'no HEAD^1 parent commit',
       rangesByFile: new Map(),
+      renamedFromByFile: new Map(),
       repoRoot,
       touchedFiles: new Set(),
       untrackedFiles: new Set(),
@@ -295,7 +327,7 @@ export function collectChangedScope({ cwd, base = null }) {
     }
   }
 
-  const diffText = runGit(repoRoot, ['diff', '-U0', '--no-renames', 'HEAD^1', 'HEAD', '--', workspaceRel])
+  const diffText = runGit(repoRoot, ['diff', '-U0', '-M', 'HEAD^1', 'HEAD', '--', workspaceRel])
   const parsed = parseDiff(diffText)
   return {
     ...parsed,
@@ -387,8 +419,19 @@ function collectBaseWarningCounts({ oxlintBin, scope, candidateFiles, targets })
   const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'oxlint-base-'))
   try {
     const baseFiles = new Set()
+    const omitFiles = new Set(
+      [...scope.addedFiles, ...scope.untrackedFiles].filter(file => !isLintConfigPath(file))
+    )
     for (const file of scope.touchedFiles) {
-      if (!scope.addedFiles.has(file) && !isLintConfigPath(file)) {
+      const oldRel = scope.renamedFromByFile?.get(file)
+      if (oldRel) {
+        if (!isLintConfigPath(oldRel)) {
+          baseFiles.add(oldRel)
+        }
+        if (!isLintConfigPath(file)) {
+          omitFiles.add(file)
+        }
+      } else if (!scope.addedFiles.has(file) && !isLintConfigPath(file)) {
         baseFiles.add(file)
       }
     }
@@ -397,9 +440,10 @@ function collectBaseWarningCounts({ oxlintBin, scope, candidateFiles, targets })
         baseFiles.add(file)
       }
     }
-    const omitFiles = new Set(
-      [...scope.addedFiles, ...scope.untrackedFiles].filter(file => !isLintConfigPath(file))
-    )
+    // If a file is both renamed-to and existed in base (e.g. a swap a <-> b), keep its base content.
+    for (const file of baseFiles) {
+      omitFiles.delete(file)
+    }
 
     const expandDirs = new Set([''])
     const addAncestors = rel => {
@@ -465,9 +509,25 @@ function collectBaseWarningCounts({ oxlintBin, scope, candidateFiles, targets })
     const baseCwd =
       scope.workspaceRel === '.' ? tmpRoot : path.join(tmpRoot, ...scope.workspaceRel.split('/'))
     const workspacePrefix = scope.workspaceRel === '.' ? '' : `${scope.workspaceRel}/`
-    const fileArgs = candidateFiles.map(rel =>
-      workspacePrefix && rel.startsWith(workspacePrefix) ? rel.slice(workspacePrefix.length) : rel
-    )
+    const headRelByBaseRel = new Map()
+    const fileArgs = []
+    for (const headRel of candidateFiles) {
+      const baseRel = scope.renamedFromByFile?.get(headRel) ?? headRel
+      headRelByBaseRel.set(baseRel, headRel)
+      if (!existsSync(path.join(tmpRoot, ...baseRel.split('/')))) {
+        continue
+      }
+      const arg =
+        workspacePrefix && baseRel.startsWith(workspacePrefix)
+          ? baseRel.slice(workspacePrefix.length)
+          : scope.workspaceRel === '.'
+            ? baseRel
+            : path.posix.relative(scope.workspaceRel, baseRel)
+      fileArgs.push(arg)
+    }
+    if (fileArgs.length === 0) {
+      return new Map()
+    }
     const flagArgs = extractFlagArgs(targets)
 
     const res = spawnSync(process.execPath, [oxlintBin, '--format', 'json', ...flagArgs, ...fileArgs], {
@@ -496,7 +556,8 @@ function collectBaseWarningCounts({ oxlintBin, scope, candidateFiles, targets })
         continue
       }
       const resolvedFile = path.resolve(realBaseCwd, diag.filename)
-      const repoRel = toPosix(path.relative(realTmpRoot, resolvedFile))
+      const baseRepoRel = toPosix(path.relative(realTmpRoot, resolvedFile))
+      const repoRel = headRelByBaseRel.get(baseRepoRel) ?? baseRepoRel
       const { line } = diagnosticLocation(diag)
       const key = warningSignature(repoRel, line, diag)
       counts.set(key, (counts.get(key) ?? 0) + 1)

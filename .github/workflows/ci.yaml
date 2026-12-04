@@ -198,7 +198,7 @@ jobs:
     uses: ./.github/workflows/js-tests.yml
     with:
       commit: ${{ inputs.commit }}
-      base_sha: ${{ github.event_name == 'push' && github.event.before || '' }}
+      base_sha: ${{ github.event_name == 'push' && inputs.commit == '' && github.event.before || '' }}
 
   rust-tests:
     name: Rust tests

@@ -124,8 +124,9 @@ function isProviderReady(p?: ModelOptionProvider): boolean {
 const GENERIC_CUSTOM_PROVIDER = 'custom'
 
 // "Not connected" states what Providers shows, not whether the slot runs: a row for the slot's
-// provider (matched case-insensitively on slug, name or alias), not ready, and of a kind the
-// Providers connect flow can set up itself. Anything else is unknown and gets no label.
+// provider (matched case-insensitively on slug, name or alias), not connected, and of a kind the
+// Providers connect flow can set up itself. Anything else is unknown and gets no label. Connection,
+// not picker readiness: a provider that lost its credentials still lists its saved model.
 function slotNotConnected(rows: readonly ModelOptionProvider[] | null, provider: string): boolean {
   const id = provider.trim().toLowerCase()
 
@@ -135,7 +136,7 @@ function slotNotConnected(rows: readonly ModelOptionProvider[] | null, provider:
 
   const row = rows.find(r => [r.slug, r.name, ...(r.aliases ?? [])].some(v => v?.toLowerCase() === id))
 
-  return !!row && !isProviderReady(row) && connectableInProviders(row)
+  return !!row && row.authenticated === false && connectableInProviders(row)
 }
 
 // The status source: a second, read-only catalog request that also lists the providers that are

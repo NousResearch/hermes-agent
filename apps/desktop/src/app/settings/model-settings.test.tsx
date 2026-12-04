@@ -1257,6 +1257,24 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
     expect(getUnconfiguredModelOptions).toHaveBeenCalledTimes(2)
   })
 
+  it('marks a slot whose provider lost its credentials but still lists its saved model', async () => {
+    // The server's row for a configured provider with no credentials.
+    answer([
+      nous,
+      {
+        ...skeleton('openrouter', 'OpenRouter'),
+        models: ['deepseek/deepseek-v4-pro'],
+        source: 'configured-current',
+        is_current: true
+      }
+    ])
+    act(() => $shellChoice.set(true))
+    renderMoa()
+
+    await waitFor(() => expect(row(en.moaAggregator).queryByText(en.moaNotConnected)).toBeTruthy())
+    expect(row('Reference 2').queryByText(en.moaNotConnected)).toBeTruthy()
+  })
+
   it('saves a just-made edit when the link is followed before the autosave delay', async () => {
     saveMoaModels.mockImplementation(async (next: unknown) => next)
     act(() => $shellChoice.set(true))

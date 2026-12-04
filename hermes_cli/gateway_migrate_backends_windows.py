@@ -655,7 +655,8 @@ def task_writable(name: str) -> Optional[bool]:
     an administrator registered for this user grants it read only: it can be ended and run, never
     disabled). None when the descriptor cannot be read. Read-only."""
     from hermes_cli._subprocess_compat import windows_hide_flags
-    env = {**os.environ, "HERMES_MIGRATE_TASK": name}
+    from terminal_backends.local import build_subprocess_env
+    env = build_subprocess_env(extra={"HERMES_MIGRATE_TASK": name})  # PowerShell reads no credential
     try:
         res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _TASK_SD], env=env,
                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,

@@ -1272,6 +1272,7 @@ class SystemHost:
         with open(log, "ab") as fh:
             # Restores a hand-started backend the migration stopped: a new session on POSIX, and on Windows
             # out of this run's console and job (a scheduled or Desktop parent would take it down with it).
+            # detached-spawn: ok — restores a hand-started backend the migration stopped
             proc = popen_detached(command, cwd=rec.get("cwd") or None, env=env, stdin=subprocess.DEVNULL,
                                   stdout=fh, stderr=subprocess.STDOUT, close_fds=True)
         return proc.pid
@@ -1348,6 +1349,7 @@ class SystemHost:
         with open(log, "ab") as fh:
             # The migration must outlive the caller it may stop: a new session on POSIX; on Windows out of
             # the caller's console and job (the old dashboard's Move button is the process it stops).
+            # detached-spawn: ok — the migration must outlive the caller it may stop
             proc = popen_detached(argv, env=env, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                   close_fds=True)
         return {"pid": proc.pid}

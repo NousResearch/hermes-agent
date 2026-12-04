@@ -89,9 +89,13 @@ function webUrl(value: unknown): string | null {
 export const catalogLabel = (value: string) =>
   value.includes('.') ? value : value.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
 
-/** A source label is a display fallback, not an invented skill author. */
-export const catalogAttribution = (entry: CatalogEntry) =>
-  entry.author || entry.provider?.label || catalogLabel(entry.source)
+/** The author line beside the source badge: empty when there is no author or it would only repeat the badge.
+ *  A provider row's badge is its provider label (`catalog-metadata.tsx`), so that label counts as the badge too. */
+export const catalogAuthor = ({ author, source, provider }: Pick<CatalogEntry, 'author' | 'source'> & Partial<Pick<CatalogEntry, 'provider'>>) => {
+  const badge = (provider?.label ?? catalogLabel(source)).toLowerCase()
+
+  return author.toLowerCase() === badge || author.toLowerCase() === catalogLabel(source).toLowerCase() ? '' : author
+}
 
 const isoDate = (value: unknown) => (Number.isFinite(Date.parse(text(value))) ? text(value) : undefined)
 

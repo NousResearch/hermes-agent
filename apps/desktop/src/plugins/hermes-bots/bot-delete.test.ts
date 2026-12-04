@@ -230,8 +230,13 @@ describe('plugin-local state is cleaned up behind the delete', () => {
     // been filed under either tip of the chat's compression lineage.
     expect(forgetSessionUnread).toHaveBeenCalledWith(['reg-1', 'tip-9'], 'researcher')
     expect($selectedBot.get()).toBe('default')
-    expect(ops.at(-1)?.key).toBe('bot-meta')
-    expect((ops.at(-1)?.value as Record<string, unknown>).researcher).toBeUndefined()
+    const lastOp = ops.at(-1)
+    expect(lastOp).toMatchObject({ key: 'bot-meta', op: 'set' })
+    expect(lastOp?.value).toBeTypeOf('object')
+    expect(lastOp?.value).not.toBeNull()
+    const payload = lastOp?.value as Record<string, unknown>
+    expect(payload.researcher).toBeUndefined()
+    expect(payload.writer).toEqual({ title: 'Writer' })
     expect(invalidateQueries).toHaveBeenCalledTimes(1)
   })
 

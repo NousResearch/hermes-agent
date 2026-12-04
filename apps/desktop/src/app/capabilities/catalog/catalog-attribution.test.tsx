@@ -34,18 +34,21 @@ function mount(surface: typeof surfaces[number], entry: CatalogEntry) {
 
 afterEach(cleanup)
 
-it.each(surfaces)('%s uses the provider label without inventing a missing author', surface => {
+it.each(surfaces)('%s names the provider once, on its badge, without inventing a missing author', surface => {
   const [entry] = parseCatalog('skills', [{ ...row, author: row.provider.author }])
   const { container } = mount(surface, entry)
 
   expect(container.textContent).not.toContain(row.source)
-  expect(screen.getAllByText(row.provider.label).length).toBeGreaterThan(0)
+  expect(screen.getAllByText(row.provider.label)).toHaveLength(1)
   expect(entry.author).toBe('')
   expect(entry.provider?.author).toBeNull()
+})
 
-  if (surface === 'hero') {
-    expect(screen.getByTitle(row.provider.label).textContent).toBe(row.provider.label)
-  }
+it.each(surfaces)('%s does not repeat the provider badge as the author', surface => {
+  const [entry] = parseCatalog('skills', [{ ...row, author: row.provider.label, provider: { ...row.provider, author: row.provider.label } }])
+  mount(surface, entry)
+
+  expect(screen.getAllByText(row.provider.label)).toHaveLength(1)
 })
 
 it.each(surfaces)('%s prefers a real author over the provider label', surface => {
@@ -60,7 +63,7 @@ it.each(surfaces)('%s keeps stock attribution unchanged', surface => {
   const [entry] = parseCatalog('skills', [{ name: 'Stock skill', source: 'official' }])
   mount(surface, entry)
 
-  expect(screen.getAllByText('Official')).toHaveLength(2)
+  expect(screen.getAllByText('Official')).toHaveLength(1)
   expect(entry.author).toBe('')
 })
 

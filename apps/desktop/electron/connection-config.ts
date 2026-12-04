@@ -82,7 +82,8 @@ function normalizeRemoteBaseUrl(rawUrl) {
   try {
     parsed = new URL(value)
   } catch (error) {
-    throw new Error(`Remote gateway URL is not valid: ${error.message}`)
+    const msg = error instanceof Error ? error.message : String(error)
+    throw new Error(`Remote gateway URL is not valid: ${msg}`)
   }
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -338,7 +339,7 @@ function resolveRemoteSshDashboardProfile(configuredRemoteProfile, poolOrProfile
 }
 
 // Coerce a remote auth mode to one of the two supported values ('token' default).
-function normAuthMode(mode) {
+function normAuthMode(mode): 'oauth' | 'token' {
   return mode === 'oauth' ? 'oauth' : 'token'
 }
 

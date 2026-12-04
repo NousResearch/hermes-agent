@@ -37,6 +37,7 @@ import { AttachmentList } from './attachments'
 import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
+import { ComposerCompactKeyboardControlsButton, useCompactControlsSheet } from './compact-controls-sheet'
 import { ComposerTopSlot } from './composer-top-slot'
 import {
   acceptsTriggerCompletion,
@@ -123,6 +124,16 @@ function controlRowGridClass(singleColumn: boolean, stacked: boolean): string {
     : 'grid-cols-[auto_1fr_auto] items-center gap-(--composer-control-gap) [grid-template-areas:"menu_input_controls"]'
 }
 
+/** The "+" group. The redesign centres its children like the trailing group's,
+ *  so "+" stays on the mic/Send axis even beside a taller contributed action;
+ *  classic stays top-aligned with its optical nudge. */
+function leadingActionsClass(redesigned: boolean): string {
+  return cn(
+    'flex gap-(--composer-control-gap) [grid-area:menu]',
+    redesigned ? 'items-center self-center' : 'translate-y-[3px] items-start self-start'
+  )
+}
+
 /**
  * assistant-ui requires an Input for its composer-state binding (text, IME,
  * paste and form submit), while the visible editor is contentEditable.
@@ -145,6 +156,157 @@ function ComposerStateInput() {
       />
     </ComposerPrimitive.Input>
   )
+}
+
+/** Floating notice strip above the composer surface (send target hint, action badges,
+ *  prepared-image recovery, and onboarding skip). */
+function ComposerAboveStrip({
+  activeQueueSessionKey,
+  busy,
+  disabled,
+  hasComposerPayload,
+  onRestoreImage,
+  requestBusyConfig,
+  setupGuide,
+  statusSessionId
+}: {
+  activeQueueSessionKey: string | null
+  busy: boolean
+  disabled: boolean
+  hasComposerPayload: boolean
+  onRestoreImage: Parameters<typeof PreparedImageRecovery>[0]['onRestore']
+  requestBusyConfig: Parameters<typeof PreparedImageRecovery>[0]['request']
+  setupGuide: boolean
+  statusSessionId: string | null
+}) {
+  return (
+    <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')}>
+      <SendTargetHint />
+      <ActionBadges sessionId={statusSessionId} />
+      <PreparedImageRecovery
+        occupied={hasComposerPayload || busy || disabled}
+        onRestore={onRestoreImage}
+        request={requestBusyConfig}
+        sessionKey={activeQueueSessionKey}
+      />
+      {!setupGuide && <OnboardingSkip sessionId={statusSessionId} />}
+    </div>
+  )
+}
+
+function ComposerSurfaceBanners({
+  activeQueueSessionKey,
+  clearDraft,
+  editingQueuedPrompt,
+  exitQueuedEdit,
+  queueEdit,
+  sessionId,
+  syncDraftFromEditor,
+  voiceActivityState
+}: {
+  activeQueueSessionKey: string | null
+  clearDraft: () => void
+  editingQueuedPrompt: boolean
+  exitQueuedEdit: Parameters<typeof QueuedEditBanner>[0]['onExit']
+  queueEdit: unknown
+  sessionId: string | null | undefined
+  syncDraftFromEditor: () => string
+  voiceActivityState: Parameters<typeof VoiceActivity>[0]['state']
+}) {
+  return (
+    <>
+      <ComposerTopSlot sessionId={sessionId} />
+      <RestoredDraftNotice
+        freshDraft={activeQueueSessionKey === null}
+        onUndone={clearDraft}
+        readLiveText={syncDraftFromEditor}
+      />
+      <VoiceActivity state={voiceActivityState} />
+      <VoicePlaybackActivity />
+      {Boolean(queueEdit && editingQueuedPrompt) && <QueuedEditBanner onExit={exitQueuedEdit} />}
+    </>
+  )
+}
+
+function composerDockStyle(
+  poppedOut: boolean,
+  popoutPosition: { bottom: number; right: number }
+): Record<string, string> | undefined {
+  if (!poppedOut) {
+    return undefined
+  }
+
+  return {
+    bottom: `${popoutPosition.bottom}px`,
+    right: `${popoutPosition.right}px`,
+    // A compact one-sentence width when floating.
+    '--composer-popout-width': `${POPOUT_WIDTH_REM}rem`
+  }
+}
+
+/** Coordinates IME composition state and deferred trigger-list dismissal on blur. */
+function useEditorBlurComposition({
+  closeTrigger,
+  composingRef,
+  flushEditorToDraft
+}: {
+  closeTrigger: () => void
+  composingRef: { current: boolean }
+  flushEditorToDraft: (target: HTMLDivElement) => void
+}) {
+  // The blur-close timer must not outlive the composer: an unmounted editor's
+  // deferred closeTrigger() would setState after teardown (vitest reported it as
+  // an unhandled "window is not defined" from paste-url-is-text.test.tsx).
+  const blurCloseTimer = useRef<number | null>(null)
+
+  useEffect(
+    () => () => {
+      if (blurCloseTimer.current !== null) {
+        window.clearTimeout(blurCloseTimer.current)
+      }
+    },
+    []
+  )
+
+  return {
+    onBlur: () => {
+      // A composition never survives focus loss (Chromium commits the
+      // preedit and fires compositionend on blur) — but if that event is
+      // missed, the wedged flag would block the Send button's form-submit
+      // guard forever (#44135). Clear unconditionally: by the time blur
+      // runs there is nothing left composing in this editor.
+      composingRef.current = false
+
+      if (blurCloseTimer.current !== null) {
+        window.clearTimeout(blurCloseTimer.current)
+      }
+
+      blurCloseTimer.current = window.setTimeout(() => {
+        blurCloseTimer.current = null
+        closeTrigger()
+      }, 80)
+    },
+    onCompositionEnd: (event: FormEvent<HTMLDivElement>) => {
+      composingRef.current = false
+
+      // The input events fired *during* composition were skipped (they
+      // carried uncommitted preedit text), and Chromium does NOT reliably
+      // emit a trailing input event after compositionend on Windows IMEs.
+      // Without flushing here, committed multi-character IME input (e.g.
+      // Chinese "你好", Japanese, Korean) never reaches composer state, so
+      // `hasComposerPayload` stays false and the send button stays hidden
+      // until an unrelated edit forces a sync (#39614).
+      flushEditorToDraft(event.currentTarget)
+    },
+    onCompositionStart: (event: FormEvent<HTMLDivElement>) => {
+      composingRef.current = true
+
+      // Input events are skipped for the rest of the composition, so
+      // nothing else would clear the empty marker until it ends — and the
+      // hint would sit behind the preedit text the whole time (#75960).
+      beginComposerComposition(event.currentTarget)
+    }
+  }
 }
 
 export function ChatBar({
@@ -178,6 +340,7 @@ export function ChatBar({
 }: ChatBarProps) {
   const hudMode = useStore($hudMode)
   const redesigned = usePortalShell()
+  const compactSheet = useCompactControlsSheet(redesigned, hudMode)
   // Behaviour, not looks: the classic first run's composer rules follow the window-independent
   // preference, so a HUD (classic look) never runs them while the redesign is preferred.
   const setupGuide = useStore($setupGuideOnboarding)
@@ -215,7 +378,8 @@ export function ChatBar({
   const awaitingInput = useStore(scope.$awaitingInput)
   const blockingPrompt = useStore(useMemo(() => sessionBlockingPrompt(sessionId ?? null), [sessionId]))
   const activeQueueSessionKey = useComposerQueueScopeKey(queueSessionKey, sessionId, freshDraftKey)
-  const statusDrawer = useStatusDrawer(activeQueueSessionKey)
+  const guidedChat = useSetupChatView()
+  const statusDrawer = useStatusDrawer(activeQueueSessionKey, { compact: compactSheet.enabled, setupChat: guidedChat })
   const { codingDrawerId, collapsed: statusDrawerCollapsed, statusDrawerId, toggle: toggleStatusDrawer } = statusDrawer
 
   const { busyInputMode, requestBusyConfig } = useComposerBusyInput({ gateway, queueSessionKey, sessionId })
@@ -225,7 +389,6 @@ export function ChatBar({
   // queue uses the stored-session fallback key (prompts can queue pre-resume).
   const statusSessionId = sessionId ?? null
 
-  const guidedChat = useSetupChatView()
   const onboardingSolo = useStore($chatOnboardingSolo)
   const chatOnboardingSolo = !setupGuide && onboardingSolo
 
@@ -262,19 +425,6 @@ export function ChatBar({
   // engine writes it — an explicit shared handle, not a back-reference.
   const queueEditRef = useRef<QueueEditState | null>(null)
   const composingRef = useRef(false) // true during IME composition (CJK input)
-  // The blur-close timer must not outlive the composer: an unmounted editor's
-  // deferred closeTrigger() would setState after teardown (vitest reported it as
-  // an unhandled "window is not defined" from paste-url-is-text.test.tsx).
-  const blurCloseTimer = useRef<number | null>(null)
-
-  useEffect(
-    () => () => {
-      if (blurCloseTimer.current !== null) {
-        window.clearTimeout(blurCloseTimer.current)
-      }
-    },
-    []
-  )
 
   const { availableThemes, themeName } = useTheme()
   const at = useAtCompletions({ gateway: gateway ?? null, sessionId: sessionId ?? null, cwd: cwd ?? null })
@@ -1145,6 +1295,7 @@ export function ChatBar({
   )
 
   const inputWidthClass = composerInputWidthClass(redesigned || stacked)
+  const blurCompositionHandlers = useEditorBlurComposition({ closeTrigger, composingRef, flushEditorToDraft })
 
   const input = (
     <div className={cn('relative', inputWidthClass)}>
@@ -1168,43 +1319,7 @@ export function ChatBar({
         data-slot={RICH_INPUT_SLOT}
         dir={textDirection}
         onBeforeInput={handleEditorBeforeInput}
-        onBlur={() => {
-          // A composition never survives focus loss (Chromium commits the
-          // preedit and fires compositionend on blur) — but if that event is
-          // missed, the wedged flag would block the Send button's form-submit
-          // guard forever (#44135). Clear unconditionally: by the time blur
-          // runs there is nothing left composing in this editor.
-          composingRef.current = false
-
-          if (blurCloseTimer.current !== null) {
-            window.clearTimeout(blurCloseTimer.current)
-          }
-
-          blurCloseTimer.current = window.setTimeout(() => {
-            blurCloseTimer.current = null
-            closeTrigger()
-          }, 80)
-        }}
-        onCompositionEnd={event => {
-          composingRef.current = false
-
-          // The input events fired *during* composition were skipped (they
-          // carried uncommitted preedit text), and Chromium does NOT reliably
-          // emit a trailing input event after compositionend on Windows IMEs.
-          // Without flushing here, committed multi-character IME input (e.g.
-          // Chinese "你好", Japanese, Korean) never reaches composer state, so
-          // `hasComposerPayload` stays false and the send button stays hidden
-          // until an unrelated edit forces a sync (#39614).
-          flushEditorToDraft(event.currentTarget)
-        }}
-        onCompositionStart={event => {
-          composingRef.current = true
-
-          // Input events are skipped for the rest of the composition, so
-          // nothing else would clear the empty marker until it ends — and the
-          // hint would sit behind the preedit text the whole time (#75960).
-          beginComposerComposition(event.currentTarget)
-        }}
+        {...blurCompositionHandlers}
         onCut={handleCut}
         onDragOver={handleInputDragOver}
         onDrop={handleInputDrop}
@@ -1241,6 +1356,7 @@ export function ChatBar({
             'group/composer-dock z-30 flex flex-col',
             poppedOut ? 'fixed max-w-[calc(100vw-1.5rem)]' : 'absolute bottom-0 left-1/2 max-w-full -translate-x-1/2'
           )}
+          data-compact-composer={compactSheet.enabled ? '' : undefined}
           data-popped-out={poppedOut ? '' : undefined}
           data-redesigned-composer={redesigned ? '' : undefined}
           data-slot="composer-dock"
@@ -1249,35 +1365,25 @@ export function ChatBar({
           // that contains the strips, the status stack, AND the composer, so
           // one measurement covers everything the thread must clear.
           ref={composerDockRef}
-          style={
-            poppedOut
-              ? {
-                  bottom: `${popoutPosition.bottom}px`,
-                  right: `${popoutPosition.right}px`,
-                  // A compact one-sentence width when floating.
-                  ['--composer-popout-width' as string]: `${POPOUT_WIDTH_REM}rem`
-                }
-              : undefined
-          }
+          style={composerDockStyle(poppedOut, popoutPosition)}
         >
           {landing?.above}
           {/* Aligned to the composer SURFACE, which sits inside the composer's
               5px transparent grab margin — so both strips carry the same inset
               and share one left edge with it. */}
-          <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')}>
-            <SendTargetHint />
-            <ActionBadges sessionId={statusSessionId} />
-            <PreparedImageRecovery
-              occupied={hasComposerPayload || busy || disabled}
-              onRestore={(text, restored, id) => {
-                loadIntoComposer(text, restored)
-                rememberDraftRetry(activeQueueSessionKey, draftRetry(id, text, restored))
-              }}
-              request={requestBusyConfig}
-              sessionKey={activeQueueSessionKey}
-            />
-            {!setupGuide && <OnboardingSkip sessionId={statusSessionId} />}
-          </div>
+          <ComposerAboveStrip
+            activeQueueSessionKey={activeQueueSessionKey}
+            busy={busy}
+            disabled={disabled}
+            hasComposerPayload={hasComposerPayload}
+            onRestoreImage={(text, restored, id) => {
+              loadIntoComposer(text, restored)
+              rememberDraftRetry(activeQueueSessionKey, draftRetry(id, text, restored))
+            }}
+            requestBusyConfig={requestBusyConfig}
+            setupGuide={setupGuide}
+            statusSessionId={statusSessionId}
+          />
           {/* Session-scoped status stack (todos, subagents, background tasks,
               queue). An in-flow dock child: the dock is bottom-anchored, so it
               grows upward over the thread and the dock's own measurement covers
@@ -1432,19 +1538,24 @@ export function ChatBar({
                   {/* Contribution seams: banners above, a row below, inline
                     additions beside the "+" menu and before the controls.
                     All four render nothing until something contributes. */}
-                  <ComposerTopSlot sessionId={sessionId} />
-                  <RestoredDraftNotice
-                    freshDraft={activeQueueSessionKey === null}
-                    onUndone={clearDraft}
-                    readLiveText={syncDraftFromEditor}
+                  <ComposerSurfaceBanners
+                    activeQueueSessionKey={activeQueueSessionKey}
+                    clearDraft={clearDraft}
+                    editingQueuedPrompt={Boolean(editingQueuedPrompt)}
+                    exitQueuedEdit={exitQueuedEdit}
+                    queueEdit={queueEdit}
+                    sessionId={sessionId}
+                    syncDraftFromEditor={syncDraftFromEditor}
+                    voiceActivityState={voiceActivityState}
                   />
-                  <VoiceActivity state={voiceActivityState} />
-                  <VoicePlaybackActivity />
-                  {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}
                   <ComposerModelRow
                     busy={busy}
+                    clearDraft={clearDraft}
+                    compactSheet={compactSheet}
                     cwd={cwd}
                     disabled={disabled}
+                    draftRef={draftRef}
+                    guidedChat={guidedChat}
                     model={state.model}
                     onChangeCwd={onChangeCwd}
                     profile={profile}
@@ -1458,14 +1569,14 @@ export function ChatBar({
                       controlRowGridClass(singleColumn, redesigned || stacked)
                     )}
                   >
-                    <div
-                      className={cn(
-                        'flex items-start gap-(--composer-control-gap) self-start [grid-area:menu]',
-                        !redesigned && 'translate-y-[3px]'
-                      )}
-                      data-slot="composer-leading-actions"
-                    >
+                    <div className={leadingActionsClass(redesigned)} data-slot="composer-leading-actions">
                       {contextMenu}
+                      <ComposerCompactKeyboardControlsButton
+                        active={compactSheet.enabled}
+                        disabled={controlsDisabled(disabled, backendTransition)}
+                        onOpen={compactSheet.openSheet}
+                        profile={profile}
+                      />
                       <ContribSlot area={COMPOSER_AREAS.leading} />
                     </div>
                     <div className="min-w-0 [grid-area:input]">{input}</div>

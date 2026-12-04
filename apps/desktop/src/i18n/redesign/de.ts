@@ -752,7 +752,8 @@ export const deRedesign: RedesignOverlay = {
     attachUrlDesc: 'Der Agent ruft die Seite ab und fügt sie als Kontext für diesen Turn hinzu.',
     queueDroppedBody:
       'Dieser Hintergrund-Eintrag wurde verworfen, da sein Chat nach wiederholten Versuchen nicht fortgesetzt werden konnte. Die übrige Warteschlange ist unverändert.',
-    browseAllSessions: 'Alle Chats durchsuchen…'
+    browseAllSessions: 'Alle Chats durchsuchen…',
+    sessionControls: 'Chat-Steuerung'
   },
   updates: {
     bundleOutOfSyncDesc:

@@ -10,7 +10,7 @@ import stock from './provider-fixtures/official-stock.json'
 import { SkillCatalog } from './skill-catalog'
 import { $catalogCardView } from './store'
 
-// Stock rendering: passes unchanged on pristine upstream d13b8ddeb2 with only this test, its fixture and its snapshot added.
+// Stock rendering: passes unchanged on pristine upstream e271ab6715 with only this test, its fixture and its snapshot added.
 const profile = { connectionId: 'local', profile: 'alice' }
 const api = vi.fn()
 

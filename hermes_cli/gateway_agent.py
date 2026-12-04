@@ -1349,6 +1349,9 @@ class GatewayAgent:
         if not suffix and out.get("final_response") and not out.get("failed"):
             out["messages"].append({"role": "assistant", "content": out["final_response"]})
         out["session_id"] = self.session_id
+        if (complete or {}).get("failure_reason") == "disk_full" and (complete or {}).get("warning"):
+            # The reply ended unsaved (a full disk): the turn's own copy, printed after its panel.
+            out["storage_warning"] = complete["warning"]
         if not self._owns(turn):  # taken over during that read: the newer turn's state stays untouched
             return out
         self._session_messages = out["messages"]

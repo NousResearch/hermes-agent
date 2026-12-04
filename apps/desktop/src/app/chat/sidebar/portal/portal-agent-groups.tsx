@@ -26,7 +26,12 @@ import {
   reorderAgentList,
   reorderMachineList
 } from '@/store/portal-agent-order'
-import { $portalAgentProjects, agentPortalProjectsFor, clearPendingPortalProjectNewChat } from '@/store/portal-projects'
+import {
+  $portalAgentProjects,
+  activePortalProjects,
+  agentPortalProjectsFor,
+  clearPendingPortalProjectNewChat
+} from '@/store/portal-projects'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $sessionProfilesTruncated, $sessionProfilesUsage, knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -575,7 +580,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                           listed={
                             collapsedSessions.length > 0 ||
                             (!props.filtering &&
-                              agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length > 0)
+                              activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length > 0)
                           }
                           onOpenAgent={props.onOpenAgent}
                           onToggle={props.onToggle}
@@ -583,7 +588,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                           order={agentOrderFor(agentDragState, machineKey, group, agent)}
                           pending={props.pending}
                           projectCount={
-                            props.filtering ? 0 : agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length
+                            props.filtering ? 0 : activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length
                           }
                           selected={agentKey(agent) === activeAgentKey}
                         />

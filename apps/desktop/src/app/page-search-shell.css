@@ -74,14 +74,23 @@
 .page-redesigned .portal-page-sticky-controls :is(.catalog-filter-row, .capability-search-v2) {
   flex-wrap: nowrap;
   align-items: center;
-  justify-content: flex-end;
   gap: 0.5rem;
 }
 
+/* The search box sits at the row's start (it read as crowded against Filters and was the first
+   thing `overflow: hidden` sliced); Filters/Sort/actions/scope keep the end. */
+.page-redesigned .portal-page-sticky-controls .catalog-filter-row {
+  justify-content: flex-end;
+}
+
+.page-redesigned .portal-page-sticky-controls .capability-search-v2 {
+  justify-content: flex-start;
+}
+
 .page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child {
-  min-width: 7.5rem;
-  max-width: 15rem;
-  flex: 0 1 14rem;
+  min-width: 8rem;
+  max-width: 24rem;
+  flex: 1 1 14rem;
 }
 
 .page-redesigned .portal-page-sticky-controls .capability-search-v2 > [data-catalog-actions] {
@@ -316,7 +325,7 @@
 
 
 /* Let Connections' scroller span the full stage width (same geometry as .capabilities-scroll on
-   Plugins & Skills): scrollbar at the stage edge, children centred on --page-content-max-width. */
+   Hermes Market): scrollbar at the stage edge, children centred on --page-content-max-width. */
 .page-redesigned .capabilities-page:has(> .conn-page) {
   max-width: none;
   padding-inline: 0;

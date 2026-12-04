@@ -110,7 +110,7 @@
 }
 
 .portal-overview-status-dot[data-status='needs-you'] {
-  background: var(--portal-status-pending);
+  background: var(--portal-status-attention);
 }
 
 .portal-overview-status-dot[data-status='still-working'] {
@@ -283,7 +283,7 @@
   flex-direction: column;
   padding: 0.25rem;
   border-radius: var(--portal-radius-panel);
-  background: color-mix(in srgb, var(--portal-status-pending) 10%, transparent);
+  background: color-mix(in srgb, var(--portal-status-attention) 10%, transparent);
 }
 
 .portal-overview-need {

@@ -212,7 +212,7 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
     # Router discovery is preset-only: refused files must never autoload with stock fit.
     keys = _args_to_keys(launch_args(
         profile, decision, mtp_capable=is_mtp and dflash is None, uma=budget.uma,
-        mtp_prefill=plan.mtp_prefill,
+        mtp_prefill=plan.mtp_prefill, ubatch=plan.ubatch,
         mtp_draft_depth=entry.mtp_draft_depth if entry is not None else 3))
     keys["model"] = str(gguf)
     from hermes_cli.local_runtime.hardware import prompt_cache_bytes

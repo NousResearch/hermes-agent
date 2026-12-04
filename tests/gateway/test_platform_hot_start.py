@@ -1034,3 +1034,31 @@ def test_explicit_gateway_config_is_not_reconciled_from_home_files(tmp_path, mon
     answer = asyncio.run(runner.reconcile_profile_platforms(None, reason="control-socket"))
     assert answer["applied"] is True and answer["changed"] is False and answer["stopped"] == [], answer
     assert retired == [] and runner.adapters.get(Platform.WEBHOOK) is live
+
+
+def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_path, monkeypatch):
+    """A default-plugins pass finishing in the background installs a platform plugin after boot read its
+    config but before the runner subscribed to plugin loads: the boot config has no entry for it and its
+    loaded event reached nobody. The watcher's start reconciles, so the platform starts without a restart."""
+    from gateway.config import load_gateway_config
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("platforms:\n  latechat:\n    enabled: true\n", encoding="utf-8")
+    runner = GatewayRunner(load_gateway_config())  # boot's read: nobody registers latechat yet
+    assert "latechat" not in {p.value for p in runner.config.platforms}
+    started: list[str] = []
+
+    async def _hot_start(items):
+        started.extend(platform.value for platform, *_rest in items)
+
+    runner._hot_start_primary_platforms = _hot_start
+    platform_registry.register(PlatformEntry(name="latechat", label="Late Chat", adapter_factory=lambda cfg: None,
+                                             check_fn=lambda: True, source="plugin"))
+    try:
+        runner._running = True
+        asyncio.run(runner._start_primary_platform_watch())
+    finally:
+        platform_registry.unregister("latechat")
+    assert started == ["latechat"]

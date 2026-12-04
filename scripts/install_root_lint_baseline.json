@@ -1,5 +1,6 @@
 {
   "root_from_file": {
+    "bots/dm_delivery.py": 1,
     "cron/scheduler.py": 1,
     "gateway/platforms/base.py": 1,
     "hermes_bootstrap.py": 2,
@@ -19,9 +20,9 @@
     "hermes_constants.py": 2,
     "pm/environments.py": 1,
     "pm/launch.py": 1,
+    "pm/nix_admission.py": 1,
     "pm/paths.py": 1,
     "pm/worker.py": 1,
-    "tools/bot_mode_dm.py": 1,
     "tools/environments/local.py": 1
   },
   "module_sys_path": {
@@ -35,6 +36,7 @@
     "pm/launch.py": 1
   },
   "reasons": {
+    "bots/dm_delivery.py": "__main__ block run by path: needs the root on sys.path before it can import Hermes",
     "cron/scheduler.py": "sys.path bootstrap before the first Hermes import (group C, part 2b)",
     "gateway/platforms/base.py": "sys.path bootstrap before the first Hermes import (group C, part 2b)",
     "hermes_bootstrap.py": "runs before any Hermes package imports",
@@ -60,7 +62,6 @@
     "pm/launch.py": "pm must not import hermes_cli",
     "pm/paths.py": "pm must not import hermes_cli; the Docker tool stage ships without it",
     "pm/worker.py": "pm must not import hermes_cli",
-    "tools/bot_mode_dm.py": "__main__ block run by path: needs the root on sys.path before it can import Hermes",
     "tools/environments/local.py": "keeps the unresolved spelling for Windows path aliases"
   }
 }

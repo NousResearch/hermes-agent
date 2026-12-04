@@ -18,9 +18,11 @@ Import-light on purpose: PM's isolated runtime reads selections through here wit
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -168,13 +170,36 @@ def bundled_plugins_dir() -> Path:
     return Path(os.getenv("HERMES_BUNDLED_PLUGINS") or Path(project_root_str()) / "plugins")
 
 
+# Set inside :func:`one_bundled_walk`: the walk that block's reads share, once one of them took it.
+_BUNDLED_WALK: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("bundled_walk", default=None)
+
+
+@contextmanager
+def one_bundled_walk() -> Iterator[None]:
+    """Inside this block the bundled plugins dir is walked at most once. A read of every home's selection
+    (``pm.plugins_state.enabled_selection``) judges each home's flat trees against the bundled set; walking it
+    again per home made every PM request O(homes x bundled dirs)."""
+    token = _BUNDLED_WALK.set({}) if _BUNDLED_WALK.get() is None else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _BUNDLED_WALK.reset(token)
+
+
 def _bundled_dirs() -> dict[str, str]:
     """Registry key -> directory name of every bundled plugin the general sweep reads."""
+    shared = _BUNDLED_WALK.get()
+    if shared is not None and "dirs" in shared:
+        return shared["dirs"]
     try:
         found = _walk(bundled_plugins_dir(), skip_names=BUNDLED_OWN_DISCOVERY)
-        return {key: tree.name for tree, key, _name in found}
+        dirs = {key: tree.name for tree, key, _name in found}
     except ValueError:
-        return {}  # discovery reads no bundled plugin from an unlistable dir either
+        dirs = {}  # discovery reads no bundled plugin from an unlistable dir either
+    if shared is not None:
+        shared["dirs"] = dirs
+    return dirs
 
 
 def _winners(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[str, tuple[Path, str]]:

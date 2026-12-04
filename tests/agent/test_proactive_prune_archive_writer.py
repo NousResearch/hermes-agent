@@ -4,7 +4,7 @@ import errno
 from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
-from tools.tool_result_storage import PRUNED_SUBDIR, _write_to_spillover
+from tools.results import PRUNED_SUBDIR, _write_to_spillover
 
 
 def test_failed_exclusive_write_removes_partial_archive(tmp_path, monkeypatch):
@@ -20,7 +20,7 @@ def test_failed_exclusive_write_removes_partial_archive(tmp_path, monkeypatch):
 
             yield Mock(write=fail_after_prefix)
 
-    with patch("tools.tool_result_storage.open", partial_write, create=True):
+    with patch("tools.results.open", partial_write, create=True):
         assert _write_to_spillover("original", "partial.txt", PRUNED_SUBDIR, exclusive=True) is None
     assert list((tmp_path / PRUNED_SUBDIR).iterdir()) == []
 

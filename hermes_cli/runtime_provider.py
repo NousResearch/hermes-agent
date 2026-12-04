@@ -8,6 +8,7 @@ OpenRouter/bare-custom, Bedrock and external-process builders in
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import re
 from contextlib import contextmanager
@@ -31,6 +32,7 @@ from hermes_cli.auth import (  # resolve_external_process_provider_credentials i
     resolve_external_process_provider_credentials,
     has_usable_secret, is_actual_local_base_url, looks_like_openrouter_key, normalize_actual_base_url,
 )
+from hermes_cli.auth_declared_providers import provider_env_base_url
 from hermes_cli import config as _config_mod
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
 from hermes_constants import OPENROUTER_BASE_URL
@@ -378,6 +380,18 @@ def _config_base_url_for_provider(model_cfg: dict[str, Any], provider: str) -> s
     return str(model_cfg.get("base_url") or "").strip().rstrip("/") if _same_registered_provider(provider, configured_provider) else ""
 
 
+def pool_row_route_override(provider: str, row_url: Any) -> str:
+    """The endpoint a ``provider`` pool row is called at when the profile overrides its canonical URL, else "".
+    openai-codex: ``HERMES_CODEX_BASE_URL``. openrouter: while the row keeps the canonical URL, an https
+    ``model.base_url`` on OpenRouter's own domain (eu.openrouter.ai): the pool authenticates, config routes (#91591)."""
+    if provider == "openai-codex":
+        return get_secret_str("HERMES_CODEX_BASE_URL", "").strip().rstrip("/")
+    if str(row_url or "").rstrip("/") not in ("", OPENROUTER_BASE_URL.rstrip("/")):
+        return ""
+    cfg_url = _config_base_url_for_provider(_get_model_config(), "openrouter")
+    return cfg_url if base_url_host_matches(cfg_url, "openrouter.ai") and cfg_url.lower().startswith("https://") else ""
+
+
 def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str]) -> bool:
     """True when ``base_url`` is another built-in provider's canonical endpoint, not ``provider``'s.
 
@@ -421,8 +435,32 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
         if model and (unscoped := resolve_anthropic_token()):
             raise AuthError(_anthropic_model_refusal(unscoped, model), provider="anthropic",
                             code=MODEL_RATE_LIMITED_CODE)
+        # Every stored login cooling for this model: the model-less lookup above is refused by the same
+        # windows, so it cannot tell a cooldown from an empty store (#128510).
+        if model and (reset := _anthropic_model_reset(model)):
+            from agent.auxiliary_unavailable import format_local_reset
+            raise AuthError(f"Every Anthropic credential is rate-limited for {model} until {format_local_reset(reset)}; "
+                            "other Claude models remain available (see `hermes auth list`).",
+                            provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
         raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG)
     return token
+
+
+def _anthropic_model_reset(model: str) -> Optional[float]:
+    """When the first stored Anthropic login can serve *model* again, if only cooldowns on *model* hold every
+    login back; ``None`` otherwise (empty pool, or an auth/billing bench keeps its own diagnostic)."""
+    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, load_pool
+    from agent.credential_pool_model_cooldowns import model_cooldown_until
+
+    try:
+        entries = load_pool("anthropic").entries()
+    except Exception:
+        logger.debug("Failed to read the Anthropic pool cooldowns for %s", model, exc_info=True)
+        return None
+    if any(e.last_status in (STATUS_DEAD, STATUS_EXHAUSTED) for e in entries):
+        return None
+    waits = [model_cooldown_until(e, model) for e in entries]
+    return min(w for w in waits if w) if waits and all(waits) else None
 
 
 def _anthropic_model_refusal(token: str, model: str) -> str:
@@ -507,7 +545,8 @@ def _finalize_base_url(provider: str, api_mode: str, base_url: str) -> str:
     if _models.opencode_provider_family(provider) is not None:
         base_url = _models.normalize_opencode_base_url(provider, api_mode, base_url)
     if provider == "lmstudio":
-        base_url = auth_mod._normalize_lmstudio_runtime_base_url(base_url)
+        from hermes_cli.auth_declared_providers import resolve_provider_base_url
+        base_url = resolve_provider_base_url("lmstudio", "", base_url, base_url, bundled_only=True)
     if provider == "actual":
         base_url = normalize_actual_base_url(base_url)
     return base_url
@@ -767,14 +806,13 @@ class PoolChoice:
 
     def choose(self, pool_name: str, provider: str, model: Optional[str], endpoint_url: str) -> Optional[PoolKey]:
         """The pool entry for ``endpoint_url`` a direct pick would send. ``pool_name`` is the provider as
-        the caller named it (an alias keeps its own pool, which recovery after a 429 matches against).
-        Providers whose endpoint follows from the key, or whose profile resolves its own secret, keep
-        the resolver's key: a pool row's key would go to the endpoint derived from another key."""
+        the caller named it (an alias keeps its own pool, which recovery after a 429 matches against)."""
         from agent.auxiliary_client import _normalize_resolved_model, _to_openai_base_url
-        from hermes_cli.auth import _API_KEY_BASE_URL_RESOLVERS
         from providers import get_provider_profile
         profile = get_provider_profile(provider)
-        if provider in _API_KEY_BASE_URL_RESOLVERS or (profile is not None and profile.resolve_api_key_secret() is not None):
+        resolver_key_providers = frozenset({"kimi-coding", "kimi-coding-cn", "zai", "lmstudio", "actual"})
+        if (provider in resolver_key_providers
+                or (profile is not None and profile.resolve_api_key_secret() is not None)):
             return None
         try:
             pool = load_pool(pool_name)
@@ -800,6 +838,8 @@ class PoolChoice:
 def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[str, Any], explicit_api_key, explicit_base_url,
                        target_model) -> Optional[dict[str, Any]]:
     """Runtime from the provider's credential pool, or None to continue down the ladder."""
+    if _is_external_process_provider(provider):
+        return None  # its own rung reads the pool and keeps the launch command (background review reads rt["command"])
     # A Foundry endpoint rejects Claude Code OAuth tokens, and pairing an OAuth row with a
     # config-stored Foundry model.base_url presents the subscription token to a non-Anthropic host:
     # select from (and attach, for 429/401 recovery) only the rows bound to that Foundry origin;
@@ -890,8 +930,7 @@ def _explicit_api_key_provider(provider, pconfig, requested_provider, model_cfg,
         elif provider in {"kimi-coding", "kimi-coding-cn"}:
             base_url = resolve_api_key_provider_credentials(provider).get("base_url", "").rstrip("/")
         else:
-            env_url = get_secret_str(pconfig.base_url_env_var, "").strip().rstrip("/") if pconfig.base_url_env_var else ""
-            base_url = env_url or pconfig.inference_base_url
+            base_url = provider_env_base_url(pconfig).rstrip("/") or pconfig.inference_base_url
     base_url = _actual_url(provider, base_url)
     if not api_key:
         creds = resolve_api_key_provider_credentials(provider)
@@ -1052,6 +1091,25 @@ def anthropic_discovery_token(api_key: Optional[str], base_url: Optional[str]) -
         from agent.anthropic_credentials import resolve_anthropic_token
         return key or resolve_anthropic_token() or ""
     return anthropic_foundry_key(_get_model_config(), str(base_url)) or None
+
+
+def anthropic_catalog_route(model_cfg: dict[str, Any]) -> dict[str, Optional[str]]:
+    """``base_url``/``api_key`` kwargs the Anthropic picker discovers with: ``model.*`` only when the
+    configured provider is anthropic, so another provider's endpoint never reaches the probe."""
+    if _models.normalize_provider(str(model_cfg.get("provider", "") or "")) != "anthropic":
+        return {"base_url": None, "api_key": None}
+    return {key: str(model_cfg.get(key, "") or "").strip() or None for key in ("base_url", "api_key")}
+
+
+def anthropic_catalog_headers_identity(model_cfg: dict[str, Any]) -> str:
+    """Catalog-cache identity part: every endpoint discovery may probe (the configured one, and the
+    read-only pool key's own endpoint it falls back to) with the route ``extra_headers`` sent there
+    (``anthropic-workspace-id`` picks the workspace). Read-only: deciding which endpoint wins would
+    resolve OAuth tokens, which may refresh. The caller hashes it; never log it."""
+    pool_key, pool_base = _models._resolve_anthropic_pool_catalog_credentials()
+    endpoints = [anthropic_catalog_route(model_cfg)["base_url"]] + ([pool_base] if pool_key else [])
+    routes = [(url, _config_mod.get_custom_provider_extra_headers(url or _ANTHROPIC_DEFAULT_BASE_URL)) for url in endpoints]
+    return "anthropic_catalog_routes=" + json.dumps([pool_key, routes], sort_keys=True)
 
 
 def _anthropic_env_runtime(requested_provider: str, model_cfg: dict[str, Any], target_model: str | None = None) -> dict[str, Any]:

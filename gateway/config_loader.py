@@ -106,7 +106,7 @@ _TOPLEVEL_BRIDGE: tuple = (
     *_presence(
         "reset_triggers", "always_log_local", "write_sessions_json", "loop_watchdog",
         "loop_watchdog_probe_interval_s", "loop_watchdog_probe_timeout_s", "loop_watchdog_max_strikes",
-        "filter_silence_narration",
+        "filter_silence_narration", "session_store_max_age_days",
     ),
     ("unauthorized_dm_behavior", "unauthorized_dm_behavior", "presence", None, _dm_behavior_choice),
     *_presence("unauthorized_dm_decline_message"),
@@ -495,14 +495,15 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
         set_env("SIGNAL_REQUIRE_MENTION", str(signal_cfg["require_mention"]).lower())
 
 
-def read_yaml_layers(home: Path) -> dict:
+def read_yaml_layers(home: Path, *, strict_managed: bool = False) -> dict:
     """User ``config.yaml`` with the managed overlay applied — the YAML the gateway loader sees.
 
     Raises on a malformed user file (the loader then falls back to env + gateway.json WITHOUT the
     managed layer). An ABSENT user file is an empty layer, not a reason to skip the administrator's
     values: a fleet host with no ``config.yaml`` must still honor them. Any pre-activation predicate
     (``gateway.relay.relay_explicitly_disabled``) reads through here so it cannot disagree with
-    ``load_gateway_config()`` on which files count.
+    ``load_gateway_config()`` on which files count. *strict_managed* raises instead of silently
+    dropping an unreadable or malformed managed layer.
     """
     from hermes_cli.config_backend import config_exists, read_config_doc
 
@@ -522,7 +523,7 @@ def read_yaml_layers(home: Path) -> dict:
     # Managed scope: overlay administrator-pinned values (this loader bypasses
     # hermes_cli.config.load_config, so managed quick_commands / stt would otherwise be ignored).
     from hermes_cli import managed_scope
-    return managed_scope.apply_managed_overlay(yaml_cfg)
+    return managed_scope.apply_managed_overlay(yaml_cfg, strict=strict_managed)
 
 
 def with_yaml_fallback(home: Path, read: Callable[[], T], fallback: Callable[[], T], *, strict: bool = False) -> T:

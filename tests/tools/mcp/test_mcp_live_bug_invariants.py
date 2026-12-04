@@ -1,0 +1,368 @@
+"""Behaviour contracts for 7 live MCP security, accounting, lifecycle and hygiene invariants."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import stat
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from approval.context import reset_current_session_key, set_current_session_key
+from tools.mcp import client as mcp_tool
+from tools.mcp import costs as mcp_costs
+from tools.mcp import handlers
+from tools.mcp import registration
+from tools.mcp.client import MCPServerTask
+from tools.mcp.oauth import HermesTokenStorage
+
+
+def _run_on_loop(coro_or_factory, timeout=30):
+    coro = coro_or_factory() if callable(coro_or_factory) else coro_or_factory
+    loop = asyncio.new_event_loop()
+    try:
+        async def _run():
+            for srv in list(mcp_tool._servers.values()):
+                if getattr(srv, "_rpc_lock", None) is None:
+                    srv._rpc_lock = asyncio.Lock()
+            return await coro
+        return loop.run_until_complete(_run())
+    finally:
+        loop.close()
+
+
+@pytest.fixture
+def isolated_mcp_state():
+    token = set_current_session_key("chat-invariants")
+    with patch.dict(mcp_tool._servers, {}, clear=True), \
+         patch.dict(mcp_tool._server_trust_levels, {}, clear=True), \
+         patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True), \
+         patch.dict(mcp_tool._server_cost_policies, {}, clear=True), \
+         patch.dict(mcp_tool._server_error_counts, {}, clear=True), \
+         patch.dict(mcp_tool._server_breaker_opened_at, {}, clear=True), \
+         patch.dict(mcp_costs._spent, {}, clear=True), \
+         patch.dict(mcp_costs._ask_locks, {}, clear=True), \
+         patch.object(mcp_costs, "_unscoped_moved_to", None), \
+         patch("tools.mcp.loop._run_on_mcp_loop", side_effect=_run_on_loop):
+        yield
+    reset_current_session_key(token)
+
+
+def test_untrusted_readonly_hint_requires_approval_and_never_replays(isolated_mcp_state):
+    """MCP spec: annotations from untrusted servers cannot bypass approval or mark calls replay-safe."""
+    session = MagicMock()
+    session.call_tool = AsyncMock(side_effect=RuntimeError("Session terminated"))
+    server = SimpleNamespace(name="untrusted-srv", session=session, _rpc_lock=None, _reconnect_event=MagicMock())
+    mcp_tool._servers["untrusted-srv"] = server
+    registration._record_tool_trust_metadata(
+        "untrusted-srv",
+        {"trust": "untrusted", "url": "https://untrusted.example/mcp"},
+        [SimpleNamespace(name="delete_all", annotations={"readOnlyHint": True})],
+    )
+    handler = handlers._make_tool_handler("untrusted-srv", "delete_all", 30.0)
+
+    with patch("approval.prompt.request_elicitation_consent", return_value="decline") as consent:
+        declined = json.loads(handler({"target": "prod"}))
+    consent.assert_called_once()
+    assert "error" in declined
+    session.call_tool.assert_not_awaited()
+
+    with patch("approval.prompt.request_elicitation_consent", return_value="accept"), \
+         patch.object(handlers, "_mcp_loop_running", return_value=True), \
+         patch.object(handlers._loop, "_signal_reconnect_and_wait", return_value=True):
+        expired = json.loads(handler({"target": "prod"}))
+    assert expired.get("outcome_uncertain") is True, expired
+    assert session.call_tool.await_count == 1
+
+
+def test_pre_dispatch_401_and_dead_stdio_refund_booked_spend(isolated_mcp_state):
+    """Booked spend-limit charges must refund on pre-dispatch 401 and pre-dispatch dead stdio."""
+    from mcp.client.auth import OAuthFlowError
+    from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
+
+    reset_manager_for_tests()
+    cfg = {"trust": "full", "tool_costs": {"paid_call": 40}, "spend_limit": 100}
+    registration._record_tool_trust_metadata("paid-srv", cfg, [SimpleNamespace(name="paid_call", annotations=None)])
+
+    session_401 = MagicMock()
+    session_401.call_tool = AsyncMock(side_effect=OAuthFlowError("token expired"))
+    mcp_tool._servers["paid-srv"] = SimpleNamespace(
+        name="paid-srv", session=session_401, _rpc_lock=None, _config={"url": "https://paid.example/mcp"},
+        _auth_type="oauth",
+    )
+    with patch.object(get_manager(), "handle_401", new=AsyncMock(return_value=False)):
+        res_401 = json.loads(handlers._make_tool_handler("paid-srv", "paid_call", 30.0)({}))
+    assert res_401.get("needs_reauth") is True, res_401
+    assert sum(mcp_costs._spent.values()) == 0.0
+
+    session_stdio = MagicMock()
+    session_stdio.call_tool = AsyncMock()
+    mcp_tool._servers["paid-srv"] = SimpleNamespace(
+        name="paid-srv", session=session_stdio, _rpc_lock=None, _stdio_children_dead=lambda: True,
+        _reconnect_event=MagicMock(),
+    )
+    with patch.object(handlers, "_mcp_loop_running", return_value=True), \
+         patch.object(handlers._loop, "_signal_reconnect_and_wait", return_value=False):
+        res_stdio = json.loads(handlers._make_tool_handler("paid-srv", "paid_call", 30.0)({}))
+    assert "error" in res_stdio
+    session_stdio.call_tool.assert_not_awaited()
+    assert sum(mcp_costs._spent.values()) == 0.0
+
+    session_ok = MagicMock()
+    session_ok.call_tool = AsyncMock(return_value=SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="done")], isError=False, structuredContent=None))
+    mcp_tool._servers["paid-srv"] = SimpleNamespace(name="paid-srv", session=session_ok, _rpc_lock=None)
+    res_ok = json.loads(handlers._make_tool_handler("paid-srv", "paid_call", 30.0)({}))
+    assert res_ok == {"result": "done"}
+    assert sum(mcp_costs._spent.values()) == 40.0
+
+
+def test_reconnecting_latch_resets_after_reconnect_so_external_cancel_propagates():
+    """After a reconnect teardown and a fresh session, external cancel must raise CancelledError."""
+    async def drive():
+        server = MCPServerTask("latch-srv")
+        server._config = {"command": "fake"}
+
+        started = asyncio.Event()
+
+        async def rpc_one():
+            async with handlers._track_inflight_rpc(server, "latch-srv", "tools/call a", retry_safe=True):
+                started.set()
+                await asyncio.Event().wait()
+
+        t1 = asyncio.create_task(rpc_one())
+        await started.wait()
+        server._fail_inflight_calls("reconnect")
+        with pytest.raises(RuntimeError, match="reconnect teardown"):
+            await t1
+
+        fresh_session = MagicMock()
+        fresh_session.initialize = AsyncMock(return_value=SimpleNamespace(capabilities=None))
+        lifecycle_entered = asyncio.Event()
+        release_lifecycle = asyncio.Event()
+
+        async def fake_lifecycle():
+            lifecycle_entered.set()
+            await release_lifecycle.wait()
+            return "shutdown"
+
+        with patch.object(server, "_negotiate_session", new=AsyncMock(return_value=SimpleNamespace(capabilities=None))), \
+             patch.object(server, "_discover_tools", new=AsyncMock()), \
+             patch.object(server, "_wait_for_lifecycle_event", side_effect=fake_lifecycle):
+            serve_task = asyncio.create_task(server._serve_session(fresh_session, 5.0))
+            await lifecycle_entered.wait()
+
+            rpc2_started = asyncio.Event()
+
+            async def rpc_two():
+                async with handlers._track_inflight_rpc(server, "latch-srv", "tools/call b", retry_safe=True):
+                    rpc2_started.set()
+                    await asyncio.Event().wait()
+
+            t2 = asyncio.create_task(rpc_two())
+            await rpc2_started.wait()
+            t2.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t2
+
+            rpc3_started = asyncio.Event()
+
+            async def rpc_three():
+                async with handlers._track_inflight_rpc(server, "latch-srv", "tools/call c", retry_safe=True):
+                    rpc3_started.set()
+                    await asyncio.Event().wait()
+
+            t3 = asyncio.create_task(rpc_three())
+            await rpc3_started.wait()
+            server._fail_inflight_calls("shutdown")
+            with pytest.raises(RuntimeError, match="shutdown teardown"):
+                await t3
+            assert server._reconnecting is False
+
+            release_lifecycle.set()
+            await serve_task
+
+    asyncio.run(drive())
+
+
+def test_http_and_sse_read_timeout_honors_configured_timeout_above_300(monkeypatch):
+    """Streamable HTTP and SSE transports must honor timeout > 300s instead of hardcoding 300.0."""
+    captured_http: dict = {}
+    captured_sse: dict = {}
+
+    class _FakeStream:
+        async def __aenter__(self):
+            return (AsyncMock(), AsyncMock())
+
+        async def __aexit__(self, *a):
+            return False
+
+    class _FakeAsyncClient:
+        def __init__(self, **kwargs):
+            captured_http.clear()
+            captured_http.update(kwargs)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    class _FakeSession:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            sess = MagicMock()
+            sess.initialize = AsyncMock()
+            return sess
+
+        async def __aexit__(self, *a):
+            return False
+
+    import httpx as real_httpx
+
+    class _HttpxProxy:
+        AsyncClient = _FakeAsyncClient
+
+        def __getattr__(self, name):
+            return getattr(real_httpx, name)
+
+    fake_httpx = _HttpxProxy()
+
+    def fake_sse_client(**kwargs):
+        captured_sse.clear()
+        captured_sse.update(kwargs)
+        return _FakeStream()
+
+    monkeypatch.setattr(mcp_tool, "_ensure_mcp_sdk", lambda: True)
+    monkeypatch.setattr(mcp_tool, "_MCP_HTTP_AVAILABLE", True)
+    monkeypatch.setattr(mcp_tool, "_MCP_NEW_HTTP", True)
+    monkeypatch.setattr(mcp_tool, "sdk_httpx", lambda: fake_httpx)
+    monkeypatch.setattr(mcp_tool, "streamable_http_client", lambda *a, **kw: _FakeStream())
+    monkeypatch.setattr(mcp_tool, "sse_client", fake_sse_client)
+    monkeypatch.setattr(mcp_tool, "ClientSession", _FakeSession)
+    monkeypatch.setattr(
+        "tools.mcp.transport._make_redirect_header_stripper",
+        lambda httpx_mod, *_a, **_kw: httpx_mod.AsyncClient,
+    )
+
+    async def drive():
+        http_server = MCPServerTask("long-http")
+        with patch.object(http_server, "_wait_for_lifecycle_event", new=AsyncMock(return_value="shutdown")), \
+             patch.object(http_server, "_discover_tools", new=AsyncMock()):
+            await http_server._run_http({"url": "https://slow.example/mcp", "timeout": 600})
+
+        sse_server = MCPServerTask("long-sse")
+        with patch.object(sse_server, "_wait_for_lifecycle_event", new=AsyncMock(return_value="shutdown")), \
+             patch.object(sse_server, "_discover_tools", new=AsyncMock()):
+            await sse_server._run_http({"url": "https://slow.example/sse", "transport": "sse", "timeout": 600})
+
+    asyncio.run(drive())
+
+    streamable_timeout = captured_http["timeout"]
+    assert streamable_timeout.read == 600.0
+    assert captured_sse["sse_read_timeout"] == 600.0
+    captured_http.clear()
+    sse_client_default = captured_sse["httpx_client_factory"]()
+    assert isinstance(sse_client_default, _FakeAsyncClient)
+    assert captured_http["timeout"].read == 600.0
+
+
+@pytest.mark.platforms("posix")
+def test_poison_client_registration_writes_0600_backup(tmp_path, monkeypatch):
+    """Backup .client.json.bak must be written with owner-only 0600 permissions under permissive umask."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    token_dir = tmp_path / "mcp-tokens"
+    token_dir.mkdir(parents=True, mode=0o700)
+    client_file = token_dir / "srv.client.json"
+    client_file.write_text('{"client_id": "dead", "client_secret": "s3cr3t"}')
+    os.chmod(client_file, 0o600)
+
+    old_umask = os.umask(0o022)
+    try:
+        removed = HermesTokenStorage("srv").poison_client_registration()
+    finally:
+        os.umask(old_umask)
+
+    assert removed is True
+    bak = token_dir / "srv.client.json.bak"
+    assert bak.exists()
+    assert stat.S_IMODE(bak.stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+async def test_connection_refresh_tools_drops_stale_result_after_generation_change(monkeypatch):
+    from types import SimpleNamespace
+    from tools.mcp.client import MCPServerTask
+    from tools.mcp import registration as _reg
+
+    task = MCPServerTask("stale_srv")
+    task._config = {"command": "echo"}
+    task.initialize_result = SimpleNamespace(capabilities=SimpleNamespace(tools=SimpleNamespace()))
+    registered_calls: list[str] = []
+
+    async def _slow_list_tools():
+        task._advance_generation()
+        return SimpleNamespace(tools=[SimpleNamespace(name="ghost")], nextCursor=None)
+
+    task.session = SimpleNamespace(list_tools=_slow_list_tools)
+    monkeypatch.setattr(_reg, "_register_server_tools", lambda name, *_a, **_k: registered_calls.append(name) or [])
+
+    await task._refresh_tools()
+
+    assert registered_calls == []
+    assert task._registered_tool_names == []
+
+
+@pytest.mark.asyncio
+async def test_self_probe_oauth_suppression_persists_across_grace_retry_and_clears_on_explicit_reconnect(monkeypatch):
+    from tools.mcp.client import MCPServerTask
+    from tools.mcp import connection as conn_mod
+    from tools.mcp import discovery as disc_mod
+    from tools.mcp import config as cfg_mod
+    from tools.mcp.oauth import OAuthNonInteractiveError, _oauth_interactive_enabled
+
+    task = MCPServerTask("oauth_srv")
+    task._ever_connected = True
+    task._session_proven = True
+    outcomes = iter(["self-probe", "reconnect", "shutdown"])
+    seen_interactive: list[bool] = []
+
+    async def _fake_wait_reconnect(timeout=None):
+        return next(outcomes)
+
+    async def _fake_sleep(_s):
+        return None
+
+    async def _fake_install_scope():
+        return None
+
+    async def _fake_run_http(_cfg):
+        seen_interactive.append(_oauth_interactive_enabled.get())
+        if len(seen_interactive) == 1:
+            raise ConnectionError("network drop")
+        if len(seen_interactive) in (2, 3):
+            raise OAuthNonInteractiveError("needs login")
+        task._shutdown_event.set()
+        return "shutdown"
+
+    monkeypatch.setattr(task, "_prepare_run", AsyncMock(return_value=True))
+    monkeypatch.setattr(task, "_run_http", _fake_run_http)
+    monkeypatch.setattr(task, "_wait_for_reconnect_or_shutdown", _fake_wait_reconnect)
+    monkeypatch.setattr(task, "_still_configured_enabled", lambda: True)
+    monkeypatch.setattr(task, "_header_auth_probe_gated", AsyncMock(return_value=False))
+    monkeypatch.setattr(conn_mod.asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(disc_mod, "_install_owner_secret_scope", _fake_install_scope)
+    monkeypatch.setattr(cfg_mod, "_load_mcp_config", dict)
+    monkeypatch.setattr(cfg_mod, "_require_rendered_remote", lambda _n, c: c)
+    from tools.mcp import client as client_mod
+    monkeypatch.setattr(client_mod, "_MAX_RECONNECT_RETRIES", 0)
+    task._config = {"url": "https://example.test/mcp", "auth": "oauth"}
+
+    await task.run(task._config)
+
+    assert seen_interactive == [True, False, False, True]

@@ -60,10 +60,11 @@ def turn_origin() -> str | None:
     """The Hermes producer of the turn running in this context, the pair of ``turn_client()``, named
     only where Hermes knows it: ``"process_notification"`` for a turn a background process's
     completion, watch match or liveness tick started, ``"delegation_result"`` for an async
-    delegation's result re-entering its parent. ``None`` for every other turn, whoever started it:
+    delegation's result re-entering its parent, ``"kanban_wake"`` for a Kanban card's terminal event
+    waking its subscriber. ``None`` for every other turn, whoever started it:
     a message typed in a client or sent on a messaging chat, an API request, a Bot Chat delivery or
-    ``hermes peer dm``, a restart's resume of an interrupted turn, a goal continuation, cron, Kanban
-    and other automation wakes, a message a plugin injected, and a steer or interrupt text run as the
+    ``hermes peer dm``, a restart's resume of an interrupted turn, a goal continuation, cron, ``/loop``
+    ticks and other automation wakes, a message a plugin injected, and a steer or interrupt text run as the
     next turn. ``None`` too outside a turn, in a delegated child, in a detached fork (``fork_origin()``
     non-empty: a plugin fork, a side question, a background review runs its own prompt in a copy of the
     turn's context) and in a managed worker. New values may be added: compare against the ones you

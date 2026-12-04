@@ -91,7 +91,7 @@ child with the selected profile's `HERMES_HOME`, so the conversation runs
 with that profile's model, skills, memory, and session history. Switching
 profiles starts a fresh terminal session.
 
-Hub actions (skill install/update/uninstall, MCP install, toolset setup)
+Hub actions (skill install/update/uninstall, MCP add, toolset setup)
 run with the target profile's own secret scope — its `.env` and configured
 secret sources — not the dashboard process's environment; this includes
 actions targeting the `default` profile from the machine dashboard.
@@ -368,13 +368,6 @@ block in `config.yaml` that `hermes mcp` reads from.
 - **Remove** — delete a server from the config
 - Secret-shaped env values are redacted in the list view
 
-**Catalog:** browse the Nous-approved MCP servers (the bundled `optional-mcps/`
-catalog) and install any of them with one click. Entries that need API keys
-prompt for them inline; the values go to `.env`. This is the same catalog
-`hermes mcp catalog` / `hermes mcp install` use.
-
-![MCP admin page — your servers with enable/disable toggles, plus the install catalog](/img/dashboard/admin-mcp.png)
-
 ### Webhooks
 
 Manage dynamic [webhook subscriptions](../messaging/webhooks.md). The
@@ -558,6 +551,48 @@ hermes gateway migrate --backends --restore [--yes]   # undo a finished migratio
 hermes gateway migrate --backends --status [--json]   # state of the last or ongoing run
 ```
 
+#### What changes in the browser {#what-changes-in-the-browser}
+
+After a move, the old backend's address is served by the gateway's **Webapp**, the browser version of
+Hermes Desktop. The Web Dashboard is not served at that address any more, so its pages are not there:
+Chat, Sessions, Files, Analytics, Models, Logs, Cron, Skills, Plugins, MCP, Channels, Webhooks, Pairing,
+Profiles, Config, Keys and System. The Webapp is a different interface with its own layout.
+
+How you get in afterwards depends on the address (details in
+[What clients notice after the move](#after-the-move)):
+
+- **An address that asks for sign-in** (a wildcard, one IP address, or a public URL): each browser signs
+  in once more at the same address.
+- **A loopback address with no sign-in** (`127.0.0.1`, `::1` or `localhost`): typing or reloading the
+  address shows a notice instead of the Webapp. Run `hermes webapp` on that computer: it opens the Webapp
+  through a one-use link.
+
+The dry run's last lines and the **Move** card with its confirmation say this before anything changes.
+The `hermes update` notice says that the address will serve the Webapp and points at the dry run.
+
+#### Keeping or restoring the dashboard {#keeping-or-restoring-the-dashboard}
+
+- **To keep the Web Dashboard at its address, do not move it.** Nothing moves by itself: the move runs
+  only when you run `--apply` or confirm the **Move** card, and `hermes update` only prints a notice.
+- **To undo a finished move**, run `hermes gateway migrate --backends --restore`. It puts back
+  `config.yaml` and `.env` from the backups, the gateway service as it was, and the old backend on its
+  address with the enablement it had. It refuses when one of those files changed after the move (see
+  below). `--restore` undoes a move the command carried out: a move done by hand (the steps the plan
+  prints where it cannot carry out the move itself) has no record to restore from.
+- **After a move, `hermes dashboard` cannot start on the gateway's port**: it names the gateway and exits
+  78. Its message offers `--port <other>` to run it beside the gateway. A dashboard started that way is a
+  server of its own: a second copy of Hermes that runs its own chats, apart from the gateway, and
+  `hermes update` names a running one as an old backend again. The old unit stays stopped and disabled,
+  so such a dashboard needs its own launcher.
+- **`--keep-webapp-address`** and a Webapp already enabled on another address decide where the *Webapp*
+  serves, not whether the dashboard keeps running. With the Webapp already enabled on an address other
+  than the old backend's, the plan stops and names `--keep-webapp-address`; with that option the Webapp
+  stays where it is and the old backend's address stops answering. When the two addresses are the same,
+  the Webapp stays on that address and the Web Dashboard's pages are not served there. Either way the
+  move stops the old backend.
+
+The gateway does not serve the dashboard's pages itself, at the moved address or beside the Webapp.
+
 `--apply` serves the old backend's address from the gateway's Webapp instead: same bind (loopback stays
 loopback, a wildcard stays a wildcard, one IP address stays that address, plus the loopback socket the
 gateway adds beside it for this machine's own clients) and same port. Before changing anything it records
@@ -676,7 +711,10 @@ that profile. The move is bound to the backend and address you confirmed: if the
 different one, nothing starts, and the card shows what it found and asks you to confirm again. **Move
 anyway** appears only when the sole blockers are running replies, which the move then interrupts. While
 the move runs, the card follows `--status` across the switch. When the dashboard that served the page
-stops, the same address answers from the gateway and asks you to sign in again. A second click, or a
+stops, the same address answers from the gateway and asks you to sign in again (on a loopback address
+with no sign-in it opens only through `hermes webapp`, and the card names that command instead). Before
+you confirm, the card and its confirmation say that the address will serve the Webapp instead of this
+dashboard's pages, and give the `--restore` command that undoes a finished move. A second click, or a
 move started from another window, follows the run already going instead of starting another. When
 nothing confirms that the move started (the start request gets no answer, or the background run does
 not report in time), the card says the outcome is not known and gives the
@@ -929,8 +967,8 @@ same auth gate as the rest of `/api/`.
 | `POST /api/mcp/servers/{name}/test` | Connect, list tools, disconnect |
 | `PUT /api/mcp/servers/{name}/enabled` | Enable / disable a server |
 | `DELETE /api/mcp/servers/{name}` | Remove a server |
-| `GET /api/mcp/catalog` | Browse the Nous-approved MCP catalog |
-| `POST /api/mcp/catalog/install` | Install a catalog entry (with required env) |
+| `GET /api/mcp/catalog` | Removed catalog; kept for older clients, always `{entries: [], diagnostics: []}` |
+| `POST /api/mcp/catalog/install` | Removed catalog; answers 410 pointing at `hermes mcp add` |
 | `GET /api/messaging/platforms` | List every messaging channel with status + per-platform setup fields |
 | `PUT /api/messaging/platforms/{id}` | Configure a channel. Body: `{enabled?, env?, clear_env?}` (env writes to `.env`, enabled to `config.yaml`) |
 | `POST /api/messaging/platforms/{id}/test` | Report whether a channel is configured, enabled, and connected |
@@ -976,6 +1014,27 @@ When the dashboard is bound to a public or non-loopback address — anything oth
 - **[Self-hosted OIDC](#self-hosted-oidc-provider)** — for bringing your own identity provider via standard OpenID Connect (Keycloak, Auth0, Okta, Google, GitHub via an OIDC bridge, etc.). No Nous Portal involved; suitable for public-internet exposure when fronted by a conformant OIDC server.
 
 Operator-owned dashboards bound to loopback are unaffected — no auth, no login page.
+
+### One owner per Hermes {#one-owner-per-hermes}
+
+Hermes is a personal agent with one owner. Sign-in only decides whether a browser may open the dashboard or the gateway's Webapp; it never creates a second identity. **Everyone who signs in acts as you**: they see and resume the same chats, share the same memory, drive the same agent with the same tools, and get the same terminal on this machine. There are no per-user chat lists, memories or permissions inside one profile, and none are planned.
+
+To give several people Hermes, give each person their own:
+
+- **[Profile](../profiles.md)**, for people who trust each other on one host: `hermes profile create <name>` gives that person their own config, chats, memory and skills. The machine dashboard has one sign-in for every profile, and anyone signed in can switch between them. So serve each person's profile from its own dashboard with its own sign-in, `hermes -p <name> dashboard --isolated` (see [Managing multiple profiles](#managing-multiple-profiles)). Even then, a profile is a separate agent, not a sandbox: profiles under one OS user can read each other's files through the terminal and file tools.
+- **Instance**, when people must not reach each other's data: a separate OS user, container, VM or machine running its own Hermes with its own sign-in. This is the boundary SECURITY.md §2.2 names for keeping people's data apart.
+
+Which sign-in can admit more than one account:
+
+| Provider | Accounts it admits |
+|---|---|
+| Username/password (`basic`) | One: the configured username |
+| Nous Portal (`nous`) | One: the Nous account that registered this dashboard or Webapp |
+| Deployment session token (`session-token`) | One provisioned token |
+| Self-hosted OIDC (`self-hosted`) | **Every account your IdP lets into the app**; Hermes cannot tell how many |
+| A third-party provider plugin | Unknown, unless the plugin sets `single_account = True` |
+
+When the sign-in engages with a provider that can admit more than one account, `hermes dashboard`, `hermes serve` and the gateway's Webapp log a warning once at startup, `hermes doctor` shows it under **Dashboard Sign-in**, and Desktop's **Web Access** pane shows it while the Webapp is served. The warning stays even when your IdP app is limited to one account, because Hermes cannot see that setting. Restrict the app to yourself in the IdP, or give each person their own profile or instance.
 
 ### When the gate engages
 
@@ -1058,6 +1117,11 @@ Configure an auth provider before exposing the dashboard:
 There is no unauthenticated public-bind option — to keep it local, bind
 127.0.0.1 and tunnel in (SSH / Tailscale).
 ```
+
+A gateway hosts the same dashboard routes, so the same refusal applies to it, and it reads the provider configuration from **its own** environment and `config.yaml`: credentials provided only to a separate dashboard service (its `EnvironmentFile`, say) do not reach the gateway. When the refusal stops the gateway from starting any listener (its private loopback listener is gated by `dashboard.public_url`; a refused Webapp listener alone falls back to that one and the gateway keeps running), the gateway prints this message on stderr (the journal, or launchd's log file) and exits with one of two codes:
+
+- `78` (EX_CONFIG) when the configuration decided the refusal. The generated systemd unit stops restarting it (`RestartPreventExitStatus=78`) and the generated launchd service does not relaunch it. Fix the configuration, then `hermes gateway start`.
+- `1` when a restart may register a provider: a plugin that could provide sign-in failed to load (any non-bundled plugin counts, since any of them can register a provider), or plugin loading had not finished. The message lists these under "A restart may register a provider", and the generated units restart the gateway.
 
 #### Worked example: Nous Research
 
@@ -1248,7 +1312,7 @@ In your IDP, register a **public** application/client with the authorization-cod
 
 #### What it verifies
 
-Every account that can sign in acts as you, the machine owner. With a self-hosted login provider, restrict the app to your own account in the provider (for example Okta app assignment, Microsoft Entra "Assignment required", or a Google Workspace app limited to you); otherwise anyone your provider admits gets full access, as before.
+Every account that can sign in acts as you, the machine owner ([one owner per Hermes](#one-owner-per-hermes)). With a self-hosted login provider, restrict the app to your own account in the provider (for example Okta app assignment, Microsoft Entra "Assignment required", or a Google Workspace app limited to you); otherwise anyone your provider admits gets full access, as before. Hermes warns at startup and in `hermes doctor` whenever this provider is configured, because it cannot see your IdP's assignment rules.
 
 The provider verifies the OpenID Connect **ID token** (RS256/ES256) against the discovered `jwks_uri`, with the `iss` and `aud` claims pinned to your configured `issuer` and `client_id`. The time claims (`exp`/`nbf`/`iat`) are verified with a 60-second clock-skew leeway (RFC 7519 §4.1.4-4.1.6), so a dashboard host whose clock lags the IDP's doesn't fail login; tune it with `dashboard.oauth.self_hosted.id_token_leeway` in `config.yaml` (any value below `60` tightens it, `0` restores strict verification, and an invalid value fails closed to `0`). Standard OIDC claims map onto the dashboard session:
 
@@ -1472,6 +1536,8 @@ The login page lists all registered providers; multiple providers can be stacked
 
 Two optional hooks cover logout for providers whose tokens are not revoked at the IdP: override `revoke_access_session(access_token=...)` when an access token can outlive its refresh token (logout passes the access-token cookie too), and set `refresh_reuse_detection = False` when a used refresh token stays valid, so the gate's 30-second refresh replay cache never serves a rotation that a logout has since revoked.
 
+Set `single_account = True` only when the provider itself can never admit more than one account (one configured credential, or an IdP that refuses every other account for this client). Left unset, Hermes warns at startup, in `hermes doctor` and in Desktop's Web Access pane that everyone the provider admits acts as the owner ([one owner per Hermes](#one-owner-per-hermes)).
+
 ### Non-interactive (bearer-token) auth
 
 Alongside interactive human login (session cookies + refresh), the `DashboardAuthProvider` ABC supports a **non-interactive, service-to-service** capability via `supports_token = True` + `verify_token(token=...)`. When a provider opts in, an inbound `Authorization: Bearer <token>` is verified and, on success, a `TokenPrincipal` is attached to the request (`request.state.token_principal`) for the endpoints that provider marks token-authable — no cookie, no redirect, no refresh.
@@ -1527,7 +1593,7 @@ The dashboard's React StatusPage shows the same fields under "Web server". A sid
 
 ## Connecting Hermes Desktop to a remote backend
 
-Hermes Desktop can drive a Hermes backend running on another machine (a VPS, a home server, a Mini behind Tailscale). In the app this lives under **Settings → Gateways → Remote gateway**, which asks for a **Remote URL** and a way to **Sign in**. (For the desktop app itself — install, settings, chat — see the [Hermes Desktop](../desktop.md) page.)
+Hermes Desktop can drive a Hermes backend running on another machine (a VPS, a home server, a Mini behind Tailscale). In the app this lives under **Settings → Gateways**: add it under **Saved connections → Add connection → Remote gateway**, or make it the app's own backend under **Primary gateway → Connection mode → Remote gateway**. (For the desktop app itself — install, settings, chat — see the [Hermes Desktop](../desktop.md) page.)
 
 You protect the remote dashboard with one of the bundled auth providers, and the desktop app signs in against whichever one the backend advertises. For a backend reachable beyond your own machine — a VPS, a public host, anything internet-facing — the recommended provider is **OAuth (Nous Portal)** (register it with [`hermes dashboard register`](#registering-a-dashboard) and sign in with *Sign in with Nous Research*). The bundled [username/password provider](#usernamepassword-provider-no-oauth-idp) is the quickest option when the backend is on a trusted LAN or reachable only over a VPN, but is **not suitable for direct public-internet exposure**. Binding the dashboard to a non-loopback address engages its auth gate; once signed in, Desktop reuses the session for the chat WebSocket automatically — there is no token to copy or paste.
 
@@ -1563,27 +1629,29 @@ The dashboard reads and writes your `.env` (API keys, secrets) and can run agent
 
 ### In Hermes Desktop
 
-**Settings → Gateways → Remote gateway:**
+**Settings → Gateways → Saved connections → Add connection → Remote gateway**. Authentication offers exactly two controls — **Session token** (the default) or **Sign in** — and there are no username/password fields on the form:
 
-- **Remote URL** — `http://<backend-host>:9119` (path prefixes like `/hermes` are supported if you front it with a reverse proxy)
-- **Sign in** — the app detects the username/password gateway and shows a **Sign in** button; click it and enter the credentials from step 1
-- **Save and reconnect** — switches the desktop shell onto the remote backend
+- **Session token** — paste the dashboard session token used for REST and WebSocket access. When editing a saved connection, leave the field blank to keep its existing token.
+- **Sign in** (the OAuth path) — the app probes the gateway's advertised providers and labels the action accordingly: a username/password-only backend keeps the generic **Sign in** label, which opens the backend's `/login` page in an app window (enter the credentials from step 1); an OAuth backend gets **Sign in with `<provider>`** for its browser flow.
+
+**Primary gateway → Connection mode → Remote gateway** takes a **Remote URL**, probes it and shows the matching **Sign in** button or **Session token** field by itself, then **Save and reconnect**. The full walkthrough (both entry points, the generic identity-provider label, and the **Test** button) is in [Desktop → Connecting to a remote backend](../desktop.md#connecting-to-a-remote-backend).
 
 The session refreshes automatically and survives restarts when `HERMES_DASHBOARD_BASIC_AUTH_SECRET` is set on the backend.
 
 ### Environment-variable override
 
-Instead of the in-app setting, you can point the desktop at a backend with an env var before launching it. When `HERMES_DESKTOP_REMOTE_URL` is set, it overrides the saved in-app URL (the Gateway settings panel shows an "env override" badge and disables editing); you still **Sign in** with your username and password from the panel.
+Instead of the in-app setting, you can point the desktop at a backend with env vars before launching it. Set **both** variables below: the pair connects with session-token auth and overrides the saved connection, the Gateways settings panel shows an "env override" badge, and its connection controls are read-only (there is no in-app sign-in in this mode). Setting only the URL is an error.
 
 | Env var | Value |
 |---------|-------|
 | `HERMES_DESKTOP_REMOTE_URL` | `http://<backend-host>:9119` |
+| `HERMES_DESKTOP_REMOTE_TOKEN` | the backend's dashboard session token |
 
 ### Troubleshooting
 
 - **"Remote gateway incomplete"** — you haven't entered a remote URL.
 - **Sign-in fails with 401 / "Invalid credentials"** — the username or password doesn't match the backend's `HERMES_DASHBOARD_BASIC_AUTH_USERNAME` / `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD`. The backend returns the same generic error for unknown user and wrong password, so check both. Confirm the gate with `curl -s http://<host>:9119/api/status | jq '.auth_required, .auth_providers'` — it should report `true` and include `"basic"`.
-- **No "Sign in" button — it asks for a session token instead** — the username/password provider isn't active (`/api/status` won't list `"basic"`). Make sure the username and a password (or password hash) are set and the dashboard process loaded them.
+- **No generic `Sign in` action — the label says "Sign in with your identity provider" instead** — the provider probe failed or returned no providers, so the app kept the generic identity-provider label rather than guessing password auth (a display fallback; the backend still requires sign-in). Check the URL and reachability, then re-open the editor. Once the probe succeeds against a backend whose only provider is username/password (`"basic"` in `auth_providers`), the button reads plain **Sign in**.
 - **Signed out on every restart** — set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to a stable value; otherwise the signing key is regenerated per boot.
 - **Connection refused / times out** — the backend bound to `127.0.0.1` (the default) instead of a reachable address, or a firewall/VPN is blocking the port. Bind to `0.0.0.0` or the tailscale IP and open the port to your trusted network.
 

@@ -23,3 +23,11 @@ def test_terminal_completion_commits_while_ordinary_daemon_model_is_held(tmp_pat
 
 def test_heartbeat_timer_commits_while_ordinary_daemon_model_is_held(tmp_path):
     _probe(tmp_path, 'heartbeat')
+
+
+def test_stopping_a_loop_drops_its_tick_queued_behind_a_held_turn(tmp_path):
+    _probe(tmp_path, 'loop_stop')
+
+
+def test_replacing_a_loop_drops_the_old_loops_queued_tick(tmp_path):
+    _probe(tmp_path, 'loop_replace')

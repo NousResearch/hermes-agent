@@ -148,7 +148,7 @@ def _check(home: Path, row, entry, plugin: str, enabled: list, disabled: list, t
     if catalog_tree in loader:
         # Left unfinished by an automatic installer: only the user's own choice settles it.
         chose = loader[catalog_tree] != "off"
-        stamp = _failure_stamp(home, default_plugins._attempt(entry))
+        stamp = _failure_stamp(home, default_plugins._attempt(entry.name))
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text("")
         if default_plugins._settled(home, entry) != chose:

@@ -19,6 +19,7 @@ from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle, SessionRef, Submission,
     SubscriptionSnapshot,
 )
+from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_events import SessionEvents
 from gateway.session_pending_controls import PendingControls
 from gateway.session_persistence import authority_persistence
@@ -400,7 +401,7 @@ class SessionAuthority:
             self.pending_closes.pop(ref.session_id, None)
             from gateway.session_viewer_close import cancel_orphan_close
             cancel_orphan_close(self, ref.session_id)
-            from tools.async_delegation import allow_for_session
+            from agent.subagents.background import allow_for_session
             allow_for_session((self.profile_id, ref.session_id))  # a closed session's work may start again
             transport = self.events.get(actor.transport_id)
             if transport is not None:
@@ -482,8 +483,12 @@ class SessionAuthority:
         if text is None:
             text = payload.get('native_text_v1', {}).get('event', {}).get('text', '')
         from gateway.session_queued_controls import queued_controls
+        # The automation descriptor ``session_automation.admission_display`` reads its card from.
+        automation = bool(payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation'))
         return PendingAdmission(**vars(self._receipt(row)), input_id=row['request_id'], text=text,
-                                controls=queued_controls(self, row), steering=row['outcome'] == STEERING)
+                                controls=queued_controls(self, row), steering=row['outcome'] == STEERING,
+                                client=(payload.get('surface_v1') or {}).get('client'), automation=automation,
+                                display_kind=(payload.get('display_v1') or {}).get('kind'))
 
     def _publish_pending(self, ref):
         from gateway.session_retirement import restore_retired
@@ -756,7 +761,7 @@ class SessionAuthority:
                       api_target=None, hosted=None):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
-                'text', 'attachments', 'finite', 'unattended', 'surface', 'voice_context', 'interrupted',
+                'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
                 'voice_turn', 'display_kind', 'title_preview', 'turn_author', 'api_text', 'model_override', 'clarify_batch',
                 'client'}
                 or not isinstance(request.payload['text'], str)):
@@ -826,13 +831,20 @@ class SessionAuthority:
 
     async def receipt(self, actor, ref, admission_id):
         self.authorize(actor, ref, 'session:submit')
-        row = admission_row(authority_persistence(self).admissions.get(admission_id=admission_id))
+        # Off the owner loop like the cancel and claim paths: Kanban workers poll this route, and
+        # the synchronous read was caught in watchdog stacks stalling every session (#145022).
+        store = authority_persistence(self)
+        row = admission_row(await asyncio.to_thread(store.admissions.get, admission_id=admission_id))
         if row is None or row['target_session_id'] != ref.session_id:
             raise AuthorityRefusal('not_found')
         from gateway.owner_identity import same_owner
         if not same_owner(row['principal_id'], actor.subject) and 'session:control' not in actor.capabilities:
             raise AuthorityRefusal('permission_denied')
-        live = self.sessions[ref.session_id]
+        from gateway.session_retirement import restore_retired
+        restore_retired(self, ref.session_id)  # its drain's idle exit may have retired it during the read
+        live = self.sessions.get(ref.session_id)
+        if live is None:
+            raise AuthorityRefusal('not_found')
         with live.event_stream.lock:
             # Read after the row: a terminal row whose completion is not yet published reads as
             # its claim, so a receipt poller never replays events that lack the completion frame.
@@ -861,7 +873,8 @@ class SessionAuthority:
         except AuthorityRefusal as exc:
             if exc.reason != 'stale_generation':
                 raise
-        row = admission_row(authority_persistence(self).admissions.get(admission_id=admission_id))
+        row = admission_row(await asyncio.to_thread(authority_persistence(self).admissions.get,
+                                                    admission_id=admission_id))
         if row is None or row['status'] != 'started':
             raise AuthorityRefusal('stale_generation')
         return row
@@ -889,6 +902,8 @@ class SessionAuthority:
         # The only place a queued row becomes terminal: every observer kind that waits on
         # the admission (native delivery, API/webhook/hosted waiters, ACP and viewer streams)
         # settles here, or a cancelled row that never reaches _drain blocks them forever.
+        from gateway.session_retirement import restore_retired
+        restore_retired(self, ref.session_id)  # the committed cancel unpinned it before the loop got here
         live = self.sessions[ref.session_id]
         with live.event_stream.lock:
             self._publish_pending(ref)
@@ -1011,10 +1026,11 @@ class SessionAuthority:
             request_hard_interrupt(agent)
         return self._handle(ref)
 
-    def _classic_turn_holds(self, route):
+    async def _classic_turn_holds(self, route):
         """The route's running slot is held by a turn this FIFO did not claim (the drain is serial:
         its own previous turn released the slot before this claim). Leaked and reaped slots are
-        evicted first, so they never block the FIFO; the reaped check reads state.db at most 1/s."""
+        evicted first, so they never block the FIFO; the reaped check reads state.db at most 1/s,
+        in a worker thread."""
         runner = self.runner
         running = getattr(runner, '_is_session_running', None)
         if running is None or not running(route):
@@ -1025,7 +1041,7 @@ class SessionAuthority:
             self._classic_evict_at[route] = now
             runner._hm_evict_idle_stale_agent(route)
             if running(route):
-                runner._hm_evict_reaped_agent(route)
+                await evict_reaped_agent_off_loop(runner, route)
         return running(route)
 
     def _runs_own_agent(self, ref):
@@ -1207,7 +1223,7 @@ class SessionAuthority:
                 from gateway.session_completion_notes import noted_completion, reopen_for_turn
                 if not noted_completion(first):
                     await reopen_for_turn(self, ref)
-            if first is not None and self._classic_turn_holds(live.route):
+            if first is not None and await self._classic_turn_holds(live.route):
                 # A classic turn (fallback wake, CLI handoff, legacy resume) holds the route's slot:
                 # a claim now would hand this row to its busy path and settle it unrun. The head
                 # waits queued, as main's pending slot did; /stop and /new still cancel it.

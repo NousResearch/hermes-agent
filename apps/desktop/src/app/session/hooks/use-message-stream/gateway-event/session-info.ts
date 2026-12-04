@@ -6,6 +6,7 @@ import { modelOptionsQueryKey } from '@/lib/model-options'
 import { reconcileApprovalModeForProfile } from '@/store/approval-mode'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting } from '@/store/compaction'
+import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { followActiveSessionCwd } from '@/store/projects'
@@ -772,6 +773,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
         // heartbeat — so it costs one coalesced refresh per ended turn,
         // not one per tick.
         scheduleSessionsRefresh()
+        void refreshBackgroundProcesses(sessionId)
 
         // The transcript catch-up IS scoped, and skipped when a streamed
         // bubble survived the settle (its late complete owns it, see above).

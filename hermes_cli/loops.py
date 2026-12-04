@@ -16,7 +16,13 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from hermes_cli.heartbeat import interval_seconds as heartbeat_interval_seconds
+from hermes_cli.heartbeat import (
+    HEARTBEAT_FILE_MARKER,
+    heartbeat_orders_display,
+    interval_seconds as heartbeat_interval_seconds,
+    load_orders,
+    validate_orders_file,
+)
 from session_rules.automation import LoopState as _StoredLoopState
 
 logger = logging.getLogger(__name__)
@@ -89,10 +95,11 @@ def parse_interval_token(token: str) -> Optional[int]:
 
 
 def parse_loop_args(text: str) -> dict[str, Any]:
-    """Parse ``/loop [interval] <prompt> [--times N] [--until ...]``.
+    """Parse ``/loop [interval] <prompt> [--times N] [--until ...]`` (and ``/loop file <interval> [path]``).
 
     Returns ``{"interval_seconds": int|None, "prompt", "times", "until", "error"}``;
-    ``interval_seconds`` None means self-paced, ``error`` is set for unusable input.
+    ``interval_seconds`` None means self-paced, ``error`` is set for unusable input. File mode returns the
+    orders-file marker as its prompt (``error`` ``"file_usage"`` when the interval is missing/unusable).
     """
     raw = (text or "").strip()
     result: dict[str, Any] = {"interval_seconds": None, "prompt": "", "times": 0, "until": "", "error": None,
@@ -129,6 +136,22 @@ def parse_loop_args(text: str) -> dict[str, Any]:
         raw = tokens[1]
         tokens = raw.split(None, 1)
 
+    # File mode: /loop file <interval> [path] — the stored prompt is the orders-file marker, and every
+    # wakeup reads that file FRESH (see hermes_cli/heartbeat.py). Delivery is the standing-orders shape:
+    # first wakeup one interval out, no run cap unless --times says otherwise.
+    if tokens and tokens[0].lower() == "file":
+        parts = raw.split(None, 2)
+        file_interval = parse_interval_token(parts[1]) if len(parts) > 1 else None
+        if file_interval is None:
+            return {**result, "error": "file_usage"}
+        return {**result,
+                "interval_seconds": file_interval,
+                "prompt": HEARTBEAT_FILE_MARKER + (parts[2].strip() if len(parts) > 2 else ""),
+                "times": times,
+                "until": until,
+                "later": result["later"] or not times,
+                "forever": result["forever"] or not times}
+
     interval = parse_interval_token(tokens[0]) if tokens else None
     if interval is not None:
         raw = tokens[1].strip() if len(tokens) > 1 else ""
@@ -148,6 +171,16 @@ def format_interval(seconds: float) -> str:
     if s or not parts:
         parts.append(f"{s}s")
     return "".join(parts)
+
+
+def _prompt_display(prompt: str) -> str:
+    """How a stored loop prompt reads in output.
+
+    A file-mode prompt (``file:<path>``) reports its orders file — ``File loaded: <basename>`` — never the
+    raw marker and never an absolute path, which the message pipeline would attach as a file. Everything
+    else is its own display.
+    """
+    return heartbeat_orders_display(prompt or "")
 
 
 def _loops_config() -> dict[str, Any]:
@@ -426,12 +459,12 @@ class LoopManager:
         if s.status == "active":
             remaining = s.remaining_label()
             tail = ", wakeup running" if s.awaiting_response else (f", {remaining}" if remaining else "")
-            return f"↻ Loop (active, {meta}{tail}): {s.prompt}"
+            return f"↻ Loop (active, {meta}{tail}): {_prompt_display(s.prompt)}"
         if s.status == "paused":
-            return f"⏸ Loop (paused, {meta}{_dash(s.paused_reason)}): {s.prompt}"
+            return f"⏸ Loop (paused, {meta}{_dash(s.paused_reason)}): {_prompt_display(s.prompt)}"
         if s.status == "done":
-            return f"✓ Loop finished ({fired}{_dash(s.last_stop_reason)}): {s.prompt}"
-        return f"Loop ({s.status}, {meta}): {s.prompt}"
+            return f"✓ Loop finished ({fired}{_dash(s.last_stop_reason)}): {_prompt_display(s.prompt)}"
+        return f"Loop ({s.status}, {meta}): {_prompt_display(s.prompt)}"
 
     def set(
         self,
@@ -449,6 +482,9 @@ class LoopManager:
         prompt = (prompt or "").strip()
         if not prompt:
             raise ValueError("loop prompt is empty")
+        # File mode fails fast: a missing orders file (no auto-create) or a typo'd path surfaces NOW,
+        # before it replaces a running loop.
+        validate_orders_file(prompt)
 
         now = time.time()
         self_paced = interval_seconds is None
@@ -517,6 +553,13 @@ class LoopManager:
         s = self._state
         if s is None or not self.is_due():
             return None
+        # File mode: the orders are read FRESH here, and the read happens BEFORE the claim. A blank orders
+        # file is deliberate dormancy — the tick is never claimed, nothing is injected, nothing recorded;
+        # the user writes orders and the next poll obeys them. A missing/unreadable file is not dormant:
+        # its orders carry the loud failure, so a deleted file can never pass as blank.
+        dormant, orders = load_orders(s.prompt)
+        if dormant:
+            return None
         s.ticks_fired += 1
         s.last_fired_at = time.time()
         s.awaiting_response, s.queued_turn = True, uuid.uuid4().hex
@@ -526,11 +569,11 @@ class LoopManager:
         if not self._save_claimed():
             return None
 
-        if s.prompt.lstrip().startswith("/"):
-            return s.prompt.strip()
+        if orders.lstrip().startswith("/"):
+            return orders.strip()
         cadence = f", {s.cadence_label()}" if s.mode == "interval" else ", self-paced"
         template = WAKEUP_PROMPT_WITH_UNTIL_TEMPLATE if s.until else WAKEUP_PROMPT_TEMPLATE
-        return template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
+        return template.format(tick=s.ticks_fired, cadence=cadence, prompt=orders, until=s.until)
 
     def abandon_tick(self) -> None:
         """Roll back a fired tick whose injection failed (nothing ran); a loop changed since is left alone."""
@@ -647,6 +690,9 @@ LOOP_HELP = (
     "  /loop 10m check CI --later --forever  — first run in 10m, no run limit\n"
     "  /loop 5m watch the queue --until queue is empty\n"
     "  /loop every 1.5h summarize the inbox  — 1.5h / 90min / 1d spellings work too\n"
+    "  /loop file 60m [path]                 — orders read FRESH from a file on every wakeup\n"
+    "        (default HEARTBEAT.md in hermes home; relative paths anchor there; a blank\n"
+    "        file means idle — no wakeup fires until you write orders)\n"
     "Controls: /loop status · /loop pause · /loop resume · /loop stop (or off)\n"
     "The loop also stops itself when the agent replies with "
     f"{LOOP_COMPLETE_MARKER}."
@@ -655,12 +701,14 @@ LOOP_HELP = (
 
 def _pause_output(mgr: LoopManager) -> str:
     state = mgr.pause(reason="user-paused")
-    return "No loop set." if state is None else f"⏸ Loop paused: {state.prompt}\nUse /loop resume to continue."
+    return ("No loop set." if state is None
+            else f"⏸ Loop paused: {_prompt_display(state.prompt)}\nUse /loop resume to continue.")
 
 
 def _resume_output(mgr: LoopManager) -> str:
     state = mgr.resume()
-    return "No loop to resume." if state is None else f"▶ Loop resumed ({state.cadence_label()}): {state.prompt}"
+    return ("No loop to resume." if state is None
+            else f"▶ Loop resumed ({state.cadence_label()}): {_prompt_display(state.prompt)}")
 
 
 # Control words -> handler returning the output text. Anything else is a new loop spec.
@@ -677,9 +725,10 @@ _CONTROL_COMMANDS = {
 # row and its drivers, which fire it uncapped as before; /loop's controls show it and act on it once the session
 # has no loop.
 _HEARTBEAT_CONTROLS = {
-    "pause": lambda hb: (f"⏸ Loop paused: {state.prompt}\nUse /loop resume to continue."
+    "pause": lambda hb: (f"⏸ Loop paused: {_prompt_display(state.prompt)}\nUse /loop resume to continue."
                          if (state := hb.pause()) else "No loop set."),
-    "resume": lambda hb: (f"▶ Loop resumed (every {format_interval(state.interval_seconds)}): {state.prompt}"
+    "resume": lambda hb: (f"▶ Loop resumed (every {format_interval(state.interval_seconds)}): "
+                          f"{_prompt_display(state.prompt)}"
                           if (state := hb.resume()) else "No loop to resume."),
     **dict.fromkeys(("stop", "clear", "cancel", "off"),
                     lambda hb: "✓ Loop stopped." if hb.clear() else "No active loop."),
@@ -692,8 +741,8 @@ def _saved_heartbeat_line(hb: Any) -> str:
     fired = f", {_ticks_label(hb.fire_count)}" if hb.fire_count else ""
     if hb.status == "active":
         next_in = max(0, int((hb.last_fired_at or hb.created_at) + hb.interval_seconds - time.time()))
-        return f"↻ Loop (active, {every}{fired}, next in {format_interval(next_in)}): {hb.prompt}"
-    return f"⏸ Loop ({hb.status}, {every}{fired}): {hb.prompt}"
+        return f"↻ Loop (active, {every}{fired}, next in {format_interval(next_in)}): {_prompt_display(hb.prompt)}"
+    return f"⏸ Loop ({hb.status}, {every}{fired}): {_prompt_display(hb.prompt)}"
 
 
 def heartbeat_control_output(heartbeat: Any, word: str) -> str:
@@ -739,6 +788,10 @@ def dispatch_loop_command(
     if parsed["error"]:
         if parsed["error"] == "empty":
             return {"output": "Usage: /loop [interval] <prompt> — see /loop help.", "created": False}
+        if parsed["error"] == "file_usage":
+            from agent.i18n import t
+
+            return {"output": t("gateway.loop.file_usage"), "created": False}
         return {"output": f"/loop: {parsed['error']}", "created": False}
 
     replacing = mgr.has_loop()
@@ -755,7 +808,10 @@ def dispatch_loop_command(
     except ValueError as exc:
         return {"output": f"/loop: {exc}", "created": False}
 
-    lines = [f"↻ Loop set ({state.cadence_label()}): {state.prompt}"]
+    lines = [f"↻ Loop set ({state.cadence_label()}): {_prompt_display(state.prompt)}"]
+    if state.prompt.startswith(HEARTBEAT_FILE_MARKER):
+        lines.append("Orders are read FRESH from that file on every wakeup — edit it and the next wakeup "
+                     "obeys the new text; a blank file means idle, no wakeup fires.")
     if replacing:
         lines.append("(replaced the previous loop for this session)")
     if parsed["interval_seconds"] is not None and parsed["interval_seconds"] < state.interval_seconds:

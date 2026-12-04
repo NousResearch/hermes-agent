@@ -376,16 +376,18 @@ def _execute_subgoal_action(session_key: str, action: str, args: dict) -> dict:
 
 
 def _execute_heartbeat_action(session_key: str, action: str) -> dict:
-    from hermes_cli.heartbeat import HeartbeatManager, format_interval
+    from hermes_cli.heartbeat import HeartbeatManager, format_interval, heartbeat_orders_display
 
     manager = HeartbeatManager(session_id=session_key)
     if action == "heartbeat.pause":
         state = manager.pause()
-        output = f"⏸ Heartbeat paused: {state.prompt}" if state else "No heartbeat set."
+        output = (f"⏸ Heartbeat paused: {heartbeat_orders_display(state.prompt)}"
+                  if state else "No heartbeat set.")
     elif action == "heartbeat.resume":
         state = manager.resume()
         output = (
-            f"▶ Heartbeat resumed (every {format_interval(state.interval_seconds)}): {state.prompt}"
+            f"▶ Heartbeat resumed (every {format_interval(state.interval_seconds)}): "
+            f"{heartbeat_orders_display(state.prompt)}"
             if state else "No heartbeat to resume."
         )
     elif action == "heartbeat.clear":

@@ -425,3 +425,66 @@ it('Portal CompactTabPicker hides the count for 1 tab and shows a concise count 
     act(() => disposers.forEach(dispose => dispose()))
   }
 })
+
+it('Portal CompactTabPicker keeps the full "1 tab" count once a touch window crosses to medium (HADESK-367)', () => {
+  const dispose = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: 'workspace',
+    render: () => null,
+    title: 'Primary chat'
+  })
+
+  const origMatchMedia = window.matchMedia
+
+  globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  window.matchMedia = (() => ({ addEventListener: () => {}, matches: true, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+  $shellChoice.set(true)
+  $widthClass.set('compact')
+  $narrowViewport.set(true)
+  setInterfaceMode('advanced')
+
+  try {
+    const { container } = renderZone(group(['workspace'], { id: 'main' }))
+    const picker = () => container.querySelector<HTMLButtonElement>('[data-slot="compact-tab-picker"]')
+
+    expect(picker()).not.toBeNull()
+    expect(picker()?.textContent).not.toContain(en.zones.tabCount(1))
+
+    // Portal stays narrow (and keeps the picker) through 1023px; medium keeps the shared count.
+    act(() => $widthClass.set('medium'))
+    expect(picker()).not.toBeNull()
+    expect(picker()?.textContent).toContain(en.zones.tabCount(1))
+    expect(picker()?.querySelector('[data-slot="compact-tab-count"]')).toBeNull()
+  } finally {
+    window.matchMedia = origMatchMedia
+    act(() => dispose())
+  }
+})
+
+it('Classic CompactTabPicker keeps its "N tabs" count at compact touch widths (HADESK-367)', () => {
+  const disposers = [
+    registry.register({ area: 'panes', data: { placement: 'main' }, id: 'workspace', render: () => null, title: 'Primary chat' }),
+    registry.register({ area: 'panes', data: { placement: 'main' }, id: 'session-tile:two', render: () => null, title: 'Second chat' })
+  ]
+
+  const origMatchMedia = window.matchMedia
+
+  globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  window.matchMedia = (() => ({ addEventListener: () => {}, matches: true, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+  $shellChoice.set(false)
+  $widthClass.set('compact')
+  $narrowViewport.set(true)
+
+  try {
+    const { container } = renderZone(group(['workspace', 'session-tile:two'], { active: 'workspace', id: 'main' }))
+    const picker = container.querySelector<HTMLButtonElement>('[data-slot="compact-tab-picker"]')
+
+    expect(picker).not.toBeNull()
+    expect(picker?.textContent).toContain(en.zones.tabCount(2))
+    expect(picker?.querySelector('[data-slot="compact-tab-count"]')).toBeNull()
+  } finally {
+    window.matchMedia = origMatchMedia
+    act(() => disposers.forEach(dispose => dispose()))
+  }
+})

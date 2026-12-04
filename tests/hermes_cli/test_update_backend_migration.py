@@ -595,6 +595,23 @@ def test_children_name_the_profile_the_way_the_printed_steps_do(tmp_path, monkey
     assert named.count("-p") == 1
 
 
+def test_another_profiles_child_sees_none_of_this_profiles_env_file(tmp_path, monkeypatch):
+    """The update loaded its own profile's .env at startup: a child for another profile sees what a standalone
+    `hermes -p NAME` would (the engine reads HERMES_DASHBOARD_BASIC_AUTH_SECRET from its environment), while
+    this profile's own child keeps it."""
+    import hermes_constants
+    root = tmp_path / "root"
+    work = root / "profiles" / "work"
+    work.mkdir(parents=True)
+    (work / "config.yaml").write_text("{}\n", encoding="utf-8")
+    (root / ".env").write_text("HERMES_DASHBOARD_BASIC_AUTH_SECRET=launch-secret\n", encoding="utf-8")
+    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: root)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", "launch-secret")
+    assert "HERMES_DASHBOARD_BASIC_AUTH_SECRET" not in mig._child_env(work)
+    assert mig._child_env(root)["HERMES_DASHBOARD_BASIC_AUTH_SECRET"] == "launch-secret"
+
+
 _STARTING = ("The old backend runs but does not return a usable GET /api/health response on 127.0.0.1:9230, so its "
              "working state cannot be recorded before a move.")
 

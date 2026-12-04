@@ -270,3 +270,57 @@ def test_home_channel_delivery_uses_the_profiles_own_home_and_owner(host):
     assert relay.sent == [(Platform.SLACK, DM, None)]
     assert {k: relay.metadata[0].get(k) for k in ("user_id", "scope_id")} == {
         "user_id": "U0SAT0001", "scope_id": "T0SAT0001"}
+
+
+class _OwnBot:
+    """A bot the profile owns on some platform (never expected to send in these cases)."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, chat_id, content, metadata=None):
+        self.sent.append(chat_id)
+        return {"success": True, "message_id": "own"}
+
+
+@pytest.mark.parametrize("lane", ["ticker", "manual"])
+def test_a_bot_on_another_platform_does_not_hide_the_relay(host, lane):
+    """Per-platform ownership: a profile with its own Telegram bot still reaches relay-fronted Slack."""
+    from cron.scheduler_provider import profile_delivery_adapters
+
+    root, home = host()
+    relay, own = _Relay(), _OwnBot()
+    if lane == "ticker":
+        error, _standalone = _in_scope(home, lambda: _deliver(home, profile_delivery_adapters(
+            PROFILE, adapters={Platform.RELAY: relay}, default_profile="default",
+            profile_adapters={PROFILE: {Platform.TELEGRAM: own}},
+            profile_bot_platforms={PROFILE: {Platform.TELEGRAM}}), f"slack:{DM}"))
+    else:
+        runner = _gateway_runner(root, home, relay, own={Platform.TELEGRAM: own},
+                                 owned={PROFILE: {Platform.TELEGRAM}})
+        error, _standalone = _manual_run(home, runner, f"slack:{DM}")
+
+    assert error is None, error
+    assert relay.sent == [(Platform.SLACK, DM, None)]
+    assert own.sent == []
+
+
+@pytest.mark.parametrize("lane", ["ticker", "manual"])
+def test_an_owned_bot_that_is_down_is_never_replaced_by_the_relay(host, lane):
+    """A profile that owns a Slack bot (disconnected) and a live Telegram bot: Slack output fails
+    closed instead of leaving through the primary's Relay."""
+    from cron.scheduler_provider import profile_delivery_adapters
+
+    root, home = host()
+    relay, own = _Relay(), _OwnBot()
+    owned = {PROFILE: {Platform.TELEGRAM, Platform.SLACK}}
+    if lane == "ticker":
+        error, _standalone = _in_scope(home, lambda: _deliver(home, profile_delivery_adapters(
+            PROFILE, adapters={Platform.RELAY: relay}, default_profile="default",
+            profile_adapters={PROFILE: {Platform.TELEGRAM: own}}, profile_bot_platforms=owned), f"slack:{DM}"))
+    else:
+        runner = _gateway_runner(root, home, relay, own={Platform.TELEGRAM: own}, owned=owned)
+        error, _standalone = _manual_run(home, runner, f"slack:{DM}")
+
+    assert error is not None
+    assert relay.sent == []

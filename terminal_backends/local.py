@@ -1077,14 +1077,16 @@ class _PendingPosixGroupKill:
 
 
 def _snapshot_descendants(pid: int) -> list:
-    """Best-effort recursive psutil child snapshot; empty on missing psutil or process errors."""
+    """Best-effort recursive psutil child snapshot; empty on any failure so a broken
+    psutil snapshot can never abort the process-group kill path."""
     try:
         import psutil  # health: allow PLC0415 -- optional dependency, lazy to avoid startup cost
     except ImportError:
         return []
     try:
         return psutil.Process(pid).children(recursive=True)
-    except (psutil.Error, OSError):
+    except Exception:
+        logger.debug("psutil descendant snapshot failed for pid %s", pid, exc_info=True)
         return []
 
 

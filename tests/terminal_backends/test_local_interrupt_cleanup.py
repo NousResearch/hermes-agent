@@ -604,19 +604,27 @@ def test_graceful_cleanup_fans_out_sigterm_with_shared_grace_and_no_threads(monk
         env.cleanup()
 
 
-def test_hard_exit_remote_cancel_falls_back_inline_when_thread_start_fails(monkeypatch):
-    """If Thread.start() raises RuntimeError (e.g. RLIMIT_NPROC exhausted), now=True still kills
-    remote handles inline instead of leaking RuntimeError out of cleanup."""
+def test_hard_exit_skips_blocking_remote_cancel_when_thread_start_fails(monkeypatch):
+    """If Thread.start() raises RuntimeError (e.g. RLIMIT_NPROC exhausted), now=True must never run
+    a blocking remote SDK cancel inline on the hard-exit caller, and must still kill local handles."""
     from terminal_backends import environment_foreground as fg
 
-    called: list[object] = []
+    remote_called = threading.Event()
+    local_killed: list[object] = []
 
     class _RemoteEnv:
-        def _force_kill_process(self, proc):
-            called.append(proc)
+        def _force_kill_process(self, _proc):
+            remote_called.set()
 
-    proc = object()
-    monkeypatch.setitem(fg._live_foreground, id(proc), (_RemoteEnv(), proc))
+    class _LocalEnv:
+        def _force_kill_process(self, proc):
+            local_killed.append(proc)
+
+    remote_proc = object()
+    local_proc = object.__new__(subprocess.Popen)
+    monkeypatch.setitem(fg._live_foreground, id(remote_proc), (_RemoteEnv(), remote_proc))
+    monkeypatch.setitem(fg._live_foreground, id(local_proc), (_LocalEnv(), local_proc))
     monkeypatch.setattr(threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("no threads")))
-    count = fg.kill_live_foreground_processes(now=True)
-    assert count >= 1 and proc in called
+    fg.kill_live_foreground_processes(now=True)
+    assert not remote_called.is_set(), "blocking remote cancel ran inline on the hard-exit caller"
+    assert local_killed == [local_proc]

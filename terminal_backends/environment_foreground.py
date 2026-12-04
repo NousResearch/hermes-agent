@@ -132,7 +132,8 @@ def kill_live_foreground_processes(*, now: bool = False) -> int:
     registers afterward, and finally shares one TERM grace wait + SIGKILL escalation across all
     pending groups. ``now=True`` (before ``os._exit``) raises the one-way exit fence and runs SDK
     cancels on daemon threads (falling back inline if a thread cannot start) under
-    ``_HARD_KILL_BUDGET_S``."""
+    ``_HARD_KILL_BUDGET_S`` (skipping a remote cancel rather than blocking the hard-exit caller
+    if a thread cannot start)."""
     global _exit_fenced, _cleanup_epoch, _cleanup_waiters
     killed: dict[int, object] = {}
     pending_graceful: list = []
@@ -156,7 +157,9 @@ def kill_live_foreground_processes(*, now: bool = False) -> int:
                 try:
                     t.start()
                 except RuntimeError:
-                    _quiet_kill(env._force_kill_process, proc)
+                    # Never run a blocking SDK cancel inline on the hard-exit caller: it would
+                    # stall the watchdog past _HARD_KILL_BUDGET_S before os._exit().
+                    logger.debug("hard-exit could not start remote cancel thread; skipping", exc_info=True)
                 else:
                     remote.append(t)
 

@@ -434,6 +434,37 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
 
     expect(compared, 'every shared-column page was compared at every width').toBe(anchors.length * sharedColumn.length)
 
+    // Every kind of full-width row in a bleeding card paints its hover across the whole card.
+    await page.setViewportSize({ height: 900, width: 1440 })
+
+    const hoverRows = [
+      ['#/cron', '.routines-row'],
+      ['#/settings?agentProfile=default', 'button.agent-overview-row'],
+      ['#/settings?agentProfile=default', '.agent-instructions-preview'],
+      ['#/settings?agentProfile=default&panel=settings&tab=agent:schedules', '.global-settings-link-row'],
+      ['#/settings?agentProfile=default&panel=settings&tab=config:model', '.global-settings-add-row']
+    ] as const
+
+    for (const [hash, selector] of hoverRows) {
+      await page.evaluate(h => {
+        window.location.hash = h
+      }, hash)
+
+      const row = page.locator(selector).first()
+
+      await row.waitFor({ state: 'visible', timeout: 15_000 })
+      await row.hover()
+
+      const bleed = await row.evaluate(el => {
+        const before = getComputedStyle(el, '::before')
+
+        return { background: before.backgroundColor, left: before.left, right: before.right }
+      })
+
+      expect(bleed.background, `${selector} hover paints its bleed`).not.toBe('rgba(0, 0, 0, 0)')
+      expect([bleed.left, bleed.right], `${selector} hover bleeds to both card edges`).toEqual(['-24px', '-24px'])
+    }
+
     // A table wider than its card in a medium window (the 36rem Library table at 660px) scrolls
     // inside the card instead of being cut off at the card's rounded edge.
     await page.setViewportSize({ height: 900, width: 660 })

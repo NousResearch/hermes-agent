@@ -88,14 +88,16 @@
   overflow: visible;
 }
 
-/* Full-width interactive rows inside a bleeding card keep padding-inline: 0 so text and controls
-   stay on the exact text edge while the hover highlight bleeds cleanly to the card edges. */
-:root[data-shell='portal'] .portal-card .portal-row-bleed-hover {
+/* The one hover for a full-width row in a bleeding card (Settings link and add rows, agent overview
+   rows, the instructions preview, routine rows): the row keeps padding-inline: 0 so its text and
+   controls stay on the exact text edge, and the highlight bleeds to the card's edges. The gate and
+   the hover state add no specificity, so a row's own stylesheet can narrow the bleed. */
+:where(:root[data-shell='portal'] .portal-card) .portal-row-bleed-hover {
   position: relative;
   isolation: isolate;
 }
 
-:root[data-shell='portal'] .portal-card .portal-row-bleed-hover::before {
+:where(:root[data-shell='portal'] .portal-card) .portal-row-bleed-hover::before {
   content: '';
   position: absolute;
   z-index: -1;
@@ -105,7 +107,7 @@
   pointer-events: none;
 }
 
-:root[data-shell='portal'] .portal-card .portal-row-bleed-hover:hover:not(:disabled)::before {
+:where(:root[data-shell='portal'] .portal-card) .portal-row-bleed-hover:where(:hover:not(:disabled))::before {
   background: var(--portal-surface-row-hover);
 }
 
@@ -213,27 +215,3 @@
   padding-inline: var(--portal-settings-inset);
 }
 
-/* Agent overview & routines rows: bleed hover fill across the full card width while keeping text
-   and controls on the exact text edge. */
-:root[data-shell='portal'] .portal-card > .agent-overview-row,
-:root[data-shell='portal'] .portal-card > .agent-instructions-preview,
-:root[data-shell='portal'] .portal-card > .routines-row {
-  position: relative;
-  isolation: isolate;
-}
-
-:root[data-shell='portal'] .portal-card > :is(.agent-overview-row, .agent-instructions-preview, .routines-row)::before {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  inset-block: 0;
-  inset-inline: calc(-1 * var(--portal-settings-inset));
-  background: transparent;
-  pointer-events: none;
-}
-
-:root[data-shell='portal']
-  .portal-card
-  > :is(.agent-overview-row, .agent-instructions-preview, .routines-row):hover::before {
-  background: var(--portal-surface-row-hover);
-}

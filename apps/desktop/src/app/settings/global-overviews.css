@@ -360,10 +360,8 @@
 }
 
 /* A list card row that opens something: label over tertiary line, chevron; text sits on the card's
-   exact text edge while hover bleeds cleanly to the card edges. */
+   exact text edge while its hover bleeds to the card edges (portal-row-bleed-hover, page-section.css). */
 .global-settings-link-row {
-  position: relative;
-  isolation: isolate;
   display: flex;
   width: 100%;
   min-height: 0;
@@ -375,23 +373,8 @@
   text-align: start;
 }
 
-.global-settings-link-row::before,
-.global-settings-add-row::before {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  inset-block: 0;
-  inset-inline: calc(-1 * var(--portal-settings-inset));
-  background: transparent;
-  pointer-events: none;
-}
-
 .global-settings-card > * + .global-settings-link-row {
   border-top: 1px solid var(--portal-stroke-divider);
-}
-
-.global-settings-link-row:hover::before {
-  background: var(--portal-surface-row-hover);
 }
 
 .global-settings-link-row:focus-visible {
@@ -426,8 +409,6 @@
 
 /* "+ Add …" closing row of a list card (856:5142): label sits on text edge, hover bleeds to card edges. */
 .global-settings-add-row {
-  position: relative;
-  isolation: isolate;
   display: flex;
   width: 100%;
   min-height: 0;
@@ -442,10 +423,6 @@
 
 .global-settings-card > * + .global-settings-add-row {
   border-top: 1px solid var(--portal-stroke-divider);
-}
-
-.global-settings-add-row:hover:not(:disabled)::before {
-  background: var(--portal-surface-row-hover);
 }
 
 .global-settings-add-row:focus-visible {

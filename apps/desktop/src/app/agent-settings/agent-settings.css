@@ -276,12 +276,14 @@
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
+/* Start stands where the row's hover would bleed on the right, so that hover stops at the row. */
+.agent-overview-screen-stopped > .portal-row-bleed-hover::before {
+  inset-inline-end: 0;
+}
+
 /* A running screen in the Screen row's place: the plugin's own tile (its colours and caption are
    classic's), never wider than a comfortable preview, with the radius of a control nested in the
-   card. The row around it is not itself a control. */
-.agent-overview-row.agent-overview-screen:hover::before {
-  background: transparent;
-}
+   card. The row around it is not itself a control, so it takes no row hover (index.tsx). */
 
 .portal-agent-screen-thumbnail {
   width: 100%;

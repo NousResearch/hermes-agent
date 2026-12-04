@@ -69,9 +69,8 @@ def load_budgets(path: Path) -> list[BudgetEntry]:
 
 
 def _match_budget(job_name: str, budgets: list[BudgetEntry]) -> BudgetEntry | None:
-    candidates = [job_name]
-    if " / " in job_name:
-        candidates.append(job_name.split(" / ", 1)[1])
+    parts = job_name.split(" / ")
+    candidates = [" / ".join(parts[i:]) for i in range(len(parts))]
     for entry in budgets:
         if any(fnmatch.fnmatchcase(name, entry.pattern) for name in candidates):
             return entry

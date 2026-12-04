@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import * as sessionsApi from '@/api/sessions'
+import { sessionPinWriteKey } from '@/lib/session-pin-key'
 import * as iaMetrics from '@/store/ia-metrics'
 import { $sessionPinWriteIntent } from '@/store/session-pin-sync'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
@@ -226,4 +227,10 @@ it('does not resurrect an old pin when a newer shared write occurs after sidebar
     await request
   })
   expect($simplifiedPinnedRows.get().size).toBe(0)
+})
+
+it('hides only the owner with an outstanding foreign unpin when a stale page lists both twins', () => {
+  const local = { ...row, connection_id: 'local', pinned: true }
+  const remote = { ...row, connection_id: 'vps', pinned: true }
+  expect(simplifiedPins([local, remote], [row.id], new Set([sessionPinWriteKey(remote)]))).toEqual([local])
 })

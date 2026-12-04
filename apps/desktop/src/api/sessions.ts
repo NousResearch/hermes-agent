@@ -153,6 +153,30 @@ export interface SessionSourceFilter {
   excludeSources?: string[]
 }
 
+async function readAllProfileSessions(
+  limit = 40,
+  minMessages = 0,
+  archived: 'exclude' | 'include' | 'only' = 'exclude',
+  order: 'created' | 'recent' = 'recent',
+  profile: 'all' | (string & {}) = 'all',
+  filter: SessionSourceFilter = {},
+  offset = 0
+): Promise<PaginatedSessions> {
+  const sourceParam = filter.source ? `&source=${encodeURIComponent(filter.source)}` : ''
+
+  const excludeParam = filter.excludeSources?.length
+    ? `&exclude_sources=${encodeURIComponent(filter.excludeSources.join(','))}`
+    : ''
+
+  return hermesApi<PaginatedSessions>({
+    ...listProfileScoped(profile),
+    path:
+      `/api/profiles/sessions?limit=${limit}&offset=${Math.max(0, offset)}&min_messages=${Math.max(0, minMessages)}` +
+      `&archived=${archived}&order=${order}&profile=${encodeURIComponent(profile)}${sourceParam}${excludeParam}`,
+    timeoutMs: SESSION_LIST_REQUEST_TIMEOUT_MS
+  })
+}
+
 export async function listAllProfileSessions(
   limit = 40,
   minMessages = 0,
@@ -163,25 +187,60 @@ export async function listAllProfileSessions(
   offset = 0
 ): Promise<PaginatedSessions> {
   const owner = captureListOwner()
-  const sourceParam = filter.source ? `&source=${encodeURIComponent(filter.source)}` : ''
-
-  const excludeParam = filter.excludeSources?.length
-    ? `&exclude_sources=${encodeURIComponent(filter.excludeSources.join(','))}`
-    : ''
-
-  const result = await hermesApi<PaginatedSessions>({
-    ...listProfileScoped(profile),
-    path:
-      `/api/profiles/sessions?limit=${limit}&offset=${Math.max(0, offset)}&min_messages=${Math.max(0, minMessages)}` +
-      `&archived=${archived}&order=${order}&profile=${encodeURIComponent(profile)}${sourceParam}${excludeParam}`,
-    timeoutMs: SESSION_LIST_REQUEST_TIMEOUT_MS
-  })
+  const result = await readAllProfileSessions(limit, minMessages, archived, order, profile, filter, offset)
 
   return {
     ...result,
     sessions: pageWindow(stampRowsWithOwningConnection(result.sessions, owner, true), limit),
     offset: Math.max(0, offset)
   }
+}
+
+/** Re-read the pooled index for a stale sidebar row. Only the raw response can
+ * distinguish a source named by the aggregate from the renderer's foreground stamp. */
+export async function resolveListedPinRow(row: SessionInfo): Promise<SessionInfo> {
+  const connection = getApiRequestConnection()
+  const profile = row.profile?.trim() || 'default'
+  const page = await readAllProfileSessions()
+
+  const matches = page.sessions.filter(
+    candidate => candidate.id === row.id && (candidate.profile?.trim() || 'default') === profile
+  )
+
+  const [match] = matches
+  const unresolved = 'Cannot confirm the owner of this chat. Refresh Pinned and try again.'
+
+  if (
+    row._multiple_connection_sources ||
+    page.errors?.length ||
+    matches.length !== 1 ||
+    match._multiple_connection_sources ||
+    match.started_at !== row.started_at
+  ) {
+    throw new Error(unresolved)
+  }
+
+  const connectionId = match.connection_id?.trim()
+
+  if (connectionId) {
+    return { ...row, connection_id: connectionId }
+  }
+
+  // Older primary/profile-override lists omit a registry id. Confirm the
+  // selected record on the exact door that served the index, before any CAS read.
+  const stored = await hermesApi<SessionInfo>({
+    connectionId: connection,
+    profile,
+    path: `/api/sessions/${encodeURIComponent(row.id)}?profile=${encodeURIComponent(profile)}`
+  })
+
+  if (stored.id !== row.id || stored.started_at !== row.started_at) {
+    throw new Error(unresolved)
+  }
+
+  const verifiedOwner = stored.connection_id?.trim() || connection
+
+  return verifiedOwner ? { ...row, connection_id: verifiedOwner } : row
 }
 
 // Batched sidebar slices in one request: recents (scoped to the active profile),

@@ -726,6 +726,8 @@ export interface SessionInfo {
    *  rows served by the primary/local backend. Opens must route through the
    *  connection-scoped gateway (`ensureGatewayAgent`) when present. */
   connection_id?: string
+  /** The Desktop aggregate collapsed this profile/id from different connection routes. */
+  _multiple_connection_sources?: boolean
 }
 
 export type TimelineDisplayMetadata =

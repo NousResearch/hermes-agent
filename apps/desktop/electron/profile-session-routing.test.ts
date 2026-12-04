@@ -1238,6 +1238,7 @@ test('splice: registry rows dedupe by id and extend per-profile totals', () => {
     merged.map(row => (row as any).id),
     ['local-1', 'dupe', 'remote-1', 'remote-2']
   )
+  assert.equal((merged[1] as { _multiple_connection_sources?: boolean })._multiple_connection_sources, true)
   assert.equal(totals['hermes-claude'], 1)
   assert.equal(totals.default, 2) // untagged registry row counts under default
   assert.equal(totals.work, 1) // deduped row does not double-count

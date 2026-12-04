@@ -1,4 +1,5 @@
 import type { SessionInfo } from '@/hermes'
+import { sessionPinWriteKey } from '@/lib/session-pin-key'
 import { sessionPinId } from '@/store/session'
 
 import { sessionRowKey } from './simplified-session-identity'
@@ -43,6 +44,10 @@ export function simplifiedPins(
 
       if (override !== undefined) {
         return override
+      }
+
+      if (pending.has(sessionPinWriteKey(row))) {
+        return false
       }
 
       const local = rankById.has(sessionPinId(row)) && !ambiguous.has(row.id)

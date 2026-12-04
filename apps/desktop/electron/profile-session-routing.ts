@@ -685,18 +685,27 @@ export function spliceRegistrySessionRows(
   registryRows: unknown[],
   profileTotals: Record<string, number>
 ): { added: number } {
-  const seen = new Set(merged.map(profileSessionId).filter((id): id is string => id !== null))
+  const seen = new Map(merged.map(row => [profileSessionId(row), row as Record<string, unknown>]))
   let added = 0
 
   for (const row of registryRows) {
     const id = profileSessionId(row)
 
-    if (id && seen.has(id)) {
-      continue
-    }
-
     if (id) {
-      seen.add(id)
+      const existing = seen.get(id)
+      const candidate = row as Record<string, unknown>
+
+      if (existing) {
+        // Keep one display row, but a stale untagged pin cannot use it as proof
+        // of ownership if another source reported the same profile and id.
+        if (existing.connection_id !== candidate.connection_id) {
+          existing._multiple_connection_sources = true
+        }
+
+        continue
+      }
+
+      seen.set(id, candidate)
     }
 
     merged.push(row)

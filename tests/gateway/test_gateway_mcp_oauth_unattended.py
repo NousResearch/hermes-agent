@@ -14,7 +14,7 @@ from gateway.config import GatewayConfig
 async def test_gateway_startup_discovery_suppresses_interactive_oauth(monkeypatch):
     import gateway.run as gateway_run
     from tools.mcp import discovery as _mcp_discovery
-    from tools.mcp.oauth import _is_interactive, force_interactive_oauth
+    from tools.mcp.auth import _is_interactive, force_interactive_oauth
 
     seen: list = []
     monkeypatch.setattr(_mcp_discovery, "discover_mcp_tools", lambda: seen.append(_is_interactive()) or [])
@@ -30,7 +30,7 @@ def test_mcp_config_reconciler_reconciles_every_tick_after_baseline(monkeypatch,
     later tick reconciles with interactive OAuth suppressed; nothing to report stays silent."""
     from gateway.run_profile_reconcile import _mcp_config_reconciler
     from tools.mcp import discovery as _mcp_discovery
-    from tools.mcp.oauth import _is_interactive
+    from tools.mcp.auth import _is_interactive
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "config.yaml").write_text("mcp_servers:\n  linear:\n    url: https://x/mcp\n")

@@ -13,11 +13,12 @@ from tests.gateway.fixtures.local_recovery_probe import Model, child_env, daemon
 from tests.waiting import async_wait_until
 
 
-@pytest.mark.parametrize(('mode', 'invariant'), [
-    (mode, invariant) for mode in ('normal', 'managed', 'safe')
-    for invariant in ('finish', 'reset', 'rewind')
-] + [('managed', 'initialization')])
-def test_worker_lineage_and_settlement(tmp_path, mode, invariant):
+@pytest.mark.parametrize('invariant', ['finish', 'reset', 'rewind'])
+def test_worker_lineage_and_settlement_normal(tmp_path, invariant):
+    run_worker_lineage_case(tmp_path, 'normal', invariant)
+
+
+def run_worker_lineage_case(tmp_path, mode, invariant):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)

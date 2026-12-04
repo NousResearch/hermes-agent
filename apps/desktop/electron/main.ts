@@ -2,7 +2,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import type { GatewayEndpoint } from './local-gateway'
-import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, redialLocalGateway, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
+import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
 const localGatewayDials = createLocalGatewayDials()
@@ -46,7 +46,6 @@ import type { Session } from 'electron'
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
 import { HERMES_API_EXPECTED_404 } from './api-expected-404'
 import {
-  type BackendFetchOptions,
   destroyKeepaliveAgents,
   htmlResponseError,
   httpStatusError,
@@ -56,7 +55,6 @@ import {
   withRetry
 } from './api-transport'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
-import { stageAppInstallerFile } from './app-installer-file'
 import { createAppRelauncher, relaunchApp } from './app-relaunch'
 import {
   appVersionInfo,
@@ -65,7 +63,6 @@ import {
   nativeAboutVersion,
   packagedReleaseChannel
 } from './app-version'
-import { runAppInstallerChecker } from './appinstaller-checker'
 import { installApplicationMenuAfterFirstWindow } from './application-menu-startup'
 import { joinBackendApiUrl } from './backend-api-url'
 import { stopBackendChild as stopBackendChildImpl, waitForBackendExit } from './backend-child'
@@ -80,6 +77,7 @@ import { assertDescriptorStillOwned, forgetFailedDescriptor } from './backend-de
 import { BackendDialClaims } from './backend-dial-claim'
 import { buildDesktopBackendEnv, POSIX_SANE_PATH_ENTRIES, profileBackendParentEnv } from './backend-env'
 import { isReauthRequiredError, waitForHermesReady } from './backend-health'
+import { createBackendJsonFetcher } from './backend-json-fetch'
 import {
   backendCommandMatches,
   createBackendOwnership,
@@ -405,6 +403,7 @@ import {
   NativeAuthChangedError
 } from './native-access-token'
 import { oauthSessionIsLive, resolveJsonBody, resolveReadinessProbeAuth } from './native-auth-decisions'
+import { buildNativeWindowState } from './native-chrome'
 import {
   nativeRefreshUrl,
   type NativeTokenSet,
@@ -466,6 +465,7 @@ import { rehomePrimaryConnection } from './primary-connection-rehome'
 import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
 import { connectPrimaryRemote } from './primary-remote-startup'
 import { applyDesktopIdentity, PRODUCT_IDENTITY } from './product-identity'
+import { invalidateLocalGatewayRoute, sendProfileApiRequest } from './profile-api-redial'
 import { registerProfileBackendIpc } from './profile-backend-ipc'
 import {
   assertLocalProfileCanStart,
@@ -483,13 +483,10 @@ import {
   assembleSidebarSessionSlices,
   buildSidebarSessionSliceParams,
   composeUnifiedSessionResponse,
-  fetchAllProfilesAggregatePerProfile,
-  fetchAllProfilesSessionsPerProfile,
   fetchPrimaryProfileSessions,
   fetchRemoteProfileSessions,
   findRemoteOwnerProfileForSession,
   hasPinnedRegistrySessionSource,
-  isAllProfilesAggregateRequest,
   isAllProfilesSessionListRequest,
   isNotFoundApiError,
   isRemoteSessionRequestPath,
@@ -660,18 +657,17 @@ import {
   spawnUpdaterProcess,
   stagedUpdaterSupportsPrewrittenMarker
 } from './updater-process'
-import { AppInstallerStrategy } from './updater/app-installer'
-import { createChannelAppInstallerStrategy } from './updater/app-installer'
+import { createAppInstallerStrategy } from './updater/app-installer-client'
 import { ChannelResolver, type ChannelTarget } from './updater/channel'
 import { inspectRunningChannelApp } from './updater/channel-native'
 import { ChannelStrategy } from './updater/channel-strategy'
-import { verifyPreparedChannelInstaller } from './updater/channel-windows-host'
 import { type CheckoutStrategy, createCheckoutStrategy } from './updater/checkout'
 import { readSourceUpdate, sourceChannelName, type SourceUpdate } from './updater/checkout-source'
 import { createElectronUpdaterStrategy, type ElectronUpdaterClientDeps } from './updater/electron-updater-client'
 import { ExternalStrategy } from './updater/external'
 import { readUpdatesFeedBaseFromConfig, resolveFeedBaseUrl } from './updater/feed-config'
 import { UpdateOperation } from './updater/operation'
+import { createDesktopPrestageController, registerPrestageIpc } from './updater/prestage-controller'
 import {
   type ConsumedRelaunch,
   consumePendingRelaunch,
@@ -3410,7 +3406,7 @@ async function checkUpdates(opts: { force?: boolean } = {}): Promise<UpdaterStat
     strategy = await resolvePackagedUpdateStrategy()
 
     if (strategy) {
-      return await strategy.check(opts)
+      return prestageController.observeCheck(await strategy.check(opts), strategy, opts)
     }
   } catch (error) {
     return {
@@ -3422,21 +3418,15 @@ async function checkUpdates(opts: { force?: boolean } = {}): Promise<UpdaterStat
     }
   }
 
-  // Checkout install: dispatch through the strategy layer — one mechanism,
-  // one stamp, no direct body path. The flow lives in updater/checkout.ts;
-  // this is the only production door to the checkout arms.
   return resolveCheckoutUpdateStrategy().check(opts)
 }
 
 let updateInFlight = false
+const prestageController = createDesktopPrestageController(DESKTOP_UPDATE_CONFIG_PATH, BrowserWindow, rememberLog)
 
-// ── bundled / App Installer helpers ─────────────────────────────────────────
-
-/**
- * Keep the native updater instance alive across check, download and install.
- * Its identity comes from the packaged app, not its optional Python payload.
- */
-const updateOperation: UpdateOperation = new UpdateOperation(createPackagedUpdateStrategy)
+const updateOperation: UpdateOperation = new UpdateOperation(createPackagedUpdateStrategy, active =>
+  prestageController.markApplying(active)
+)
 
 const desktopMetrics: DesktopSharedMetrics = registerDesktopSharedMetrics()
 
@@ -3508,45 +3498,27 @@ function createNativePackagedStrategy(
   if (mechanism === 'app-installer') {
     const payload: PayloadInfo = requireBundledPayload(mechanism)
 
-    const deps: ConstructorParameters<typeof AppInstallerStrategy>[0] = {
-      python: payload.storePython,
-      // The checker is bundled core code, run with the payload python.
-      module: 'hermes_cli.windows_appinstaller_update',
-      run: (python, module) =>
-        runAppInstallerChecker(python, module, {
-          env: { ...process.env, PYTHONPATH: payloadPythonPath(payload) },
-          onStderr: stderr => console.error(`[app-installer] checker stderr: ${stderr.slice(0, 400)}`)
-        }),
-      channel: resolveUpdaterChannelFromStamp(),
-      light: isLightVariant(),
-      feedBaseUrl: resolveDesktopFeedBaseUrl(),
-      installer: {
-        prepare: url => stageAppInstallerFile(url, path.join(app.getPath('userData'), 'updates')),
-        open: file => shell.openPath(file)
+    return createAppInstallerStrategy(
+      {
+        app,
+        openPath: file => shell.openPath(file),
+        python: payload.storePython,
+        module: 'hermes_cli.windows_appinstaller_update',
+        pythonPath: payloadPythonPath(payload),
+        env: process.env,
+        channel: resolveUpdaterChannelFromStamp(),
+        light: isLightVariant(),
+        feedBaseUrl: resolveDesktopFeedBaseUrl(),
+        identityName: PRODUCT_IDENTITY.msixAppIdWithOrg,
+        resourcesPath: process.resourcesPath,
+        appVersion: INSTALL_STAMP?.channelBuild?.windowsVersion ?? app.getVersion(),
+        log: rememberLog,
+        teardownBundledBackend,
+        restoreBundledBackend,
+        emitUpdateProgress
       },
-      teardownBundledBackend,
-      restoreBundledBackend,
-      emitUpdateProgress,
-      appVersion: INSTALL_STAMP?.channelBuild?.windowsVersion ?? app.getVersion(),
-      quit: () => app.quit(),
-      registerPendingRelaunch: (fromVersion: string): Promise<RelaunchRegistration> =>
-        registerUpdateRelaunch(app, fromVersion, {
-          // The relaunch mechanism: a detached waiter, external to the dying
-          // process. It snapshots the OLD package, signals the handshake,
-          // waits for this process to exit and for the OS to swap the
-          // installed package version, then activates the NEW package.
-          // Electron's app.relaunch would re-execute the OLD package's
-          // binary and can hold the swap open, so it is not used. The
-          // script is staged to a temp dir and resolved absolutely so
-          // nothing inherited from the package holds the swap open.
-          relaunch: () =>
-            startUpdateRelaunchWaiter(PRODUCT_IDENTITY.msixAppIdWithOrg, process.resourcesPath, rememberLog)
-        })
-    }
-
-    return target
-      ? createChannelAppInstallerStrategy(deps, target, verifyPreparedChannelInstaller)
-      : new AppInstallerStrategy(deps)
+      target
+    )
   }
 
   if (mechanism === 'microsoft-store') {
@@ -6007,33 +5979,30 @@ async function waitForHermes(
 }
 
 function getWindowButtonPosition(win = mainWindow) {
-  if (!IS_MAC) {
-    return null
-  }
-
-  // Fullscreen hides the traffic lights — treat as no left-side controls so the
-  // renderer drops the traffic-light dodge inset and Y nudge.
-  if (win?.isFullScreen?.()) {
+  if (!IS_MAC || win?.isFullScreen?.()) {
     return null
   }
 
   return win?.getWindowButtonPosition?.() || windowChrome.buttonPositionFor(windowChrome.kindOf(win))
 }
 
-function getNativeOverlayWidth() {
-  return nativeOverlayWidth({ isWindows: IS_WINDOWS, isWsl: IS_WSL, isMac: IS_MAC })
-}
+const getNativeOverlayWidth = () => nativeOverlayWidth({ isWindows: IS_WINDOWS, isWsl: IS_WSL, isMac: IS_MAC })
 
 function getWindowState(win = mainWindow) {
-  return {
+  return buildNativeWindowState({
+    buttonPosition: getWindowButtonPosition(win),
+    controls: windowControlState(win, !IS_WINDOWS && IS_WSL),
+    darwinMajor: DARWIN_MAJOR,
     isFullscreen: Boolean(win?.isFullScreen?.()),
+    isMac: IS_MAC,
     isMinimized: Boolean(win?.isMinimized?.()),
     isVisible: Boolean(win?.isVisible?.()),
-    nativeOverlayWidth: getNativeOverlayWidth(),
-    windowButtonPosition: getWindowButtonPosition(win),
-    darwinMajor: IS_MAC ? DARWIN_MAJOR : 0,
-    ...windowControlState(win, !IS_WINDOWS && IS_WSL)
-  }
+    isWindows: IS_WINDOWS,
+    isWsl: IS_WSL,
+    overlayFallbackWidth: getNativeOverlayWidth(),
+    titlebarHeight: windowChrome.titlebarHeightFor(windowChrome.kindOf(win)),
+    zoomFactor: win?.webContents?.getZoomFactor?.() ?? 1
+  })
 }
 
 function sendBackendExit(payload) {
@@ -6558,11 +6527,7 @@ function setAndPersistZoomLevel(window, zoomLevel) {
   // changes made via the keyboard shortcuts or the View menu.
   const next = applyZoomLevel(window.webContents, zoomLevel)
 
-  // The native window-controls overlay doesn't scale with the page; re-apply
-  // it at the new zoom so its height tracks the zoomed titlebar (#81086).
-  applyTitleBarOverlay(window, getTitleBarOverlayOptions(window))
-
-  // Primary store: main-process JSON (survives crash recovery — #56726).
+  syncZoomChrome(window)
   writeZoomState(next)
   // Secondary mirror: renderer localStorage (legacy store; kept in sync so a
   // downgrade or JSON read failure still finds a sane value).
@@ -6600,16 +6565,13 @@ function restorePersistedZoomLevel(window) {
     }
 
     applyZoomLevel(window.webContents, saved)
-    applyTitleBarOverlay(window, getTitleBarOverlayOptions(window))
+    syncZoomChrome(window)
 
     return
   }
 
-  // No JSON yet: paint the shipped default immediately so a fresh install
-  // doesn't flash Chromium 100%, then try localStorage for pre-JSON installs
-  // and overwrite if a legacy value is there.
   applyZoomLevel(window.webContents, DEFAULT_ZOOM_LEVEL)
-  applyTitleBarOverlay(window, getTitleBarOverlayOptions(window))
+  syncZoomChrome(window)
 
   window.webContents
     .executeJavaScript(
@@ -6620,12 +6582,16 @@ function restorePersistedZoomLevel(window) {
         return
       }
 
-      const level = stored == null ? DEFAULT_ZOOM_LEVEL : Number(stored)
-      const applied = applyZoomLevel(window.webContents, level)
+      const applied = applyZoomLevel(window.webContents, stored == null ? DEFAULT_ZOOM_LEVEL : Number(stored))
       writeZoomState(applied)
-      applyTitleBarOverlay(window, getTitleBarOverlayOptions(window))
+      syncZoomChrome(window)
     })
     .catch(error => rememberLog(`[zoom] restore failed: ${error?.message || error}`))
+}
+
+function syncZoomChrome(window) {
+  applyTitleBarOverlay(window, getTitleBarOverlayOptions(window))
+  sendWindowStateChanged(undefined, window)
 }
 
 function installZoomShortcuts(window) {
@@ -10015,20 +9981,22 @@ function profileRouteOptions(
 async function forgetLocalGatewayDescriptor(profile, request?: { method?: string; path?: string }) {
   const key = profile && String(profile).trim() ? String(profile).trim() : primaryProfileKey()
   // Resolve the route the failed call used (B2-15): an unscopable mutation's stale entry is pooled.
-  const route = resolveProfileBackendRoute(key, profileRouteOptions(key, request))
-
-  if (route.backend === 'primary') {
-    const attempt = backendConnectionState.startAttempt()
-    attempt.promise = backendConnectionState.getPromise()
-    backendConnectionState.clearPromiseForAttempt(attempt)
-    rememberLog(`[gateway] forgot stale canonical endpoint for primary "${key}"; re-ensuring`)
-
-    return
-  }
-
-  if (backendPool.delete(key)) {
-    rememberLog(`[gateway] forgot stale canonical endpoint for profile "${key}"; re-ensuring`)
-  }
+  invalidateLocalGatewayRoute({
+    clearPool: poolKey => {
+      if (backendPool.delete(poolKey)) {
+        rememberLog(`[gateway] forgot stale canonical endpoint for profile "${poolKey}"; re-ensuring`)
+      }
+    },
+    clearPrimary: () => {
+      const attempt = backendConnectionState.startAttempt()
+      attempt.promise = backendConnectionState.getPromise()
+      backendConnectionState.clearPromiseForAttempt(attempt)
+      rememberLog(`[gateway] forgot stale canonical endpoint for primary "${key}"; re-ensuring`)
+    },
+    key,
+    request,
+    routeOptions: profileRouteOptions
+  })
 }
 
 // Registry twin of forgetLocalGatewayDescriptor: a 'local' registry connection
@@ -11603,8 +11571,9 @@ function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {})
   }
 
   if (zoom) {
+    // Lock trackpad visual pinch-zoom (unobserved by webContents zoom-changed) so traffic lights never collide.
+    void win.webContents.setVisualZoomLevelLimits?.(1, 1).catch(() => undefined)
     installZoomShortcuts(win)
-    // Re-apply persisted zoom on show/restore/resize/cross-display move
     // (Chromium can drop webContents zoom after these window transitions), on
     // EVERY full load — not once, since crash recovery reloads and would
     // outlive a spent `once` listener (#46429) — and after in-page navigation,
@@ -14665,64 +14634,11 @@ async function postJsonForBackend(descriptor, path, body, opts: any = {}) {
 // Any-method REST call against a resolved backend descriptor, the one sink for renderer-routed paths (so the
 // join refuses any path that would move the credentials off the backend origin). OAuth backends prefer a native
 // bearer (cookieless RFC 8252) and fall back to the cookie partition; token/local use the session-token header.
-async function fetchJsonForBackend(
-  descriptor,
-  path,
-  opts: BackendFetchOptions = {}
-) {
-  const url = joinBackendApiUrl(descriptor.baseUrl, path)
-
-  // A native grant names one profile and the gateway refuses `all`: assemble the unified
-  // session lists, project tree and PR scan from one read per profile, each carrying that
-  // profile's own grant.
-  if (descriptor.gatewayEndpoint && !opts.profileScoped) {
-    const sessions = isAllProfilesSessionListRequest(opts.method, path)
-
-    if (sessions || isAllProfilesAggregateRequest(opts.method, path)) {
-      const listing = (await fetchJsonForBackend(descriptor, '/api/profiles', { timeoutMs: opts.timeoutMs })) as any
-
-      const profiles = (Array.isArray(listing?.profiles) ? listing.profiles : [])
-        .map(profile => profile?.name)
-        .filter(name => typeof name === 'string' && name)
-
-      const readProfile = (_profile, scoped) =>
-        fetchJsonForBackend(descriptor, scoped, { method: opts.method, body: opts.body, timeoutMs: opts.timeoutMs, profileScoped: true })
-
-      return sessions
-        ? fetchAllProfilesSessionsPerProfile(path, profiles, readProfile)
-        : fetchAllProfilesAggregatePerProfile(path, profiles, readProfile)
-    }
-  }
-
-  if (descriptor.authMode === 'oauth') {
-    const { method, body, timeoutMs, freshSocket } = opts
-    const options = { method, body, timeoutMs, freshSocket, headers: descriptor.headers }
-
-    // The bearer leg is fetchJson, which carries multipart; the cookie leg rides electron.net with
-    // JSON headers only, so an upload there fails loudly rather than corrupting the file.
-    return requestWithOauthFallback(descriptor.baseUrl, {
-      ensureNativeAccessToken,
-      requestWithBearer: (bearer: string) => fetchJson(url, null, { ...options, upload: opts.upload, bearer }),
-      requestWithCookie: async () => {
-        if (opts.upload) {
-          throw new Error('File uploads are not supported against OAuth-gated remote backends yet.')
-        }
-
-        return fetchJsonViaOauthSession(url, options)
-      }
-    })
-  }
-
-  return fetchJson(url, descriptor.token, {
-    method: opts.method,
-    body: opts.body,
-    upload: opts.upload,
-    timeoutMs: opts.timeoutMs,
-    freshSocket: opts.freshSocket,
-    headers: descriptor.headers,
-    gatewayDescriptor: descriptor.gatewayEndpoint ? descriptor : undefined
-  })
-}
+const fetchJsonForBackend = createBackendJsonFetcher({
+  ensureNativeAccessToken,
+  fetchJson,
+  fetchJsonViaOauthSession
+})
 
 ipcMain.handle('hermes:connection-config:probe', async (_event, rawUrl) => probeRemoteAuthMode(rawUrl, fetchPublicJson))
 ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, rawOpts) => {
@@ -15592,30 +15508,30 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
   let connection
 
   try {
-    // The redial reuses these options: without the request an unscopable mutation's retry
-    // resolves the shared primary and writes in the wrong profile (B2-15).
-    const ensureOpts = { passive: request?.passive, request: { method: request?.method, path: request?.path } }
-    connection = await ensureBackend(routeProfile, ensureOpts)
-
     const timeoutMs = resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
     // Main's shared transport for every descriptor: configured headers, a native
     // gateway grant per attempt, and the OAuth bearer→cookie fallback that
     // survives refresh failures and login races (requestWithOauthFallback).
-    const send = current => fetchJsonForBackend(current, apiRoute.requestPath, {
-      method: request?.method,
+    // The redial reuses the original request's method/path: without them an
+    // unscopable mutation's retry resolves the shared primary and writes in the
+    // wrong profile (B2-15).
+    const sent = await sendProfileApiRequest({
       body: request?.body,
-      upload: request?.upload,
-      timeoutMs
+      ensure: (targetProfile, ensureOpts) => ensureBackend(targetProfile, ensureOpts),
+      fetch: (current, reqPath, fetchOpts) => fetchJsonForBackend(current, reqPath, fetchOpts),
+      forget: (targetProfile, routeReq) => forgetLocalGatewayDescriptor(targetProfile, routeReq),
+      method: request?.method,
+      passive: request?.passive,
+      rawPath: request?.path,
+      requestPath: apiRoute.requestPath,
+      routeProfile,
+      timeoutMs,
+      upload: request?.upload
     })
 
-    response = connection.gatewayEndpoint
-      ? await redialLocalGateway({
-          ensure: () => ensureBackend(routeProfile, ensureOpts),
-          forget: () => forgetLocalGatewayDescriptor(routeProfile, ensureOpts.request),
-          use: send
-        })
-      : await send(connection)
+    connection = sent.connection
+    response = sent.response
   } catch (error) {
     // A failed rename PATCH must not strand the app on the temporary primary:
     // restore the original active profile and restart its backend.
@@ -16638,12 +16554,12 @@ ipcMain.handle('hermes:updates:apply', async (_event, payload) =>
   }))
 )
 
-// About ▸ Updates channel selector; source checkouts only (packages bake their channel).
 ipcMain.handle('hermes:updates:channel:set', async (_event, name: unknown): Promise<UpdaterStatusWire> => {
   assertSourceUpdateChannel(INSTALL_STAMP)
 
   return resolveCheckoutUpdateStrategy().check({ force: true, setChannel: sourceChannelName(name) })
 })
+registerPrestageIpc(ipcMain, prestageController, resolvePackagedUpdateStrategy)
 
 function resolveHermesVersion(scope: { connectionId?: string; profile?: string } = {}): Promise<string> {
   return resolveGatewayVersion(path => handleHermesApiRequest({ ...scope, path, timeoutMs: 5000 }))

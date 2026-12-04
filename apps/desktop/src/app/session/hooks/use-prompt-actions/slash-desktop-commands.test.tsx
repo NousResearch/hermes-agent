@@ -448,6 +448,41 @@ describe('/save writes on the Electron side', () => {
     expect(renderedText(handle)).toContain(copy.saveCancelled)
   })
 
+  it('HADESK-138: falls back to a browser Blob download when saveTextFileAs is unavailable', async () => {
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {}
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test-export')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const clicks: string[] = []
+    const origCreate = document.createElement.bind(document)
+    const createElement = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const el = origCreate(tag)
+
+      if (tag === 'a') {
+        el.click = () => clicks.push((el as HTMLAnchorElement).download)
+      }
+
+      return el
+    }) as typeof document.createElement)
+
+    try {
+      const requestGateway = gateway(method =>
+        method === 'session.export' ? { format: 'md', filename: 'chat.md', content: '# transcript' } : undefined
+      )
+      const handle = await mount(requestGateway)
+
+      await handle.submitText('/save md')
+
+      expect(createObjectURL).toHaveBeenCalledTimes(1)
+      expect(clicks).toEqual(['chat.md'])
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-export')
+      expect(renderedText(handle)).toContain(copy.savedTo('chat.md'))
+    } finally {
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+      createElement.mockRestore()
+    }
+  })
+
   it('falls back to the legacy host save only for a plain /save, and says where it wrote', async () => {
     const requestGateway = gateway(method => {
       if (method === 'session.export') {

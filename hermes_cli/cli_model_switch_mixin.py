@@ -30,6 +30,26 @@ _RUNTIME_FIELDS = (
     "model", "provider", "requested_provider", "_explicit_api_key", "_explicit_base_url",
     "api_key", "base_url", "api_mode", "reasoning_config")
 
+_SWITCH_INIT_FIELDS = (
+    "_reasoning_user_set", "_model_is_default", "acp_command", "acp_args", "_credential_pool", "_provider_source",
+    "_credentials_rate_limited", "_credentials_terminal", "_active_agent_route_signature")
+
+
+def _rollback_model_switch(cli, snapshot, previous_agent) -> None:
+    """Restore the route and discard only a stand-in created by this failed switch."""
+    if previous_agent is None and cli.agent is not None:
+        import cli as cli_module
+        from hermes_cli.gateway_tools import bind_session
+        discarded = cli.agent
+        _retire_agent(cli)
+        if cli_module._active_agent_ref is discarded:
+            cli_module._active_agent_ref = None
+        connection = getattr(getattr(cli, "_session_db", None), "connection", None)
+        if connection is not None:
+            bind_session(cli, connection)
+    for key, value in snapshot.items():
+        setattr(cli, key, value)
+
 
 def _runtime_fields(cli) -> dict:
     return {key: getattr(cli, key, None) for key in _RUNTIME_FIELDS}
@@ -352,6 +372,10 @@ def _commit_model_switch(
     typed path additionally records the one-turn restore snapshot. ``reasoning_effort`` (from
     ``--reasoning`` or the picker's effort step) is applied after the swap."""
     from cli import HermesCLI, _cprint
+    from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+    if persist_global and user_config_ignored():  # the switch holds for this session only
+        _cprint(f"    {ConfigIgnoredError()}")
+        persist_global = False
     old_model, old_provider = cli.model, getattr(cli, "provider", None)
     # A second ``--once`` before the turn restores to the route before the first one.
     snapshot = (getattr(cli, "_pending_one_turn_model_restore", None)
@@ -824,13 +848,14 @@ class CLIModelSwitchMixin:
         rolled back. Returns False after printing the failure (a failed switch is a no-op).
         """
         from cli import _cprint
-        if self.agent is None and getattr(self, "_gateway_session_open", False) and not self._init_agent():
-            # Before the first turn: the stand-in built for that turn reads the gateway session's model,
-            # so the switch must commit on the session now; _init_agent printed why it could not.
-            self._confirmed_switch_warning = None
-            return False
-        _cli_snapshot = _runtime_fields(self)
+        # Resolve the selected route, not the exhausted launch provider (#154391).
+        previous_agent = self.agent
+        cold_init = previous_agent is None and getattr(self, "_gateway_session_open", False)
+        snapshot = {**_runtime_fields(self),
+                    **{key: getattr(self, key, None) for key in _SWITCH_INIT_FIELDS}}
         self.model = result.new_model
+        # An explicit pick: _normalize_model_for_provider must not swap it for the catalog head.
+        self._model_is_default = False
         self.provider = result.target_provider
         self.requested_provider = result.target_provider
         # Always overwrite explicit overrides so stale credentials from the previous provider
@@ -843,10 +868,16 @@ class CLIModelSwitchMixin:
             self.base_url = result.base_url
         if result.api_mode:
             self.api_mode = result.api_mode
-        _resolve_cli_reasoning(self)
-
-        if self.agent is not None:
-            try:
+        try:
+            _resolve_cli_reasoning(self)
+            if cold_init:
+                # An explicit pick must not initialize a different fallback and then commit this pick.
+                if not self._init_agent(allow_fallback=False):
+                    _rollback_model_switch(self, snapshot, previous_agent)
+                    return False
+                if (self.model, self.requested_provider) != (result.new_model, result.target_provider):
+                    raise ValueError("Selected model route changed during initialization")
+            if self.agent is not None:
                 fields = dict(
                     new_model=result.new_model, new_provider=result.target_provider,
                     api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode,
@@ -856,27 +887,20 @@ class CLIModelSwitchMixin:
                     fields.update(once=True, alias=getattr(result, "resolved_via_alias", "") or "")
                 if self.agent.switch_model(**fields) is False:
                     # Declined at the gateway owner's guard prompt: nothing was committed.
-                    for _k, _v in _cli_snapshot.items():
-                        setattr(self, _k, _v)
+                    _rollback_model_switch(self, snapshot, previous_agent)
                     _cprint(f"  {t('cli.model.switch_cancelled')}")
                     return False
-            except Exception as exc:
-                # The agent rolled itself back to the old working model/client. Roll the CLI's own staged
-                # fields back too and abort the rest of the commit (note + success print) so a failed switch
-                # is a no-op rather than a dead session (#50163).
-                # Agent rolled itself back; roll the CLI back too and abort so a failed switch is a no-op
-                # rather than a dead session (#50163).
-                for _k, _v in _cli_snapshot.items():
-                    setattr(self, _k, _v)
-                if str(exc) == "launch_credentials_unavailable":
-                    # No model switch can fix a chat whose launch key changed; say what does.
-                    from hermes_cli.cli_chat_error_copy import refusal_text
-                    _cprint(f"  {refusal_text(exc)}")
-                    return False
-                _cprint(f"  {t('cli.model.switch_failed', model=result.new_model, error=exc, old_model=old_model)}")
+        except Exception as exc:
+            _rollback_model_switch(self, snapshot, previous_agent)
+            if str(exc) == "launch_credentials_unavailable":
+                # No model switch can fix a chat whose launch key changed; say what does.
+                from hermes_cli.cli_chat_error_copy import refusal_text
+                _cprint(f"  {refusal_text(exc)}")
                 return False
-            finally:
-                self._confirmed_switch_warning = None  # this switch's confirmation only
+            _cprint(f"  {t('cli.model.switch_failed', model=result.new_model, error=exc, old_model=old_model)}")
+            return False
+        finally:
+            self._confirmed_switch_warning = None
         return True
 
     def _apply_model_switch_result(

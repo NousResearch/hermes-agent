@@ -1,6 +1,6 @@
 import './connections.css'
 
-import { type ReactNode } from 'react'
+import { memo, type ReactNode, useDeferredValue, useMemo } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -36,7 +36,7 @@ export interface ConnectorAppRowProps {
 }
 
 /** One app line: the 50px mark, a name and one clipped description, then its action. */
-export function ConnectorAppRow({ busy, card, onCta, onOpen, onPrefetch }: ConnectorAppRowProps) {
+export const ConnectorAppRow = memo(function ConnectorAppRow({ busy, card, onCta, onOpen, onPrefetch }: ConnectorAppRowProps) {
   const copy = useConnectionsCopy()
   const kind = cardCtaKind(card)
   const category = categoryOfCard(card)
@@ -80,7 +80,7 @@ export function ConnectorAppRow({ busy, card, onCta, onOpen, onPrefetch }: Conne
       </Button>
     </div>
   )
-}
+})
 
 function sectionTitle(section: ConnectionCardSection, copy: ConnectionsCopy): string {
   if (section.id === 'connected') {
@@ -188,7 +188,11 @@ export function ConnectionsDirectoryRedesign({
   onSelectCategory
 }: ConnectionsDirectoryRedesignProps) {
   const copy = useConnectionsCopy()
-  const sections = groupCardsForMainPage(cards, mode, filter)
+  const deferredQuery = useDeferredValue(filter.query)
+  const sections = useMemo(
+    () => groupCardsForMainPage(cards, mode, deferredQuery === filter.query ? filter : { ...filter, query: deferredQuery }),
+    [cards, mode, filter, deferredQuery]
+  )
   const showSkeleton = loading && cards.length === 0
   const addAction =
     onAddServer === undefined ? undefined : (

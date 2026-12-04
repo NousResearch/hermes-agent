@@ -34,7 +34,8 @@ export function installWindowStateBridge(): WindowStateBridge {
 
         return off
       })
-    }
+    },
+    writable: true
   })
 
   return { emit: payload => callback?.(payload), off }

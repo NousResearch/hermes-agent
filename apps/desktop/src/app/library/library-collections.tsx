@@ -134,6 +134,64 @@ interface ItemTableProps {
 
 /** 1163:18155: type tag, name, location (path or URL), then the chat and its date. The name opens
  *  the item (a link through the app's link rules, a file with `onOpen`); the chat cell its chat. */
+interface ItemTableRowProps {
+  item: ArtifactRecord
+  chat: IndexedChat | undefined
+  copyPathLabel: string
+  onOpen: (item: ArtifactRecord) => void
+  onOpenChat: (item: ArtifactRecord) => void
+}
+
+const ItemTableRow = memo(function ItemTableRow({ chat, copyPathLabel, item, onOpen, onOpenChat }: ItemTableRowProps) {
+  const link = item.kind === 'link'
+
+  return (
+    <tr>
+      <td className="library-col-tag">
+        <span className="library-tag">{itemTypeTag(item)}</span>
+      </td>
+      <td className="library-col-name">
+        {link ? (
+          <ExternalLink className="library-row-open" href={item.href} title={item.value}>
+            <LinkName item={item} />
+          </ExternalLink>
+        ) : (
+          <button className="library-row-open" onClick={() => onOpen(item)} type="button">
+            {item.label}
+          </button>
+        )}
+      </td>
+      <td className="library-col-location">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="min-w-0 flex-1 truncate">
+            {link ? (
+              <ExternalLink className="library-url hover:underline" href={item.href} title={item.value}>
+                {hostPathLabel(item.value)}
+              </ExternalLink>
+            ) : (
+              <PathText path={item.value} />
+            )}
+          </span>
+          <CopyButton
+            appearance="icon"
+            buttonSize="icon-xs"
+            className="shrink-0"
+            label={link ? 'Copy URL' : copyPathLabel}
+            text={item.value}
+            title={link ? 'Copy URL' : copyPathLabel}
+          />
+        </div>
+      </td>
+      <td className="library-col-chat">
+        <button className="library-chat-cell" onClick={() => onOpenChat(item)} type="button">
+          <span className="library-chat-title">{chat?.title ?? item.sessionTitle}</span>
+          <span className="library-chat-date">{formatItemTime(item.timestamp)}</span>
+        </button>
+      </td>
+    </tr>
+  )
+})
+
 export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTableProps) {
   const copy = useLibraryCopy()
 
@@ -149,49 +207,16 @@ export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTabl
           </tr>
         </thead>
         <tbody>
-          {items.map(item => {
-            const chat = chatOfItem(chats, item)
-            const link = item.kind === 'link'
-
-            return (
-              <tr key={item.id}>
-                <td className="library-col-tag">
-                  <span className="library-tag">{itemTypeTag(item)}</span>
-                </td>
-                <td className="library-col-name">
-                  {link ? (
-                    <ExternalLink className="library-row-open" href={item.href} title={item.value}>
-                      <LinkName item={item} />
-                    </ExternalLink>
-                  ) : (
-                    <button className="library-row-open" onClick={() => onOpen(item)} type="button">
-                      {item.label}
-                    </button>
-                  )}
-                </td>
-                <td className="library-col-location">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="min-w-0 flex-1 truncate">
-                      {link ? <span className="library-url">{hostPathLabel(item.value)}</span> : <PathText path={item.value} />}
-                    </span>
-                    <CopyButton
-                      appearance="icon"
-                      buttonSize="icon-xs"
-                      label={link ? 'Copy URL' : copy.copyPath}
-                      text={item.value}
-                      title={link ? 'Copy URL' : copy.copyPath}
-                    />
-                  </div>
-                </td>
-                <td className="library-col-chat">
-                  <button className="library-chat-cell" onClick={() => onOpenChat(item)} type="button">
-                    <span className="library-chat-title">{chat?.title ?? item.sessionTitle}</span>
-                    <span className="library-chat-date">{formatItemTime(item.timestamp)}</span>
-                  </button>
-                </td>
-              </tr>
-            )
-          })}
+          {items.map(item => (
+            <ItemTableRow
+              chat={chatOfItem(chats, item)}
+              copyPathLabel={copy.copyPath}
+              item={item}
+              key={item.id}
+              onOpen={onOpen}
+              onOpenChat={onOpenChat}
+            />
+          ))}
         </tbody>
       </table>
     </div>

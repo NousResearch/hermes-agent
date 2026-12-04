@@ -18,6 +18,7 @@ import type { CatalogFacets } from './catalog-query'
 interface CatalogFilterBarProps {
   kind: CatalogKind
   sources: string[]
+  sourceLabels?: Record<string, string>
   categories: ReadonlyArray<readonly [string, { label: string; count: number }]>
   tags: FacetRow[]
   facets: CatalogFacets
@@ -38,6 +39,9 @@ interface CatalogFilterBarProps {
 
 /** Chips shown before the rest collapse behind "+N"; a selected chip always shows. */
 const VISIBLE_CHIPS = 3
+
+const sourceFacetLabel = (value: string, tierLabel: string | undefined, sourceLabels?: Record<string, string>) =>
+  tierLabel ?? sourceLabels?.[value] ?? catalogLabel(value)
 
 /** The popover's "Sort by" field; row 2 hides it because Sort stands beside Filters (HADESK-336). */
 function FilterSortField({ control, inline, label }: { control: ReactNode; inline: boolean; label: string }) {
@@ -70,7 +74,7 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
   const [more, setMore] = useState(false)
 
   const categoryRows = props.categories.map(([value, meta]) => ({ value, label: catalogLabel(meta.label) }))
-  const sourceRows = props.sources.map(value => ({ value, label: tierLabel(value) ?? catalogLabel(value) }))
+  const sourceRows = props.sources.map(value => ({ value, label: sourceFacetLabel(value, tierLabel(value), props.sourceLabels) }))
   const rows = mode === 'categories' ? categoryRows : sourceRows
   const selected = props.facets[mode]
   const select = mode === 'categories' ? props.onCategory : props.onSource

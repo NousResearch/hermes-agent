@@ -57,16 +57,51 @@ const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 /** The featured rotation's clock: it turns weekly, so the shelves below re-derive at most weekly. */
 const currentWeek = () => Math.floor(Date.now() / WEEK_MS)
 
+/** Partition once: provider shelves must not add one whole-feed scan per source. */
+function providerSections(entries: CatalogEntry[], kind: CatalogKind, sources?: Record<string, string>) {
+  const shelves = kind === 'skills'
+    ? Object.entries(sources ?? {}).map(([source, label]) => ({ source, label, items: [] as CatalogEntry[] }))
+    : []
+  const buckets = new Map(shelves.map(shelf => [shelf.source, shelf.items]))
+
+  if (!buckets.size) {
+    return { providerShelves: [], publicEntries: entries }
+  }
+
+  const publicEntries: CatalogEntry[] = []
+
+  for (const entry of entries) {
+    const bucket = entry.provider ? buckets.get(entry.source) : undefined
+
+    if (bucket) {
+      bucket.push(entry)
+    } else {
+      publicEntries.push(entry)
+    }
+  }
+
+  return { providerShelves: shelves.filter(shelf => shelf.items.length), publicEntries }
+}
+
 /** The discovery page's picks and shelves: one pass over the (~100k-row) feed, memoized on its
  *  identity so a revisit renders from the last result instead of regrouping the feed. */
 const discoveryShelves = memoArgs(
-  (entries: CatalogEntry[], kind: CatalogKind, narrowed: boolean, byCategory: boolean, week: number) => {
+  (
+    entries: CatalogEntry[],
+    kind: CatalogKind,
+    narrowed: boolean,
+    byCategory: boolean,
+    week: number,
+    sources: Record<string, string> | undefined
+  ) => {
+    const { providerShelves, publicEntries } = providerSections(entries, kind, sources)
+
     // Same pick as the website: curated ranks from the feed, rotated weekly.
     // Every curated pick, this week's first; more than one becomes a slider.
     const featured = narrowed
       ? []
       : featuredPicks(
-          entries,
+          publicEntries,
           entry => ({
             featured: entry.featured,
             official: kind === 'plugins' ? pluginTier(entry) === 'official' : isOfficialSkillSource(entry.source),
@@ -79,7 +114,7 @@ const discoveryShelves = memoArgs(
 
     // A slide leaves its shelf, as the single hero always did.
     const slides = new Set(featured)
-    const others = entries.filter(entry => !slides.has(entry))
+    const others = publicEntries.filter(entry => !slides.has(entry))
     const byTier = kind === 'plugins' && !byCategory
 
     const tiers = byTier
@@ -99,15 +134,17 @@ const discoveryShelves = memoArgs(
         : skillSections(remaining)
     ).sort((a, b) => topStars(b[2]) - topStars(a[2]))
 
-    return { featured, tiers, sections }
+    return { featured, tiers, sections, providerShelves }
   }
 )
 
-export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, card, onCategory, actions, narrowed, byCategory }: {
+export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, card, onCategory, onSource, sources, actions, narrowed, byCategory }: {
   entries: CatalogEntry[]
   kind: CatalogKind
   card: (entry: CatalogEntry, index: number, variant: CatalogCardVariant, placement?: React.CSSProperties) => ReactNode
   onCategory: (category: string) => void
+  onSource?: (source: string) => void
+  sources?: Record<string, string>
   actions?: ReactNode
   /** A tier filter is on: the shelves show only those tiers, so no hero pick. */
   narrowed?: boolean
@@ -120,7 +157,9 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
   const [tierRows, setTierRows] = useState<Record<string, number>>({})
   const moreShelvesRef = useRef<HTMLDivElement>(null)
   const title = kind === 'plugins' ? t.skills.tabPlugins : t.skills.tabSkills
-  const { featured, tiers, sections } = discoveryShelves(entries, kind, Boolean(narrowed), Boolean(byCategory), currentWeek())
+  const { featured, tiers, sections, providerShelves } = discoveryShelves(
+    entries, kind, Boolean(narrowed), Boolean(byCategory), currentWeek(), sources
+  )
   const tiered = tiers.map(({ tier, items }) => ({ tier, ...t.catalog.tiers[tier], items }))
 
   // A category too small to fill a row reads as a stray full-width strip; those
@@ -175,6 +214,33 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
           <CatalogFeaturedSlider slides={featured.map((entry, index) => card(entry, index, 'hero'))} />
         </section>
       )}
+      {providerShelves.map(({ source, label, items }, index) => {
+        const packed = packBento(items, BENTO_COLUMNS, undefined, index % 2 === 1)
+
+        return (
+          <section data-catalog-section={source} key={source}>
+            <header className="catalog-section-heading">
+              <h2>
+                <Button
+                  className="text-[length:inherit] font-[inherit] text-(--ui-text-primary) hover:text-(--ui-text-primary)"
+                  onClick={() => onSource?.(source)}
+                  size="inline"
+                  variant="text"
+                >
+                  {label}
+                </Button>
+              </h2>
+              {items.length > packed.length && (
+                <Button onClick={() => onSource?.(source)} size="inline" variant="text">
+                  {t.catalog.seeAll}
+                  <Codicon name="arrow-right" />
+                </Button>
+              )}
+            </header>
+            {renderPacked(packed)}
+          </section>
+        )
+      })}
       {tiered.map(({ tier, title: tierTitle, blurb, items }, index) => {
         const rows = tierRows[tier] ?? TIER_ROWS_PAGE
         const packed = packBento(items, BENTO_COLUMNS, rows, index % 2 === 1)

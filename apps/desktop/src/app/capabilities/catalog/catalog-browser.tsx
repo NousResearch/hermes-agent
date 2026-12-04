@@ -53,15 +53,15 @@ import {
   type CatalogFacets,
   type CatalogSort,
   catalogSortOptions,
-  catalogSources,
   catalogTags,
   filterCatalog,
   relatedEntries,
-  sortCatalog
+  sortCatalog,
+  sourceFacetValues
 } from './catalog-query'
 import { CatalogSkeleton } from './catalog-skeleton'
 import { $catalogCardView } from './store'
-import { useCatalogFilters } from './use-catalog-filters'
+import { useCatalogFilters, useSourceRetirement } from './use-catalog-filters'
 
 interface CatalogBrowserProps {
   kind: CatalogKind
@@ -85,10 +85,14 @@ interface CatalogBrowserProps {
   renderInstalledDetail?: (entry: CatalogEntry) => ReactNode
   renderInstalledAction?: (entry: CatalogEntry) => ReactNode
   selectedEntryId?: string | null
+  detailSuppressed?: boolean
+  sources?: Record<string, string>
   /** List what is installed and nothing else: no library section, and no library fetch. Installing
    *  happens on the page the banner links to. */
   installedOnly?: boolean
 }
+
+const showCatalogDetail = (open: boolean, suppressed?: boolean) => open && !suppressed
 
 const PAGE_SIZE = 24
 
@@ -158,6 +162,7 @@ function mergeInstalled(
     return [
       {
         ...entry,
+        ...(installed.provider ? { provider: installed.provider, management: installed.management } : {}),
         id: installed.id,
         version: installed.version || entry.version,
         locked: installed.locked,
@@ -179,9 +184,10 @@ const catalogRows = memoArgs(
     data: CatalogEntry[],
     installedEntries: CatalogEntry[],
     matchInstalled: ((entry: CatalogEntry) => CatalogEntry | undefined) | undefined,
-    isSuperseded: ((entry: CatalogEntry) => boolean) | undefined
+    isSuperseded: ((entry: CatalogEntry) => boolean) | undefined,
+    sources: Record<string, string> | undefined
   ) => {
-    const entries = mergeInstalled(data, installedEntries, matchInstalled)
+    const entries = leadWithProviders(mergeInstalled(data, installedEntries, matchInstalled), sources)
     const visible = isSuperseded ? entries.filter(entry => !isSuperseded(entry)) : entries
 
     return { entries, visible, updateCount: visible.filter(entry => entry.updateAvailable).length }
@@ -201,7 +207,10 @@ const catalogResults = memoArgs(
 
 const memoCatalogById = memoArgs((visible: CatalogEntry[]) => new Map(visible.map(entry => [entry.id, entry])))
 const memoCatalogCategories = memoArgs((visible: CatalogEntry[]) => catalogCategories(visible))
-const memoCatalogSources = memoArgs((visible: CatalogEntry[], kind: CatalogKind) => catalogSources(visible, kind))
+const memoCatalogSources = memoArgs(
+  (visible: CatalogEntry[], kind: CatalogKind, sources: Record<string, string> | undefined) =>
+    sourceFacetValues(visible, kind, sources)
+)
 const memoCatalogTags = memoArgs((visible: CatalogEntry[], selected: string[], limit: number) =>
   catalogTags(visible, selected, limit)
 )
@@ -406,6 +415,7 @@ interface CatalogControlRowsProps {
   resultCount: number
   searchHints?: string[]
   sortControl: ReactNode
+  sourceLabels?: Record<string, string>
   sources: string[]
   tags: React.ComponentProps<typeof CatalogFilterBar>['tags']
   twoRow: boolean
@@ -429,6 +439,7 @@ function CatalogControlRows({
   resultCount,
   searchHints,
   sortControl,
+  sourceLabels,
   sources,
   tags,
   twoRow,
@@ -451,6 +462,7 @@ function CatalogControlRows({
       resultCount={resultCount}
       sortControl={sortControl}
       sortInline={twoRow}
+      sourceLabels={sourceLabels}
       sources={sources}
       tags={tags}
       updateCount={updateCount}
@@ -529,7 +541,9 @@ const CatalogCards = memo(function CatalogCards({
   limit,
   onCategory,
   onMore,
-  scrollKey
+  onSource,
+  scrollKey,
+  sources
 }: {
   actions?: ReactNode
   card: React.ComponentProps<typeof CatalogDiscovery>['card']
@@ -540,7 +554,9 @@ const CatalogCards = memo(function CatalogCards({
   limit: number
   onCategory: (category: string) => void
   onMore: () => void
+  onSource: (source: string) => void
   scrollKey: string
+  sources?: Record<string, string>
 }) {
   return (
     <div className="flex h-full min-h-0 flex-col" data-catalog-cards={kind}>
@@ -554,6 +570,8 @@ const CatalogCards = memo(function CatalogCards({
             kind={kind}
             narrowed={facets.sources.length > 0 || facets.categories.length > 1}
             onCategory={onCategory}
+            onSource={onSource}
+            sources={sources}
           />
         ) : (
           <CatalogFilteredCards
@@ -571,6 +589,13 @@ const CatalogCards = memo(function CatalogCards({
 /** Related picks are only worth computing while a detail is on screen. */
 const detailRelated = (entries: CatalogEntry[], selected: CatalogEntry | undefined, shown: boolean) =>
   selected && shown ? relatedEntries(entries, selected, RELATED_COUNT) : []
+
+/** Provider rows lead the feed order; appended, they sit behind every page of the public feed. */
+const leadWithProviders = (entries: CatalogEntry[], sources?: Record<string, string>) =>
+  sources ? [...entries.filter(entry => entry.provider), ...entries.filter(entry => !entry.provider)] : entries
+
+/** A provider preview is fetched from the provider, so the public snapshot hint does not apply. */
+const detailFooter = (selected: CatalogEntry, snapshotHint: string) => (selected.provider ? undefined : snapshotHint)
 
 /** Discovery shelves show only while browsing everything. */
 /** Shelves (not a flat grid) while nothing narrows or ranks by use the catalog, and also
@@ -905,6 +930,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   renderInstalledAction,
   installedOnly,
   selectedEntryId,
+  detailSuppressed,
+  sources,
   query,
   onQueryChange,
   searchHints
@@ -940,6 +967,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const filters = useCatalogFilters(kind, resetSelection)
   const { facets, sort } = filters
+  useSourceRetirement(sources, facets.sources, filters.dropSources)
 
   // Clearing the query only widens results, and a deep link clears it while selecting its target.
   useEffect(() => {
@@ -966,12 +994,12 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     [redesign]
   )
 
-  const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded)
+  const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded, sources)
 
   const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort)
   const visibleById = memoCatalogById(visible)
   const categories = memoCatalogCategories(visible)
-  const sources = memoCatalogSources(visible, kind)
+  const sourceFacets = memoCatalogSources(visible, kind, sources)
   const tags = memoCatalogTags(visible, facets.tags, TAG_LIMIT)
 
   const discover = isDiscoverView(facets, deferredQuery, kind, sort)
@@ -1075,7 +1103,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     return (
       <AgentCatalog
         actions={actions}
-        detailOpen={detailOpen}
+        detailOpen={showCatalogDetail(detailOpen, detailSuppressed)}
         details={details}
         entries={filtered}
         error={error}
@@ -1125,7 +1153,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
             resultCount={filtered.length}
             searchHints={searchHints}
             sortControl={sortControl}
-            sources={sources}
+            sourceLabels={sources}
+            sources={sourceFacets}
             tags={tags}
             twoRow={twoRow}
             updateCount={updateCount}
@@ -1153,12 +1182,14 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                   limit={limit}
                   onCategory={filters.chooseCategory}
                   onMore={loadMore}
+                  onSource={filters.toggleSource}
                   scrollKey={`${filterKey}:${sort}:${deferredQuery}:${facets.installedOnly}:${facets.updatesOnly}`}
+                  sources={sources}
                 />
                 <CatalogDetailDialog
                   onOpenChange={setDetailOpen}
                   onSelect={setSelectedId}
-                  open={detailOpen}
+                  open={showCatalogDetail(detailOpen, detailSuppressed)}
                   order={pageOrder}
                   selectedId={selected.id}
                 >
@@ -1189,7 +1220,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                       <CatalogMoreButton onMore={() => setLimit(value => value + PAGE_SIZE)} />
                     )}
                   </ListColumn>
-                  <DetailColumn footer={c.snapshotHint}>
+                  <DetailColumn footer={detailFooter(selected, c.snapshotHint)}>
                     <div className="sm:hidden">
                       <Button onClick={() => setDetailOpen(false)} size="sm" variant="text">
                         <Codicon name="arrow-left" />

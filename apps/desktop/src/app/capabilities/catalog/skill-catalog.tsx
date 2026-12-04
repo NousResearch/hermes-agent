@@ -3,19 +3,26 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { capabilityScoped } from '@/api/client'
 import { Loader } from '@/components/ui/loader'
-import { getOfficialSkills, getSkillHubUpdates, type ProfileScope, profileScopeKey } from '@/hermes'
+import { getOfficialSkills, type ProfileScope, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { memoArgs } from '@/lib/memo-args'
-import { HUB_SOURCES_KEY, installHubSkill, notifyHubActionFailed, OFFICIAL_SKILLS_KEY } from '@/store/hub-actions'
+import { installHubSkill, notifyHubActionFailed } from '@/store/hub-actions'
 import { notify } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 import type { SkillHubSourcesResponse, SkillInfo } from '@/types/hermes'
+import type { CatalogSource } from '@/types/skill-catalog'
 
-import { skillSearchTerms, usageOf } from '../skills/skills-data'
+import { skillSearchTerms } from '../skills/skills-data'
 
 import { CatalogAlert } from './catalog-alert'
 import { CatalogBrowser } from './catalog-browser'
-import { type CatalogEntry, parseCatalog } from './catalog-data'
+import type { CatalogEntry } from './catalog-data'
+import { useProviderAction } from './provider-action'
+import { useProviderCatalog, useProviderUpdates } from './provider-catalog'
+import { ProviderActions, ProviderDetail, ProviderNotices } from './provider-detail'
+import { ProviderReviewDialog } from './provider-review-dialog'
+import { buildSkillCatalog } from './skill-catalog-data'
+import { bootstrapKey, sourceLifecycle } from './source-lifecycle'
 
 interface SkillCatalogProps {
   skills: SkillInfo[]
@@ -34,143 +41,12 @@ interface SkillCatalogProps {
  *  feed against. Memoized across visits on the query results' identities: the browser's own
  *  ~100k-row merge is keyed on what this returns, so a fresh object per mount would redo it all. */
 const installedSkillCatalog = memoArgs(function installedSkillCatalog(
-  skills: SkillInfo[],
-  hubData: SkillHubSourcesResponse | undefined,
-  officialData: Awaited<ReturnType<typeof getOfficialSkills>> | undefined,
-  updatesData: Awaited<ReturnType<typeof getSkillHubUpdates>> | undefined
+  ...args: Parameters<typeof buildSkillCatalog>
 ) {
-  const updatable = new Set((updatesData?.updates ?? []).map(row => row.name))
-  const skillsById = new Map<string, SkillInfo>()
-  const skillsByName = new Map(skills.map(skill => [skill.name, skill]))
-  const installedByName = new Map<string, CatalogEntry>()
-  const installedByIdentifier = new Map<string, CatalogEntry>()
-  const installedIdentifiers = new Set(Object.keys(hubData?.installed ?? {}))
-
-  const localEntries = parseCatalog(
-    'skills',
-    skills.map(skill => ({
-      name: skill.name,
-      description: skill.description,
-      category: skill.category,
-      source: skill.provenance === 'bundled' ? 'built-in' : skill.provenance === 'hub' ? 'hub' : 'local'
-    }))
-  ).map(entry => {
-    const skill = skillsByName.get(entry.name)!
-
-    const installed = {
-      ...entry,
-      id: `installed:${skill.name}`,
-      installIdentifier: null,
-      locked: !!skill.locked,
-      usage: usageOf(skill),
-      updateAvailable: skill.provenance === 'hub' && updatable.has(skill.name)
-    }
-
-    skillsById.set(installed.id, skill)
-    installedByName.set(skill.name, installed)
-
-    return installed
-  })
-
-  for (const [identifier, record] of Object.entries(hubData?.installed ?? {})) {
-    const installed = record.name ? installedByName.get(record.name) : undefined
-
-    if (installed && skillsById.get(installed.id)?.provenance === 'hub') {
-      installedByIdentifier.set(identifier, installed)
-    }
-  }
-
-  const official = officialData?.skills ?? []
-
-  const officialEntries = parseCatalog(
-    'skills',
-    official.map(skill => ({
-      ...skill,
-      source: 'optional',
-      installIdentifier: skill.identifier
-    }))
-  )
-
-  const officialByIdentifier = new Map(officialEntries.map(entry => [entry.identifier, entry]))
-
-  for (const skill of official) {
-    if (!skill.installed) {
-      continue
-    }
-
-    installedIdentifiers.add(skill.identifier)
-    const installed = installedByName.get(skill.name)
-
-    if (installed && skillsById.get(installed.id)?.provenance === 'hub') {
-      installedByIdentifier.set(skill.identifier, installed)
-    }
-  }
-
-  const officialFor = (entry: CatalogEntry) => {
-    if (entry.source !== 'optional') {
-      return undefined
-    }
-
-    const identifier = entry.installIdentifier ?? entry.identifier
-    const exact = officialByIdentifier.get(identifier)
-
-    if (exact) {
-      return exact
-    }
-
-    if (identifier !== entry.name && identifier !== `official/${entry.name}`) {
-      return undefined
-    }
-
-    // Old public snapshots omit optional identifiers. Only the official
-    // optional namespace can use this fallback, never community lookalikes.
-    return officialEntries.find(skill => skill.name === entry.name && skill.category === entry.category)
-  }
-
-  const matchInstalled = (entry: CatalogEntry): CatalogEntry | undefined => {
-    const exact = installedByIdentifier.get(entry.installIdentifier ?? entry.identifier)
-
-    if (exact) {
-      return exact
-    }
-
-    if (entry.source === 'built-in') {
-      const bundled = installedByName.get(entry.name)
-
-      if (bundled && skillsById.get(bundled.id)?.provenance === 'bundled') {
-        return bundled
-      }
-    }
-
-    const optional = officialFor(entry)
-
-    return optional ? (installedByIdentifier.get(optional.identifier) ?? optional) : undefined
-  }
-
-  // CatalogBrowser merges these supplemental rows with the public feed.
-  // Optional rows remain available even offline / ahead of the snapshot;
-  // membership here is NOT installation — isInstalled owns that decision.
-  const entries = [
-    ...localEntries,
-    ...officialEntries.filter(entry => !installedByIdentifier.has(entry.identifier) && !skillsByName.has(entry.name))
-  ]
+  const catalog = buildSkillCatalog(...args)
 
   // Skills install by name, so a same-named entry can never be added beside the installed one.
-  const isInstalled = (entry: CatalogEntry) => {
-    if (skillsById.has(entry.id) || skillsByName.has(entry.name)) {
-      return true
-    }
-
-    const matched = matchInstalled(entry)
-
-    if (matched && skillsById.has(matched.id)) {
-      return true
-    }
-
-    const optional = officialFor(entry)
-
-    return installedIdentifiers.has(optional?.identifier ?? entry.installIdentifier ?? entry.identifier)
-  }
+  const isInstalled = (entry: CatalogEntry) => isCatalogSkillInstalled(entry, catalog)
 
   // The name guarantee above only holds for first-party namespaces, where a
   // shared name is the same skill. Community feeds carry distinct skills that
@@ -179,10 +55,61 @@ const installedSkillCatalog = memoArgs(function installedSkillCatalog(
   // showing it as installed. Rows already merged into an installed one (their
   // id is the installed row's) stay visible.
   const isSuperseded = (entry: CatalogEntry) =>
-    entry.source !== 'official' && !entry.id.startsWith('installed:') && skillsByName.has(entry.name)
+    !entry.provider && entry.source !== 'official' && !entry.id.startsWith('installed:') && catalog.skillsByName.has(entry.name)
 
-  return { entries, skillsById, isInstalled, isSuperseded, matchInstalled, officialFor }
+  return { ...catalog, isInstalled, isSuperseded }
 })
+
+function isCatalogSkillInstalled(entry: CatalogEntry, catalog: ReturnType<typeof buildSkillCatalog>) {
+  if (entry.provider) {
+    return catalog.skillsById.has(entry.id) || entry.provider.managed_state === 'installed'
+  }
+
+  if (catalog.skillsById.has(entry.id) || catalog.skillsByName.has(entry.name)) {
+    return true
+  }
+
+  const matched = catalog.matchInstalled(entry)
+
+  if (matched && catalog.skillsById.has(matched.id)) {
+    return true
+  }
+
+  const optional = catalog.officialFor(entry)
+
+  return catalog.installedIdentifiers.has(optional?.identifier ?? entry.installIdentifier ?? entry.identifier)
+}
+
+// publish() filters its descriptor array on every read; the descriptor objects still belong to
+// the cached bootstrap body. Key by those objects so unchanged sources do not bust the feed memo.
+const stableProviderSources = memoArgs((...sources: CatalogSource[]) => sources)
+
+const providerSourceLabels = memoArgs((sources: CatalogSource[]) =>
+  sources.length ? Object.fromEntries(sources.map(source => [source.id, source.label])) : undefined
+)
+
+const supplementalEntries = memoArgs((catalog: ReturnType<typeof installedSkillCatalog>, ...entries: CatalogEntry[]) =>
+  entries.length ? [...catalog.entries, ...entries.filter(entry => !catalog.skillsById.has(entry.id))] : catalog.entries
+)
+
+interface HubIdentityLoadingProps extends Pick<SkillCatalogProps, 'installedPending' | 'notice'> {
+  hasHubSkills: boolean
+  hubPending: boolean
+}
+
+/** The redesign holds its frame still while the hub fills in; classic keeps its loading cue. */
+function HubIdentityLoading({ hasHubSkills, hubPending, installedPending, notice }: HubIdentityLoadingProps) {
+  const { t } = useI18n()
+  const redesign = usePortalShell()
+
+  return !redesign && hasHubSkills && hubPending && !installedPending && !notice ? (
+    <Loader
+      className="mx-auto my-2 size-6 text-(--ui-text-tertiary)"
+      label={t.skills.loading}
+      type="rose-curve"
+    />
+  ) : null
+}
 
 /** Public discovery and the profile's local skills share one browser. Management
  * stays in SkillsTab; catalog install actions have exactly one owner here. */
@@ -203,8 +130,6 @@ function ScopedSkillCatalog({
   renderInstalledAction
 }: SkillCatalogProps) {
   const { t } = useI18n()
-  // The redesign keeps the feed's frame still while the hub fills in; rows arrive in place.
-  const redesign = usePortalShell()
   const h = t.skills.hub
 
   // "Try …" nudges from the user's own skills: search reads categories, not just names.
@@ -226,51 +151,64 @@ function ScopedSkillCatalog({
     }
   }, [])
 
+  // Descriptor authority is keyed by scope and outlives this component, like the bodies it orders.
+  const scope = profileScopeKey(profile)
+  const lifecycle = sourceLifecycle(scope)
+
   const {
     data: officialData,
+    dataUpdatedAt: officialUpdatedAt,
+    isPending: officialPending,
     error: officialError,
     refetch: refreshOfficial
   } = useQuery({
-    queryKey: [...OFFICIAL_SKILLS_KEY, profileScopeKey(profile)],
-    queryFn: () => getOfficialSkills(profile),
+    queryKey: bootstrapKey('official', scope),
+    queryFn: () => lifecycle.issue('official', () => getOfficialSkills(profile)),
     staleTime: 60_000,
     retry: false
   })
 
   const hasHubSkills = skills.some(skill => skill.provenance === 'hub')
+  const hasManagedSkills = skills.some(skill => skill.provenance === 'provider')
 
   const {
     data: hubData,
+    dataUpdatedAt: hubUpdatedAt,
     isPending: hubPending,
     error: hubError,
     refetch: refreshHub
   } = useQuery({
-    queryKey: [...HUB_SOURCES_KEY, profileScopeKey(profile)],
+    queryKey: bootstrapKey('hub', scope),
     // SkillInfo has provenance, not a source identifier. Read the installed
     // lock map rather than guessing identity from a community skill's name.
     // The older getSkillHubSources helper cannot carry a connection pin.
     queryFn: () =>
-      window.hermesDesktop.api<SkillHubSourcesResponse>({
-        ...capabilityScoped(profile),
-        path: '/api/skills/hub/sources',
-        timeoutMs: 45_000
-      }),
+      lifecycle.issue('hub', () =>
+        window.hermesDesktop.api<SkillHubSourcesResponse>({
+          ...capabilityScoped(profile),
+          path: '/api/skills/hub/sources',
+          timeoutMs: 45_000
+        })
+      ),
     enabled: hasHubSkills,
     staleTime: 60_000,
     retry: false
   })
 
-  // Upstream check fetches every hub skill's source: cache it for a while, and
-  // never let a slow or failed check hold up the page.
-  const { data: updatesData } = useQuery({
-    queryKey: [...HUB_SOURCES_KEY, 'updates', profileScopeKey(profile)],
-    queryFn: () => getSkillHubUpdates(profile),
-    enabled: hasHubSkills,
-    staleTime: 15 * 60_000,
-    retry: false
-  })
+  const published = lifecycle.publish(
+    { data: officialData, dataUpdatedAt: officialUpdatedAt, enabled: true },
+    { data: hubData, dataUpdatedAt: hubUpdatedAt, enabled: hasHubSkills }
+  )
 
-  const catalog = installedSkillCatalog(skills, hubData, officialData, updatesData)
+  const providerSources = stableProviderSources(...published.sources)
+  const bootstrapPending = officialPending || (hasHubSkills && hubPending)
+  const updatesData = useProviderUpdates(profile, { hasHubSkills, hasManagedSkills, bootstrapPending }, providerSources)
+
+  // A source retry goes back to the bootstrap that published its descriptor.
+  const refreshSources = published.origin === 'hub' ? refreshHub : refreshOfficial
+  const providers = useProviderCatalog(providerSources, profile, query ?? '')
+  const providerAction = useProviderAction(profile)
+  const catalog = installedSkillCatalog(skills, hubData, officialData, updatesData, providerSources)
 
   const installIdentifier = (entry: CatalogEntry) => catalog.officialFor(entry)?.identifier ?? entry.installIdentifier
 
@@ -308,10 +246,13 @@ function ScopedSkillCatalog({
   }
 
   return (
+    <>
+    {providerAction.state && <ProviderReviewDialog controller={providerAction} key={`${providerAction.state.identifier}:${providerAction.state.action}`} />}
     <CatalogBrowser
       actions={actions}
       agentLayout={agentLayout}
-      installedEntries={catalog.entries}
+      detailSuppressed={!!providerAction.state}
+      installedEntries={supplementalEntries(catalog, ...providers.entries)}
       installedPending={installedPending || identityPending}
       isInstalled={catalog.isInstalled}
       isInstalling={entry => installing.has(installIdentifier(entry) ?? '')}
@@ -321,6 +262,7 @@ function ScopedSkillCatalog({
       notice={
         <>
           {notice}
+          <ProviderNotices catalog={providers} onRefresh={() => void refreshSources()} sources={providerSources} />
           {(officialError || hubError) && (
             <CatalogAlert
               onRetry={() => {
@@ -338,29 +280,36 @@ function ScopedSkillCatalog({
               {(hubError ?? officialError)?.message}
             </CatalogAlert>
           )}
-          {!redesign && hasHubSkills && hubPending && !installedPending && !notice && (
-            <Loader
-              className="mx-auto my-2 size-6 text-(--ui-text-tertiary)"
-              label={t.skills.loading}
-              type="rose-curve"
-            />
-          )}
+          <HubIdentityLoading
+            hasHubSkills={hasHubSkills}
+            hubPending={hubPending}
+            installedPending={installedPending}
+            notice={notice}
+          />
         </>
       }
       onInstall={install}
       onQueryChange={onQueryChange}
       query={query}
       renderInstalledAction={entry => {
+        if (entry.provider) { return <ProviderActions disabled={!!providerAction.state} entry={entry} onAction={(item, action) => void providerAction.begin(item, action)} /> }
         const skill = catalog.skillsById.get(entry.id)
 
-        return skill && renderInstalledAction ? renderInstalledAction(skill) : null
+        return skill && !skill.provider && renderInstalledAction ? renderInstalledAction(skill) : null
       }}
       renderInstalledDetail={entry => {
+        if (entry.provider) { return <ProviderDetail entry={entry} key={entry.id} profile={profile} /> }
         const skill = catalog.skillsById.get(entry.id)
+
+        if (skill?.provider) {
+          return <p role="status">{bootstrapPending ? t.skills.loading : t.catalog.provider.unavailable}</p>
+        }
 
         return skill ? renderInstalledDetail(skill) : null
       }}
       searchHints={searchHints}
+      sources={providerSourceLabels(providerSources)}
     />
+    </>
   )
 }

@@ -1,0 +1,99 @@
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { useEffect } from 'react'
+
+import { type ProfileScope, profileScopeKey } from '@/api/client'
+import { type ProviderSearchPage, searchProvider } from '@/api/skill-catalog'
+import { getSkillHubUpdates } from '@/api/skills'
+import { memoArgs } from '@/lib/memo-args'
+import { queryClient } from '@/lib/query-client'
+import { HUB_SOURCES_KEY } from '@/store/hub-actions'
+import type { CatalogSource } from '@/types/skill-catalog'
+
+import { parseCatalog } from './catalog-data'
+
+export const PROVIDER_CATALOG_KEY = 'skill-provider-catalog'
+export const PROVIDER_PREVIEW_KEY = 'skill-provider-preview'
+
+/**
+ * The `/hub/updates` check. Upstream check fetches every hub skill's source: cache it for a
+ * while, and never let a slow or failed check hold up the page. Managed installs take their
+ * update verdict from the provider check rows of this response, so with managed installs the
+ * check waits for bootstrap to publish the ready sources and is keyed by them: a source
+ * becoming ready re-checks its installs instead of reading a stale answer as current.
+ * Profiles without managed installs keep the stock mount-time check.
+ */
+export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills: boolean; hasManagedSkills: boolean; bootstrapPending: boolean }, sources: CatalogSource[]) {
+  const checkSources = flags.hasManagedSkills ? sources.filter(source => source.state === 'ready').map(source => source.id) : []
+
+  return useQuery({
+    queryKey: [...HUB_SOURCES_KEY, 'updates', profileScopeKey(profile), checkSources],
+    queryFn: () => getSkillHubUpdates(profile),
+    enabled: flags.hasManagedSkills ? !flags.bootstrapPending && (flags.hasHubSkills || checkSources.length > 0) : flags.hasHubSkills,
+    staleTime: 15 * 60_000,
+    retry: false
+  }).data
+}
+
+/**
+ * Discovery data (search pages, previews) lives only while its source is live. When a
+ * source's lifecycle ends (disable, owner replacement, loss of readiness) its pages and
+ * previews are dropped, so a reappearance fetches a new first page before any entry,
+ * cursor or action is shown as current. An in-flight confirmation is not discovery data;
+ * `useProviderAction` keeps it separately and nothing here touches it.
+ */
+export function retireSourceCaches(scope: string, live: string[]) {
+  queryClient.removeQueries({
+    queryKey: [PROVIDER_CATALOG_KEY, scope],
+    predicate: query => (query.queryKey[2] as string[]).some(id => !live.includes(id))
+  })
+  queryClient.removeQueries({
+    queryKey: [PROVIDER_PREVIEW_KEY, scope],
+    predicate: query => !live.some(id => String(query.queryKey[2]).startsWith(`${id}:`))
+  })
+}
+
+// React Query hands out the same `pages` array until a page changes. Parse once per array so the
+// installed feed, keyed by these entries' identities, is not rebuilt on every render.
+const providerEntries = memoArgs((pages: ProviderSearchPage[][] | undefined) =>
+  parseCatalog('skills', (pages ?? []).flat().flatMap(page => page.results).map(row => ({
+    ...row, author: row.provider?.author, version: row.provider?.version, installIdentifier: row.identifier
+  })))
+)
+
+/** Provider pages have their own scoped cache; public discovery never waits on them. */
+export function useProviderCatalog(sources: CatalogSource[], profile: ProfileScope, query: string) {
+  const ready = sources.filter(source => source.state === 'ready' && source.searchable)
+  const scope = profileScopeKey(profile)
+  const liveKey = ready.map(source => source.id).join('\n')
+
+  useEffect(() => {
+    retireSourceCaches(scope, liveKey ? liveKey.split('\n') : [])
+  }, [scope, liveKey])
+
+  const result = useInfiniteQuery({
+    queryKey: [PROVIDER_CATALOG_KEY, scope, ready.map(source => source.id), query],
+    queryFn: async ({ pageParam, signal }) => Promise.all(Object.entries(pageParam).map(async ([source, cursor]) => {
+      try { return { source, ...await searchProvider(profile, source, query, cursor, signal) } }
+      catch (error) { return { source, results: [], next_cursor: null, provider_errors: [{ source, code: 'provider_unavailable', message: String(error instanceof Error ? error.message : error) }] } }
+    })),
+    initialPageParam: Object.fromEntries(ready.map(source => [source.id, null])) as Record<string, string | null>,
+    getNextPageParam: (last, pages) => {
+      const next = Object.fromEntries(last.filter(page => page.next_cursor && !pages.slice(0, -1).flat().some(previous => previous.source === page.source && previous.next_cursor === page.next_cursor)).map(page => [page.source, page.next_cursor!]))
+
+      return Object.keys(next).length ? next : undefined
+    },
+    enabled: ready.length > 0,
+    staleTime: 60_000,
+    retry: false
+  })
+
+  const pages = result.data?.pages.flat() ?? []
+  const entries = providerEntries(result.data?.pages)
+
+  const failures = pages.flatMap(page => [
+    ...(page.provider_errors ?? []).map(error => error.message),
+    ...(page.timed_out ?? [])
+  ])
+
+  return { ...result, entries, failures }
+}

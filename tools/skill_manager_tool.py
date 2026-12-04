@@ -7,6 +7,9 @@ existing skills (bundled, hub, user) are modified in place. Layout:
 ``<skills>/[category/]<skill>/SKILL.md`` + optional ``references/ templates/ scripts/ assets/``.
 """
 
+from hermes_cli.skill_catalog import provenance
+from tools.skill_usage import skill_file_lock
+
 import contextvars as _ctxvars
 import hashlib
 import json
@@ -90,13 +93,11 @@ def _skill_lock_path(name: str) -> Path:
 
 def _skill_mutation_lock(name: str):
     """Exclusive lock held across one skill's whole read-modify-write; thread-re-entrant."""
-    from tools.skill_usage import skill_file_lock
     return skill_file_lock(_skill_lock_path(name))
 
 
 def _skill_mutation_locks(names):
     """Every lock of an atomic batch, acquired in one stable path order (deadlock-free across batches)."""
-    from tools.skill_usage import skill_file_lock
     stack = ExitStack()
     for lock_path in sorted({_skill_lock_path(n) for n in names}):
         stack.enter_context(skill_file_lock(lock_path))
@@ -419,15 +420,22 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     if scan_error:
         return _err(scan_error)
     from hermes_constants import mkdir_under_hermes_home
-    mkdir_under_hermes_home(target.parent)
-    atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
+    try:
+        with skill_file_lock(provenance.lock_path()):
+            provenance.refuse(skill_dir, target, name=name if action == 'create' else None)
+            mkdir_under_hermes_home(target.parent)
+            atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
+    except provenance.CatalogError as exc:
+        return _err(str(exc))
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
     if not scan_error:
         return None
-    if original is not None:
-        atomic_write_text(target, original, preserve_mode=True)
-    else:  # a dangling symlink's write created its destination: remove that, keep the link
-        target.resolve().unlink(missing_ok=True)
+    with skill_file_lock(provenance.lock_path()):
+        provenance.refuse(skill_dir, target)
+        if original is not None:
+            atomic_write_text(target, original, preserve_mode=True)
+        else:  # a dangling symlink's write created its destination: remove that, keep the link
+            target.resolve().unlink(missing_ok=True)
     return _err(scan_error)
 
 
@@ -609,8 +617,13 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
         return {"success": True,
                 "message": f"Skill '{name}' archived ({archive_msg}).{absorbed_note}",
                 "_archived": True}
-    shutil.rmtree(skill_dir)
-    _rmdir_if_empty(skill_dir.parent, skills_root)  # empty category dir, never the root
+    try:
+        with skill_file_lock(provenance.lock_path()):
+            provenance.refuse(skill_dir)
+            shutil.rmtree(skill_dir)
+            _rmdir_if_empty(skill_dir.parent, skills_root)  # empty category dir, never the root
+    except provenance.CatalogError as exc:
+        return _err(str(exc))
     return {"success": True, "message": f"Skill '{name}' deleted.{absorbed_note}"}
 
 
@@ -660,8 +673,13 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
         return _err(f"File '{file_path}' not found in skill '{name}'.", available_files=available or None)
     if read_guard := _background_review_read_before_write_guard(name, target, "remove_file", file_path):
         return read_guard
-    target.unlink()
-    _rmdir_if_empty(target.parent, skill_dir)
+    try:
+        with skill_file_lock(provenance.lock_path()):
+            provenance.refuse(skill_dir, target)
+            target.unlink()
+            _rmdir_if_empty(target.parent, skill_dir)
+    except provenance.CatalogError as exc:
+        return _err(str(exc))
     return {"success": True, "message": f"File '{file_path}' removed from skill '{name}'."}
 
 

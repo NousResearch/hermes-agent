@@ -490,10 +490,7 @@ class TestOldShapes:
         '{"jsonrpc":"2.0","id":1,"method":"prompt.submit","params":["positional"]}',
     ])
     def test_everything_else_passes_byte_for_byte(self, frame):
-        if '"session.create"' in frame:
-            assert json.loads(relay_mod.fix_up_old_shape(frame)) == json.loads(frame)
-        else:
-            assert relay_mod.fix_up_old_shape(frame) == frame
+        assert relay_mod.fix_up_old_shape(frame) is frame
 
     def test_the_pipe_applies_them(self, piped, gateway):
         client, _ = piped
@@ -762,5 +759,51 @@ class TestOlderClientsPrompts:
             ws.receive_text()
             ws.send_text(self._approval())
             assert ws.receive_text() == self._approval()
+            ws.close()
+            assert gateway.done.wait(10)
+
+    # Compact, as a browser's JSON.stringify sends it.
+    CANONICAL_CREATE = ('{"jsonrpc":"2.0","id":1,"method":"session.create","params":{"source":"gui","cwd":"/w",'
+                        '"profile":"default","reasoning":"high","request_id":"r"}}')
+
+    def test_a_canonical_create_passes_byte_for_byte_and_is_the_same_frame(self):
+        """Review finding: a current client's create was re-serialized, which read as an old shape."""
+        assert relay_mod.fix_up_old_shape(self.CANONICAL_CREATE) is self.CANONICAL_CREATE
+
+    def test_the_pipe_forwards_a_canonical_create_unchanged(self, piped, gateway):
+        client, _ = piped
+        with client.websocket_connect("/api/ws") as ws:
+            ws.receive_text()
+            ws.send_text(self.CANONICAL_CREATE)
+            assert ws.receive_text() == self.CANONICAL_CREATE
+            ws.close()
+            assert gateway.done.wait(10)
+        assert gateway.received == [self.CANONICAL_CREATE]
+
+    def test_a_current_client_that_creates_a_session_still_gets_its_prompts_unchanged(self, piped, gateway):
+        """Review finding: Desktop, the Webapp and the mobile apps all send a canonical create; their
+        socket must stay unmarked, so approval and clarify events reach them as events."""
+        client, _ = piped
+        with client.websocket_connect("/api/ws") as ws:
+            ws.receive_text()
+            ws.send_text(self.CANONICAL_CREATE)
+            ws.receive_text()  # the echo
+            for event in (self._approval(), self._clarify()):
+                ws.send_text(event)  # echoed back: a prompt opening
+                assert ws.receive_text() == event
+            ws.close()
+            assert gateway.done.wait(10)
+
+    def test_a_legacy_create_still_marks_the_socket_old(self, piped, gateway):
+        client, _ = piped
+        with client.websocket_connect("/api/ws") as ws:
+            ws.receive_text()
+            ws.send_text(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "session.create",
+                                     "params": {"source": "desktop", "cols": 96}}))
+            assert json.loads(ws.receive_text())["params"] == {"source": "gui"}
+            ws.send_text(self._approval())
+            assert json.loads(ws.receive_text())["method"] == "approval"
+            ws.send_text(self._clarify())
+            assert json.loads(ws.receive_text())["method"] == "clarify"
             ws.close()
             assert gateway.done.wait(10)

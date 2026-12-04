@@ -239,7 +239,8 @@ def _create_params(params: dict) -> dict:
 
 
 def fix_up_old_shape(frame: str) -> str:
-    """One client text frame as the gateway accepts it; anything else passes through untouched."""
+    """One client text frame as the gateway accepts it; anything else passes through untouched. A frame
+    that needs no rewrite is returned as the same object: the relay reads a new object as an old client."""
     if not any(f'"{method}"' in frame for method in _SHAPE_METHODS):
         return frame  # the cheap test first: frames can be attachment-sized
     import json
@@ -255,7 +256,9 @@ def fix_up_old_shape(frame: str) -> str:
         import uuid
         params = {**params, "submission_id": f"relay-{uuid.uuid4()}"}
     elif method == "session.create":
-        params = _create_params(params)
+        if (fixed := _create_params(params)) == params:
+            return frame  # already the gateway's shape (current Desktop, the Webapp, mobile)
+        params = fixed
     elif method == "session.resume" and "lazy" in params:
         params = {**{k: v for k, v in params.items() if k != "lazy"}, "omit_messages": False}
     elif method == "session.activate":

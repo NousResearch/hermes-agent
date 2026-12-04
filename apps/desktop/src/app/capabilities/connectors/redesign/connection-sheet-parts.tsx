@@ -256,7 +256,10 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
         <div className="conn-sheet-heading">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <SheetTitle asChild>
-              <h2 className="conn-sheet-title [font-family:var(--portal-font-display)] leading-none [font-weight:var(--portal-weight-display)] tracking-[var(--portal-tracking-display)] text-(--portal-text-primary)">
+              <h2
+                className="conn-sheet-title [font-family:var(--portal-font-display)] leading-none [font-weight:var(--portal-weight-display)] tracking-[var(--portal-tracking-display)] text-(--portal-text-primary)"
+                title={card.name}
+              >
                 {card.name}
               </h2>
             </SheetTitle>

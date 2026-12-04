@@ -328,21 +328,26 @@ def profile_delivery_adapters(
 
 
 def interrupted_job_delivery(runner, job_id):
-    """``(job, failure targets, adapter_for(platform, target))`` for a job the stop interrupted, all read
-    in the home that owns it (``InterruptedJobId.profile_home``; a bare ID is the launch store's). A served
-    profile's job lives in its own store and its notice may leave only through that profile's cron grant
-    (``profile_delivery_adapters``), never the launch profile's bots."""
+    """``(job, failure targets, adapter_for(platform, target), notice_allowed(platform), owner_home)`` for a
+    job the stop interrupted, all read in the home that owns it (``InterruptedJobId.profile_home``; a bare ID
+    is the launch store's). A served profile's job lives in its own store and its notice may leave only
+    through that profile's cron grant (``profile_delivery_adapters``), never the launch profile's bots. Its
+    policy is the owner's too: ``notice_allowed`` reads the owner's ``gateway_restart_notification``, and
+    ``owner_home`` (``None`` for the launch profile) is the scope the caller presents and sends in, so the
+    owner's display settings decide whether a diagnostic is shown."""
     from cron.jobs import get_job
     from cron.scheduler import _resolve_delivery_targets
     from cron.scheduler_preflight import SharedRouteAdapters
     from hermes_constants import profile_name_for_home
 
     home = getattr(job_id, "profile_home", None)
+    owner = profile_name_for_home(home) if home is not None else None
+    owner_cfg = (getattr(runner, "_profile_configs", None) or {}).get(owner) if owner else None
     with _profile_cron_scope(home) if home is not None else contextlib.nullcontext():
         job = get_job(job_id)
         targets = _resolve_delivery_targets(job, for_failure=True) if job else []
         adapters = profile_delivery_adapters(
-            profile_name_for_home(home) if home is not None else None, adapters=getattr(runner, "adapters", None),
+            owner, adapters=getattr(runner, "adapters", None),
             default_profile=getattr(runner, "_primary_profile_name", None),
             profile_adapters=getattr(runner, "_profile_adapters", None),
             profile_bot_platforms=getattr(runner, "_profile_bot_platforms", None)) or {}
@@ -351,7 +356,11 @@ def interrupted_job_delivery(runner, job_id):
         if isinstance(adapters, SharedRouteAdapters):
             return adapters.get(platform, target)
         return adapters.get(platform)
-    return job, targets, adapter_for
+
+    def notice_allowed(platform):
+        platform_cfg = (owner_cfg or runner.config).platforms.get(platform)
+        return platform_cfg is None or bool(platform_cfg.gateway_restart_notification)
+    return job, targets, adapter_for, notice_allowed, home if owner_cfg is not None else None
 
 
 def _misfire_grace_minutes() -> float:

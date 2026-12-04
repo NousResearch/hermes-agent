@@ -956,7 +956,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 # Read in the job's OWN home (a served profile's store, its profile's adapters). deliver=local /
                 # unresolvable-origin jobs resolve to zero targets and stay silent (no home-channel fallback).
                 # Interrupted notices are failure-category status: honor failure_deliver. See #43014.
-                job, targets, adapter_for = interrupted_job_delivery(self, job_id)
+                job, targets, adapter_for, notice_allowed, owner_home = interrupted_job_delivery(self, job_id)
                 if not job:
                     continue
             except Exception as e:
@@ -970,7 +970,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 except Exception:
                     continue
                 adapter = adapter_for(platform, target)
-                if adapter is None or not self._restart_notification_allowed(platform):
+                if adapter is None or not notice_allowed(platform):  # the OWNER's policy, not the launch profile's
                     continue
                 chat_id = str(target.get("chat_id"))
                 thread_id = target.get("thread_id")
@@ -985,8 +985,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                             "Cron interrupt notice to %s:%s raised: %s", metadata=metadata,
                         ):
                             notified.add(dedup_key)
+                    from gateway.run import _async_profile_runtime_scope
                     from gateway.warning_notifications import present_notification
-                    await present_notification(send_notice, platform=platform)
+                    async with _async_profile_runtime_scope(owner_home) if owner_home else nullcontext():
+                        await present_notification(send_notice, platform=platform)  # owner's display mute
         if notified:
             logger.info("Shutdown: delivered %d interrupted-cron-job notice(s)", len(notified))
         return len(notified)

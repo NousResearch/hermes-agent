@@ -342,3 +342,14 @@ class TestDetection:
     def test_bare_dir_is_not_coding(self, tmp_path):
         cfg = {"agent": {"coding_context": "auto"}}
         assert cc.is_coding_context(platform="cli", cwd=tmp_path, config=cfg) is False
+
+
+def test_workspace_block_reads_both_git_dirs_in_one_spawn(tmp_path, monkeypatch):
+    # A git spawn is ~80 ms on Windows and the snapshot is built at every session start.
+    _git_init(tmp_path)
+    calls = []
+    real = cc._git
+    monkeypatch.setattr(cc, "_git", lambda cwd, *args: calls.append(args) or real(cwd, *args))
+    block = cc.build_coding_workspace_block(tmp_path)
+    assert "- Branch: main" in block and "init commit" in block
+    assert [args for args in calls if args[0] == "rev-parse"] == [("rev-parse", "--git-dir", "--git-common-dir")]

@@ -1711,6 +1711,9 @@ def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -
                              f"or move it by hand with the steps in the docs.")
     guard = host.old_unit_dropin_path(rec)
     parked = f"{rec['unit_path']}.disabled" if rec["supervisor"] == "launchd" and rec.get("unit_path") else None
+    if rec["supervisor"] == "startup-folder" and rec.get("unit_path"):  # checked before the stop, not after it
+        from hermes_cli.gateway_migrate_backends_windows import startup_backup
+        parked = str(startup_backup(host.home, rec["unit_path"]))
     for target in (guard, parked):
         if target and os.path.lexists(target):
             plan.blockers.append(f"{target} already exists; move it aside before migrating this backend.")

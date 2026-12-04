@@ -4,8 +4,8 @@ name: auto-fix lint issues & formatting
 # package and apply any changes via a PR.
 #
 # Fixable lint issues (import sorting, unused imports, curly braces, etc.) are
-# auto-corrected on merge so PRs aren't blocked by them. The PR-time eslint
-# check in typecheck.yml fails only when un-fixable errors remain.
+# auto-corrected on merge so PRs aren't blocked by them. The PR-time oxlint
+# check in js-tests.yml fails only when un-fixable errors remain.
 #
 # NOTE: App token pushes DO trigger further workflow runs (unlike
 # secrets.GITHUB_TOKEN). The concurrency group (ts-autofix-${{ github.ref }})
@@ -15,12 +15,12 @@ name: auto-fix lint issues & formatting
 #
 # ── Security model: two-job split ───────────────────────────────────────────
 #
-# The eslint process executes repo code (eslint.config.mjs, package.json
+# The oxlint process executes repo code (oxlint.config.ts, package.json
 # scripts, installed plugins). To prevent a malicious PR from getting arbitrary
 # code execution on a runner with push access, the work is split:
 #
 #   1. generate-patch (unprivileged, contents: read only)
-#      Checks out, installs deps, runs eslint --fix, produces a .patch artifact.
+#      Checks out, installs deps, runs oxlint --fix, produces a .patch artifact.
 #      Worst case: malicious code runs here on an ephemeral runner with zero
 #      push permissions.
 #
@@ -56,7 +56,7 @@ concurrency:
 
 jobs:
   generate-patch:
-    name: Generate eslint --fix patch
+    name: Generate oxlint --fix patch
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     outputs:
@@ -96,7 +96,8 @@ jobs:
           EXCLUDES=(
             ':(exclude,glob)**/package.json'
             ':(exclude,glob)**/package-lock.json'
-            ':(exclude,glob)**/eslint.config.*'
+            ':(exclude,glob)**/oxlint.config.*'
+            ':(exclude,glob)**/oxlint-plugins/**'
             ':(exclude,glob).github/**'
           )
           if git diff --quiet -- . "${EXCLUDES[@]}"; then

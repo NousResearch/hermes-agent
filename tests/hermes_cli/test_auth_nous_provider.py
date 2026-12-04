@@ -958,6 +958,24 @@ def test_shared_store_write_and_read_roundtrip(shared_store_env):
     # cross-profile useful).
     assert "agent_key" not in loaded
 
+
+def test_a_failed_shared_store_write_is_logged_as_a_warning(tmp_path, monkeypatch, caplog):
+    """A shared store that cannot be written silently disables cross-profile sharing (each profile
+    then rotates its own refresh token and siblings revoke each other), so the failure must reach
+    the default log level while the profile's own sign-in still lands."""
+    from hermes_cli.auth import _load_auth_store, persist_nous_credentials
+
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("", encoding="utf-8")
+    monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(blocker / "shared"))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.auth"):
+        persist_nous_credentials(_full_state_fixture())
+    assert _load_auth_store()["providers"]["nous"]["refresh_token"] == "refresh-tok"
+    assert any(r.levelno == logging.WARNING and "shared Nous auth store" in r.getMessage()
+               for r in caplog.records)
+
+
 def test_persist_nous_credentials_mirrors_to_shared_store(
     tmp_path, monkeypatch, shared_store_env,
 ):

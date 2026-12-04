@@ -36,9 +36,11 @@ import {
   $sidebarOpen,
   $sidebarPinsOpen,
   $sidebarRecentsOpen,
+  $sidebarShowArchived,
   requestSessionSearchFocus,
   setSidebarOpen
 } from '@/store/layout'
+import { $portalCarriedSessions, carryPortalSession } from '@/store/portal-projects-carried'
 import type * as ProfileModule from '@/store/profile'
 import {
   $activeGatewayProfile,
@@ -62,9 +64,11 @@ import {
   $sessionsLoadError,
   $sessionsLoading
 } from '@/store/session'
+import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { $sessionTiles } from '@/store/session-states'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { setPortalPreferred } from '@/store/shell-variant'
+import { $archivedSessions } from '@/store/sidebar-archive'
 import { deferred } from '@/test/deferred'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -170,8 +174,11 @@ describe('Portal sidebar', () => {
     $treeDragging.set(null)
     $sessionListPinDragging.set(false)
     $worktreeDialog.set(null)
+    $portalCarriedSessions.set({})
     $sidebarPinsOpen.set(true)
     $sidebarRecentsOpen.set(true)
+    $sidebarShowArchived.set(false)
+    $archivedSessions.set([])
     $portalAgentsSectionOpen.set(true)
     $portalPinnedSectionOpen.set(true)
     navigate.mockClear()
@@ -194,6 +201,8 @@ describe('Portal sidebar', () => {
     vi.restoreAllMocks()
     setPortalPreferred(false)
     $sessions.set([])
+    $archivedSessions.set([])
+    $sidebarShowArchived.set(false)
     $sessionTiles.set([])
     $apiRequestScope.set({ connectionId: null, profile: null })
     $gatewayState.set('idle')
@@ -202,6 +211,52 @@ describe('Portal sidebar', () => {
     $pendingBotOpen.set(null)
     $fleetRoster.set(null)
   })
+  // A chat older than the loaded window, moved out of its project in this window, has no loaded row.
+  it('lists an older chat moved out of its project under its agent until it is archived', () => {
+    const older = makeSessionInfo({
+      id: 'moved-older',
+      last_active: 1,
+      profile: 'default',
+      started_at: 1,
+      title: 'Older moved chat'
+    })
+
+    carryPortalSession({ connectionId: null, profile: 'default' }, 'moved-older', '', {
+      hydrated: older,
+      loaded: false
+    })
+    // A carried copy never shadows the chat's loaded row.
+    const stale = makeSessionInfo({ id: 'regular', profile: 'default', title: 'Stale carried copy' })
+    carryPortalSession({ connectionId: null, profile: 'default' }, 'regular', '', { hydrated: stale, loaded: false })
+    mount()
+
+    expect(screen.getByText('Older moved chat')).toBeTruthy()
+    expect(screen.getByText('Regular chat')).toBeTruthy()
+    expect(screen.queryByText('Stale carried copy')).toBeNull()
+
+    act(() => tombstoneSessions(['moved-older']))
+    expect(screen.queryByText('Older moved chat')).toBeNull()
+    untombstoneSessions(['moved-older'])
+  })
+
+  it('does not list a carried chat of this machine under a remote one', () => {
+    $apiRequestScope.set({ connectionId: 'remote-b', profile: 'default' })
+
+    const older = makeSessionInfo({
+      id: 'moved-here',
+      last_active: 1,
+      profile: 'default',
+      started_at: 1,
+      title: 'Carried local chat'
+    })
+
+    carryPortalSession({ connectionId: null, profile: 'default' }, 'moved-here', '', { hydrated: older, loaded: false })
+    mount()
+
+    expect(screen.getByText('Regular chat')).toBeTruthy()
+    expect(screen.queryByText('Carried local chat')).toBeNull()
+  })
+
   it('mounts the one Worktree dialog, so ⌘⇧B and the git row open it in the redesign', async () => {
     mount()
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -280,7 +335,7 @@ describe('Portal sidebar', () => {
     $selectedStoredSessionId.set('pinned')
     mount()
     const research = screen.getByRole('group', { name: /^Research ·/ })
-    const defaultAgent = screen.getByRole('group', { name: /^default ·/ })
+    const defaultAgent = screen.getByRole('group', { name: /^Hermes ·/ })
     expect(research.getAttribute('aria-current')).toBe('true')
     expect(defaultAgent.hasAttribute('aria-current')).toBe(false)
 
@@ -301,14 +356,14 @@ describe('Portal sidebar', () => {
     fireEvent.click(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Pinned plan'))
     expect(resume).toHaveBeenCalledWith('pinned', expect.objectContaining({ profile: 'research' }))
 
-    const agentGroup = screen.getByRole('group', { name: /^default ·/ })
+    const agentGroup = screen.getByRole('group', { name: /^Hermes ·/ })
 
-    expect(within(agentGroup).getAllByRole('button', { name: 'default' })).toHaveLength(1)
+    expect(within(agentGroup).getAllByRole('button', { name: 'Hermes' })).toHaveLength(1)
     expect(within(research).getAllByRole('button', { name: 'Research' })).toHaveLength(1)
     expect(screen.queryByRole('button', { name: 'Bot Chat' })).toBeNull()
     expect(within(agentGroup).queryByText('Pinned plan')).toBeNull()
-    expect(screen.queryByText('Chats', { exact: true })).toBeNull()
-    expect(within(agentGroup).queryByLabelText('Agents: default')).toBeNull()
+    expect(within(agentGroup).queryByText('Chats', { exact: true })).toBeNull()
+    expect(within(agentGroup).queryByLabelText('Agents: Hermes')).toBeNull()
     expect(screen.getByLabelText('Agents: research')).toBeTruthy()
     fireEvent.click(screen.getByText('Regular chat'))
     expect(resume).toHaveBeenCalledWith('regular', expect.objectContaining({ profile: 'default' }))
@@ -372,7 +427,7 @@ describe('Portal sidebar', () => {
     expect(within(idle).queryByRole('button', { name: /^(Collapse|Expand): Idle$/ })).toBeNull()
     // Research's only chat is pinned (lives in Pinned), so it shows no dead fold chevron either.
     expect(screen.queryByRole('button', { name: /^(Collapse|Expand): Research$/ })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Collapse: default' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Collapse: Hermes' })).toBeTruthy()
 
     act(() => $sessions.set([...$sessions.get(), makeSessionInfo({ id: 'first', title: 'First chat', profile: 'idle' })]))
     expect(within(idle).getByRole('button', { name: 'Collapse: Idle' })).toBeTruthy()
@@ -688,6 +743,8 @@ describe('Portal sidebar', () => {
       'View and manage agent',
       'New project',
       'Export profile…',
+      'Move up',
+      'Move down',
       'Hide from chat list'
     ])
   })
@@ -819,7 +876,7 @@ describe('Portal sidebar', () => {
     $sessions.set([...$sessions.get(), makeSessionInfo({ id: 'research-side', title: 'Research side', profile: 'research' })])
     mount()
     const research = screen.getByRole('button', { name: 'Collapse: Research', expanded: true })
-    const defaultAgent = screen.getByRole('button', { name: 'Collapse: default', expanded: true })
+    const defaultAgent = screen.getByRole('button', { name: 'Collapse: Hermes', expanded: true })
     fireEvent.click(research)
     fireEvent.click(screen.getByText('Regular chat'))
     act(() => {
@@ -844,6 +901,87 @@ describe('Portal sidebar', () => {
     fireEvent.click(research)
     fireEvent.click(screen.getByText('Pinned plan'))
     expect(research.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  function rowTime(title: string) {
+    return screen.getByText(title).closest('[data-session-key]')?.querySelector('time')?.dateTime
+  }
+
+  it('keeps the reported activity when a matching list row arrives after search', async () => {
+    $profiles.set($profiles.get().filter(profile => profile.name === 'default'))
+    $sessions.set([])
+    const now = Math.floor(Date.now() / 1000)
+    const old = now - 30 * 86_400
+    const recent = now - 5 * 60
+
+    const request = vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
+      results: [
+        { session_id: 'comet', title: 'Comet hit', session_started: old, last_active: recent, snippet: 'comet' }
+      ]
+    })
+
+    mount()
+    searchFor('comet')
+    await screen.findByText('Comet hit')
+    const expected = new Date(recent * 1000).toISOString()
+    expect(rowTime('Comet hit')).toBe(expected)
+
+    const cached = makeSessionInfo({
+      id: 'comet',
+      title: 'Comet list',
+      started_at: old,
+      last_active: old,
+      message_count: 17
+    })
+
+    act(() => $sessions.set([cached]))
+    expect(request.mock.calls.filter(([req]) => req.path.startsWith('/api/sessions/search?'))).toHaveLength(1)
+    expect(rowTime('Comet list')).toBe(expected)
+    fireEvent.click(screen.getByText('Comet list'))
+    expect(resume).toHaveBeenCalledWith('comet', expect.objectContaining({ last_active: recent, message_count: 17 }))
+    expect(cached.last_active).toBe(old)
+
+    act(() => $sessions.set([{ ...cached, pinned: true }]))
+    const pinned = within(screen.getByRole('region', { name: 'Pinned' })).getByText('Comet list')
+    expect(pinned.closest('[data-session-key]')?.querySelector('time')?.dateTime).toBe(expected)
+    expect(request.mock.calls.filter(([req]) => req.path.startsWith('/api/sessions/search?'))).toHaveLength(1)
+  })
+
+  it('advances only the same owner and never promotes the search mapper’s fallback clock', async () => {
+    $apiRequestScope.set({ connectionId: 'alpha', profile: 'default' })
+
+    const cached = (id: string, title: string, profile = 'default', connection_id = 'alpha', last_active = 1000) =>
+      makeSessionInfo({ id, title, profile, connection_id, started_at: 900, last_active })
+
+    $sessions.set([
+      cached('same', 'Comet primary'),
+      cached('same', 'Comet profile', 'research'),
+      cached('same', 'Comet gateway', 'default', 'beta'),
+      cached('bare', 'Comet bare'),
+      cached('start', 'Comet start'),
+      cached('ahead', 'Comet ahead', 'default', 'alpha', 3000)
+    ])
+    const hit = { snippet: 'comet', session_started: null }
+
+    const results = [
+      { ...hit, session_id: 'same', session_started: 2000, last_active: 2000 },
+      { ...hit, session_id: 'bare' },
+      { ...hit, session_id: 'start', session_started: 2000, last_active: null },
+      { ...hit, session_id: 'ahead', last_active: 2000 },
+      { ...hit, session_id: 'marker', title: 'Comet search-only' }
+    ]
+
+    vi.spyOn(apiClient, 'hermesApi').mockImplementation(async req => ({
+      results: req.profile === 'default' && req.connectionId === 'alpha' ? results : []
+    }))
+    mount()
+    searchFor('comet')
+    await screen.findByText('Comet search-only')
+
+    const seconds = (title: string) => Date.parse(rowTime(`Comet ${title}`) ?? '') / 1000
+    expect(['profile', 'gateway', 'bare', 'start', 'ahead', 'primary'].map(seconds)).toEqual([
+      1000, 1000, 1000, 1000, 3000, 2000
+    ])
   })
 
   it('opens a real cross-gateway search-only result with its immutable tab owner', async () => {
@@ -929,11 +1067,11 @@ describe('Portal sidebar', () => {
     })
     mount()
 
-    const agent = screen.getByRole('group', { name: 'default · Alpha' })
+    const agent = screen.getByRole('group', { name: 'Hermes · Alpha' })
     expect(within(agent).getByText('Served chat')).toBeTruthy()
     expect(screen.getAllByRole('group', { name: / · Alpha$/ })).toHaveLength(1)
 
-    fireEvent.click(within(agent).getByRole('button', { name: 'Collapse: default' }))
+    fireEvent.click(within(agent).getByRole('button', { name: 'Collapse: Hermes' }))
     expect($sidebarAgentExpanded.get()).toEqual({ [agentSidebarKey({ connectionId: 'alpha', profile: 'research' })]: false })
   })
 
@@ -1030,7 +1168,7 @@ describe('Portal sidebar', () => {
     mount()
 
     const pins = within(screen.getByRole('region', { name: 'Pinned' }))
-    const agent = within(screen.getByRole('group', { name: /^default ·/ }))
+    const agent = within(screen.getByRole('group', { name: /^Hermes ·/ }))
 
     // Pinned owns all four; the agent lists none of them, and still states all nine chats as its own.
     expect(pins.getAllByText(/^Pinned \d$/)).toHaveLength(4)
@@ -1053,6 +1191,74 @@ describe('Portal sidebar', () => {
     searchFor('')
     expect(pins.getAllByText(/^Pinned \d$/)).toHaveLength(4)
     expect(agent.queryAllByText(/^Pinned \d$/)).toHaveLength(0)
+  })
+
+  it('keeps routine runs out of the resting agent chats, while pinned and search still reach them', () => {
+    $sessions.set([
+      makeSessionInfo({ id: 'human-newer', title: 'Human newer', profile: 'default', last_active: 500 }),
+      makeSessionInfo({ id: 'human-older', title: 'Human older', profile: 'default', last_active: 400 })
+    ])
+    $cronSessions.set([
+      ...Array.from({ length: AGENT_CHAT_CAP + 1 }, (_, index) =>
+        makeSessionInfo({
+          id: `filler-run-${index}`,
+          title: `Routine filler ${index}`,
+          profile: 'default',
+          source: 'cron',
+          last_active: 200 + index
+        })
+      ),
+      makeSessionInfo({
+        id: 'silent-run',
+        title: 'Silent routine run',
+        profile: 'default',
+        source: 'cron',
+        last_active: 300
+      }),
+      makeSessionInfo({
+        id: 'pinned-run',
+        title: 'Pinned routine run',
+        profile: 'default',
+        source: 'cron',
+        pinned: true,
+        last_active: 301
+      })
+    ])
+    vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({ results: [] })
+    mount()
+
+    const agent = within(screen.getByRole('group', { name: /^Hermes ·/ }))
+    const pins = within(screen.getByRole('region', { name: 'Pinned' }))
+
+    // Routine runs neither render nor spend the agent's rows: two chats, no folded "Show more".
+    expect(agent.queryAllByText(/^Routine filler \d+$/)).toHaveLength(0)
+    expect(agent.queryByText('Silent routine run')).toBeNull()
+    expect(agent.queryByText('Pinned routine run')).toBeNull()
+    expect(agent.getByText('Human newer')).toBeTruthy()
+    expect(agent.getByText('Human older')).toBeTruthy()
+    expect(agent.getByText('2 chats')).toBeTruthy()
+    expect(agent.queryByRole('button', { name: 'Show more' })).toBeNull()
+
+    // A pinned run stays reachable from Pinned, and search still finds a run to open explicitly.
+    fireEvent.click(pins.getByText('Pinned routine run'))
+    expect(resume).toHaveBeenCalledWith('pinned-run', expect.objectContaining({ source: 'cron' }))
+
+    searchFor('Silent routine run')
+    fireEvent.click(agent.getByText('Silent routine run'))
+    expect(resume).toHaveBeenCalledWith('silent-run', expect.objectContaining({ source: 'cron' }))
+  })
+
+  it('keeps the Archived filter listing archived chats', () => {
+    $sidebarShowArchived.set(true)
+    $archivedSessions.set([
+      makeSessionInfo({ id: 'archived-chat', title: 'Archived chat', profile: 'default', archived: true, last_active: 100 })
+    ])
+    // The background archive reload never resolves, so the seeded rows are what renders.
+    vi.spyOn(apiClient, 'hermesApi').mockImplementation(() => new Promise<never>(() => {}))
+    mount()
+
+    const agent = within(screen.getByRole('group', { name: /^Hermes ·/ }))
+    expect(agent.getByText('Archived chat')).toBeTruthy()
   })
 
   it('returns an unpinned chat to its agent in recency order, without a pin mark', async () => {
@@ -1148,8 +1354,16 @@ describe('Portal sidebar', () => {
         .getByText(title)
         .closest<HTMLElement>('[data-session-key]')!
 
-    expect(within(row(/^Research ·/, 'Research note')).getByRole('status', { name: 'Finished — unread' })).toBeTruthy()
-    expect(within(row(/^default ·/, 'Regular chat')).queryByRole('status')).toBeNull()
+    const unreadRow = row(/^Research ·/, 'Research note')
+    const regularRow = row(/^Hermes ·/, 'Regular chat')
+
+    // HADESK-284: glyphs are decorative (`aria-hidden`) and the row's accessible name carries the state.
+    expect(within(unreadRow).getByRole('button', { name: 'Research note, Finished — unread' })).toBeTruthy()
+    expect(unreadRow.querySelector('[data-slot="session-status"]')?.getAttribute('data-state')).toBe('unread')
+    expect(unreadRow.querySelector('[data-slot="session-status"]')?.getAttribute('aria-hidden')).toBe('true')
+    expect(within(regularRow).getByRole('button', { name: 'Regular chat' })).toBeTruthy()
+    expect(regularRow.querySelector('[data-slot="session-status"]')?.getAttribute('data-state')).toBe('idle')
+    expect(within(unreadRow).queryByRole('status')).toBeNull()
   })
 
   it('walks sidebar rows with arrow, Home and End keys', () => {

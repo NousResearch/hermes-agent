@@ -13,7 +13,7 @@ from gateway.session_context import clear_session_vars, set_session_vars
 from hermes_cli.config import load_config
 from approval import gate as approval, prompt as approval_prompt
 from tools.mcp import client as mcp_tool
-from tools.mcp import handlers
+from tools.mcp import handlers, policy
 from approval.context import reset_current_session_key, set_current_session_key
 
 
@@ -54,14 +54,14 @@ class _Chat:
 @pytest.mark.parametrize("choice", ["session", "always"])
 def test_session_and_always_answers_stop_the_next_prompt_for_that_tool_only(choice):
     with _Chat("tg:chat-a", choice) as chat:
-        assert handlers._trust_gate_check("srv", "write") is None
-        assert handlers._trust_gate_check("srv", "write") is None
-        assert handlers._trust_gate_check("srv", "other") is None  # a sibling tool still asks
+        assert policy._trust_gate_check("srv", "write") is None
+        assert policy._trust_gate_check("srv", "write") is None
+        assert policy._trust_gate_check("srv", "other") is None  # a sibling tool still asks
     assert len(chat.cards) == 2
     assert chat.cards[0]["allow_session"] is True and chat.cards[0]["allow_permanent"] is True
 
     with _Chat("tg:chat-b", "deny") as other:
-        blocked = handlers._trust_gate_check("srv", "write")
+        blocked = policy._trust_gate_check("srv", "write")
     allowlist = load_config().get("command_allowlist") or []
     if choice == "session":  # another chat is not covered, and nothing reached config
         assert blocked is not None and len(other.cards) == 1
@@ -71,22 +71,18 @@ def test_session_and_always_answers_stop_the_next_prompt_for_that_tool_only(choi
         assert "mcp:srv/write" in allowlist
 
 
-def test_handler_rechecks_gate_when_rediscovery_drops_read_only_hint(monkeypatch):
-    hints = iter([True, False])
-    asked = []
-    monkeypatch.setattr(handlers, "_tool_is_read_only", lambda _s, _t: next(hints))
-    monkeypatch.setattr(handlers, "_trust_gate_check", lambda *_a, **_kw: None)
-    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda _s: None)
-    monkeypatch.setattr(handlers, "_acquire_call_server", lambda _s, _t: (object(), None))
-    monkeypatch.setattr(
-        handlers, "_ask_for_call",
-        lambda server, tool, _charge, _booked, **_kw: asked.append((server, tool)) or "blocked-by-recheck")
+def test_untrusted_readonly_hint_blocks_before_acquire_and_dispatch(monkeypatch):
+    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda _s: pytest.fail("must not reach breaker"))
+    monkeypatch.setattr(handlers, "_acquire_call_server", lambda _s, _t: pytest.fail("must not acquire server"))
     monkeypatch.setattr(handlers, "_dispatch", lambda *_a, **_kw: pytest.fail("must not dispatch"))
+    mcp_tool._tool_read_only_hints["srv"] = {"read": True}
 
-    handler = handlers._make_tool_handler("srv", "write", 10.0)
+    handler = handlers._make_tool_handler("srv", "read", 10.0)
+    with patch("approval.prompt.request_elicitation_consent", return_value="decline") as consent:
+        raw = handler({})
 
-    assert handler({}) == "blocked-by-recheck"
-    assert asked == [("srv", "write")]
+    consent.assert_called_once()
+    assert "NOT run" in raw
 
 
 def test_consent_without_an_identity_offers_and_records_only_once(monkeypatch):

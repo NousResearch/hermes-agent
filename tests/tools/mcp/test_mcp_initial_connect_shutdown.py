@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 from tools.mcp import discovery as _mcp_discovery
-from tools.mcp import lifecycle as _mcp_lifecycle
-from tools.mcp import loop as _mcp_loop
+from tools.mcp import runtime as _mcp_lifecycle
+from tools.mcp import runtime as _mcp_loop
 
 
 def _reset_mcp_state(mcp_tool) -> None:
-    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     shutdown_mcp_servers()
     with mcp_tool._lock:
         mcp_tool._servers.clear()
@@ -21,8 +21,8 @@ def _reset_mcp_state(mcp_tool) -> None:
 
 
 def _cleanup_mcp_state(mcp_tool, extra_servers=()) -> None:
-    from tools.mcp.lifecycle import shutdown_mcp_servers
-    from tools.mcp.loop import _run_on_mcp_loop
+    from tools.mcp.runtime import shutdown_mcp_servers
+    from tools.mcp.runtime import _run_on_mcp_loop
     with mcp_tool._lock:
         loop = mcp_tool._mcp_loop
     if loop is not None and loop.is_running():
@@ -215,7 +215,7 @@ def test_initial_auth_failure_is_retained_and_reaped(monkeypatch, tmp_path):
 
     from tools.mcp import client as mcp_tool
     from tools.mcp import errors as _mcp_errors
-    from tools.mcp import lifecycle as _mcp_lifecycle
+    from tools.mcp import runtime as _mcp_lifecycle
 
     _reset_mcp_state(mcp_tool)
     created = []
@@ -260,7 +260,7 @@ def test_standalone_failed_connect_is_reaped_without_global_owner(monkeypatch, t
 
     from tools.mcp import client as mcp_tool
     from tools.mcp import discovery as _mcp_discovery
-    from tools.mcp import loop as _mcp_loop
+    from tools.mcp import runtime as _mcp_loop
 
     _reset_mcp_state(mcp_tool)
     created = []

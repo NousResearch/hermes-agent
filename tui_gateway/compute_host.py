@@ -24,6 +24,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Collection
 
+from agent.deadline import poll_until
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from tui_gateway.host_supervisor import MUTATOR_ROUTE_TABLE, _build_sha
 
@@ -103,11 +104,12 @@ class ComputeHost:
     def close(self) -> None:
         self._closed.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
-        # Every caller hard-exits next (os._exit skips atexit): a foreground command still
-        # running in its own process group would outlive the host.
+        # Every caller exits next: a foreground command still running in its own process group
+        # would outlive the host. The hard kill (no TERM grace, 0.5 s budget) keeps a
+        # SIGTERM-ignoring command from spending the flush reserve below.
         with contextlib.suppress(Exception):
-            from terminal_backends.environment import kill_live_foreground_processes
-            kill_live_foreground_processes()
+            from terminal_backends.environment_foreground import kill_live_foreground_processes
+            kill_live_foreground_processes(now=True)
         # ...and the opt-in shared-metrics rows that atexit hook would have written (bounded).
         from hermes_cli.observability.shared_metrics_process import flush_before_hard_exit
         flush_before_hard_exit()
@@ -123,13 +125,7 @@ class ComputeHost:
         """
         self._closed.set()
         budget = max(0.0, wait)
-        deadline = time.monotonic() + budget - min(_FLUSH_RESERVE_SECS, budget / 2.0)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not self._live_turns():
-                break
-            # Bounded by ``remaining``: a flat sleep would eat the reserve it protects.
-            time.sleep(min(0.05, remaining))
+        poll_until(lambda: not self._live_turns(), budget - min(_FLUSH_RESERVE_SECS, budget / 2.0), 0.05)
         with self._turn_futures_lock:
             live_sids = {sid for f, sid in self._turn_futures.items() if sid and not f.done()}
         self.flush_all_sessions(reason=reason, skip_sids=live_sids)

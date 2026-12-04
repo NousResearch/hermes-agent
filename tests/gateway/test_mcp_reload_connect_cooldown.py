@@ -71,7 +71,7 @@ async def test_explicit_reload_retries_only_the_requesting_profiles_enabled_serv
             return await asyncio.to_thread(fn)
 
         runner._run_in_executor_with_context = execute
-        monkeypatch.setattr("tools.mcp.lifecycle.shutdown_mcp_servers", lambda **kwargs: None)
+        monkeypatch.setattr("tools.mcp.runtime.shutdown_mcp_servers", lambda **kwargs: None)
         monkeypatch.setattr("agent.tool_snapshot.reprobe_tool_availability", lambda: None)
         await runner._execute_mcp_reload(_make_event())
 

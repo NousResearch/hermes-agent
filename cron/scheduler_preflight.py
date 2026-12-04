@@ -8,10 +8,13 @@ late-bound (``_sched`` / module refs at the bottom) so monkeypatching the defini
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import errno
 import json
 import logging
 import os
+import threading
 from typing import Optional
 
 from cron import inbox as _inbox
@@ -141,6 +144,55 @@ def _credential_store_scope_label() -> str:
     return f"[profile '{get_active_profile_name() or 'default'}', HERMES_HOME {get_hermes_home()}]"
 
 
+class _RoutePass:
+    """What one pass shares: the primary's routes (read on first use) and each route's resolved
+    profile directory. ``open`` drops to False when the pass ends: a context copied inside the pass
+    (a dispatched job's worker) still references it and must then read fresh."""
+
+    __slots__ = ("dirs", "lock", "open", "routes")
+
+    def __init__(self) -> None:
+        self.open = True
+        self.routes: list | None = None
+        self.dirs: dict = {}
+        self.lock = threading.Lock()
+
+    def profile_dir(self, name: str):
+        cached = self.dirs.get(name)
+        if cached is not None:
+            return cached
+        resolved = _resolved_profile_dir(name)
+        with self.lock:
+            if resolved is None:
+                return self.dirs.get(name)
+            return self.dirs.setdefault(name, resolved)
+
+
+# The multiplex cron ticker asks for the primary's routes once per served profile per cycle. The
+# answer's inputs are the same for every profile in the cycle, and re-deriving them per profile made
+# the cycle cost grow with profiles x routes (#138105).
+_ROUTE_PASS: contextvars.ContextVar[_RoutePass | None] = contextvars.ContextVar(
+    "cron_primary_route_pass", default=None)
+
+
+@contextlib.contextmanager
+def primary_routes_pass():
+    """Inside the block, every profile's route lookup shares the first read of the primary's
+    ``profile_routes`` published in it (a lookup racing that first read adopts it; a failed read
+    is retried) and the first successfully published directory for each profile name; outside it, each
+    lookup reads fresh. The multiplex ticker takes one snapshot per cycle, not per profile.
+    Recovery and legacy delivery can block between profiles: later profiles and workers that
+    look up routes before the pass closes can therefore see a route revoked during that wait.
+    Closing the pass affects new lookups, not adapter views already built from the snapshot."""
+    shared = _RoutePass()
+    token = _ROUTE_PASS.set(shared)
+    try:
+        yield
+    finally:
+        shared.open = False
+        _ROUTE_PASS.reset(token)
+
+
 def _primary_profile_routes_for_current_home() -> list:
     """Primary gateway ``profile_routes`` targeting the profile being served; ``[]`` if this IS the
     primary home. Satellite crons are ticked and delivered by the primary gateway (a satellite
@@ -157,6 +209,15 @@ def _primary_profile_routes_for_current_home() -> list:
     return _primary_route_tables_for_current_home()[0]
 
 
+def _resolved_profile_dir(name: str):
+    try:
+        from hermes_cli.profiles import get_profile_dir
+
+        return _sched.Path(get_profile_dir(name)).expanduser().resolve(strict=False)
+    except Exception:  # health: allow BLE001 -- invalid or unresolvable profile names match no home
+        return None
+
+
 def _primary_route_tables_for_current_home():
     """``(this profile's routes, the shared bot's dispatch routes for every profile)`` from ONE
     read of the primary home's routes, so a send is never judged against a satellite table and a
@@ -165,23 +226,45 @@ def _primary_route_tables_for_current_home():
     try:
         from hermes_constants import get_default_hermes_root, get_hermes_home
         primary_home = get_default_hermes_root()
-        current_home = _sched.Path(get_hermes_home())
-        if (
-            primary_home.expanduser().resolve(strict=False)
-            == current_home.expanduser().resolve(strict=False)
-        ):
+        current_home = _sched.Path(get_hermes_home()).expanduser().resolve(strict=False)
+        if primary_home.expanduser().resolve(strict=False) == current_home:
             return [], []  # this IS the primary home — nothing to consult
 
-        from hermes_cli.profiles import profile_matches_home
-        routes = _primary_routes(primary_home)
-        return ([route for route in routes if route.enabled and profile_matches_home(route.profile)],
+        shared = _ROUTE_PASS.get()
+        if shared is None or not shared.open:
+            routes, shared = _primary_routes(primary_home), _RoutePass()  # private to this lookup
+        else:
+            routes = shared.routes
+        if routes is None:
+            try:
+                routes = _primary_routes(primary_home, strict_managed=True)
+            except Exception:  # health: allow BLE001 -- retried fail-open below, as outside a pass
+                # A table read without the managed layer serves this lookup only, so later
+                # profiles re-read instead of inheriting it after the managed file recovers.
+                routes = shared.routes  # unless another lookup published a complete one meanwhile
+                if routes is None:
+                    try:
+                        routes = _primary_routes(primary_home)
+                    except Exception:  # health: allow BLE001 -- re-raised unless a table was published
+                        routes = shared.routes
+                        if routes is None:
+                            raise
+                    else:
+                        with shared.lock:
+                            routes = routes if shared.routes is None else shared.routes
+            else:
+                with shared.lock:
+                    if shared.routes is None:
+                        shared.routes = routes
+                    routes = shared.routes
+        return ([route for route in routes if route.enabled and shared.profile_dir(route.profile) == current_home],
                 [route for route in routes if route.enabled and route.bot_profile is None])
     except Exception:
         logger.debug("primary-gateway profile-route lookup unavailable", exc_info=True)
         return [], None
 
 
-def _primary_routes(primary_home) -> list:
+def _primary_routes(primary_home, *, strict_managed: bool = False) -> list:
     """Every ``profile_routes`` entry of the primary home, most-specific-first (dispatch order)."""
     # Same layers the primary gateway's own loader reads: routes pinned in the managed scope
     # (/etc/hermes/config.yaml) never reached the raw user-file read (#121212), so preflight
@@ -198,7 +281,7 @@ def _primary_routes(primary_home) -> list:
     from agent.secret_scope import _is_process_home
     with bind_state(scope_for_profile(primary_home), hydrate_secrets=False, terminal=False,
                     stamp_home=not _is_process_home(primary_home)):
-        layered = read_yaml_layers(primary_home.expanduser())
+        layered = read_yaml_layers(primary_home.expanduser(), strict_managed=strict_managed)
     routes_raw = layered.get("profile_routes")
     if routes_raw is None and isinstance(layered.get("gateway"), dict):
         routes_raw = layered["gateway"].get("profile_routes")

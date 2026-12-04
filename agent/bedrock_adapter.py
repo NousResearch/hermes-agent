@@ -1702,6 +1702,16 @@ def bedrock_static_context_length(model_id: str) -> Optional[int]:
     return hit[1] if hit else None
 
 
+def bedrock_table_context_length(model_id: str) -> int:
+    """The static window, else the marked default, with no AWS call (an application-profile ARN stays
+    unresolved) and no warning: for a reader that must not reach AWS (an idle status-bar meter)."""
+    if known := bedrock_static_context_length(model_id):
+        return known
+    from agent.context_default_record import mark_context_defaulted
+    mark_context_defaulted()
+    return BEDROCK_DEFAULT_CONTEXT_LENGTH
+
+
 def get_bedrock_context_length(model_id: str, region: str = "", probe: bool = True) -> int:
     """Context window: live probe (if ``probe`` and ``region``) → static table → catalog family → default. The
     table is fallback only: a stale substring match silently caps the window (a 1M Opus pinned to 200K via

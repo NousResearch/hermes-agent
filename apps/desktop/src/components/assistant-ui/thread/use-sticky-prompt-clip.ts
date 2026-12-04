@@ -4,10 +4,11 @@ import { browserUiScale } from '@/lib/browser-zoom'
 
 const GROUP = '[data-slot="aui_message-group"]'
 const PROMPT = '[data-slot="aui_user-message-root"]'
-// Registered as a non-inherited <length> in styles.css. That registration is
-// load-bearing: this is written once per scroll frame onto elements that are
-// whole turns, and an unregistered property forces Blink to restyle every
-// descendant on each write. See the @property block there before changing it.
+// Registered as a non-inherited <number> (CSS px) in styles.css. That
+// registration is load-bearing: this is written once per scroll frame onto
+// elements that are whole turns, and an unregistered property forces Blink to
+// restyle every descendant on each write; <number> avoids Gecko double-zooming
+// a registered <length> under root CSS zoom. See the @property block there.
 const CLIP = '--sticky-prompt-clip'
 // Where a pinned prompt at rest ends, measured from the viewport's top, while it covers anything.
 // It is written on `edgeRef`'s element, a still box beside the viewport, so a skin can soften the
@@ -65,7 +66,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     frame = 0
     // Boxes are measured in screen pixels; CSS lengths (a prompt's `top`, the clips written below)
     // are not, under the web app's own UI scale. One factor converts between them.
-    const scale = browserUiScale()
+    const scale = browserUiScale(viewport)
     const viewportTop = viewport.getBoundingClientRect().top
     const next = new Map<HTMLElement, number>()
     let activePrompt: HTMLElement | null = null
@@ -145,7 +146,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     clipped.clear()
 
     for (const [element, inset] of next) {
-      const value = `${inset / scale}px`
+      const value = String(inset / scale)
 
       if (element.style.getPropertyValue(CLIP) !== value) {
         element.style.setProperty(CLIP, value)
@@ -158,7 +159,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     // Only a prompt at rest has an edge: one being pushed out by the next turn moves every frame.
     // The last position stays written when the edge goes, so the skin can fade it out in place.
     if (edge && next.size && atRest) {
-      const value = `${Math.round((exclusionBottom - viewportTop) / scale)}px`
+      const value = String(Math.round((exclusionBottom - viewportTop) / scale))
 
       if (edge.style.getPropertyValue(EDGE) !== value) {
         edge.style.setProperty(EDGE, value)
@@ -236,11 +237,13 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
   sizes.observe(viewport)
   sizes.observe(content)
   viewport.addEventListener('scroll', schedule, { passive: true })
+  const unsubscribeZoom = window.hermesDesktop?.zoom?.onChanged?.(schedule)
 
   const dispose = () => {
     intersections.disconnect()
     sizes.disconnect()
     viewport.removeEventListener('scroll', schedule)
+    unsubscribeZoom?.()
     cancelAnimationFrame(frame)
 
     for (const element of clipped) {

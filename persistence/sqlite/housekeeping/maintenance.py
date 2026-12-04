@@ -18,14 +18,17 @@ from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
 from persistence.core.errors import ExportTooLarge
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import (
-    SESSION_PROJECTION_FIELDS, PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, TreeServeFacts,
+    SESSION_PROJECTION_FIELDS,
+    STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
+    PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, TreeServeFacts,
 )
 
 from .._backend import SQLiteStore, register_repository, translated
+from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS
 from ..conversation._store.core import _delete_unreferenced_system_prompts
 from ..conversation._store.retirement import retire_prunable
 from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
-from ..conversation._store.sql_common import _non_continuation_child_sql
+from .._schema_ddl import _non_continuation_child_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
 from ._portability import SessionPortability
@@ -291,6 +294,41 @@ class SQLiteSessionMaintenance(SessionPortability):
             removed_ids = self._store.holder()._execute_write(_do) or []
         return tuple(SessionId(sid) for sid in removed_ids)
 
+    def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
+        srcs = STALE_OPEN_EMPTY_SOURCES
+        def _do(conn):
+            ids = [r[0] for r in conn.execute(f"""
+                SELECT id FROM sessions
+                WHERE ended_at IS NULL
+                  AND {_not_pinned_sql('sessions')}
+                  AND title IS NULL
+                  AND source IN ({_placeholders(srcs)})
+                  AND started_at < ?
+                  AND {_sql_session_last_active('sessions')} < ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM messages WHERE messages.session_id = sessions.id
+                  )
+            """, (*srcs, cutoff, cutoff)).fetchall()]
+            if not ids:
+                return []
+            # A live turn lease or compression lock means a process is acting in the row right
+            # now; retire_prunable then skips any row whose ledger holds work (one busy row
+            # cannot abort the sweep) and fences reset/compression conversations whole.
+            ids = [sid for sid in ids if not _write_guards_reject(holder, conn, sid)]
+            ids = retire_prunable(conn, ids, media_root=media_root)
+            if not ids:
+                return []
+            for chunk in _id_chunks(ids):
+                conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({_placeholders(chunk)})", chunk)
+                conn.execute(f"DELETE FROM sessions WHERE id IN ({_placeholders(chunk)})", chunk)
+            _delete_unreferenced_system_prompts(conn)
+            return ids
+        with translated():
+            holder = self._store.holder()
+            removed_ids = holder._execute_write(_do) or []
+        return tuple(SessionId(sid) for sid in removed_ids)
+
     def sweep_orphaned_sessions(
         self, *, max_idle_seconds: float, sources: tuple[str, ...] = ("tui", "desktop", "subagent"),
         exclude_ids: tuple[str, ...] = (), exclude_pinned: bool = False,
@@ -360,7 +398,8 @@ class SQLiteSessionMaintenance(SessionPortability):
         if pinned_only:
             where += " AND COALESCE(s.pinned, 0) = 1"
         with translated():
-            return int(self._store.holder()._read_one(f"SELECT COUNT(*) FROM sessions s WHERE {where}", params)[0])
+            row = self._store.holder()._read_one(f"SELECT COUNT(*) FROM sessions s WHERE {where}", params)
+            return int(row[0]) if row is not None else 0
 
     def count_open_prune_matches(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
                                  criteria: PruneCriteria = PruneCriteria()) -> int:
@@ -373,7 +412,8 @@ class SQLiteSessionMaintenance(SessionPortability):
             raise RuntimeError("prune filter lost its ended-session safety guard")
         open_where = f"s.ended_at IS NULL{where[len(ended_guard):]}"
         with translated():
-            return int(self._store.holder()._read_one(f"SELECT COUNT(*) FROM sessions s WHERE {open_where}", params)[0])
+            row = self._store.holder()._read_one(f"SELECT COUNT(*) FROM sessions s WHERE {open_where}", params)
+            return int(row[0]) if row is not None else 0
 
     def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *,
                                criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True,
@@ -465,6 +505,32 @@ class SQLiteSessionMaintenance(SessionPortability):
         if message_count > max_messages:
             raise ExportTooLarge(session_id, message_count, max_messages)
         return message_count
+
+    def session_projection_revision(self, *, busy_timeout_s: float = 0.05) -> Optional[tuple[int, int]]:
+        with translated(), self._store.holder()._read_ctx_with_timeout(busy_timeout_s) as conn:
+            own_snapshot = not conn.in_transaction
+            if own_snapshot:
+                conn.execute("BEGIN")
+            try:
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='state_meta'"
+                ).fetchone() is None:
+                    return None
+                row = conn.execute(
+                    "SELECT COALESCE((SELECT value FROM state_meta WHERE key=?), '0') "
+                    "WHERE (SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name='sessions' "
+                    "AND name IN (?, ?, ?)) = ?",
+                    (SESSIONS_LIST_REVISION_KEY, *SESSIONS_LIST_REVISION_TRIGGERS, len(SESSIONS_LIST_REVISION_TRIGGERS)),
+                ).fetchone()
+                if row is None:
+                    return None
+                # SQLite backup() changes the destination cookie, even when the copied revision ties.
+                # Read it in the same snapshot so a concurrent commit cannot mix generations.
+                cookie = conn.execute("PRAGMA main.schema_version").fetchone()[0]
+                return int(row[0]), int(cookie)
+            finally:
+                if own_snapshot and conn.in_transaction:
+                    conn.rollback()
 
     def session_projection_digest(self, *, busy_timeout_s: float = 0.05) -> Optional[tuple[tuple[str, ...], bytes]]:
         with translated(), self._store.holder()._read_ctx_with_timeout(busy_timeout_s) as conn:

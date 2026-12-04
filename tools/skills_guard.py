@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import List, Tuple
 
 from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, raise_provider_key_reads
-from tools.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
+from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
 SCANNER_VERSION = "skills-guard-v16"
@@ -985,7 +985,7 @@ def scan_skill_cached(skill_path: Path, source: str = "community", *, source_url
     return result, provenance
 
 
-def should_allow_install(result: ScanResult, force: bool = False) -> tuple[bool, str]:
+def should_allow_install(result: ScanResult, force: bool = False) -> tuple[bool | None, str]:
     """``(allowed, reason)`` from verdict + trust; *force* overrides every block except a dangerous verdict on
     community/trusted sources. ``allowed`` is None when policy says "ask"."""
     decision = INSTALL_POLICY.get(result.trust_level, INSTALL_POLICY["community"])[VERDICT_INDEX.get(result.verdict, 2)]

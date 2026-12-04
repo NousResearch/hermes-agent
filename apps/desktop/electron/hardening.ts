@@ -13,6 +13,8 @@ import {
   DATA_URL_READ_MIN_MAX_MB
 } from '../../shared/src/data-url-read-max'
 
+import { shellMessages } from './shell-wording'
+
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000
 // Remote file.attach sends one base64 JSON-RPC frame. Cap the dedicated attach
 // reader so the payload still fits uvicorn's raised ws_max_size (384 MiB)
@@ -211,7 +213,7 @@ function encryptDesktopSecret(value, safeStorageApi, options: { allowPlainText?:
     throw new Error(
       'Secure token storage is unavailable (no OS keyring service was found), so Hermes Desktop cannot save remote gateway tokens. ' +
         'Either enable an OS keyring (e.g. GNOME Keyring or KWallet providing org.freedesktop.secrets) and try again, ' +
-        'confirm the plain-text storage option when prompted in Settings → Gateway, ' +
+        shellMessages.plainTextStoragePrompt() +
         'or set HERMES_DESKTOP_REMOTE_URL and HERMES_DESKTOP_REMOTE_TOKEN in your environment.'
     )
   }
@@ -640,7 +642,7 @@ async function statForIpc(fsImpl: { promises: { stat: typeof fs.promises.stat } 
   try {
     return await fsImpl.promises.stat(resolvedPath)
   } catch (error) {
-    const code = error && typeof error === 'object' ? error.code : ''
+    const code = errorCode(error) || ''
 
     if (code === 'ENOENT' || code === 'ENOTDIR') {
       throw ipcPathError(code || 'ENOENT', `${purpose} failed: ${typeLabel} does not exist.`)
@@ -664,7 +666,7 @@ async function realpathForIpc(fsImpl, resolvedPath, purpose) {
 
     return realPath
   } catch (error) {
-    const code = error && typeof error === 'object' ? error.code : ''
+    const code = errorCode(error) || ''
     throw ipcPathError(
       code || 'read-error',
       `${purpose} failed: ${error instanceof Error ? error.message : String(error)}`
@@ -800,6 +802,14 @@ function missingFileResult(requestedPath: unknown, error: unknown) {
   }
 }
 
+function errorMessage<T>(error: T): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function errorCode<T>(error: T): string | undefined {
+  return error instanceof Object && 'code' in error && error.code ? String(error.code) : undefined
+}
+
 export {
   assertExistingPathForOpen,
   ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES,
@@ -815,6 +825,8 @@ export {
   DEFAULT_FETCH_TIMEOUT_MS,
   enableBasicPasswordStoreEncryption,
   encryptDesktopSecret,
+  errorCode,
+  errorMessage,
   homeRelativeAttachmentCandidates,
   isMissingFileError,
   missingFileResult,

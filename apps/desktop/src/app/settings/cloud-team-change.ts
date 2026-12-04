@@ -1,5 +1,6 @@
 import type { DesktopRegistryConnection } from '@/global'
 import { hostHas } from '@/lib/host-capabilities'
+import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
 import { normalizeGatewayUrl } from './connections-registry'
 
@@ -33,6 +34,9 @@ export async function reconnectMovedCloudAgent(
 
   const { url } = connection
   await desktop.oauthLogoutConnectionConfig(url)
+  // A moved team may now resolve to a different account/agent: never paint the
+  // previous org's cached sidebar rows.
+  clearAllSidebarSnapshots()
 
   if (!isCurrent()) {
     return false

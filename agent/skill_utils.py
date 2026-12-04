@@ -609,7 +609,7 @@ def get_untrusted_project_skills_root() -> Optional[tuple[Path, int]]:
             count += sum(1 for _ in iter_skill_index_files(d, "SKILL.md"))
         except OSError:
             continue
-    return (root, count) if count else None
+    return (root, count) if root is not None and count else None
 
 
 # Scan-time injection defense: trust is a repo-level decision made once, but a

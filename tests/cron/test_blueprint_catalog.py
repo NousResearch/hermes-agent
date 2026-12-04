@@ -118,6 +118,24 @@ class TestValidation:
         )
         assert "from my CEO" in spec["prompt"]
 
+    def test_prefill_is_the_default_filled_job_spec(self):
+        from cron.blueprint_catalog import blueprint_prefill
+
+        prefill = blueprint_prefill(get_blueprint("news-digest"))
+        assert prefill == fill_blueprint(get_blueprint("news-digest"), {})
+        assert "AI and technology" in prefill["prompt"]
+        assert prefill["schedule"] == "0 18 * * 1-5"
+
+    def test_prefill_is_none_while_a_required_slot_has_no_default(self):
+        from cron.blueprint_catalog import AutomationBlueprint, blueprint_prefill
+
+        blueprint = AutomationBlueprint(
+            key="needs-topic", title="Topic", description="", category="general",
+            schedule_template="0 9 * * *", prompt_template="Look into {topic}",
+            slots=[BlueprintSlot(name="topic", type="text", label="Topic?")],
+        )
+        assert blueprint_prefill(blueprint) is None
+
     def test_origin_threads_through(self):
         spec = fill_blueprint(
             get_blueprint("morning-brief"), {"time": "08:00"}, origin={"platform": "telegram", "chat_id": "9"}
@@ -140,8 +158,6 @@ def isolated_home(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    import hermes_constants
-    importlib.reload(hermes_constants)
     from cron import jobs
     importlib.reload(jobs)
     return jobs
@@ -161,6 +177,15 @@ class TestCommandHandler:
         assert len(jobs) == 1
         assert (jobs[0].get("schedule_display") or jobs[0].get("schedule")) == "30 7 * * *"
         assert jobs[0].get("deliver") == "telegram"
+
+    def test_conversational_seed_carries_every_blueprint_skill(self):
+        """`/blueprint <name>` with no values hands the agent a seed instead of creating the job;
+        the skills the direct path attaches must reach that seed's create call too (#82754)."""
+        from hermes_cli.blueprint_cmd import handle_blueprint_command
+
+        for blueprint in (bp for bp in CATALOG if bp.skills):
+            seed = handle_blueprint_command(blueprint.key).agent_seed
+            assert seed and f"skills={list(blueprint.skills)!r}" in seed, blueprint.key
 
     def test_fill_refuses_prompt_injection_in_slot_value(self, isolated_home):
         """Slot text lands in the stored prompt; the direct-create shortcut applies the

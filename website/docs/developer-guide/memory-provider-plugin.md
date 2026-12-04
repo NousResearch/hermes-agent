@@ -337,8 +337,10 @@ contract (success without a save) or kills the fork at its first compaction.
 
 What your provider receives depends on its declared API version. Version 1
 providers (the implicit default — every pre-existing provider) keep the
-historical contract: the raw message list, exactly as before. Version 2
-checkpoint providers receive normalized direct evidence instead:
+historical raw-message contract, after Hermes removes host-only display data
+such as a withheld prompt and a plugin card's text/directive. Version 2
+checkpoint providers receive normalized direct evidence instead, with the
+same host-only display data removed:
 user/assistant text rows only — tool results, system messages, the
 `tool_calls` payload of assistant messages (their prose is kept), and prior
 compaction summaries are filtered host-side. Prior summaries are recognized
@@ -409,7 +411,9 @@ Every field in `get_config_schema()` is prompted during `hermes memory setup`. P
 
 ### Provider-owned storage
 
-`config_schema.py` defaults to `storage=STORAGE_FLAT_JSON`: core reads and writes
+`config_schema.py` imports its types (`ProviderConfigSchema`, `ProviderField`, the `KIND_*` and
+`STORAGE_*` constants) from `plugins.memory.config_schema`, the one Hermes module it may import.
+It defaults to `storage=STORAGE_FLAT_JSON`: core reads and writes
 `$HERMES_HOME/<name>/config.json` for the panel. A provider whose config has its own layout
 (several profiles in one file, OAuth tokens beside settings) declares `storage=STORAGE_PROVIDER`
 and implements two methods; core never opens the file:

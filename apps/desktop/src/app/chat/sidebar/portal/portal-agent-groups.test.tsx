@@ -12,11 +12,14 @@ import { $profiles } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
 
+import { startNewSessionDrag } from '../../new-session-drag'
 import type * as BotChatRow from '../simplified-bot-chat-row'
 import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { useNewAgentOffers } from './new-agent-offers'
 import { PortalAgentGroups } from './portal-agent-groups'
+
+vi.mock('../../new-session-drag', () => ({ startNewSessionDrag: vi.fn() }))
 
 // Bot Mode loaded; its Screen row stands in as a marker, so mounting it (which reads a status) shows.
 vi.mock('../simplified-bot-chat-row', async original => ({
@@ -38,6 +41,7 @@ const agent = (connectionId: string, profile: string, gateway: string): Simplifi
 const source = (connectionId: string) => ({ connectionId, reachable: true })
 const installed = (connectionId: string, profile: string) => ({ connectionId, profile })
 const onNewAgent = vi.fn()
+const onSplit = vi.fn()
 
 /** Studio is this window's machine; Lab box is another. */
 function Groups(props: Omit<Parameters<typeof PortalAgentGroups>[0], 'newAgent'>) {
@@ -56,6 +60,7 @@ function mount(agents: SimplifiedAgent[], expanded: Record<string, boolean> = {}
             onNewAgent={onNewAgent}
             onOpenAgent={() => {}}
             onResumeSession={() => {}}
+            onSplit={onSplit}
             onToggle={() => {}}
             pending={null}
             query=""
@@ -74,6 +79,8 @@ const newAgentOn = (machine: string) =>
 beforeEach(() => {
   stubMenuDomApis()
   onNewAgent.mockReset()
+  onSplit.mockReset()
+  vi.mocked(startNewSessionDrag).mockReset()
   $gatewayState.set('open')
   $connection.set({ connectionId: 'studio' } as never)
   $fleetRoster.set({
@@ -99,6 +106,30 @@ it('gives every machine its own New agent, each for its own machine', () => {
 
   fireEvent.click(newAgentOn('Studio'))
   expect(onNewAgent).toHaveBeenLastCalledWith({ connectionId: 'studio', profile: 'default' })
+})
+
+it('drags an agent’s new chat to a split on that agent’s machine', () => {
+  mount([agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')])
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'New chat with this agent: ops' }), {
+    button: 0,
+    clientX: 10,
+    clientY: 10
+  })
+  const heading = screen
+    .getByRole('button', { name: 'New chat with this agent: ops' })
+    .closest('[data-slot="agent-heading"]')
+  expect(heading?.getAttribute('draggable')).toBe('false')
+  expect(startNewSessionDrag).toHaveBeenCalledOnce()
+  const callback = vi.mocked(startNewSessionDrag).mock.calls[0][0]
+  callback({ dir: 'right', anchor: 'tile-1', before: 'tile-2' })
+  expect(onSplit).toHaveBeenCalledExactlyOnceWith('right', {
+    anchor: 'tile-1',
+    before: 'tile-2',
+    profile: 'ops',
+    route: { connectionId: 'lab', profile: 'ops' }
+  })
+  fireEvent.pointerUp(window)
+  expect(heading?.getAttribute('draggable')).toBe('true')
 })
 
 it('makes the agent on the row’s machine while another machine’s agent is in front', () => {
@@ -129,7 +160,11 @@ it('borrows only an installed agent of the machine, and waits where it knows non
 
 it('passes over an agent the machine lists but does not serve', () => {
   $fleetRoster.set({
-    agents: [{ ...installed('lab', 'default'), reachable: false }, installed('lab', 'ops'), installed('studio', 'default')],
+    agents: [
+      { ...installed('lab', 'default'), reachable: false },
+      installed('lab', 'ops'),
+      installed('studio', 'default')
+    ],
     sources: [source('studio'), source('lab')]
   } as never)
   mount([agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')])
@@ -171,9 +206,8 @@ it('reads no Screen for an agent whose card is folded', () => {
 })
 
 it('HADESK-234: shows Loading… instead of No chats yet while a secondary gateway is hydrating its sessions', async () => {
-  const { clearSecondaryConnectionsHydrating, markSecondaryConnectionsHydrating } = await import(
-    '@/store/gateway-kept-routes'
-  )
+  const { clearSecondaryConnectionsHydrating, markSecondaryConnectionsHydrating } =
+    await import('@/store/gateway-kept-routes')
   markSecondaryConnectionsHydrating(['lab'])
 
   try {

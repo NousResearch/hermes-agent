@@ -1,5 +1,13 @@
 import { useStore } from '@nanostores/react'
-import { type Dispatch, type DragEvent, type ReactNode, type RefObject, type SetStateAction, useState } from 'react'
+import {
+  type Dispatch,
+  type DragEvent,
+  type ReactNode,
+  type RefObject,
+  type SetStateAction,
+  useEffect,
+  useState
+} from 'react'
 
 import type { AgentSettingsOwner } from '@/app/agent-settings/data'
 import { SIDEBAR_PROFILE_GROUP_HEADER_AREA } from '@/app/routes'
@@ -37,12 +45,13 @@ import { $sessionProfilesTruncated, $sessionProfilesUsage, knownSessionOwner } f
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 
+import { type NewSessionSplitHandler, startNewSessionDrag } from '../../new-session-drag'
 import { tileOwnerRoute } from '../../session-tile-owner'
 import { ProfileGroupHeaderSlot } from '../gateway-groups'
 import { useHiddenAgentCopy } from '../hidden-agent-copy'
 import { SimplifiedBotChatRow, useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedGatewayHeader } from '../simplified-gateway-header'
-import { startSimplifiedAgentSession } from '../simplified-new-session-model'
+import { newSessionSplitTarget, startSimplifiedAgentSession } from '../simplified-new-session-model'
 import { sessionRowKey } from '../simplified-session-identity'
 import { agentKey, agentOwner, type SimplifiedAgent, type useSimplifiedAgents } from '../use-simplified-agents'
 
@@ -69,10 +78,11 @@ interface PortalAgentGroupsProps {
   newAgent: NewAgentOffer[]
   onNewAgent: (owner: AgentSettingsOwner) => void
   onResumeSession: (id: string, row?: SessionInfo) => void
+  onSplit?: NewSessionSplitHandler
   scrollRef: RefObject<HTMLDivElement | null>
 }
 
-interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onToggle' | 'onOpenAgent' | 'pending'> {
+interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onToggle' | 'onOpenAgent' | 'onSplit' | 'pending'> {
   agent: SimplifiedAgent
   selected: boolean
   open: boolean
@@ -138,15 +148,37 @@ function AgentCard({
   collapsedSessions,
   onToggle,
   onOpenAgent,
+  onSplit,
   pending,
   order,
   children
 }: AgentCardProps) {
   const { t } = useI18n()
   const c = useHiddenAgentCopy()
+  const [newChatPressed, setNewChatPressed] = useState(false)
+  useEffect(() => {
+    if (!newChatPressed) {
+      return
+    }
+    const reset = () => setNewChatPressed(false)
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        reset()
+      }
+    }
+    window.addEventListener('pointerup', reset, true)
+    window.addEventListener('pointercancel', reset, true)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('pointerup', reset, true)
+      window.removeEventListener('pointercancel', reset, true)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [newChatPressed])
   const hydratingConnections = useStore($hydratingSecondaryConnections)
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
-  const hydrating = chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
+  const hydrating =
+    chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
   const collapsedLive = useCollapsedLiveSummary(open, collapsedSessions)
   const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
   const collapsedRollup = collapsedLive.summary.dominant ? (
@@ -193,7 +225,7 @@ function AgentCard({
           data-drop-hover={order.dragOver ? 'true' : undefined}
           data-slot="agent-heading"
           data-working={collapsedLive.workingAttr}
-          draggable
+          draggable={!newChatPressed}
           onContextMenu={event => event.stopPropagation()}
           onDragEnd={order.onDragEnd}
           onDragLeave={order.onDragLeave}
@@ -225,6 +257,25 @@ function AgentCard({
                 recordAction('session.new', 'click')
                 recordIaAction('ia.new_session.agent_row')
                 startSimplifiedAgentSession(agent)
+              }}
+              onPointerDown={event => {
+                if (!onSplit) {
+                  return
+                }
+                if (event.button !== 0) {
+                  return
+                }
+                event.stopPropagation()
+                setNewChatPressed(true)
+                const target = newSessionSplitTarget(agent)
+                startNewSessionDrag(
+                  placement => {
+                    clearPendingPortalProjectNewChat()
+                    onSplit(placement.dir, { anchor: placement.anchor, before: placement.before, ...target })
+                  },
+                  event,
+                  { label: agent.label, ...target }
+                )
               }}
               size="icon-xs"
               variant="ghost"
@@ -580,15 +631,20 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                           listed={
                             collapsedSessions.length > 0 ||
                             (!props.filtering &&
-                              activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length > 0)
+                              activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects)
+                                .length > 0)
                           }
                           onOpenAgent={props.onOpenAgent}
+                          onSplit={props.onSplit}
                           onToggle={props.onToggle}
                           open={Boolean(query) || Boolean(props.filtering) || (props.expanded[agentKey(agent)] ?? true)}
                           order={agentOrderFor(agentDragState, machineKey, group, agent)}
                           pending={props.pending}
                           projectCount={
-                            props.filtering ? 0 : activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length
+                            props.filtering
+                              ? 0
+                              : activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects)
+                                  .length
                           }
                           selected={agentKey(agent) === activeAgentKey}
                         />

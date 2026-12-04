@@ -737,6 +737,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             filtering={filtering}
             headerAction={noGroupChats ? <PortalNewGroupChatAction variant="chat-plus" /> : undefined}
             onResumeSession={shared.onResumeSession}
+            onSplit={props.onNewSessionSplit}
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
             pinnedKeys={shared.pinnedIds}
             query={query}

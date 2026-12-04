@@ -636,7 +636,7 @@ class TeamsAdapter(BasePlatformAdapter):
     async def _send_via_conv_ref(self, chat_id: str, activity: Any, fallback: Any) -> Any:
         """Send ``activity`` through the cached ConversationReference, else ``App.send(fallback)``."""
         if self._app is None:
-            return None
+            raise RuntimeError("Teams app not initialized")
         conv_ref = self._conv_refs.get(chat_id)
         if conv_ref:
             result = await self._app.activity_sender.send(activity, conv_ref)

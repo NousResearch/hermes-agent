@@ -439,10 +439,9 @@ class MicroCompactionMixin:
         try:
             if store is not None:
                 watermark = int(store.messages.active_watermark(session_id).last_active or 0)
-            elif callable(watermark_of):
-                watermark = watermark_of(session_id)
             else:
-                return None, None
+                assert callable(watermark_of)
+                watermark = watermark_of(session_id)
             _cc()._archive_watermark_for(session_db, session_id, held, watermark, persistence=store)
         except _cc().StaleHeldHistory as exc:
             logger.info("micro-compaction: skipping this pass, %s", exc)

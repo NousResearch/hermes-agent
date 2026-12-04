@@ -123,6 +123,8 @@ def _choose_run(authority, request):
                 plan['opening'] = opening_prompt(facts)
             plan['facts'] = facts
             return plan
+        plan['stored'] = None
+        plan['replaced'] = list(open_ids)
     plan['facts'] = read_facts(facts_source=request.facts_source.value, locale=request.locale)
     if not request.rerun:
         try:

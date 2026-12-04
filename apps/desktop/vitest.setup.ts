@@ -1,7 +1,7 @@
 import { setTimeout as nodeSetTimeout } from 'node:timers'
 
 import { configure } from '@testing-library/react'
-import { afterAll, afterEach } from 'vitest'
+import { afterAll, afterEach, vi } from 'vitest'
 
 import { InertResizeObserver } from './src/test/jsdom'
 import {
@@ -9,6 +9,15 @@ import {
   hasCapturedBaselineDomState,
   resetDesktopFileState
 } from './src/test/reset-desktop-state'
+
+// Vitest builds one fake-timer clock per worker, lazily, on the first `vi` timer call, and that
+// clock hands out whatever handle type `setTimeout` returned at that moment for the worker's
+// whole life. Under `isolate: false` that first call is often the shared afterEach's
+// `vi.isFakeTimers()` while a hermes-bots file still has `setTimeout` stubbed to return `0`;
+// every later `vi.useFakeTimers()` in the worker then returns bare numbers, and Node's fetch
+// (undici calls `.unref()` on its timer) throws "fastNowTimeout?.unref is not a function".
+// Binding the clock here, before any test file runs, pins it to Node's real timer objects.
+vi.isFakeTimers()
 
 // Shared tooltips measure their arrow through Radix's useSize hook.
 // Geometry assertions still belong in a real browser, not this inert observer. Assigned,

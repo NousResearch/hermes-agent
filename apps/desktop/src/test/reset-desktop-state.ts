@@ -56,6 +56,11 @@ const WINDOW_RESET_KEYS = [
 
 const DOCUMENT_RESET_KEYS = ['activeElement', 'hasFocus', 'hidden', 'visibilityState'] as const
 
+// Statics on the shared `URL` constructor: restoring the `URL` global itself puts the same object
+// back, so a file that assigns a `vi.fn()` here hands its call history to every later file's
+// `vi.spyOn(URL, ...)` (vitest reuses an existing mock instead of wrapping it).
+const URL_STATIC_RESET_KEYS = ['createObjectURL', 'revokeObjectURL'] as const
+
 const NAVIGATOR_RESET_KEYS = [
   'clipboard',
   'language',
@@ -129,6 +134,8 @@ interface WorkerBaselineState {
   nativeClearTimeout: ((id?: number) => void) | null
   navigatorDescriptors: Map<string, SavedDescriptor>
   trackedListeners: TrackedListener[]
+  urlConstructor: typeof URL | null
+  urlStaticDescriptors: Map<string, SavedDescriptor>
   windowDescriptors: Map<string, SavedDescriptor>
   windowRef: Window & typeof globalThis
 }
@@ -152,6 +159,8 @@ function getWorkerBaseline(): WorkerBaselineState {
       nativeClearTimeout: null,
       navigatorDescriptors: new Map(),
       trackedListeners: [],
+      urlConstructor: null,
+      urlStaticDescriptors: new Map(),
       windowDescriptors: new Map(),
       windowRef: globalThis as Window & typeof globalThis
     }
@@ -415,6 +424,8 @@ export function captureBaselineDomState(): void {
   baseline.navigatorDescriptors = captureDescriptors(navigator, NAVIGATOR_RESET_KEYS)
   baseline.elementProtoDescriptors = captureDescriptors(Element.prototype, ELEMENT_PROTO_KEYS)
   baseline.htmlElementProtoDescriptors = captureDescriptors(HTMLElement.prototype, HTML_ELEMENT_PROTO_KEYS)
+  baseline.urlConstructor = URL
+  baseline.urlStaticDescriptors = captureDescriptors(URL, URL_STATIC_RESET_KEYS)
   baseline.headChildCount = document.head.childNodes.length
   baseline.captured = true
 }
@@ -556,6 +567,10 @@ export function resetDesktopSharedGlobals(): void {
     restoreDescriptors(navigator, baseline.navigatorDescriptors)
     restoreDescriptors(Element.prototype, baseline.elementProtoDescriptors)
     restoreDescriptors(HTMLElement.prototype, baseline.htmlElementProtoDescriptors)
+
+    if (baseline.urlConstructor) {
+      restoreDescriptors(baseline.urlConstructor, baseline.urlStaticDescriptors)
+    }
   }
 
   globalThis.ResizeObserver ??= InertResizeObserver as unknown as typeof ResizeObserver

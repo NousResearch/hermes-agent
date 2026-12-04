@@ -8,7 +8,8 @@ FULL_NAME = "NousResearchInc.HermesAgent_2026.7946.591.0_x64__sznbd6dv1j3v4"
 PYTHON = rf"C:\Program Files\WindowsApps\{FULL_NAME}\app\resources\agent-payload\tools\python-3.14\python.exe"
 ALIASES = r"C:\Users\Sam\AppData\Local\Microsoft\WindowsApps"
 PER_PACKAGE = rf"{ALIASES}\NousResearchInc.HermesAgent_sznbd6dv1j3v4\hermes-canary.exe"
-BARE = rf"{ALIASES}\hermes-canary.exe"
+# The shared path every package declaring ``hermes-canary`` competes for; a launcher never runs it.
+SHARED = rf"{ALIASES}\hermes-canary.exe"
 
 
 def as_unpackaged(monkeypatch):

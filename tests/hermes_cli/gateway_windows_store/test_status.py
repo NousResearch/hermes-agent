@@ -2,7 +2,7 @@
 import pytest
 
 from hermes_cli import gateway_windows, gateway_windows_legacy, gateway_windows_store
-from tests.hermes_cli.gateway_windows_store.packaged import BARE, PER_PACKAGE
+from tests.hermes_cli.gateway_windows_store.packaged import PER_PACKAGE, SHARED
 
 pytestmark = pytest.mark.platforms("any")
 
@@ -26,7 +26,7 @@ def test_status_does_not_call_a_blocked_or_alias_less_auto_start_healthy(broken,
     assert "⚠ Scheduled Task registered" in out and "✓ Scheduled Task" not in out
     assert "✗ Auto-start at sign-in cannot start the gateway: Windows starts this Microsoft Store install" in out
 
-    broken.present.add(BARE)
+    broken.present.add(PER_PACKAGE)
     out = _status(monkeypatch, capsys)
     assert "✗ Auto-start at sign-in cannot start the gateway: the launcher runs Python inside the app package" in out
 
@@ -45,13 +45,13 @@ def test_status_judges_the_program_the_installed_launcher_runs(store, monkeypatc
     assert "✓ Scheduled Task registered" in _status(monkeypatch, capsys)
 
 
-def test_status_names_an_alias_path_that_is_gone(broken, monkeypatch):
+def test_status_names_the_alias_when_only_the_shared_one_is_there(broken, monkeypatch):
     monkeypatch.setattr(gateway_windows, "get_task_name", lambda: broken.name)
     broken.present.add(PER_PACKAGE)
     assert gateway_windows_store.refresh_dead_launcher(broken.home, broken.name)
     broken.present.discard(PER_PACKAGE)
-    broken.present.add(BARE)
+    broken.present.add(SHARED)
 
-    assert "an app execution alias that is no longer there" in gateway_windows_store.autostart_problem()
-    assert gateway_windows_store.refresh_dead_launcher(broken.home, broken.name)
+    assert "App execution aliases > Hermes (hermes-canary.exe)" in gateway_windows_store.autostart_problem()
+    broken.present.add(PER_PACKAGE)
     assert gateway_windows_store.autostart_problem() is None

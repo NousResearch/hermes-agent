@@ -13,9 +13,9 @@ from hermes_cli import gateway_windows
 from hermes_cli.gateway_runtime_service_identity import _vbs_identity
 from hermes_cli.gateway_windows_store import AliasUnavailable
 from tests.hermes_cli.gateway_windows_store.packaged import (
-    BARE,
     PER_PACKAGE,
     PYTHON,
+    SHARED,
     as_unpackaged,
     settings,
     vbs_lines,
@@ -24,9 +24,10 @@ from tests.hermes_cli.gateway_windows_store.packaged import (
 pytestmark = pytest.mark.platforms("any")
 
 
-@pytest.mark.parametrize("found, expected", [({PER_PACKAGE, BARE}, PER_PACKAGE), ({BARE}, BARE)])
-def test_the_sign_in_launchers_run_the_package_alias(store, monkeypatch, found, expected):
+@pytest.mark.parametrize("found", [{PER_PACKAGE}, {PER_PACKAGE, SHARED}])
+def test_the_sign_in_launchers_run_the_package_alias(store, monkeypatch, found):
     store.present.update(found)
+    expected = PER_PACKAGE
     lines = vbs_lines(store.home, "--profile work")
     cmd = gateway_windows._build_gateway_cmd_script(*settings(store.home, "--profile work"))
 

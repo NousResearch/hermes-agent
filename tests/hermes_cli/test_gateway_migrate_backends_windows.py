@@ -904,3 +904,112 @@ def test_a_rename_windows_refuses_for_a_moment_is_tried_again_there_only(tmp_pat
             hostmod._replace(staged, target)
         assert target.read_text() == "old"
         assert len(calls) == (hostmod._WINDOWS_REPLACE_TRIES if platform == "win32" else 1)
+
+
+
+# ---- review round: what the move may touch is proven, not guessed ----------------------------------------
+
+def test_a_task_that_only_mentions_the_command_in_its_arguments_is_not_the_backends_task():
+    xml = _dump(_task(r"\PrintHelp", "cmd.exe", f"/c echo {_EXE} {_ARGS}"),
+                _task(r"\Py", _PY, f"-I {_EXE} {_ARGS}"))
+    assert gw.tasks_running(xml, _BACKEND) == [("Py", True)]
+
+
+def test_two_enabled_tasks_that_start_the_backend_are_printed_steps(monkeypatch):
+    monkeypatch.setattr(gw, "_schedule_service_pid", lambda: None)
+    monkeypatch.setattr(gw, "_query_tasks_xml",
+                        lambda: _dump(_task(r"\Morning", _EXE, _ARGS), _task(r"\Login", _EXE, _ARGS)))
+    sup, unit, _path = gw.supervisor(42, list(_BACKEND))
+    assert (sup, unit) == ("scheduled-task", None)
+    assert _drive(supervisor=sup, unit=unit)[0] == "windows"
+
+
+@pytest.mark.parametrize("entry", [
+    ("other.cmd", r"C:\B\hermes.exe " + _ARGS),  # another installation's hermes.exe
+    ("home.cmd", f"set HERMES_HOME=C:\\other\r\n\"{_EXE}\" {_ARGS}"),  # this install, another home
+    ("bare.cmd", f"hermes {_ARGS}"),  # a bare name PATH does not resolve to this install
+])
+def test_a_startup_entry_this_installation_cannot_be_shown_to_own_is_printed_steps(tmp_path, monkeypatch, entry):
+    import shutil
+    monkeypatch.setattr(shutil, "which", lambda name: r"C:\B\hermes.exe")
+    (tmp_path / entry[0]).write_text(entry[1])
+    monkeypatch.setattr(gw, "startup_dirs", lambda: [tmp_path])
+    monkeypatch.setattr(gw, "_schedule_service_pid", lambda: None)
+    monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "")
+    sup, unit, path = gw.supervisor(42, list(_BACKEND))
+    assert (sup, unit, path) == ("startup-folder", None, None)
+    assert _drive(supervisor=sup, unit=unit, unit_path=path)[0] == "windows"
+    assert (tmp_path / entry[0]).exists()
+
+
+def test_a_backend_whose_session_and_elevation_are_both_unreadable_is_printed_steps():
+    kind, why = _drive(supervisor="manual", unit=None, backend={"elevated": None, "session": None})
+    assert kind == "windows" and "cannot read" in why
+
+
+def test_a_refused_rename_never_overwrites_a_save_made_meanwhile(tmp_path, monkeypatch):
+    from hermes_cli import gateway_migrate_backends_host as hostmod
+    staged, target = tmp_path / "config.yaml.1.migrate", tmp_path / "config.yaml"
+    staged.write_text("migration")
+    target.write_text("original")
+    real, calls = os.replace, []
+
+    def locked(src, dst):
+        if not calls:
+            calls.append(1)
+            target.write_text("editor save")
+            raise PermissionError(13, "sharing violation")
+        real(src, dst)
+
+    monkeypatch.setattr(hostmod.sys, "platform", "win32")
+    monkeypatch.setattr(hostmod.os, "replace", locked)
+    monkeypatch.setattr(hostmod.time, "sleep", lambda s: None)
+    with pytest.raises(hostmod.FileChangedSinceBackup, match="your edit was kept"):
+        hostmod._replace(staged, target)
+    assert target.read_text() == "editor save"
+
+
+def test_a_disabled_gateway_task_is_not_autostart_and_blocks_the_plan(home, capsys, monkeypatch):
+    from hermes_cli import gateway_windows as w
+    import gateway.status
+    monkeypatch.setattr(gateway.status, "live_gateway_pid_for_home", lambda home: None)
+    monkeypatch.setattr(w, "is_task_registered", lambda: True)
+    monkeypatch.setattr(w, "get_task_name", lambda: "Hermes_Gateway")
+    monkeypatch.setattr(gw, "task_state", lambda name: "disabled")
+    monkeypatch.setattr(gw, "_launcher_paths", list)
+    state = gw.gateway_state(home)
+    assert state["installed"] and not state["enabled"]
+
+    host = WindowsHost(home)
+    host.task_writable = True  # a task this user may move: the plan reaches the gateway checks
+    host.gw.update(installed=True, enabled=False, task=True, unit="Hermes_Gateway")
+    before = _files(home)
+    code = engine.cmd_apply(host, _args(dry_run=True))
+    out = capsys.readouterr().out
+    assert code != engine.EXIT_OK and _files(home) == before
+    assert "Hermes_Gateway is disabled" in out and "Enable the task" in out
+
+
+def test_only_this_installations_own_launcher_is_ended_with_the_backend(monkeypatch):
+    import psutil
+    killed = []
+
+    def proc(pid, name, cmd, parent=None):
+        return SimpleNamespace(pid=pid, name=lambda: name, cmdline=lambda: cmd, parent=lambda: parent,
+                               children=lambda recursive: [], kill=lambda: killed.append(pid))
+
+    for launcher_exe, expected in ((r"C:\B\hermes.exe", [42]), (_EXE, [42, 40])):
+        killed.clear()
+        parent = proc(40, "hermes.exe", [launcher_exe, *_ARGS.split()])
+        child = proc(42, "python.exe", list(_BACKEND), parent)
+        monkeypatch.setattr(gw, "_protected_pids", lambda: set())
+        monkeypatch.setattr(psutil, "Process", lambda pid: child)
+        gw.terminate_tree(SimpleNamespace(same_process=lambda *a: True), 42, 1.0)
+        assert killed == expected
+
+
+def test_a_listener_that_only_shares_the_python_is_not_called_hermes(monkeypatch):
+    row = {"pid": 7, "exe": r"C:\Python314\python.exe", "host": "127.0.0.1", "port": 7777, "session": 0}
+    text = gw.hidden_listener_blocker([{**row, "hermes": False}])
+    assert text.startswith("An unidentified process") and "taskkill" not in text
+    assert gw.hidden_listener_blocker([{**row, "hermes": True}]).startswith("A Hermes process")

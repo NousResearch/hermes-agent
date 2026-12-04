@@ -111,14 +111,15 @@ async def test_a_profile_that_opted_out_of_the_relay_stays_out(shared_host):
 
 
 @pytest.mark.asyncio
-async def test_a_profile_that_owns_a_bot_never_borrows_the_relay(shared_host):
-    """A profile with a bot of its own is a credential boundary (cron's satellite rule): neither a
-    live bot on another platform nor its Slack bot that is down lets it borrow the primary's Relay."""
+async def test_ownership_is_per_platform(shared_host):
+    """A live bot on another platform does not hide the Relay for Slack; a Slack bot the profile owns
+    that is down keeps its Slack home dark instead of borrowing the primary's Relay."""
     runner = shared_host(own={Platform.TELEGRAM: _Native()})
     await runner._send_home_channel_startup_notifications()
-    assert runner.adapters[Platform.RELAY].sent == [(Platform.SLACK, ROOT_DM, None, None)]
+    assert sorted(runner.adapters[Platform.RELAY].sent) == sorted([
+        (Platform.SLACK, ROOT_DM, None, None), (Platform.SLACK, DM, OWNER, TEAM)])
 
-    runner = shared_host(own={}, owned={"alice": {Platform.SLACK}})
+    runner = shared_host(own={Platform.TELEGRAM: _Native()}, owned={"alice": {Platform.TELEGRAM, Platform.SLACK}})
     await runner._send_home_channel_startup_notifications()
     assert runner.adapters[Platform.RELAY].sent == [(Platform.SLACK, ROOT_DM, None, None)]
 

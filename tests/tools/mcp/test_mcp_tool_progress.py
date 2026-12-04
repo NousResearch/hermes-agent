@@ -35,7 +35,7 @@ def test_mcp_progress_notifications_reach_tool_progress_callback(monkeypatch, tm
     monkeypatch.setenv("HERMES_HOME", str(home))
 
     from tools.context import bound_tool_progress
-    from tools.mcp import discovery as disc
+    from tools.mcp import manager as disc
     from tools.mcp import runtime as _loop
     from tools.registry import registry
 

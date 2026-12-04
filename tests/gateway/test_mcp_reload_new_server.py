@@ -2,6 +2,8 @@
 through a gateway-committed policy generation (``reload.mcp`` for the calling idle session, or the CFG-2
 refresh when a client attaches), definitions and private values included, so a managed worker connects it.
 ``reload.mcp`` names a configured server that did not connect instead of answering plain success."""
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 from dataclasses import asdict
 import json
@@ -36,10 +38,10 @@ def _reloadable(authority, monkeypatch):
     authority.runner.config = SimpleNamespace(multiplex_profiles=False)
     authority.runner._mcp_reload_refresh_cached_agents = lambda multiplex, profile: None
     monkeypatch.setattr('gateway.session_authorities.served_profile_name', lambda profile_id: 'default')
-    monkeypatch.setattr('tools.mcp.discovery.reconcile_mcp_servers_with_config',
+    monkeypatch.setattr('tools.mcp.manager.reconcile_mcp_servers_with_config',
                         lambda: {'removed': [], 'added': ['fixt'], 'pending': []})
-    monkeypatch.setattr('tools.mcp.discovery.mcp_servers_not_connected', list)
-    monkeypatch.setattr('tools.mcp.discovery.mcp_servers_ready', lambda: ['fixt', 'old'])
+    monkeypatch.setattr('tools.mcp.manager.mcp_servers_not_connected', list)
+    monkeypatch.setattr('tools.mcp.manager.mcp_servers_ready', lambda: ['fixt', 'old'])
 
 
 def _worker_frame(authority, sid, monkeypatch):
@@ -57,7 +59,7 @@ def _worker_frame(authority, sid, monkeypatch):
 def _worker_servers(frame, monkeypatch):
     """What the worker's discovery connects: the servers of its bound config (``bind_worker_policy`` makes
     it every config read) that its toolsets name, as ``discover_mcp_tools`` filters them."""
-    from tools.mcp.config import _load_mcp_config
+    from tools.mcp.transport import _load_mcp_config
     config, toolsets = json.loads(frame['policy']['config_json']), set(frame['policy']['toolsets'])
     with monkeypatch.context() as bound:
         bound.setattr('hermes_cli.config.load_config', lambda *args, **kwargs: config)
@@ -257,9 +259,9 @@ async def test_a_server_that_fails_to_start_is_unavailable_on_every_reload(tmp_p
     """A stdio server whose ``command`` is missing parks after its first connect: discovery keeps the parked
     task registered (it self-probes), yet it serves nothing. ``reload.mcp`` names it unavailable, never as
     added or among the chat's ``session_servers``, on the first reload and on the next."""
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
     from tools.mcp.runtime import shutdown_mcp_servers
-    from tools.mcp.state import _server_key
+    from tools.mcp.models import _server_key
     home = _home(monkeypatch)
     (home / 'config.yaml').write_text(CONFIG.replace('mcp_servers: {old: {command: old-mcp}}\n', ''))
     monkeypatch.setattr('gateway.session_policy.launch_key', lambda authority, policy: None)
@@ -273,7 +275,7 @@ async def test_a_server_that_fails_to_start_is_unavailable_on_every_reload(tmp_p
         (home / 'config.yaml').write_text(CONFIG.replace(
             '{old: {command: old-mcp}}', f'{{brokensrv: {{command: {tmp_path / "no-such-mcp"}}}}}'))
         first = await _call(owner, 'reload.mcp', session_id=sid, confirm=True)
-        assert _server_key('brokensrv') in mcp_tool._servers  # parked, still registered
+        assert _server_key('brokensrv') in _mcp_store.servers  # parked, still registered
         assert first.get('unavailable') == ['brokensrv'] and first['session_servers'] == [], first
         assert 'added: brokensrv' not in first['message'], first
         second = await owner.dispatch({'id': 2, 'method': 'reload.mcp',
@@ -281,8 +283,8 @@ async def test_a_server_that_fails_to_start_is_unavailable_on_every_reload(tmp_p
         assert 'result' not in second and 'brokensrv' in json.dumps(second['error']), second
     finally:
         await asyncio.to_thread(shutdown_mcp_servers)
-        for state in (mcp_tool._server_connect_errors, mcp_tool._server_connect_failures,
-                      mcp_tool._server_connect_retry_after):
+        for state in (_mcp_store.connect_errors, _mcp_store.connect_failures,
+                      _mcp_store.connect_retry_after):
             state.pop(_server_key('brokensrv'), None)
         await owner.close()
         store.close_all_db_handles()
@@ -325,27 +327,27 @@ def test_a_lazy_server_whose_first_connect_failed_is_not_ready(tmp_path, monkeyp
     the registration (a later use retries it) but serves nothing: a missing executable parks a registered
     task, and a server that never answers its handshake times out and leaves no task at all."""
     import sys
-    from tools.mcp import client as mcp_tool, discovery
+    from tools.mcp import connection as mcp_tool, manager as discovery
     from tools.mcp.runtime import shutdown_mcp_servers
-    from tools.mcp.state import _server_key
+    from tools.mcp.models import _server_key
     lazy = {'missing': {'command': str(tmp_path / 'no-such-mcp'), 'lazy': True, 'connect_timeout': 5},
             'silent': {'command': sys.executable, 'args': ['-c', 'import sys; sys.stdin.read()'], 'lazy': True,
                        'connect_timeout': 1}}
     keys = {name: _server_key(name) for name in lazy}
     monkeypatch.setattr(discovery._config, '_load_mcp_config', lambda: lazy)
     for name, config in lazy.items():
-        monkeypatch.setitem(mcp_tool._lazy_server_configs, keys[name], config)
+        monkeypatch.setitem(_mcp_store.lazy_configs, keys[name], config)
     try:
         assert (discovery.mcp_servers_ready(), discovery.mcp_servers_not_connected()) == (['missing', 'silent'], [])
         for name, key in keys.items():
             assert discovery._ensure_lazy_server_connected(name) is False
-            assert key in mcp_tool._lazy_server_configs and key in mcp_tool._server_connect_errors, name
-        assert keys['silent'] not in mcp_tool._servers
+            assert key in _mcp_store.lazy_configs and key in _mcp_store.connect_errors, name
+        assert keys['silent'] not in _mcp_store.servers
         assert (discovery.mcp_servers_ready(), discovery.mcp_servers_not_connected()) == ([], ['missing', 'silent'])
     finally:
         shutdown_mcp_servers()
-        for state in (mcp_tool._server_connect_errors, mcp_tool._server_connect_failures,
-                      mcp_tool._server_connect_retry_after):
+        for state in (_mcp_store.connect_errors, _mcp_store.connect_failures,
+                      _mcp_store.connect_retry_after):
             for key in keys.values():
                 state.pop(key, None)
 
@@ -430,11 +432,11 @@ async def test_a_removed_pick_keeps_later_refreshes_following_config_after_a_res
 
 
 def test_not_connected_names_a_configured_server_in_cooldown(monkeypatch):
-    from tools.mcp import client as mcp_tool, discovery
-    from tools.mcp.state import _server_key
+    from tools.mcp import connection as mcp_tool, manager as discovery
+    from tools.mcp.models import _server_key
     monkeypatch.setattr(discovery._config, '_load_mcp_config', lambda: {**OLD, 'fixt': {'command': 'x'}})
     monkeypatch.setattr(discovery, '_connect_cooldown_active', lambda name: True)
-    monkeypatch.setitem(mcp_tool._servers, _server_key('old'), object())
+    monkeypatch.setitem(_mcp_store.servers, _server_key('old'), object())
     assert discovery.mcp_servers_not_connected() == ['fixt']
     # The housekeeping retry still waits the cooldown out.
     assert discovery.mcp_servers_awaiting_connect() == []
@@ -452,9 +454,9 @@ def test_reload_counts_only_changes_that_took_effect(monkeypatch):
     connection = SimpleNamespace(actor=SimpleNamespace(capabilities={'session:control'}),
                                  authority=SimpleNamespace(runner=runner, profile_id='fixture'))
     reconciled, not_connected = {}, ['broken']
-    monkeypatch.setattr('tools.mcp.discovery.reconcile_mcp_servers_with_config', lambda: dict(reconciled))
-    monkeypatch.setattr('tools.mcp.discovery.mcp_servers_not_connected', lambda: list(not_connected))
-    monkeypatch.setattr('tools.mcp.discovery.mcp_servers_ready', lambda: ['fixt'])
+    monkeypatch.setattr('tools.mcp.manager.reconcile_mcp_servers_with_config', lambda: dict(reconciled))
+    monkeypatch.setattr('tools.mcp.manager.mcp_servers_not_connected', lambda: list(not_connected))
+    monkeypatch.setattr('tools.mcp.manager.mcp_servers_ready', lambda: ['fixt'])
     monkeypatch.setattr('gateway.session_authorities.served_profile_name', lambda profile_id: 'default')
 
     def reload(**outcome):
@@ -484,9 +486,9 @@ def test_messaging_reload_names_a_server_that_did_not_connect():
     from tests.gateway.test_mcp_reload_refreshes_cached_agents import _make_event, _make_runner_with_cached_agents
     runner = _make_runner_with_cached_agents(num_agents=0)
     with (patch('tools.mcp.runtime.shutdown_mcp_servers'),
-          patch('tools.mcp.discovery.discover_mcp_tools', return_value=[]),
-          patch('tools.mcp.discovery.mcp_servers_not_connected', return_value=['fixt']),
-          patch.dict('tools.mcp.client._servers', {}, clear=True)):
+          patch('tools.mcp.manager.discover_mcp_tools', return_value=[]),
+          patch('tools.mcp.manager.mcp_servers_not_connected', return_value=['fixt']),
+          patch.dict(_mcp_store.servers, {}, clear=True)):
         result = asyncio.run(runner._execute_mcp_reload(_make_event()))
     assert 'did not connect: fixt' in result
 

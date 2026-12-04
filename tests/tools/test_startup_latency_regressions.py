@@ -122,7 +122,7 @@ class TestLazyMcpSdk:
 
     def test_lazy_symbol_getattr_resolves_via_ensure(self):
         import importlib.util
-        from tools.mcp import client as mcp_tool
+        from tools.mcp import connection as mcp_tool
 
         if importlib.util.find_spec("mcp") is None:
             pytest.skip("mcp SDK not installed")

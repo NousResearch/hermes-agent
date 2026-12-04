@@ -12,7 +12,8 @@ import pytest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from tools.mcp.client import _MCP_LIST_MAX_PAGES, _paginate_full_list
+from tools.mcp.connection import _paginate_full_list
+from tools.mcp.models import _MCP_LIST_MAX_PAGES
 
 
 def _tool(name):
@@ -50,7 +51,7 @@ class TestPaginateFullList:
 class TestDiscoveryUsesPagination:
     def test_discover_tools_drains_all_pages(self):
         """MCPServerTask._discover_tools registers tools from every page."""
-        from tools.mcp.client import MCPServerTask
+        from tools.mcp.connection import MCPServerTask
 
         server = MCPServerTask("pag_srv")
         server._config = {"command": "test"}

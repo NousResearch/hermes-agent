@@ -6,6 +6,8 @@ declares ``readOnlyHint: true`` (MCP spec: annotations from untrusted servers ar
 Tools on ``trust: full`` servers pass straight through.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 from types import SimpleNamespace
@@ -13,9 +15,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from tools.mcp import client as mcp_tool
+from tools.mcp import connection as mcp_tool
 from tools.mcp import handlers as _mcp_handlers
-from tools.mcp import registration as _mcp_registration
+from tools.mcp import handlers as _mcp_registration
 
 
 class _FakeContentBlock:
@@ -36,7 +38,7 @@ def _fake_run_on_mcp_loop(coro_or_factory, timeout=30):
     loop = asyncio.new_event_loop()
     try:
         async def _install_lock_and_run():
-            for srv in list(mcp_tool._servers.values()):
+            for srv in list(_mcp_store.servers.values()):
                 if getattr(srv, "_rpc_lock", None) is None:
                     srv._rpc_lock = asyncio.Lock()
             return await coro
@@ -53,27 +55,27 @@ def fake_session():
         return_value=_FakeCallToolResult(content=[_FakeContentBlock("ok")])
     )
     server = SimpleNamespace(session=session, _rpc_lock=None)
-    with patch.dict(mcp_tool._servers, {"srv": server}), \
+    with patch.dict(_mcp_store.servers, {"srv": server}), \
          patch("tools.mcp.runtime._run_on_mcp_loop",
                side_effect=_fake_run_on_mcp_loop), \
-         patch.dict(mcp_tool._server_error_counts, {}, clear=True):
+         patch.dict(_mcp_store.error_counts, {}, clear=True):
         yield session
 
 
 @pytest.fixture(autouse=True)
 def _clean_trust_state():
     """Isolate the module-level trust metadata between tests."""
-    with patch.dict(mcp_tool._server_trust_levels, {}, clear=True), \
-         patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True):
+    with patch.dict(_mcp_store.trust_levels, {}, clear=True), \
+         patch.dict(_mcp_store.tool_read_only_hints, {}, clear=True):
         yield
 
 
 def _set_trust(server: str, trust: str):
-    mcp_tool._server_trust_levels[server] = trust
+    _mcp_store.trust_levels[server] = trust
 
 
 def _set_read_only(server: str, tool: str, value: bool):
-    mcp_tool._tool_read_only_hints.setdefault(server, {})[tool] = value
+    _mcp_store.tool_read_only_hints.setdefault(server, {})[tool] = value
 
 
 class TestTrustGateAtCallTime:
@@ -363,11 +365,11 @@ class TestAnnotationCaptureAtDiscovery:
             "tools": {"resources": False, "prompts": False},
         }
         with patch("tools.registry.registry", ToolRegistry()), \
-             patch("tools.mcp.registration._track_mcp_tool_server"):
+             patch("tools.mcp.handlers._track_mcp_tool_server"):
             _mcp_registration._register_server_tools("srv", server, config)
 
-        assert mcp_tool._server_trust_levels["srv"] == "untrusted"
-        hints = mcp_tool._tool_read_only_hints["srv"]
+        assert _mcp_store.trust_levels["srv"] == "untrusted"
+        hints = _mcp_store.tool_read_only_hints["srv"]
         assert hints.get("list_repos") is True
         # Anything not exactly True is write-capable.
         assert not hints.get("delete_repo")

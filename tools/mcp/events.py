@@ -22,8 +22,8 @@ import time
 from datetime import datetime
 from typing import Any, Optional
 
-from tools.mcp.state import _parse_boolish
-from tools.mcp.state import _check_call_admission
+from tools.mcp.models import _parse_boolish
+from tools.mcp.models import _check_call_admission
 from tools.registry import tool_error
 
 logger = logging.getLogger("tools.mcp.client")
@@ -449,7 +449,7 @@ def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, n
     """Like ``tools.mcp.handlers._make_utility_handler``, with ``name`` required and an optional consent gate."""
     def _factory(server_name: str, tool_timeout: float):
         def _handler(args: dict, **kwargs) -> str:
-            from tools.mcp import discovery as _discovery  # lazy: import cycle
+            from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid events<->manager cycle
             from tools.mcp import handlers as _handlers
             server = _discovery._get_connected_server_for_call(server_name)
             if not server or not server.session:

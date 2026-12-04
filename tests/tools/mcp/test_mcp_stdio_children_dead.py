@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tools.mcp.client import MCPServerTask
+from tools.mcp.connection import MCPServerTask
 
 def _task_with_pids(pids, *, http=False):
     task = object.__new__(MCPServerTask)

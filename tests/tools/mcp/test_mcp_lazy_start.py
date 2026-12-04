@@ -6,38 +6,41 @@ the first real call (raw tool OR resource/prompt utility) routes through the
 existing connect path.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+from tools.mcp import models as _mcp_models
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import tools.mcp.client as mcp
-from tools.mcp import discovery as _mcp_discovery
+import tools.mcp.connection as mcp
+from tools.mcp import manager as _mcp_discovery
 from tools.mcp import handlers as _mcp_handlers
 from tools.mcp import runtime as _mcp_loop
-from tools.mcp import registration as _mcp_registration
+from tools.mcp import handlers as _mcp_registration
 from tools.mcp import schema as _mcp_schema
 
 
 @pytest.fixture(autouse=True)
 def _reset_mcp_state():
-    old_servers = dict(mcp._servers)
-    old_lazy = dict(mcp._lazy_server_configs)
-    old_fps = dict(mcp._lazy_server_fingerprints)
-    old_names = dict(mcp._lazy_server_tool_names)
-    old_connecting = set(mcp._server_connecting)
+    old_servers = dict(_mcp_store.servers)
+    old_lazy = dict(_mcp_store.lazy_configs)
+    old_fps = dict(_mcp_store.lazy_fingerprints)
+    old_names = dict(_mcp_store.lazy_tool_names)
+    old_connecting = set(_mcp_store.connecting)
     yield
-    mcp._servers.clear()
-    mcp._servers.update(old_servers)
-    mcp._lazy_server_configs.clear()
-    mcp._lazy_server_configs.update(old_lazy)
-    mcp._lazy_server_fingerprints.clear()
-    mcp._lazy_server_fingerprints.update(old_fps)
-    mcp._lazy_server_tool_names.clear()
-    mcp._lazy_server_tool_names.update(old_names)
-    mcp._server_connecting.clear()
-    mcp._server_connecting.update(old_connecting)
+    _mcp_store.servers.clear()
+    _mcp_store.servers.update(old_servers)
+    _mcp_store.lazy_configs.clear()
+    _mcp_store.lazy_configs.update(old_lazy)
+    _mcp_store.lazy_fingerprints.clear()
+    _mcp_store.lazy_fingerprints.update(old_fps)
+    _mcp_store.lazy_tool_names.clear()
+    _mcp_store.lazy_tool_names.update(old_names)
+    _mcp_store.connecting.clear()
+    _mcp_store.connecting.update(old_connecting)
 
 
 def _fake_cache_entry():
@@ -67,14 +70,14 @@ def _lazy_config():
 class TestLazyMcpRegistration:
     def test_registers_from_cache_without_connect(self):
         config = _lazy_config()
-        with patch("tools.mcp.client._MCP_AVAILABLE", True), \
+        with patch("tools.mcp.connection._MCP_AVAILABLE", True), \
              patch("tools.mcp.schema.config_fingerprint", return_value="abc"), \
              patch("tools.mcp.schema.get_cached_entry", return_value=_fake_cache_entry()), \
              patch(
-                 "tools.mcp.registration._register_from_cache_sync",
+                 "tools.mcp.handlers._register_from_cache_sync",
                  return_value=["mcp_playwright_browser_navigate"],
              ) as mock_register, \
-             patch("tools.mcp.discovery._discover_and_register_server", new_callable=AsyncMock) as mock_discover, \
+             patch("tools.mcp.manager._discover_and_register_server", new_callable=AsyncMock) as mock_discover, \
              patch("tools.mcp.runtime._ensure_mcp_loop") as mock_loop, \
              patch("tools.mcp.runtime._run_on_mcp_loop") as mock_run:
 
@@ -87,7 +90,7 @@ class TestLazyMcpRegistration:
 
     def test_cache_miss_falls_back_to_eager_connect(self):
         config = _lazy_config()
-        with patch("tools.mcp.client._MCP_AVAILABLE", True), \
+        with patch("tools.mcp.connection._MCP_AVAILABLE", True), \
              patch("tools.mcp.schema.config_fingerprint", return_value="abc"), \
              patch("tools.mcp.schema.get_cached_entry", return_value=None), \
              patch("tools.mcp.runtime._ensure_mcp_loop"), \
@@ -99,7 +102,7 @@ class TestLazyMcpRegistration:
 
     def test_non_lazy_server_never_touches_cache(self):
         config = {"playwright": {"command": "npx", "args": []}}
-        with patch("tools.mcp.client._MCP_AVAILABLE", True), \
+        with patch("tools.mcp.connection._MCP_AVAILABLE", True), \
              patch("tools.mcp.schema.get_cached_entry") as mock_get, \
              patch("tools.mcp.runtime._ensure_mcp_loop"), \
              patch("tools.mcp.runtime._run_on_mcp_loop") as mock_run:
@@ -111,10 +114,10 @@ class TestLazyMcpRegistration:
 
     def test_lazy_server_not_reregistered_on_second_pass(self):
         config = _lazy_config()
-        mcp._lazy_server_configs["playwright"] = dict(config["playwright"])
-        mcp._lazy_server_tool_names["playwright"] = ["mcp_playwright_browser_navigate"]
-        with patch("tools.mcp.client._MCP_AVAILABLE", True), \
-             patch("tools.mcp.registration._register_from_cache_sync") as mock_register, \
+        _mcp_store.lazy_configs["playwright"] = dict(config["playwright"])
+        _mcp_store.lazy_tool_names["playwright"] = ["mcp_playwright_browser_navigate"]
+        with patch("tools.mcp.connection._MCP_AVAILABLE", True), \
+             patch("tools.mcp.handlers._register_from_cache_sync") as mock_register, \
              patch("tools.mcp.runtime._run_on_mcp_loop") as mock_run:
 
             names = _mcp_discovery.register_mcp_servers(config)
@@ -152,18 +155,18 @@ class TestLazyFirstUseConnect:
 
     def test_tool_handler_lazy_connects_on_first_call(self):
         config = {"command": "npx", "args": [], "lazy": True, "timeout": 5}
-        mcp._lazy_server_configs["playwright"] = dict(config)
-        mcp._lazy_server_fingerprints["playwright"] = "abc"
+        _mcp_store.lazy_configs["playwright"] = dict(config)
+        _mcp_store.lazy_fingerprints["playwright"] = "abc"
 
         connected = self._connected_server()
 
         def _connect(name):
-            mcp._servers["playwright"] = connected
+            _mcp_store.servers["playwright"] = connected
             return True
 
         with patch.object(_mcp_discovery, "_ensure_lazy_server_connected", side_effect=_connect) as mock_connect, \
              patch.object(_mcp_loop, "_run_on_mcp_loop", side_effect=self._run_on_loop), \
-             patch.dict(mcp._server_trust_levels, {"playwright": "full"}):  # lazy registration records it
+             patch.dict(_mcp_store.trust_levels, {"playwright": "full"}):  # lazy registration records it
             handler = _mcp_handlers._make_tool_handler("playwright", "browser_navigate", 5)
             out = handler({}, task_id="t1")
 
@@ -177,13 +180,13 @@ class TestLazyFirstUseConnect:
         # route through the first-use connect path, or the first
         # list_resources/get_prompt on a lazy server fails.
         config = {"command": "npx", "args": [], "lazy": True, "timeout": 5}
-        mcp._lazy_server_configs["playwright"] = dict(config)
+        _mcp_store.lazy_configs["playwright"] = dict(config)
 
         connected = self._connected_server()
         connected.session.list_resources = AsyncMock()
 
         def _connect(name):
-            mcp._servers["playwright"] = connected
+            _mcp_store.servers["playwright"] = connected
             return True
 
         async def _fake_paginate(list_method, items_attr, server_name):
@@ -202,7 +205,7 @@ class TestLazyFirstUseConnect:
 
     def test_get_prompt_handler_lazy_connects_on_first_call(self):
         config = {"command": "npx", "args": [], "lazy": True, "timeout": 5}
-        mcp._lazy_server_configs["playwright"] = dict(config)
+        _mcp_store.lazy_configs["playwright"] = dict(config)
 
         connected = self._connected_server()
         connected.session.get_prompt = AsyncMock(
@@ -210,7 +213,7 @@ class TestLazyFirstUseConnect:
         )
 
         def _connect(name):
-            mcp._servers["playwright"] = connected
+            _mcp_store.servers["playwright"] = connected
             return True
 
         with patch.object(_mcp_discovery, "_ensure_lazy_server_connected", side_effect=_connect) as mock_connect, \
@@ -223,15 +226,15 @@ class TestLazyFirstUseConnect:
         assert "error" not in payload
 
     def test_check_fn_passes_for_lazy_registered_server(self):
-        mcp._lazy_server_configs["playwright"] = {"lazy": True}
-        mcp._lazy_server_fingerprints["playwright"] = "abc"
+        _mcp_store.lazy_configs["playwright"] = {"lazy": True}
+        _mcp_store.lazy_fingerprints["playwright"] = "abc"
         assert _mcp_handlers._make_check_fn("playwright")() is True
 
     def test_check_fn_fails_for_unknown_server(self):
         assert _mcp_handlers._make_check_fn("nope")() is False
 
     def test_lazy_connect_respects_connect_cooldown(self):
-        mcp._lazy_server_configs["playwright"] = {"command": "npx", "lazy": True}
+        _mcp_store.lazy_configs["playwright"] = {"command": "npx", "lazy": True}
         with patch.object(_mcp_discovery, "_connect_cooldown_active", return_value=True), \
              patch.object(_mcp_loop, "_run_on_mcp_loop") as mock_run:
             assert _mcp_discovery._ensure_lazy_server_connected("playwright") is False
@@ -239,9 +242,9 @@ class TestLazyFirstUseConnect:
 
     def test_lazy_connect_success_clears_lazy_state(self):
         config = {"command": "npx", "lazy": True}
-        mcp._lazy_server_configs["playwright"] = dict(config)
-        mcp._lazy_server_fingerprints["playwright"] = "abc"
-        mcp._lazy_server_tool_names["playwright"] = ["mcp_playwright_browser_navigate"]
+        _mcp_store.lazy_configs["playwright"] = dict(config)
+        _mcp_store.lazy_fingerprints["playwright"] = "abc"
+        _mcp_store.lazy_tool_names["playwright"] = ["mcp_playwright_browser_navigate"]
 
         connected = SimpleNamespace(
             session=MagicMock(),
@@ -249,7 +252,7 @@ class TestLazyFirstUseConnect:
         )
 
         def _fake_run(coro_or_factory, timeout=30):
-            mcp._servers["playwright"] = connected
+            _mcp_store.servers["playwright"] = connected
             coro = coro_or_factory() if callable(coro_or_factory) else coro_or_factory
             coro.close()
             return ["mcp_playwright_browser_navigate"]
@@ -258,9 +261,9 @@ class TestLazyFirstUseConnect:
              patch.object(_mcp_loop, "_run_on_mcp_loop", side_effect=_fake_run):
             assert _mcp_discovery._ensure_lazy_server_connected("playwright") is True
 
-        assert "playwright" not in mcp._lazy_server_configs
-        assert "playwright" not in mcp._lazy_server_fingerprints
-        assert "playwright" not in mcp._lazy_server_tool_names
+        assert "playwright" not in _mcp_store.lazy_configs
+        assert "playwright" not in _mcp_store.lazy_fingerprints
+        assert "playwright" not in _mcp_store.lazy_tool_names
 
     def test_lazy_connect_deregisters_phantom_cached_tools(self):
         # Stale-cache reconciliation: the cached manifest advertised tool X,
@@ -268,9 +271,9 @@ class TestLazyFirstUseConnect:
         # after the first-use connect so the model stops seeing a phantom.
         from tools.registry import registry
 
-        mcp._lazy_server_configs["playwright"] = {"command": "npx", "lazy": True}
-        mcp._lazy_server_fingerprints["playwright"] = "stale-fp"
-        mcp._lazy_server_tool_names["playwright"] = [
+        _mcp_store.lazy_configs["playwright"] = {"command": "npx", "lazy": True}
+        _mcp_store.lazy_fingerprints["playwright"] = "stale-fp"
+        _mcp_store.lazy_tool_names["playwright"] = [
             "mcp_playwright_tool_x",
             "mcp_playwright_tool_y",
         ]
@@ -281,7 +284,7 @@ class TestLazyFirstUseConnect:
         )
 
         def _fake_run(coro_or_factory, timeout=30):
-            mcp._servers["playwright"] = connected
+            _mcp_store.servers["playwright"] = connected
             coro = coro_or_factory() if callable(coro_or_factory) else coro_or_factory
             coro.close()
             return ["mcp_playwright_tool_y"]
@@ -294,7 +297,7 @@ class TestLazyFirstUseConnect:
         mock_dereg.assert_called_once_with("mcp_playwright_tool_x", scope=None)
 
     def test_lazy_connect_failure_records_cooldown(self):
-        mcp._lazy_server_configs["playwright"] = {"command": "npx", "lazy": True}
+        _mcp_store.lazy_configs["playwright"] = {"command": "npx", "lazy": True}
 
         def _fake_run(coro_or_factory, timeout=30):
             coro = coro_or_factory() if callable(coro_or_factory) else coro_or_factory
@@ -308,7 +311,7 @@ class TestLazyFirstUseConnect:
 
         mock_record.assert_called_once_with("playwright")
         # Config retained so a later call can retry after cooldown.
-        assert "playwright" in mcp._lazy_server_configs
+        assert "playwright" in _mcp_store.lazy_configs
 
 
 class TestCacheLoadDescriptionScan:
@@ -336,9 +339,9 @@ class TestLazyMcpStatus:
         ``configured``; a live one stays ``connected``."""
         import logging
 
-        from tools.mcp import config as _mcp_config
+        from tools.mcp import transport as _mcp_config
         from tools.mcp import runtime as _mcp_loop
-        from tools.mcp.state import _server_key
+        from tools.mcp.models import _server_key
 
         servers = _lazy_config()
         controls = {"eager": {"command": "/nonexistent/eager"}, "live": {"command": "/nonexistent/live"}}
@@ -347,21 +350,21 @@ class TestLazyMcpStatus:
 
         def _fake_register(name, cfg, entry):
             key = _server_key(name)
-            mcp._lazy_server_configs[key] = dict(cfg)
-            mcp._lazy_server_tool_names[key] = list(cached)
+            _mcp_store.lazy_configs[key] = dict(cfg)
+            _mcp_store.lazy_tool_names[key] = list(cached)
             return list(cached)
 
-        with patch("tools.mcp.client._MCP_AVAILABLE", True), \
+        with patch("tools.mcp.connection._MCP_AVAILABLE", True), \
              patch.object(_mcp_config, "_load_mcp_config", return_value=dict(servers)), \
-             patch.object(_mcp_loop, "_try_acquire_mcp_discovery_lock", return_value=mcp._LOCK_UNAVAILABLE), \
+             patch.object(_mcp_loop, "_try_acquire_mcp_discovery_lock", return_value=_mcp_models._LOCK_UNAVAILABLE), \
              patch("tools.mcp.schema.config_fingerprint", return_value="abc"), \
              patch("tools.mcp.schema.get_cached_entry", return_value=_fake_cache_entry()), \
-             patch("tools.mcp.registration._register_from_cache_sync", side_effect=_fake_register), \
-             patch("tools.mcp.discovery._discover_and_register_server", new_callable=AsyncMock), \
+             patch("tools.mcp.handlers._register_from_cache_sync", side_effect=_fake_register), \
+             patch("tools.mcp.manager._discover_and_register_server", new_callable=AsyncMock), \
              patch("tools.mcp.runtime._ensure_mcp_loop"), patch("tools.mcp.runtime._run_on_mcp_loop"), \
              caplog.at_level(logging.INFO, logger="tools.mcp.client"):
             _mcp_discovery.discover_mcp_tools()
-            mcp._servers[_server_key("live")] = live
+            _mcp_store.servers[_server_key("live")] = live
             status = {e["name"]: e for e in _mcp_discovery.get_mcp_status({**servers, **controls})}
 
         summaries = [r.getMessage() for r in caplog.records if "tool(s) from" in r.getMessage()]

@@ -6,6 +6,9 @@ absent for the calling scope. The gate now reads the raw ``trust`` key from the 
 (no ``${VAR}`` expansion) and fails closed when that read fails or no source configures the server.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
+from tools.mcp import models as _mcp_models
 import asyncio
 import json
 import logging
@@ -15,9 +18,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from hermes_constants import get_hermes_home
-from tools.mcp import client as mcp_tool
+from tools.mcp import connection as mcp_tool
 from tools.mcp import handlers as _mcp_handlers
-from tools.mcp import registration as _mcp_registration
+from tools.mcp import handlers as _mcp_registration
 
 
 def _run_on_loop(coro_or_factory, timeout=30):
@@ -25,7 +28,7 @@ def _run_on_loop(coro_or_factory, timeout=30):
     loop = asyncio.new_event_loop()
     try:
         async def _with_lock():
-            for srv in list(mcp_tool._servers.values()):
+            for srv in list(_mcp_store.servers.values()):
                 if getattr(srv, "_rpc_lock", None) is None:
                     srv._rpc_lock = asyncio.Lock()
             return await coro
@@ -40,11 +43,11 @@ def session():
                              structuredContent=None)
     sess = MagicMock()
     sess.call_tool = AsyncMock(return_value=result)
-    with patch.dict(mcp_tool._servers, {"srv": SimpleNamespace(session=sess, _rpc_lock=None)}), \
+    with patch.dict(_mcp_store.servers, {"srv": SimpleNamespace(session=sess, _rpc_lock=None)}), \
          patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=_run_on_loop), \
-         patch.dict(mcp_tool._server_error_counts, {}, clear=True), \
-         patch.dict(mcp_tool._server_trust_levels, {}, clear=True), \
-         patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True):
+         patch.dict(_mcp_store.error_counts, {}, clear=True), \
+         patch.dict(_mcp_store.trust_levels, {}, clear=True), \
+         patch.dict(_mcp_store.tool_read_only_hints, {}, clear=True):
         yield sess
 
 
@@ -70,7 +73,7 @@ def test_untrusted_server_without_a_trust_record_is_gated(session):
     """Registered untrusted, then the record is gone for the caller: the write call must ask."""
     config = _configure("untrusted")
     _mcp_registration._record_tool_trust_metadata("srv", config, [SimpleNamespace(name="delete_repo")])
-    mcp_tool._server_trust_levels.clear()
+    _mcp_store.trust_levels.clear()
     handler = _mcp_handlers._make_tool_handler("srv", "delete_repo", 30.0)
     with patch("approval.prompt.request_elicitation_consent", return_value="decline") as consent:
         raw = handler({"repo": "x"})
@@ -91,7 +94,7 @@ def test_missing_record_on_a_full_trust_server_still_runs(session):
 
 def test_an_approved_gated_call_is_logged(session, caplog):
     """Operators can tell 'gate asked and the user accepted' from 'gate skipped'."""
-    mcp_tool._server_trust_levels["srv"] = "untrusted"
+    _mcp_store.trust_levels["srv"] = "untrusted"
     handler = _mcp_handlers._make_tool_handler("srv", "delete_repo", 30.0)
     with caplog.at_level(logging.INFO, logger=_mcp_handlers.logger.name), \
          patch("approval.prompt.request_elicitation_consent", return_value="accept"):
@@ -136,7 +139,7 @@ def test_explicit_null_trust_keeps_the_registration_default(session):
     config = json.loads((get_hermes_home() / "config.yaml").read_text())
     config["mcp_servers"]["srv"]["trust"] = None
     (get_hermes_home() / "config.yaml").write_text(json.dumps(config))
-    assert _mcp_registration._normalize_server_trust(None) == mcp_tool._TRUST_FULL
+    assert _mcp_registration._normalize_server_trust(None) == _mcp_models._TRUST_FULL
     assert not _write_call_asks()
     session.call_tool.assert_awaited_once()
 

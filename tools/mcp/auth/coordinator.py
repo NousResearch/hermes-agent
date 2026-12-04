@@ -23,7 +23,7 @@ from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
 from tools.mcp.auth.storage import HermesTokenStorage, _get_token_dir, _safe_filename, remove_oauth_tokens
-from tools.mcp.state import _sanitize_error
+from tools.mcp.models import _sanitize_error
 
 logger = logging.getLogger(__name__)
 
@@ -332,7 +332,7 @@ class HermesProviderMixin:
             return response
         self._hermes_logger.info("MCP OAuth: %s answered without requiring a token; starting the requested "
                                  "authorization anyway", self.context.server_url)
-        from tools.mcp.client import sdk_httpx  # health: allow PLC0415 -- tools.mcp.client imports the MCP SDK lazily
+        from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- tools.mcp.connection imports the MCP SDK lazily
         await response.stream.aclose()
         response.stream = sdk_httpx().ByteStream(b"")
         return type(response)(401, request=response.request)
@@ -1000,7 +1000,7 @@ class HermesMCPOAuthProvider(HermesProviderMixin, *_SDK_BASES):
                                 enforce_refresh_token_issuer(self.context)
 
     async def _prefetch_oauth_metadata(self) -> None:
-        from tools.mcp.client import sdk_httpx  # health: allow PLC0415 -- avoid coordinator<->client cycle
+        from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- avoid coordinator<->client cycle
         httpx = sdk_httpx()
         if httpx is None:
             return

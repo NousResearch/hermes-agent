@@ -2,6 +2,7 @@
 flow. Left interactive, an expired refresh token opened a new authorize tab every
 ``_PARKED_RETRY_INTERVAL`` for the life of the gateway (92 tabs in one night)."""
 
+from tools.mcp import models as _mcp_models
 import asyncio
 
 import pytest
@@ -11,14 +12,14 @@ import pytest
 def test_self_probe_revival_runs_with_interactive_oauth_suppressed(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
     from tools.mcp.auth import _is_interactive, force_interactive_oauth
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp.connection import MCPServerTask
 
-    monkeypatch.setattr(mcp_tool, "_MAX_INITIAL_CONNECT_RETRIES", 0)
-    monkeypatch.setattr(mcp_tool, "_PARKED_RETRY_INTERVAL", 0.05)
+    monkeypatch.setattr(_mcp_models, "_MAX_INITIAL_CONNECT_RETRIES", 0)
+    monkeypatch.setattr(_mcp_models, "_PARKED_RETRY_INTERVAL", 0.05)
 
-    from tools.mcp import config as _config
+    from tools.mcp import transport as _config
     monkeypatch.setattr(_config, "_load_mcp_config", lambda: {"srv": {"command": "x"}})
     _real_sleep = asyncio.sleep
 
@@ -64,7 +65,7 @@ def test_self_probe_revival_runs_with_interactive_oauth_suppressed(monkeypatch, 
 def test_explicit_reconnect_request_keeps_the_callers_interactivity():
     """Only the TIMED wake is unattended; ``_reconnect_event`` (OAuth recovery, /mcp refresh) is an
     explicit request and is reported as such."""
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp.connection import MCPServerTask
 
     async def _scenario():
         task = MCPServerTask("srv")

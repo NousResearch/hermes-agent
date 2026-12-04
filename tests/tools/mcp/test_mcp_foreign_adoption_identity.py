@@ -3,6 +3,8 @@ connection still carries the identity the adoption was admitted under (#133722).
 
 from __future__ import annotations
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 from pathlib import Path
@@ -17,11 +19,11 @@ def adopted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     the real discovery path. Yields the worker's registry handler, the server and the dispatch log."""
     from agent.secret_scope import set_multiplex_active
     from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
-    from tools.mcp import client as core
-    from tools.mcp import config as _config
-    from tools.mcp import discovery as _discovery
+    from tools.mcp import connection as core
+    from tools.mcp import transport as _config
+    from tools.mcp import manager as _discovery
     from tools.mcp import runtime as _loop
-    from tools.mcp import registration as _registration
+    from tools.mcp import handlers as _registration
     from tools.registry import registry
 
     worker_home, launch_home = tmp_path / "profiles" / "worker", tmp_path / "default"
@@ -38,15 +40,15 @@ def adopted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                              _resolved_identity=_registration._adopter_identity_digest("shared", cfg),
                              _rpc_lock=asyncio.Lock(), _is_http=lambda: True, _sse_fallback=False,
                              _elicitation=None, _sampling=None)
-    ledgers = [n for n in ("_servers", "_server_scope_keys", "_server_tool_scopes",
-                           "_server_adopted_identities", "_mcp_tool_server_names") if hasattr(core, n)]
-    with core._lock:
+    ledgers = [n for n in ("servers", "scope_keys", "tool_scopes",
+                           "adopted_identities", "tool_server_names") if hasattr(core, n)]
+    with _mcp_store.lock:
         saved = {n: dict(getattr(core, n)) for n in ledgers}
         for n in ledgers:
             getattr(core, n).clear()
-        core._servers["shared"] = server
-        core._server_scope_keys["shared"] = launch_scope
-        core._server_tool_scopes["shared"] = {launch_scope}
+        _mcp_store.servers["shared"] = server
+        _mcp_store.scope_keys["shared"] = launch_scope
+        _mcp_store.tool_scopes["shared"] = {launch_scope}
     dispatched: list = []
     monkeypatch.setattr(core, "_ensure_mcp_sdk", lambda: True)
     monkeypatch.setattr(_config, "_filter_suspicious_mcp_servers", lambda servers: servers)
@@ -66,7 +68,7 @@ def adopted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     finally:
         for name in list(registry.get_tool_names_for_toolset("mcp-shared")):
             registry.deregister(name, scope=worker_scope)
-        with core._lock:
+        with _mcp_store.lock:
             for n, value in saved.items():
                 getattr(core, n).clear()
                 getattr(core, n).update(value)
@@ -86,15 +88,15 @@ def test_foreign_adopter_cannot_dispatch_after_owner_identity_change(adopted) ->
 
     assert adopted.dispatched == [admitted], "the adopter's call ran on the owner's new identity"
     assert "NOT run" in json.loads(result)["error"]
-    with adopted.core._lock:  # the adoption is dropped; the owner keeps its connection
-        assert adopted.core._server_tool_scopes["shared"] == {adopted.launch_scope}
-        assert adopted.core._servers["shared"] is adopted.server
+    with _mcp_store.lock:  # the adoption is dropped; the owner keeps its connection
+        assert _mcp_store.tool_scopes["shared"] == {adopted.launch_scope}
+        assert _mcp_store.servers["shared"] is adopted.server
 
 
 def test_call_that_selected_the_adopted_connection_is_refused_once_detached(adopted) -> None:
     """A call that picked the owner's connection before another call dropped this profile's
     adoption (an event subscription waiting on approval) must not dispatch on it afterwards."""
-    from tools.mcp import handlers, registration
+    from tools.mcp import handlers, handlers as registration
 
     registration._remove_server_scope("shared", adopted.worker_scope)
 

@@ -11,22 +11,23 @@ to DEBUG. A session that proves healthy clears ``_was_parked``, so the next
 outage warns again.
 """
 
+from tools.mcp import models as _mcp_models
 import asyncio
 import logging
 
 import pytest
 
-from tools.mcp.client import MCPServerTask
+from tools.mcp.connection import MCPServerTask
 
 
 def _fast_time(monkeypatch, tmp_path):
     """Zero out the retry sleeps and the parked self-probe interval; keep ``blender``
     enabled in the temp home's config.yaml so the self-probe gate lets it wake."""
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
     (tmp_path / "config.yaml").write_text(
         "mcp_servers:\n  blender:\n    command: x\n", encoding="utf-8")
-    monkeypatch.setattr(mcp_tool, "_PARKED_RETRY_INTERVAL", 0)
+    monkeypatch.setattr(_mcp_models, "_PARKED_RETRY_INTERVAL", 0)
     real_sleep = asyncio.sleep
 
     async def _sleep(_delay, *a, **kw):
@@ -42,9 +43,9 @@ def test_reparked_server_logs_once_not_per_probe(monkeypatch, tmp_path, caplog):
     ``hermes mcp list`` (#115713)."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
-    monkeypatch.setattr(mcp_tool, "_MAX_INITIAL_CONNECT_RETRIES", 1)
+    monkeypatch.setattr(_mcp_models, "_MAX_INITIAL_CONNECT_RETRIES", 1)
     _fast_time(monkeypatch, tmp_path)
 
     state = {"calls": 0}
@@ -91,10 +92,10 @@ def test_park_after_revival_warns_again(monkeypatch, tmp_path, caplog):
     transition, not probe chatter."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
-    monkeypatch.setattr(mcp_tool, "_MAX_INITIAL_CONNECT_RETRIES", 1)
-    monkeypatch.setattr(mcp_tool, "_MAX_RECONNECT_RETRIES", 1)
+    monkeypatch.setattr(_mcp_models, "_MAX_INITIAL_CONNECT_RETRIES", 1)
+    monkeypatch.setattr(_mcp_models, "_MAX_RECONNECT_RETRIES", 1)
     _fast_time(monkeypatch, tmp_path)
 
     state = {"calls": 0}

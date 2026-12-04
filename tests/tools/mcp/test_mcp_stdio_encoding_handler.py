@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from tools.mcp.client import MCPServerTask, _MCP_AVAILABLE
+from tools.mcp.connection import MCPServerTask, _MCP_AVAILABLE
 
 pytestmark = pytest.mark.skipif(not _MCP_AVAILABLE, reason="MCP SDK not installed")
 
@@ -40,11 +40,11 @@ class TestStdioEncodingErrorHandler:
 
         async def _test():
             with (
-                patch("tools.mcp.client.StdioServerParameters") as mock_params,
-                patch("tools.mcp.client.stdio_client", return_value=mock_stdio_cm),
-                patch("tools.mcp.client.ClientSession", return_value=mock_session_cm),
+                patch("tools.mcp.connection.StdioServerParameters") as mock_params,
+                patch("tools.mcp.connection.stdio_client", return_value=mock_stdio_cm),
+                patch("tools.mcp.connection.ClientSession", return_value=mock_session_cm),
                 patch("tools.mcp.runtime._snapshot_child_pids", return_value=set()),
-                patch("tools.mcp.config._write_stderr_log_header"),
+                patch("tools.mcp.transport._write_stderr_log_header"),
             ):
                 server = MCPServerTask("test-encoding")
                 await server.start({

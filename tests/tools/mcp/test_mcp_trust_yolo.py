@@ -6,6 +6,8 @@ without the trust prompt, and only for that session; the declared spend limit is
 approval, so a call that would cross it still asks, and where nobody can answer it is refused.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import json
 from unittest.mock import patch
 
@@ -14,10 +16,10 @@ import pytest
 from gateway.session_context import clear_session_vars, set_session_vars
 from hermes_constants import get_hermes_home
 from approval import gate as approval
-from tools.mcp import client as mcp_tool
-from tools.mcp import costs as mcp_tool_costs
+from tools.mcp import connection as mcp_tool
+from tools.mcp import policy as mcp_tool_costs
 from tools.mcp import handlers, policy
-from tools.mcp import registration
+from tools.mcp import handlers as registration
 from approval.context import reset_current_session_key, set_current_session_key
 
 PAID = {"trust": "untrusted", "tool_costs": {"paid_render": 40}, "spend_limit": 50}
@@ -30,9 +32,9 @@ def _isolated_state(monkeypatch):
     monkeypatch.setattr(approval, "_permanent_approved", set())
     monkeypatch.setattr(approval, "_permanent_approved_by_home", {})
     monkeypatch.setattr(approval, "_permanent_baseline_by_home", {})
-    with patch.dict(mcp_tool._server_trust_levels, {}, clear=True), \
-         patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True), \
-         patch.dict(mcp_tool._server_cost_policies, {}, clear=True), \
+    with patch.dict(_mcp_store.trust_levels, {}, clear=True), \
+         patch.dict(_mcp_store.tool_read_only_hints, {}, clear=True), \
+         patch.dict(_mcp_store.cost_policies, {}, clear=True), \
          patch.dict(mcp_tool_costs._spent, {}, clear=True), \
          patch.dict(mcp_tool_costs._ask_locks, {}, clear=True), \
          patch.object(mcp_tool_costs, "_unscoped_moved_to", None):

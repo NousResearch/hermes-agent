@@ -13,8 +13,8 @@ from hermes_cli.mcp_config import _replace_mcp_servers
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tests.tools.mcp_conformance.fake_http_server import RunningHttpMcpServer
 from tests.waiting import wait_until
-from tools.mcp.costs import bind_run, unbind_run
-from tools.mcp.discovery import (
+from tools.mcp.policy import bind_run, unbind_run
+from tools.mcp.manager import (
     get_mcp_status,
     get_registered_mcp_server_names,
     reconcile_mcp_servers_with_config,

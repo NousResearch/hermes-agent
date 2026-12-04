@@ -20,9 +20,8 @@ from typing import Any, Callable, Iterator, Optional
 
 from tools.clarify_tool import MAX_CHOICES, MAX_QUESTIONS
 from tools.mcp.schema import _normalize_mcp_input_schema, strip_schema_annotations
-from tools.mcp.state import (
+from tools.mcp.models import (
     _MISSING,
-    _core,
     _exc_str,
     _safe_numeric,
     _sanitize_error,
@@ -474,9 +473,10 @@ class SamplingHandler:
 
     @staticmethod
     def _error(message: str, code: int = -1):
-        if not _core._MCP_SAMPLING_TYPES:
+        from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->elicitation cycle
+        if not _conn._MCP_SAMPLING_TYPES:
             raise Exception(message)
-        return _core.ErrorData(code=code, message=message)
+        return _conn.ErrorData(code=code, message=message)
 
     def _fail(self, message: str):
         self.metrics["errors"] += 1
@@ -493,6 +493,7 @@ class SamplingHandler:
         )
 
     def _build_tool_use_result(self, choice, response):
+        from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->elicitation cycle
         self.metrics["tool_use_count"] += 1
         self._tool_loop_count += 1
         if self.max_tool_rounds == 0 or self._tool_loop_count > self.max_tool_rounds:
@@ -503,7 +504,7 @@ class SamplingHandler:
                 else f"Tool loop limit exceeded for server '{self.server_name}' (max {self.max_tool_rounds} rounds)"
             )
         content_blocks = [
-            _core.ToolUseContent(
+            _conn.ToolUseContent(
                 type="tool_use",
                 id=tc.id,
                 name=tc.function.name,
@@ -512,25 +513,27 @@ class SamplingHandler:
             for tc in choice.message.tool_calls
         ]
         self._log_response(response, ", tool_calls=%d", len(content_blocks))
-        return _core.CreateMessageResultWithTools(
+        return _conn.CreateMessageResultWithTools(
             role="assistant", content=content_blocks, model=response.model, stopReason="toolUse"
         )
 
     def _build_text_result(self, choice, response):
+        from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->elicitation cycle
         self._tool_loop_count = 0
         self._log_response(response)
-        return _core.CreateMessageResult(
+        return _conn.CreateMessageResult(
             role="assistant",
             model=response.model,
-            content=_core.TextContent(type="text", text=_sanitize_error(choice.message.content or "")),
+            content=_conn.TextContent(type="text", text=_sanitize_error(choice.message.content or "")),
             stopReason=self._STOP_REASON_MAP.get(choice.finish_reason, "endTurn"),
         )
 
     def session_kwargs(self) -> dict:
+        from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->elicitation cycle
         caps = (
-            _core.SamplingCapability(tools=_core.SamplingToolsCapability())
+            _conn.SamplingCapability(tools=_conn.SamplingToolsCapability())
             if self.expose_client_tools
-            else _core.SamplingCapability()
+            else _conn.SamplingCapability()
         )
         return {"sampling_callback": self, "sampling_capabilities": caps}
 
@@ -679,8 +682,9 @@ class ElicitationHandler:
         return {"elicitation_callback": self}
 
     def _result(self, action: str, metric: str, content: Optional[dict] = None):
+        from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->elicitation cycle
         self.metrics[metric] += 1
-        return _core.ElicitResult(action=action, **({"content": content or {}} if action == "accept" else {}))
+        return _conn.ElicitResult(action=action, **({"content": content or {}} if action == "accept" else {}))
 
     def _on_turn_thread(self, fn: Callable[[], object]) -> Callable[[], object]:
         captured, installs = self._call_context(), self._call_callbacks() or ()

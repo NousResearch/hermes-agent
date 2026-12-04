@@ -2,6 +2,8 @@
 re-authorization rewrites its credentials: every nudge replayed the same rejected refresh token,
 once per agent build, until the authorization server rate-limited the user's IP."""
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 
@@ -11,10 +13,10 @@ import pytest
 @pytest.mark.no_isolate
 def test_auth_parked_oauth_server_ignores_discovery_until_credentials_change(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
     from tools.mcp.auth import HermesTokenStorage, OAuthNonInteractiveError
-    from tools.mcp.client import MCPServerTask
-    from tools.mcp.discovery import _select_new_servers
+    from tools.mcp.connection import MCPServerTask
+    from tools.mcp.manager import _select_new_servers
 
     cfg = {"url": "https://mcp.example.test/mcp", "auth": "oauth"}
     token_file = HermesTokenStorage("cloud")._tokens_path()
@@ -36,7 +38,7 @@ def test_auth_parked_oauth_server_ignores_discovery_until_credentials_change(mon
 
     async def scenario():
         task = _Task("cloud")
-        monkeypatch.setitem(mcp_tool._servers, "cloud", task)
+        monkeypatch.setitem(_mcp_store.servers, "cloud", task)
         run = asyncio.ensure_future(task.run(cfg))
         await _settle()
         assert attempts and task._was_parked and not run.done()

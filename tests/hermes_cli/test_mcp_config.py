@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 import pytest
-from tools.mcp import config as _mcp_config
+from tools.mcp import transport as _mcp_config
 
 
 def _set_interactive_stdin(monkeypatch, *, is_tty: bool = True) -> None:
@@ -325,7 +325,7 @@ class TestMcpTest:
         """OAuth-capable probes must not hard-code a short 30s timeout."""
         import asyncio
         from hermes_cli import mcp_config
-        from tools.mcp import discovery as _mcp_discovery
+        from tools.mcp import manager as _mcp_discovery
         from tools.mcp import runtime as _mcp_lifecycle
         from tools.mcp import runtime as _mcp_loop
 
@@ -372,13 +372,13 @@ class TestEnvVarInterpolation:
     def test_interpolate_cursor_env_prefix(self, monkeypatch):
         """Cursor-style ${env:VAR} resolves the same secret as ${VAR}."""
         monkeypatch.setenv("MY_KEY", "secret123")
-        from tools.mcp.config import _interpolate_env_vars
+        from tools.mcp.transport import _interpolate_env_vars
 
         assert _interpolate_env_vars("Bearer ${env:MY_KEY}") == "Bearer secret123"
 
 
     def test_env_ref_name_strips_prefix(self):
-        from tools.mcp.state import _env_ref_name
+        from tools.mcp.models import _env_ref_name
 
         assert _env_ref_name("env:API_KEY") == "API_KEY"
         assert _env_ref_name("API_KEY") == "API_KEY"
@@ -392,14 +392,14 @@ class TestContextVarInterpolation:
     def test_user_home(self):
         import os
 
-        from tools.mcp.config import _interpolate_env_vars
+        from tools.mcp.transport import _interpolate_env_vars
 
         assert _interpolate_env_vars("${userHome}") == os.path.expanduser("~")
 
     def test_path_separator_and_slash_shorthand(self):
         import os
 
-        from tools.mcp.config import _interpolate_env_vars
+        from tools.mcp.transport import _interpolate_env_vars
 
         assert _interpolate_env_vars("${pathSeparator}") == os.sep
         assert _interpolate_env_vars("${/}") == os.sep
@@ -420,7 +420,7 @@ class TestContextVarInterpolation:
         import os
 
         from terminal_backends import workspace_paths as file_tools_paths
-        from tools.mcp.config import _workspace_folder
+        from tools.mcp.transport import _workspace_folder
 
         monkeypatch.setattr(
             file_tools_paths, "_authoritative_workspace_root", lambda task_id="default": None
@@ -443,13 +443,13 @@ class TestContextVarInterpolation:
         """${USERHOME} is NOT a context var — it keeps env-var semantics
         (literal placeholder when unset)."""
         monkeypatch.delenv("USERHOME", raising=False)
-        from tools.mcp.config import _interpolate_env_vars
+        from tools.mcp.transport import _interpolate_env_vars
 
         assert _interpolate_env_vars("${USERHOME}") == "${USERHOME}"
 
     def test_unknown_ref_keeps_literal_placeholder(self, monkeypatch):
         monkeypatch.delenv("NOT_A_REAL_VAR_XYZ", raising=False)
-        from tools.mcp.config import _interpolate_env_vars
+        from tools.mcp.transport import _interpolate_env_vars
 
         assert _interpolate_env_vars("${NOT_A_REAL_VAR_XYZ}") == (
             "${NOT_A_REAL_VAR_XYZ}"
@@ -458,7 +458,7 @@ class TestContextVarInterpolation:
     def test_context_vars_in_nested_config(self, monkeypatch):
         import os
 
-        from tools.mcp import config as _mcp_config
+        from tools.mcp import transport as _mcp_config
 
         monkeypatch.setattr(_mcp_config, "_workspace_folder", lambda: "/ws/app")
         cfg = {
@@ -537,7 +537,7 @@ class TestProbeEnvResolution:
             seen["config"] = config
             return _FakeServer()
 
-        monkeypatch.setattr("tools.mcp.discovery._connect_server", _fake_connect)
+        monkeypatch.setattr("tools.mcp.manager._connect_server", _fake_connect)
 
         tools = mc._probe_single_server("n8n", {
             "url": "http://localhost:5678/mcp-server/http",
@@ -567,7 +567,7 @@ class TestProbeEnvResolution:
             seen["config"] = config
             return _FakeServer()
 
-        monkeypatch.setattr("tools.mcp.discovery._connect_server", _fake_connect)
+        monkeypatch.setattr("tools.mcp.manager._connect_server", _fake_connect)
 
         mc._probe_single_server(
             "travelermd", {"url": "https://mcp.traveler.md/mcp", "auth": "oauth"}, connect_timeout=315.0
@@ -638,7 +638,7 @@ class TestProbeCapabilityGating:
         async def _fake_connect(name, cfg):
             return self._make_server(called, caps)
 
-        monkeypatch.setattr("tools.mcp.discovery._connect_server", _fake_connect)
+        monkeypatch.setattr("tools.mcp.manager._connect_server", _fake_connect)
         details: dict = {}
         mc._probe_single_server("srv", config, details=details)
         return called, details

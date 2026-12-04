@@ -20,7 +20,7 @@ import types
 
 import pytest
 
-from tools.mcp import client as mcp_tool
+from tools.mcp import connection as mcp_tool
 
 # What CPython raises when two threads import the SDK's circular modules at once; a
 # RuntimeError, not an ImportError.

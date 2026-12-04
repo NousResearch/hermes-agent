@@ -4,6 +4,8 @@ The drain re-checks an editor session's held MCP servers before it claims the FI
 (``refreeze_editor_mcp``). Nothing that check raises may pause or kill the drain, every held
 server is re-listed under one shared bound, and a head the drain refuses never reaches it.
 """
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 import time
@@ -88,8 +90,8 @@ def test_held_servers_are_relisted_together_under_one_bound(monkeypatch, mcp_loo
     """Two held servers that never answer cost one bound, not one each: each list only gets past
     its rendezvous while the other's is in flight too."""
     from gateway import session_local_mcp
-    from tools.mcp import client as mcp_tool
-    from tools.mcp.state import _server_key
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp.models import _server_key
     bound = 2
     monkeypatch.setattr(session_local_mcp, '_RELIST_TIMEOUT', bound)
     scope, names = 'editor-session:slow', {0: 'editor_a', 1: 'editor_b'}
@@ -104,7 +106,7 @@ def test_held_servers_are_relisted_together_under_one_bound(monkeypatch, mcp_loo
         return SimpleNamespace(name=names[i], _rpc_lock=asyncio.Lock(), _tools=[],
                                session=SimpleNamespace(list_tools=list_tools))
     for i, name in names.items():
-        monkeypatch.setitem(mcp_tool._servers, _server_key(name, scope), server(i))
+        monkeypatch.setitem(_mcp_store.servers, _server_key(name, scope), server(i))
     began = time.monotonic()
     assert session_local_mcp._live_tools_changed(scope, names) is False  # unanswered counts as unchanged
     elapsed = time.monotonic() - began
@@ -115,7 +117,7 @@ def test_held_servers_are_relisted_together_under_one_bound(monkeypatch, mcp_loo
 def test_editor_mcp_configs_set_real_timeout_key():
     """ACP editor servers must configure ``timeout: 30`` (read by ``_resolve_tool_timeout``), not dead ``tool_timeout``."""
     from gateway import session_local_mcp
-    from tools.mcp.state import _resolve_tool_timeout
+    from tools.mcp.models import _resolve_tool_timeout
 
     servers = [
         {'name': 'local-stdio', 'type': 'stdio', 'command': 'mcp-bin', 'args': [], 'env': []},

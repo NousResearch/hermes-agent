@@ -7,6 +7,8 @@ absent and had no way to trigger recovery until the next timed self-probe
 cached entry whose session is None via _signal_reconnect.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import pytest
 
 
@@ -14,8 +16,8 @@ import pytest
 def test_register_wakes_stale_cached_server(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
-    from tools.mcp import discovery as _mcp_discovery
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp import manager as _mcp_discovery
 
     woken: list[str] = []
 
@@ -45,8 +47,8 @@ def test_register_wakes_stale_cached_server(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_tool, "_MCP_AVAILABLE", True)
     stale = _Stale("parked-srv")
     alive = _Alive("healthy-srv")
-    monkeypatch.setitem(mcp_tool._servers, "parked-srv", stale)
-    monkeypatch.setitem(mcp_tool._servers, "healthy-srv", alive)
+    monkeypatch.setitem(_mcp_store.servers, "parked-srv", stale)
+    monkeypatch.setitem(_mcp_store.servers, "healthy-srv", alive)
 
     try:
         result = _mcp_discovery.register_mcp_servers({
@@ -59,5 +61,5 @@ def test_register_wakes_stale_cached_server(monkeypatch, tmp_path):
         # one was left alone.
         assert woken == ["parked-srv"]
     finally:
-        mcp_tool._servers.pop("parked-srv", None)
-        mcp_tool._servers.pop("healthy-srv", None)
+        _mcp_store.servers.pop("parked-srv", None)
+        _mcp_store.servers.pop("healthy-srv", None)

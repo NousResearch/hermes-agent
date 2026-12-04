@@ -7,6 +7,7 @@ useless in logs. ``_unwrap_exception_group`` digs out the root cause;
 ``_classify_mcp_failure`` decides whether a failure is worth retrying.
 """
 
+from tools.mcp import models as _mcp_models
 import asyncio
 import errno
 import logging
@@ -16,7 +17,7 @@ import pytest
 from tools.mcp.errors import (
     InvalidMcpUrlError, NonMcpEndpointError, _auth_error_detail, _classify_mcp_failure, _mcp_call_failed_message,
     _unwrap_exception_group)
-from tools.mcp.client import MCPServerTask
+from tools.mcp.connection import MCPServerTask
 
 
 def _group(*excs, msg="unhandled errors in a TaskGroup") -> BaseExceptionGroup:
@@ -136,7 +137,7 @@ def test_keepalive_failure_logs_root_cause(monkeypatch, tmp_path, caplog):
     str) must log 'BrokenPipeError', not 'unhandled errors in a TaskGroup'."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
     class _Task(MCPServerTask):
         async def _keepalive_probe(self):
@@ -146,7 +147,7 @@ def test_keepalive_failure_logs_root_cause(monkeypatch, tmp_path, caplog):
     task._config = {"keepalive_interval": 0.01}
     task.session = object()
 
-    monkeypatch.setattr(mcp_tool, "_MIN_KEEPALIVE_INTERVAL", 0.01)
+    monkeypatch.setattr(_mcp_models, "_MIN_KEEPALIVE_INTERVAL", 0.01)
 
     async def _scenario():
         with caplog.at_level(logging.WARNING, logger="tools.mcp.client"):
@@ -171,7 +172,7 @@ def test_permanent_failure_parks_without_retry_ladder(monkeypatch, tmp_path, cap
     ONE attempt — not burn _MAX_INITIAL_CONNECT_RETRIES identical warnings."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
     _real_sleep = asyncio.sleep
 
@@ -243,11 +244,11 @@ def test_initial_auth_failure_parks_and_revives_after_relogin(
 
     httpx = pytest.importorskip("httpx")
 
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
 
-    monkeypatch.setattr(mcp_tool, "_PARKED_RETRY_INTERVAL", 0.05)
+    monkeypatch.setattr(_mcp_models, "_PARKED_RETRY_INTERVAL", 0.05)
 
-    from tools.mcp import config as _config
+    from tools.mcp import transport as _config
     monkeypatch.setattr(_config, "_load_mcp_config", lambda: {"figma": {"command": "x"}})
 
     _real_sleep = asyncio.sleep

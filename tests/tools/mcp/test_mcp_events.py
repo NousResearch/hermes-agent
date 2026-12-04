@@ -13,7 +13,7 @@ import pytest
 
 from mcp.shared.exceptions import MCPError
 from tools.mcp import events
-from tools.mcp.registration import _select_utility_schemas
+from tools.mcp.handlers import _select_utility_schemas
 from tests.waiting import async_wait_until
 
 PUBLIC_URL = "https://hermes.example.com"
@@ -88,7 +88,7 @@ class TestUtilitySelection:
     def test_a_native_list_events_tool_keeps_every_event_utility(self):
         # Calendar servers commonly ship a native ``list_events`` tool; a native tool shadows a utility
         # of the same name, which would leave the model no way to list event types.
-        from tools.mcp import registration as reg
+        from tools.mcp import handlers as reg
         from tools.mcp.schema import _build_utility_schemas
         native = SimpleNamespace(name="list_events", description="Calendar events", inputSchema={"type": "object"})
         utilities = [e for e in _build_utility_schemas("cal") if e["handler_key"] in _EVENT_UTILITY_KEYS]

@@ -389,7 +389,7 @@ async def test_initialize_prefetches_oauth_metadata_when_missing(
     # The SDK's httpx flavour (httpx2 on mcp >= 2.0). _prefetch_oauth_metadata
     # builds its client from the same module, so the MockTransport and the
     # patched AsyncClient below have to come from there too.
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
     httpx = sdk_httpx()
     from mcp.shared.auth import (
         OAuthClientInformationFull,

@@ -30,7 +30,7 @@ async def _noop_callback():
 
 
 async def _make_flow(tmp_path, monkeypatch, *, registered=True):
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
     httpx = sdk_httpx()
     from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
     from pydantic import AnyUrl

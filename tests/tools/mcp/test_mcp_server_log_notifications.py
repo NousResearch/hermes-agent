@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools.mcp.client import (
-    _MCP_LOG_LEVEL_MAP,
+from tools.mcp.models import _MCP_LOG_LEVEL_MAP
+from tools.mcp.connection import (
     MCPServerTask,
 )
 
@@ -78,7 +78,7 @@ class TestSDKSupportGate:
         # False and never observe the real support state.
         import inspect
         from mcp import ClientSession
-        from tools.mcp import client as mcp_tool
+        from tools.mcp import connection as mcp_tool
         mcp_tool._ensure_mcp_sdk()
         expected = "logging_callback" in inspect.signature(ClientSession).parameters
         assert mcp_tool._MCP_LOGGING_CALLBACK_SUPPORTED == expected

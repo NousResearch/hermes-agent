@@ -19,14 +19,15 @@ from unittest.mock import patch
 
 import pytest
 
-from tools.mcp import client as core
+from tools.mcp import connection as core
+from tools.mcp.models import get_runtime_store
 from tools.mcp import schema as sc
 from tools.mcp.auth.flows import DashboardOAuthFlow
-from tools.mcp.content import _MCP_HARD_RESULT_CAP_CHARS, _truncate_mcp_text_result
-from tools.mcp.discovery import mcp_server_reconnecting
+from tools.mcp.schema import _MCP_HARD_RESULT_CAP_CHARS, _truncate_mcp_text_result
+from tools.mcp.manager import mcp_server_reconnecting
 from tools.mcp.errors import InvalidMcpUrlError, _format_connect_error, _validate_remote_mcp_url
 from tools.mcp.schema import _convert_mcp_schema, _scan_mcp_description, strip_schema_annotations
-from tools.mcp.state import _exc_str, _resolve_tool_timeout
+from tools.mcp.models import _exc_str, _resolve_tool_timeout
 
 
 def test_session_kwargs_carry_hermes_client_identity():
@@ -134,7 +135,7 @@ def test_reconnecting_predicate_distinguishes_transient_and_permanent_park(monke
     server._ever_connected = True
     server.session = None
     server._task = None
-    monkeypatch.setitem(core._servers, "x", server)
+    monkeypatch.setitem(get_runtime_store().servers, "x", server)
 
     assert mcp_server_reconnecting("x") is True
     server._park_reason = "from parked state"
@@ -153,7 +154,7 @@ def test_reconnecting_predicate_distinguishes_transient_and_permanent_park(monke
 
 
 def test_session_mcp_registry_isolation_and_scoped_release(tmp_path):
-    from tools.mcp.discovery import register_mcp_servers
+    from tools.mcp.manager import register_mcp_servers
     from tools.mcp.runtime import shutdown_mcp_servers
     from tools.registry import registry, session_tool_scope
 
@@ -276,7 +277,7 @@ def test_schema_cache_ttl_expiry_rewrite_and_scope(tmp_path, monkeypatch):
 
 def test_unset_env_ref_omitted_and_child_sees_documented_env():
     from mcp.client.stdio import get_default_environment
-    from tools.mcp.config import _build_safe_env, _interpolate_env_vars
+    from tools.mcp.transport import _build_safe_env, _interpolate_env_vars
     from tools.mcp.transport import _stdio_launch
 
     user_env = {

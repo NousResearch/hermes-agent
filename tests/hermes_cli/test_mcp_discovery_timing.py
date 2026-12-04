@@ -100,7 +100,7 @@ def _stub_mcp_modules(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "tools.mcp.discovery",
+        "tools.mcp.manager",
         types.SimpleNamespace(
             discover_mcp_tools=lambda: None,
             get_mcp_status=lambda: [{"connected": True}],

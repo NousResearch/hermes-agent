@@ -7,6 +7,8 @@ httpx.HTTPStatusError(401), the handler should:
   3. If no, return a structured needs_reauth error so the model stops
      hallucinating manual refresh attempts.
 """
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import contextvars
 import json
@@ -51,10 +53,10 @@ def test_call_tool_handler_returns_needs_reauth_on_unrecoverable_401(monkeypatch
     server._ready = MagicMock()
     server._ready.is_set.return_value = True
 
-    from tools.mcp import client as mcp_tool
-    mcp_tool._servers["srv"] = server
-    mcp_tool._server_trust_levels["srv"] = "full"  # registration records one for every server
-    mcp_tool._server_error_counts.pop("srv", None)
+    from tools.mcp import connection as mcp_tool
+    _mcp_store.servers["srv"] = server
+    _mcp_store.trust_levels["srv"] = "full"  # registration records one for every server
+    _mcp_store.error_counts.pop("srv", None)
 
     # Ensure the MCP loop exists (run_on_mcp_loop needs it)
     _mcp_loop._ensure_mcp_loop()
@@ -75,9 +77,9 @@ def test_call_tool_handler_returns_needs_reauth_on_unrecoverable_401(monkeypatch
         assert parsed.get("server") == "srv"
         assert "re-auth" in parsed.get("error", "").lower() or "reauth" in parsed.get("error", "").lower()
     finally:
-        mcp_tool._servers.pop("srv", None)
-        mcp_tool._server_trust_levels.pop("srv", None)
-        mcp_tool._server_error_counts.pop("srv", None)
+        _mcp_store.servers.pop("srv", None)
+        _mcp_store.trust_levels.pop("srv", None)
+        _mcp_store.error_counts.pop("srv", None)
 
 
 def test_call_tool_handler_non_auth_error_still_generic(monkeypatch, tmp_path):
@@ -95,11 +97,11 @@ def test_call_tool_handler_non_auth_error_still_generic(monkeypatch, tmp_path):
     session.call_tool = _raises
     server.session = session
 
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
     from tools.mcp import runtime as _mcp_loop
-    mcp_tool._servers["srv"] = server
-    mcp_tool._server_trust_levels["srv"] = "full"  # registration records one for every server
-    mcp_tool._server_error_counts.pop("srv", None)
+    _mcp_store.servers["srv"] = server
+    _mcp_store.trust_levels["srv"] = "full"  # registration records one for every server
+    _mcp_store.error_counts.pop("srv", None)
     _mcp_loop._ensure_mcp_loop()
 
     try:
@@ -109,14 +111,14 @@ def test_call_tool_handler_non_auth_error_still_generic(monkeypatch, tmp_path):
         assert "needs_reauth" not in parsed
         assert parsed.get("error")
     finally:
-        mcp_tool._servers.pop("srv", None)
-        mcp_tool._server_trust_levels.pop("srv", None)
-        mcp_tool._server_error_counts.pop("srv", None)
+        _mcp_store.servers.pop("srv", None)
+        _mcp_store.trust_levels.pop("srv", None)
+        _mcp_store.error_counts.pop("srv", None)
 
 
 def _http_server(name, call_tool, auth_type=""):
     """A registered HTTP server whose session runs *call_tool*; no reconnect hook, so an auth retry runs at once."""
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
     server = MagicMock()
     del server._reconnect_event
     server.name = name
@@ -125,22 +127,22 @@ def _http_server(name, call_tool, auth_type=""):
     server._http_rejection = {}
     server.session = MagicMock()
     server.session.call_tool = call_tool
-    mcp_tool._servers[name] = server
-    mcp_tool._server_trust_levels[name] = "full"
-    mcp_tool._server_error_counts.pop(name, None)
+    _mcp_store.servers[name] = server
+    _mcp_store.trust_levels[name] = "full"
+    _mcp_store.error_counts.pop(name, None)
     _mcp_loop._ensure_mcp_loop()
     return server
 
 
 def _drop_server(name):
-    from tools.mcp import client as mcp_tool
-    for table in (mcp_tool._servers, mcp_tool._server_trust_levels, mcp_tool._server_error_counts):
+    from tools.mcp import connection as mcp_tool
+    for table in (_mcp_store.servers, _mcp_store.trust_levels, _mcp_store.error_counts):
         table.pop(name, None)
 
 
 def _post_tools_call(server, rid, tool, respond, auth=None):
     """One ``tools/call`` POST through a real SDK httpx client carrying the production response hook."""
-    from tools.mcp.state import _core
+    from tools.mcp import connection as _core
     from tools.mcp.errors import _make_http_rejection_recorder
     httpx = _core.sdk_httpx()
 
@@ -162,7 +164,7 @@ def test_folded_tools_call_401_asks_only_its_own_call_for_sign_in(monkeypatch, t
     from mcp.shared.exceptions import MCPError
     from mcp.types import INTERNAL_ERROR
     from hermes_cli.agent_plugins import _clear_liveness, _set_liveness
-    from tools.mcp.state import _core
+    from tools.mcp import connection as _core
     from tools.mcp.errors import _make_http_rejection_recorder
     from tools.mcp.handlers import _make_tool_handler
     from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
@@ -210,7 +212,7 @@ def test_tools_call_401_recovered_by_the_oauth_flow_is_not_retried_as_auth_failu
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     from mcp.shared.exceptions import MCPError
     from mcp.types import INTERNAL_ERROR
-    from tools.mcp.state import _core
+    from tools.mcp import connection as _core
     from tools.mcp.handlers import _make_tool_handler
     from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
 

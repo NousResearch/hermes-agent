@@ -1,5 +1,7 @@
 """Tests for MCP tool structuredContent preservation."""
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 from types import SimpleNamespace
@@ -8,8 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from mcp.types import CallToolResult, EmbeddedResource, ResourceLink, TextContent, TextResourceContents
 
-from tools.mcp import client as mcp_tool
-from tools.mcp import content as _mcp_content
+from tools.mcp import connection as mcp_tool
+from tools.mcp import schema as _mcp_content
 from tools.mcp import handlers as _mcp_handlers
 
 class _FakeContentBlock:
@@ -42,7 +44,7 @@ def _fake_run_on_mcp_loop(coro_or_factory, timeout=30):
         # raises "attached to a different loop". Build it here and attach it to
         # whatever fake server is currently registered under _servers.
         async def _install_lock_and_run():
-            for srv in list(mcp_tool._servers.values()):
+            for srv in list(_mcp_store.servers.values()):
                 if getattr(srv, "_rpc_lock", None) is None:
                     srv._rpc_lock = asyncio.Lock()
             return await coro
@@ -58,8 +60,8 @@ def _patch_mcp_server():
     # ~L2008) to serialize JSON-RPC against the server — build it inside the
     # fresh loop that _fake_run_on_mcp_loop spins up, not at fixture import.
     fake_server = SimpleNamespace(session=fake_session, _rpc_lock=None)
-    with patch.dict(mcp_tool._servers, {"test-server": fake_server}), \
-         patch.dict(mcp_tool._server_trust_levels, {"test-server": "full"}), \
+    with patch.dict(_mcp_store.servers, {"test-server": fake_server}), \
+         patch.dict(_mcp_store.trust_levels, {"test-server": "full"}), \
          patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=_fake_run_on_mcp_loop):
         yield fake_session
 

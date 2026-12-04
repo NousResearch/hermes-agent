@@ -16,6 +16,8 @@ images natively.
 
 from __future__ import annotations
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import base64
 import json
 from types import SimpleNamespace
@@ -36,7 +38,7 @@ def _png_bytes():
 
 class TestMimeExtension:
     def test_maps_jpeg_variants_to_jpg(self):
-        from tools.mcp.content import _mcp_image_extension_for_mime_type
+        from tools.mcp.schema import _mcp_image_extension_for_mime_type
         assert _mcp_image_extension_for_mime_type("image/jpeg") == ".jpg"
         assert _mcp_image_extension_for_mime_type("image/jpg") == ".jpg"
         assert _mcp_image_extension_for_mime_type("IMAGE/JPEG") == ".jpg"
@@ -44,7 +46,7 @@ class TestMimeExtension:
 
 
     def test_unknown_defaults_to_png(self):
-        from tools.mcp.content import _mcp_image_extension_for_mime_type
+        from tools.mcp.schema import _mcp_image_extension_for_mime_type
         assert _mcp_image_extension_for_mime_type("") == ".png"
         assert _mcp_image_extension_for_mime_type("image/unheard-of-format") == ".png"
 
@@ -54,7 +56,7 @@ class TestCacheMcpImageBlock:
         """A well-formed ImageContent block with valid PNG bytes caches
         to the image dir and the helper returns a ``MEDIA:<path>`` tag."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        from tools.mcp.content import _cache_mcp_image_block
+        from tools.mcp.schema import _cache_mcp_image_block
 
         block = SimpleNamespace(
             data=base64.b64encode(_png_bytes()).decode("ascii"),
@@ -77,7 +79,7 @@ class TestCacheMcpImageBlock:
     def test_returns_empty_when_block_is_not_an_image(self, tmp_path, monkeypatch):
         """Non-image MIME types shouldn't trigger caching."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        from tools.mcp.content import _cache_mcp_image_block
+        from tools.mcp.schema import _cache_mcp_image_block
 
         block = SimpleNamespace(
             data=base64.b64encode(b"some bytes").decode("ascii"),
@@ -87,7 +89,7 @@ class TestCacheMcpImageBlock:
 
     def test_returns_empty_when_block_has_no_data(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        from tools.mcp.content import _cache_mcp_image_block
+        from tools.mcp.schema import _cache_mcp_image_block
 
         block = SimpleNamespace(data=None, mimeType="image/png")
         assert _cache_mcp_image_block(block) == ""
@@ -98,7 +100,7 @@ class TestCacheMcpImageBlock:
         ``image/png`` is actually an HTML error page, the cache raises and
         we log + drop rather than propagate."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        from tools.mcp.content import _cache_mcp_image_block
+        from tools.mcp.schema import _cache_mcp_image_block
 
         block = SimpleNamespace(
             data=base64.b64encode(b"<html>error</html>").decode("ascii"),
@@ -109,7 +111,7 @@ class TestCacheMcpImageBlock:
     def test_handles_jpeg(self, tmp_path, monkeypatch):
         """JPEG signature should also be accepted."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        from tools.mcp.content import _cache_mcp_image_block
+        from tools.mcp.schema import _cache_mcp_image_block
 
         # minimal JPEG SOI marker + filler
         jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 100 + b"\xff\xd9"
@@ -132,8 +134,8 @@ class TestNativeImageAttach:
         import io
         from unittest.mock import AsyncMock, patch
         from PIL import Image
-        from tools.mcp import client as mcp_tool
-        from tools.mcp.registration import _register_server_tools
+        from tools.mcp import connection as mcp_tool
+        from tools.mcp.handlers import _register_server_tools
         from tools.registry import ToolRegistry
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -157,7 +159,7 @@ class TestNativeImageAttach:
 
         registry = ToolRegistry()
         with patch("tools.registry.registry", registry), \
-             patch.dict(mcp_tool._servers, {"srv": server}), \
+             patch.dict(_mcp_store.servers, {"srv": server}), \
              patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=run), \
              patch("hermes_cli.config.load_config", return_value=cfg), \
              patch("agent.auxiliary_client._read_main_provider", return_value="anthropic"), \

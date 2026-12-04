@@ -70,7 +70,7 @@ async def _get(tmp_path, monkeypatch, *, anonymous_ok=False, issuer=AS, redirect
     from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
     from pydantic import AnyUrl
 
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
     from tools.mcp.auth import HermesTokenStorage, _authorization_code_result
     from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
     from tools.mcp.auth.coordinator import request_authorization
@@ -120,7 +120,7 @@ async def test_background_connect_to_anonymous_server_never_authorizes(tmp_path,
 async def test_login_does_not_wait_for_an_open_anonymous_event_stream(tmp_path, monkeypatch):
     import asyncio
 
-    from tools.mcp.client import sdk_httpx
+    from tools.mcp.connection import sdk_httpx
     stream = _open_event_stream(sdk_httpx())
     body, seen, _ = await asyncio.wait_for(_get(tmp_path, monkeypatch, login=True, sse=stream), timeout=10)
     assert body == {"authed": True} and len(seen) == 1

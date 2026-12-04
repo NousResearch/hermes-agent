@@ -4,6 +4,7 @@ Verifies that the reconnect retry counter resets after each successful
 reconnection, so transient blips do not accumulate toward permanent parking.
 """
 
+from tools.mcp import models as _mcp_models
 import asyncio
 
 import pytest
@@ -25,12 +26,12 @@ def test_reconnect_counter_resets_after_successful_session(monkeypatch, tmp_path
     """
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp.connection import MCPServerTask
 
     # Shrink budget so the test can exhaust it quickly if the counter
     # does NOT reset (the bug scenario).
-    monkeypatch.setattr(mcp_tool, "_MAX_RECONNECT_RETRIES", 3)
+    monkeypatch.setattr(_mcp_models, "_MAX_RECONNECT_RETRIES", 3)
 
     _real_sleep = asyncio.sleep
 
@@ -77,14 +78,14 @@ def test_reconnect_counter_resets_after_successful_session(monkeypatch, tmp_path
                     # _run_stdio calls _reset_server_error and sets
                     # _reconnect_retries = 0 after session establishment.
                     # We simulate that by calling the real method.
-                    mcp_tool._reset_server_error(self.name)
+                    _mcp_models._reset_server_error(self.name)
                     self._reconnect_retries = 0
                     self.session = None
                     raise RuntimeError(f"blip {call}")
 
                 # If we reach here without parking, the fix works.
                 self.session = object()
-                mcp_tool._reset_server_error(self.name)
+                _mcp_models._reset_server_error(self.name)
                 self._reconnect_retries = 0
                 await self._wait_for_lifecycle_event()
 
@@ -130,10 +131,10 @@ def test_reconnect_counter_still_parks_on_consecutive_failures(monkeypatch, tmp_
     """
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    from tools.mcp import client as mcp_tool
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp import connection as mcp_tool
+    from tools.mcp.connection import MCPServerTask
 
-    monkeypatch.setattr(mcp_tool, "_MAX_RECONNECT_RETRIES", 2)
+    monkeypatch.setattr(_mcp_models, "_MAX_RECONNECT_RETRIES", 2)
 
     _real_sleep = asyncio.sleep
 

@@ -144,7 +144,7 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
 
     def _reconcile() -> None:
         from tools.mcp.auth import suppress_interactive_oauth
-        from tools.mcp.discovery import reconcile_mcp_servers_with_config
+        from tools.mcp.manager import reconcile_mcp_servers_with_config
         scope = _profile_runtime_scope(home) if multiplex else GatewayTurnMixin._standalone_launch_scope()
         try:
             with scope, suppress_interactive_oauth():

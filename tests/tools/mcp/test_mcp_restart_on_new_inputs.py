@@ -23,7 +23,7 @@ SERVER = textwrap.dedent('''\
 
 
 def _pid_of(core, name):
-    srv = core._servers.get(name)
+    srv = core.servers.get(name)
     session = getattr(srv, "session", None)
     return id(session) if session is not None else None
 
@@ -54,13 +54,14 @@ def test_restart_only_when_resolved_launch_inputs_change(monkeypatch, tmp_path):
     monkeypatch.setenv("DEMO_KEY", "first")
 
     from hermes_cli.config import save_env_value
-    from tools.mcp import discovery as disc
+    from tools.mcp import manager as disc
     from tools.mcp import runtime as _loop
-    from tools.mcp.state import _core
+    from tools.mcp.models import get_runtime_store
+    _core = get_runtime_store()
 
     try:
         disc.discover_mcp_tools()
-        first = _core._servers["envecho"]._resolved_identity
+        first = _core.servers["envecho"]._resolved_identity
         session = _pid_of(_core, "envecho")
         assert first and session
 
@@ -71,7 +72,7 @@ def test_restart_only_when_resolved_launch_inputs_change(monkeypatch, tmp_path):
         assert disc.restart_mcp_servers_with_new_inputs({"envecho"}) == ["envecho"]
         # Returns only once reconnected, so a later save compares against THIS connection's inputs.
         assert _pid_of(_core, "envecho") not in (None, session)
-        assert _core._servers["envecho"]._resolved_identity != first
+        assert _core.servers["envecho"]._resolved_identity != first
         assert os.environ["DEMO_KEY"] == "second"
     finally:
         from tools.mcp.runtime import shutdown_mcp_servers

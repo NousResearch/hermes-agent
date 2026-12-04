@@ -1,4 +1,4 @@
-"""Declared MCP tool costs and the per-chat spend limit (``tools.mcp.costs``).
+"""Declared MCP tool costs and the per-chat spend limit (``tools.mcp.policy``).
 
 Invariants: a costed call's prompt names the cost and the chat's running total; only dispatched
 calls count; a call that would cross ``spend_limit`` asks even on a ``trust: full`` server and is
@@ -8,6 +8,8 @@ one at a time; malformed declarations fail with a named error (package and confi
 keys only warn.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 from types import SimpleNamespace
@@ -15,9 +17,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from tools.mcp import client as mcp_tool, costs as mcp_tool_costs
+from tools.mcp import connection as mcp_tool, policy as mcp_tool_costs
 from tools.mcp import handlers
-from tools.mcp import registration
+from tools.mcp import handlers as registration
 from approval.context import reset_current_session_key, set_current_session_key
 
 COSTED = {"trust": "full", "tool_costs": {"paid_render": 40, "batch": {"credits": [5, 20], "note": "per item"}},
@@ -29,7 +31,7 @@ def _run_on_loop(coro_or_factory, timeout=30):
     loop = asyncio.new_event_loop()
     try:
         async def _run():
-            for srv in list(mcp_tool._servers.values()):
+            for srv in list(_mcp_store.servers.values()):
                 if getattr(srv, "_rpc_lock", None) is None:
                     srv._rpc_lock = asyncio.Lock()
             return await coro
@@ -43,12 +45,12 @@ def session():
     result = SimpleNamespace(content=[SimpleNamespace(type="text", text="ok")], isError=False, structuredContent=None)
     session = MagicMock()
     session.call_tool = AsyncMock(return_value=result)
-    with patch.dict(mcp_tool._servers, {"srv": SimpleNamespace(session=session, _rpc_lock=None)}), \
+    with patch.dict(_mcp_store.servers, {"srv": SimpleNamespace(session=session, _rpc_lock=None)}), \
          patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=_run_on_loop), \
-         patch.dict(mcp_tool._server_error_counts, {}, clear=True), \
-         patch.dict(mcp_tool._server_trust_levels, {}, clear=True), \
-         patch.dict(mcp_tool._tool_read_only_hints, {}, clear=True), \
-         patch.dict(mcp_tool._server_cost_policies, {}, clear=True), \
+         patch.dict(_mcp_store.error_counts, {}, clear=True), \
+         patch.dict(_mcp_store.trust_levels, {}, clear=True), \
+         patch.dict(_mcp_store.tool_read_only_hints, {}, clear=True), \
+         patch.dict(_mcp_store.cost_policies, {}, clear=True), \
          patch.dict(mcp_tool_costs._spent, {}, clear=True), \
          patch.dict(mcp_tool_costs._ask_locks, {}, clear=True), \
          patch.object(mcp_tool_costs, "_unscoped_moved_to", None):
@@ -140,8 +142,8 @@ def test_chats_and_profiles_never_share_a_tally(session):
     assert _call("paid_render", chat="chat-a")[1]  # chat-a is at its limit
     assert _call("paid_render", chat="chat-b")[1] == []  # chat-b is not
     # Two profiles in one multiplexed process: the policy key carries the profile scope.
-    policy = mcp_tool._server_cost_policies["srv"]
-    mcp_tool._server_cost_policies[("profile-a", "srv")] = mcp_tool._server_cost_policies[("profile-b", "srv")] = policy
+    policy = _mcp_store.cost_policies["srv"]
+    _mcp_store.cost_policies[("profile-a", "srv")] = _mcp_store.cost_policies[("profile-b", "srv")] = policy
     a = mcp_tool_costs.pending_charge(("profile-a", "srv"), "srv", "paid_render", "chat-a")
     b = mcp_tool_costs.pending_charge(("profile-b", "srv"), "srv", "paid_render", "chat-a")
     assert a is not None and b is not None
@@ -158,7 +160,7 @@ def test_chats_and_profiles_never_share_a_tally(session):
 
 def test_declarations_validate_translate_and_survive_a_native_trust_override(tmp_path, caplog):
     from hermes_cli.agent_plugins import AgentPluginError, load_agent_plugin
-    from tools.mcp.config import _filter_suspicious_mcp_servers, _load_mcp_config, _portable_mcp_servers
+    from tools.mcp.transport import _filter_suspicious_mcp_servers, _load_mcp_config, _portable_mcp_servers
 
     def package(server_decl):
         root = tmp_path / "pkg"

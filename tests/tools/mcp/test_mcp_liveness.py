@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tools.mcp import models as _mcp_models
 import json
 import logging
 import os
@@ -205,13 +206,13 @@ def test_missing_runtime_file_never_falls_back(tmp_path, monkeypatch):
 
 def test_hydrated_error_shape_for_registered_declaration(tmp_path, monkeypatch):
     from hermes_cli import agent_plugins
-    from tools.mcp import client as mcp_tool, discovery as mcp_tool_discovery, handlers as mcp_tool_handlers
+    from tools.mcp import connection as mcp_tool, manager as mcp_tool_discovery, handlers as mcp_tool_handlers
 
     decl = _decl(tmp_path)
     declaration.register("example-server", decl)
     monkeypatch.setattr(agent_plugins, "liveness_for", lambda name: {"kind": "static"}, raising=False)
     monkeypatch.setattr(mcp_tool_discovery, "_get_connected_server_for_call", lambda name: None)
-    monkeypatch.setattr(mcp_tool, "_bump_server_error", lambda name, **kwargs: None)
+    monkeypatch.setattr(_mcp_models, "_bump_server_error", lambda name, **kwargs: None)
     try:
         server, error = mcp_tool_handlers._acquire_call_server("example-server", 0)
     finally:

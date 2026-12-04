@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from tools.mcp.client import MCPServerTask
-from tools.mcp.registration import _register_server_tools
+from tools.mcp.connection import MCPServerTask
+from tools.mcp.handlers import _register_server_tools
 from tools.registry import ToolRegistry
 
 def _make_mcp_tool(name: str, desc: str = ""):
@@ -186,7 +186,7 @@ class TestMessageHandler:
 
     @pytest.mark.asyncio
     async def test_dispatches_tool_list_changed(self):
-        from tools.mcp.client import _MCP_NOTIFICATION_TYPES
+        from tools.mcp.connection import _MCP_NOTIFICATION_TYPES
         if not _MCP_NOTIFICATION_TYPES:
             pytest.skip("MCP SDK ToolListChangedNotification not available")
 

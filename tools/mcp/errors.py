@@ -25,9 +25,10 @@ from hermes_platform.resolver.base import Effort
 from hermes_platform.resolver.core import CheckState
 from typing import Any, List, Optional
 from urllib.parse import urlparse
-from tools.mcp.state import _exc_str, _sanitize_error, _core
+from tools.mcp.models import _exc_str, _sanitize_error
 
 logger = logging.getLogger("tools.mcp.client")
+from tools.mcp import models as _models
 
 _ABI_MARKERS = ("NODE_MODULE_VERSION", "ERR_DLOPEN_FAILED")
 _MODULE_PATH = re.compile(r"'([^'\n]+?\.node)'|(\S+?\.node):")
@@ -116,7 +117,7 @@ def _jsonrpc_matches(exc: BaseException, codes: tuple, markers: tuple, code=None
 def _handshake_rejected_as_modern(exc: BaseException) -> bool:
     """True when a failed ``initialize`` signals a stateless-only (2026-07-28) server."""
     return _jsonrpc_matches(
-        exc, (_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION, _core._JSONRPC_METHOD_NOT_FOUND),
+        exc, (_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION, _models._JSONRPC_METHOD_NOT_FOUND),
         ("unsupported protocol version", str(_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION)),
         code=getattr(exc, "code", None)) or _is_method_not_found_error(exc)
 
@@ -139,8 +140,8 @@ def _is_method_not_found_error(exc: BaseException) -> bool:
     case (#50028).
     """
     return _jsonrpc_matches(
-        exc, (_core._JSONRPC_METHOD_NOT_FOUND,),
-        (str(_core._JSONRPC_METHOD_NOT_FOUND), "method not found", "unknown method", "not found: ping"))
+        exc, (_models._JSONRPC_METHOD_NOT_FOUND,),
+        (str(_models._JSONRPC_METHOD_NOT_FOUND), "method not found", "unknown method", "not found: ping"))
 
 
 class InvalidMcpUrlError(ValueError):
@@ -642,9 +643,10 @@ def _get_auth_error_types() -> tuple:
     ``UnauthorizedError``), our ``OAuthNonInteractiveError``, and ``HTTPStatusError`` from both httpx
     flavours — a 401 may come from the SDK's own stack (``httpx2`` on mcp >= 2.0) or Hermes' pinned
     ``httpx``; the classes are unrelated and still need the 401 check in :func:`_is_auth_error`."""
+    from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->errors cycle
     global _AUTH_ERROR_TYPES
     if not (_AUTH_ERROR_TYPES and _AUTH_ERROR_TYPES[0]):  # retry while empty (SDK may import later)
-        sdk_mod = _core.sdk_httpx()
+        sdk_mod = _conn.sdk_httpx()
         http_types = tuple(dict.fromkeys(
             ([sdk_mod.HTTPStatusError] if sdk_mod is not None else []) + _optional_types("httpx", "HTTPStatusError")))
         auth_types = (*_optional_types("mcp.client.auth", "OAuthFlowError", "OAuthTokenError"),

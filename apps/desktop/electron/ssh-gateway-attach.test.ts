@@ -301,13 +301,13 @@ describe('connectSshGateway', () => {
         ssh,
         hermes: 'hermes',
         profile: '',
-        openForward: vi.fn(async (remotePort: number) => {
-          forwards.push(remotePort)
+        openForward: vi.fn(async (remotePort: number, remoteHost: string) => {
+          forwards.push([remotePort, remoteHost])
 
           return 51000
         }),
-        cancelForward: vi.fn(async (localPort: number, remotePort: number) => {
-          cancels.push([localPort, remotePort])
+        cancelForward: vi.fn(async (localPort: number, remotePort: number, remoteHost: string) => {
+          cancels.push([localPort, remotePort, remoteHost])
         }),
         ...extra
       }
@@ -337,7 +337,7 @@ describe('connectSshGateway', () => {
     const gateway = (await connectSshGateway(d))!
 
     expect(ssh.execs[1]).toMatch(/^hermes --profile work gateway attach --start --json/)
-    expect(forwards).toEqual([47001])
+    expect(forwards).toEqual([[47001, '127.0.0.1']])
     expect(ssh.opened).toEqual(['hermes --profile work gateway tickets --serve --json'])
     expect(gateway.baseUrl).toBe('http://127.0.0.1:51000')
     expect(gateway.endpoint.transport).toBe('ssh')
@@ -350,7 +350,7 @@ describe('connectSshGateway', () => {
 
     const execsBefore = ssh.execs.length
     await gateway.detach()
-    expect(cancels).toEqual([[51000, 47001]])
+    expect(cancels).toEqual([[51000, 47001, '127.0.0.1']])
     // Detach runs no remote command at all: nothing that could stop the gateway or a turn.
     expect(ssh.execs).toHaveLength(execsBefore)
     await expect(gateway.tickets.mint('native-http')).rejects.toThrow(/^Gateway ticket channel/)
@@ -369,7 +369,20 @@ describe('connectSshGateway', () => {
     const ssh = fakeSsh(command => (command.includes('--probe') ? PROBE : attachReply({ state: 'ready', endpoint: ENDPOINT })), 'gw-2')
     const { deps: d, cancels } = deps(ssh)
     await expect(connectSshGateway(d)).rejects.toMatchObject({ kind: 'gateway-changed' })
-    expect(cancels).toEqual([[51000, 47001]])
+    expect(cancels).toEqual([[51000, 47001, '127.0.0.1']])
+  })
+
+  test('an IPv6 loopback gateway is forwarded to, and released from, the address it advertised', async () => {
+    const v6 = { ...ENDPOINT, api_origin: 'http://[::1]:47001' }
+    const ssh = fakeSsh(command => (command.includes('--probe') ? PROBE : attachReply({ state: 'ready', endpoint: v6 })))
+    const { deps: d, forwards, cancels } = deps(ssh)
+    const gateway = (await connectSshGateway(d))!
+
+    // ssh -L takes a bracketed IPv6 host; 127.0.0.1 would reach nothing on a `::1` listener.
+    expect(forwards).toEqual([[47001, '[::1]']])
+    expect(gateway.remoteHost).toBe('[::1]')
+    await gateway.detach()
+    expect(cancels).toEqual([[51000, 47001, '[::1]']])
   })
 })
 
@@ -500,14 +513,14 @@ describe('detach-only lifecycle', () => {
     }))!
 
     const unregisterGatewayTickets = registerRemoteGatewayTickets(gateway.baseUrl, gateway.endpoint, gateway.tickets)
-    const state = { ssh, gateway, unregisterGatewayTickets, localPort: 51000, remotePort: 47001, ownershipId: 'o1' }
+    const state = { ssh, gateway, unregisterGatewayTickets, localPort: 51000, remotePort: 47001, remoteHost: gateway.remoteHost, ownershipId: 'o1' }
     const execsBefore = ssh.execs.length
 
     // main.ts teardownSshConnection: the gateway branch's cleanupRemote.
     await teardownSshState(state, { cleanupRemote: () => releaseSshGatewayState(state) })
 
     expect(ssh.execs).toHaveLength(execsBefore)
-    expect(ssh.cancelForward).toHaveBeenCalledWith(51000, 47001)
+    expect(ssh.cancelForward).toHaveBeenCalledWith(51000, 47001, '127.0.0.1')
     expect(ssh.close).toHaveBeenCalledTimes(1)
     // The descriptor's minter is gone: a request on it reads as a gone owner (redial attaches again).
     await expect(nativeGatewayHttpHeaders({ baseUrl: gateway.baseUrl, gatewayEndpoint: gateway.endpoint }, `${gateway.baseUrl}/api/config`)).rejects.toThrow('Gateway ticket channel is closed')

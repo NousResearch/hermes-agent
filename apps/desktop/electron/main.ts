@@ -5668,6 +5668,8 @@ async function watchPreviewFile(owner, rawUrl) {
   const initialSnapshot = process.platform === 'darwin' ? await fileWatchSnapshot(filePath).catch(() => null) : undefined
   if (!owner || owner.isDestroyed()) { return { id, path: filePath } }
   let timer: ReturnType<typeof setTimeout> | null = null
+  // Proactive teardown: the watch must not outlive the window that asked for
+  // it by whole quit-cycles waiting on a change event that never comes.
   const offOwnerDestroyed = onPreviewWatchOwnerDestroyed(owner, () => stopPreviewFileWatch(id))
 
   const emit = () => {
@@ -5769,6 +5771,8 @@ async function watchDirectory(owner, rawDir) {
   const initialSnapshot = process.platform === 'darwin' ? await dirWatchSnapshot(watchDir).catch(() => null) : undefined
   if (!owner || owner.isDestroyed()) { return { id, path: watchDir } }
   let timer: ReturnType<typeof setTimeout> | null = null
+  // Same proactive teardown as a file watch: a closed window's directory
+  // watch must not keep polling the disk-plugin door until quit.
   const offOwnerDestroyed = onPreviewWatchOwnerDestroyed(owner, () => stopPreviewFileWatch(id))
 
   const emit = () => {

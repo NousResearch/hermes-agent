@@ -181,3 +181,92 @@ def test_a_plain_replay_row_does_not_carry_a_tool_call_uid_map_without_its_calls
     replayed, _ = _build_gateway_agent_history(history)
     assert replayed[1]["message_uid"] == "2" * 32
     assert "_tool_call_uids" not in replayed[1] and "_tool_call_uid" not in replayed[1]
+
+
+class TestReplayEntryNoticeRows:
+    """Notice user rows (``hidden``, ``internal_notification``, ``process_complete``,
+    ``async_delegation_complete``) must keep ``display_kind`` and ``display_metadata`` across
+    gateway replay so in-place compaction preserves them (#162701)."""
+
+    def test_notice_kinds_keep_display_kind_and_metadata(self):
+        from session_rules.turns import NOTICE_DISPLAY_KINDS
+
+        for kind in sorted(NOTICE_DISPLAY_KINDS):
+            meta = {"source": "cron", "job_id": f"job-{kind}"}
+            msg = {
+                "role": "user",
+                "content": f"notice {kind}",
+                "display_kind": kind,
+                "display_metadata": meta,
+            }
+            entry = _build_replay_entry("user", msg["content"], msg)
+            assert entry["display_kind"] == kind
+            assert entry["display_metadata"] == meta
+            assert entry["display_metadata"] is not meta
+
+    def test_notice_metadata_merges_under_replay_stamp(self):
+        from agent.message_metadata import INFLIGHT_TASK_RESTATEMENT, TYPED_ASK
+
+        msg = {
+            "role": "user",
+            "content": "restatement",
+            "display_kind": "hidden",
+            "display_metadata": {
+                INFLIGHT_TASK_RESTATEMENT: False,
+                "custom": "kept",
+            },
+        }
+        entry = _build_replay_entry("user", "restatement", msg)
+        assert entry["display_kind"] == "hidden"
+        assert entry["display_metadata"]["custom"] == "kept"
+        assert entry["display_metadata"][INFLIGHT_TASK_RESTATEMENT] is False
+
+        # When replay_metadata_fields emits a stamp (e.g. restatement True + typed ask), it wins.
+        stamped_msg = {
+            "role": "user",
+            "content": "restatement",
+            "display_kind": "hidden",
+            "display_metadata": {
+                INFLIGHT_TASK_RESTATEMENT: True,
+                TYPED_ASK: "ask",
+                "source": "wake",
+            },
+        }
+        stamped_entry = _build_replay_entry("user", "restatement", stamped_msg)
+        assert stamped_entry["display_metadata"] == {
+            INFLIGHT_TASK_RESTATEMENT: True,
+            TYPED_ASK: "ask",
+            "source": "wake",
+        }
+
+    def test_gateway_history_preserves_consecutive_notice_rows_distinctly(self):
+        from gateway.run import _build_gateway_agent_history
+
+        history = [
+            {"role": "assistant", "content": "hi"},
+            {
+                "role": "user",
+                "content": "cron A",
+                "display_kind": "internal_notification",
+                "display_metadata": {"job": "a"},
+            },
+            {
+                "role": "user",
+                "content": "cron B",
+                "display_kind": "internal_notification",
+                "display_metadata": {"job": "b"},
+            },
+            {
+                "role": "user",
+                "content": "wake",
+                "display_kind": "hidden",
+                "display_metadata": {"wake": True},
+            },
+        ]
+        replayed, _ = _build_gateway_agent_history(history)
+        assert [(m["role"], m["content"], m.get("display_kind"), m.get("display_metadata")) for m in replayed] == [
+            ("assistant", "hi", None, None),
+            ("user", "cron A", "internal_notification", {"job": "a"}),
+            ("user", "cron B", "internal_notification", {"job": "b"}),
+            ("user", "wake", "hidden", {"wake": True}),
+        ]

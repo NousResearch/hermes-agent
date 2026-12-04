@@ -17,6 +17,26 @@ def committed_row_id(message: Any) -> int | None:
     return row_id if message.get(_DB_PERSISTED_MARKER) and type(row_id) is int and row_id > 0 else None
 
 
+def _same_stored_body(stored: Any, raw: Any) -> bool:
+    """Whether the stored final row and the delivered reply are the same body.
+
+    Byte equality is the normal case. The storage-boundary scrub may mask a value in the
+    stored copy while the delivered copy keeps the original text, so a masked value must
+    still identify the same row: compare the stored text against the scrubbed delivered
+    text too. A body that differs for any other reason stays unequal.
+    """
+    if not isinstance(stored, str) or not isinstance(raw, str):
+        return stored == raw
+    if stored == raw:
+        return True
+    try:
+        from agent.redact import redact_sensitive_text
+
+        return stored == redact_sensitive_text(raw)
+    except Exception:
+        return False
+
+
 def persisted_turn_receipt(
     messages: Any, start: Any, history: list, raw: Any, status: str, *,
     compression_unchanged: bool, prefix_row_matches: Callable[[Any, Any], bool],
@@ -53,7 +73,8 @@ def persisted_turn_receipt(
     last = tail[-1]
     # Equality only verifies the structurally selected final row's body: it never selects an identity.
     if (status == "complete" and last.get("role") == "assistant" and not last.get("tool_calls")
-            and last.get("content") == raw and (final_id := committed_row_id(last)) is not None):
+            and _same_stored_body(last.get("content"), raw)
+            and (final_id := committed_row_id(last)) is not None):
         receipt["final_assistant_row_id"] = final_id
     prefix_unchanged = start == len(history) and all(
         prefix_row_matches(before, after) for before, after in zip(history, messages[:start]))

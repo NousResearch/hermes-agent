@@ -89,6 +89,49 @@ def test_steered_turn_receipt_names_every_user_row_in_order(tmp_path):
     assert 'user_row_ids' not in _persisted_turn(agent, [], {'final_response': 'steered reply', 'messages': messages}, 0)
 
 
+def test_receipt_still_names_the_final_row_when_the_stored_body_was_scrubbed(tmp_path):
+    """A masked value in the stored row must not cost the turn its final-row id.
+
+    The storage-boundary scrub may mask a value in the stored copy of the reply while the
+    delivered copy keeps the original text. A strict byte comparison then dropped the
+    final-row id, and the client could not fold its streamed bubble into the stored row —
+    the reply was painted twice. The receipt must still name the row.
+    """
+    from gateway.run_turn_runner import _persisted_turn
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'test')
+    agent = _flushing_agent(db, 's')
+    delivered = 'the key is ' + 'sk-' + 'abcdef123456' + ', that is all'
+    stored = 'the key is ***, that is all'
+    messages = [{'role': 'user', 'content': 'b'},
+                {'role': 'assistant', 'content': stored}]
+    agent._persist_user_message_idx = 0
+    agent._flush_messages_to_session_db(messages, [])
+    row_ids = [row['_row_id'] for row in conversation(db, 's', ConversationRequest(include_row_ids=True))]
+
+    receipt = _persisted_turn(agent, [], {'final_response': delivered, 'messages': messages}, 0)
+
+    assert receipt['final_assistant_row_id'] == row_ids[-1]
+    assert receipt['complete'] is True
+
+
+def test_receipt_rejects_a_genuinely_different_final_body(tmp_path):
+    """A different answer is not the stored row, masked or not: no final-row id."""
+    from gateway.run_turn_runner import _persisted_turn
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'test')
+    agent = _flushing_agent(db, 's')
+    messages = [{'role': 'user', 'content': 'b'},
+                {'role': 'assistant', 'content': 'a completely different answer'}]
+    agent._persist_user_message_idx = 0
+    agent._flush_messages_to_session_db(messages, [])
+
+    receipt = _persisted_turn(agent, [], {'final_response': 'another answer entirely', 'messages': messages}, 0)
+
+    assert 'final_assistant_row_id' not in receipt
+    assert receipt['complete'] is False
+
+
 @pytest.mark.asyncio
 async def test_authority_completion_publishes_the_turn_receipt(tmp_path, monkeypatch):
     from gateway import session_finite

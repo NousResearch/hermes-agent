@@ -227,7 +227,32 @@ _PREFIX_PATTERNS = [
 # ``token=``, ``KEYBOARD=``, ``PASSAGE=``) do not match — those are handled by the config/form/URL paths,
 # and a bare ``password=…`` in a form body must not be swallowed greedily by ``\S+``. See #77484.
 _SECRET_ENV_NAMES = r"(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PW|CREDENTIAL|AUTH)"
-_ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)(\S+)\2")
+# The ENV value stops at the NEXT ASSIGNMENT, not at whitespace.
+#
+# ``\S+`` ran to the next space, so a value inside inline code swallowed the closing
+# backtick AND every assignment that followed it: ``MAX_OUTPUT_TOKENS=1024`、`SDK_TIMEOUT=20s`、``
+# matched one key and masked all three as one opaque value. That is a false positive twice
+# over (``MAX_OUTPUT_TOKENS`` is a token BUDGET, not a credential) and it silently rewrote
+# the STORED copy of an assistant reply while the delivered copy kept the original text.
+# The two copies then differ, the turn's persisted-turn receipt loses its final-row id, and
+# the client cannot fold the streamed bubble into the stored row — the reply is shown twice.
+#
+# The boundary is the next assignment, not a character class. A credential may contain any
+# character a password may contain — quotes (' and "), backticks, semicolons — and cutting
+# the value at one of them leaves its tail in the clear.
+#
+# An assignment starts at an '=' that follows identifier characters, so the value keeps an
+# '=' only when the character before it is NOT an identifier character: ``abc=def`` ends the
+# value at ``abc`` (the ``=def`` is the next assignment), while ``a==b`` and ``{"a":1}``
+# keep their '=' because the preceding character is not an identifier character.
+#
+# The lookbehind is one character wide, so this costs one check per '=' rather than one
+# per character — an earlier per-character lookahead was ~40x slower on a long opaque blob,
+# and this module is on the hot path of every stored assistant row.
+_ENV_VALUE = r"(?:[^\s=、，。；：）】」『]|(?<![A-Za-z0-9_])=)+"
+_ENV_ASSIGN_RE = re.compile(
+    rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)({_ENV_VALUE})\2"
+)
 # Command-line credentials. ``--password=…``, ``--token …`` and ``docker login -p …`` reach
 # the approval card and the chat egress verbatim because the ENV passes only look at
 # ``NAME=value`` (issue #143982). The flag name is kept so the reader still knows what was

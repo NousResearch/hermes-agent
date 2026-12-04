@@ -2000,3 +2000,84 @@ class TestPasswordOnlyConnStrings:
             t0 = time.perf_counter()
             redact_sensitive_text(text, force=True)
             assert time.perf_counter() - t0 < 0.5, unit
+
+
+class TestEnvAssignmentValueBoundary:
+    """An ENV value must not run past the token it names.
+
+    ``_ENV_ASSIGN_RE`` read its value with ``\\S+``, which ran to the next whitespace.
+    A value inside inline code therefore swallowed the closing backtick AND every
+    assignment after it: in ``MAX_OUTPUT_TOKENS=1024`、`SDK_TIMEOUT=20s`、`` the one
+    key ``MAX_OUTPUT_TOKENS`` (a token BUDGET, not a credential) masked all three
+    assignments as one opaque value.
+
+    That is what made a reply render twice: the storage boundary rewrote the stored
+    copy of the assistant reply while the delivered copy kept the original text, so
+    the two copies differed, the turn's persisted-turn receipt lost its final-row id,
+    and the client could not fold the streamed bubble into the stored row.
+    """
+
+    def test_inline_code_assignments_are_not_rewritten(self):
+        text = "试 `MAX_OUTPUT_TOKENS=1024`、`SDK_TIMEOUT=20s`、`WAIT_SECONDS=22s` 就行"
+        assert redact_sensitive_text(text) == text
+
+    def test_a_real_credential_between_inline_code_still_masked(self):
+        text = "`MAX_OUTPUT_TOKENS=1024` `API_KEY=sk-abcdef123456` `TIMEOUT=20s`"
+        result = redact_sensitive_text(text)
+        assert "sk-abcdef123456" not in result
+        assert "MAX_OUTPUT_TOKENS=1024" in result
+        assert "TIMEOUT=20s" in result
+
+    @pytest.mark.parametrize("text", [
+        "export API_KEY=sk-abc123DEF456ghi789jkl",
+        "DB_PASSWORD=Sup3rS3cret!",
+        "GITHUB_TOKEN=ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+        "api_key=supersecretvalue123",
+        'API_KEY="quotedsecret"',
+    ])
+    def test_credentials_are_still_masked(self, text):
+        result = redact_sensitive_text(text)
+        assert result != text
+        assert "***" in result
+
+    @pytest.mark.parametrize("value", [
+        "p@ss'w0rd!",
+        'it`s-s3cr3t!',
+        'abc"def',
+        "a'b\"c`d",
+    ])
+    def test_a_credential_containing_a_quote_is_masked_whole(self, value):
+        # A quote character inside a credential is legal, so the value must not be cut
+        # there: cutting it leaves the tail in the clear. The quoted form is bounded by
+        # its matching closing quote, the unquoted form by whitespace / CJK punctuation.
+        text = f"DB_PASSWORD={value}"
+        result = redact_sensitive_text(text)
+        assert result == "DB_PASSWORD=***"
+
+    @pytest.mark.parametrize("value", [
+        "p@ss'w0rd!",
+        'it`s-s3cr3t!',
+        'abc"def',
+    ])
+    def test_a_credential_containing_a_quote_is_masked_beside_a_url(self, value):
+        # The lowercase ENV pass is skipped when the text holds "://" (URL query params
+        # are passed through on purpose), so the uppercase pass must mask the credential
+        # on its own. A value cut at the quote character leaked its tail here.
+        text = f"DB_PASSWORD={value} see https://api.example.com/docs"
+        result = redact_sensitive_text(text)
+        assert result == f"DB_PASSWORD=*** see https://api.example.com/docs"
+
+    @pytest.mark.parametrize("value", [
+        "p@ss'w0rd!",
+        'it`s-s3cr3t!',
+    ])
+    def test_a_quoted_credential_containing_a_quote_is_masked_whole(self, value):
+        text = f'DB_PASSWORD="{value}"'
+        result = redact_sensitive_text(text)
+        assert result == 'DB_PASSWORD="***"'
+
+    def test_a_quoted_value_with_spaces_keeps_the_base_behaviour(self):
+        # Not a regression of this fix: the base revision also cut a quoted value at its
+        # first space ("DB_PASSWORD=*** w0rd'"). Recorded here so a future change to the
+        # value boundary is visible if it moves this line.
+        assert redact_sensitive_text("DB_PASSWORD='p@ss w0rd'") == "DB_PASSWORD=*** w0rd'"

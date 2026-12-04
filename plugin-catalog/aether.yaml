@@ -1,7 +1,7 @@
 name: aether
 title: Aether
 repo: https://github.com/abundantbeing/aether
-sha: a60335e547fb861a5c5a0710362d50b877bcb96f
+sha: afce481adaf47148c089d8dd24c82539a5b83c62
 version: "0.2.0"
 description: "Living themes for Hermes Desktop, in both its classic look and the redesign: ask Hermes for any look and it paints a full palette plus an animated WebGL scene behind your chats, with the sidebar on glass over it, or pick one of eighteen scenes, put any of ten finishes on it, recolour it in an editor that keeps text readable, let the scene react to the pointer, and switch to or recolour the theme plugins you already have from other creators. Disclosure — no network calls of its own, no telemetry, no credentials or API keys; themes Hermes makes are stored in the profile's plugin-data; picking Inter, IBM Plex Sans, Space Grotesk or Courier Prime as a theme font loads it from Google Fonts through Hermes Desktop's own theme typography; with pointer reaction on, the Desktop half listens to pointer movement and clicks inside the Hermes window, records nothing and sends nothing; to credit other creators' themes, the agent half reads the installed plugins' plugin.yaml, Desktop script and one picture from their own folders, read only and local only."
 maintainer: abundantbeing

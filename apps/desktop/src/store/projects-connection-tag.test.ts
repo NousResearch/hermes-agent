@@ -9,7 +9,13 @@ import { $sessions } from '@/store/session'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { deferred } from '@/test/deferred'
 
-import { $projectTree, fetchProjectSessions, refreshProjectTree } from './projects'
+import {
+  $projectTree,
+  fetchProjectSessions,
+  getProjectTreeConnectionId,
+  refreshProjectTree,
+  resetProjectsForGatewaySwitch
+} from './projects'
 
 vi.mock('@/store/gateway', () => ({
   $gateway: atom(null),
@@ -105,6 +111,21 @@ describe('project session connection provenance', () => {
       await refreshProjectTree()
       expect($projectTree.get()).toBe(before)
     }
+  })
+
+  it('forgets which backend produced the cached tree when the gateway switches', async () => {
+    const project = treeProject()
+    connect(vi.fn().mockResolvedValue({ projects: [project], project, scoped_session_ids: [] }))
+    selectConnection('home')
+
+    await refreshProjectTree()
+    expect(getProjectTreeConnectionId()).toBe('home')
+    expect($projectTree.get()).toHaveLength(1)
+
+    resetProjectsForGatewaySwitch()
+
+    expect(getProjectTreeConnectionId()).toBeNull()
+    expect($projectTree.get()).toEqual([])
   })
 
   it.each(['overview', 'hydrated', 'all-profiles'])(

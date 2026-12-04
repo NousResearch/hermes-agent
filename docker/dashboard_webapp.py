@@ -74,19 +74,22 @@ def _config_references_resolved(home: Path):
     (and the old dashboard) loads those files before it reads ``config.yaml``, over the container's
     environment, so a reference set only there resolves as it will for the gateway. Nothing else of the
     ``.env`` is taken, and no launch-only key (the gateway's loader ignores those in ``.env``).
-    Read-only (``env_loader.resolve_home_dotenv``): nothing is written or printed, the environment is
+    Read-only (``env_loader._bootstrap_env``): nothing is written or printed, the environment is
     put back, and external secret sources are not asked (``secret_source_blocker`` stops the plan for
     those)."""
     from hermes_cli.config import _env_ref_snapshot, read_user_config_raw
-    from hermes_cli.env_loader import resolve_home_dotenv
+    from hermes_cli.env_loader import _bootstrap_env
     from hermes_constants import is_launch_only_env_key
     from ruamel.yaml.error import YAMLError
     try:
         referenced = set(_env_ref_snapshot(read_user_config_raw(home / "config.yaml") or {}))
     except (OSError, ValueError, YAMLError):
         referenced = set()  # the plan reports an unreadable config.yaml itself
-    loaded = {name: value for name, value in (resolve_home_dotenv(home) if referenced else {}).items()
-              if name in referenced and not is_launch_only_env_key(name)}
+    # _bootstrap_env reads the files as the loader will see them (a UTF-16 `.env` included) and
+    # rewrites none of them.
+    after = _bootstrap_env(home) if referenced else {}
+    loaded = {name: after[name] for name in referenced
+              if name in after and after[name] != os.environ.get(name) and not is_launch_only_env_key(name)}
     before = {name: os.environ.get(name) for name in loaded}
     os.environ.update(loaded)
     try:

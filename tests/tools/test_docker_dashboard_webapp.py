@@ -115,6 +115,26 @@ def test_launch_settings_come_from_the_container_environment_not_the_dotenv(help
     assert '  host: "0.0.0.0"\n  port: 9119\n' in overlay.read_text()
 
 
+def test_the_plan_only_reads_the_homes_dotenv(helper, home, tmp_path, monkeypatch, capsys):
+    """Through `main`, as container start runs it: a UTF-16 `.env` (Notepad "Unicode"), which the
+    gateway's loader rewrites in place, still resolves config.yaml's reference and is left byte for byte;
+    its HERMES_DASHBOARD_PORT and HERMES_MANAGED_DIR move nothing."""
+    overlay = tmp_path / "etc-hermes" / "config.yaml"
+    overlay.parent.mkdir()
+    _container_env(monkeypatch, home, overlay)
+    (home / "config.yaml").write_text("dashboard:\n  public_url: ${DASHBOARD_URL}\n")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "config.yaml").write_text("webapp:\n  enabled: true\n  port: 9300\n")
+    (home / ".env").write_bytes(("DASHBOARD_URL=https://dash.example.com\nHERMES_DASHBOARD_PORT=9200\n"
+                                 f"HERMES_MANAGED_DIR={elsewhere}\n").encode("utf-16"))
+    before = (home / ".env").read_bytes()
+    assert helper.main(["plan", str(overlay)]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert (got["serve"], got.get("public_url"), got.get("port")) == ("webapp", "https://dash.example.com", 9119), got
+    assert (home / ".env").read_bytes() == before
+
+
 def test_a_managed_directory_named_in_the_dotenv_does_not_change_the_plan(helper, home, tmp_path, monkeypatch):
     """HERMES_MANAGED_DIR is a launch-only key: the gateway ignores it in `.env`, so must the plan."""
     import os

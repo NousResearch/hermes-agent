@@ -1,0 +1,218 @@
+"""Real CLI, picker, tools-config, and web-server MCP journeys against temp HERMES_HOME and FakeMCPServer."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+import pytest
+
+from hermes_cli.mcp_config import (
+    cmd_mcp_add,
+    cmd_mcp_disable,
+    cmd_mcp_enable,
+    cmd_mcp_get,
+    cmd_mcp_list,
+    cmd_mcp_logout,
+    cmd_mcp_remove,
+    cmd_mcp_test,
+    probe_failure_class,
+    redact_mcp_header_display,
+    redact_mcp_probe_text,
+)
+from hermes_cli.mcp_picker import (
+    PickerTool,
+    build_server_radio_rows,
+    execute_server_action,
+    format_padded_column,
+    load_picker_servers,
+    load_server_tools,
+    persist_tool_selection,
+    sanitize_display_text,
+    server_actions,
+)
+from hermes_cli.tools_config_mcp import (
+    _apply_mcp_change,
+    _apply_mcp_checklist,
+    _mcp_preselected,
+    tools_disable_enable_command,
+)
+from hermes_cli.web_models import MCPServerCreate
+from hermes_cli.web_server_mcp import _mcp_server_summary, _redact_mcp_env, normalize_mcp_server_create
+from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+from tools.mcp.manager import discover_mcp_tools
+
+
+@pytest.fixture(autouse=True)
+def _clean_mcp():
+    with reset_mcp_state():
+        yield
+
+
+def _ns(**kw) -> argparse.Namespace:
+    defaults = {
+        "name": "",
+        "url": None,
+        "command": None,
+        "args": [],
+        "env": [],
+        "header": [],
+        "timeout": None,
+        "auth": None,
+        "oauth": False,
+        "oauth_client_id": None,
+        "oauth_scope": None,
+        "trust": None,
+        "disabled": False,
+        "json": True,
+        "as_json": True,
+        "force": True,
+        "yes": True,
+        "no_probe": True,
+        "probe": False,
+        "target": [],
+        "all": False,
+    }
+    defaults.update(kw)
+    return argparse.Namespace(**defaults)
+
+
+def test_cli_add_list_get_disable_enable_test_remove_preserves_yaml_comments(
+    hermes_home, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermes_home.config_path.write_text("# user comment must survive\nmodel:\n  default: test\n", encoding="utf-8")
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+
+    with RunningFakeHttpMcpServer() as srv:
+        cmd_mcp_add(_ns(name="demo", url=srv.url, auth="none", json=True))
+        capsys.readouterr()
+
+        raw_yaml = hermes_home.config_path.read_text(encoding="utf-8")
+        assert "# user comment must survive" in raw_yaml
+        assert srv.url in raw_yaml
+
+        cmd_mcp_list(_ns(as_json=True))
+        listed = json.loads(capsys.readouterr().out)
+        assert any(row["name"] == "demo" for row in listed)
+
+        cmd_mcp_list(_ns(as_json=False))
+        human_list = capsys.readouterr().out
+        assert "demo" in human_list
+
+        cmd_mcp_get(_ns(name="demo", as_json=True))
+        got = json.loads(capsys.readouterr().out)
+        assert got["name"] == "demo"
+
+        cmd_mcp_get(_ns(name="missing_srv", as_json=True))
+        capsys.readouterr()
+
+        cmd_mcp_test(_ns(name="demo", as_json=True))
+        probed = capsys.readouterr().out
+        assert "read_item" in probed or "Connected" in probed or "ok" in probed.lower()
+
+        cmd_mcp_disable(_ns(name="demo", as_json=True))
+        capsys.readouterr()
+        assert load_picker_servers()[0].enabled is False
+
+        cmd_mcp_enable(_ns(name="demo", as_json=True))
+        capsys.readouterr()
+        assert load_picker_servers()[0].enabled is True
+
+        cmd_mcp_logout(_ns(name="demo", as_json=True))
+        capsys.readouterr()
+
+        cmd_mcp_remove(_ns(name="demo", as_json=True, yes=True))
+        capsys.readouterr()
+        assert "# user comment must survive" in hermes_home.config_path.read_text(encoding="utf-8")
+        assert load_picker_servers() == ()
+
+        cmd_mcp_remove(_ns(name="nonexistent", as_json=True, yes=True))
+        capsys.readouterr()
+
+
+def test_cli_add_stdio_command_error_paths_and_redaction(
+    hermes_home, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+    cmd_mcp_add(
+        _ns(
+            name="local_cli",
+            command=sys.executable,
+            args=["-m", "tests.tools.mcp.fixtures.fake_mcp_server"],
+            env=["API_TOKEN=super-secret-value"],
+            json=True,
+        )
+    )
+    capsys.readouterr()
+    cmd_mcp_get(_ns(name="local_cli", as_json=True))
+    out = capsys.readouterr().out
+    assert "local_cli" in out
+    assert "super-secret-value" not in out
+
+    cmd_mcp_add(_ns(name="empty_srv"))
+    capsys.readouterr()
+
+    redacted = redact_mcp_probe_text("Bearer tok-abc-999 api_key=secret-key-xyz")
+    assert "tok-abc-999" not in redacted
+    assert "secret-key-xyz" not in redacted
+    assert redact_mcp_header_display("Authorization", "Bearer top-secret") == "***"
+    assert isinstance(probe_failure_class(TimeoutError("timed out")), str)
+
+
+def test_picker_tools_config_and_web_server_mcp_journeys(hermes_home) -> None:
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({
+            "mcp_servers": {
+                "pick": {"url": srv.url, "trust": "full", "tools": {"include": ["read_item", "write_item"]}}
+            }
+        })
+        discover_mcp_tools()
+
+        servers = load_picker_servers()
+        assert len(servers) == 1
+        assert "disable" in [a[0] for a in server_actions(servers[0])]
+        rows, _descs = build_server_radio_rows(servers)
+        assert len(rows) == 1
+        loaded_tools, load_err = load_server_tools("pick")
+        assert load_err is None
+        assert any(t.name == "read_item" for t in loaded_tools)
+
+        reloaded: list[str] = []
+        execute_server_action("pick", "disable", on_reload=lambda: reloaded.append("disable"))
+        assert load_picker_servers()[0].enabled is False
+        execute_server_action("pick", "enable", on_reload=lambda: reloaded.append("enable"))
+        assert load_picker_servers()[0].enabled is True
+        execute_server_action("pick", "reconnect", on_reload=lambda: reloaded.append("reconnect"))
+        assert reloaded == ["disable", "enable", "reconnect"]
+
+        picker_tools = [
+            PickerTool(name="read_item", display_name="read_item", description="read", enabled=True),
+            PickerTool(name="write_item", display_name="write_item", description="write", enabled=True),
+        ]
+        persist_tool_selection("pick", picker_tools, {0})
+        assert 0 in _mcp_preselected(["read_item", "write_item"], {"read_item"}, set(), lambda n, s: n in s)
+
+        tools_cfg = {"include": ["read_*", "write_item"]}
+        _apply_mcp_checklist(
+            "pick", tools_cfg, ["read_item", "write_item"], {0}, {"read_*", "write_item"}, set(),
+            lambda n, s: any(n.startswith(p.rstrip("*")) for p in s),
+        )
+        assert "include" in tools_cfg or "exclude" in tools_cfg
+
+        cfg_doc = {"mcp_servers": {"pick": {"url": srv.url}}}
+        _apply_mcp_change(cfg_doc, ["pick:read_item"], "disable")
+        assert "read_item" in cfg_doc["mcp_servers"]["pick"]["tools"]["exclude"]
+        _apply_mcp_change(cfg_doc, ["pick:read_item"], "enable")
+        assert "read_item" not in cfg_doc["mcp_servers"]["pick"].get("tools", {}).get("exclude", [])
+
+        assert "\x1b" not in sanitize_display_text("\x1b[31mred\x1b[0m\u202ebidi")
+        assert len(format_padded_column("demo", 10)) == 10
+
+        name, cfg, bearer = normalize_mcp_server_create(
+            MCPServerCreate(name="web1", url=srv.url, auth="header", bearer_token="secret-tok")
+        )
+        assert name == "web1" and bearer == "secret-tok"
+        summary = _mcp_server_summary(name, cfg)
+        assert "secret-tok" not in json.dumps(summary)
+        assert _redact_mcp_env({"API_KEY": "hidden", "MODE": "prod"})["API_KEY"] != "hidden"

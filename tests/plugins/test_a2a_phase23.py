@@ -545,7 +545,14 @@ class TestTaskStore:
         assert result == [(protocol.STATE_COMPLETED, "reply")]
         assert adapter.tasks.get("t-live")["state"] == protocol.STATE_COMPLETED
 
-    def test_stream_disconnect_releases_active_request(self, monkeypatch):
+    def test_stream_disconnect_hands_the_task_to_the_watcher(self, monkeypatch):
+        """A stream client hanging up no longer fails the accepted task.
+
+        The turn is already running on the agent side, so the task keeps its ``working``
+        state and a background watcher settles it when the turn result arrives — the same
+        contract ``tests/plugins/test_a2a_task_lifecycle.py`` asserts through the real
+        handler.
+        """
         adapter, _base = _make_live_adapter(monkeypatch)
         rec = adapter.tasks.create("t-live", "c1", "peer")
         adapter.tasks.set_state("t-live", protocol.STATE_WORKING)
@@ -574,11 +581,16 @@ class TestTaskStore:
 
         adapter._rpc_message_stream(Handler(), 1, {}, "peer")
 
-        stored = adapter.tasks.get("t-live")
-        assert stored["state"] == protocol.STATE_FAILED
-        assert stored["reply"] == "[client disconnected]"
-        assert "t-live" not in adapter._pending
-        assert "t-live" not in adapter._active_tasks
+        # The hand-off keeps the task working and its pending entry registered.
+        from tests.waiting import wait_until
+        assert adapter.tasks.get("t-live")["state"] == protocol.STATE_WORKING
+        assert "t-live" in adapter._pending
+
+        # The eventual turn result settles it through the watcher.
+        adapter._resolve_task("t-live", protocol.STATE_COMPLETED, "late answer")
+        wait_until(lambda: (adapter.tasks.get("t-live") or {}).get("state") == protocol.STATE_COMPLETED, timeout=2.0)
+        assert adapter.tasks.get("t-live")["reply"] == "late answer"
+        wait_until(lambda: "t-live" not in adapter._pending, timeout=2.0)
 
     def test_list_newest_first_with_filters(self):
         store = protocol.TaskStore()

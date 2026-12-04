@@ -40,10 +40,6 @@ logger = logging.getLogger(__name__)
 
 #: ``gateway.<key>`` on the default profile: false keeps ``hermes update`` from moving a backend by itself.
 OPT_OUT_KEY = "auto_old_backend_migration"
-#: Whether ``hermes update`` moves a backend whose address, once the gateway serves it, opens only through
-#: ``hermes webapp``'s one-use link (a loopback bind with no sign-in, e.g. a default ``hermes dashboard`` on
-#: 127.0.0.1). True: move it and print that the browser opens it via ``hermes webapp``; False leaves it running.
-MOVE_LAUNCH_LINK_ONLY = True
 #: Wall-clock budget for the whole step, all profiles together. Callers that wait on ``hermes update`` with no
 #: person at a terminal: the gateway's ``/update`` watcher gives the whole update 1800 s; Desktop's updater
 #: scripts, the bootstrap installer and the dashboard's Update button wait with no limit while a person watches
@@ -288,11 +284,6 @@ def plan_refusal(data: dict, home: Path) -> Optional[tuple[str, Optional[str]]]:
                 + f". The steps: {_hermes(home)} gateway migrate --backends --apply --dry-run"), None
     if not data.get("expect_token") or not plan.get("old_backend"):
         return "the plan names no backend to move", None
-    if launch_link_only(plan) and not MOVE_LAUNCH_LINK_ONLY:
-        return (f"{plan.get('old_address') or 'its address'} asks for no sign-in, so after a move it would open "
-                f"only through `{_hermes(home)} webapp` (a one-use link): bookmarks of it and clients that use its "
-                f"page token would stop working. `hermes update` leaves such a backend for you to move"),\
-            apply_command(home)
     return None
 
 
@@ -400,6 +391,7 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
             return None
         return _not_moved(home, notice, *refusal)
     plan = data.get("plan") or {}
+    link_only = launch_link_only(plan)  # read before anything changes
     print(f"\n{notice}")
     print(f"→ Moving it to the gateway now (gateway.{OPT_OUT_KEY}: false on the default profile keeps "
           f"`hermes update` from doing this)...")
@@ -414,7 +406,7 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
     status = _follow(home, budget, since)
     state = (status or {}).get("state")
     if status is not None and state == "done":
-        return _moved(home, status, launch_link_only(plan))
+        return _moved(home, status, link_only)
     if state == "running":
         print(f"  … The move is still running in the background (log: {started.get('log')}); the update stopped "
               f"waiting. Check it with: {status_command(home)}")

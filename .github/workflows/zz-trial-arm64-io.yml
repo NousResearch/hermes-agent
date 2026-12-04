@@ -1,8 +1,8 @@
 name: TRIAL arm64 IO (do not merge)
 
-# Throwaway experiment, round 3: every powershell.exe that runs a cmdlet costs ~41 s in the
-# test-environment job, even after the warm-up step, while an earlier tools-only job saw
-# 1.1 s after the same warm-up. Find which part of the environment defeats the cache.
+# Throwaway experiment, round 4: tests-os.yml warms PowerShell's module analysis cache AFTER
+# setup-pm. In that order a later powershell.exe still took ~41 s per cmdlet launch; with the
+# warm-up before setup-pm, 1.1 s. Reproduce the CI order and probe, then warm again.
 on:
   push:
     branches: ['ci-trial/arm64-io']
@@ -23,31 +23,13 @@ jobs:
         run: |
           cat > "$RUNNER_TEMP/probe.ps1" <<'PS1'
           $start = (Get-Process -Id $PID).StartTime
-          $before = ((Get-Date) - $start).TotalSeconds
           $cache = $env:PSModuleAnalysisCachePath
+          $item0 = Get-Item $cache
           Get-ChildItem . | Out-Null
           $after = ((Get-Date) - $start).TotalSeconds
-          $item = if ($cache -and (Test-Path $cache)) { Get-Item $cache } else { $null }
-          "{0,-28} total {1,5:N1}s (startup {2:N1}s)  cachePath='{3}' size={4} written={5:HH:mm:ss}  PSModulePath entries={6}" -f $env:PROBE_LABEL, $after, $before, $cache, $item.Length, $item.LastWriteTime, ($env:PSModulePath -split ';').Count
+          "{0,-26} {1,5:N1}s  cache size={2} written={3:HH:mm:ss.fff}" -f $env:PROBE_LABEL, $after, $item0.Length, $item0.LastWriteTime
           PS1
           echo "PROBE=$(cygpath -w "$RUNNER_TEMP/probe.ps1")" >> "$GITHUB_ENV"
-
-      - name: Before setup-pm, cold
-        shell: cmd
-        run: |
-          set PROBE_LABEL=cold-before-setup
-          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%PROBE%"
-
-      - name: Warm PowerShell's module analysis cache (before setup-pm)
-        timeout-minutes: 3
-        shell: cmd
-        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
-
-      - name: After warm, before setup-pm
-        shell: cmd
-        run: |
-          set PROBE_LABEL=warm-before-setup
-          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%PROBE%"
 
       - name: Set up locked Python and test dependencies
         uses: ./.github/actions/setup-pm
@@ -60,29 +42,23 @@ jobs:
           save-python-cache: 'false'
           save-node-cache: 'false'
 
-      - name: After setup-pm, variants
-        shell: bash
-        run: |
-          p() { PROBE_LABEL="$1" "${@:2}" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PROBE"; }
-          p bash-as-is env
-          p bash-no-venv-vars env -u VIRTUAL_ENV -u PYTHONPATH -u HERMES_HOME -u HERMES_RUNTIME_DIR -u HERMES_PYTHON
-          p bash-system-path env PATH="/c/Windows/System32:/c/Windows:/c/Windows/System32/WindowsPowerShell/v1.0"
-          p bash-as-is-again env
-
-      - name: After setup-pm, cmd
-        shell: cmd
-        run: |
-          set PROBE_LABEL=cmd-as-is
-          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%PROBE%"
-
-      - name: Warm again after setup-pm
+      - name: Warm PowerShell's module analysis cache
         timeout-minutes: 3
         shell: cmd
         run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
 
-      - name: After the second warm-up
+      - name: Probe after the CI-order warm-up
         shell: bash
         run: |
-          p() { PROBE_LABEL="$1" "${@:2}" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PROBE"; }
-          p bash-after-rewarm env
-          p bash-after-rewarm-2 env
+          for i in 1 2 3; do PROBE_LABEL="ci-order #$i" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PROBE"; done
+          ls -la --time-style=full-iso /c/PSModuleAnalysisCachePath/ 2>&1 | head
+
+      - name: Warm again
+        timeout-minutes: 3
+        shell: cmd
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
+
+      - name: Probe after the second warm-up
+        shell: bash
+        run: |
+          for i in 1 2; do PROBE_LABEL="after-rewarm #$i" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PROBE"; done

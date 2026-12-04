@@ -34,7 +34,7 @@ from hermes_cli._subprocess_compat import (
     windows_hide_flags,
 )
 from hermes_cli._startup_fast import project_root_str
-from hermes_cli.gateway_windows_store import AliasUnavailable, logon_program
+from hermes_cli.gateway_windows_store import AliasUnavailable, logon_program, task_launcher_script
 
 logger = logging.getLogger(__name__)
 
@@ -720,7 +720,7 @@ def reconcile_autostart_launchers() -> tuple[list[str], list[str]]:
     legacy = _legacy_startup_entry_path()
     if legacy.exists():
         try:
-            entry = _install_startup_entry(_write_task_script())
+            entry = _install_startup_entry(task_launcher_script())
         except AliasUnavailable as exc:
             return [], [str(exc)]
         if legacy.exists():  # _install_startup_entry swallows the unlink failure; both would fire at logon
@@ -1571,7 +1571,7 @@ def reconcile_scheduled_task(task_name: str) -> bool:
         return False
     print(f"↻ Repairing outdated Scheduled Task registration ({'; '.join(drift)})")
     try:
-        script = _write_task_script()
+        script = task_launcher_script()
     except AliasUnavailable as exc:
         print(f"⚠ {exc}")
         return False

@@ -818,8 +818,8 @@ def _dir_file_count(path: str) -> int:
     """Count checkpoint candidates, pruning the default excludes.
 
     Returns at most 2 s or 3000 entries of retained walk time — whichever runs out
-    first. The answer caps at ``_MAX_FILES`` for safety, but callers treat any value
-    >``_MAX_FILES`` as \"too large for a snapshot\" and skip it.
+    first. When the walk budget is exhausted a sentinel value ``_MAX_FILES + 1`` is
+    returned so the caller's ``> _MAX_FILES`` guard correctly skips the snapshot.
     """
     count = 0
     deadline = time.monotonic() + _WALK_TIMEOUT_S
@@ -849,7 +849,7 @@ def _dir_file_count(path: str) -> int:
                 ):
                     retained_directories.append(name)
                 if count > _MAX_WALK_ENTRIES or time.monotonic() > deadline:
-                    return count + 1  # one past the guard so callers skip it
+                    return _MAX_FILES + 1  # one past the snapshot guard so callers skip it
             directory_names[:] = retained_directories
 
             for name in file_names:
@@ -857,7 +857,7 @@ def _dir_file_count(path: str) -> int:
                     continue
                 count += 1
                 if count > _MAX_WALK_ENTRIES or time.monotonic() > deadline:
-                    return count + 1
+                    return _MAX_FILES + 1
     except OSError:
         pass
     return count

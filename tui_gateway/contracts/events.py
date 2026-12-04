@@ -723,6 +723,8 @@ class MoaProgressPayload(Payload):
     label: str
     refs_done: int
     refs_total: int
+    state: Literal["completed", "waiting"] | None = None
+    elapsed_seconds: int | None = None
 
 
 class MoaPhasePayload(Payload):
@@ -734,7 +736,8 @@ class MoaPhasePayload(Payload):
 
 event("moa.reference", MoaReferencePayload, doc="One MoA reference model's output.")
 event("moa.aggregating", MoaAggregatingPayload, doc="The MoA aggregator started.")
-event("moa.progress", MoaProgressPayload, doc="MoA reference fan-out progress (n/total).")
+event("moa.progress", MoaProgressPayload,
+      doc="MoA reference fan-out completion progress and waiting heartbeats (n/total).")
 event("moa.phase", MoaPhasePayload, doc="MoA phase transition (currently only ``aggregator``).")
 
 

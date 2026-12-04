@@ -340,7 +340,9 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     row = authority_persistence(authority).sessions.get(ref.session_id)
     if row is None:
         return None
-    usage = tui_usage({**_stored_stats(row.as_session_row()), **compacted_context(authority.sessions.get(ref.session_id), agent)})
+    live = authority.sessions.get(ref.session_id)
+    usage = tui_usage({**_stored_stats(row.as_session_row()), **compacted_context(live, agent),
+                       "compression_count": carried_compression_count(live, agent)})
     # An agent built but not used yet restores the saved clock itself; with none, the store answers.
     warm_until = safe_warm_until(agent) if agent is not None else stored_warm_until(authority, ref)
     if warm_until is not None:

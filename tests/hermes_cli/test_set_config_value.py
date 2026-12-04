@@ -1260,3 +1260,119 @@ class TestAuxiliaryProviderSwitchClearsStaleRoute:
         set_config_value("auxiliary.vision.provider", "openai-codex")
         vision = yaml.safe_load(_read_config(_isolated_hermes_home))["auxiliary"]["vision"]
         assert vision["key_env"] == "CODEX_KEY"
+
+
+class TestUnsetPlatformToolsetEntries:
+    """`config unset` must be able to drop one entry from a toolset list, and must not leave an
+    empty list behind: ``[]`` means "no tools on this platform", not "use the defaults"."""
+
+    def _seed(self, home, toolset_list):
+        (home / "config.yaml").write_text(
+            yaml.safe_dump(
+                {"_config_version": 33, "platform_toolsets": {"cli": toolset_list}},
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+    def test_unset_removes_list_item_by_value(self, _isolated_hermes_home):
+        from hermes_cli.config import unset_config_value
+
+        self._seed(_isolated_hermes_home, ["browser", "messaging", "terminal"])
+
+        unset_config_value("platform_toolsets.cli.messaging")
+
+        saved = yaml.safe_load((_isolated_hermes_home / "config.yaml").read_text(encoding="utf-8"))
+        assert saved["platform_toolsets"]["cli"] == ["browser", "terminal"]
+
+    def test_unset_last_item_restores_default_resolution(self, _isolated_hermes_home):
+        from hermes_cli.config import unset_config_value
+
+        self._seed(_isolated_hermes_home, ["browser"])
+
+        unset_config_value("platform_toolsets.cli.browser")
+
+        saved = yaml.safe_load((_isolated_hermes_home / "config.yaml").read_text(encoding="utf-8"))
+        assert "platform_toolsets" not in saved
+
+    def test_unset_absent_item_still_reports_not_set(self, _isolated_hermes_home):
+        from hermes_cli.config import unset_config_value
+
+        self._seed(_isolated_hermes_home, ["browser"])
+
+        with pytest.raises(SystemExit):
+            unset_config_value("platform_toolsets.cli.nope")
+
+    def test_unset_keeps_sibling_platforms(self, _isolated_hermes_home):
+        from hermes_cli.config import unset_config_value
+
+        ( _isolated_hermes_home / "config.yaml").write_text(
+            yaml.safe_dump(
+                {"_config_version": 33, "platform_toolsets": {"cli": ["browser"], "discord": ["terminal"]}},
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        unset_config_value("platform_toolsets.cli.browser")
+
+        saved = yaml.safe_load((_isolated_hermes_home / "config.yaml").read_text(encoding="utf-8"))
+        assert saved["platform_toolsets"] == {"discord": ["terminal"]}
+
+
+class TestUnsetPlatformToolsetEntries:
+    """`config unset` must be able to drop one entry from a toolset list, and must not leave an
+    empty list behind: ``[]`` means "no tools on this platform", not "use the defaults"."""
+
+    def _seed(self, home, toolset_list):
+        (home / "config.yaml").write_text(
+            yaml.safe_dump(
+                {"_config_version": 33, "platform_toolsets": {"cli": toolset_list}},
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+    def test_unset_removes_list_item_by_value(self, _isolated_hermes_home):
+        from hermes_cli.config import unset_config_value
+
+        self._seed(_isolated_hermes_home, ["browser", "messaging", "terminal"])
+
+        unset_config_value("platform_toolsets.cli.messaging")
+
+        saved = yaml.safe_load((_isolated_hermes_home / "config.yaml").read_text(encoding="utf-8"))
+        assert saved["platform_toolsets"]["cli"] == ["browser", "terminal"]
+
+    def test_unset_last_item_restores_default_resolution(self, _isolated_hermes_home):
+        from hermes_cli.config import unset_config_value
+
+        self._seed(_isolated_hermes_home, ["browser"])
+
+        unset_config_value("platform_toolsets.cli.browser")
+
+        saved = yaml.safe_load((_isolated_hermes_home / "config.yaml").read_text(encoding="utf-8"))
+        assert "platform_toolsets" not in saved
+
+    def test_unset_absent_item_still_reports_not_set(self, _isolated_hermes_home):
+        from hermes_cli.config import unset_config_value
+
+        self._seed(_isolated_hermes_home, ["browser"])
+
+        with pytest.raises(SystemExit):
+            unset_config_value("platform_toolsets.cli.nope")
+
+    def test_unset_keeps_sibling_platforms(self, _isolated_hermes_home):
+        from hermes_cli.config import unset_config_value
+
+        ( _isolated_hermes_home / "config.yaml").write_text(
+            yaml.safe_dump(
+                {"_config_version": 33, "platform_toolsets": {"cli": ["browser"], "discord": ["terminal"]}},
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+
+        unset_config_value("platform_toolsets.cli.browser")
+
+        saved = yaml.safe_load((_isolated_hermes_home / "config.yaml").read_text(encoding="utf-8"))
+        assert saved["platform_toolsets"] == {"discord": ["terminal"]}

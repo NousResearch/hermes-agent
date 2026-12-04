@@ -752,11 +752,13 @@ def _check_channel_record_hygiene(f: Finding | None = None) -> None:
     the record it names can hold a non-default channel, and dropping it
     makes ``resolve_update_channel()`` fall back to the default channel.
     """
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
     try:
         from hermes_cli.update_channel import read_channel_config, stale_channel_records
 
         stale = stale_channel_records(read_channel_config())
-    except Exception as exc:
+    except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- a report line, never the end of doctor (the outage is a SystemExit)
         check_warn("Channel-record hygiene unreadable", f"({exc})")
         stale = []
     for sha16, record, reason in stale:

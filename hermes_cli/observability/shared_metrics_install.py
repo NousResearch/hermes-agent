@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from hermes_cli.config_backend import ConfigBackendUnavailable
+
 from . import shared_metrics_contract as contract
 from .shared_metrics_contract import _bucket, _norm
 
@@ -45,7 +47,7 @@ def _sub(config: Any, key: str) -> Any:
 def _safe(reader, default: str) -> str:
     try:
         return reader()
-    except Exception:
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- every field is optional (the outage is a SystemExit)
         logger.debug("Shared-metrics install field %s unavailable", getattr(reader, "__name__", reader), exc_info=True)
         return default
 

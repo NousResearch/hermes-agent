@@ -86,7 +86,7 @@ test('--shard=i/n selects the same shard as --shard i/n', () => {
 }, 60_000)
 
 test.each([
-  ['--shard', '0/2'], ['--shard', '3/2'], ['--shard', '2'], ['--shard'], ['--shard=3/2'],
+  ['--shard', '0/2'], ['--shard', '3/2'], ['--shard', '2'], ['--shard'], ['--shard=3/2'], ['--shard', '1/2x'],
   ['--shards', '1/2'], ['1/2'], ['--concurrency', 'all'], ['--concurrency', '0'],
 ].map(args => ({ args })))('$args is refused before anything runs', ({ args }) => {
   const run = checks(workspace('refused', { passes: 'node -e 0' }), ...args)

@@ -34,6 +34,8 @@ interface SurfaceMeasurement {
   }>
   borderedContainers: Array<{ selector: string; border: string }>
   borderedControlsCount: number
+  clippedCards: string[]
+  hitTestedCards: number
   headerClipped: boolean
   horizontalOverflow: boolean
 }
@@ -108,33 +110,66 @@ async function measureSurface(
         '.catalog-developer'
       ].join(', ')
 
-      const cards = [...document.querySelectorAll(cardSelectors)]
+      const cardElements = [...document.querySelectorAll(cardSelectors)]
         .filter(visible)
         .filter(el => !el.parentElement?.closest('[data-slot="portal-card"], .global-settings-disclosure-body'))
-        .map(el => {
-          const r = el.getBoundingClientRect()
-          const cs = getComputedStyle(el)
-          const borderWidths = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth]
 
-          const row = el.querySelector(
-            '[data-slot="settings-row"] > div, .agent-directory-card, .agent-directory-shared-row, .agent-overview-row, .agent-instructions-preview, .routines-row, .conn-app-row, .library-table, .portal-safety-mode, .global-settings-link-row, .global-settings-add-row, .global-settings-empty-row, summary, [data-catalog-card] .catalog-card-topline, [data-catalog-card] .catalog-card-copy'
-          )
-          const rowContent = visible(row) ? contentEdges(row) : null
-          const colParent = el.closest('.agent-overview-column')
-          const refEdges = visible(colParent) ? contentEdges(colParent) : textEdge
+      const cards = cardElements.map(el => {
+        const r = el.getBoundingClientRect()
+        const cs = getComputedStyle(el)
+        const borderWidths = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth]
 
-          return {
-            background: cs.backgroundColor,
-            bleedLeft: refEdges ? round(refEdges.left - r.left) : null,
-            bleedRight: refEdges ? round(r.right - refEdges.right) : null,
-            borderWidths,
-            firstRowLeft: rowContent ? round(rowContent.left) : null,
-            left: round(r.left),
-            right: round(r.right),
-            rowLeftDelta: rowContent && refEdges ? round(rowContent.left - refEdges.left) : null,
+        const row = el.querySelector(
+          '[data-slot="settings-row"] > div, .agent-directory-card, .agent-directory-shared-row, .agent-overview-row, .agent-instructions-preview, .routines-row, .conn-app-row, .library-table, .portal-safety-mode, .global-settings-link-row, .global-settings-add-row, .global-settings-empty-row, summary, [data-catalog-card] .catalog-card-topline, [data-catalog-card] .catalog-card-copy'
+        )
+        const rowContent = visible(row) ? contentEdges(row) : null
+        const colParent = el.closest('.agent-overview-column')
+        const refEdges = visible(colParent) ? contentEdges(colParent) : textEdge
+
+        return {
+          background: cs.backgroundColor,
+          bleedLeft: refEdges ? round(refEdges.left - r.left) : null,
+          bleedRight: refEdges ? round(r.right - refEdges.right) : null,
+          borderWidths,
+          firstRowLeft: rowContent ? round(rowContent.left) : null,
+          left: round(r.left),
+          right: round(r.right),
+          rowLeftDelta: rowContent && refEdges ? round(rowContent.left - refEdges.left) : null,
+          selector: el.className || el.tagName
+        }
+      })
+
+      // Paint containment (content-visibility: auto) or a clipping ancestor cuts a card's bleed off
+      // without moving its rectangle, so hit-test just inside both bleeding edges of each card in view.
+      const hitTests = cardElements.flatMap(el => {
+        const r = el.getBoundingClientRect()
+        const xs = [r.left + 2, r.right - 2]
+        let top = Math.max(r.top, 0)
+        let bottom = Math.min(r.bottom, window.innerHeight)
+
+        // Test only the band its scrollers show: a scroller's own clip is not a bleed defect.
+        for (let a = el.parentElement; a; a = a.parentElement) {
+          if (getComputedStyle(a).overflowY !== 'visible') {
+            const box = a.getBoundingClientRect()
+
+            top = Math.max(top, box.top)
+            bottom = Math.min(bottom, box.bottom)
+          }
+        }
+
+        if (bottom - top < 4 || xs.some(x => x < 0 || x >= window.innerWidth)) {
+          return []
+        }
+
+        const y = (top + bottom) / 2
+
+        return [
+          {
+            clipped: xs.some(x => !document.elementsFromPoint(x, y).includes(el)),
             selector: el.className || el.tagName
           }
-        })
+        ]
+      })
 
       const containerSelectors = [
         '[data-slot="portal-card"]',
@@ -182,8 +217,10 @@ async function measureSurface(
         borderedContainers,
         borderedControlsCount,
         cards,
+        clippedCards: hitTests.filter(hit => hit.clipped).map(hit => hit.selector),
         expectedBleed,
         headerClipped,
+        hitTestedCards: hitTests.length,
         horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
         mode,
         page: label,
@@ -380,6 +417,8 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
 
           if (route.checkBleed) {
             expect(m.cards.length, `${route.label} ${mode}@${width} renders cards`).toBeGreaterThan(0)
+            expect(m.hitTestedCards, `${route.label} ${mode}@${width} hit-tests a card in view`).toBeGreaterThan(0)
+            expect(m.clippedCards, `${route.label} ${mode}@${width} cards with a clipped bleed`).toEqual([])
 
             for (const card of m.cards) {
               expect(

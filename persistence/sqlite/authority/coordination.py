@@ -13,7 +13,7 @@ import logging
 import threading
 import time
 import weakref
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Optional
 
 from persistence import (
@@ -508,7 +508,8 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             if row is None:
                 return
             partial = json.loads(row[0] or "{}") or {}
-            results = [r for r in partial.get("results") or [] if r.get("task_index") != entry.get("task_index")]
+            entry_task_index = entry.get("task_index") if isinstance(entry, Mapping) else None
+            results = [r for r in partial.get("results") or [] if r.get("task_index") != entry_task_index]
             results.append(entry)
             conn.execute("UPDATE async_delegations SET result_json=?, updated_at=? WHERE delegation_id=? AND state='running'",
                          (json.dumps({"results": results, "partial": True}), time.time(), delegation_id))

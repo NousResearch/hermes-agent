@@ -121,7 +121,7 @@ class _ReceiptView:
     def __init__(self, conn):
         self.conn = conn
 
-    def _read_ctx(self):
+    def _read_ctx(self, *, reopen: bool = True, pooled_only: bool = False):
         return nullcontext(self.conn)
 
     def _read_one(self, sql, params=()):
@@ -350,7 +350,24 @@ def worker_publish(holder, conn, sid, payload):
     worker = conn.execute("SELECT * FROM worker_executions WHERE session_id=? AND status IN ('registered','running')", (sid,)).fetchone()
     if worker is None:
         raise AuthorityRefusal('stale_generation')
-    publish_on_connection(holder, conn, parent_session_id=sid, **dict(payload, model_config=cfg))
+    publish_on_connection(
+        holder, conn,
+        parent_session_id=sid,
+        child_session_id=child,
+        source=payload['source'],
+        messages=payload['messages'],
+        model=payload['model'],
+        model_config=cfg,
+        system_prompt=payload['system_prompt'],
+        cwd=payload['cwd'],
+        profile_name=payload['profile_name'],
+        compression_lock_holder=payload['compression_lock_holder'],
+        require_compression_lease=payload['require_compression_lease'],
+        require_lease_refresh=payload['require_lease_refresh'],
+        lease_ttl_seconds=payload['lease_ttl_seconds'],
+        watermark=payload['watermark'],
+        watermark_ceiling=payload['watermark_ceiling'],
+    )
     _migrate_worker_automation(holder, conn, sid, child)
     conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (worker['generation'], child))
     conn.execute('UPDATE worker_executions SET session_id=? WHERE execution_id=?', (child, worker['execution_id']))

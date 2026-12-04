@@ -1,19 +1,28 @@
 """Once the host kernel has faulted, Hermes must stop piling work onto the machine: every local
-terminal result warns the agent, delegate_task starts no new subagents and /api/status reports
-it. The host fact (the kernel taint mask) is the only thing faked here."""
+terminal result warns the agent and nothing new is started (subagents, continues, auto-resumes,
+kanban workers, cron agent jobs). The host fact (the kernel taint mask) is the only thing faked."""
 
 import json
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 import agent.host_fault_guard as guard
 from agent.subagents.spawn import delegate_task
 from terminal_backends.process_registry import process_registry
+from tests.tools.test_delegate_auto_resume_route import _limited_child_of_session, _runner, _start
+from tests.tools.test_delegate_resumable import _db_rows
 from tools.terminal_tool import terminal_tool
 
 
 class _Parent:
     """A parent agent that has never delegated."""
+
+
+def _fault(monkeypatch, present: bool) -> None:
+    monkeypatch.setattr(guard, "kernel_fault_since_boot", lambda: present)
 
 
 @pytest.fixture
@@ -22,7 +31,8 @@ def faulted_home(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(guard, "kernel_fault_since_boot", lambda: True)
+    monkeypatch.setattr(guard, "_held_logged", set())
+    _fault(monkeypatch, True)
     return home
 
 
@@ -53,14 +63,91 @@ def test_kernel_fault_guard_false_turns_the_reaction_off(faulted_home):
     (faulted_home / "config.yaml").write_text("terminal:\n  kernel_fault_guard: false\n", encoding="utf-8")
     foreground, background = _run_foreground_and_background("kfault-off")
     assert "host_warning" not in foreground and "host_warning" not in background
-    assert guard.spawn_refusal() is None
+    assert guard.spawn_refusal() is None and not guard.holds_new_work("cron agent jobs")
 
 
-def test_status_reports_the_kernel_fault(faulted_home):
-    from starlette.testclient import TestClient
+def test_a_finished_child_is_neither_continued_nor_auto_resumed_while_the_kernel_is_faulted(tmp_path, monkeypatch):
+    """The child stopped on a rate limit before the fault; the fault appears while it waits."""
+    from agent.subagents.auto_resume import tick
+    parent, model, sid = _limited_child_of_session(tmp_path)
+    built = []
+    factory, start = _start(_runner(), model, built)
+    _fault(monkeypatch, True)
+    with patch("run_agent.AIAgent", side_effect=factory):
+        continued = json.loads(delegate_task(action="continue", subagent_id=sid, message="go on", parent_agent=parent))
+        assert tick(start, capacity=3) == []
+    state, _pinned, record = _db_rows(parent)[sid]
+    assert continued["error"] == guard.SPAWN_REFUSAL and built == []
+    assert (state, record.get("auto_attempts", 0), record.get("auto_off")) == ("resumable", 0, None)
+    _fault(monkeypatch, False)  # after the reboot
+    with patch("run_agent.AIAgent", side_effect=factory):
+        assert tick(start, capacity=3) == [sid]
 
-    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
 
-    client = TestClient(app)
-    client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
-    assert client.get("/api/status").json()["kernel"] == {"fault": True}
+def test_kanban_cards_stay_queued_while_the_kernel_is_faulted(faulted_home, tmp_path, monkeypatch):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_dispatch as kbd
+    from hermes_cli import profiles
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(profiles, "profile_exists", lambda name: True)
+    monkeypatch.setattr(kbd, "_system_memory_sample", lambda: None)
+    kb.init_db()
+    spawns = []
+
+    def spawn(task, workspace, board=None):
+        spawns.append(task.id)
+        return 42
+
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="a", assignee="alice")
+        kbd.dispatch_once(conn, spawn_fn=spawn)
+        row = kb.get_task(conn, task)
+        assert spawns == [] and row is not None and row.status == "ready"
+        _fault(monkeypatch, False)  # after the reboot
+        kbd.dispatch_once(conn, spawn_fn=spawn)
+    assert spawns == [task]
+
+
+def test_cron_holds_agent_jobs_due_and_still_runs_script_jobs(faulted_home, monkeypatch, caplog):
+    import cron.jobs as J
+    import cron.scheduler as S
+    from cron import scheduler_authority
+    home = faulted_home
+    (home / "cron").mkdir()
+    (home / "scripts").mkdir()
+    for name, value in (("HERMES_DIR", home), ("CRON_DIR", home / "cron"),
+                        ("JOBS_FILE", home / "cron" / "jobs.json"), ("OUTPUT_DIR", home / "cron" / "output")):
+        monkeypatch.setattr(J, name, value)
+    monkeypatch.setattr(S, "_hermes_home", home)
+    monkeypatch.setattr(S, "_sweep_mcp_orphans", lambda: None)
+    monkeypatch.setattr(S, "_maybe_run_worktree_maintenance", lambda: None)
+    monkeypatch.setattr(scheduler_authority, "reconcile_pending", lambda *, allow_connect=True: None)
+    S._running_job_ids.clear()
+    launched = []  # the gateway that would run the agent turn
+    monkeypatch.setattr(scheduler_authority, "run_canonical_job",
+                        lambda job, **kw: launched.append(job["id"]) or (True, "doc", "ok", None))
+    fires = home / "fires.txt"
+    script = home / "scripts" / "fire.sh"
+    script.write_text(f"#!/bin/sh\necho fired >> {fires}\necho fired\n", encoding="utf-8")
+    script.chmod(0o755)
+    agent = J.create_job(prompt="summarise inbox", schedule="every 1h", name="agent", deliver="local")
+    J.create_job(prompt=None, schedule="every 1h", name="script", script="fire.sh", no_agent=True, deliver="local")
+    stored = J.load_jobs()
+    slot = (J._hermes_now() - timedelta(minutes=1)).replace(microsecond=0).isoformat()
+    for job in stored:
+        job["next_run_at"] = slot
+    J.save_jobs(stored)
+
+    with caplog.at_level("WARNING", logger="agent.host_fault_guard"):
+        assert S.tick(verbose=False) == 1
+        S.tick(verbose=False)
+
+    held = next(job for job in J.load_jobs() if job["id"] == agent["id"])
+    assert launched == [] and fires.read_text(encoding="utf-8").count("fired") == 1
+    assert (held["last_run_at"], held["next_run_at"]) == (None, slot) and "pending_slot" not in held
+    assert "kernel fault" in held["last_fire_error"]["detail"]
+    assert len([r for r in caplog.records if "holding cron agent jobs" in r.getMessage()]) == 1
+    _fault(monkeypatch, False)  # after the reboot
+    S.tick(verbose=False)
+    assert launched == [agent["id"]]

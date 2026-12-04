@@ -17,7 +17,6 @@ import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from agent.host_fault_guard import spawn_refusal
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -46,8 +45,8 @@ from agent.subagents.progress import (
 from agent.subagents.registry import (
     _CONTROL_ACTIONS, _active_subagents, _active_subagents_lock, _capture_gateway_steer_authority,
     _handle_control_action, _is_descendant_of, _owns_subagent_record, _register_subagent, _unregister_subagent,
-    get_subagent_attribution, interrupt_subagent, is_spawn_paused, list_active_subagents, set_spawn_paused,
-    steer_subagent,
+    get_subagent_attribution, interrupt_subagent, is_spawn_paused, list_active_subagents, new_start_refusal,
+    set_spawn_paused, steer_subagent,
 )
 from tools.delegate_tool_tasks import (
     _MAX_TASK_IMAGES, _coerce_task_images, _coerce_task_schemas, _normalize_task_images, _normalize_task_list,
@@ -610,17 +609,6 @@ def _oneshot_spawn_budget(parent_agent: Any, requested: int) -> Optional[str]:
     return None
 
 
-def _new_spawn_refusal() -> Optional[str]:
-    """Why no NEW subagent may start right now, or None. Running subagents and the control
-    actions (list / steer / stop / continue) are never held by these."""
-    # Operator kill switch (TUI / delegation.pause RPC).
-    if is_spawn_paused():
-        return ("Delegation spawning is paused. Clear the pause via the TUI "
-                "(`p` in /agents) or the `delegation.pause` RPC before retrying.")
-    # A faulted kernel hangs processes unkillably; each new child adds more of them.
-    return spawn_refusal()
-
-
 def delegate_task(
     goal: Optional[str] = None, context: Optional[str] = None, tasks: Optional[list[dict[str, Any]]] = None,
     max_iterations: Optional[int] = None, role: Optional[str] = None, background: Optional[bool] = None,
@@ -647,7 +635,7 @@ def delegate_task(
     if normalized_action and normalized_action != "spawn":
         return tool_error(f"Unknown action '{action}'. Use spawn (default), list, steer, stop, or continue.")
 
-    if refusal := _new_spawn_refusal():
+    if refusal := new_start_refusal():
         return tool_error(refusal)
 
     top_role = _normalize_role(role)

@@ -89,16 +89,15 @@ def _conversation(store: Any, session_id: str) -> list[dict[str, Any]]:
 def _refusal(parent_agent: Any) -> Optional[str]:
     from agent.oneshot_footprint import agent_is_oneshot
     from agent.runtime_session_store import RuntimeSessionStore, is_worker_process
-    from agent.subagents.registry import is_spawn_paused
+    from agent.subagents.registry import new_start_refusal
     if agent_is_oneshot(parent_agent):
         # The same frozen fact that strips live control from its schema: its children are joined inside the call.
         return "action='continue' is unavailable in one-shot sessions. Spawn a new task instead."
     if is_worker_process() or isinstance(getattr(parent_agent, "_session_db", None), RuntimeSessionStore):
         # A managed worker reserves every child's row through its owner; resuming one is not supported there.
         return "action='continue' is unavailable in managed worker sessions. Spawn a new task instead."
-    if is_spawn_paused():
-        return ("Delegation spawning is paused. Clear the pause via the TUI (`p` in /agents) or the "
-                "`delegation.pause` RPC before retrying.")
+    if refusal := new_start_refusal():  # a continue starts a finished child working again
+        return refusal
     depth, max_spawn = getattr(parent_agent, "_delegate_depth", 0), _get_max_spawn_depth()
     if isinstance(depth, int) and depth >= max_spawn:  # the same limit a spawn from here hits
         return f"Delegation depth limit reached (depth={depth}, max_spawn_depth={max_spawn})."

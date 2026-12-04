@@ -389,15 +389,15 @@ def _verdict(record: dict[str, Any], now: float) -> tuple[str, Any]:
 def tick(start: Callable[..., Optional[str]], *, capacity: int, now: Optional[float] = None) -> list[str]:
     """One pass over the bound profile's records; returns the subagent ids it resumed. ``start(record, unit_row,
     message)`` performs the continue and returns an error string, or None once the child was dispatched."""
-    from agent.subagents.registry import is_spawn_paused
+    from agent.subagents.registry import new_start_refusal
     from agent.subagents.resumable import retry_hand_backs
     retry_hand_backs()  # a claim a failed start could not hand back is owed again before candidates are read
     if not enabled():  # nothing starts; a child the stop promised a resume still gets its one report
         _settle_disabled(now or time.time())
         return []
-    # A full pool or a spawn pause holds only new starts (no claim, no stand-in parent built): give-ups, notes and
-    # supersessions still settle, so a deadline reports on time.
-    starts = 0 if is_spawn_paused() else max(capacity, 0)
+    # A full pool, a spawn pause or a host kernel fault holds only new starts (no claim, no stand-in parent
+    # built): give-ups, notes and supersessions still settle, so a deadline reports on time.
+    starts = 0 if new_start_refusal() else max(capacity, 0)
     now = now or time.time()
     resumed, endpoints = [], set()
     for record in _candidates(now):

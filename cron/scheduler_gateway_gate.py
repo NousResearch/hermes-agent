@@ -12,9 +12,14 @@ in-process ticker never reaches this gate: it runs inside the gateway by definit
 control socket does not answer) would otherwise send the tick into ``ensure_gateway_runtime``'s
 30 s wait and book the deadline as a FAILED run, consuming the slot — the crontab minute is the
 budget, and a slot lost to a restart window is a missed fire, not a job failure.
+
+A host kernel fault holds agent jobs the same way on every tick, gateway or not
+(:func:`hold_agent_jobs_on_kernel_fault`): each one would start an agent on a dying machine.
 """
 import logging
 import os
+
+from agent.host_fault_guard import holds_new_work
 
 logger = logging.getLogger(__name__)
 
@@ -80,4 +85,15 @@ def refuse_agent_jobs_without_gateway(due_jobs: list) -> list:
     logger.warning(
         "Cron tick for %s skipped %d agent job(s) (%s): %s",
         home, len(ids), ", ".join(ids), hint)
+    return [job for job in due_jobs if job.get("no_agent")]
+
+
+def hold_agent_jobs_on_kernel_fault(due_jobs: list) -> list:
+    """Return the due jobs a tick may dispatch while the host kernel is faulted: agent jobs are
+    held back (skipped, not failed, still due), script-only jobs run."""
+    agent_ids = [str(job["id"]) for job in due_jobs if not job.get("no_agent")]
+    if not agent_ids or not holds_new_work("cron agent jobs"):
+        return due_jobs
+    _note_fire_refused(agent_ids, "Skipped: host kernel fault since boot; agent jobs fire at the "
+                                  "next tick after this machine is rebooted.")
     return [job for job in due_jobs if job.get("no_agent")]

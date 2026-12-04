@@ -25,6 +25,7 @@ from typing import Mapping
 from typing import Optional
 from typing import TYPE_CHECKING
 
+from agent.host_fault_guard import holds_new_work
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.kanban_worker_log import open_task_worker_log as _open_worker_log
@@ -2071,6 +2072,9 @@ def _tick_spawn_budget(
         if spawn_budget is None or spawn_budget > remaining:
             spawn_budget = remaining
 
+    # Host kernel fault: a new worker can hang unkillably. Nothing is claimed, the cards stay queued.
+    if holds_new_work("kanban workers"):
+        return False, None
     # Memory-pressure guard: a static cap can't see the host's actual state.
     # critical -> spawn nothing this tick; elevated -> at most one new worker.
     # Reclaim/promotion already ran, so bookkeeping stays live; deferred tasks
@@ -2078,18 +2082,14 @@ def _tick_spawn_budget(
     pressure = _memory_pressure_level()
     if pressure == "critical":
         result.memory_pressure = pressure
-        _kb._log.warning(
-            "kanban dispatch: system memory pressure is critical; "
-            "spawning no new workers this tick (deferred, not dropped)"
-        )
+        _kb._log.warning("kanban dispatch: system memory pressure is critical; "
+                         "spawning no new workers this tick (deferred, not dropped)")
         return False, None
     if pressure == "elevated":
         result.memory_pressure = pressure
         if spawn_budget is None or spawn_budget > 1:
-            _kb._log.warning(
-                "kanban dispatch: system memory pressure is elevated; "
-                "limiting to at most 1 new worker this tick"
-            )
+            _kb._log.warning("kanban dispatch: system memory pressure is elevated; "
+                             "limiting to at most 1 new worker this tick")
             spawn_budget = 1
     return True, spawn_budget
 

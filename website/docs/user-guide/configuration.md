@@ -275,7 +275,7 @@ terminal:
   env_passthrough: []  # Env var names to forward to sandboxed execution (terminal + execute_code)
   client_env_passthrough: []  # Extra non-secret toolchain names (e.g. GEM_HOME) a local CLI/TUI session's tools take from its launching shell
   sync_back_max_bytes: 2147483648  # Remote backends: refuse to extract a state archive larger than this (bytes)
-  kernel_fault_guard: true  # Linux: warn the agent and start no new subagents once the kernel has faulted since boot
+  kernel_fault_guard: true  # Linux: warn the agent and start no new agents once the kernel has oopsed since boot
   modal_image: "nousresearch/hermes-sandbox:desktop"                 # Container image for Modal backend
   daytona_image: "nousresearch/hermes-sandbox:desktop"               # Container image for Daytona backend
 ```
@@ -400,23 +400,26 @@ at all, and the reaper enqueues the stop instead of waiting for it.
 
 #### `terminal.kernel_fault_guard`
 
-A Linux kernel that hits a fatal error (an oops, a `BUG`, a soft lockup) usually keeps
-running, but on damaged state: commands that touch it can hang in the kernel where nothing
-can kill them, and every retry or new subagent leaves another hung process behind until the
-machine freezes. The kernel records the fault in its taint mask (`/proc/sys/kernel/tainted`,
-bits `D` and `L`) and keeps it until reboot. While it is set, Hermes:
+A Linux kernel that hits a fatal error (an oops or a `BUG`) usually keeps running, but on
+damaged state: commands that touch it can hang in the kernel where nothing can kill them, and
+every retry or new agent leaves another hung process behind until the machine freezes. The
+kernel records the fault in its taint mask (`/proc/sys/kernel/tainted`, bit `D`) and keeps it
+until reboot. While it is set, Hermes:
 
 - adds a `host_warning` to every terminal result on the local backend, telling the agent to
   stop heavy or parallel work, not to retry hung commands, to commit and push work in
   progress, and to tell you the machine needs a reboot;
-- refuses new `delegate_task` subagents (subagents already running are left alone, and the
-  turn continues);
-- reports `kernel.fault: true` on `/api/status`, which the dashboard shows as
-  "Kernel fault since boot: reboot this machine" next to its memory and disk warnings.
+- refuses `delegate_task` spawns and continues, and resumes no waiting subagent (subagents
+  already running are left alone, and the turn continues);
+- starts no kanban workers: cards stay queued, none is marked failed or blocked;
+- launches no cron agent jobs: they stay due, no run is recorded, and `hermes cron list`
+  shows why. Script-only jobs still run.
 
-`journalctl -k -g 'BUG:|Oops|soft lockup'` shows the fault. A reboot clears it. Other taint
-bits (out-of-tree or unsigned modules) are not faults and never trigger the guard, and it does
-nothing on macOS or Windows. To turn it off:
+`journalctl -k -g 'BUG:|Oops'` shows the fault. A reboot clears it, and held work starts
+again by itself. Other taint bits are not faults and never trigger the guard: out-of-tree or
+unsigned modules, kernel warnings, and soft lockups (a virtual machine logs one after a pause,
+snapshot or live migration and then runs normally). It does nothing on macOS or Windows. To
+turn it off:
 
 ```yaml
 terminal:

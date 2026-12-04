@@ -7,6 +7,7 @@ import json
 import threading
 import time
 from typing import Any, Dict, List, Optional
+from agent.host_fault_guard import spawn_refusal
 from agent.interrupt_compat import request_hard_interrupt
 from tools.registry import tool_error
 
@@ -47,6 +48,15 @@ def set_spawn_paused(paused: bool) -> bool:
 def is_spawn_paused() -> bool:
     with _spawn_pause_lock:
         return _spawn_paused
+
+def new_start_refusal() -> Optional[str]:
+    """Why no subagent may be started, continued or auto-resumed right now, or None. Running
+    subagents and the list / steer / stop actions are never held by these."""
+    if is_spawn_paused():  # operator kill switch (TUI / delegation.pause RPC)
+        return ("Delegation spawning is paused. Clear the pause via the TUI "
+                "(`p` in /agents) or the `delegation.pause` RPC before retrying.")
+    # A faulted kernel hangs processes unkillably; each started child adds more of them.
+    return spawn_refusal()
 
 def _register_subagent(record: dict[str, Any]) -> None:
     sid = record.get("subagent_id")

@@ -510,20 +510,18 @@ async def _component_health(gateway: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _advisory_pressure(status: dict[str, Any], home: Path) -> None:
-    """Memory / disk pressure and kernel-fault rollups + deferred FTS rebuild progress (coarse
-    numbers/enums only; public payload). Deliberately NOT folded into components/overall: pressure is
+    """Memory / disk pressure rollups + deferred FTS rebuild progress (coarse numbers/enums
+    only; public payload). Deliberately NOT folded into components/overall: pressure is
     advisory, not a liveness verdict, and flipping ``overall`` on it would page NAS's
     availability sweep for a condition the valve is already handling. Read-only, never raise.
     """
-    for key, mod_name, fn_name, unreadable in (
-            ("memory", "gateway.memory_status", "collect_memory_status", {"pressure": "unknown"}),
-            ("disk", "gateway.disk_status", "collect_disk_status", {"pressure": "unknown"}),
-            ("kernel", "gateway.kernel_fault_status", "collect_kernel_fault_status", {"fault": False})):
+    for key, mod_name, fn_name in (("memory", "gateway.memory_status", "collect_memory_status"),
+                                   ("disk", "gateway.disk_status", "collect_disk_status")):
         try:
             collect = getattr(importlib.import_module(mod_name), fn_name)
             status[key] = await run_in_threadpool(collect, home)
         except Exception:
-            status[key] = dict(unreadable)
+            status[key] = {"pressure": "unknown"}
 
     try:
         # SQLite open + read: off the loop like the rest of the probe.

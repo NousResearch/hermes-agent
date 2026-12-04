@@ -14,6 +14,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from functools import partial
+
+from utils import env_float
 
 logger = logging.getLogger(__name__)
 
@@ -189,15 +192,54 @@ def session_inventory(authority, policy, agent, cwd):
     return info
 
 
-async def snapshot_info(authority, ref):
-    """``local_session_info`` plus main's inventory, the builders run off the owner loop."""
+# How long create / resume / ``session.info`` wait for the banner inventory before answering without it.
+# The inventory runs every tool ``check_fn`` (each bounded at 10 s, run one after another) plus a skills
+# walk; on a loaded host those serial probes alone exceed the client's 30 s RPC budget
+# (``hermes_cli.gateway_client.DEFAULT_RPC_TIMEOUT``), so the session was created but the client gave up
+# ("Gateway did not answer session.create") and the reply went to a closed socket. Past this budget the
+# reply carries the session without the inventory and the inventory follows as a ``session.info`` event,
+# which every viewer already merges (``gateway_connection`` / TUI / Desktop ``session.info`` handlers).
+_INVENTORY_BUDGET_S = env_float("HERMES_SESSION_INVENTORY_BUDGET_S", 8.0)
+_late_inventories: set = set()
+
+
+def _publish_late_inventory(authority, ref, info, task) -> None:
+    """The inventory finished after the reply went out: publish it as ``session.info``."""
+    _late_inventories.discard(task)
+    if task.cancelled() or task.exception() is not None:
+        if not task.cancelled():
+            logger.warning("session inventory failed after the reply", exc_info=task.exception())
+        return
+    inventory = task.result()
+    payload = dict(inventory)
+    if info.get('tool_count') is None:
+        payload['tool_count'] = sum(len(names) for names in (inventory.get('tools') or {}).values())
+    try:
+        live = authority.sessions[ref.session_id]
+        live.event_stream.publish(ref.session_id, payload, event_type='session.info')
+    except Exception:  # health: allow BLE001 -- the session may have retired meanwhile; the banner simply stays bare
+        logger.debug("late session inventory not published for %s", ref.session_id, exc_info=True)
+
+
+async def snapshot_info(authority, ref, *, budget=None):
+    """``local_session_info`` plus main's inventory, the builders run off the owner loop. The inventory
+    gets ``budget`` seconds (default ``_INVENTORY_BUDGET_S``); a slower one is published when ready."""
     from gateway.session_local import local_session_info
     from gateway.session_policy import policy_for_source
     info = local_session_info(authority, ref)
     policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
     agent = authority.agent(ref)
-    inventory = await asyncio.to_thread(session_inventory, authority, policy, agent, info.get("cwd"))
-    if info.get('tool_count') is None:
+    task = asyncio.ensure_future(asyncio.to_thread(session_inventory, authority, policy, agent, info.get("cwd")))
+    limit = _INVENTORY_BUDGET_S if budget is None else budget
+    try:
+        inventory = await asyncio.wait_for(asyncio.shield(task), timeout=limit)
+    except asyncio.TimeoutError:
+        logger.warning("session inventory for %s took longer than %.0fs; answering without it, it follows as "
+                       "session.info", ref.session_id, limit)
+        _late_inventories.add(task)
+        task.add_done_callback(partial(_publish_late_inventory, authority, ref, info))
+        inventory = {}
+    if inventory and info.get('tool_count') is None:
         # A lazy session: the tools its first turn loads (the banner's own count).
         info['tool_count'] = sum(len(names) for names in (inventory.get('tools') or {}).values())
     from gateway.session_usage import snapshot_usage

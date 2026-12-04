@@ -59,4 +59,11 @@ it('retires a card a later turn superseded, on any route, and keeps partial outp
     'u2',
     'a2'
   ])
+
+  // An older history page that stops before the newer prompt is still history: the
+  // conversation's latest prompt (from the live tail) decides, not the page's last row.
+  const page = [user('u1', 1), failed('a1', keyRejected)]
+  const route = { model: 'gpt-astra', provider: 'openai-api' }
+  expect(cards(retireSupersededErrorCards(page, route, user('u2-live', 3)))).toEqual([])
+  expect(retireSupersededErrorCards(page, route, user('u1-live', 1))).toBe(page)
 })

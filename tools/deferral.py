@@ -29,7 +29,6 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from hermes_cli import config as hermes_config
 from hermes_cli.config_defaults import DEFAULT_CONFIG
-from agent.message_sanitization import parse_repaired_json
 from tools.registry import tool_error
 from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
 from tools.tool_search_catalog import (
@@ -207,34 +206,6 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return None
 
 
-def _payload_snippet(text: Any, limit: int = 200) -> str:
-    """Debuggable rejection tail for unparseable model payload text (#122711): a bounded
-    snippet of what was actually received, not just a JSON error offset.
-
-    Redacted before it is echoed: the message wraps into ``tool_error(...)`` and returns
-    to the MODEL as the tool result, so an unparseable envelope that happens to carry a
-    credential must not round-trip it into the conversation. ``redact_sensitive_text``
-    already gates every pattern behind a cheap substring check, so clean payloads pass
-    through byte-identical."""
-    from agent.redact import redact_sensitive_text
-
-    # Redact the complete payload before selecting a window: cutting first can
-    # separate a credential from the key that tells the redactor to mask it.
-    snippet = redact_sensitive_text(text if isinstance(text, str) else repr(text))
-    if len(snippet) <= limit:
-        return snippet
-    try:
-        json.loads(snippet)
-    except json.JSONDecodeError as exc:
-        # The bad byte is often near the tail of a long tool argument.
-        start = max(0, min(exc.pos - limit // 2, len(snippet) - limit))
-    else:
-        start = 0
-    return ("…" if start else "") + snippet[start:start + limit] + (
-        "…" if start + limit < len(snippet) else ""
-    )
-
-
 def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Normalize ``tool_call`` arguments into a ``calls[]`` list of entries.
 
@@ -245,7 +216,6 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
     or ``([], error_message)``.
     """
     raw_calls = args.get("calls")
-    raw_calls_raw = raw_calls
     if raw_calls is None:
         # Legacy single shape.
         if not str(args.get("name") or "").strip():
@@ -253,18 +223,12 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
         raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
     if isinstance(raw_calls, str):
         # Tolerate the model emitting the batch envelope as a JSON string —
-        # mirror the per-entry `arguments` handling below (#114484). Native tool-call
-        # arguments get the `_repair_tool_call_arguments` repair pipeline; the bridge
-        # path must not be stricter than the native one (#122711).
-        raw_calls = parse_repaired_json(raw_calls)
-        if raw_calls is None:
-            # Restate the native shape, not just the fault: this text returns to the model as
-            # the tool result, and a model that stringified the envelope re-sends the same
-            # bytes when told only that they were invalid.
-            return [], (
-                f"tool_call 'calls' is not valid JSON (unrepairable): {_payload_snippet(raw_calls_raw)}. "
-                "Re-send 'calls' as a native JSON array of {name, arguments} objects, not a string."
-            )
+        # mirror the per-entry `arguments` handling below (#114484). strict=False at
+        # both sites: models leave literal newlines/tabs inside long string values.
+        try:
+            raw_calls = json.loads(raw_calls, strict=False)
+        except json.JSONDecodeError as e:
+            return [], f"tool_call 'calls' is not valid JSON: {e}"
     if isinstance(raw_calls, dict):
         raw_calls = [raw_calls]
     if not isinstance(raw_calls, list) or not raw_calls:
@@ -287,13 +251,10 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
             # validate_deferred_call_args instead of an opaque JSON parse error.
             raw_args = {}
         if isinstance(raw_args, str):
-            raw_args_text = raw_args
-            raw_args = parse_repaired_json(raw_args)
-            if raw_args is None:
-                return [], (
-                    f"tool_call calls[{position}].arguments is not valid JSON (unrepairable): "
-                    f"{_payload_snippet(raw_args_text)}. Re-send 'arguments' as a JSON object."
-                )
+            try:
+                raw_args = json.loads(raw_args, strict=False)
+            except json.JSONDecodeError as e:
+                return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
         if not isinstance(raw_args, dict):
             return [], f"tool_call calls[{position}].arguments must be an object"
         entries.append({"name": name, "arguments": raw_args})

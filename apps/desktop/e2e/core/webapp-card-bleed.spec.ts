@@ -410,6 +410,39 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
       }
     }
 
+    // A table wider than its card in a medium window (the 36rem Library table at 660px) scrolls
+    // inside the card instead of being cut off at the card's rounded edge.
+    await page.setViewportSize({ height: 900, width: 660 })
+    await page.evaluate(() => {
+      window.location.hash = '#/artifacts'
+    })
+    await page.locator('.library-table-card th').first().waitFor({ state: 'visible', timeout: 15_000 })
+
+    const libraryTable = await page.evaluate(() => {
+      const card = document.querySelector<HTMLElement>('.library-table-card')
+      const columns = [...(card?.querySelectorAll('th') ?? [])].filter(th => getComputedStyle(th).display !== 'none')
+      const lastColumn = columns.pop()
+
+      if (!card || !lastColumn) {
+        return { cardRight: Number.NaN, lastColumnRight: Number.NaN, overflowing: false }
+      }
+
+      const overflowing = card.scrollWidth > card.clientWidth
+      card.scrollLeft = card.scrollWidth
+
+      return {
+        cardRight: card.getBoundingClientRect().right,
+        lastColumnRight: lastColumn.getBoundingClientRect().right,
+        overflowing
+      }
+    })
+
+    expect(libraryTable.overflowing, 'library table is wider than its card at 660px').toBe(true)
+    expect(
+      libraryTable.lastColumnRight,
+      `library table scrolls its last column into the card (column right=${libraryTable.lastColumnRight}, card right=${libraryTable.cardRight})`
+    ).toBeLessThanOrEqual(libraryTable.cardRight + 1)
+
     if (shotDir) {
       writeFileSync(join(shotDir, 'measurements.json'), JSON.stringify(results, null, 2))
     }

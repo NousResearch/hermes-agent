@@ -570,7 +570,7 @@ it('lists a routine once in Recent activity: its delivery chat, not its runs', a
     { id: 'trip', source: 'desktop', title: 'Trip planning', last_active: 200, started_at: 200 }
   ]
 
-  // The real endpoint honours `exclude_sources`; this fake does the same.
+  // The real endpoint honors `exclude_sources`; this fake does the same.
   api.mockImplementation(async (request: Request) => {
     const [pathname, query = ''] = request.path.split('?')
 

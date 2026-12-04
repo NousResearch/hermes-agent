@@ -97,7 +97,8 @@ from hermes_cli.auth_qwen_subscription import (
     _qwen_subscription_token_is_expiring, _read_qwen_subscription_credentials,
     _refresh_qwen_subscription_tokens, _save_qwen_subscription_credentials,
     get_qwen_subscription_auth_status, qwen_subscription_cached_models,
-    qwen_subscription_pool_seed, resolve_qwen_subscription_runtime_credentials)
+    qwen_subscription_pool_seed, refresh_qwen_subscription_oauth_pure,
+    resolve_qwen_subscription_runtime_credentials)
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_STORE_VERSION, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_CLIENT_ID, NOUS_BILLING_MANAGE_SCOPE,
@@ -2000,6 +2001,8 @@ _is_terminal_nous_refresh_error = partial(_is_terminal_refresh_error, provider="
 _is_terminal_xai_oauth_refresh_error = partial(_is_terminal_refresh_error, provider="xai-oauth")
 _is_terminal_codex_oauth_refresh_error = partial(
     _is_terminal_refresh_error, provider="openai-codex")
+_is_terminal_qwen_subscription_refresh_error = partial(
+    _is_terminal_refresh_error, provider="qwen-subscription")
 
 
 def _codex_pool_rate_limited_status() -> Optional[dict[str, Any]]:

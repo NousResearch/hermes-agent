@@ -472,6 +472,66 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
     return creds
 
 
+def refresh_qwen_subscription_oauth_pure(
+    access_token: str, refresh_token: str, *, timeout_seconds: float = 20.0,
+) -> dict[str, Any]:
+    """Refresh an independent Qwen Plus token pair via the CLI's token endpoint, without reading
+    or writing the shared ``~/.qwen/subscription_credentials.json`` file.
+
+    The credential pool dispatches this for ``manual:*`` entries (Codex/xAI parity): each account
+    rotates its OWN single-use grant, and the rotated pair is committed to the pool store, never to
+    the CLI singleton. ``invalid_grant`` is terminal (the grant is dead); a 429 or transport failure
+    is transient and leaves the grant usable.
+    """
+    from hermes_cli.auth import _nonempty_str, _utc_now_z
+    del access_token  # only used by callers to decide whether to refresh
+    if not _nonempty_str(refresh_token):
+        raise _qwen_sub_err(
+            f"Qwen Plus refresh token missing. {_SIGN_IN_HINT}",
+            "qwen_subscription_refresh_token_missing", relogin=True)
+    try:
+        response = httpx.post(
+            QWEN_SUBSCRIPTION_TOKEN_URL, headers=_QWEN_SUBSCRIPTION_HEADERS,
+            data={"grant_type": "refresh_token", "client_id": QWEN_SUBSCRIPTION_CLIENT_ID,
+                  "refresh_token": refresh_token},
+            timeout=timeout_seconds,
+        )
+    except Exception as exc:
+        raise _qwen_sub_err(f"Qwen Plus refresh failed: {exc}", "qwen_subscription_refresh_failed") from exc
+    if response.status_code == 429:
+        retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
+        raise AuthError(
+            "Qwen Plus refresh was rate-limited (HTTP 429).",
+            provider="qwen-subscription", code="qwen_subscription_rate_limited",
+            retry_after=retry_after or None, retryable=True)
+    if response.status_code >= 400:
+        body = response.text.strip()
+        error_code = ""
+        try:
+            error_code = str(response.json().get("error", "") or "")
+        except (ValueError, AttributeError, TypeError):
+            error_code = ""
+        if error_code == "invalid_grant":
+            raise _qwen_sub_err(
+                f"Qwen Plus refresh token was rejected (invalid_grant). {_SIGN_IN_HINT}",
+                "qwen_subscription_refresh_invalid_grant", relogin=True)
+        raise _qwen_sub_err(
+            f"Qwen Plus refresh failed (HTTP {response.status_code})." + (f" Response: {body}" if body else ""),
+            "qwen_subscription_refresh_failed")
+    try:
+        payload = response.json()
+    except Exception as exc:
+        raise _qwen_sub_err(
+            f"Qwen Plus refresh returned invalid JSON: {exc}", "qwen_subscription_refresh_invalid_json") from exc
+    refreshed = _subscription_token_fields(payload, invalid_code="qwen_subscription_refresh_invalid_response")
+    return {
+        "access_token": refreshed["access_token"],
+        "refresh_token": refreshed["refresh_token"],
+        "expires_at_ms": int(time.time() * 1000) + refreshed["expires_in"] * 1000,
+        "last_refresh": _utc_now_z(),
+    }
+
+
 def _qwen_subscription_base_url() -> str:
     # health: allow HX002 -- inference-endpoint override mirroring HERMES_QWEN_BASE_URL / HERMES_XAI_BASE_URL; an endpoint locator, not a behavioural setting.
     return os.getenv("HERMES_QWEN_SUBSCRIPTION_BASE_URL", "").strip().rstrip("/") or QWEN_SUBSCRIPTION_BASE_URL
@@ -645,8 +705,15 @@ def _start_device_attempt(attempt: str) -> dict[str, Any]:
     return attempt_creds
 
 
-def _request_device_authorization(attempt_creds: dict[str, Any], timeout_seconds: float) -> httpx.Response:
-    """POST device/code with the CLI's requestWithCooldown("device") semantics."""
+def _request_device_authorization(
+    attempt_creds: dict[str, Any], timeout_seconds: float, *, write_shared_file: bool = True,
+) -> httpx.Response:
+    """POST device/code with the CLI's requestWithCooldown("device") semantics.
+
+    ``write_shared_file=False`` (an independent pool account) skips the shared-file cooldown
+    write-back: the account does not share the CLI login file, so its 429 cooldown is not recorded
+    there. The rate-limit error still surfaces identically.
+    """
     from hermes_cli.auth import _save_qwen_subscription_credentials
     start_revision = attempt_creds.get("revision")
     start_tokens_raw = attempt_creds.get("tokens")
@@ -661,7 +728,7 @@ def _request_device_authorization(attempt_creds: dict[str, Any], timeout_seconds
         raise _qwen_sub_err(f"Qwen Plus device authorization failed: {exc}", "qwen_subscription_device_failed") from exc
     if response.status_code == 429:
         retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
-        if retry_after > 0:
+        if retry_after > 0 and write_shared_file:
             # State guard, as on the refresh write-back: a concurrent rotation of the
             # shared file owns the newer state; do not clobber it with this cooldown.
             current = _read_shared_subscription_file()
@@ -685,13 +752,18 @@ def _request_device_authorization(attempt_creds: dict[str, Any], timeout_seconds
 
 
 def _qwen_subscription_device_code_login(
-    *, timeout_seconds: float = 30.0, open_browser: bool = True,
+    *, timeout_seconds: float = 30.0, open_browser: bool = True, write_shared_file: bool = True,
 ) -> dict[str, Any]:
     """Run the CLI's device-code flow against auth.qwen.ai and write a CLI-compatible file.
 
     Protocol mirrors QwenSubscriptionOAuthClient: POST device/code (client_id + scope),
     then poll POST token with the device-code grant, honoring authorization_pending,
     slow_down (interval += 5s) and 429/5xx backoff with Retry-After.
+
+    ``write_shared_file=False`` mints an INDEPENDENT account for the credential pool: the whole
+    shared-file lifecycle (signInAttempt marker, device cooldown, session-changed guard and the
+    final write) is skipped, so registering a second account never touches the CLI singleton or a
+    prior login. The token pair is returned for the pool entry only.
     """
     from hermes_cli.auth import (
         _can_open_graphical_browser, _is_remote_session, _print_device_code_instructions,
@@ -699,10 +771,11 @@ def _qwen_subscription_device_code_login(
     )
     # The CLI's signIn lifecycle: mark the file with a signInAttempt before device/code
     # (preserving a matching previous login), honor a recorded device-stage cooldown, and
-    # verify at completion that this attempt still owns the file.
+    # verify at completion that this attempt still owns the file. An independent account takes
+    # none of these shared-file steps.
     attempt = str(uuid.uuid4())
-    attempt_creds = _start_device_attempt(attempt)
-    response = _request_device_authorization(attempt_creds, timeout_seconds)
+    attempt_creds = _start_device_attempt(attempt) if write_shared_file else {"revision": attempt}
+    response = _request_device_authorization(attempt_creds, timeout_seconds, write_shared_file=write_shared_file)
     try:
         device = response.json()
     except Exception as exc:
@@ -787,12 +860,14 @@ def _qwen_subscription_device_code_login(
         payload = _subscription_token_fields(candidate, invalid_code="qwen_subscription_login_invalid_response")
 
     # The CLI's session_changed guard: another sign-in completing meanwhile owns the file.
-    current = _read_previous_subscription_for_signin()
-    if current is None or current.get("signInAttempt") != attempt:
-        raise _qwen_sub_err(
-            "Qwen Plus sign-in was superseded by another sign-in before it completed. "
-            "Run `hermes auth add qwen-subscription` to retry.",
-            "qwen_subscription_session_changed", relogin=True)
+    # An independent account shares no file, so there is nothing to supersede.
+    if write_shared_file:
+        current = _read_previous_subscription_for_signin()
+        if current is None or current.get("signInAttempt") != attempt:
+            raise _qwen_sub_err(
+                "Qwen Plus sign-in was superseded by another sign-in before it completed. "
+                "Run `hermes auth add qwen-subscription` to retry.",
+                "qwen_subscription_session_changed", relogin=True)
     expires_at_ms = int(time.time() * 1000) + payload["expires_in"] * 1000
     # Same shape the CLI's signIn writes: config + revision (the attempt id) + tokens; the
     # signInAttempt marker is dropped (models arrive with the CLI's next catalog fetch;
@@ -804,11 +879,13 @@ def _qwen_subscription_device_code_login(
         "revision": attempt,
         "tokens": {**payload, "expiresAt": expires_at_ms},
     }
-    _save_qwen_subscription_credentials(creds)
+    if write_shared_file:
+        _save_qwen_subscription_credentials(creds)
     return {
         "provider": "qwen-subscription",
         "base_url": _qwen_subscription_base_url(),
-        "api_key": payload["access_token"], "source": "device_code",
+        "api_key": payload["access_token"], "refresh_token": payload["refresh_token"],
+        "source": "device_code",
         "expires_at_ms": expires_at_ms,
         "auth_file": str(_qwen_subscription_auth_path()),
     }

@@ -33,6 +33,20 @@ import { type MarkerHelperOp, type MarkerHelperVerdict, readHandoffProtocol, run
 
 import type { UpdaterApplyResultWire, UpdaterMechanism, UpdaterStatusWire, UpdaterStrategy } from './index'
 
+function isValidPid(pid: number | undefined): pid is number {
+  return pid !== undefined && Number.isInteger(pid)
+}
+
+function repairUpdaterHelperIfPresent(repair: (updaterPath: string) => void | Promise<void>, updater: string | null): void {
+  if (updater) {
+    void repair(updater)
+  }
+}
+
+function optionalString(value: string | null): string | undefined {
+  return value ?? undefined
+}
+
 /**
  * Everything the checkout flow needs from the app shell. These are the
  * impure edges only — all update logic lives here.
@@ -392,7 +406,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
     // its own marker moments later.
     // Exclusive create only (A7 rule 3): over any existing marker the
     // pre-write is skipped and the staged updater claims for itself.
-    if (Number.isInteger(child.pid) && stagedUpdaterSupportsPrewrittenMarker(updater)) {
+    if (isValidPid(child.pid) && stagedUpdaterSupportsPrewrittenMarker(updater)) {
       const prewrite = await writeUpdateMarker(deps.hermesHome, child.pid)
 
       if (!prewrite.ok) {
@@ -527,7 +541,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
         'Updating Hermes — this window will close and the updater will open. Don’t reopen Hermes yourself; it restarts automatically when the update finishes.',
       percent: 100
     })
-    deps.repairMacUpdaterHelper(updater)
+    repairUpdaterHelperIfPresent(deps.repairMacUpdaterHelper, updater)
 
     const updateRoot = deps.resolveUpdateRoot()
     const updaterArgs: string[] = ['--update', ...targetArgs]
@@ -662,7 +676,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       Math.max(0, deps.updateHandoffDwellMs - (Date.now() - dwellStartedAt))
     )
 
-    return { ok: true, handedOff: true, updater }
+    return { ok: true, handedOff: true, updater: optionalString(updater) }
   }
 
   async function applyPosixHandoff(

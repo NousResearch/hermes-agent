@@ -173,8 +173,8 @@ export function resolveDesktopRemoteRoute({
     return resolveRegistryPrimaryRoute(registry)
   }
 
-  const kind = config.mode === 'cloud' ? 'cloud' : 'remote'
-  const authMode = normAuthMode(config.remote?.authMode)
+  const kind: 'cloud' | 'remote' = config.mode === 'cloud' ? 'cloud' : 'remote'
+  const authMode: 'oauth' | 'token' = normAuthMode(config.remote?.authMode) === 'oauth' ? 'oauth' : 'token'
   const route = { ...config.remote, kind } as StoredRoute
 
   return withConnectionId(

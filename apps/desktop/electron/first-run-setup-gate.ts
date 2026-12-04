@@ -3,7 +3,7 @@ interface FirstRunSetupBackend {
   kind?: string
   platform?: string
   /** What the local setup card represents: 'none' = installer offer, the rest = use existing. */
-  local?: 'none' | 'installed' | 'bundled'
+  local?: string
 }
 
 interface FirstRunSetupGateOptions {

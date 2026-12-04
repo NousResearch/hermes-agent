@@ -659,11 +659,23 @@ def _prepare_borrowed_launch(root: Path, owner: Path, *, current: bool) -> Path 
     from hermes_cli.update_lock import UpdateLock
 
     if not current:
+        # This root's sync spends the same retry budget as the owner's: unrecorded, a sync that
+        # keeps raising re-ran on every launch, holding this home's update lock each time.
+        may_retry, attempts, backoff = completion_retry_state(root)
+        if not may_retry:
+            if attempts >= COMPLETION_RETRY_MAX_ATTEMPTS:
+                # The owner's `hermes update` does not reach this home's environment; an install does.
+                raise RuntimeError(f"dependency sync for this data root failed {attempts} times; run "
+                                   "`hermes pm install` with this HERMES_HOME to retry it")
+            raise RuntimeError(f"dependency sync for this data root failed; next attempt in {backoff}s")
         lock = UpdateLock(install_root=root, checkout_first=False)  # R6, as in prepare_launch
         if not lock.acquire():
             raise RuntimeError("an update is still running; wait for it to exit, then relaunch Hermes")
         try:
             _sync_source_dependencies(root, arm=False, borrowed_from=owner)
+        except Exception:  # not BaseException: a user's Ctrl+C does not spend the budget
+            record_failed_sync(root)
+            raise
         finally:
             lock.release()
         if not pm.venv_is_current(project_root=root):

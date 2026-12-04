@@ -485,6 +485,9 @@ def _stop(run, sec_host, entry: dict, *, force_interrupt: bool = False) -> None:
     rec = entry["rec"]
     if entry.get("stopped") == "stopping" and not sec_host.same_process(rec.get("pid"), rec.get("start_time")):
         entry["stopped"] = True  # an interrupted run's stop took effect: the recorded process is gone
+    if entry.get("stopped") is True and (other := _started_again(sec_host, rec)) is not None:
+        raise _Untouched(f"it was started again after an interrupted stop ({other}), so it was not touched",
+                         "not_touched")
     if entry.get("stopped") is not True:
         _stop_process(run, sec_host, entry, force_interrupt=force_interrupt)
     if entry.get("disabled") is not True:  # not yet, or interrupted part way: disabling again is the same
@@ -497,6 +500,19 @@ def _stop(run, sec_host, entry: dict, *, force_interrupt: bool = False) -> None:
         entry["dropin"] = dropin
         run.save()
         sec_host.write_old_unit_dropin(dropin)
+
+
+def _started_again(sec_host, rec: dict) -> Optional[str]:
+    """On a resumed retirement: the process its unit runs now, when that is not the recorded one (someone
+    started the unit again between the runs), else None. Read as :func:`_changed_since_check` reads it."""
+    from hermes_cli.gateway_migrate_backends_apply import _BY_PID
+    if rec["supervisor"] in _BY_PID:
+        return None  # no unit: nothing is called by name on a process this run did not check
+    items = [i for i in sec_host.backends() if i.unit == rec.get("unit") and i.scope == rec.get("scope")]
+    pid = next((i.pid for i in items if i.running and i.pid), None)
+    if pid is None or sec_host.same_process(pid, rec.get("start_time")) and pid == rec.get("pid"):
+        return None
+    return f"pid {pid}"
 
 
 def _stop_process(run, sec_host, entry: dict, *, force_interrupt: bool) -> None:

@@ -84,6 +84,25 @@ def test_a_retirement_interrupted_at_each_journal_point_is_finished_by_the_next_
     assert work["active"] and work["enabled"] and not Path(entry["dropin"]).exists()
 
 
+@pytest.mark.parametrize("point", ["after_stop", "after_disable"])
+def test_a_unit_started_again_after_an_interrupted_stop_is_not_touched(home, capsys, monkeypatch, point):
+    host = _b2(home)
+    work = host.others[_WORK]
+    with monkeypatch.context() as mp:
+        _kill_in(host, mp, point)
+        with pytest.raises(Killed):
+            engine.cmd_apply(host, _args())
+    work.update(active=True, pid=work["pid"] + 1)  # someone started the unit again: another process
+    calls = len(host.calls)
+
+    code, out = _apply(host, capsys)
+
+    assert code == engine.EXIT_OK, out
+    assert host.calls[calls:] == [] and work["active"]
+    assert engine.read_manifest(home)["secondaries"][0]["state"] == "not_touched"
+    assert "was left running" in out and "started again" in out
+
+
 def test_a_resumed_stop_still_waits_for_a_running_turn(home, capsys, monkeypatch):
     host = _b2(home)
     work = host.others[_WORK]

@@ -114,3 +114,32 @@ async def test_admitted_run_tool_completed_carries_result(api, owner):
 
     assert json.loads(completed["result"]) == {"content": "body"}
     assert "body" in completed["preview"]
+
+
+ARGS_CAP = 100_000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [
+    {"path": "/tmp/big", "content": "x" * 3_000_000 + f" API_KEY=sk-{SECRET}"},
+    {"path": "/tmp/big", "content": "y" * (ARGS_CAP - 30) + f" OPENAI_API_KEY=sk-{SECRET} tail"},
+    {"edits": [{"old": "a" * 200, "new": f"sk-proj-{SECRET}"} for _ in range(20_000)]},
+    {f"k{i}-sk-proj-{SECRET}": "v" * 50 for i in range(50_000)},
+], ids=["multi_mb_string", "secret_straddles_cut", "huge_list", "huge_dict"])
+async def test_tool_started_oversized_args_stay_bounded_and_redacted(adapter, args):
+    event = await _emit(adapter, "tool.started", "write_file", "p", args)
+    wire = json.dumps(event["args"], ensure_ascii=False)
+
+    assert isinstance(event["args"], dict)
+    assert len(wire) <= ARGS_CAP
+    assert SECRET not in wire
+    assert len(json.dumps(event, ensure_ascii=False)) <= ARGS_CAP + 1_000
+
+
+@pytest.mark.asyncio
+async def test_tool_started_normal_args_unchanged(adapter):
+    args = {"command": "ls -la", "path": "/repo", "query": "foo", "timeout": 60,
+            "flag": True, "ratio": 0.5, "none": None, "items": [1, "two"]}
+    event = await _emit(adapter, "tool.started", "terminal", "p", args)
+
+    assert event["args"] == args

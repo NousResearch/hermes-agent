@@ -227,6 +227,71 @@ def _redacted_tool_args(value: Any, redact_sensitive_text: Callable[..., str]) -
     return redact_sensitive_text(str(value), force=True)
 
 
+# tool.started args share the result bound: the serialized args never exceed this many chars.
+_TOOL_STARTED_ARGS_MAX_CHARS = _TOOL_COMPLETED_RESULT_MAX_CHARS
+# Extra chars redacted past a string cut so a secret straddling the cut is still matched whole.
+_REDACT_WINDOW_MARGIN = 4096
+
+
+def _bounded_tool_args(value: Any, redact_sensitive_text: Callable[..., str], budget: list[int]) -> Any:
+    """Redact like _redacted_tool_args, spending at most ``budget[0]`` serialized chars.
+
+    Strings are redacted on a window just past the cut, then cut and suffixed with "...";
+    dict entries / list items past the budget are replaced by one omission marker.
+    """
+    if isinstance(value, str) or not (value is None or isinstance(value, (bool, int, float, dict, list, tuple))):
+        text = value if isinstance(value, str) else str(value)
+        room = max(budget[0] - 2, 0)
+        red = redact_sensitive_text(text[: room + _REDACT_WINDOW_MARGIN], force=True)
+        if len(text) > room + _REDACT_WINDOW_MARGIN or len(json.dumps(red, ensure_ascii=False)) - 2 > room:
+            red = red[: max(room - 3, 0)]
+            while red and len(json.dumps(red, ensure_ascii=False)) - 2 > max(room - 3, 0):
+                red = red[: len(red) * 3 // 4]
+            red += "..."
+        budget[0] -= len(json.dumps(red, ensure_ascii=False))
+        return red
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        items = list(value.items())
+        for i, (k, v) in enumerate(items):
+            key = base = _bounded_tool_args(str(k), redact_sensitive_text, [64])
+            n = 1
+            while key in out:
+                n += 1
+                key = f"{base}#{n}"
+            cost = len(json.dumps(key, ensure_ascii=False)) + 2
+            if budget[0] - cost < 64:
+                out["..."] = f"{len(items) - i} more entries omitted"
+                budget[0] -= 40
+                break
+            budget[0] -= cost
+            out[key] = _bounded_tool_args(v, redact_sensitive_text, budget)
+        budget[0] -= 2
+        return out
+    if isinstance(value, (list, tuple)):
+        seq: list[Any] = []
+        for i, v in enumerate(value):
+            if budget[0] < 64:
+                seq.append(f"... {len(value) - i} more items omitted")
+                budget[0] -= 40
+                break
+            budget[0] -= 2
+            seq.append(_bounded_tool_args(v, redact_sensitive_text, budget))
+        budget[0] -= 2
+        return seq
+    budget[0] -= len(json.dumps(value))
+    return value
+
+
+def _tool_started_args(args: dict, redact_sensitive_text: Callable[..., str]) -> dict:
+    limit = _TOOL_STARTED_ARGS_MAX_CHARS
+    bounded = _bounded_tool_args(args, redact_sensitive_text, [limit - 64])
+    # Hard stop: accounting is per leaf, so an exotic payload that still overruns is dropped.
+    if len(json.dumps(bounded, ensure_ascii=False)) > limit:
+        return {"...": "args omitted: too large"}
+    return bounded
+
+
 _RUN_STREAM_SUBSCRIBER_OVERFLOW = object()
 _RUN_STREAM_WRITE_TIMEOUT = 5.0
 
@@ -454,7 +519,7 @@ def _make_run_event_callback(self, run_id: str, loop: asyncio.AbstractEventLoop,
         if fields is not None:
             event_fields = fields(tool_name, preview, kwargs)
             if event_type == "tool.started" and isinstance(args, dict):
-                event_fields["args"] = _redacted_tool_args(args, redact_sensitive_text)
+                event_fields["args"] = _tool_started_args(args, redact_sensitive_text)
             if event_type == "tool.completed":
                 event_fields["preview"] = _tool_completed_preview(
                     kwargs.get("result"), redact_sensitive_text)

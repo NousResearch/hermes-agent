@@ -229,21 +229,20 @@ def _redacted_tool_args(value: Any, redact_sensitive_text: Callable[..., str]) -
 
 # tool.started args share the result bound: the serialized args never exceed this many chars.
 _TOOL_STARTED_ARGS_MAX_CHARS = _TOOL_COMPLETED_RESULT_MAX_CHARS
-# Extra chars redacted past a string cut so a secret straddling the cut is still matched whole.
-_REDACT_WINDOW_MARGIN = 4096
 
 
 def _bounded_tool_args(value: Any, redact_sensitive_text: Callable[..., str], budget: list[int]) -> Any:
     """Redact like _redacted_tool_args, spending at most ``budget[0]`` serialized chars.
 
-    Strings are redacted on a window just past the cut, then cut and suffixed with "...";
-    dict entries / list items past the budget are replaced by one omission marker.
+    Strings are redacted in full BEFORE the cut (a terminator-anchored secret such as a PEM
+    block only matches whole), then cut and suffixed with "..."; dict entries / list items
+    past the budget are replaced by one omission marker.
     """
     if isinstance(value, str) or not (value is None or isinstance(value, (bool, int, float, dict, list, tuple))):
         text = value if isinstance(value, str) else str(value)
         room = max(budget[0] - 2, 0)
-        red = redact_sensitive_text(text[: room + _REDACT_WINDOW_MARGIN], force=True)
-        if len(text) > room + _REDACT_WINDOW_MARGIN or len(json.dumps(red, ensure_ascii=False)) - 2 > room:
+        red = redact_sensitive_text(text, force=True)
+        if len(json.dumps(red, ensure_ascii=False)) - 2 > room:
             red = red[: max(room - 3, 0)]
             while red and len(json.dumps(red, ensure_ascii=False)) - 2 > max(room - 3, 0):
                 red = red[: len(red) * 3 // 4]

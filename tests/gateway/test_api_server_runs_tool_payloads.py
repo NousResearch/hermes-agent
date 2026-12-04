@@ -137,6 +137,21 @@ async def test_tool_started_oversized_args_stay_bounded_and_redacted(adapter, ar
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("offset", [-2000, -500])
+async def test_tool_started_long_pem_straddling_old_redaction_window_is_redacted(adapter, offset):
+    # Synthetic single-line PEM longer than 4096 chars whose END footer sits past cut + 4096.
+    chunks = [f"CANARYpemBODY{i:04d}" + "Q" * 44 for i in range(100)]
+    pem = "-----BEGIN RSA PRIVATE KEY----- " + " ".join(chunks) + " -----END RSA PRIVATE KEY-----"
+    content = "a" * (ARGS_CAP + offset) + " " + pem + " " + "z" * 10_000
+    event = await _emit(adapter, "tool.started", "write_file", "p", {"path": "/tmp/k", "content": content})
+    wire = json.dumps(event["args"], ensure_ascii=False)
+
+    assert len(pem) > 4096 and len(content) > ARGS_CAP + 4096
+    assert len(wire) <= ARGS_CAP
+    assert "CANARYpemBODY" not in wire
+
+
+@pytest.mark.asyncio
 async def test_tool_started_normal_args_unchanged(adapter):
     args = {"command": "ls -la", "path": "/repo", "query": "foo", "timeout": 60,
             "flag": True, "ratio": 0.5, "none": None, "items": [1, "two"]}

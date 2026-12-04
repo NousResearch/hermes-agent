@@ -645,6 +645,67 @@ def subagent_tail(records, subagent_id):
     return {**result, 'available': True, 'text': text, 'truncated': size > _TAIL_BYTES}
 
 
+def plugin_activity_counts(home, route):
+    """No cold adoption, admission, process recovery or fall back to the launch profile."""
+    from gateway.config import Platform
+    from gateway.run import _gateway_runner_ref
+    from gateway.session_authorities import authority_for_home, owner_scope, require_serving
+    from gateway.session_contract import SessionRef
+
+    runner = _gateway_runner_ref()
+    authority = authority_for_home(runner, home) if runner and home and isinstance(route, str) and route else None
+    if authority is None:
+        return None
+    try:
+        with owner_scope(authority):
+            require_serving(authority)
+            entry = runner.session_store.lookup_by_session_key(route)
+            if entry is None or entry.origin is None or entry.origin.platform == Platform.LOCAL:
+                return None
+            sid = authority.logical_owner(entry.session_id)
+            live = authority.sessions.get(sid)
+            if live is None or live.detached or live.route != route or live.source is None:
+                return None
+            if not runner._is_user_authorized_for_source(live.source, allow_adapter_delegation=False):
+                return None
+            ref = SessionRef(authority.profile_id, sid)
+            lineage = _process_lineage(authority, ref, live)
+            def counts():
+                _require_current_route(authority, ref)
+                if authority.sessions[sid] is not live or live.detached or live.route != route:
+                    return None
+                state = authority._handle(ref).execution_state
+                agent, records = _owner_objects(authority, ref, include_fallback_evicted=True)
+                return {'main': {'running': 1, 'idle': 0}.get(state), 'workers': len(records),
+                        'processes': _running_process_count(authority, ref, agent, records, lineage)}
+            return locked_projection(authority, live, ref, counts)
+    except AuthorityRefusal:
+        return None
+
+
+def _running_process_count(authority, ref, agent, records, lineage):
+    module = sys.modules.get('terminal_backends.process_registry')
+    if module is None:
+        return 0  # the in-process owner has never created a registry
+    registry = module.process_registry
+    keys, owners = _ownership(authority, ref, agent, records, lineage)
+    route = authority.sessions[ref.session_id].route
+    with registry._lock:
+        count = 0
+        for p in registry._running.values():
+            if p.exited or p.session_key not in keys:
+                continue
+            if p.owner_task_id not in owners and p.parent_session_id not in lineage:
+                continue
+            # Handoff can replace the route with a physical id, which is not profile-namespaced.
+            if p.session_key != route and authority.runner.config.multiplex_profiles:
+                return None
+            if p.detached:
+                return None  # recovered process: no liveness refresh on a read
+            count += 1
+        return count
+
+
 def _process_lineage(authority, ref, live):
     """The session's compression lineage (``_compression_lineage``, as ``subagent.list`` reads it): a
     process names the stored id it was spawned under, so a rotating compression would otherwise hide every

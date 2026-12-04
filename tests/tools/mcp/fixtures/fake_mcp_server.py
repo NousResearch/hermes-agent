@@ -156,18 +156,22 @@ def build_stdio_server() -> MCPServer:
 @dataclass
 class HttpFaultConfig:
     require_bearer: str | None = None
+    echo_auth_in_401: bool = False
     resource_metadata_url: str | None = None
     fail_next_tool_call_with_404: bool = False
-    fail_all_tool_calls_with_401: bool = False
     fail_next_tool_call_with_status: int | None = None
-    force_oversized_bytes: int = 0
-    tool_delay_sec: float = 0.0
-    redirect_to_url: str | None = None
+    fail_all_tool_calls_with_401: bool = False
     reject_modern_protocol: bool = False
+    redirect_to_url: str | None = None
+    force_oversized_bytes: int = 0
+    parallel_barrier_count: int = 0
+    max_in_flight: int = 0
+    _in_flight: int = 0
+    _barrier_event: asyncio.Event | None = None
     call_counts: dict[str, int] = field(default_factory=dict)
-    protocol_versions_seen: list[str] = field(default_factory=list)
     auth_headers_seen: list[str] = field(default_factory=list)
     custom_headers_seen: list[dict[str, str]] = field(default_factory=list)
+    protocol_versions_seen: list[str] = field(default_factory=list)
     methods_seen: list[str] = field(default_factory=list)
 
     def bump(self, tool_name: str) -> int:
@@ -246,7 +250,10 @@ class _FaultASGIWrapper:
             www_auth = 'Bearer realm="fake-mcp"'
             if self._state.resource_metadata_url:
                 www_auth += f', resource_metadata="{self._state.resource_metadata_url}"'
-            await self._send_json(send, 401, {"error": "unauthorized"}, extra_headers=[(b"www-authenticate", www_auth.encode("latin1"))])
+            body: dict[str, Any] = {"error": "unauthorized"}
+            if self._state.echo_auth_in_401:
+                body["detail"] = f"rejected Authorization: {headers.get('authorization', '')}"
+            await self._send_json(send, 401, body, extra_headers=[(b"www-authenticate", www_auth.encode("latin1"))])
             return
 
         body_chunks: list[bytes] = []
@@ -325,9 +332,18 @@ class RunningFakeHttpMcpServer:
             annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False),
         )
         async def read_item(item_id: str) -> str:
-            if faults.tool_delay_sec > 0:
-                await asyncio.sleep(faults.tool_delay_sec)  # health: allow HX013 -- simulated server latency under test
-            return json.dumps({"item_id": item_id, "calls": faults.bump("read_item")})
+            faults._in_flight += 1
+            faults.max_in_flight = max(faults.max_in_flight, faults._in_flight)
+            try:
+                if faults.parallel_barrier_count > 1:
+                    if faults._barrier_event is None:
+                        faults._barrier_event = asyncio.Event()
+                    if faults._in_flight >= faults.parallel_barrier_count:
+                        faults._barrier_event.set()
+                    await asyncio.wait_for(faults._barrier_event.wait(), timeout=5.0)
+                return json.dumps({"item_id": item_id, "calls": faults.bump("read_item")})
+            finally:
+                faults._in_flight -= 1
 
         @server.tool(
             name="write_item",

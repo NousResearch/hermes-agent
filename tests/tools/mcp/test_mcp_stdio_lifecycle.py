@@ -176,33 +176,41 @@ def test_stdio_env_interpolation_and_resources_prompts_utilities(hermes_home, mo
         "mcp_servers": {
             "util": stdio_server_config(
                 env={"FAKE_MCP_ENV_ECHO": "${FAKE_STDIO_LATE_TAG}"},
-                extra={"trust": "full", "expose_utilities": True},
+                extra={"trust": "full"},
             )
         }
     })
     discover_mcp_tools()
     assert _call("mcp__util__echo", {"text": "hi"})["result"] == "late-bound:hi"
 
-    if registry.get_entry("mcp__util__list_resources") is not None:
-        listed = _call("mcp__util__list_resources", {})
-        assert "memo://welcome" in json.dumps(listed)
-    if registry.get_entry("mcp__util__read_resource") is not None:
-        read_res = _call("mcp__util__read_resource", {"uri": "memo://welcome"})
-        assert "hello from fake resource" in json.dumps(read_res)
-    if registry.get_entry("mcp__util__get_prompt") is not None:
-        prompt_res = _call("mcp__util__get_prompt", {"name": "greet", "arguments": {"name": "Sid"}})
-        assert "Hello, Sid!" in json.dumps(prompt_res)
+    assert registry.get_entry("mcp__util__list_resources") is not None
+    listed = _call("mcp__util__list_resources", {})
+    assert "memo://welcome" in json.dumps(listed)
+    assert registry.get_entry("mcp__util__read_resource") is not None
+    read_res = _call("mcp__util__read_resource", {"uri": "memo://welcome"})
+    assert "hello from fake resource" in json.dumps(read_res)
+    assert registry.get_entry("mcp__util__get_prompt") is not None
+    prompt_res = _call("mcp__util__get_prompt", {"name": "greet", "arguments": {"name": "Sid"}})
+    assert "Hello, Sid!" in json.dumps(prompt_res)
 
 
-def test_stdio_child_env_scrubs_hermes_secrets_but_passes_explicit_env(
+def test_stdio_child_env_scrubs_hermes_secrets_and_vault_withholds_provider_keys(
     hermes_home,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from hermes_cli import env_loader
+
     leaked_openai = "sk-proj-canary-never-forward-1234567890"
     leaked_tg = "123456789:AAFakeTelegramBotTokenNeverForward"
     leaked_provider = "prov-secret-canary-99887766"
+    vault_user_val = "vault-user-tool-token-ok"
     monkeypatch.setenv("OPENAI_API_KEY", leaked_openai)
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", leaked_tg)
+    monkeypatch.setenv("CUSTOM_PROVIDER_API_KEY", leaked_provider)
+    monkeypatch.setenv("VAULT_USER_TOOL_TOKEN", vault_user_val)
+    monkeypatch.setitem(env_loader._SECRET_SOURCES, "OPENAI_API_KEY", "vault")
+    monkeypatch.setitem(env_loader._SECRET_SOURCES, "CUSTOM_PROVIDER_API_KEY", "vault")
+    monkeypatch.setitem(env_loader._SECRET_SOURCES, "VAULT_USER_TOOL_TOKEN", "vault")
     hermes_home.write_env({
         "OPENAI_API_KEY": leaked_openai,
         "TELEGRAM_BOT_TOKEN": leaked_tg,
@@ -221,10 +229,41 @@ def test_stdio_child_env_scrubs_hermes_secrets_but_passes_explicit_env(
     snap = json.loads(
         _call(
             "mcp__scrub__env_snapshot",
-            {"keys": ["OPENAI_API_KEY", "TELEGRAM_BOT_TOKEN", "CUSTOM_PROVIDER_API_KEY", "FAKE_MCP_ENV_ECHO"]},
+            {
+                "keys": [
+                    "OPENAI_API_KEY",
+                    "TELEGRAM_BOT_TOKEN",
+                    "CUSTOM_PROVIDER_API_KEY",
+                    "VAULT_USER_TOOL_TOKEN",
+                    "FAKE_MCP_ENV_ECHO",
+                ]
+            },
         )["result"]
     )
     assert snap["OPENAI_API_KEY"] is None
     assert snap["TELEGRAM_BOT_TOKEN"] is None
     assert snap["CUSTOM_PROVIDER_API_KEY"] is None
+    assert snap["VAULT_USER_TOOL_TOKEN"] == vault_user_val
     assert snap["FAKE_MCP_ENV_ECHO"] == "explicit-ok"
+
+
+def test_mcp_loop_inner_timeout_surfaces_promptly_without_spinning() -> None:
+    import asyncio
+    import time
+
+    from tools.mcp import runtime as mcp_runtime
+
+    mcp_runtime._ensure_mcp_loop()
+    try:
+        async def inner_timeout():
+            never = asyncio.Event()
+            await asyncio.wait_for(never.wait(), timeout=0.05)
+
+        start = time.monotonic()
+        with pytest.raises(TimeoutError) as exc:
+            mcp_runtime._run_on_mcp_loop(inner_timeout, timeout=10)
+        elapsed = time.monotonic() - start
+        assert elapsed < 5.0
+        assert "MCP call timed out after" not in str(exc.value)
+    finally:
+        mcp_runtime._stop_mcp_loop()

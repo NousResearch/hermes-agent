@@ -8,6 +8,7 @@ import pytest
 from gateway.session_authority import LiveSession, SessionAuthority
 from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL
 from gateway.session_controls import AuthorityConnection
+from persistence.core.errors import DiskFull
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
@@ -187,12 +188,22 @@ async def test_a_sqlite_failure_keeps_the_wire_error_and_logs_its_cause(tmp_path
             def handlers(self):
                 async def probe(ref, params):
                     raise sqlite3.OperationalError('database is locked')
-                return {'session.storage_probe': probe}
+                async def full(ref, params):
+                    raise DiskFull('no space left on device')
+                return {'session.storage_probe': probe, 'session.storage_full': full}
 
         connection = Connection(authority, object(), {'user_id': 'human'})
         with caplog.at_level('WARNING', logger='gateway.session_controls'):
             reply = await connection.dispatch({'id': 9, 'method': 'session.storage_probe', 'params': {
                 'session_id': 'session-9'}})
+        # A busy writer keeps its scope on the wire (same retryable 5001, distinct data.reason)
+        # so a worker store re-probes it instead of latching a dead-store failure (run 1031).
+        assert reply['error'] == {
+            'code': 5001, 'message': 'storage_unavailable', 'data': {'reason': 'storage_contention'}}
+        with caplog.at_level('WARNING', logger='gateway.session_controls'):
+            reply = await connection.dispatch({'id': 10, 'method': 'session.storage_full', 'params': {
+                'session_id': 'session-10'}})
+        # Everything else stays the generic retryable storage failure.
         assert reply['error'] == {
             'code': 5001, 'message': 'storage_unavailable', 'data': {'reason': 'storage_unavailable'}}
         assert any('session.storage_probe storage failure for profile=test session_id=' in record.getMessage()

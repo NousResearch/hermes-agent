@@ -199,10 +199,14 @@ def _extract_review_text(result: dict[str, Any]) -> str:
             if not isinstance(entry, dict):
                 continue
             summary = entry.get("summary")
-            if isinstance(summary, str) and summary.strip():
+            has_text = isinstance(summary, str) and summary.strip()
+            if has_text:
                 parts.append(summary.strip())
-            elif entry.get("error"):
-                parts.append(f"Error: {entry.get('error')}")
+            # An interrupted/timed-out reviewer returns partial text AND the stop reason: show both.
+            if entry.get("error"):
+                parts.append(f"⚠ Review stopped early: {entry['error']}" if has_text else f"Error: {entry['error']}")
+            elif entry.get("truncated"):
+                parts.append("⚠ Reviewer hit its iteration budget; this review may be incomplete.")
         return "\n\n".join(parts) if parts else "(no reviewer output)"
     if isinstance(res, dict):
         summary = res.get("summary")
@@ -221,8 +225,11 @@ def format_dispatch_note(result: dict[str, Any], user_prompt: str = "") -> str:
     model = str(result.get("review_model") or "").strip()
     model_note = f" on {model}" if model else ""
     focus_note = f" (focus: {user_prompt.strip()})" if user_prompt.strip() else ""
+    entries = result.get("results")
+    stopped = isinstance(entries, list) and any(
+        isinstance(e, dict) and (e.get("error") or e.get("truncated")) for e in entries)
     # Synchronous fallback (channels that cannot route async completions).
     return (
-        f"⚖ Review completed synchronously{model_note}{focus_note} — "
+        f"⚖ Review {'stopped early' if stopped else 'completed'} synchronously{model_note}{focus_note} — "
         f"results:\n{_extract_review_text(result)[:4000]}"
     )

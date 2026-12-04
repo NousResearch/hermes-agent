@@ -1508,6 +1508,15 @@ agent:
   session_stall_timeout: 300   # seconds; 0 disables the watchdog
 ```
 
+## Codex App-Server Handshake
+
+The Codex app-server runtime waits `agent.codex_app_server_initialize_timeout` seconds (default `10`) for the `initialize` reply. A single cold start fits in that budget. Several workers starting together can take longer; raise the key on that host. A non-positive or non-numeric value is ignored and the 10 second default stays. A caller that passes its own timeout is unchanged.
+
+```yaml
+agent:
+  codex_app_server_initialize_timeout: 10   # seconds; positive number
+```
+
 ## Reconnect Attention Escalation
 
 When a platform adapter fails to connect (network outage, revoked bot token, broken sidecar), the gateway retries it indefinitely with capped exponential backoff — retries never stop, so a transient outage always self-heals without operator action. The downside is that a *permanent* failure (a revoked Telegram token, missing Discord privileged intents) looks identical to a blip: "retrying", forever.

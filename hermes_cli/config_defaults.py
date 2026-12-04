@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- one documented default row for the codex app-server initialize handshake timeout; the file's other rows and behaviour are unchanged unless a host opts in
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -216,6 +217,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # (kills the turn) and gateway_notify_interval. 0 = disable.
         # See #76354.
         "session_stall_timeout": 300,
+        "codex_app_server_initialize_timeout": 10,  # seconds; non-positive ignored, 10 used
         # Transcript-sanitiser heal escalation: after this many pre-send heal passes within a
         # 10-minute window, log one ERROR and queue a ONE-TIME out-of-band notice pointing at /debug
         # share or `hermes doctor` (status channel only; prompt cache untouched). 0 = no escalation

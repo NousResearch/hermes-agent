@@ -138,3 +138,18 @@ def test_a_startup_entry_in_the_all_users_folder_is_printed_steps_and_nothing_st
     out = " ".join(capsys.readouterr().out.split())
     assert code == engine.EXIT_UNSUPPORTED and host.calls == [] and _files(home) == before, out
     assert "all-users Startup folder" in out and f'move "{entry}"' in out
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_stale_parked_startup_entry_is_refused_before_anything_stops(home, capsys, dry_run):
+    """A ``backend_migration`` copy left from an earlier move by hand: parking the live entry would fail after
+    the stop, and a rollback could move the stale copy into the Startup folder."""
+    host = WindowsHost(home)
+    host.supervisor_name = "startup-folder"
+    stale = home / "backend_migration" / "Hermes Dashboard.lnk"
+    stale.parent.mkdir()
+    stale.write_bytes(b"stale")
+    code = engine.cmd_apply(host, _args(dry_run=dry_run))
+    out = " ".join(capsys.readouterr().out.split())
+    assert code == engine.EXIT_BLOCKED and host.calls == [] and stale.read_bytes() == b"stale", out
+    assert f"{stale} already exists" in out

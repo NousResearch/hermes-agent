@@ -477,6 +477,9 @@ def store_autostart_blocker(home: Path) -> Optional[str]:
     """Why the gateway cannot start at sign-in on this install, else None: a sealed Windows payload (the
     Store/MSIX layout, ``pm.user_facing.applies``) whose gateway launcher runs an interpreter inside the
     package folder. Any other install, or one whose layout cannot be read, is unchanged (None)."""
+    # TODO(#154335): once the sign-in launcher runs the app execution alias on a Store install, narrow this
+    # condition to "the alias-based launcher cannot be installed" (not every sealed payload with a packaged
+    # interpreter); this is the only place that decides it.
     try:
         from pm.user_facing import applies
         if not applies():

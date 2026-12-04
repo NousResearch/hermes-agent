@@ -40,7 +40,7 @@ import { $activeConnectionId } from '@/store/connections'
 import { $cronReviewRequest, setCronFocusJobId } from '@/store/cron'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode, $showsAdvancedChrome, shownInMode } from '@/store/interface-mode'
-import { $pinnedSessionIds, pinSession, restoreWorktree, unpinSession } from '@/store/layout'
+import { $pinnedSessionIds, restoreWorktree } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { $portalStatusBarOpen } from '@/store/portal-status-bar'
 import { $previewTarget } from '@/store/preview'
@@ -79,6 +79,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { pinSession, unpinSession } from '@/store/session-pin-sync'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { armWakeWord, stopClientCapture } from '@/store/wake-word'
@@ -1008,10 +1009,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     const session = ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))
     const pinId = session ? sessionPinId(session) : sessionId
 
-    if ($pinnedSessionIds.get().includes(pinId)) {
-      unpinSession(pinId)
+    if ($pinnedSessionIds.get().includes(pinId) || session?.pinned === true) {
+      unpinSession(pinId, session)
     } else {
-      pinSession(pinId)
+      pinSession(pinId, session)
     }
   }, [])
 

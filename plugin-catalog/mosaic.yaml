@@ -7,13 +7,13 @@ maintainer: LangerSword
 tier: community
 category: tools
 version: "0.9.1"
-image: "https://raw.githubusercontent.com/LangerSword/mosaic/40c492866bf06eccac2d5c8d463915ca615091e1/docs/banner.png"
+image: "https://raw.githubusercontent.com/LangerSword/mosaic/89e73ef5b393fb25cc79a5bed683fd393687dbc1/docs/banner.png"
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/LangerSword/mosaic
 platforms: [linux, macos, windows]
 screenshots:
-  - https://raw.githubusercontent.com/LangerSword/mosaic/40c492866bf06eccac2d5c8d463915ca615091e1/docs/site-1440.png
-  - https://raw.githubusercontent.com/LangerSword/mosaic/40c492866bf06eccac2d5c8d463915ca615091e1/docs/site-390.png
+  - https://raw.githubusercontent.com/LangerSword/mosaic/89e73ef5b393fb25cc79a5bed683fd393687dbc1/docs/site-1440.png
+  - https://raw.githubusercontent.com/LangerSword/mosaic/89e73ef5b393fb25cc79a5bed683fd393687dbc1/docs/site-390.png
 readme: true
 capabilities:
   provides_tools:

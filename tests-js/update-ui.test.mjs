@@ -29,9 +29,10 @@ function fixture({
   windows.push(window)
   const { document } = window
   const clicks = []
-  const addButton = (text, onClick) => {
+  const addButton = (text, onClick, attrs = {}) => {
     const button = document.createElement('button')
     button.textContent = text
+    for (const [k, v] of Object.entries(attrs)) button.setAttribute(k, v)
     button.onclick = () => { clicks.push(text); onClick?.() }
     document.body.append(button)
     return button
@@ -51,15 +52,27 @@ function fixture({
   }
   const status = statusOverride || { supported: true, behind: available ? 1 : 0 }
   window.hermesDesktop = { updates: { check: async () => status } }
+  let currentUrl = 'file:///app/index.html#/'
   const page = {
     getByRole(role, { name }) {
       const selected = () => {
-        if (role !== 'button') return null
-        return [...document.querySelectorAll('button')].find(button => name.test(button.textContent))
+        return [...document.querySelectorAll('button, [role]')].find(el => {
+          const explicitRole = el.getAttribute('role')
+          const implicitRole = el.tagName === 'BUTTON' ? 'button' : null
+          const elRole = explicitRole || implicitRole
+          const accessibleName = el.getAttribute('aria-label') || el.textContent || ''
+          return elRole === role && name.test(accessibleName)
+        }) || null
       }
       const locator = {
         first: () => locator,
         isVisible: async () => Boolean(selected()),
+        waitFor: async ({ state = 'visible', timeout = 4_000 } = {}) => {
+          const ok = state === 'visible' ? Boolean(selected()) : !selected()
+          if (ok) return
+          vi.setSystemTime(Date.now() + timeout)
+          throw new Error(`Timeout ${timeout}ms waiting for role=${role} state=${state}`)
+        },
         click: async () => {
           const button = selected()
           if (!button || button.disabled) throw new Error('button not actionable')
@@ -68,13 +81,27 @@ function fixture({
       }
       return locator
     },
+    waitForURL: async (pattern, { timeout = 4_000 } = {}) => {
+      if (pattern.test(currentUrl)) return
+      vi.setSystemTime(Date.now() + timeout)
+      throw new Error(`page.waitForURL: Timeout ${timeout}ms exceeded.`)
+    },
     getByLabel: () => ({ first: () => ({ click: async () => { throw new Error('not found') } }) }),
     getByText: () => ({ first: () => ({ isVisible: async () => false, click: async () => { throw new Error('not found') } }) }),
     locator: () => ({ first: () => ({ click: async () => { throw new Error('not found') } }) }),
     waitForTimeout: async ms => vi.setSystemTime(Date.now() + ms),
     evaluate: async fn => window.eval(`(${fn.toString()})()`),
   }
-  return { page, clicks, document, addButton, log: vi.fn(), shot: vi.fn() }
+  return {
+    page,
+    clicks,
+    document,
+    addButton,
+    getUrl: () => currentUrl,
+    setUrl: url => { currentUrl = url },
+    log: vi.fn(),
+    shot: vi.fn(),
+  }
 }
 
 test.each([true, false])('reveals the actual update button without applying (details=%s)', async details => {
@@ -108,6 +135,47 @@ test('openAbout prefers exact Settings over Agent settings and opens About & Upd
   })
   await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot })
   expect(f.clicks).toEqual(['Settings', 'About & Updates'])
+  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
+})
+
+test.each([true, false])('openAbout opens PortalSettingsMenu (role=menuitem) and navigates to #/settings?tab=about (confirmSettings=%s)', async confirmSettings => {
+  const f = fixture()
+  f.document.body.innerHTML = ''
+  let menuOpen = false
+  let menuItems = []
+  f.addButton('Settings', () => {
+    menuOpen = !menuOpen
+    if (menuOpen) {
+      menuItems = [
+        f.addButton('Account & Plan', () => {}, { role: 'menuitem' }),
+        f.addButton('About & Updates', () => {
+          menuItems.forEach(el => el.remove())
+          menuItems = []
+          menuOpen = false
+          f.setUrl('file:///app/index.html#/settings?tab=about')
+        }, { role: 'menuitem' }),
+      ]
+    } else {
+      menuItems.forEach(el => el.remove())
+      menuItems = []
+    }
+  }, { 'aria-haspopup': 'menu', 'aria-label': 'Settings' })
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings })
+  expect(f.clicks).toEqual(['Settings', 'About & Updates'])
+  expect(f.getUrl()).toContain('#/settings?tab=about')
+  expect(f.shot).toHaveBeenCalledWith(f.page, '02-settings-open')
+  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
+})
+
+test('openAbout still confirms Classic direct #/settings navigation when confirmSettings=true', async () => {
+  const f = fixture()
+  f.document.body.innerHTML = ''
+  f.addButton('Open settings', () => {
+    f.setUrl('file:///app/index.html#/settings')
+    f.addButton('About', () => {}, { role: 'tab' })
+  })
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings: true })
+  expect(f.clicks).toEqual(['Open settings', 'About'])
   expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
 })
 

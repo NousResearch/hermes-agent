@@ -1406,8 +1406,8 @@ def _apply_context_engine_selection(
         # The engine may hand back the ``conversation_messages`` clones (or its own dicts) that still
         # carry persistence-only fields; the request copy was stripped BEFORE this hook, so strip the
         # selection too or those fields reach the provider. Dicts without them pass through as-is.
-        stripped: list[dict[str, Any]] = [dict(without_persistence_fields(m)) for m in selected]
-        return selected if all(a == b and len(a) == len(b) for a, b in zip(stripped, selected)) else stripped
+        stripped = [without_persistence_fields(m) for m in selected]
+        return selected if all(a is b for a, b in zip(stripped, selected)) else stripped
     logger.warning(
         "Context engine select_context returned an invalid value "
         "(not a non-empty list of dicts); ignoring (session=%s)", session_label,

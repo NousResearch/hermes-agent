@@ -6,7 +6,7 @@ maintainer: Thomas Koselak
 tier: community
 category: models
 requires_hermes: ">=0.23"
-docs_url: https://github.com/Thomas-Koselak/hermes-multimodel-delegation#readme
+docs_url: https://github.com/Thomas-Koselak/hermes-multimodel-delegation
 version: "1.0.0"
 title: Multi-Model Delegation
 readme: true

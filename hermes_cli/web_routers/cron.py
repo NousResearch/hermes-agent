@@ -739,10 +739,12 @@ def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any 
     # this run even racing across processes. Active jobs keep the legacy call
     # shape; paused jobs need the explicit force flag to resume + claim atomically.
     force = not job.get("enabled", True) or job.get("state") == "paused"
-    from hermes_cli.web_server_session_relay import hosted_rooms_on_gateway
-    if app is not None and hosted_rooms_on_gateway(app):  # the relay's own rule; attach-only hosts stay here
-        ran = _run_cron_job_on_gateway(selected, job["id"], force=force,
-                                       relay=getattr(app.state, "session_relay", None))
+    # The relay serve started with owns the decision (config is read once, at startup, as for the
+    # chats); attach-only hosts stay here.
+    from hermes_cli import web_server_session_relay as session_relay
+    relay = getattr(app.state, "session_relay", None) if app is not None else None
+    if relay is not None and session_relay.attach_only_reason() is None:
+        ran = _run_cron_job_on_gateway(selected, job["id"], force=force, relay=relay)
     else:
         ran = _fire_cron_job_for_profile(selected, job["id"], force=force)
     refreshed = _call_cron_for_profile(selected, "get_job", job["id"])

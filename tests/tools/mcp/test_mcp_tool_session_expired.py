@@ -48,6 +48,18 @@ def test_is_session_expired_detects_session_not_found():
     assert _is_session_expired_error(RuntimeError("Unknown session: abc123")) is True
 
 
+@pytest.mark.parametrize("message", [
+    "Bad Request: No valid session ID provided",  # TS SDK README example, after a server restart
+    "Bad Request: Server not initialized",  # TS SDK transport, restarted with no initialize
+])
+def test_is_session_expired_detects_ts_sdk_session_gate_400s(message):
+    """A restarted TS-SDK server answers the old session id with a 400 JSON-RPC error, which the
+    Python SDK raises as MCPError; without a reconnect every later call fails the same way."""
+    from mcp.shared.exceptions import MCPError
+    from tools.mcp.errors import _is_session_expired_error
+    assert _is_session_expired_error(MCPError(-32000, message)) is True
+
+
 def test_is_session_expired_traversal_is_budget_bounded():
     """Pathologically long chains stop at the node budget without spinning."""
     from tools.mcp import errors as _mcp_errors

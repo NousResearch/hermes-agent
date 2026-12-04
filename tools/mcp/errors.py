@@ -571,11 +571,15 @@ def _is_auth_error(exc: BaseException) -> bool:
 
 # Lower-cased substrings meaning the transport session expired / was GC'd (OAuth token still valid).
 # Substrings (lower-cased match) that indicate the MCP server rejected the request because its server-side
-# transport session expired / was garbage-collected. See #13383.
+# transport session expired / was garbage-collected. See #13383. The two "Bad Request" spellings are
+# the TS SDK's: its README session example (copied by many servers) answers an unknown session id
+# with 400 "No valid session ID provided", and its transport answers 400 "Server not initialized"
+# when a restarted server gets a request for a session it never initialized.
 _SESSION_EXPIRED_MARKERS: tuple = (
     "invalid or expired session", "expired session", "session expired", "session not found",
     "unknown session", "session terminated", "closedresourceerror", "closed resource",
-    "transport is closed", "connection closed", "broken pipe", "end of file")
+    "transport is closed", "connection closed", "broken pipe", "end of file",
+    "no valid session id provided", "bad request: server not initialized")
 
 
 def _is_session_expired_error(exc: BaseException) -> bool:

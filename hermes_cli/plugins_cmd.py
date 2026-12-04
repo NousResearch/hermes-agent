@@ -583,31 +583,43 @@ def ensure_basic_auth_plugin_enabled_in_config(cfg: dict) -> bool:
     return True
 
 
-def _discard_key_and_leaf(names: set, key: str) -> None:
-    """Drop *key* and its bare leaf (``web/exa`` -> ``exa``) from *names*, so a
-    stale legacy bare-name entry can't keep vetoing the canonical key."""
-    names.discard(key)
-    names.discard(key.split("/")[-1])
+def _entry_spellings(entry: tuple) -> set[str]:
+    """Collect the config spellings claimed by a discovered plugin."""
+    from hermes_cli.left_core_migration import legacy_plugin_alias
+    from hermes_cli.plugin_identity import plugin_identity
+
+    key = entry[5]
+    spellings = {key, key.rsplit("/", 1)[-1], *plugin_identity(key, entry[0])}
+    if catalog_name := legacy_plugin_alias(key):
+        spellings.update(plugin_identity(catalog_name))
+    if entry[0]:
+        spellings.add(entry[0])
+    directory = entry[4]
+    if entry[3] != "entrypoint" and isinstance(directory, Path) and directory.name:
+        spellings.add(directory.name)
+    spellings.discard("")
+    return spellings
 
 
 def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
-    """Collect the key, bare leaf, manifest name, and plugin directory name on disk.
+    """Collect the plugin's identity and any unshared bare leaf or directory name.
     Pass *entries* to reuse one :func:`_discover_all_plugins` scan across several keys."""
     from hermes_cli.left_core_migration import legacy_plugin_alias
     from hermes_cli.plugin_identity import plugin_identity
 
-    names = {key.split("/")[-1], *plugin_identity(key)}
-    catalog_name = legacy_plugin_alias(key)
-    if catalog_name:
-        names.update(plugin_identity(catalog_name))
     all_entries = _discover_all_plugins() if entries is None else entries
     other_owned = {
-        owned
+        spelling
         for entry in all_entries
         if entry[5] != key
-        for owned in (entry[5], entry[0])
-        if owned
+        for spelling in _entry_spellings(entry)
     }
+    names = set(plugin_identity(key))
+    if catalog_name := legacy_plugin_alias(key):
+        names.update(plugin_identity(catalog_name))
+    leaf = key.rsplit("/", 1)[-1]
+    if leaf and leaf not in other_owned:
+        names.add(leaf)
     for entry in all_entries:
         if entry[5] != key:
             continue
@@ -748,9 +760,9 @@ def _refuse_recalled_entry(entry: Optional[tuple]) -> None:
 
 
 def _apply_activation(enabled: set, disabled: set, key: str, aliases, *, enable: bool) -> None:
-    """Add canonical *key* to the target list and purge it, its bare leaf and *aliases* from the other."""
+    """Add canonical *key* to the target list and purge it and *aliases* from the other."""
     removed = disabled if enable else enabled
-    _discard_key_and_leaf(removed, key)
+    removed.discard(key)
     removed.difference_update(aliases)
     (enabled if enable else disabled).add(key)
 

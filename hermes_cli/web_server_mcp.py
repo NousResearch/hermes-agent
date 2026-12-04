@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:  # pragma: no cover - annotation only
-    from tools.mcp.dashboard_oauth import DashboardOAuthFlow
+    from tools.mcp.auth.flows import DashboardOAuthFlow
 from hermes_cli.config import redact_key
 from hermes_cli.web_models import MCPServerCreate
 
@@ -127,70 +127,7 @@ def _mcp_oauth_transaction(flow) -> threading.Lock:
 
 
 def _run_dashboard_mcp_oauth(flow, cfg: dict) -> None:
-    """Run the normal MCP probe with dashboard redirect/callback handlers."""
-    from hermes_cli.mcp_config import _oauth_tokens_present, _probe_single_server, _save_mcp_server
-    try:
-        from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-        from tools.mcp.dashboard_oauth import dashboard_oauth_flow
-        from tools.mcp.oauth import HermesTokenStorage, login_connect_timeout
-        from tools.mcp.oauth_manager import get_manager
-        from tools.mcp.oauth_provider import interactive_login
+    from tools.connectors.mcp_oauth import run_worker
 
-        home_token = secret_token = None
-        try:
-            home_token = set_hermes_home_override(flow.hermes_home)
-            secret_token = set_secret_scope(
-                build_profile_secret_scope(Path(flow.hermes_home)), profile_home=flow.hermes_home)
-            transaction = _mcp_oauth_transaction(flow)
-            with transaction, interactive_login(), dashboard_oauth_flow(flow):
-                manager = get_manager()
-                storage = HermesTokenStorage(flow.server_name)
-                backup = storage.snapshot()
-                previous_entry = None
-                try:
-                    previous_entry = manager.remove(flow.server_name, hermes_home=flow.hermes_home)
-                    tools = _probe_single_server(
-                        flow.server_name, cfg, connect_timeout=login_connect_timeout(cfg)
-                    )
-                    if not _oauth_tokens_present(flow.server_name):
-                        raise RuntimeError(
-                            "The server responded, but no OAuth token was obtained — "
-                            "this provider may require a manually-registered OAuth client."
-                        )
-                    if getattr(flow, "persist_config", True):
-                        _save_mcp_server(flow.server_name, cfg)
-                    flow.tools = [{"name": t, "description": d} for t, d in tools]
-                    flow.mark_approved()
-                    if flow.reconnect_live:
-                        from tools.mcp.loop import reconnect_mcp_server
-
-                        reconnect_mcp_server(flow.server_name)
-                except Exception:
-                    storage.restore(backup, only_if_absent=True)
-                    manager.restore_entry(flow.server_name, previous_entry, hermes_home=flow.hermes_home)
-                    raise
-        finally:
-            if secret_token is not None:
-                reset_secret_scope(secret_token)
-            if home_token is not None:
-                reset_hermes_home_override(home_token)
-    except Exception as exc:
-        from tools.mcp.dashboard_oauth import exception_message
-
-        msg = exception_message(exc)
-        # Providers gating RFC 7591 registration to pre-approved clients 403 the
-        # register call before any auth URL exists; say so, not "403 Forbidden".
-        try:
-            from tools.mcp.oauth import humanize_oauth_registration_error
-
-            humanized = humanize_oauth_registration_error(
-                flow.server_name, exc, server_url=cfg.get("url") if isinstance(cfg, dict) else None
-            )
-            if humanized:
-                msg = humanized
-        except Exception:
-            pass
-        flow.mark_error(msg)
-    finally:
-        flow.mark_worker_done()
+    with _mcp_oauth_transaction(flow):
+        run_worker(flow.hermes_home, flow.server_name, cfg, flow.reconnect_live, flow=flow)

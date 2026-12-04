@@ -310,6 +310,12 @@ class MCPServerTransportMixin:
         finally:
             if events_task is not None:
                 events_task.cancel()
+        if reason in ("reconnect", "shutdown"):
+            # Withdraw the closing session before its transport teardown runs, not after (run() clears
+            # it only once the exits return, which can take seconds): admission dispatches on any
+            # published session, so a call arriving in that window would land on the dead one instead
+            # of waiting for the fresh session. ``_ready`` stays set for _reconnect_or_reraise_group.
+            self.session = None
         if label and reason == "reconnect":
             logger.info("MCP server '%s': reconnect requested — tearing down %s session", self.name, label)
         return reason
@@ -549,7 +555,7 @@ class MCPServerTransportMixin:
         if self._auth_type != "oauth":
             return None
         try:
-            from tools.mcp.oauth_manager import get_manager
+            from tools.mcp.auth.coordinator import get_manager
             return get_manager().get_or_build_provider(self.name, url, config.get("oauth"))
         except Exception as exc:
             logger.warning("MCP OAuth setup failed for '%s': %s", self.name, exc)

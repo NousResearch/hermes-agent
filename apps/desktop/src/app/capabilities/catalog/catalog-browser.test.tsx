@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { PageSearchShell } from '../../page-search-shell'
 
@@ -14,16 +15,18 @@ import { type CatalogKind, parseCatalog } from './catalog-data'
 import { $catalogCardView } from './store'
 
 beforeEach(() => {
+  $shellChoice.set(false)
   $catalogCardView.set(true)
 })
 
 afterEach(() => {
   cleanup()
   queryClient.clear()
+  $shellChoice.set(null)
   $catalogCardView.set(true)
 })
 
-function setup(kind: CatalogKind, agentLayout = false, locale: 'en' | 'ru' = 'en') {
+function setup(kind: CatalogKind, agentLayout = false, portal = false, locale: 'en' | 'ru' = 'en') {
   const entries = parseCatalog(
     kind,
     ['alpha', 'beta'].map(name => ({
@@ -49,7 +52,14 @@ function setup(kind: CatalogKind, agentLayout = false, locale: 'en' | 'ru' = 'en
 
     return (
       <QueryClientProvider client={queryClient}>
-        <PageSearchShell onSearchChange={setQuery} searchPlaceholder="Search catalog" searchValue={query}>
+        <PageSearchShell
+          onSearchChange={portal ? undefined : setQuery}
+          pageTitle={portal ? 'Plugins & skills' : undefined}
+          searchHidden={portal}
+          searchPlaceholder={portal ? undefined : 'Search catalog'}
+          searchValue={portal ? undefined : query}
+          secondaryAction={portal ? <span /> : undefined}
+        >
           <CatalogBrowser
             agentLayout={agentLayout}
             isInstalled={entry => entry.name === 'beta'}
@@ -139,6 +149,34 @@ describe.each(['skills', 'plugins'] as const)('%s catalog layouts', kind => {
   })
 })
 
+describe.each(['skills', 'plugins'] as const)('%s catalog on the redesigned page', kind => {
+  it('stays on cards with no view toggle when the saved preference is list', () => {
+    $shellChoice.set(true)
+    $catalogCardView.set(false)
+
+    const { container } = setup(kind, false, true)
+
+    expect(screen.getAllByRole('article')).toHaveLength(2)
+    expect(container.querySelector(`[data-catalog-list="${kind}"]`)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'List view' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Card view' })).toBeNull()
+    // The stored classic choice is left for the classic shell, not rewritten by the redesign.
+    expect($catalogCardView.get()).toBe(false)
+  })
+
+  it('keeps row 1 empty and puts the tab tools in the second row', () => {
+    $shellChoice.set(true)
+
+    setup(kind, false, true)
+
+    const row = document.querySelector<HTMLElement>('[data-slot="page-sticky-row"]')!
+    const tools = document.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
+    expect(row.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
+    expect(within(tools).getByRole('textbox', { name: /^Search / })).toBeTruthy()
+    expect(within(row).queryByRole('button', { name: /view$/ })).toBeNull()
+  })
+})
+
 it('shares the saved layout choice when moving between Skills and Plugins', () => {
   setup('skills')
   fireEvent.click(screen.getByRole('button', { name: 'List view' }))
@@ -152,7 +190,7 @@ it('shares the saved layout choice when moving between Skills and Plugins', () =
 })
 
 it('searches localized plugin categories and installs the original catalog entry', async () => {
-  const { entries, onInstall } = setup('plugins', false, 'ru')
+  const { entries, onInstall } = setup('plugins', false, false, 'ru')
   fireEvent.change(screen.getByRole('textbox', { name: 'Search catalog' }), { target: { value: 'память' } })
   await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1))
   fireEvent.click(within(card('alpha')).getByRole('button', { name: 'Добавить alpha' }))

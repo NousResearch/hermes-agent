@@ -741,7 +741,7 @@ export const zhOverrides = {
     modeOptions: {
       light: { label: '明亮', description: '明亮的桌面界面' },
       dark: { label: '暗色', description: '低眩光工作区' },
-      system: { label: '跟随系统', description: '跟随系统外观' }
+      system: { label: '自动', description: '跟随系统外观' }
     },
     appearance: {
       redesign: {

@@ -49,7 +49,7 @@ def test_each_overlapping_call_keeps_its_replay_safety(connected, monkeypatch, f
     from mcp.client.auth import OAuthFlowError
     from tools.mcp import client as core
     from tools.mcp import loop
-    from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
 
     http, connect = connected
     server, handler = connect()

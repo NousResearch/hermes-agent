@@ -511,7 +511,7 @@ export const jaOverrides = {
     modeOptions: {
       light: { label: 'ライト', description: '明るいデスクトップ表示' },
       dark: { label: 'ダーク', description: 'まぶしさを抑えたワークスペース' },
-      system: { label: 'システム', description: 'OS の外観に合わせる' }
+      system: { label: '自動', description: 'OS の外観に合わせる' }
     },
     appearance: {
       redesign: {

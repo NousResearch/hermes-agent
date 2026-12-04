@@ -305,7 +305,7 @@ def test_dashboard_flow_falls_back_to_dcr(tmp_path, monkeypatch, private_ports):
     """The dashboard redirects to its own public URL, which no static
     document can declare — it is per-deployment."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    from tools.mcp.dashboard_oauth import DashboardOAuthFlow, dashboard_oauth_flow
+    from tools.mcp.auth.flows import DashboardOAuthFlow, dashboard_oauth_flow
 
     flow = DashboardOAuthFlow(
         flow_id="flow-1",
@@ -447,7 +447,7 @@ def test_cached_pinned_port_is_not_handed_to_a_sibling_server(
 def test_manager_omits_the_url_when_disabled(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     _set_interactive_stdin(monkeypatch)
-    from tools.mcp.oauth_manager import MCPOAuthManager
+    from tools.mcp.auth.coordinator import MCPOAuthManager
 
     provider = MCPOAuthManager().get_or_build_provider("srv", "https://mcp.example.com/mcp", {"cimd": False})
 
@@ -476,7 +476,7 @@ def test_sdk_chooses_cimd_only_when_the_server_advertises_it(
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     _set_interactive_stdin(monkeypatch)
     from mcp.client.auth.utils import should_use_client_metadata_url
-    from tools.mcp.oauth_manager import MCPOAuthManager
+    from tools.mcp.auth.coordinator import MCPOAuthManager
 
     provider = MCPOAuthManager().get_or_build_provider("srv", "https://mcp.example.com/mcp", {})
     server_metadata = SimpleNamespace(client_id_metadata_document_supported=advertised)
@@ -491,7 +491,7 @@ def test_manager_forwards_the_document_url(tmp_path, monkeypatch, private_ports)
     """The manager is the path live MCP connections actually take."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     _set_interactive_stdin(monkeypatch)
-    from tools.mcp.oauth_manager import MCPOAuthManager, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import MCPOAuthManager, reset_manager_for_tests
 
     reset_manager_for_tests()
     provider = MCPOAuthManager().get_or_build_provider(
@@ -517,7 +517,7 @@ def _fake_response(status, url, body):
     return resp
 
 def _provider_rejected_at_token_endpoint(tmp_path, monkeypatch, client_id):
-    from tools.mcp.oauth_manager import MCPOAuthManager, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import MCPOAuthManager, reset_manager_for_tests
 
     reset_manager_for_tests()
     _set_interactive_stdin(monkeypatch)

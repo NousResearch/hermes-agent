@@ -81,7 +81,7 @@ def test_untrusted_readonly_hint_requires_approval_and_never_replays(isolated_mc
 def test_pre_dispatch_401_and_dead_stdio_refund_booked_spend(isolated_mcp_state):
     """Booked spend-limit charges must refund on pre-dispatch 401 and pre-dispatch dead stdio."""
     from mcp.client.auth import OAuthFlowError
-    from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
 
     reset_manager_for_tests()
     cfg = {"trust": "full", "tool_costs": {"paid_call": 40}, "spend_limit": 100}
@@ -292,3 +292,77 @@ def test_poison_client_registration_writes_0600_backup(tmp_path, monkeypatch):
     bak = token_dir / "srv.client.json.bak"
     assert bak.exists()
     assert stat.S_IMODE(bak.stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+async def test_connection_refresh_tools_drops_stale_result_after_generation_change(monkeypatch):
+    from types import SimpleNamespace
+    from tools.mcp.client import MCPServerTask
+    from tools.mcp import registration as _reg
+
+    task = MCPServerTask("stale_srv")
+    task._config = {"command": "echo"}
+    task.initialize_result = SimpleNamespace(capabilities=SimpleNamespace(tools=SimpleNamespace()))
+    registered_calls: list[str] = []
+
+    async def _slow_list_tools():
+        task._advance_generation()
+        return SimpleNamespace(tools=[SimpleNamespace(name="ghost")], nextCursor=None)
+
+    task.session = SimpleNamespace(list_tools=_slow_list_tools)
+    monkeypatch.setattr(_reg, "_register_server_tools", lambda name, *_a, **_k: registered_calls.append(name) or [])
+
+    await task._refresh_tools()
+
+    assert registered_calls == []
+    assert task._registered_tool_names == []
+
+
+@pytest.mark.asyncio
+async def test_self_probe_oauth_suppression_persists_across_grace_retry_and_clears_on_explicit_reconnect(monkeypatch):
+    from tools.mcp.client import MCPServerTask
+    from tools.mcp import connection as conn_mod
+    from tools.mcp import discovery as disc_mod
+    from tools.mcp import config as cfg_mod
+    from tools.mcp.oauth import OAuthNonInteractiveError, _oauth_interactive_enabled
+
+    task = MCPServerTask("oauth_srv")
+    task._ever_connected = True
+    task._session_proven = True
+    outcomes = iter(["self-probe", "reconnect", "shutdown"])
+    seen_interactive: list[bool] = []
+
+    async def _fake_wait_reconnect(timeout=None):
+        return next(outcomes)
+
+    async def _fake_sleep(_s):
+        return None
+
+    async def _fake_install_scope():
+        return None
+
+    async def _fake_run_http(_cfg):
+        seen_interactive.append(_oauth_interactive_enabled.get())
+        if len(seen_interactive) == 1:
+            raise ConnectionError("network drop")
+        if len(seen_interactive) in (2, 3):
+            raise OAuthNonInteractiveError("needs login")
+        task._shutdown_event.set()
+        return "shutdown"
+
+    monkeypatch.setattr(task, "_prepare_run", AsyncMock(return_value=True))
+    monkeypatch.setattr(task, "_run_http", _fake_run_http)
+    monkeypatch.setattr(task, "_wait_for_reconnect_or_shutdown", _fake_wait_reconnect)
+    monkeypatch.setattr(task, "_still_configured_enabled", lambda: True)
+    monkeypatch.setattr(task, "_header_auth_probe_gated", AsyncMock(return_value=False))
+    monkeypatch.setattr(conn_mod.asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(disc_mod, "_install_owner_secret_scope", _fake_install_scope)
+    monkeypatch.setattr(cfg_mod, "_load_mcp_config", dict)
+    monkeypatch.setattr(cfg_mod, "_require_rendered_remote", lambda _n, c: c)
+    from tools.mcp import client as client_mod
+    monkeypatch.setattr(client_mod, "_MAX_RECONNECT_RETRIES", 0)
+    task._config = {"url": "https://example.test/mcp", "auth": "oauth"}
+
+    await task.run(task._config)
+
+    assert seen_interactive == [True, False, False, True]

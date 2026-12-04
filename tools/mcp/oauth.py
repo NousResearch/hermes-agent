@@ -45,7 +45,7 @@ from urllib.parse import parse_qs, urlparse
 
 from hermes_constants import secure_parent_dir
 from utils.files import atomic_json_write, atomic_write_bytes
-from tools.mcp.dashboard_oauth import contextvar_set as _contextvar_set, get_dashboard_oauth_flow
+from tools.mcp.auth.flows import contextvar_set as _contextvar_set, get_dashboard_oauth_flow
 
 if TYPE_CHECKING:  # annotations only; the SDK is imported lazily at runtime
     from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthMetadata, OAuthToken
@@ -454,7 +454,7 @@ class HermesTokenStorage:
         cls = _sdk_class(sdk_name) if data is not None else None
         if (cls is not None and sdk_name == "OAuthMetadata" and isinstance(data, dict)
                 and data.get("device_authorization_endpoint")):
-            from tools.mcp.oauth_device import DeviceOAuthMetadata
+            from tools.mcp.auth.device import DeviceOAuthMetadata
             cls = DeviceOAuthMetadata
         if cls is None:
             return None

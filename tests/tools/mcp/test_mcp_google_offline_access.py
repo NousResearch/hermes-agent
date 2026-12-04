@@ -65,7 +65,7 @@ async def _run_browser_flow(tmp_path, monkeypatch, *, issuer, authorization_serv
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage, _authorization_code_result
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
     from tools.mcp.client import sdk_httpx
 
     httpx = sdk_httpx()
@@ -133,8 +133,8 @@ async def test_device_flow_normalizes_issuer_and_asks_google_for_offline_access(
     from pydantic import AnyUrl
 
     from tools.mcp.oauth import HermesTokenStorage
-    from tools.mcp.oauth_device import DeviceOAuthMetadata, _authorize, _device_metadata
-    from tools.mcp.oauth_manager import _HERMES_PROVIDER_CLS
+    from tools.mcp.auth.device import DeviceOAuthMetadata, _authorize, _device_metadata
+    from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS
     from tools.mcp.client import sdk_httpx
 
     httpx = sdk_httpx()

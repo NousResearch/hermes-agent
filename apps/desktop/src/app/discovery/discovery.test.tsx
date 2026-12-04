@@ -17,10 +17,12 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { ChatDiscovery } from './chat-discovery'
 import { discoveryCopy } from './discovery-copy'
+import { firstTimeCopy } from './first-time-copy'
 import { NotificationBell } from './notification-tray'
 import { SplashCoveredRoutes } from './splash-layer'
 
 const copy = discoveryCopy('en')
+const makeItYours = firstTimeCopy('en').splash.style.action
 const chat = { id: 'chat-1', title: 'Quarterly plan' } as SessionInfo
 
 /** The redesigned shell's pieces the splash deals with: the rail (with its bell) and the chat area
@@ -133,6 +135,25 @@ describe('the rename splash in the shell', () => {
     act(() => $renameSplash.set('reopened'))
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(splash()).toBeNull()
+  })
+
+  it('gives Make it yours the splash surface, so the card keeps the splash card padding', () => {
+    renderShell()
+    act(() => {
+      $sessions.set([chat])
+      $sessionsLoading.set(false)
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: makeItYours }))
+
+    const card = window.document.querySelector('.discovery-theme-controls')
+    const surface = card?.closest('.discovery-splash')
+
+    // The 16 / 32 card padding is the splash's own inset, inherited from `.discovery-splash`; a
+    // style step rendered outside it loses the variable and the card's padding collapses to zero.
+    expect(card).not.toBeNull()
+    expect(surface).not.toBeNull()
+    expect(surface?.getAttribute('data-splash')).toBe('rename')
   })
 
   it('never shows a Library count while the index is still reading its chats, only once it knows', () => {

@@ -13,7 +13,7 @@ import asyncio
 import pytest
 
 from tools.mcp.client import MCPServerTask
-import tools.mcp.server_run as run_mod
+import tools.mcp.connection as run_mod
 
 
 async def _drive_one_expired_proof_wake(task, monkeypatch, *, on_first_wake=None) -> tuple[str, int]:

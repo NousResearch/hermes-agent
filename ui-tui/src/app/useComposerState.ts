@@ -231,6 +231,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     stage,
     queueRef,
     queueEditRef,
+    queueBlocker,
     queueDraft,
     queuedDisplay,
     queueEditIdx,
@@ -1022,11 +1023,12 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
       input,
       inputBuf,
       pasteExpanded,
+      queueBlocker,
       queueEditIdx,
       queuedDisplay,
       tokens
     }),
-    [compIdx, compReplace, completions, historyIdx, input, inputBuf, pasteExpanded, queueEditIdx, queuedDisplay, tokens]
+    [compIdx, compReplace, completions, historyIdx, input, inputBuf, pasteExpanded, queueBlocker, queueEditIdx, queuedDisplay, tokens]
   )
 
   return {

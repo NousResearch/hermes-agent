@@ -152,6 +152,7 @@ const layoutProps: AppLayoutProps = {
     input: '',
     inputBuf: [],
     pagerPageSize: 10,
+    queueBlocker: null,
     queueEditIdx: null,
     queuedDisplay: [],
     submit: () => {},

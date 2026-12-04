@@ -52,6 +52,7 @@ function mount(busyInputMode: 'queue' | 'interrupt' | 'steer' = 'queue', cancel:
   })
 
   const gw = { request, isCanonical: true } as any
+  const sys = vi.fn()
   let queue!: ReturnType<typeof useQueue>
   let submission!: ReturnType<typeof useSubmission>
 
@@ -81,7 +82,7 @@ function mount(busyInputMode: 'queue' | 'interrupt' | 'steer' = 'queue', cancel:
       composerRefs: { queueRef: queue.queueRef, queueEditRef: queue.queueEditRef, tokensRef: { current: [] } } as any,
       composerState: { input: '', inputBuf: [], completions: [] } as any,
       gw, setLastUserMsg: noop, slashRef: { current: () => true },
-      submitRef: { current: noop }, sys: noop
+      submitRef: { current: noop }, sys
     })
 
     return <Text>{ui.status} {queue.queuedDisplay.join('|')}</Text>
@@ -94,7 +95,7 @@ function mount(busyInputMode: 'queue' | 'interrupt' | 'steer' = 'queue', cancel:
   })
 
   return {
-    calls, request, fanout,
+    calls, request, fanout, sys,
     get queue() { return queue }, get submission() { return submission },
     cleanup() { instance.unmount(); turnController.fullReset(); resetUiState(); vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }) }
   }
@@ -194,6 +195,7 @@ it('never replays an ambiguous non-idempotent busy correction or falls back to q
     expect(h.calls[0]).toMatchObject({ method: 'session.steer', params: { session_id: 'owner', text: 'correction', execution_generation: 1 } })
     const first = h.calls[0]!.params
     await expect.poll(() => h.queue.queueRef.current[0]?.failed).toBe(true)
+    expect(h.sys).toHaveBeenCalledWith('delivery unconfirmed — check the session before sending a new input; retained input was not resent')
     patchUiState({ busyInputMode: 'interrupt', info: { ...$uiState.get().info!, execution_generation: 2 } })
     h.submission.sendQueued(h.queue.dequeue(true)!)
     await new Promise(resolve => setImmediate(resolve))
@@ -264,7 +266,7 @@ it('keeps the edited text as an unconfirmed durable draft when the store refuses
     await expect.poll(() => $uiState.get().status).toContain('discard failed')
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(h.calls.filter(c => c.method === 'prompt.submit')).toEqual([])
-    expect(h.queue.queuedDisplay).toEqual(['[unconfirmed · Alt+K retry] EDITED_EFFECT', 'ORIGINAL_EFFECT'])
+    expect(h.queue.queuedDisplay).toEqual(['[unconfirmed] EDITED_EFFECT', 'ORIGINAL_EFFECT'])
     expect(loadPendingInputs(captureDestination()).map(item => [item.text, item.failed])).toEqual([['EDITED_EFFECT', true]])
   } finally { h.cleanup() }
 })

@@ -133,38 +133,22 @@ def _process_env(home_host, env: dict, carry: Optional[dict] = None) -> Optional
     return out
 
 
-def _expand_in(value, env: dict, missing: list):
-    """*value* with each ``${VAR}``/``${env:VAR}`` resolved in *env* (as ``config._expand_env_vars`` resolves it
-    in the process's own environment); a name *env* does not set goes to *missing*."""
+def _unresolved(value) -> bool:
+    """Whether *value* still holds a ``${VAR}``/``${env:VAR}`` reference (expansion keeps one it cannot set)."""
     from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name
     if isinstance(value, dict):
-        return {k: _expand_in(v, env, missing) for k, v in value.items()}
+        return any(_unresolved(v) for v in value.values())
     if isinstance(value, list):
-        return [_expand_in(v, env, missing) for v in value]
-    if not isinstance(value, str):
-        return value
-
-    def one(m) -> str:
-        name = _env_ref_var_name(m.group(1).strip())
-        if name is None:
-            return m.group(0)  # another secret source: compared as written
-        if name not in env:
-            missing.append(name)
-            return m.group(0)
-        return env[name]
-    return _ENV_REF_RE.sub(one, value)
+        return any(_unresolved(v) for v in value)
+    return isinstance(value, str) and any(_env_ref_var_name(r) is not None for r in _ENV_REF_RE.findall(value))
 
 
 def _dashboard_settings(home_host, process_env: dict) -> Optional[dict]:
-    """The home's ``dashboard:`` settings as a process with *process_env* reads them (``effective_config``'s
-    merge, with ``${VAR}`` resolved in that environment, not this command's). None when one names a
-    variable that environment does not set."""
-    import copy
-    from hermes_cli.config import DEFAULT_CONFIG, _canonicalize_config, _deep_merge, _merge_managed_overlay
-    cfg = _canonicalize_config(_deep_merge(copy.deepcopy(DEFAULT_CONFIG), home_host.read_config()))
-    missing: list[str] = []
-    cfg["dashboard"] = _expand_in(cfg.get("dashboard"), process_env, missing)
-    return None if missing else _dashboard_section(_merge_managed_overlay(cfg)[0])
+    """The home's ``dashboard:`` settings as a process with *process_env* reads them (the host's
+    ``effective_config``, with ``${VAR}`` resolved in that environment, not this command's). None when one
+    names a variable that environment does not set: what it resolves to cannot be told."""
+    section = _dashboard_section(home_host.effective_config(env=process_env))
+    return None if _unresolved(section) else section
 
 
 def signin_signature(home_host, launcher_env: Optional[dict], status: Optional[dict], *,

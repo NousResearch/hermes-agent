@@ -681,17 +681,18 @@ class SystemHost:
     def dotenv(self) -> dict[str, str]:
         return _dotenv_file(str(self.home / ".env"))
 
-    def effective_config(self, user: Optional[dict] = None) -> dict:
+    def effective_config(self, user: Optional[dict] = None, env: Optional[dict] = None) -> dict:
         """This home's config as the gateway sees it (defaults, ``${VAR}`` expansion, the managed
         overlay last), built from the file as written (or from *user*, a user layer to judge instead):
         ``load_config``'s merge without its writes (it creates the home layout and backs up config.yaml
-        on a cache miss)."""
+        on a cache miss). With *env*, the user layer's ``${VAR}`` resolve in that environment (another
+        process's) instead of this command's; one it does not set stays verbatim."""
         import copy
         from hermes_cli.config import (
             DEFAULT_CONFIG, _canonicalize_config, _deep_merge, _expand_env_vars, _merge_managed_overlay,
         )
         merged = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), self.read_config() if user is None else user)
-        return _merge_managed_overlay(_expand_env_vars(_canonicalize_config(merged)))[0]
+        return _merge_managed_overlay(_expand_env_vars(_canonicalize_config(merged), env))[0]
 
     def migrated_webapp_settings(self, values: dict):
         """The gateway's ``webapp_settings`` once *values* are written to ``config.yaml``, with the managed

@@ -116,6 +116,9 @@ ONESHOT_GRACE_SECONDS = 120
 # Set by ``pause_job(skip_missed=True)`` (a transfer's paused copy), cleared when the job runs
 # again: its first resume starts at the next future occurrence, never an overdue one.
 SKIP_MISSED_ON_RESUME = "skip_missed_on_resume"
+# When that first resume happened: the stale-error re-arm counts from it, so an old failed run on
+# the other computer does not fire the copy before its next scheduled time.
+SKIP_MISSED_RESUMED_AT = "skip_missed_resumed_at"
 
 
 @dataclass(frozen=True)
@@ -988,7 +991,8 @@ def _job_is_stale_error_recurring(
     """True when a recurring job (caller-checked) is wedged in a stale persisted error state:
     ``last_status == "error"``, not running in this process (never re-arm a live run underneath
     itself), and ``last_run_at`` older than ``cadence + grace`` (a job merely erroring-and-retrying
-    on schedule stays fresh and is not flagged).
+    on schedule stays fresh and is not flagged). A transfer's copy counts from its first resume
+    when that is later (``SKIP_MISSED_RESUMED_AT``): its old run happened on another computer.
 
     Condition (all must hold): * it has NOT successfully re-fired within its natural cadence — its
     ``last_run_at`` is older than ``cadence + grace``, so this is not a normal transient-error retry that
@@ -1010,6 +1014,10 @@ def _job_is_stale_error_recurring(
     last_run_dt = _parse_aware(last_run) if last_run else None
     if last_run_dt is None:
         return False
+    resumed = job.get(SKIP_MISSED_RESUMED_AT)
+    resumed_dt = _parse_aware(resumed) if resumed else None
+    if resumed_dt is not None and _instant_after(resumed_dt, last_run_dt):
+        last_run_dt = resumed_dt
     age_seconds = _elapsed_seconds(now, last_run_dt)
     if age_seconds < 0:
         return False
@@ -2203,7 +2211,8 @@ def resume_job(job_id: str) -> Optional[dict[str, Any]]:
         "paused_at": None,
         "paused_reason": None,
         "next_run_at": next_run_at,
-        **({SKIP_MISSED_ON_RESUME: None} if skip_missed else {}),
+        **({SKIP_MISSED_ON_RESUME: None, SKIP_MISSED_RESUMED_AT: _hermes_now().isoformat()}
+           if skip_missed else {}),
     })
 
 

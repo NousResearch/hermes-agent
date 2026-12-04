@@ -1069,6 +1069,18 @@ class SystemHost:
         from hermes_cli.gateway_migrate_backends_windows import process_facts
         return process_facts(pid)
 
+    def windows_hidden_backend(self) -> Optional[str]:
+        """Why a listener this user cannot identify keeps the plan from saying "nothing to migrate", else
+        None: a process inside the Hermes install whose command line is unreadable (elevated or another
+        session). Only where the no-wmic scan runs; with wmic the report stays main's."""
+        from hermes_cli import gateway_migrate_backends_windows as w
+        if not w.wmic_missing():
+            return None
+        import sys
+        from hermes_constants import get_default_hermes_root
+        own = [str(get_default_hermes_root())]  # under it: Hermes; only the shared Python's folder: unidentified
+        return w.hidden_listener_blocker(w.hidden_listeners([*own, str(Path(sys.executable).resolve().parent)], own))
+
     def windows_store_autostart(self) -> Optional[str]:
         from hermes_cli.gateway_migrate_backends_windows import store_autostart_blocker
         return store_autostart_blocker(Path(self.home))

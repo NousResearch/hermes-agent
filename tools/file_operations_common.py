@@ -38,6 +38,8 @@ class ReadResult:
     _content_sha256: Optional[str] = None
     # read_file_raw refused the file for exceeding its size cap: it exists, but no content came back.
     _too_large: bool = False
+    # The raw read followed a regular-file symlink; a rename moves the link, not the text it read.
+    _is_symlink: bool = False
 
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if not k.startswith("_") and v is not None and v != []}

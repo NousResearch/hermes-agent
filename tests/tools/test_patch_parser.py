@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 from tools.patch_parser import (
     OperationType,
     apply_v4a_operations,
@@ -298,6 +300,105 @@ class TestAdditionOnlyHunks:
         assert result.success is True
         assert file_ops.written.endswith("def new_func():\n    return True\n")
         assert "existing = True" in file_ops.written
+
+    def test_addition_only_hunk_then_dependent_hunk_applies(self):
+        """A later hunk can match text inserted by an earlier addition-only hunk."""
+        patch = """\
+*** Begin Patch
+*** Update File: src/app.py
++y = 2
+@@ y = 2 @@
+-y = 2
++y = 3
+*** End Patch"""
+        ops, err = parse_v4a_patch(patch)
+        assert err is None
+        assert len(ops) == 1
+        assert len(ops[0].hunks) == 2
+
+        class FakeFileOps:
+            written = None
+
+            def read_file_raw(self, path):
+                return SimpleNamespace(content="x = 1\n", error=None)
+
+            def write_file(self, path, content):
+                self.written = content
+                return SimpleNamespace(error=None)
+
+        file_ops = FakeFileOps()
+        result = apply_v4a_operations(ops, file_ops)
+        assert result.success is True, result.error
+        assert file_ops.written is not None
+        assert "y = 3" in file_ops.written
+        assert "x = 1" in file_ops.written
+
+    def test_addition_only_hunk_creating_ambiguity_rejected_at_validation(self):
+        """Catch an insertion's effect on later matches before applying any operation."""
+        patch = """\
+*** Begin Patch
+*** Update File: src/app.py
+@@ def main @@
++    return val
+@@ return val @@
++    return other
+*** End Patch"""
+        ops, err = parse_v4a_patch(patch)
+        assert err is None
+        assert len(ops[0].hunks) == 2
+
+        class FakeFileOps:
+            written = None
+
+            def read_file_raw(self, path):
+                return SimpleNamespace(content="def main():\n    return val\n", error=None)
+
+            def write_file(self, path, content):
+                self.written = content
+                return SimpleNamespace(error=None)
+
+        file_ops = FakeFileOps()
+        result = apply_v4a_operations(ops, file_ops)
+        assert result.success is False
+        assert file_ops.written is None
+        assert result.error is not None
+        assert "validation failed" in result.error
+        assert "no files were modified" in result.error
+        assert "addition-only hunk context hint 'return val' is ambiguous (2 occurrences)" in result.error
+
+    @pytest.mark.parametrize("hint_exists_at_validation", [False, True])
+    def test_missing_addition_only_hint_rejects_without_appending(self, hint_exists_at_validation):
+        ops, err = parse_v4a_patch(
+            "*** Update File: trigger.py\n-old\n+new\n"
+            "*** Update File: plain.py\n@@ missing_anchor @@\n+y = 2\n"
+        )
+        assert err is None
+
+        class ChangingFileOps:
+            contents = {"trigger.py": "old\n", "plain.py": "missing_anchor\n"
+                        if hint_exists_at_validation else "x = 1\n"}
+
+            def read_file_raw(self, path):
+                return SimpleNamespace(content=self.contents[path], error=None)
+
+            def write_file(self, path, content):
+                self.contents[path] = content
+                if path == "trigger.py":
+                    # A backend side effect removes the hint after validation.
+                    self.contents["plain.py"] = "x = 1\n"
+                return SimpleNamespace(error=None)
+
+        file_ops = ChangingFileOps()
+        result = apply_v4a_operations(ops, file_ops)
+        assert result.success is False
+        assert result.error is not None
+        assert "missing_anchor" in result.error
+        assert "not found" in result.error
+        phase = "Apply phase failed" if hint_exists_at_validation else "no files were modified"
+        assert phase in result.error
+        if not hint_exists_at_validation:
+            assert "plain.py: addition-only hunk context hint 'missing_anchor' not found" in result.error
+        assert file_ops.contents["plain.py"] == "x = 1\n"
 
 
 class TestReadFileRaw:

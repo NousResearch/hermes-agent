@@ -177,6 +177,22 @@ class TestRemoteExistingBinaryRefused:
         assert not (remote_target.view / f"new{ext}").exists()
 
 
+@pytest.mark.require_symlinks
+def test_remote_symlink_to_existing_pdf_is_refused_as_existing(remote_target):
+    real = remote_target.target / "real.pdf"
+    original = _binary_payload(".pdf")
+    real.write_bytes(original)
+    alias = remote_target.target / "alias.pdf"
+    alias.symlink_to(real.name)
+
+    view_path = remote_target.view / alias.name
+    result = _write_file(view_path, remote_target.task_id)
+
+    assert "Refusing to overwrite existing PDF" in (result.get("error") or ""), result
+    assert alias.is_symlink() and real.read_bytes() == original
+    assert not view_path.exists()
+
+
 def test_remote_probe_failure_fails_closed(remote_target):
     """An unreachable/erroring backend cannot prove absence: refuse, bytes intact."""
     target_path = remote_target.target / "data.sqlite"

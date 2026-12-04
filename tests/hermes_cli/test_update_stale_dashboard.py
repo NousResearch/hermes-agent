@@ -952,3 +952,83 @@ class TestLaunchdSupervisedBackends:
         assert owning(9999, serve_argv[:-1] + ["8643"], jobs) is None
         assert owning(9999, None, jobs) is None
         assert owning(4242, None, []) is None
+
+
+class TestWindowsRelaunchAfterUpdate:
+    """``hermes update`` on Windows stops each backend and must bring it back from its own argv: there is no
+    systemd or launchd owner there, and a stopped, never-relaunched backend leaves its address dark."""
+
+    _ARGV = [r"C:\\h\\tools\\python\\python.exe", "-I", r"C:\\h\\bin\\hermes.exe", "dashboard", "--no-open",
+             "--port", "9230"]
+
+    def test_a_stopped_windows_backend_is_respawned_from_its_argv(self, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "platform", "win32")
+
+        def fake_kill(pids, killed, failed):
+            killed.extend(pids)
+
+        with patch.object(main_dashboard, "_restart_managed_dashboard_service", return_value=False), \
+             patch.object(main_dashboard, "_find_stale_dashboard_pids", return_value=[4242]), \
+             patch.object(dashboard_procs, "_kill_pids_windows", side_effect=fake_kill), \
+             patch.object(dashboard_procs, "_windows_cmdline_for_pid", create=True, return_value=list(self._ARGV)), \
+             patch.object(dashboard_procs, "_hermes_home_for_pid", return_value=None), \
+             patch.object(main_dashboard, "_respawn_dashboard_processes", return_value=[]) as respawn:
+            result = _kill_stale_dashboard_processes(restart_managed=True)
+
+        respawn.assert_called_once_with([self._ARGV])
+        assert result["killed"] == [4242] and result["unrecovered"] == []
+        assert "when you're ready" not in capsys.readouterr().out
+
+    def test_an_unreadable_windows_backend_is_still_reported_unrecovered(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "win32")
+
+        def fake_kill(pids, killed, failed):
+            killed.extend(pids)
+
+        with patch.object(main_dashboard, "_restart_managed_dashboard_service", return_value=False), \
+             patch.object(main_dashboard, "_find_stale_dashboard_pids", return_value=[4242]), \
+             patch.object(dashboard_procs, "_kill_pids_windows", side_effect=fake_kill), \
+             patch.object(dashboard_procs, "_windows_cmdline_for_pid", create=True, return_value=None), \
+             patch.object(main_dashboard, "_respawn_dashboard_processes") as respawn:
+            result = _kill_stale_dashboard_processes(restart_managed=True)
+
+        respawn.assert_not_called()
+        assert result["unrecovered"] == [4242]
+
+    def test_without_restart_managed_nothing_is_respawned(self, monkeypatch):
+        """``hermes dashboard --stop`` stops and never relaunches."""
+        monkeypatch.setattr(sys, "platform", "win32")
+
+        def fake_kill(pids, killed, failed):
+            killed.extend(pids)
+
+        with patch.object(main_dashboard, "_find_stale_dashboard_pids", return_value=[4242]), \
+             patch.object(dashboard_procs, "_kill_pids_windows", side_effect=fake_kill), \
+             patch.object(dashboard_procs, "_windows_cmdline_for_pid", create=True, return_value=list(self._ARGV)), \
+             patch.object(main_dashboard, "_respawn_dashboard_processes") as respawn:
+            _kill_stale_dashboard_processes()
+
+        respawn.assert_not_called()
+
+    def test_the_respawn_is_detached_the_windows_way(self, tmp_path, monkeypatch):
+        """``start_new_session`` does nothing on Windows: the child stayed on the update's console and job
+        and died with them. The respawn goes through ``popen_detached``."""
+        from hermes_cli import _subprocess_compat
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+        monkeypatch.setattr(_subprocess_compat, "IS_WINDOWS", True)
+        seen: list[dict] = []
+
+        class _FakePopen:
+            def __init__(self, cmd, **kwargs):
+                seen.append(kwargs)
+
+            def poll(self):
+                return None
+
+        with patch.object(main_dashboard.subprocess, "Popen", _FakePopen), \
+             patch.object(main_dashboard.time, "sleep"):
+            failed = main_dashboard._respawn_dashboard_processes([list(self._ARGV)])
+
+        assert failed == []
+        assert seen and seen[0].get("creationflags") == _subprocess_compat.windows_detach_flags()
+        assert "start_new_session" not in seen[0]

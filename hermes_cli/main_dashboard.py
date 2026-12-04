@@ -486,6 +486,7 @@ def _respawn_dashboard_processes(commands: list[list[str]]) -> list[list[str]]:
 
     See #78821.
     """
+    from hermes_cli._subprocess_compat import popen_detached
     from hermes_constants import get_hermes_home
     respawned: list[list[str]] = []
     spawned: list[tuple[list[str], list[str], subprocess.Popen]] = []
@@ -502,10 +503,10 @@ def _respawn_dashboard_processes(commands: list[list[str]]) -> list[list[str]]:
             command = [*command, "--no-open"]
         try:
             with open(log_path, "ab") as log_f:
-                proc = subprocess.Popen(
-                    command, stdin=subprocess.DEVNULL, stdout=log_f, stderr=subprocess.STDOUT,
-                    # detached-spawn: ok — dashboard service launch, meant to outlive the CLI that starts it
-                    start_new_session=True, close_fds=True)
+                # Outlives this update: on Windows a bare start_new_session leaves it on the update's
+                # console and job, so it died with them.
+                proc = popen_detached(
+                    command, stdin=subprocess.DEVNULL, stdout=log_f, stderr=subprocess.STDOUT, close_fds=True)
             spawned.append((original, command, proc))
         except (OSError, ValueError) as exc:
             failed.append((original, command, str(exc)))

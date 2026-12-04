@@ -211,6 +211,12 @@ ruff +files:
 oxlint +files:
     pnpm exec oxlint "$@"
 
+# Pre-push: fast changed-files lint, typecheck (ruff, oxlint, tsrs) and diff guards
+[group('hooks')]
+[positional-arguments]
+pre-push *args:
+    scripts/hermes-python scripts/pre_push.py "$@"
+
 # Rewrite imports and string targets for a move commit (libcst comes from a side environment)
 [group('move')]
 [positional-arguments]

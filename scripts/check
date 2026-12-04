@@ -87,13 +87,19 @@ git cat-file -e "$tree:scripts/check" 2>/dev/null || exit 0
 judge "$tree" --staged
 """,
     # stdin: "<local ref> <local sha> <remote ref> <remote sha>" per pushed ref; an all-zero
-    # local sha is a deletion. Each pushed branch tip is judged, as CI judges the PR as a whole;
-    # intermediate commits are not judged one by one.
+    # local sha is a deletion. When pushing HEAD directly and scripts/pre_push.py exists, run
+    # the fast changed-files-only pre-push engine (ruff + oxlint + tsrs + fast guards) without
+    # checking out all 29k files; otherwise check out the pushed commit and judge it directly.
     "pre-push": _HOOK_HEAD + """status=0
-while read -r _ local_sha _ _; do
+head_sha="$(git rev-parse --verify -q HEAD 2>/dev/null || true)"
+while read -r _ local_sha _ remote_sha; do
   case "$local_sha" in *[!0]*) ;; *) continue ;; esac
   git cat-file -e "$local_sha:scripts/check" 2>/dev/null || continue
-  judge "$local_sha" --commit "$local_sha" </dev/null || status=1
+  if [ "$local_sha" = "$head_sha" ] && [ -f "$repo/scripts/pre_push.py" ] && [ -z "$(git status --porcelain)" ]; then
+    "$py" "$repo/scripts/pre_push.py" --head "$local_sha" </dev/null || status=1
+  else
+    judge "$local_sha" --commit "$local_sha" </dev/null || status=1
+  fi
 done
 exit $status
 """,

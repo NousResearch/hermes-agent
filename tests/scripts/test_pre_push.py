@@ -519,6 +519,8 @@ def test_fast_path_runs_scoped_py_guards_line_endings_and_trigger_guards(tmp_pat
 
 def test_untracked_files_keep_python_push_fast_but_snapshot_js_push(tmp_path, monkeypatch):
     repo = _init_repo(tmp_path)
+    (repo / "scripts/ci").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REPO / "scripts/ci/check_blob_size.py", repo / "scripts/ci/check_blob_size.py")
     (repo / "scripts/check").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
     (repo / "apps/desktop/src").mkdir(parents=True)
     (repo / "apps/desktop/src/app.ts").write_text("export const v: number = 1;\n", encoding="utf-8")
@@ -533,22 +535,37 @@ def test_untracked_files_keep_python_push_fast_but_snapshot_js_push(tmp_path, mo
         lambda _r, sha, **_kw: snapped.append(sha) or 0,
     )
 
-    # Python-only push with an untracked NOTES.txt stays on the fast path (no snapshot fallback).
+    # Python-only push with an untracked NOTES.txt AND an oversized (>1 MiB) untracked binary
+    # stays on the fast path and passes blob-size (--head) without failing on scratch files.
     (repo / "pkg/a.py").write_text("def a() -> int:\n    return 2\n", encoding="utf-8")
     _git(repo, "commit", "-q", "-am", "python change")
     py_sha = _git(repo, "rev-parse", "HEAD")
     (repo / "NOTES.txt").write_text("scratch notes\n", encoding="utf-8")
+    (repo / "scratch_dump.bin").write_bytes(b"\x00" * (1200 * 1024))
     monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/main {py_sha} refs/heads/main {base_sha}\n"))
     assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
     assert snapped == []
 
+    # A push triggering a disk-walking full guard (e.g. pyproject.toml -> full install-root) with
+    # an untracked file falls back to the isolated snapshot so untracked files cannot pollute it.
+    (repo / "pyproject.toml").write_text(
+        (repo / "pyproject.toml").read_text(encoding="utf-8-sig") + "\n# touch\n", encoding="utf-8"
+    )
+    _git(repo, "commit", "-q", "-am", "touch pyproject")
+    pyproj_sha = _git(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/main {pyproj_sha} refs/heads/main {py_sha}\n"))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
+    assert snapped == [pyproj_sha]
+
     # JS-workspace push with an untracked .ts file DOES fall back to the isolated snapshot.
+    snapped.clear()
     (repo / "NOTES.txt").unlink()
+    (repo / "scratch_dump.bin").unlink()
     (repo / "apps/desktop/src/app.ts").write_text("export const v: number = 2;\n", encoding="utf-8")
     _git(repo, "commit", "-q", "-am", "ts change")
     js_sha = _git(repo, "rev-parse", "HEAD")
     (repo / "apps/desktop/src/scratch.ts").write_text("export const s = 1;\n", encoding="utf-8")
-    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/main {js_sha} refs/heads/main {py_sha}\n"))
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/main {js_sha} refs/heads/main {pyproj_sha}\n"))
     assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
     assert snapped == [js_sha]
 

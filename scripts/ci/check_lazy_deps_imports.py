@@ -143,15 +143,13 @@ def _import_sites(tree: ast.AST, relpath: str) -> list[str]:
     return sites
 
 
-def run_check(
+def _scan_files(
     root: Path,
     *,
     paths: Iterable[str] | None = None,
     read_text=None,
     parse_ast=None,
-) -> tuple[int, str]:
-    if not root.is_dir():
-        return 2, f"no such directory: {root}"
+) -> tuple[list[str], list[str]]:
     if paths is not None:
         relpaths = [
             rel
@@ -177,23 +175,42 @@ def run_check(
             errors.append(f"{relpath}: inventory/read/parse failed: {exc}")
             continue
         offenders.extend(_import_sites(tree, relpath))
+    return offenders, errors
 
+
+def _format_summary(offenders: list[str], errors: list[str]) -> tuple[int, str, str]:
+    """Return ``(exit_code, stdout_text, stderr_text)`` for CLI and in-process callers."""
     if errors:
-        lines = [*(f"inventory error: {err}" for err in errors)]
-        lines.append(
+        err_lines = [
+            *(f"inventory error: {err}" for err in errors),
             f"{len(errors)} tracked file(s) could not be analyzed — "
-            "failing the check rather than scanning a partial inventory"
-        )
-        return 2, "\n".join(lines)
+            "failing the check rather than scanning a partial inventory",
+        ]
+        return 2, "", "\n".join(err_lines)
     if offenders:
-        lines = [
-            *sorted(offenders),
+        out_text = "\n".join(sorted(offenders))
+        err_text = (
             f"{len(offenders)} import(s) of '{_STUB_MODULE}' (old-updater stub — "
             "it never provides dependencies). Migrate to pm.extras "
-            "(available / ensure_import / ensure_and_bind).",
-        ]
-        return 1, "\n".join(lines)
-    return 0, ""
+            "(available / ensure_import / ensure_and_bind)."
+        )
+        return 1, out_text, err_text
+    return 0, "", ""
+
+
+def run_check(
+    root: Path,
+    *,
+    paths: Iterable[str] | None = None,
+    read_text=None,
+    parse_ast=None,
+) -> tuple[int, str]:
+    if not root.is_dir():
+        return 2, f"no such directory: {root}"
+    offenders, errors = _scan_files(root, paths=paths, read_text=read_text, parse_ast=parse_ast)
+    rc, out_text, err_text = _format_summary(offenders, errors)
+    combined = "\n".join(part for part in (out_text, err_text) if part)
+    return rc, combined
 
 
 def main(argv: list[str]) -> int:
@@ -201,39 +218,13 @@ def main(argv: list[str]) -> int:
     if not root.is_dir():
         print(f"no such directory: {root}", file=sys.stderr)
         return 2
-
-    offenders: list[str] = []
-    errors: list[str] = []
-    for relpath in _tracked_python_files(root):
-        path = root / relpath
-        try:
-            source = path.read_bytes()
-            tree = ast.parse(source, filename=str(path))
-        except (OSError, SyntaxError, ValueError) as exc:
-            errors.append(f"{relpath}: inventory/read/parse failed: {exc}")
-            continue
-        offenders.extend(_import_sites(tree, relpath))
-
-    if errors:
-        for err in errors:
-            print(f"inventory error: {err}", file=sys.stderr)
-        print(
-            f"{len(errors)} tracked file(s) could not be analyzed — "
-            "failing the check rather than scanning a partial inventory",
-            file=sys.stderr,
-        )
-        return 2
-    if offenders:
-        for site in sorted(offenders):
-            print(site)
-        print(
-            f"{len(offenders)} import(s) of '{_STUB_MODULE}' (old-updater stub — "
-            "it never provides dependencies). Migrate to pm.extras "
-            "(available / ensure_import / ensure_and_bind).",
-            file=sys.stderr,
-        )
-        return 1
-    return 0
+    offenders, errors = _scan_files(root)
+    rc, out_text, err_text = _format_summary(offenders, errors)
+    if out_text:
+        print(out_text)
+    if err_text:
+        print(err_text, file=sys.stderr)
+    return rc
 
 
 if __name__ == "__main__":

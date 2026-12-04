@@ -346,6 +346,34 @@ def _full_guard_triggers(
     }
 
 
+_DISK_WALKING_FULL_GUARDS = frozenset(
+    {
+        "footguns",
+        "install-root",
+        "config-writers",
+        "config-readers",
+        "profile-create-entry",
+        "backend-imports",
+        "os-marker-fakes",
+        "desktop-design-tokens",
+        "agents-md",
+        "dockerfile-downloads",
+    }
+)
+
+
+def _needs_strict_clean(repo: Path, changed: list[str]) -> bool:
+    """Return True when untracked files could affect the fast lane (JS workspaces or disk-walking full guards)."""
+    if _has_js_workspace_changes(changed):
+        return True
+    existing_sorted = sorted(p for p in changed if (repo / p).is_file())
+    py_files = [p for p in existing_sorted if p.endswith(".py")]
+    full_triggers = _full_guard_triggers(changed, py_files, existing_sorted)
+    extra_full = [name for name, triggered in full_triggers.items() if triggered and name != "shebangs"]
+    guards = _select_fast_guards(changed, full_shebangs=full_triggers["shebangs"], extra_full=extra_full)
+    return bool(_DISK_WALKING_FULL_GUARDS.intersection(guards))
+
+
 def _select_fast_guards(
     changed: list[str],
     *,
@@ -353,8 +381,9 @@ def _select_fast_guards(
     extra_full: Iterable[str] = (),
 ) -> list[str]:
     # Only git-tracked / diff-scoped / trigger-scoped guards run via scripts/check on the live checkout;
-    # disk-walking archive checks are replaced by checking pushed paths directly so ignored archives do not block.
-    guards: list[str] = ["blob-size", "case-collisions"]
+    # blob-size runs directly with --head so untracked scratch files cannot fail a clean push, and
+    # disk-walking archive checks are replaced by checking pushed paths directly.
+    guards: list[str] = ["case-collisions"]
     has_py = any(p.endswith(".py") for p in changed)
     has_ts = any(Path(p).suffix in _JS_EXTS for p in changed)
     tools_prefix = current_path("tools") + "/"
@@ -442,9 +471,17 @@ def _plan_scoped_guard_jobs(
     existing_sorted: list[str],
     py_files: list[str],
     base: str,
+    head: str,
     full_triggers: dict[str, bool],
 ) -> list[CheckJob]:
     jobs: list[CheckJob] = []
+
+    blob_script = repo / "scripts/ci/check_blob_size.py"
+    if blob_script.is_file():
+        blob_argv = [sys.executable, str(blob_script), "--repo", str(repo), "--head", head]
+        if base != _EMPTY_TREE:
+            blob_argv.extend(["--base", base])
+        jobs.append(CheckJob("blob-size (--head)", tuple(blob_argv), repo))
 
     # Delegate to --base so check_no_tmp_literals keeps its directory exclusions and _BASELINE.
     if (repo / "scripts/check_no_tmp_literals.py").is_file():
@@ -588,7 +625,6 @@ def plan_checks(
     oxlint_bin: Path | None = None,
 ) -> tuple[list[CheckJob], list[str]]:
     """Plan changed-files-only checks and return ``(jobs, skipped_notes)``."""
-    del head
     if not changed:
         return [], []
     existing_sorted = sorted(p for p in changed if (repo / p).is_file())
@@ -601,7 +637,7 @@ def plan_checks(
         ruff = ruff_cmd if ruff_cmd is not None else resolve_ruff(repo)
         jobs.append(CheckJob("ruff (changed .py)", (*ruff, "check", "--", *py_files), repo))
 
-    jobs.extend(_plan_scoped_guard_jobs(repo, existing_sorted, py_files, base, full_triggers))
+    jobs.extend(_plan_scoped_guard_jobs(repo, existing_sorted, py_files, base, head, full_triggers))
 
     extra_full = [name for name, triggered in full_triggers.items() if triggered and name != "shebangs"]
     guards = _select_fast_guards(changed, full_shebangs=full_triggers["shebangs"], extra_full=extra_full)
@@ -887,7 +923,7 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
             continue
         if local_sha == head_sha:
             changed = _changed_files(repo, base, local_sha)
-            allow_untracked = not _has_js_workspace_changes(changed)
+            allow_untracked = not _needs_strict_clean(repo, changed)
             if _is_clean(allow_untracked):
                 if _run_for_diff(repo, base, local_sha, changed_override=changed, dry_run=dry_run) != 0:
                     status = 1
@@ -924,7 +960,7 @@ def main(argv: list[str] | None = None) -> int:
             return _run_for_diff(repo, base, head, explicit_files=args.files, dry_run=args.dry_run)
         if head == head_sha:
             changed = _changed_files(repo, base, head)
-            allow_untracked = not _has_js_workspace_changes(changed)
+            allow_untracked = not _needs_strict_clean(repo, changed)
             if _worktree_is_clean(repo, allow_untracked=allow_untracked):
                 return _run_for_diff(repo, base, head, changed_override=changed, dry_run=args.dry_run)
         return _judge_commit_snapshot(repo, head, base=base, dry_run=args.dry_run)

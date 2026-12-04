@@ -154,6 +154,20 @@ it('collapses to 80px and expands back to remembered width via `[` shortcut (HAD
   expect(nav.style.width).toBe('200px')
 })
 
+it('collapses and expands from the Hermes logo button', () => {
+  mount('/')
+  const nav = screen.getByRole('navigation')
+  expect(nav.getAttribute('data-collapsed')).toBe('false')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
+  expect(nav.getAttribute('data-collapsed')).toBe('true')
+  expect(nav.style.width).toBe('80px')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }))
+  expect(nav.getAttribute('data-collapsed')).toBe('false')
+  expect(nav.style.width).toBe('200px')
+})
+
 it('follows the focused chat tile instead of the workspace page underneath it', () => {
   $layoutTree.set(
     split('row', [

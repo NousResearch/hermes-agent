@@ -48,7 +48,8 @@ import {
   globalNavProgress,
   globalNavSnapDuration,
   setGlobalNavCollapsed,
-  setGlobalNavWidth
+  setGlobalNavWidth,
+  toggleGlobalNavCollapsed
 } from '@/store/global-nav'
 import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
@@ -993,7 +994,18 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
       style={{ ...navProgressStyle(effectiveWidth, direction), width: `${effectiveWidth}px` }}
     >
       <div className="portal-nav-header" data-slot="global-nav-header">
-        <GlobalNavWingBadge />
+        <Tip label={collapsed ? 'Expand sidebar · [' : 'Collapse sidebar · ['} placement="left-rail">
+          <button
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="portal-nav-logo-btn"
+            data-slot="global-nav-toggle"
+            onClick={toggleGlobalNavCollapsed}
+            type="button"
+          >
+            <GlobalNavWingBadge />
+          </button>
+        </Tip>
         <span className="portal-nav-brand">Hermes Agent</span>
         <Tip label={t.titlebar.search}>
           <Button

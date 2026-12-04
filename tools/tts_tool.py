@@ -225,7 +225,22 @@ def _select_builtin_engine(provider: str) -> tuple:
 
 
 def _synthesize_builtin(engine: str, text: str, file_str: str, tts_config: dict[str, Any], instructions: Optional[str]) -> None:
-    """Run the already-selected built-in *engine*."""
+    """Run the already-selected built-in *engine*; on a runtime failure (quota, outage) retry once
+    with ``tts.fallback_provider`` when that names another built-in engine (opt-in, e.g. ``edge``).
+    Configuration errors (``ValueError``: missing key, bad prompt length) are not retried."""
+    try:
+        _run_builtin_engine(engine, text, file_str, tts_config, instructions)
+    except ValueError:
+        raise
+    except Exception as exc:
+        fallback = str(tts_config.get("fallback_provider") or "").strip().lower()
+        if not fallback or fallback == engine or fallback not in BUILTIN_TTS_PROVIDERS:
+            raise
+        logger.warning("TTS provider %s failed (%s); falling back to %s", engine, exc, fallback)
+        _run_builtin_engine(fallback, text, file_str, tts_config, instructions)
+
+
+def _run_builtin_engine(engine: str, text: str, file_str: str, tts_config: dict[str, Any], instructions: Optional[str]) -> None:
     entry = _BUILTIN_DISPATCH.get(engine)
     logger.info("Generating speech with %s...", entry[1] if entry else "Edge TTS")
     if entry is None:

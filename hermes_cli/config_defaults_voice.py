@@ -14,6 +14,11 @@ VOICE_DEFAULTS = {
         "instructions": "",
         # optional "api_key" / "base_url" keys override the OpenAI audio credentials for this mode only
     },
+    # Desktop chained voice conversation: ask the model to open each spoken reply with a short
+    # <spoken>…</spoken> block that is read aloud and hidden on screen, so the voice says
+    # something brief and natural while the full written reply stays in the chat
+    # (speech/voice/spoken_reply.py). CLI/TUI voice mode would show the block: Desktop only.
+    "spoken_reply": False,
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript
     "max_recording_seconds": 120,

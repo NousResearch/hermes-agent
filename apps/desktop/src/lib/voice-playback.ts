@@ -13,6 +13,7 @@ import {
 } from '@/store/voice-playback'
 
 import { cutSentences, sanitizeTextForSpeech } from './speech-text'
+import { speakableReplyText } from './spoken-block'
 
 // Free Edge TTS occasionally hands back audio that never fires `playing`/`ended`
 // nor `error` — leaving voice mode stuck "speaking" forever. Reject if playback
@@ -736,7 +737,8 @@ export async function playSpeechText(text: string, options: VoicePlaybackOptions
   try {
     stopVoicePlayback()
 
-    const done = startSpeechText(text, options)
+    // A reply that opens with a spoken block is heard as that block only.
+    const done = startSpeechText(speakableReplyText(text), options)
 
     if (options.turnKey) {
       inFlight = { done, turnKey: options.turnKey }

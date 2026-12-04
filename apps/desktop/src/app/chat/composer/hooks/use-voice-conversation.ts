@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { IncrementalSpeechSentenceBuffer } from '@/lib/speech-text'
+import { speakableReplyText } from '@/lib/spoken-block'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { startThinkingSound, stopThinkingSound } from '@/lib/thinking-sound'
 import { monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
@@ -808,9 +809,12 @@ export function useVoiceConversation({
           return
         }
 
-        if (response.text.length > sourceLength) {
-          speechQueue.push(...sentenceBuffer.append(response.text.slice(sourceLength)))
-          sourceLength = response.text.length
+        // Only the leading spoken block when the reply has one (it only grows).
+        const speakable = speakableReplyText(response.text)
+
+        if (speakable.length > sourceLength) {
+          speechQueue.push(...sentenceBuffer.append(speakable.slice(sourceLength)))
+          sourceLength = speakable.length
         }
 
         if (!response.pending && !responseFinished) {

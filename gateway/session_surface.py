@@ -88,6 +88,11 @@ def surface_note(committed, valid_tool_names=None):
     render = _SURFACE_NOTES.get(committed.get('surface'))
     if render is not None:
         notes.append(render(committed, valid_tool_names))
+    elif committed.get('voice_turn'):
+        # Chained voice conversation: opt-in <spoken> block (speech/voice/spoken_reply.py).
+        # A live-voice delegation already has its own spoken contract above.
+        from speech.voice.spoken_reply import spoken_reply_note
+        notes.append(spoken_reply_note())
     return '\n\n'.join(note for note in notes if note)
 
 

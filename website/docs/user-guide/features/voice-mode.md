@@ -223,6 +223,17 @@ voice:
 
 Client-direct wire support: OpenAI (incl. Nous-managed audio), Groq, Mistral, and DeepInfra via the OpenAI-compatible shapes, xAI Grok STT, and ElevenLabs STT + TTS. xAI configured through OAuth stays on the relay (the OAuth bearer refreshes server-side).
 
+### Desktop: say something different from what is written (`voice.spoken_reply`)
+
+By default the desktop voice conversation reads the reply text aloud as written, so lists, paths and trailing sections are spoken verbatim. Turn on the spoken block to make the voice say a short, natural version while the full written reply stays on screen:
+
+```yaml
+voice:
+  spoken_reply: true
+```
+
+Each chained voice turn then carries a per-turn note (on the user message, never the system prompt) asking the model to open its reply with `<spoken>…</spoken>`: one to three conversational sentences written to be heard. The desktop speaks only that block and hides it from the chat; the rest of the reply is shown and not spoken. A reply without the block is spoken and shown whole, as before. It applies to Desktop voice conversations; CLI/TUI voice mode would show the block, so leave it off there. GPT-Live mode keeps its own spoken contract.
+
 ### Desktop: GPT-Live voice chat mode (full duplex, delegates to Hermes)
 
 The chained loop above is one of two voice chat modes in the desktop app. The other replaces the whole STT → turn → TTS chain with **one full-duplex voice model**, OpenAI's `gpt-live-1`: it listens while it speaks, handles interruptions, backchannels and background noise itself, and has **no tools of its own**. Whenever you ask for real work it *delegates* to Hermes, which answers as usual — with whatever model and provider the session has selected, the full toolset, memory and approvals — and the voice paraphrases the answer aloud.

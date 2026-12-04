@@ -111,7 +111,7 @@ describe('portal live tool ticker sits inside the run card', () => {
     const ticker = ruleBody(/\[data-tool-group\][^{]*>\s*\[data-tool-ticker\]\s*\{([^}]*)\}/)
 
     expect(ticker).toMatch(/padding-inline:\s*1rem/)
-    expect(ticker).toMatch(/margin-block-end:\s*0\.625rem/)
+    expect(ticker).toMatch(/margin-block:\s*0\.5rem/)
     expect(ticker).toMatch(/--conversation-line-height:\s*1rem/)
     expect(ticker).not.toMatch(/padding-block|padding-(top|bottom)/)
     expect(ticker).not.toMatch(/(?:^|\s)height:/)

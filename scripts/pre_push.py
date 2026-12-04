@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Fast changed-files-only pre-push check: ruff, oxlint, tsrs, and diff-scoped guards.
 
-Runs only the checks relevant to files changed between ``--base`` (default: merge-base with
-``origin/main``) and ``--head`` (default: ``HEAD``), executing Python and TypeScript lanes in
-parallel so pre-push stays under 9 seconds while catching broken diffs before CI.
+Runs only the checks relevant to files changed in the pushed range (destination remote SHA when
+available from git hook stdin, else merge-base with ``origin/main``), executing Python and
+TypeScript lanes in parallel so clean-HEAD pushes stay fast while catching broken diffs before CI.
+Dirty or non-HEAD pushes materialize an isolated snapshot and run both the pushed commit's
+``scripts/check`` and the same workspace JS/TS lint + typecheck lane.
 
 Usage:
     python scripts/pre_push.py                  # diff merge-base(origin/main, HEAD)..HEAD
@@ -28,11 +30,14 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
+from scripts.ci.check_dockerfile_downloads import matches_dockerfile
 from scripts.code_health import gitio
 from scripts.code_health.ruff_runner import resolve_ruff
 
-_JS_EXTS = frozenset({".js", ".cjs", ".mjs", ".ts", ".tsx"})
+_JS_EXTS = frozenset({".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".cts", ".mts"})
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tgz")
+_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+_SHEBANG_ARG_LIMIT = 500
 
 
 @dataclass(frozen=True)
@@ -102,16 +107,81 @@ class CheckJob:
     cwd: Path
 
 
-def _resolve_base(repo: Path, base: str | None, head: str) -> str:
-    if base:
-        return gitio.resolve_rev(repo, base)
-    return gitio.default_base(repo, head)
+def _is_zero_sha(sha: str | None) -> bool:
+    return bool(sha) and set(sha) <= {"0"}
+
+
+def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
+    proc = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+        cwd=repo,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def _try_default_base(repo: Path, tip: str) -> str | None:
+    """Merge-base with ``origin/main`` (or ``main`` when distinct from ``tip``)."""
+    mb = gitio.git(repo, "merge-base", tip, "origin/main", check=False).strip()
+    if mb:
+        return mb
+    mb = gitio.git(repo, "merge-base", tip, "main", check=False).strip()
+    if mb and mb != tip:
+        return mb
+    return None
+
+
+def _resolve_push_base(
+    repo: Path,
+    base_override: str | None,
+    local_sha: str,
+    remote_sha: str | None = None,
+) -> str:
+    """Resolve the comparison base for pushing ``local_sha`` to a destination at ``remote_sha``."""
+    if base_override:
+        return gitio.resolve_rev(repo, base_override)
+    if remote_sha and not _is_zero_sha(remote_sha):
+        remote_commit = gitio.commit_or_none(repo, remote_sha)
+        if remote_commit:
+            if remote_commit == local_sha or _is_ancestor(repo, remote_commit, local_sha):
+                return remote_commit
+            mb = gitio.git(repo, "merge-base", local_sha, remote_commit, check=False).strip() or None
+            default = _try_default_base(repo, local_sha)
+            if default and default != local_sha and (not mb or _is_ancestor(repo, mb, default)):
+                return default
+            if mb and mb != local_sha:
+                return mb
+    default = _try_default_base(repo, local_sha)
+    if default:
+        return default
+    parent = gitio.commit_or_none(repo, f"{local_sha}^1")
+    return parent or _EMPTY_TREE
 
 
 def _changed_files(repo: Path, base: str, head: str) -> list[str]:
-    """Return all added, copied, modified, renamed, or deleted paths between ``base`` and ``head``."""
-    out = gitio.git(repo, "diff", "--name-only", "--diff-filter=ACMRD", "-z", base, head)
-    return sorted({p.replace("\\", "/") for p in out.split("\0") if p})
+    """Return all changed paths between ``base`` and ``head``, including rename sources."""
+    out = gitio.git(repo, "diff", "--name-status", "-M", "--diff-filter=ACMRD", "-z", "--no-color", base, head)
+    fields = out.split("\0")
+    paths: set[str] = set()
+    i = 0
+    while i < len(fields) and fields[i]:
+        code = fields[i][0]
+        if code in "RC":
+            old, new = fields[i + 1], fields[i + 2]
+            if code == "R" and old:
+                paths.add(old.replace("\\", "/"))
+            if new:
+                paths.add(new.replace("\\", "/"))
+            i += 3
+            continue
+        path = fields[i + 1]
+        if path:
+            paths.add(path.replace("\\", "/"))
+        i += 2
+    return sorted(paths)
 
 
 def _workspace_for(rel: str) -> WorkspaceSpec | None:
@@ -143,7 +213,18 @@ def _expand_dependents(workspaces: set[WorkspaceSpec]) -> set[WorkspaceSpec]:
     return expanded
 
 
-def _select_fast_guards(changed: list[str]) -> list[str]:
+def _has_js_workspace_changes(changed: list[str]) -> bool:
+    for rel in changed:
+        ws = _workspace_for(rel)
+        if ws is None:
+            continue
+        ws_rel = rel[len(ws.root) + 1 :]
+        if Path(rel).suffix in _JS_EXTS or ws_rel.startswith("tsconfig") or ws_rel == "package.json":
+            return True
+    return False
+
+
+def _select_fast_guards(changed: list[str], *, full_shebangs: bool = False) -> list[str]:
     # Only git-tracked / diff-scoped guards run on the live checkout; disk-walking archive checks
     # are replaced by checking the pushed paths directly so ignored local archives do not block.
     guards: list[str] = ["blob-size", "case-collisions"]
@@ -151,15 +232,28 @@ def _select_fast_guards(changed: list[str]) -> list[str]:
     has_ts = any(Path(p).suffix in _JS_EXTS for p in changed)
     if has_py or has_ts:
         guards.append("health")
-    if has_py:
+    if has_py or any(p in {".gitattributes", "pyproject.toml", "scripts/move/generate_shims.py"} for p in changed):
         guards.append("shims")
-    if any(p.endswith((".sh", ".bash")) for p in changed):
+    if full_shebangs or "scripts/check_bash_shebangs.py" in changed:
         guards.append("shebangs")
-    if any(Path(p).name.startswith("Dockerfile") for p in changed):
+    if any(matches_dockerfile(p) or p == "scripts/ci/check_dockerfile_downloads.py" for p in changed):
         guards.append("dockerfile-downloads")
-    if any(Path(p).name == "AGENTS.md" for p in changed):
+    if any(
+        Path(p).name == "AGENTS.md"
+        or p.endswith("subdirectory_hints.py")
+        or p == "scripts/ci/check_agents_md_size.py"
+        for p in changed
+    ):
         guards.append("agents-md")
-    if any(p.startswith("apps/desktop/") and p.endswith(".css") for p in changed):
+    if any(
+        (p.startswith("apps/desktop/src/") and Path(p).suffix in {".css", ".ts", ".tsx", ".mts"})
+        or p in {
+            "apps/desktop/DESIGN.md",
+            "scripts/desktop_design_tokens_baseline.json",
+            "scripts/check_desktop_design_tokens.py",
+        }
+        for p in changed
+    ):
         guards.append("desktop-design-tokens")
     return guards
 
@@ -181,7 +275,7 @@ def _plan_js_jobs(
             continue
         ws_rel = rel[len(ws.root) + 1 :]
         if Path(rel).suffix in _JS_EXTS:
-            # Deletions still trigger workspace typecheck so broken imports fail pre-push.
+            # Deletions and rename sources still trigger workspace typecheck so broken imports fail.
             touched_ts_ws.add(ws)
             if rel in existing and _in_lint_roots(ws_rel, ws.lint_roots):
                 touched_js.setdefault(ws, []).append(ws_rel)
@@ -235,33 +329,41 @@ def plan_checks(
     del head
     if not changed:
         return [], []
-    existing_set = {p for p in changed if (repo / p).is_file()}
+    existing_sorted = sorted(p for p in changed if (repo / p).is_file())
+    existing_set = set(existing_sorted)
 
     jobs: list[CheckJob] = []
-    py_files = [p for p in changed if p in existing_set and p.endswith(".py")]
+    py_files = [p for p in existing_sorted if p.endswith(".py")]
     if py_files:
         ruff = ruff_cmd if ruff_cmd is not None else resolve_ruff(repo)
         jobs.append(CheckJob("ruff (changed .py)", (*ruff, "check", "--", *py_files), repo))
 
     # Delegate to --base so check_no_tmp_literals keeps its directory exclusions and _BASELINE.
     if (repo / "scripts/check_no_tmp_literals.py").is_file():
+        no_tmp_argv = [sys.executable, str(repo / "scripts/check_no_tmp_literals.py")]
+        if base != _EMPTY_TREE:
+            no_tmp_argv.extend(["--base", base])
+        jobs.append(CheckJob("no-tmp (--base)", tuple(no_tmp_argv), repo))
+
+    # Check every changed existing file (extensionless scripts, embedded payloads, etc.) via
+    # check_bash_shebangs.py's own rules instead of narrowing to .sh/.bash filenames.
+    use_full_shebangs = len(existing_sorted) > _SHEBANG_ARG_LIMIT
+    shebang_script = repo / "scripts/check_bash_shebangs.py"
+    if existing_sorted and not use_full_shebangs and shebang_script.is_file():
         jobs.append(
             CheckJob(
-                "no-tmp (--base)",
-                (sys.executable, str(repo / "scripts/check_no_tmp_literals.py"), "--base", base),
+                "shebangs (changed files)",
+                (sys.executable, str(shebang_script), "--root", str(repo), "--", *existing_sorted),
                 repo,
             )
         )
 
-    guards = _select_fast_guards(changed)
+    guards = _select_fast_guards(changed, full_shebangs=use_full_shebangs)
     if guards and (repo / "scripts/check").is_file():
-        jobs.append(
-            CheckJob(
-                f"fast guards ({','.join(guards)})",
-                (sys.executable, str(repo / "scripts/check"), "--only", ",".join(guards), "--base", base),
-                repo,
-            )
-        )
+        guards_argv = [sys.executable, str(repo / "scripts/check"), "--only", ",".join(guards)]
+        if base != _EMPTY_TREE:
+            guards_argv.extend(["--base", base])
+        jobs.append(CheckJob(f"fast guards ({','.join(guards)})", tuple(guards_argv), repo))
 
     js_jobs, notes = _plan_js_jobs(
         repo, changed, existing_set, base, has_js_tools=has_js_tools, oxlint_bin=oxlint_bin
@@ -270,11 +372,12 @@ def plan_checks(
     return jobs, notes
 
 
-def _run_job(job: CheckJob) -> tuple[CheckJob, int, str, float]:
+def _run_job(job: CheckJob, env: dict[str, str] | None = None) -> tuple[CheckJob, int, str, float]:
     t0 = time.monotonic()
     proc = subprocess.run(
         list(job.argv),
         cwd=job.cwd,
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -287,15 +390,51 @@ def _run_job(job: CheckJob) -> tuple[CheckJob, int, str, float]:
     return job, proc.returncode, (proc.stdout + proc.stderr).strip(), elapsed
 
 
+def _execute_jobs(
+    jobs: list[CheckJob],
+    *,
+    dry_run: bool = False,
+    env: dict[str, str] | None = None,
+    t_start: float | None = None,
+) -> int:
+    start = time.monotonic() if t_start is None else t_start
+    if dry_run:
+        for job in jobs:
+            print(f"{job.label}: {' '.join(job.argv)}")
+        return 0
+    workers = min(len(jobs), max(os.cpu_count() or 1, 2))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(lambda j: _run_job(j, env=env), jobs))
+    failed = [r for r in results if r[1] != 0]
+    for job, code, output, elapsed in results:
+        tag = "FAIL" if code != 0 else "ok"
+        print(f"  [{tag:4s}] {elapsed:5.2f}s  {job.label}")
+        if code != 0 and output:
+            print(output)
+            print()
+    total = time.monotonic() - start
+    status = "FAILED: " + ", ".join(r[0].label for r in failed) if failed else "ok"
+    print(f"pre-push: {len(results)} check(s) in {total:.2f}s ({status})")
+    return 1 if failed else 0
+
+
 def _run_for_diff(
-    repo: Path, base: str, head: str, *, explicit_files: list[str] | None = None, dry_run: bool = False
+    repo: Path,
+    base: str,
+    head: str,
+    *,
+    explicit_files: list[str] | None = None,
+    changed_override: list[str] | None = None,
+    dry_run: bool = False,
+    env: dict[str, str] | None = None,
 ) -> int:
     t_start = time.monotonic()
-    changed = (
-        sorted({f.replace("\\", "/") for f in explicit_files})
-        if explicit_files is not None
-        else _changed_files(repo, base, head)
-    )
+    if explicit_files is not None:
+        changed = sorted({f.replace("\\", "/") for f in explicit_files})
+    elif changed_override is not None:
+        changed = changed_override
+    else:
+        changed = _changed_files(repo, base, head)
     existing_set = {p for p in changed if (repo / p).is_file()}
     archives = _committed_archive_offenders(changed, existing_set)
     if archives:
@@ -309,32 +448,100 @@ def _run_for_diff(
     if not jobs:
         print(f"pre-push: 0 checks needed ({len(changed)} changed file(s))")
         return 0
-    if dry_run:
-        for job in jobs:
-            print(f"{job.label}: {' '.join(job.argv)}")
+    return _execute_jobs(jobs, dry_run=dry_run, env=env, t_start=t_start)
+
+
+def _symlink_path(target: Path, link: Path, *, is_dir: bool) -> None:
+    try:
+        os.symlink(target, link, target_is_directory=is_dir)
+    except OSError:
+        if sys.platform == "win32" and is_dir:
+            import _winapi  # type: ignore[import-not-found]
+
+            _winapi.CreateJunction(str(target), str(link))
+            return
+        raise
+
+
+def _mirror_nm_entry(entry: Path, dest: Path, repo_resolved: Path, repo_nm: Path, tree_dir: Path) -> None:
+    if dest.exists() or dest.is_symlink():
+        return
+    resolved = entry.resolve()
+    # Workspace links (e.g. @hermes/shared -> apps/shared) must point into the snapshot tree so
+    # typecheck evaluates the pushed commit's workspace code rather than the live checkout's.
+    if entry.is_symlink():
+        try:
+            rel = resolved.relative_to(repo_resolved)
+        except ValueError:
+            rel = None
+        if rel is not None and not resolved.is_relative_to(repo_nm):
+            snap_target = tree_dir / rel
+            if snap_target.exists():
+                _symlink_path(snap_target, dest, is_dir=snap_target.is_dir())
+                return
+    _symlink_path(resolved, dest, is_dir=resolved.is_dir())
+
+
+def _link_node_modules_into_snapshot(repo: Path, tree_dir: Path) -> None:
+    """Link root and workspace ``node_modules`` into ``tree_dir``, redirecting workspace links."""
+    repo_resolved = repo.resolve()
+    repo_nm = (repo_resolved / "node_modules").resolve()
+    if repo_nm.is_dir() and not (tree_dir / "node_modules").exists():
+        _symlink_path(repo_nm, tree_dir / "node_modules", is_dir=True)
+    for ws in WORKSPACES:
+        src_nm = repo_resolved / ws.root / "node_modules"
+        ws_dir = tree_dir / ws.root
+        if not src_nm.is_dir() or not ws_dir.is_dir():
+            continue
+        dst_nm = ws_dir / "node_modules"
+        dst_nm.mkdir(exist_ok=True)
+        for entry in src_nm.iterdir():
+            if entry.name.startswith("@") and entry.is_dir() and not entry.is_symlink():
+                scope_dst = dst_nm / entry.name
+                scope_dst.mkdir(exist_ok=True)
+                for scoped in entry.iterdir():
+                    _mirror_nm_entry(scoped, scope_dst / scoped.name, repo_resolved, repo_nm, tree_dir)
+            else:
+                _mirror_nm_entry(entry, dst_nm / entry.name, repo_resolved, repo_nm, tree_dir)
+
+
+def _run_snapshot_js_lane(
+    repo: Path,
+    tree_dir: Path,
+    git_dir: str,
+    index_file: Path,
+    base: str,
+    changed: list[str],
+    *,
+    dry_run: bool = False,
+) -> int:
+    if not _has_js_workspace_changes(changed):
         return 0
+    _link_node_modules_into_snapshot(repo, tree_dir)
+    existing_in_tree = {p for p in changed if (tree_dir / p).is_file()}
+    js_jobs, notes = _plan_js_jobs(
+        tree_dir, changed, existing_in_tree, base, has_js_tools=None, oxlint_bin=None
+    )
+    for note in notes:
+        print(f"pre-push: {note}", file=sys.stderr)
+    if not js_jobs:
+        return 0
+    js_env = {
+        **os.environ,
+        "GIT_DIR": git_dir,
+        "GIT_WORK_TREE": str(tree_dir),
+        "GIT_INDEX_FILE": str(index_file),
+    }
+    return _execute_jobs(js_jobs, dry_run=dry_run, env=js_env)
 
-    workers = min(len(jobs), max(os.cpu_count() or 1, 2))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(_run_job, jobs))
 
-    failed = [r for r in results if r[1] != 0]
-    for job, code, output, elapsed in results:
-        tag = "FAIL" if code != 0 else "ok"
-        print(f"  [{tag:4s}] {elapsed:5.2f}s  {job.label}")
-        if code != 0 and output:
-            print(output)
-            print()
-
-    total = time.monotonic() - t_start
-    status = "FAILED: " + ", ".join(r[0].label for r in failed) if failed else "ok"
-    print(f"pre-push: {len(results)} check(s) in {total:.2f}s ({status})")
-    return 1 if failed else 0
-
-
-def _judge_commit_snapshot(repo: Path, local_sha: str) -> int:
-    """Materialize ``local_sha`` and run its own committed ``scripts/check --commit``."""
+def _judge_commit_snapshot(
+    repo: Path, local_sha: str, *, base: str | None = None, dry_run: bool = False
+) -> int:
+    """Materialize ``local_sha`` and run both its ``scripts/check --commit`` and the JS/TS lane."""
     git_dir = gitio.git(repo, "rev-parse", "--absolute-git-dir").strip()
+    effective_base = base or _resolve_push_base(repo, None, local_sha, None)
+    changed = _changed_files(repo, effective_base, local_sha)
     with tempfile.TemporaryDirectory(prefix="hermes-prepush-snap-") as tmp:
         tree_dir = Path(tmp) / "tree"
         tree_dir.mkdir()
@@ -351,31 +558,49 @@ def _judge_commit_snapshot(repo: Path, local_sha: str) -> int:
             if step.returncode != 0:
                 print(f"pre-push: {' '.join(git_args)} failed: {step.stderr.strip()}", file=sys.stderr)
                 return 2
-        run_env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "GIT_WORK_TREE")}
-        run_env["GIT_DIR"] = git_dir
-        proc = subprocess.run(
-            [sys.executable, str(tree_dir / "scripts" / "check"), "--commit", local_sha],
-            cwd=tree_dir,
-            env=run_env,
-            stdin=subprocess.DEVNULL,
-            timeout=900,
-            check=False,
-        )
-        return proc.returncode
+        check_script = tree_dir / "scripts" / "check"
+        if not check_script.is_file():
+            if _has_js_workspace_changes(changed):
+                _link_node_modules_into_snapshot(repo, tree_dir)
+            tree_env = {
+                **os.environ,
+                "GIT_DIR": git_dir,
+                "GIT_WORK_TREE": str(tree_dir),
+                "GIT_INDEX_FILE": str(index_file),
+            }
+            return _run_for_diff(
+                tree_dir, effective_base, local_sha, changed_override=changed, dry_run=dry_run, env=tree_env
+            )
+        check_rc = 0
+        check_argv = [sys.executable, str(check_script)]
+        if base is not None and base != _EMPTY_TREE:
+            check_argv.extend(["--base", base])
+        check_argv.extend(["--commit", local_sha])
+        if dry_run:
+            print(f"snapshot check: {' '.join(check_argv)}")
+        else:
+            run_env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "GIT_WORK_TREE")}
+            run_env["GIT_DIR"] = git_dir
+            proc = subprocess.run(
+                check_argv,
+                cwd=tree_dir,
+                env=run_env,
+                stdin=subprocess.DEVNULL,
+                timeout=900,
+                check=False,
+            )
+            check_rc = proc.returncode
+        js_rc = _run_snapshot_js_lane(repo, tree_dir, git_dir, index_file, effective_base, changed, dry_run=dry_run)
+        return check_rc if check_rc != 0 else js_rc
 
 
 def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run: bool = False) -> int:
     """Judge every ref pushed via git pre-push stdin, falling back to snapshot for non-HEAD/dirty trees."""
     raw_lines = [line.strip() for line in sys.stdin.read().splitlines() if line.strip()]
+    if not raw_lines:
+        return 0
     head_sha = gitio.commit_or_none(repo, "HEAD")
     is_clean = not gitio.git(repo, "status", "--porcelain", check=False).strip()
-    if not raw_lines:
-        if not head_sha:
-            return 0
-        if not is_clean:
-            return _judge_commit_snapshot(repo, head_sha)
-        base = _resolve_base(repo, base_override, head_sha)
-        return _run_for_diff(repo, base, head_sha, dry_run=dry_run)
 
     status = 0
     for line in raw_lines:
@@ -383,7 +608,8 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
         if len(parts) < 2:
             continue
         local_sha = parts[1]
-        if set(local_sha) <= {"0"}:
+        remote_sha = parts[3] if len(parts) >= 4 else None
+        if _is_zero_sha(local_sha):
             continue
         probe = subprocess.run(
             ["git", "cat-file", "-e", f"{local_sha}:scripts/check"],
@@ -395,12 +621,14 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
         )
         if probe.returncode != 0:
             continue
+        base = _resolve_push_base(repo, base_override, local_sha, remote_sha)
+        if base == local_sha:
+            continue
         if local_sha == head_sha and is_clean:
-            base = _resolve_base(repo, base_override, local_sha)
             if _run_for_diff(repo, base, local_sha, dry_run=dry_run) != 0:
                 status = 1
         else:
-            if _judge_commit_snapshot(repo, local_sha) != 0:
+            if _judge_commit_snapshot(repo, local_sha, base=base, dry_run=dry_run) != 0:
                 status = 1
     return status
 
@@ -420,8 +648,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.from_stdin:
             return _run_from_git_stdin(repo, base_override=args.base, dry_run=args.dry_run)
         head = gitio.resolve_rev(repo, args.head)
-        base = _resolve_base(repo, args.base, head)
-        return _run_for_diff(repo, base, head, explicit_files=args.files, dry_run=args.dry_run)
+        base = _resolve_push_base(repo, args.base, head, None)
+        head_sha = gitio.commit_or_none(repo, "HEAD")
+        is_clean = not gitio.git(repo, "status", "--porcelain", check=False).strip()
+        if args.files is not None:
+            if head != head_sha:
+                print(
+                    "pre-push: --files checks working-tree paths and cannot be combined with --head != HEAD",
+                    file=sys.stderr,
+                )
+                return 2
+            return _run_for_diff(repo, base, head, explicit_files=args.files, dry_run=args.dry_run)
+        if head != head_sha or not is_clean:
+            return _judge_commit_snapshot(repo, head, base=base, dry_run=args.dry_run)
+        return _run_for_diff(repo, base, head, dry_run=args.dry_run)
     except RuntimeError as exc:
         print(f"pre-push: {exc}", file=sys.stderr)
         return 2

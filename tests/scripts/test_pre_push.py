@@ -145,7 +145,11 @@ def test_from_stdin_uses_snapshot_for_non_head_or_dirty_tree(tmp_path, monkeypat
     main_sha = _git(repo, "rev-parse", "HEAD")
 
     snapped: list[str] = []
-    monkeypatch.setattr(pre_push, "_judge_commit_snapshot", lambda _r, sha: snapped.append(sha) or 0)
+    monkeypatch.setattr(
+        pre_push,
+        "_judge_commit_snapshot",
+        lambda _r, sha, **_kw: snapped.append(sha) or 0,
+    )
 
     # Pushing another branch while on main falls back to snapshot of other_sha.
     monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/other {other_sha} refs/heads/other {'0'*40}\n"))
@@ -175,3 +179,209 @@ def test_judge_commit_snapshot_runs_pushed_commits_own_checker(tmp_path):
     (repo / "scripts/check").write_text("syntax error (((\n", encoding="utf-8")
     assert pre_push._judge_commit_snapshot(repo, pushed_sha) == 0
     assert marker.read_text(encoding="utf-8") == f"--commit {pushed_sha}"
+
+
+def test_from_stdin_checks_actual_push_range_using_remote_sha(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "scripts/check").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
+    _git(repo, "add", "scripts/check")
+    _git(repo, "commit", "-q", "-m", "add check")
+    parent_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Commit a Ruff error (PLW1514 bare open) and advance origin/main to this same tip so
+    # merge-base(origin/main, HEAD) == HEAD, while the destination ref is still at parent_sha.
+    (repo / "pkg/a.py").write_text("def a() -> str:\n    return open('x').read()\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "planted ruff error")
+    tip_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", tip_sha)
+
+    orig_stdin = pre_push.sys.stdin
+    try:
+        pre_push.sys.stdin = io.StringIO(f"refs/heads/main {tip_sha} refs/heads/main {parent_sha}\n")
+        assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 1
+    finally:
+        pre_push.sys.stdin = orig_stdin
+
+    # Unavailable remote SHA falls back to origin/main (or parent when origin/main is absent).
+    _git(repo, "update-ref", "refs/remotes/origin/main", parent_sha)
+    assert pre_push._resolve_push_base(repo, None, tip_sha, "f" * 40) == parent_sha
+    assert pre_push._resolve_push_base(repo, None, tip_sha, "0" * 40) == parent_sha
+
+
+def test_snapshot_fallback_runs_js_lane_isolated_from_dirty_or_other_checkout(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    (repo / "scripts/check").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
+    (repo / "apps/shared/src").mkdir(parents=True)
+    (repo / "apps/shared/src/ok.ts").write_text("export const x: number = 1;\n", encoding="utf-8")
+    (repo / "apps/desktop/src").mkdir(parents=True)
+    (repo / "apps/desktop/src/app.ts").write_text("export const a: number = 1;\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "base with workspaces")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", base_sha)
+
+    # Create mock node_modules with a workspace symlink apps/desktop/node_modules/@hermes/shared -> apps/shared.
+    (repo / "node_modules/oxlint/bin").mkdir(parents=True)
+    (repo / "node_modules/oxlint/bin/oxlint").write_text("", encoding="utf-8")
+    (repo / "apps/desktop/node_modules/@hermes").mkdir(parents=True)
+    pre_push._symlink_path(
+        repo / "apps/shared",
+        repo / "apps/desktop/node_modules/@hermes/shared",
+        is_dir=True,
+    )
+    (repo / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "gitignore node_modules")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", base_sha)
+
+    # Commit a TS change in apps/desktop on a feature branch.
+    _git(repo, "checkout", "-q", "-b", "feat-ts")
+    (repo / "apps/desktop/src/app.ts").write_text("export const a: number = 'bad';\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "ts change")
+    feat_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Add an unrelated untracked file on feat-ts (dirty tree) and verify JS lane runs on snapshot
+    # without seeing the untracked file and with @hermes/shared redirected into the snapshot.
+    (repo / "untracked_noise.txt").write_text("noise\n", encoding="utf-8")
+
+    observed: list[tuple[str, Path, bool, Path]] = []
+
+    def fake_execute(jobs, *, dry_run=False, env=None, t_start=None):
+        del dry_run, env, t_start
+        for job in jobs:
+            snap_root = job.cwd if job.label.startswith("typecheck") else job.cwd.parents[1]
+            untracked_visible = (snap_root / "untracked_noise.txt").exists()
+            shared_link = (snap_root / "apps/desktop/node_modules/@hermes/shared").resolve()
+            observed.append((job.label, snap_root, untracked_visible, shared_link))
+        return 1  # Simulate TS2322 failure
+
+    monkeypatch.setattr(pre_push, "_execute_jobs", fake_execute)
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/feat-ts {feat_sha} refs/heads/feat-ts {base_sha}\n"))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 1
+    assert any(label == "typecheck (desktop)" for label, _, _, _ in observed)
+    for _label, snap_root, untracked_visible, shared_link in observed:
+        assert snap_root != repo.resolve()
+        assert not untracked_visible
+        assert shared_link == (snap_root / "apps/shared").resolve()
+
+    # Same when checked out on main pushing feat-ts (non-HEAD branch).
+    (repo / "untracked_noise.txt").unlink()
+    _git(repo, "checkout", "-q", "main")
+    observed.clear()
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/feat-ts {feat_sha} refs/heads/feat-ts {base_sha}\n"))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 1
+    assert any(label == "typecheck (desktop)" for label, _, _, _ in observed)
+
+
+def test_guards_reuse_real_selectors_for_extensionless_shebangs_and_suffix_dockerfiles(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "scripts/ci").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REPO / "scripts/check_bash_shebangs.py", repo / "scripts/check_bash_shebangs.py")
+    shutil.copy2(REPO / "scripts/ci/check_dockerfile_downloads.py", repo / "scripts/ci/check_dockerfile_downloads.py")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "add guard scripts")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    # Extensionless script with a fixed bash shebang must fail pre-push.
+    (repo / "bin").mkdir()
+    (repo / "bin/helper").write_text("#!" + "/bin/bash\necho hi\n", encoding="utf-8")
+    _git(repo, "add", "bin/helper")
+    _git(repo, "commit", "-q", "-m", "extensionless fixed bash shebang")
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 1
+
+    # Suffix-style docker/demo.Dockerfile must select dockerfile-downloads and fail on streamed download.
+    guards = pre_push._select_fast_guards(["docker/demo.Dockerfile"])
+    assert "dockerfile-downloads" in guards
+    # Desktop TSX/DESIGN.md changes must also select desktop-design-tokens.
+    assert "desktop-design-tokens" in pre_push._select_fast_guards(["apps/desktop/src/App.tsx"])
+    assert "desktop-design-tokens" in pre_push._select_fast_guards(["apps/desktop/DESIGN.md"])
+
+    (repo / "bin/helper").write_text("#!/usr/bin/env bash\necho hi\n", encoding="utf-8")
+    (repo / "docker").mkdir()
+    (repo / "docker/demo.Dockerfile").write_text(
+        "FROM alpine\nRUN curl -fsSL https://example.com/app.tar.gz | tar -xz\n", encoding="utf-8"
+    )
+    # Minimal scripts/check shim that dispatches --only dockerfile-downloads to the real guard.
+    (repo / "scripts/check").write_text(
+        "#!/usr/bin/env python3\n"
+        "import subprocess, sys\n"
+        "only = sys.argv[sys.argv.index('--only') + 1].split(',') if '--only' in sys.argv else []\n"
+        "if 'dockerfile-downloads' in only:\n"
+        "    raise SystemExit(subprocess.call([sys.executable, 'scripts/ci/check_dockerfile_downloads.py', '--root', '.']))\n"
+        "raise SystemExit(0)\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "streamed download in docker/demo.Dockerfile")
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", "HEAD"]) == 1
+
+
+def test_rename_sources_and_mts_cts_select_workspaces(tmp_path):
+    repo = _init_repo(tmp_path)
+    (repo / "apps/bootstrap-installer/src").mkdir(parents=True)
+    (repo / "apps/bootstrap-installer/src/mod.ts").write_text("export const v = 1;\n", encoding="utf-8")
+    (repo / "node_modules/oxlint/bin").mkdir(parents=True)
+    (repo / "node_modules/oxlint/bin/oxlint").write_text("", encoding="utf-8")
+    (repo / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "base installer module")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    # Pure R100 move out of apps/bootstrap-installer must still trigger bootstrap-installer typecheck.
+    (repo / "other").mkdir()
+    _git(repo, "mv", "apps/bootstrap-installer/src/mod.ts", "other/mod.ts")
+    _git(repo, "commit", "-q", "-m", "R100 move out of bootstrap-installer")
+    changed = pre_push._changed_files(repo, base, "HEAD")
+    assert "apps/bootstrap-installer/src/mod.ts" in changed
+    assert "other/mod.ts" in changed
+    jobs, _ = pre_push.plan_checks(repo, changed, base, "HEAD", ruff_cmd=["ruff"], has_js_tools=True)
+    labels = [j.label for j in jobs]
+    assert "typecheck (bootstrap-installer)" in labels
+    assert not any(label.startswith("oxlint (bootstrap-installer") for label in labels)
+
+    # .mts and .cts files must trigger both oxlint and typecheck (and health).
+    (repo / "apps/bootstrap-installer/src/helper.mts").write_text("export const m: number = 1;\n", encoding="utf-8")
+    (repo / "apps/bootstrap-installer/src/cfg.cts").write_text("export const c: number = 2;\n", encoding="utf-8")
+    mts_jobs, _ = pre_push.plan_checks(
+        repo,
+        ["apps/bootstrap-installer/src/helper.mts", "apps/bootstrap-installer/src/cfg.cts"],
+        base,
+        "HEAD",
+        ruff_cmd=["ruff"],
+        has_js_tools=True,
+    )
+    mts_labels = [j.label for j in mts_jobs]
+    assert "oxlint (bootstrap-installer, 2 file(s))" in mts_labels
+    assert "typecheck (bootstrap-installer)" in mts_labels
+    assert "health" in pre_push._select_fast_guards(["apps/bootstrap-installer/src/helper.mts"])
+
+
+def test_empty_stdin_does_nothing_and_head_other_uses_snapshot(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+
+    # Create a broken branch and a clean branch.
+    _git(repo, "checkout", "-q", "-b", "broken")
+    (repo / "pkg/a.py").write_text("def a() -> str:\n    return open('x').read()\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "broken commit")
+    broken_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Empty --from-stdin on broken HEAD must return 0 without linting unrelated HEAD.
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
+
+    # Direct --head <other> while on clean main must check <other>'s snapshot and fail (exit 1).
+    _git(repo, "checkout", "-q", "main")
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", broken_sha]) == 1
+
+    # Direct --head <clean_other> while on broken branch must check <clean_other>'s snapshot and pass.
+    _git(repo, "checkout", "-q", "-b", "clean")
+    (repo / "pkg/a.py").write_text("def a() -> int:\n    return 2\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "clean commit")
+    clean_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "broken")
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", clean_sha]) == 0
+
+    # Combining --files with --head != HEAD must be rejected cleanly (exit 2).
+    assert pre_push.main(["--repo", str(repo), "--base", base, "--head", clean_sha, "--files", "pkg/a.py"]) == 2

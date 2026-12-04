@@ -15,6 +15,11 @@
 :root[data-shell='portal']
   [data-page-surface]
   .management-panel.agent-management.page-stage:has(> .agent-page-scroll) {
+  /* The scroller reserves its scrollbar on both edges (scrollbar-gutter below): the stage gives that
+     width back out of the paddings it hands over, as a stage that scrolls itself does, so the
+     column lands on the same text edge as every other page (HADESK-379). */
+  --page-stage-scrollbar: var(--portal-scrollbar-size);
+
   padding: 0;
 }
 
@@ -435,6 +440,9 @@
 :root[data-shell='portal']
   [data-page-surface]
   .management-panel.agent-directory.page-stage:has(> .agent-directory-scroll) {
+  /* Its scroller reserves both scrollbar gutters too: give them back as the agent page does. */
+  --page-stage-scrollbar: var(--portal-scrollbar-size);
+
   padding: 0;
 }
 

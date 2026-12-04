@@ -38,6 +38,9 @@ BOOTSTRAP_FD_ENV = "HERMES_DELEGATED_MCP_BOOTSTRAP_FD"
 DEFAULT_CALL_TIMEOUT_S = 60.0
 MAX_FRAME_BYTES = 1 << 20
 WRITER_QUEUE_MAX = 16
+# Bound on the client's diagnostic frame history. The client lives as long as
+# the MCP child process, so keeping every frame would grow without limit.
+CLIENT_FRAME_HISTORY_MAX = 128
 LIST_CONNECT_BUDGET_S = 1.0
 HOST_ID = "stdio"
 _BOOTSTRAP_MAX_LEN = 128
@@ -1481,6 +1484,8 @@ class StdioBridgeClient:
 
     def __init__(self, *, bootstrap: str | None = None) -> None:
         self.lease_token: str | None = None
+        # Recent frames only: this client outlives every individual call, and the
+        # diagnostic history must not grow with the session.
         self.frames: list[dict] = []
         self._bootstrap = bootstrap
         self._sock: socket.socket | None = None
@@ -1525,7 +1530,7 @@ class StdioBridgeClient:
             self.close()
             return False
         self._note_lease(frame)
-        self.frames.append(frame)
+        self._remember_frame(frame)
         sock.settimeout(0.2)
         self._reader = _thread_in_context(
             None, self._read_loop, name="delegated-mcp-client",
@@ -1551,11 +1556,17 @@ class StdioBridgeClient:
                 "lease": self.lease_token,
             })
         except OSError:
+            self._drop_waiter(call_id)
             return json.dumps({"error": "session_tool_unavailable", "tool": name})
-        if not event.wait(timeout):
-            return json.dumps({"error": "tool_timeout", "tool": name})
-        with self._wait_lock:
-            frame = (self._waiters.get(call_id) or {}).get("frame") or {}
+        answered = event.wait(timeout)
+        # Always retire the waiter: a late frame that arrives after we gave up
+        # must not keep the per-call state alive for the rest of the session.
+        waiter = self._drop_waiter(call_id)
+        frame = (waiter or {}).get("frame") or {}
+        if not frame:
+            if not answered:
+                return json.dumps({"error": "tool_timeout", "tool": name})
+            return json.dumps({"error": "session_tool_unavailable", "tool": name})
         if frame.get("type") == "error":
             code = frame.get("code") or "session_tool_unavailable"
             return json.dumps({"error": code, "tool": name})
@@ -1578,6 +1589,10 @@ class StdioBridgeClient:
         reader = self._reader
         if reader is not None and reader is not threading.current_thread() and reader.is_alive():
             reader.join(timeout=1)
+        with self._wait_lock:
+            for waiter in self._waiters.values():
+                waiter["event"].set()
+            self._waiters.clear()
 
     def _write(self, payload: dict) -> None:
         data = (json.dumps(payload) + "\n").encode()
@@ -1613,8 +1628,19 @@ class StdioBridgeClient:
             if isinstance(current, str) and hmac.compare_digest(current, token):
                 self.lease_token = None
 
+    def _drop_waiter(self, call_id: str) -> dict | None:
+        with self._wait_lock:
+            return self._waiters.pop(call_id, None)
+
+    def _remember_frame(self, frame: dict) -> None:
+        frames = self.frames
+        frames.append(frame)
+        excess = len(frames) - CLIENT_FRAME_HISTORY_MAX
+        if excess > 0:
+            del frames[:excess]
+
     def _on_frame(self, frame: dict) -> None:
-        self.frames.append(frame)
+        self._remember_frame(frame)
         self._note_lease(frame)
         if frame.get("type") not in {"tool_result", "error"}:
             return

@@ -119,6 +119,15 @@ _FTS_BASE_TRIGGERS = tuple(n for n in _FTS_TRIGGERS if n not in _FTS_TRIGRAM_TRI
 
 # (base DDL, trigram DDL) keyed by "legacy inline layout?" — v23 external-content vs pre-v23 inline.
 _FTS_DDL = {False: (FTS_SQL, FTS_TRIGRAM_SQL), True: (LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL)}
+
+# The optional substring/CJK index. It amplifies its source text several times over (a trigram
+# tokenizer emits one token per 3-character window), which dominates a large store's size on a
+# profile that never searches CJK or short substrings: 572 MB indexing 87 MB of text on the
+# operator's 5 GB store. Lengthened words are covered by ``messages_fts`` (unicode61) and
+# substring queries fall back to the LIKE routes, so turning it off is a real choice.
+# Lives under ``sessions`` (its DDL and rebuild markers are sessions config in config_defaults).
+_FTS_TRIGRAM_OPT_OUT_KEY = "sessions.trigram"
+
 _LEGACY_INLINE_CONCAT_SQL = (
     "COALESCE(content, '') || ' ' || COALESCE(tool_name, '') || ' ' || COALESCE(tool_calls, '') "
 )
@@ -501,6 +510,14 @@ def _migrate_trigram_cron_exclusion(holder: StoreHolder, cursor: sqlite3.Cursor)
     runs under the shared cross-process admission gate. Returns False to hold schema_version back."""
     if _db_has_legacy_inline_fts(cursor) or _db_has_trigram_tool_calls_projection(cursor):
         return True
+    if _fts_trigram_opted_out():
+        # The operator switched the optional index off: purge it and let the version advance,
+        # otherwise every open would leave schema_version behind and re-enter this migration.
+        removed = _drop_fts_trigram_family(cursor)
+        if removed:
+            logger.info("search.trigram=false: dropped the trigram index (%d object(s))", len(removed))
+        holder._trigram_available = False
+        return True
     trigram_exists = _fts_table_probe(holder, cursor, "messages_fts_trigram")
     if trigram_exists is not True:
         # Absent: the normal ensure path creates/backfills it. None: this runtime cannot
@@ -534,6 +551,63 @@ def _rebuild_fts_indexes(cursor: sqlite3.Cursor, *, legacy: bool = False, includ
             cursor.execute(f"INSERT INTO {tbl}({tbl}) VALUES('rebuild')")
     if not legacy:
         cursor.execute(_CLEAR_REBUILD_MARKERS_SQL)
+
+
+def _fts_trigram_opted_out() -> bool:
+    """True when config says ``sessions.trigram: false`` — the optional substring/CJK index is off.
+
+    Read at call time, never cached: the operator can flip it between runs. A store whose FTS
+    DDL is rebuilt on open must not resurrect an index the operator switched off, so every
+    ``_ensure_fts_schema`` call site for the trigram family asks this first. Any failure to read
+    config keeps today's behaviour (index on) — a broken/absent config never silently drops an
+    index, and the caller still degrades to LIKE for substring queries either way.
+    """
+    section_name, _, key = _FTS_TRIGRAM_OPT_OUT_KEY.partition(".")
+    try:
+        from hermes_cli.config import load_config
+
+        section = (load_config() or {}).get(section_name)
+    except Exception:
+        return False
+    return isinstance(section, dict) and section.get(key) is False
+
+
+def _drop_fts_trigram_family(cursor: sqlite3.Cursor) -> list[str]:
+    """Drop the trigram triggers, source view and shadow tables (the opt-out's one-time purge).
+
+    The vtable itself is dropped too, so the next ``_init_fts`` finds it absent and — because
+    ``_fts_trigram_opted_out()`` holds — leaves it absent. Returns only the objects that actually
+    existed, so the caller logs a real purge once and stays silent on every later store open
+    (``DROP ... IF EXISTS`` always succeeds, so removed names must come from sqlite_master, never
+    from the statement that was attempted). Idempotent: an already-gone family returns [].
+    """
+    wanted = [*_FTS_TRIGRAM_TRIGGERS, "messages_fts_trigram_src",
+              *(f"messages_fts_trigram_{suffix}" for suffix in _FTS5_SHADOW_SUFFIXES),
+              "messages_fts_trigram"]
+    placeholders = ",".join("?" for _ in wanted)
+    present = {row[0] for row in cursor.execute(
+        f"SELECT name FROM sqlite_master WHERE name IN ({placeholders})", wanted,
+    ).fetchall()}
+    if not present:
+        return []
+    removed: list[str] = []
+    for name in _FTS_TRIGRAM_TRIGGERS:
+        if name in present:
+            cursor.execute(f'DROP TRIGGER IF EXISTS "{name}"')
+            removed.append(name)
+    if "messages_fts_trigram_src" in present:
+        cursor.execute("DROP VIEW IF EXISTS messages_fts_trigram_src")
+        removed.append("messages_fts_trigram_src")
+    shadows = sorted(n for n in present if n.startswith("messages_fts_trigram_")
+                     and n != "messages_fts_trigram_src" and n not in _FTS_TRIGRAM_TRIGGERS)
+    if "messages_fts_trigram" in present or shadows:
+        cursor.execute("DROP TABLE IF EXISTS messages_fts_trigram")
+        if "messages_fts_trigram" in present:
+            removed.append("messages_fts_trigram")
+        for name in shadows:
+            cursor.execute(f'DROP TABLE IF EXISTS "{name}"')
+            removed.append(name)
+    return removed
 
 
 def _fts_table_probe(holder: StoreHolder, cursor: sqlite3.Cursor, table_name: str) -> Optional[bool]:
@@ -1488,7 +1562,14 @@ def _init_fts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
             holder._fts_enabled = _ensure_fts_schema(holder, cursor, "messages_fts", base_sql)
             if not holder._fts_enabled:
                 return
-            holder._trigram_available = _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql)
+            if _fts_trigram_opted_out():
+                # Purge a previously built family once, then never publish it again.
+                removed = _drop_fts_trigram_family(cursor)
+                if removed:
+                    logger.info("search.trigram=false: dropped the trigram index (%d object(s))", len(removed))
+                holder._trigram_available = False
+            else:
+                holder._trigram_available = _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql)
             _rebuild_fts_indexes(
                 cursor, legacy=legacy_fts, include_trigram=holder._trigram_available,
             )
@@ -1502,8 +1583,15 @@ def _init_fts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
             holder._fts_enabled = _ensure_fts_schema(holder, cursor, "messages_fts", base_sql)
             if holder._fts_enabled:
                 # Trigram is optional; without it CJK search falls back to LIKE.
-                trigram_enabled = _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql)
-                holder._trigram_available = trigram_enabled
+                if _fts_trigram_opted_out():
+                    removed = _drop_fts_trigram_family(cursor)
+                    if removed:
+                        logger.info("search.trigram=false: dropped the trigram index (%d object(s))", len(removed))
+                    holder._trigram_available = False
+                    trigram_enabled = False
+                else:
+                    trigram_enabled = _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql)
+                    holder._trigram_available = trigram_enabled
                 if trigram_enabled and trigram_triggers_missing:
                     _run_admitted_startup_rebuild(holder,
                         cursor,

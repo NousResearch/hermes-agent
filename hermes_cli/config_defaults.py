@@ -2250,6 +2250,13 @@ DEFAULT_CONFIG = {
         # routing path (fts5 / trigram / like_scan). 0 logs every search. Bridged to
         # HERMES_SEARCH_SLOW_MS.
         "search_slow_ms": 1000,
+        # The optional substring/CJK search index (``messages_fts_trigram``). A trigram tokenizer
+        # emits one token per 3-character window, so on a large store it costs several times the
+        # text it covers (measured: 572 MB indexing 87 MB). Word search is unaffected either way
+        # (``messages_fts`` keeps answering), and substring/CJK queries fall back to the LIKE
+        # routes, just slower on huge stores. false purges the index on the next store open and
+        # stops it being rebuilt; a later true recreates and backfills it.
+        "trigram": True,
         # Transcript guards (a runaway 100k+ row session can exhaust memory when materialized at
         # once; 0 disables). Max active messages (across the compression lineage) for interactive
         # resume.

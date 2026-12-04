@@ -145,28 +145,7 @@ describe('touch user bubble clamp', () => {
 
   it('re-measures the clamp when crossing between medium and compact width classes', async () => {
     $widthClass.set('medium')
-    let clampMaxHeight = '92px'
-    const originalGetComputedStyle = window.getComputedStyle.bind(window)
-
-    vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
-      const style = originalGetComputedStyle(element, pseudo)
-
-      if (element instanceof HTMLElement && element.classList.contains('sticky-human-clamp')) {
-        return new Proxy(style, {
-          get(target, prop, receiver) {
-            if (prop === 'maxHeight') {
-              return clampMaxHeight
-            }
-
-            const value = Reflect.get(target, prop, receiver)
-
-            return typeof value === 'function' ? value.bind(target) : value
-          }
-        })
-      }
-
-      return style
-    })
+    const clamp = stubClampMaxHeight('92px')
 
     renderTouchThread()
     await screen.findByText(PROMPT)
@@ -178,7 +157,7 @@ describe('touch user bubble clamp', () => {
 
     // Crossing into compact (< 640px) tightens .sticky-human-clamp to 2 lines (~47.2px):
     // the same 3-line prompt must now clamp and offer the touch expand toggle.
-    clampMaxHeight = '47.2px'
+    clamp.maxHeight = '47.2px'
     act(() => {
       $widthClass.set('compact')
     })
@@ -188,7 +167,7 @@ describe('touch user bubble clamp', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
 
     // Returning to medium (>= 640px) lifts the clamp and hides the toggle again.
-    clampMaxHeight = '92px'
+    clamp.maxHeight = '92px'
     act(() => {
       $widthClass.set('medium')
     })
@@ -196,4 +175,65 @@ describe('touch user bubble clamp', () => {
     expect(body.dataset.clamped).toBeUndefined()
     expect(screen.queryByRole('button', { name: 'Expand message' })).toBeNull()
   })
+
+  // An expanded bubble has the clamp class off, so its limit has to be learned
+  // without it: a tablet rotated past 640px with a 3-line prompt open kept a
+  // collapse toggle that no longer changed the text.
+  it('re-measures an expanded prompt when crossing between compact and medium', async () => {
+    $widthClass.set('compact')
+    const clamp = stubClampMaxHeight('47.2px')
+
+    renderTouchThread()
+    await screen.findByText(PROMPT)
+
+    const body = layOutPrompt(68)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand message' }))
+    expect(body.classList.contains('sticky-human-clamp')).toBe(false)
+
+    clamp.maxHeight = '92px'
+    act(() => {
+      $widthClass.set('medium')
+    })
+
+    expect(screen.queryByRole('button', { name: 'Expand message' })).toBeNull()
+
+    // Back under 640px the open prompt overflows the 2-line clamp again, so its
+    // toggle returns, still open.
+    clamp.maxHeight = '47.2px'
+    act(() => {
+      $widthClass.set('compact')
+    })
+
+    expect(screen.getByRole('button', { name: 'Expand message' }).getAttribute('aria-expanded')).toBe('true')
+    expect(body.classList.contains('sticky-human-clamp')).toBe(false)
+  })
 })
+
+/** Resolve `.sticky-human-clamp`'s max-height as the stylesheet would at the current width. */
+function stubClampMaxHeight(maxHeight: string) {
+  const clamp = { maxHeight }
+  const originalGetComputedStyle = window.getComputedStyle.bind(window)
+
+  vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+    const style = originalGetComputedStyle(element, pseudo)
+
+    if (element instanceof HTMLElement && element.classList.contains('sticky-human-clamp')) {
+      return new Proxy(style, {
+        get(target, prop, receiver) {
+          if (prop === 'maxHeight') {
+            return clamp.maxHeight
+          }
+
+          const value = Reflect.get(target, prop, receiver)
+
+          return typeof value === 'function' ? value.bind(target) : value
+        }
+      })
+    }
+
+    return style
+  })
+
+  return clamp
+}

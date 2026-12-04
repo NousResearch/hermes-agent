@@ -457,7 +457,8 @@ describe('host.sessions session-list mutations', () => {
 describe('host.openWorkspace approval scope', () => {
   const paneData = (id: string) =>
     registry.getArea('panes').find(pane => pane.id === `plugin-workspace:${id}`)?.data as
-      undefined | { approvalScope?: string }
+      | undefined
+      | { approvalScope?: string }
 
   it('records a declared per-profile scope and drops it when the same id reopens without one', () => {
     const render = () => null

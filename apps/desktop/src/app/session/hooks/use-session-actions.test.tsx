@@ -4309,8 +4309,8 @@ describe('resumeSession warm-cache mapping integrity', () => {
     const ambientRequest = vi.fn(async () => ({}) as never)
 
     let resume:
-      null | ((storedSessionId: string, replaceRoute?: boolean, ownerRoute?: SessionProfileRoute) => Promise<unknown>) =
-      null
+      | null
+      | ((storedSessionId: string, replaceRoute?: boolean, ownerRoute?: SessionProfileRoute) => Promise<unknown>) = null
 
     render(
       <ResumeHarness

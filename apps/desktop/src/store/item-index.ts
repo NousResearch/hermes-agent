@@ -486,10 +486,16 @@ export function ownerItems(snapshot: ItemIndexSnapshot): ArtifactRecord[] {
   const seen = new Set<string>()
 
   return Object.values(snapshot.chats)
-    .flatMap(chat => chat.items.map(item => ({ item, key: `${chat.connectionId}\n${artifactIdentity(item.value)}` })))
+    .flatMap(chat =>
+      chat.items.map(item => {
+        const identity = artifactIdentity(item.value)
+
+        // The same path on two machines is two files; a web address is one page everywhere.
+        return { item, key: /^(?:https?|data):/i.test(identity) ? identity : `${chat.connectionId}\n${identity}` }
+      })
+    )
     .sort((left, right) => right.item.timestamp - left.item.timestamp)
     .filter(({ key }) => {
-      // The same path on two machines is two files.
       const fresh = !seen.has(key)
 
       seen.add(key)

@@ -200,6 +200,19 @@ describe('the Routines page', () => {
     fireEvent.click(screen.getByRole('button', { name: en.cron.title }))
     expect(heading().textContent).toContain(en.cron.title)
   })
+
+  it('lands on the list again when Routines is left with a routine open and visited later', () => {
+    const { unmount } = renderPage()
+    fireEvent.click(screen.getByRole('button', { name: /Flight price monitor/ }))
+    expect(heading().textContent).toContain('Flight price monitor')
+    unmount()
+
+    renderPage()
+
+    expect(heading().textContent).toContain(en.cron.title)
+    expect(screen.getByRole('heading', { level: 2, name: copy.groups.scheduled })).toBeTruthy()
+  })
+
   it('says there are no routines yet, with New routine, when there are none', async () => {
     setCronJobs([])
     api.getCronJobs.mockResolvedValue([])

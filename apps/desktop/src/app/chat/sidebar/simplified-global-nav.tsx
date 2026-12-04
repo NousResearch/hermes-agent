@@ -77,6 +77,7 @@ import {
 } from '../../routes'
 import { routineNeedsAttention } from '../../routines/routine-model'
 import { useRoutinesCopy } from '../../routines/routines-copy'
+import { selectRoutine } from '../../routines/routines-store'
 import { $openSheet } from '../../shell/shell-sheet'
 import type { SidebarNavItem } from '../../types'
 
@@ -93,6 +94,9 @@ interface SimplifiedGlobalNavProps {
 
 /** Only Chats keeps a list panel beside the stage (HADESK-265 §6). */
 const PANEL_AREAS = new Set(['chat'])
+/** Picking one of these in the rail lands on its top level, even when it is already on screen:
+ *  Routines shows its list, not the routine opened last. */
+const RAIL_LANDINGS: Partial<Record<string, () => void>> = { cron: () => selectRoutine(null) }
 interface PanelToggle {
   shown: boolean
   toggle: () => void
@@ -952,7 +956,10 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
         key={item.id}
         label={item.label}
         metric={item.metric}
-        onNavigate={() => onNavigate(item)}
+        onNavigate={() => {
+          RAIL_LANDINGS[item.area]?.()
+          onNavigate(item)
+        }}
         panel={panelFor(item.area, item.active)}
         spot={item.spot}
       >

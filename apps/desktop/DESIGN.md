@@ -903,7 +903,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-nav-brand-ink` | `color-mix(in srgb, var(--ui-base) 98%, transparent)` | ″ | Global nav sidebar (HADESK-265 / Figma 2660:22050). |
 | `--portal-nav-ink` | `color-mix(in srgb, var(--ui-base) 72%, transparent)` | ″ |  |
 | `--portal-nav-ink-active` | `color-mix(in srgb, var(--ui-base) 90%, transparent)` | ″ |  |
-| `--portal-nav-count-ink` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | ″ |  |
+| `--portal-nav-count-ink` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | `color-mix(in srgb, var(--ui-base) 63%, transparent)` | Counts need AA on the light canvas and on the 10% selected fill (HADESK-326): 63% clears 4.5:1 on both; dark keeps the 60% default. |
 | `--portal-nav-fill-hover` | `var(--portal-raw-ink-5)` | ″ |  |
 | `--portal-nav-fill-selected` | `var(--portal-raw-ink-10)` | ″ |  |
 | `--portal-nav-handle-hover` | `color-mix(in srgb, var(--portal-surface-brand) 60%, transparent)` | ″ |  |

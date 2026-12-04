@@ -9,7 +9,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
-import { $globalNavCollapsed } from '@/store/global-nav'
+import { $globalNavEffectiveWidth, globalNavProgress } from '@/store/global-nav'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
 
 import { useRailMenuCollisionPadding } from '../redesign/portal-status-menu'
@@ -34,7 +34,7 @@ export function NotificationBell() {
   const unseen = useStore(notificationTray.$unseen)
   const renameReopenable = useStore($renameSplashReopenable)
   const firstTimeReopenable = useStore($firstTimeSplashReopenable)
-  const collapsed = useStore($globalNavCollapsed)
+  const collapsed = globalNavProgress(useStore($globalNavEffectiveWidth)) === 0
   const [open, setOpen] = useState(false)
   const [newOnOpen, setNewOnOpen] = useState(NOTHING_UNSEEN)
   const collisionPadding = useRailMenuCollisionPadding()
@@ -74,19 +74,7 @@ export function NotificationBell() {
       ? reopenFirstTimeSplash
       : null
 
-  const trigger = collapsed ? (
-    <Button
-      aria-description={hasNews ? copy.tray.unseen : undefined}
-      aria-label={copy.tray.title}
-      className="portal-chrome-button"
-      data-nav-spot="notifications"
-      size="icon"
-      variant="ghost"
-    >
-      <Codicon name="bell" />
-      {hasNews && <span aria-hidden data-slot="rail-alert" data-tone="news" />}
-    </Button>
-  ) : (
+  const trigger = (
     <button
       aria-description={hasNews ? copy.tray.unseen : undefined}
       aria-label={copy.tray.title}
@@ -96,6 +84,7 @@ export function NotificationBell() {
     >
       <span aria-hidden className="portal-nav-row-icon">
         <Codicon name="bell" />
+        {hasNews && <span aria-hidden data-slot="rail-alert" data-tone="news" />}
       </span>
       <span className="portal-nav-row-label">{copy.tray.title}</span>
       {unseen.size > 0 && (
@@ -108,13 +97,9 @@ export function NotificationBell() {
 
   return (
     <Popover onOpenChange={onOpenChange} open={open}>
-      {collapsed ? (
-        <Tip label={copy.tray.title} placement="left-rail">
-          <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-        </Tip>
-      ) : (
+      <Tip disabled={!collapsed} label={copy.tray.title} placement="left-rail">
         <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      )}
+      </Tip>
       <PopoverContent
         align="end"
         aria-label={copy.tray.title}

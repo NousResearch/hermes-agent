@@ -274,26 +274,27 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='true'].portal-rail {
   min-inline-size: var(--window-native-start, 0px);
   align-items: center;
-  padding: max(3.5rem, var(--window-native-top, 0px)) 0 var(--portal-rail-bottom);
+  padding: max(3.5rem, var(--window-native-top, 0px)) 0.75rem var(--portal-rail-bottom);
 }
 html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='true'].portal-rail {
   min-inline-size: 0;
   padding-block-start: 1.25rem;
 }
-/* Global nav header (HADESK-265 §2): Wing badge 28px tall + Oswald Light 20/24 brand + Search 32px. */
+/* Global nav header (HADESK-265 §2 / HADESK-326 §5): the 28px wing badge stays on the icon column
+   (x=40 collapsed, x=28 expanded) while the 20/32 wordmark and 28px Search fade in over progress. */
 :root[data-shell='portal'] .portal-nav-header {
   position: relative;
   display: flex;
   height: 2rem;
+  flex-shrink: 0;
   align-items: center;
-  gap: 0.5rem;
+  justify-content: center;
+  gap: calc(0.5rem * var(--nav-p));
   margin-bottom: 0.5rem;
-  padding-inline: 0.375rem 0;
+  padding-inline: calc(0.375rem * var(--nav-p));
   -webkit-app-region: no-drag;
 }
 :root[data-shell='portal'] [data-collapsed='true'] .portal-nav-header {
-  justify-content: center;
-  padding-inline: 0;
   margin-bottom: 0.25rem;
 }
 
@@ -329,25 +330,32 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 :root[data-shell='portal'] .portal-nav-brand {
   min-width: 0;
-  flex: 1;
+  flex: var(--nav-p) 1 0;
   overflow: hidden;
   color: var(--portal-nav-brand-ink);
   font-family: var(--portal-font-display);
   font-size: var(--portal-type-display-sm-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-display);
-  line-height: 1.2;
-  text-overflow: ellipsis;
+  line-height: 1.6;
+  opacity: var(--nav-label-opacity);
+  text-overflow: clip;
+  transform: translateX(var(--nav-label-x));
   white-space: nowrap;
+}
+:root[data-shell='portal'] [data-expanded='true'] .portal-nav-brand {
+  text-overflow: ellipsis;
 }
 
 :root[data-shell='portal'] .portal-nav-search-btn {
-  width: 1.75rem;
+  width: calc(1.75rem * var(--nav-search-opacity));
   height: 1.75rem;
-  margin-block-start: 0.125rem;
+  padding-inline: 0;
   flex-shrink: 0;
+  overflow: hidden;
   border-radius: var(--portal-radius-control);
   color: var(--portal-nav-ink);
+  opacity: var(--nav-search-opacity);
 }
 
 :root[data-shell='portal'] .portal-nav-search-btn:hover {
@@ -355,10 +363,11 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   color: var(--portal-nav-ink-active);
 }
 
-/* Expanded nav rows (HADESK-265 §2): 32px high, 8px side pad, r6, 2px apart, 16px icon + 10px gap. */
-:root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='false'] .portal-rail-group {
+/* One row tree at every width (HADESK-326 §2): each dimension interpolates from --nav-p, so the
+   pill grows from the 40×40 icon target to a 32px labelled row without remounting or recentring. */
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-group {
   align-items: stretch;
-  gap: 0.125rem;
+  gap: calc(0.5rem - 0.375rem * var(--nav-p));
 }
 
 :root[data-shell='portal'] .portal-nav-row {
@@ -373,11 +382,22 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   color: var(--portal-nav-ink);
   font-family: var(--portal-font-body);
   font-size: var(--portal-type-body-size);
-  font-weight: var(--portal-weight-regular);
+  font-weight: var(--portal-weight-medium);
   line-height: 1.4286;
   text-align: start;
   cursor: pointer;
   -webkit-app-region: no-drag;
+}
+
+/* Inside the global nav the same row interpolates from the one progress value. */
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row {
+  width: auto;
+  height: calc(2.5rem - 0.5rem * var(--nav-p));
+  align-self: stretch;
+  gap: calc(1rem - 0.375rem * var(--nav-p));
+  padding-inline: calc(0.625rem - 0.125rem * var(--nav-p));
+  margin-inline: calc(0.5rem - 0.5rem * var(--nav-p));
+  border-radius: var(--nav-row-radius);
 }
 
 :root[data-shell='portal'] .portal-nav-row:hover {
@@ -388,7 +408,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] .portal-nav-row:is([aria-current='page'], [aria-expanded='true'][data-slot='global-nav-settings']) {
   background-color: var(--portal-nav-fill-selected);
   color: var(--portal-nav-ink-active);
-  font-weight: var(--portal-weight-medium);
+  font-weight: var(--portal-weight-semibold);
 }
 
 :root[data-shell='portal'] .portal-nav-row:focus-visible {
@@ -397,6 +417,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 :root[data-shell='portal'] .portal-nav-row-icon {
+  position: relative;
   display: inline-flex;
   width: 1rem;
   height: 1rem;
@@ -410,18 +431,31 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   block-size: 1rem;
 }
 
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-icon {
+  width: var(--nav-glyph-size);
+  height: var(--nav-glyph-size);
+  font-size: var(--nav-glyph-size);
+}
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-icon .portal-rail-robot {
+  inline-size: 100%;
+  block-size: 100%;
+}
+
 :root[data-shell='portal'] .portal-nav-row-label {
   min-width: 0;
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition: opacity var(--portal-motion-fast) var(--portal-ease);
 }
 
-:root[data-shell='portal'] [data-collapsing='true'] .portal-nav-row-label,
-:root[data-shell='portal'] [data-collapsing='true'] .portal-nav-brand {
-  opacity: 0.4;
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-label {
+  opacity: var(--nav-label-opacity);
+  text-overflow: clip;
+  transform: translateX(var(--nav-label-x));
+}
+:root[data-shell='portal'] [data-slot='global-nav'][data-expanded='true'] .portal-nav-row-label {
+  text-overflow: ellipsis;
 }
 
 :root[data-shell='portal'] .portal-nav-row-count {
@@ -432,12 +466,34 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   font-variant-numeric: tabular-nums;
 }
 
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-count {
+  opacity: var(--nav-count-opacity);
+}
+
+/* The Routines dot rides the icon box's top-right corner at every width (HADESK-326 §3). */
 :root[data-shell='portal'] .portal-nav-row-dot {
+  position: absolute;
+  inset-block-start: -0.125rem;
+  inset-inline-end: -0.25rem;
   width: 0.375rem;
   height: 0.375rem;
-  flex-shrink: 0;
   border-radius: var(--portal-radius-round);
   background-color: var(--portal-status-error-ink);
+  box-shadow: 0 0 0 2px var(--portal-surface-canvas);
+}
+
+/* News rides the bell the same way, its blue dot fading out as the count fades in. */
+:root[data-shell='portal'] .portal-nav-row-icon > [data-slot='rail-alert'] {
+  position: absolute;
+  inset-block-start: -0.125rem;
+  inset-inline-end: -0.25rem;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: var(--portal-radius-round);
+  box-shadow: 0 0 0 2px var(--portal-surface-canvas);
+}
+:root[data-shell='portal'] .portal-nav-row-icon > [data-slot='rail-alert'][data-tone='news'] {
+  opacity: var(--nav-unread-opacity);
 }
 
 /* Right-edge resize & collapse handle (HADESK-265 §4). */
@@ -470,6 +526,19 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   background: var(--portal-surface-brand);
 }
 
+/* Keep the edge at exactly 80px: the outline hugs the 80px column, matching the collapsed rail. */
+:root[data-shell='portal'] .portal-nav-resize-handle:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: -1px;
+  border-radius: var(--portal-radius-control);
+}
+
+/* Released: the blue line and hint stay hidden until the pointer leaves and re-enters. */
+:root[data-shell='portal'] [data-suppress-hover='true'] .portal-nav-resize-handle::after,
+:root[data-shell='portal'] [data-suppress-hover='true'] .portal-nav-resize-handle:hover::after {
+  background: transparent;
+}
+
 :root[data-shell='portal'] .portal-nav-collapse-outline {
   position: absolute;
   inset-block: 0.375rem;
@@ -480,6 +549,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   pointer-events: none;
 }
 
+/* Drag feedback: one release hint, no width readout (HADESK-326 §4). */
 :root[data-shell='portal'] .portal-nav-drag-pill {
   position: absolute;
   inset-block-end: 1rem;

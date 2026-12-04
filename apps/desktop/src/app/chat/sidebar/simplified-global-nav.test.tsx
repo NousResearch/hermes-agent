@@ -7,8 +7,19 @@ import { connectionsCopy } from '@/app/capabilities/connectors/redesign/connecti
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import type { CronJob } from '@/hermes'
 import { en } from '@/i18n/en'
-import { $globalNavCollapsed, $globalNavWidth, GLOBAL_NAV_DEFAULT_WIDTH } from '@/store/global-nav'
+import { $cronJobs } from '@/store/cron'
+import {
+  $globalNavCollapsed,
+  $globalNavDragWidth,
+  $globalNavWidth,
+  clampGlobalNavWidth,
+  GLOBAL_NAV_DEFAULT_WIDTH,
+  GLOBAL_NAV_MAX_WIDTH,
+  globalNavRubberWidth,
+  setGlobalNavWidth
+} from '@/store/global-nav'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
 
 import { usePageSidebarOpen } from '../../overlays/page-sidebar'
@@ -19,10 +30,13 @@ const CONNECTIONS = connectionsCopy('en').page.title
 
 afterEach(() => {
   cleanup()
+  document.documentElement.removeAttribute('data-renderer-animations-paused')
   $layoutTree.set(null)
   noteActiveTreeGroup(null)
+  $globalNavDragWidth.set(null)
   $globalNavCollapsed.set(false)
   $globalNavWidth.set(GLOBAL_NAV_DEFAULT_WIDTH)
+  $cronJobs.set([])
 })
 
 /** A page that owns a sidebar panel (Agents, Schedules, Settings) is on screen. */
@@ -125,6 +139,7 @@ it('opens the 240px Settings popover menu with sections, Agent settings, System 
 })
 
 it('collapses to 80px and expands back to remembered width via `[` shortcut (HADESK-265)', () => {
+  document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
   mount('/')
   const nav = screen.getByRole('navigation')
   expect(nav.getAttribute('data-collapsed')).toBe('false')
@@ -230,5 +245,216 @@ describe('the open destination folds its own panel (Figma 1054:20985 / 1054:2166
     expect(capabilities.hasAttribute('aria-expanded')).toBe(false)
     fireEvent.click(capabilities)
     expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/capabilities' }))
+  })
+})
+
+/** The pointer handlers live on the handle, but releases are observed on the window. */
+function resizeHandle(): HTMLElement {
+  return screen.getByRole('separator', { name: /sidebar/ })
+}
+
+function startDrag(clientX = 200) {
+  const handle = resizeHandle()
+  fireEvent.pointerDown(handle, { button: 0, clientX, pointerId: 1 })
+  return handle
+}
+
+function moveTo(clientX: number, buttons = 1) {
+  fireEvent.pointerMove(window, { buttons, clientX })
+}
+
+const failingRoutine = {
+  deliver: 'local',
+  enabled: true,
+  failure_streak: 1,
+  id: 'job-flights',
+  last_error: 'RuntimeError: The request timed out. Retry later.',
+  latest_execution: { id: 'e1', status: 'failed' },
+  name: 'Flight price monitor',
+  next_run_at: '2099-01-01T07:00:00Z',
+  profile: 'ops',
+  prompt: 'Brief me',
+  schedule: { expr: '0 7 * * *', kind: 'cron' },
+  state: 'scheduled'
+} as CronJob
+
+describe('the resize splitter and its one render tree (HADESK-326)', () => {
+  it('keeps one row tree and one progress value at 80, 120, 160, 200, and 240px', () => {
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const chats = screen.getByRole('button', { name: en.simplifiedAgents.chats })
+
+    for (const width of [80, 120, 160, 200, 240]) {
+      act(() => $globalNavDragWidth.set(width))
+      expect(nav.style.width).toBe(`${width}px`)
+      expect(nav.style.getPropertyValue('--nav-p')).not.toBe('')
+      // The same button node survives every width: no collapsed/expanded swap at a threshold.
+      expect(screen.getByRole('button', { name: en.simplifiedAgents.chats })).toBe(chats)
+      expect(chats.classList.contains('portal-nav-row')).toBe(true)
+      expect(chats.querySelector('.portal-nav-row-label')?.textContent).toBe(en.simplifiedAgents.chats)
+      expect(screen.getByRole('navigation').querySelector('.portal-chrome-button')).toBeNull()
+    }
+
+    expect(Number(nav.style.getPropertyValue('--nav-p'))).toBe(1)
+    expect(nav.getAttribute('data-expanded')).toBe('true')
+
+    act(() => $globalNavDragWidth.set(120))
+    expect(nav.hasAttribute('data-expanded')).toBe(false)
+    expect(nav.getAttribute('data-collapsed')).toBe('false')
+  })
+
+  it('fades labels out earlier while collapsing than it fades them in while expanding', () => {
+    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    mount('/')
+    const nav = screen.getByRole('navigation')
+
+    startDrag(200)
+    moveTo(160)
+    const collapsing = Number(nav.style.getPropertyValue('--nav-label-opacity'))
+    fireEvent.pointerUp(window)
+
+    act(() => $globalNavCollapsed.set(true))
+    startDrag(0)
+    moveTo(80)
+    const expanding = Number(nav.style.getPropertyValue('--nav-label-opacity'))
+    fireEvent.pointerUp(window)
+
+    expect(collapsing).toBeGreaterThan(0)
+    expect(expanding).toBeGreaterThan(collapsing)
+  })
+
+  it('anchors the Routines alert dot to the icon box at every width', () => {
+    $cronJobs.set([failingRoutine])
+    mount('/')
+    const icon = screen.getByRole('button', { name: en.cron.title }).querySelector('.portal-nav-row-icon') as HTMLElement
+    const dot = icon.querySelector('[data-slot="rail-alert"]') as HTMLElement
+
+    expect(dot).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.cron.title }).getAttribute('aria-description')).toContain('routine')
+
+    act(() => $globalNavDragWidth.set(160))
+    expect(icon.querySelector('[data-slot="rail-alert"]')).toBe(dot)
+    act(() => $globalNavDragWidth.set(240))
+    expect(icon.querySelector('[data-slot="rail-alert"]')).toBe(dot)
+  })
+
+  it('caps the expanded width at 240px and rubber-bands over-drag to at most 16px', () => {
+    expect(GLOBAL_NAV_MAX_WIDTH).toBe(240)
+    expect(globalNavRubberWidth(280)).toBeGreaterThan(240)
+    expect(globalNavRubberWidth(280)).toBeLessThan(240 + 16)
+    expect(globalNavRubberWidth(10_000)).toBeLessThanOrEqual(256)
+
+    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    mount('/')
+    startDrag()
+    moveTo(1200)
+    const nav = screen.getByRole('navigation')
+    const dragged = Number.parseFloat(nav.style.width)
+    expect(dragged).toBeGreaterThan(240)
+    expect(dragged).toBeLessThanOrEqual(256)
+    fireEvent.pointerUp(window)
+    expect(nav.style.width).toBe('240px')
+  })
+
+  it.each([
+    ['pointerup', () => fireEvent.pointerUp(window)],
+    ['pointercancel', () => fireEvent.pointerCancel(window)],
+    ['blur', () => fireEvent.blur(window)],
+    ['lostpointercapture', () => fireEvent(resizeHandle(), new Event('lostpointercapture'))]
+  ])('ends the drag on %s', (_label, release) => {
+    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    mount('/')
+    startDrag()
+    moveTo(260)
+    expect(screen.getByRole('navigation').getAttribute('data-dragging')).toBe('true')
+    release()
+    expect(screen.getByRole('navigation').hasAttribute('data-dragging')).toBe(false)
+  })
+
+  it('ends a drag when a pointermove arrives with no buttons held', () => {
+    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    mount('/')
+    startDrag()
+    moveTo(260)
+    moveTo(280, 0)
+    expect(screen.getByRole('navigation').hasAttribute('data-dragging')).toBe(false)
+  })
+
+  it('shows only "Release to collapse" below 160px, never a pixel counter', () => {
+    mount('/')
+    startDrag()
+    moveTo(140)
+
+    expect(screen.getAllByText('Release to collapse').length).toBeGreaterThan(0)
+    expect(screen.queryByText('140px')).toBeNull()
+    expect(
+      screen.getByRole('navigation').querySelector('[data-slot="global-nav-drag-pill"]')?.textContent
+    ).toBe('Release to collapse')
+    expect(screen.getByRole('navigation').querySelector('[data-slot="global-nav-collapse-outline"]')).toBeTruthy()
+  })
+
+  it('runs the splitter from the keyboard and describes the width on focus and keypress', () => {
+    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const handle = resizeHandle()
+
+    fireEvent.focus(handle)
+    expect(handle.getAttribute('aria-valuetext')).toBe('Expanded, 200 pixels wide')
+    expect(handle.getAttribute('aria-valuemin')).toBe('80')
+    expect(handle.getAttribute('aria-valuemax')).toBe('240')
+    expect(handle.getAttribute('aria-controls')).toBe(nav.id)
+    expect(handle.getAttribute('aria-orientation')).toBe('vertical')
+
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    expect(nav.style.width).toBe('208px')
+    expect(handle.getAttribute('aria-valuetext')).toBe('Expanded, 208 pixels wide')
+
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(nav.style.width).toBe('200px')
+
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(nav.style.width).toBe('80px')
+    expect(handle.getAttribute('aria-label')).toBe('Expand sidebar')
+    expect(handle.getAttribute('aria-valuetext')).toBe('Collapsed')
+
+    fireEvent.keyDown(handle, { name: 'Enter', key: 'Enter' })
+    expect(nav.style.width).toBe('200px')
+
+    fireEvent.keyDown(handle, { key: ' ' })
+    expect(nav.style.width).toBe('80px')
+
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    expect(nav.style.width).toBe('200px')
+  })
+
+  it('snaps instantly under reduced motion', () => {
+    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const handle = startDrag()
+    fireEvent.pointerUp(handle)
+    expect(nav.style.width).toBe('80px')
+    expect(nav.getAttribute('data-collapsed')).toBe('true')
+    expect(screen.getByText('Sidebar collapsed')).toBeTruthy()
+  })
+
+  it('suppresses the collapsed tooltip as soon as the row stops being icon-only', async () => {
+    $globalNavCollapsed.set(true)
+    mount('/')
+    const chats = screen.getByRole('button', { name: en.simplifiedAgents.chats })
+    fireEvent.pointerMove(chats, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toBeTruthy()
+
+    act(() => $globalNavDragWidth.set(120))
+    fireEvent.pointerMove(screen.getByRole('button', { name: en.simplifiedAgents.chats }), { pointerType: 'mouse' })
+    await new Promise(resolve => setTimeout(resolve, 120))
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('clamps any persisted wider width to the 240px maximum', () => {
+    setGlobalNavWidth(GLOBAL_NAV_MAX_WIDTH + 80)
+    expect($globalNavWidth.get()).toBe(GLOBAL_NAV_MAX_WIDTH)
+    expect(clampGlobalNavWidth(GLOBAL_NAV_MAX_WIDTH + 80)).toBe(GLOBAL_NAV_MAX_WIDTH)
   })
 })

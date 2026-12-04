@@ -324,3 +324,68 @@ def test_an_owned_bot_that_is_down_is_never_replaced_by_the_relay(host, lane):
 
     assert error is not None
     assert relay.sent == []
+
+
+@pytest.mark.parametrize("owns_telegram", [False, True], ids=["no-bot", "own-telegram-bot"])
+def test_a_bot_on_another_platform_does_not_veto_a_routed_moved_platform(tmp_path, monkeypatch, owns_telegram):
+    """A platform that left core, registered only at the primary, exactly routed to the profile: its
+    preflight and delivery ride the primary's bot whether or not the profile owns an unrelated bot."""
+    from cron.scheduler_preflight import _preflight_check_delivery
+    from cron.scheduler_provider import _profile_cron_scope, profile_delivery_adapters
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from hermes_constants import hermes_home_key
+
+    root = tmp_path / "custom"
+    worker = root / "profiles" / "worker"
+    worker.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    (root / "config.yaml").write_text(yaml.safe_dump({"gateway": {"multiplex_profiles": True, "profile_routes": [
+        {"platform": "feishu", "profile": "worker", "chat_id": "oc_chat"}]}}), encoding="utf-8")
+    (worker / "config.yaml").write_text(yaml.safe_dump(
+        {"platforms": {"telegram": {"enabled": True, "token": "synthetic-telegram-only"}}} if owns_telegram else {}),
+        encoding="utf-8")
+    platform_registry.register(PlatformEntry(
+        name="feishu", label="Feishu", adapter_factory=lambda cfg: None, check_fn=lambda: True,
+        cron_deliver_env_var="FEISHU_HOME_CHANNEL"), scope=hermes_home_key(root))
+    primary_bot, own = _OwnBot(), ({Platform.TELEGRAM: _OwnBot()} if owns_telegram else {})
+    try:
+        with _profile_cron_scope(root):
+            primary = {Platform("feishu"): primary_bot}
+        with _profile_cron_scope(worker):
+            assert (Platform.TELEGRAM in load_gateway_config().get_connected_platforms()) is owns_telegram
+            job = {"id": "j1", "deliver": "feishu:oc_chat"}
+            view = profile_delivery_adapters("worker", adapters=primary, default_profile="default",
+                                             profile_adapters={"worker": own}, profile_bot_platforms={"worker": set(own)})
+            preflight = _preflight_check_delivery(job)
+            error, _standalone = _deliver(worker, view, job["deliver"])
+    finally:
+        platform_registry.unregister("feishu", scope=hermes_home_key(root))
+
+    assert (preflight, error, primary_bot.sent) == (None, None, ["oc_chat"])
+
+
+def test_an_owned_bot_on_the_moved_platform_still_fences_it(tmp_path, monkeypatch):
+    """Preservation: a profile that owns a Feishu bot never borrows the primary's for it."""
+    from cron.scheduler_delivery import resolve_cron_destination
+    from cron.scheduler_provider import _profile_cron_scope
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from hermes_constants import hermes_home_key
+
+    root = tmp_path / "custom"
+    worker = root / "profiles" / "worker"
+    worker.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    (root / "config.yaml").write_text(yaml.safe_dump({"gateway": {"multiplex_profiles": True, "profile_routes": [
+        {"platform": "feishu", "profile": "worker", "chat_id": "oc_chat"}]}}), encoding="utf-8")
+    (worker / "config.yaml").write_text(yaml.safe_dump(
+        {"platforms": {"feishu": {"enabled": True, "token": "synthetic-feishu"}}}), encoding="utf-8")
+    platform_registry.register(PlatformEntry(
+        name="feishu", label="Feishu", adapter_factory=lambda cfg: None, check_fn=lambda: True,
+        cron_deliver_env_var="FEISHU_HOME_CHANNEL"), scope=hermes_home_key(root))
+    try:
+        with _profile_cron_scope(worker):
+            target, error = resolve_cron_destination({"id": "j1"}, "feishu:oc_chat")
+    finally:
+        platform_registry.unregister("feishu", scope=hermes_home_key(root))
+
+    assert target is None and error

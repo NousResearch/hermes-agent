@@ -54,8 +54,9 @@ dash_port="${HERMES_DASHBOARD_PORT:-9119}"
 # Webapp:
 #   - nothing holds the address (the Webapp is unavailable in that
 #     gateway): drop the overlay and fall through to `hermes dashboard`;
-#   - the gateway holds the address but is not ready (it answers 503):
-#     `hermes dashboard` could not bind it, so say so once and wait again.
+#   - the address is in use (normally by that gateway, bound but not
+#     ready: it answers 503): `hermes dashboard` could not bind it, so say
+#     so once and wait again.
 # The waits sleep between checks and this script stays up meanwhile, so s6
 # sees a running service, not a crash loop. When that gateway exits, the
 # container exits with it (it is /init's main program): nothing to do here.
@@ -107,7 +108,7 @@ if [ "$(cat "$DECISION" 2>/dev/null)" = webapp ]; then
             break
         fi
         printf '%s\n' "$status" | sed 's/^/[dashboard] last status: /' >&2
-        echo "[dashboard] The gateway holds $dash_host:$dash_port but does not serve the Webapp there yet (30 status checks). It is the container's command, so this slot cannot restart it, and \`hermes dashboard\` cannot start on an address in use: still waiting. If it never becomes ready, the reason is in the gateway's own output in \`docker logs\`." >&2
+        echo "[dashboard] $dash_host:$dash_port is in use but the gateway does not serve the Webapp there yet (30 status checks). The gateway is the container's command, so this slot cannot restart it, and \`hermes dashboard\` cannot start on an address in use: still waiting. If it never becomes ready, the reason is in the gateway's own output in \`docker logs\`." >&2
     done
     printf '%s\n' "$status" | sed 's/^/[dashboard] last status: /' >&2
     if [ -n "$foreground" ]; then

@@ -21,6 +21,7 @@ from gateway.session_contract import (
 )
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_events import SessionEvents
+from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
@@ -344,17 +345,14 @@ class SessionAuthority:
 
     def _pending_rows(self, ref):
         """Pending admissions as the event stream presents them: a settlement committed but not yet
-        published (``LiveSession.settling``) still reads as its started claim, and a shown one is gone. Callers that pair the
-        result with stream state hold ``event_stream.lock``, under which ``settling`` changes."""
-        rows = [admission_row(row) for row in authority_persistence(self).admissions.list(session_id=ref.session_id)]
+        published (``LiveSession.settling``) still reads as its started claim, and a shown one is gone.
+        Callers that pair the result with stream state hold ``event_stream.lock``, under which ``settling``
+        changes. ``shown`` is taken before the rows too: its settlement commits, then clears it, so a row
+        read as started before that commit is still masked (``shown_before_read``)."""
         live = self.sessions.get(ref.session_id)
-        masked, shown = (dict(live.settling), dict(live.shown)) if live is not None else ({}, {})
-        if not masked and not shown:
-            return rows
-        rows = {row['admission_id']: row for row in rows}
-        rows.update(masked)
-        # A reply a full disk ended unsaved (``LiveSession.shown``) is no longer pending for its readers.
-        return sorted((row for row in rows.values() if row['admission_id'] not in shown), key=lambda row: row['seq'])
+        shown = shown_before_read(live)
+        rows = [admission_row(row) for row in authority_persistence(self).admissions.list(session_id=ref.session_id)]
+        return rows if live is None else masked_pending(live, rows, shown)
 
     def _handle(self, ref):
         row = authority_persistence(self).sessions.get(ref.session_id)
@@ -839,6 +837,13 @@ class SessionAuthority:
         # Off the owner loop like the cancel and claim paths: Kanban workers poll this route, and
         # the synchronous read was caught in watchdog stacks stalling every session (#145022).
         store = authority_persistence(self)
+        # Before the row read: a full-disk reply's settlement commits, then clears ``shown``, so a row
+        # read as started before that commit still reads as the end its viewers were shown.
+        live = self.sessions.get(ref.session_id)
+        shown = None
+        if live is not None:
+            with live.event_stream.lock:
+                shown = live.shown.get(admission_id)
         row = admission_row(await asyncio.to_thread(store.admissions.get, admission_id=admission_id))
         if row is None or row['target_session_id'] != ref.session_id:
             raise AuthorityRefusal('not_found')
@@ -851,9 +856,13 @@ class SessionAuthority:
         if live is None:
             raise AuthorityRefusal('not_found')
         with live.event_stream.lock:
-            # Read after the row: a terminal row whose completion is not yet published reads as
-            # its claim, so a receipt poller never replays events that lack the completion frame.
-            row = live.shown[admission_id][0] if admission_id in live.shown else live.settling.get(admission_id, row)
+            shown = shown or live.shown.get(admission_id)
+            if shown is None:
+                # Read after the row: a terminal row whose completion is not yet published reads as
+                # its claim, so a receipt poller never replays events that lack the completion frame.
+                row = live.settling.get(admission_id, row)
+            elif row['status'] != 'terminal':  # a committed row wins: its frame was the shown one
+                row = shown[0]
         return self._receipt(row)
 
     async def cancel_queued(self, actor, ref, admission_id):

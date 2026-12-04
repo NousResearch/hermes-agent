@@ -236,3 +236,77 @@ async def test_full_disk_ends_the_turn_for_its_viewers_and_settles_once_space_re
         assert authority.persistence.admissions.get(admission_id=follower.admission_id).status == 'terminal'
     assert calls == ['head', 'follower'], 'a settlement retry must never re-run inference'
     assert [c['text'] for c in completions()] == ['head done', 'follower done']
+
+
+def _full_disk_owner(tmp_path, monkeypatch, failures, persisted_turn=None):
+    """An owner whose settlement writes raise ``failures`` in order (``disk['full']`` repeats DiskFull
+    until cleared), with the head's reply and every frame its viewers get."""
+    from gateway import session_results
+    from gateway import session_settlement_recovery as recovery
+    from persistence.core.errors import DiskFull
+    db, authority = _authority(tmp_path, monkeypatch)
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    monkeypatch.setattr(recovery, '_SETTLE_RETRY_DELAYS_S', (0.01, 0.01), raising=False)
+    monkeypatch.setattr(recovery, '_FULL_DISK_RETRY_S', 0.02, raising=False)
+    frames, disk = [], {'full': False}
+    authority.sessions['s'].event_stream.observers.add(frames.append)
+    async def execute(owner, ref, row):
+        result = {'final_response': row['request_id'] + ' done', 'completed': True}
+        if persisted_turn is not None:
+            result['persisted_turn'] = persisted_turn
+        owner.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
+        return row['request_id'] + ' done'
+    monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
+    original = session_results.finish_result
+    def finish(*args, **kwargs):
+        if failures:
+            raise failures.pop(0)
+        if disk['full']:
+            raise DiskFull('database or disk is full')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(session_results, 'finish_result', finish)
+    def completions():
+        return [f['params']['payload'] for f in frames if f['params']['type'] == 'message.complete']
+    return db, authority, disk, completions
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_read_racing_the_late_settlement_reads_the_turn_its_viewers_saw_end(tmp_path, monkeypatch):
+    """The full-disk frame ended the turn, then the retried settlement commits and clears ``shown``
+    between a receipt's row read and its stream-lock read: the receipt must not say ``started``, since
+    the resume snapshot no longer lists the turn and no second frame is coming."""
+    import threading
+    import time
+    from gateway.session_controls import AuthorityConnection
+    from persistence.core.errors import DiskFull
+    from tests.waiting import async_wait_until
+    db, authority, disk, completions = _full_disk_owner(
+        tmp_path, monkeypatch, [DiskFull('database or disk is full')] * 3)
+    disk['full'] = True
+    live, store = authority.sessions['s'], authority.persistence.admissions
+    read, armed = store.get, threading.Event()
+    def get(**kwargs):
+        row = read(**kwargs)
+        if armed.is_set() and kwargs.get('admission_id') == head.admission_id:
+            armed.clear()
+            disk['full'] = False  # space returns after the row was read as started
+            deadline = time.monotonic() + 5
+            while head.admission_id in live.shown and time.monotonic() < deadline:
+                time.sleep(0.005)
+        return row
+    monkeypatch.setattr(store, 'get', get)
+    with db:
+        head = await authority.submit(ACTOR, Submission('head', REF, {'text': 'head'}, 'queue'))
+        drain = asyncio.create_task(authority._drain(REF))
+        await async_wait_until(lambda: completions() or drain.done(), timeout=5, what="the head's completion")
+        armed.set()
+        late = AuthorityConnection(authority, object(), {'user_id': 'human'})
+        try:
+            receipt = await late.receipt(REF, {'admission_id': head.admission_id, 'include_result': True})
+        finally:
+            await late.close()
+        assert head.admission_id not in live.shown, 'the settlement must land during the receipt read'
+        assert (receipt['status'], receipt['outcome']) == ('terminal', 'completed'), receipt
+        assert receipt['result']['final_response'] == 'head done'
+        await asyncio.wait_for(drain, 5)
+    assert [c['text'] for c in completions()] == ['head done']

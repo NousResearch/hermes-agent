@@ -397,6 +397,30 @@ def test_malformed_root_config_fails_closed_and_banner_omits_false_channel(offic
     assert "Channel-record hygiene unreadable" in out
 
 
+def test_root_config_outage_only_drops_the_channel_from_display_reads(official_checkout, monkeypatch, capsys):
+    """Remote Config can serve a named profile while the root has no login. The outage is a
+    SystemExit, so the banner, metrics and doctor root reads must catch it by name."""
+    from hermes_cli import banner, update_channel
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.doctor_config import _check_channel_record_hygiene
+    from hermes_cli.observability import shared_metrics_install
+
+    env = official_checkout
+
+    def outage(home=None):
+        raise ConfigBackendUnavailable("Remote Config: no Nous access token for the root (auth.json)")
+
+    monkeypatch.setattr(update_channel, "read_channel_config", outage)
+    monkeypatch.setattr("hermes_cli.config.get_project_root", lambda: env.repo)
+    monkeypatch.setattr(shared_metrics_install, "_project_root", lambda: env.repo)
+
+    label = banner.format_banner_version_label()
+    assert label.startswith("Hermes Agent v") and "·" not in label
+    assert shared_metrics_install.install_v4_snapshot_fields({})["release_channel"] == "unknown"
+    _check_channel_record_hygiene()
+    assert "Channel-record hygiene unreadable" in capsys.readouterr().out
+
+
 def test_banner_and_shared_metrics_read_root_channel_from_named_profile(official_checkout, monkeypatch):
     from hermes_cli import banner
     from hermes_cli.observability import shared_metrics_install

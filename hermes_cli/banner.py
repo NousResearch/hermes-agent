@@ -225,10 +225,12 @@ def format_banner_version_label() -> str:
         return label
 
     base = f"Hermes Agent v{get_version_info().derived_version} ({RELEASE_DATE})"
+    from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.update_channel import read_channel_config, resolve_update_channel
 
-    channel = _quiet(lambda: resolve_update_channel(read_channel_config(), get_project_root()))
-    if channel is None:
+    try:
+        channel = resolve_update_channel(read_channel_config(), get_project_root())
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- display only: no label beats a false one (the outage is a SystemExit)
         return base
     if channel != "main":
         head = source_check._git_stdout(["rev-parse", "HEAD"], cwd=get_project_root())

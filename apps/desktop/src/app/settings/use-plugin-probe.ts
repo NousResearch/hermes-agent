@@ -17,19 +17,21 @@ export function usePluginProbe(unavailableMessage: string, gatewayProbe?: Gatewa
   // The newest door, read when an inspection starts: a fresh closure each render must not restart one.
   const gateway = useRef(gatewayProbe)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     gateway.current = gatewayProbe
   }, [gatewayProbe])
 
+  // `ref` is a catalog pick's pin, which Electron reads the repository at; the backend reads a catalog
+  // entry at its own pin.
   const start = useCallback(
-    (repo: string) => {
+    (repo: string, ref?: string) => {
       const mine = ++token.current
       const probeFn = window.hermesDesktop?.probePluginRepo
       const viaGateway = gateway.current
 
       const run: Promise<ProbeResult> = probeFn
-        ? probeFn({ identifier: repo })
+        ? probeFn(ref ? { identifier: repo, ref } : { identifier: repo })
         : viaGateway
           ? viaGateway(repo)
           : Promise.resolve({

@@ -1,4 +1,4 @@
-import { JsonRpcGatewayError, type PluginsManageParams } from '@hermes/shared'
+import { jsonRpcErrorReason, JsonRpcGatewayError, type PluginCheckRow, type PluginsManageParams } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { notifyError } from '@/store/notifications'
@@ -97,7 +97,11 @@ export const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i
 export type AgentPluginsStatus = 'idle' | 'loading' | 'ready' | 'error'
 
 /** The recovering `requestGateway` from `useGatewayRequest`. */
-export type GatewayRequest = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
+export type GatewayRequest = {
+  <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T>
+  /** Explicit embedded owner; unpinned classic callers retain the ambient cache. */
+  ownerKey?: string
+}
 
 export const $agentPlugins = atom<AgentPluginRow[]>([])
 export const $agentPluginsStatus = atom<AgentPluginsStatus>('idle')
@@ -107,6 +111,7 @@ export const $agentPluginsError = atom<string | null>(null)
  *  settings must check it: the list is shared, and a scope switch keeps the
  *  previous profile's rows on screen until the new list lands. */
 export const $agentPluginsProfile = atom<null | string | undefined>(undefined)
+export const $agentPluginsOwnerKey = atom<string | undefined>(undefined)
 /** Best available address of the row whose toggle RPC is in flight. */
 export const $agentPluginBusy = atom<string | null>(null)
 
@@ -131,8 +136,11 @@ export const isDesktopRelevantPlugin = (row: AgentPluginRow): boolean => {
   return !key || !HIDDEN_KEY_PREFIXES.some(prefix => key.startsWith(prefix))
 }
 
-let inflight: Promise<void> | null = null
+let inflight: Promise<boolean | undefined> | null = null
 let inflightProfile: string | null = null
+let inflightOwnerKey: string | undefined
+/** A completed background action must not replace a newer owner's inventory. */
+export const isCurrentAgentPluginRequest = (request: GatewayRequest) => request.ownerKey === inflightOwnerKey
 // Bumped per load so a slow response from a previous profile scope can't
 // overwrite the newer scope's list (async results can land out of order).
 let loadGeneration = 0
@@ -146,17 +154,23 @@ const withProfile = (params: Record<string, unknown>, profile?: string | null) =
  *  HERMES_HOME. Always refetches (it's a cheap local disk scan on the
  *  backend); concurrent callers for the SAME profile share one in-flight
  *  request — a different profile starts fresh so a scope switch can't get a
- *  stale list. */
-export function loadAgentPlugins(request: GatewayRequest, profile?: string | null): Promise<void> {
+ *  stale list. Resolves `true` once this load's list is published, `false`
+ *  when this load failed, and `undefined` when a newer load superseded it. */
+export function loadAgentPlugins(request: GatewayRequest, profile?: string | null): Promise<boolean | undefined> {
   const scope = profile ?? null
 
-  if (inflight && inflightProfile === scope) {
+  if (inflight && inflightProfile === scope && inflightOwnerKey === request.ownerKey) {
     return inflight
   }
 
   const generation = ++loadGeneration
 
+  if ($agentPluginsOwnerKey.get() !== request.ownerKey || $agentPluginsProfile.get() !== scope) {
+    $agentPluginBusy.set(null)
+  }
+
   inflightProfile = scope
+  inflightOwnerKey = request.ownerKey
   inflight = (async () => {
     if ($agentPluginsStatus.get() !== 'ready') {
       $agentPluginsStatus.set('loading')
@@ -169,20 +183,25 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
       )
 
       if (generation !== loadGeneration) {
-        return
+        return undefined
       }
 
       $agentPlugins.set((result?.plugins ?? []).map(normalizeAgentPluginRow))
       $agentPluginsProfile.set(scope)
+      $agentPluginsOwnerKey.set(request.ownerKey)
       $agentPluginsStatus.set('ready')
       $agentPluginsError.set(null)
+
+      return true
     } catch (e) {
       if (generation !== loadGeneration) {
-        return
+        return undefined
       }
 
       $agentPluginsError.set(e instanceof Error ? e.message : String(e))
       $agentPluginsStatus.set('error')
+
+      return false
     } finally {
       if (generation === loadGeneration) {
         inflight = null
@@ -209,6 +228,7 @@ export async function toggleAgentPlugin(
   profile?: string | null
 ): Promise<boolean> {
   $agentPluginBusy.set(key)
+  const generation = loadGeneration
 
   try {
     const result = await request<{ ok?: boolean; plugin?: AgentPluginRow | null }>(
@@ -225,6 +245,10 @@ export async function toggleAgentPlugin(
 
     if (!result?.ok) {
       throw new Error(failMessage)
+    }
+
+    if (generation !== loadGeneration || $agentPluginsOwnerKey.get() !== request.ownerKey) {
+      return true
     }
 
     const refreshed = result.plugin
@@ -244,7 +268,9 @@ export async function toggleAgentPlugin(
 
     return false
   } finally {
-    $agentPluginBusy.set(null)
+    if (isCurrentAgentPluginRequest(request) && $agentPluginBusy.get() === key) {
+      $agentPluginBusy.set(null)
+    }
   }
 }
 
@@ -325,12 +351,19 @@ function backendPredatesInspectedSha(params: Record<string, unknown>, error: unk
   )
 }
 
-/** The backend refused because the source is no longer at the commit the dialog reviewed
- *  (`tui_gateway/methods_tools.py::_source_moved_data`): read it again, never resend that commit. */
-export function isSourceMovedRefusal(error: unknown): boolean {
-  const data = error instanceof JsonRpcGatewayError ? (error.data as { reason?: unknown } | undefined) : undefined
+/** Why the backend refused an install (`tui_gateway/methods_tools.py::_refusal_data`): the source is no
+ *  longer at the commit the dialog reviewed (read it again, never resend that commit), or a plugin of that
+ *  name is installed (Force replaces it). */
+type RefusalReason = 'exists' | 'source_moved'
 
-  return data?.reason === 'source_moved'
+function refusalReason(error: unknown): RefusalReason | undefined {
+  const reason = jsonRpcErrorReason(error)
+
+  return reason === 'exists' || reason === 'source_moved' ? reason : undefined
+}
+
+export function isSourceMovedRefusal(error: unknown): boolean {
+  return refusalReason(error) === 'source_moved'
 }
 
 export async function installAgentPlugin(
@@ -490,20 +523,23 @@ export async function inspectAgentPlugin(
  *  install_desktop`). Native Desktop clones one itself; a browser-hosted renderer has no disk of its
  *  own, so it asks the backend that serves the tab and the plugin appears in the folder the Webapp
  *  already loads. Never rejects. */
-export async function installDesktopPluginHalf(
-  request: GatewayRequest,
-  opts: { identifier: string; catalogName?: string; force?: boolean; profile?: string | null; ref?: string }
-): Promise<{
+/** A desktop half's install answer, from Electron's installer or the backend's (`installDesktopPluginHalf`). */
+export interface DesktopHalfInstallResult {
   ok: boolean
-  pairedWithAgent?: boolean
   pluginName?: string
   /** The backend predates the action: no retry changes that (a build older than this one). */
   unsupported?: boolean
   /** Refused: the source moved off the reviewed commit (`isSourceMovedRefusal`). */
   sourceMoved?: boolean
-  warnings: string[]
+  /** Refused: a plugin of that name is installed there. Force replaces it. */
+  exists?: boolean
   error?: string
-}> {
+}
+
+export async function installDesktopPluginHalf(
+  request: GatewayRequest,
+  opts: { identifier: string; catalogName?: string; force?: boolean; profile?: string | null; ref?: string }
+): Promise<DesktopHalfInstallResult & { pairedWithAgent?: boolean; warnings: string[] }> {
   try {
     const result = await request<{
       ok?: boolean
@@ -541,6 +577,7 @@ export async function installDesktopPluginHalf(
       ok: false,
       unsupported: e instanceof JsonRpcGatewayError && INSTALL_DESKTOP_UNSUPPORTED_CODES.has(e.code ?? 0),
       sourceMoved: isSourceMovedRefusal(e),
+      exists: refusalReason(e) === 'exists',
       warnings: [],
       error: e instanceof Error ? e.message : String(e)
     }
@@ -603,6 +640,7 @@ export async function updateAgentPlugin(
   options: AgentPluginUpdateOptions = {}
 ): Promise<AgentPluginUpdateOutcome> {
   $agentPluginBusy.set(name)
+  const generation = loadGeneration
 
   const params: PluginsManageParams = { action: 'update', name }
 
@@ -638,7 +676,9 @@ export async function updateAgentPlugin(
       throw new Error(failMessage)
     }
 
-    await loadAgentPlugins(request, profile)
+    if (generation === loadGeneration && $agentPluginsOwnerKey.get() === request.ownerKey) {
+      await loadAgentPlugins(request, profile)
+    }
 
     return { kind: result.unchanged ? 'unchanged' : 'applied' }
   } catch (e) {
@@ -646,7 +686,72 @@ export async function updateAgentPlugin(
 
     return { kind: 'failed' }
   } finally {
-    $agentPluginBusy.set(null)
+    if ($agentPluginBusy.get() === name) {
+      $agentPluginBusy.set(null)
+    }
+  }
+}
+
+/** Outcome of `checkAgentPlugins`: `supported: false` when the backend predates the action. */
+export interface AgentPluginCheckResult {
+  supported: boolean
+  checked: number
+  updatesAvailable: number
+  results: PluginCheckRow[]
+}
+
+// `_run_action`'s unknown action, and JSON-RPC's unknown method.
+const CHECK_UNSUPPORTED_CODES = new Set([4017, -32601])
+
+/** Ask the backend to check every installed plugin for updates (`plugins.manage
+ *  check`, the read-only `hermes plugins check-updates`) and refresh the shared
+ *  list from the answer. Nothing is installed or applied. A backend that predates
+ *  the action (4017 / unknown method) answers `supported: false` instead of
+ *  throwing; any other failure rejects so the caller can report it. */
+export async function checkAgentPlugins(
+  request: GatewayRequest,
+  profile?: string | null
+): Promise<AgentPluginCheckResult> {
+  const generation = loadGeneration
+
+  try {
+    const result = await request<{ check_results?: PluginCheckRow[]; plugins?: AgentPluginRow[] }>(
+      'plugins.manage',
+      withProfile({ action: 'check' }, profile),
+      // A check hits the network per plugin (git ls-remote / a feed fetch), like an install's clone.
+      PLUGIN_INSTALL_REQUEST_TIMEOUT_MS
+    )
+
+    const rows = result?.check_results ?? []
+
+    // Same scoping as a load: a check for another profile must not replace this one's list.
+    if (
+      result?.plugins &&
+      generation === loadGeneration &&
+      $agentPluginsOwnerKey.get() === request.ownerKey &&
+      $agentPluginsProfile.get() === (profile ?? null)
+    ) {
+      $agentPlugins.set(result.plugins.map(normalizeAgentPluginRow))
+      $agentPluginsStatus.set('ready')
+      $agentPluginsError.set(null)
+    }
+
+    const updatesAvailable = result?.plugins
+      ? result.plugins.filter(plugin => plugin.update_available === true).length
+      : rows.filter(row => row.update_available === true).length
+
+    return {
+      supported: true,
+      checked: rows.length,
+      updatesAvailable,
+      results: rows
+    }
+  } catch (e) {
+    if (e instanceof JsonRpcGatewayError && CHECK_UNSUPPORTED_CODES.has(e.code ?? 0)) {
+      return { supported: false, checked: 0, updatesAvailable: 0, results: [] }
+    }
+
+    throw e
   }
 }
 
@@ -661,6 +766,7 @@ export async function removeAgentPlugin(
   profile?: string | null
 ): Promise<boolean> {
   $agentPluginBusy.set(name)
+  const generation = loadGeneration
 
   try {
     const result = await request<{ ok?: boolean }>('plugins.manage', withProfile({ action: 'remove', name }, profile))
@@ -669,7 +775,13 @@ export async function removeAgentPlugin(
       throw new Error(failMessage)
     }
 
-    $agentPlugins.set($agentPlugins.get().filter(row => row.name !== name))
+    if (
+      generation === loadGeneration &&
+      $agentPluginsOwnerKey.get() === request.ownerKey &&
+      $agentPluginsProfile.get() === (profile ?? null)
+    ) {
+      $agentPlugins.set($agentPlugins.get().filter(row => row.name !== name))
+    }
 
     return true
   } catch (e) {
@@ -677,7 +789,9 @@ export async function removeAgentPlugin(
 
     return false
   } finally {
-    $agentPluginBusy.set(null)
+    if ($agentPluginBusy.get() === name) {
+      $agentPluginBusy.set(null)
+    }
   }
 }
 
@@ -705,6 +819,7 @@ export async function saveAgentPluginSettings(
   opts: SaveAgentPluginSettingsOptions
 ): Promise<boolean> {
   $agentPluginBusy.set(opts.key)
+  const generation = loadGeneration
 
   try {
     for (const [env, value] of Object.entries(opts.secrets)) {
@@ -732,7 +847,10 @@ export async function saveAgentPluginSettings(
     // The shared list may belong to another profile by now (a scope switch
     // mid-save): only a list loaded for the profile this save targeted takes
     // its refreshed row, and a refetch would hijack the other profile's view.
-    const ownsList = $agentPluginsProfile.get() === (opts.profile ?? null)
+    const ownsList =
+      generation === loadGeneration &&
+      $agentPluginsOwnerKey.get() === request.ownerKey &&
+      $agentPluginsProfile.get() === (opts.profile ?? null)
 
     if (ownsList && result?.plugin) {
       const refreshed = result.plugin
@@ -748,6 +866,8 @@ export async function saveAgentPluginSettings(
 
     return false
   } finally {
-    $agentPluginBusy.set(null)
+    if (isCurrentAgentPluginRequest(request) && $agentPluginBusy.get() === opts.key) {
+      $agentPluginBusy.set(null)
+    }
   }
 }

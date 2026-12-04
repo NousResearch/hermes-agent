@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from tools.skills_sync_merge import archive_pending, safe_destination
 from tools.skills_sync_optional import _ignore_runtime_cache, _skill_file_list, _ss
 
 
@@ -55,8 +56,6 @@ def reset_bundled_skill(name: str, restore: bool = False) -> dict:
         action, message = "manifest_cleared", (f"Cleared manifest entry for '{name}'. Future `hermes update` runs "
                                                f"will re-baseline against your current copy and accept upstream changes.")
     else:
-        from tools.skills_sync_merge import archive_pending, safe_destination
-
         if source is None or dest is None:
             return _fail("not_reset", f"No bundled source to restore for '{name}'.")
         bundled_hash = ss.dir_hash(source)

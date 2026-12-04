@@ -2,7 +2,7 @@
  * Tests for electron/connection-config.ts.
  *
  * Run with: node --test electron/connection-config.test.ts
- * (Wire into npm test:desktop:platforms in package.json.)
+ * (Wire into pnpm run test:desktop:platforms in package.json.)
  *
  * These are the pure helpers behind the remote-gateway connection settings:
  * URL normalization, WS-URL construction (token vs OAuth ticket), auth-mode
@@ -1081,8 +1081,8 @@ test('resolveProfileApiRequest keeps gateway lifecycle verbs on the primary with
 
 test('resolveProfileApiRequest routes action-status polls with the action-spawning routes', () => {
   // /api/actions/{name}/status must land on the SAME backend as the endpoints
-  // that spawn actions (skills hub install/uninstall/update, mcp catalog
-  // install): _spawn_hermes_action registers the dynamic action name only in
+  // that spawn actions (skills hub install/uninstall/update):
+  // _spawn_hermes_action registers the dynamic action name only in
   // the spawning process. Splitting the pair 404s the poll with
   // "Unknown action: skills-install-<slug>-<hash>".
   assert.deepEqual(
@@ -1100,13 +1100,6 @@ test('resolveProfileApiRequest routes action-status polls with the action-spawni
       requestMethod: 'POST'
     }),
     { backendProfile: null, requestPath: '/api/skills/hub/install?profile=iris' }
-  )
-  // MCP catalog installs spawn background actions too — same pairing rule.
-  assert.deepEqual(
-    resolveProfileApiRequest('iris', '/api/mcp/catalog/install', {
-      requestMethod: 'POST'
-    }),
-    { backendProfile: null, requestPath: '/api/mcp/catalog/install?profile=iris' }
   )
 })
 

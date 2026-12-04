@@ -55,13 +55,13 @@ export const slashCmdCoreEn = {
       set: (title: string, suffix: string) => `session title set: ${title}${suffix}`
     },
     density: {
-      usage: 'usage: /density [on|off|toggle]',
+      usage: 'usage: /verbose density [on|off|toggle]',
       state: (mode: string) => `density ${mode}`
     },
     details: {
       usage:
-        'usage: /details [hidden|collapsed|expanded|cycle]  or  /details <section> [hidden|collapsed|expanded|reset]',
-      sectionUsage: 'usage: /details <section> [hidden|collapsed|expanded|reset]',
+        'usage: /verbose details [hidden|collapsed|expanded|cycle]  or  /verbose details <section> [hidden|collapsed|expanded|reset]',
+      sectionUsage: 'usage: /verbose details <section> [hidden|collapsed|expanded|reset]',
       // {0}=mode, {1}=overrides summary ('' or '  (a=b c=d)')
       current: (mode: string, overrides: string) => `details: ${mode}${overrides}`,
       // {0}=section, {1}=mode or 'reset'
@@ -117,7 +117,7 @@ export const slashCmdCoreEn = {
     focus: {
       statusOn: 'focus view on — only your prompt and the final response',
       statusOff: 'focus view off',
-      usage: 'usage: /focus [on|off|status]',
+      usage: 'usage: /verbose focus [on|off|status]',
       enabled: 'focus view enabled — just your prompt and the final response',
       disabled: 'focus view disabled'
     },
@@ -131,12 +131,29 @@ export const slashCmdCoreEn = {
         `battery indicator ${state} — currently ${icon} ${percent}%`,
       statusNoBattery: (state: string) => `battery indicator ${state} — no battery detected on this machine`,
       state: (state: string) => `battery indicator ${state}`,
-      usage: 'usage: /battery [on|off|status]'
+      usage: 'usage: /statusbar battery [on|off|status]'
     },
     queue: {
       countOne: (count: string) => `${count} queued message`,
       countOther: (count: string) => `${count} queued messages`,
-      queued: (preview: string) => `queued: "${preview}"`
+      queued: (preview: string) => `queued: "${preview}"`,
+      empty: 'Queue is empty.',
+      usage:
+        'Usage: /queue <prompt> | /queue list | /queue edit N <prompt> | /queue rm N | /queue move FROM TO | /queue clear',
+      pendingHeader: (count: string) => `Queue (${count} pending):`,
+      clearedOne: (count: string) => `Cleared ${count} queued prompt.`,
+      clearedOther: (count: string) => `Cleared ${count} queued prompts.`,
+      removed: (index: string, preview: string) => `Removed queue item ${index}: ${preview}`,
+      notFound: (index: string, size: string) => `Queue item ${index} not found. Current size: ${size}`,
+      usageEdit: 'Usage: /queue edit <number> <new prompt>',
+      usageRemove: 'Usage: /queue rm <number>',
+      updated: (index: string, preview: string) => `Updated queue item ${index}: ${preview}`,
+      usageMove: 'Usage: /queue move <from> <to>',
+      moveOutOfRange: (size: string) => `Queue move out of range. Current size: ${size}`,
+      moved: (source: string, destination: string) => `Moved queue item ${source} to ${destination}.`,
+      usageAdd: 'Usage: /queue add <prompt>',
+      gatewayFifo: 'The gateway runs queued prompts in the order they were sent; edit or remove one instead.',
+      alreadyStarted: (index: string) => `Queue item ${index} already started; it runs as it was sent.`
     },
     steer: {
       usage: 'usage: /steer <prompt>',
@@ -154,6 +171,13 @@ export const slashCmdCoreEn = {
     },
     rewind: {
       nothing: 'nothing to rewind to',
+      noPrevious: 'No previous message to edit.',
+      editNotSent: '↺ edit not sent: the session changed before the rewind, so nothing was removed (↑ recalls the text)',
+      editNotSentUnknown:
+        '↺ edit not sent: the session changed while the rewind was in flight, so it may have been applied; check that session (↑ recalls the text)',
+      cancelled: '↺ Rewind cancelled; nothing was removed.',
+      imagesKeptAsNotes: (count: number) =>
+        `${count} image${count === 1 ? '' : 's'} could not be re-attached: the gateway's files are not readable on this machine, so the image notes stay in the text`,
       unsupported: '/rewind needs the shared gateway (hermes serve)',
       done: (turn: string, count: string) => `rewound to prompt ${turn} (${count} messages removed)`,
       forked: (turn: string) => `forked from before prompt ${turn} — edit the prompt and press Enter to send`

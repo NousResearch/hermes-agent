@@ -55,7 +55,7 @@ outputs:
     description: Run the PM project-lock check (pyproject.toml / uv.lock changes only).
     value: ${{ steps.classify.outputs.uv_lock }}
   npm_lock:
-    description: Post/update the semantic package-lock.json diff PR comment.
+    description: Post/update the semantic JS lockfile (pnpm-lock.yaml / package-lock.json) diff PR comment.
     value: ${{ steps.classify.outputs.npm_lock }}
   bootstrap:
     description: Run the bootstrap installer lane (install.sh sandbox + stamp verification).
@@ -63,6 +63,9 @@ outputs:
   desktop_updater:
     description: Run the Windows desktop-update hand-off (windows.ps1) integration tests.
     value: ${{ steps.classify.outputs.desktop_updater }}
+  windows_arm64:
+    description: Run Windows ARM64 OS-specific tests (pm, platform, lockfiles, Windows installers and build deps).
+    value: ${{ steps.classify.outputs.windows_arm64 }}
   rust:
     description: Run `cargo test` for the Tauri bootstrap installer.
     value: ${{ steps.classify.outputs.rust }}
@@ -112,12 +115,13 @@ runs:
           # die with "cannot iterate over: null", which fails every retry
           # and forces the fail-open path (seen on stacked PRs). The full
           # file list (up to the API's 300-file cap) is on page one.
+          # One line per file: the path, then the old path of a rename.
           CHANGED=""
           for i in 1 2 3; do
             if CHANGED="$(gh api \
               --paginate \
               "repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}" \
-              --jq '.files[]?.filename')"; then
+              --jq '.files[]? | [.filename, .previous_filename // empty] | @tsv')"; then
               break
             fi
             if [ "$i" = 3 ]; then

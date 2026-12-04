@@ -16,6 +16,8 @@ import subprocess
 import tempfile
 import uuid
 
+from pm.filesystem import is_junction
+from tools.skills_sync_optional import _is_runtime_cache, _ss
 from utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -35,9 +37,6 @@ def state_dir(home: Path, name: str) -> Path:
 
 
 def read_tree(root: Path) -> dict[str, SkillFile]:
-    from tools.skills_sync_optional import _is_runtime_cache
-    from pm.filesystem import is_junction
-
     if root.is_symlink() or is_junction(root):
         raise ValueError(f"Skill contains a symbolic link: {root}")
     result = {}
@@ -52,8 +51,6 @@ def read_tree(root: Path) -> dict[str, SkillFile]:
 
 def safe_destination(root: Path, dest: Path) -> bool:
     """Do not write through category links, even before the package exists."""
-    from pm.filesystem import is_junction
-
     if root.resolve() not in dest.resolve().parents:
         return False
     return not any(p.is_symlink() or is_junction(p)
@@ -209,17 +206,14 @@ def try_merge(home: Path, name: str, origin: str, source: Path, dest: Path) -> b
 
 
 def _apply_tree(home: Path, tree: dict[str, SkillFile], dest: Path) -> None:
-    from tools.skills_sync import _replace_skill_dir
-
     with tempfile.TemporaryDirectory(prefix="skill-accepted-", dir=home) as temp:
         root = Path(temp) / "merged"
         write_tree(root, tree)
-        _replace_skill_dir(root, dest)
+        _ss()._replace_skill_dir(root, dest)
 
 
 def _save_pending(home, name, origin, dest, base, ours, theirs, merged, conflicts):
-    from tools.skills_sync import _skills_dir, dir_hash
-
+    ss = _ss()
     directory = state_dir(home, name)
     directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="pending-", dir=directory) as temp:
@@ -228,17 +222,16 @@ def _save_pending(home, name, origin, dest, base, ours, theirs, merged, conflict
                             ("upstream", theirs), ("merged", merged)):
             write_tree(root / label, tree)
         atomic_write_text(root / "pending.json", json.dumps({
-            "name": name, "destination": dest.relative_to(_skills_dir()).as_posix(),
+            "name": name, "destination": dest.relative_to(ss._skills_dir()).as_posix(),
             "origin": origin, "local": _encode(ours), "upstream": _encode(theirs),
-            "upstream_hash": dir_hash(root / "upstream"), "conflicts": conflicts,
+            "upstream_hash": ss.dir_hash(root / "upstream"), "conflicts": conflicts,
         }, sort_keys=True) + "\n")
         root.rename(directory / "pending")
 
 
 def resolve_skill(name: str, accept: str) -> bool:
     """Explicitly accept a reviewed pending tree, refusing intervening local edits."""
-    from tools import skills_sync as ss
-
+    ss = _ss()
     if accept not in {"merged", "local", "upstream"}:
         raise ValueError("Choose merged, local or upstream")
     home = ss._hermes_home()
@@ -288,8 +281,7 @@ def archive_pending(home: Path, name: str) -> None:
 
 def refresh_pending(name: str) -> None:
     """Explicitly archive stale review evidence before recomputing from current edits."""
-    from tools import skills_sync as ss
-
+    ss = _ss()
     archive_pending(ss._hermes_home(), name)
     bundled = ss._get_bundled_dir()
     source = dict(ss._discover_bundled_skills(bundled)).get(name)

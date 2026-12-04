@@ -1,4 +1,6 @@
 import type { DesktopRegistryConnection } from '@/global'
+import { hostHas } from '@/lib/host-capabilities'
+import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
 import { normalizeGatewayUrl } from './connections-registry'
 
@@ -23,14 +25,18 @@ export async function reconnectMovedCloudAgent(
 ): Promise<boolean> {
   const connections = desktop.connections
 
-  // Browser-hosted Desktop has no native registry. Do not log it out while
-  // attempting a reconnect whose new ownership cannot be saved.
-  if (!connections) {
+  // Only native Desktop signs in to a Cloud agent (the Webapp's sign-out and
+  // sign-in are its own gateway's). Do not log anything out while attempting a
+  // reconnect whose new ownership cannot be signed in or saved.
+  if (!connections || !hostHas('gatewayManagement')) {
     return false
   }
 
   const { url } = connection
   await desktop.oauthLogoutConnectionConfig(url)
+  // A moved team may now resolve to a different account/agent: never paint the
+  // previous org's cached sidebar rows.
+  clearAllSidebarSnapshots()
 
   if (!isCurrent()) {
     return false

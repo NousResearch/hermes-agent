@@ -277,6 +277,10 @@ export const zhOverrides = {
       disabledMessage: name => `已禁用 ${name} MCP。可随时在「能力 → MCP」中重新启用。`,
       disableFailed: name => `无法禁用 ${name} MCP。`
     },
+    configIssues: {
+      title: 'config.yaml 存在问题',
+      message: (count: number) => `Hermes 在 config.yaml 中发现 ${count} 个问题。修复前这些设置可能会被忽略。`
+    },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs STT 需要 ELEVENLABS_API_KEY。',
       elevenLabsRejectedKey: 'ElevenLabs 拒绝了该 API key (401)。',

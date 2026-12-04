@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 369
+   "undecided": 370
   },
   "rpc": {
    "authority": 121,
@@ -61,6 +61,7 @@
   {"current_path": "hermes_cli.web_routers.cloud:cloud_machines", "decision": "undecided", "handler": "GET /api/cloud/machines", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:get_config", "decision": "undecided", "handler": "GET /api/config", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:get_defaults", "decision": "undecided", "handler": "GET /api/config/defaults", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.config_env:get_config_issues", "decision": "undecided", "handler": "GET /api/config/issues", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.analytics:get_config_raw", "decision": "undecided", "handler": "GET /api/config/raw", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:get_schema", "decision": "undecided", "handler": "GET /api/config/schema", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:list_credential_pool", "decision": "undecided", "handler": "GET /api/credentials/pool", "kind": "http", "ref": ""},

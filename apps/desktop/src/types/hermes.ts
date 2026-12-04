@@ -612,9 +612,7 @@ export interface SessionCreateResponse {
 }
 
 export type ProjectMembershipEdit =
-  | { state: 'assigned'; project_id: string }
-  | { state: 'detached' }
-  | { state: 'auto' }
+  { state: 'assigned'; project_id: string } | { state: 'detached' } | { state: 'auto' }
 
 export interface SessionInfo {
   archived?: boolean

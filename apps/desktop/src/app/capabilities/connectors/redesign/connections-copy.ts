@@ -294,7 +294,8 @@ export const en: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
-    subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
+    subtitle:
+      'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
     title: 'Connections'
   },
   removeAccount: {

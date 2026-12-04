@@ -35,19 +35,23 @@ export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
   const toggleSource = useCallback((value: string | null) => toggleFacet('sources', value), [toggleFacet])
   const toggleCategory = useCallback((value: string | null) => toggleFacet('categories', value), [toggleFacet])
   const toggleTag = useCallback((value: string | null) => toggleFacet('tags', value), [toggleFacet])
+
   const toggleInstalled = useCallback(
     () => update(current => ({ ...current, installedOnly: !current.installedOnly })),
     [update]
   )
+
   const toggleUpdates = useCallback(
     () => update(current => ({ ...current, updatesOnly: !current.updatesOnly })),
     [update]
   )
+
   // Cards and "See all" drill into one category rather than toggling it.
   const chooseCategory = useCallback(
     (value: string) => update(current => ({ ...current, categories: [value], tags: [] })),
     [update]
   )
+
   const clear = useCallback(() => update(() => EMPTY_FACETS), [update])
 
   return {

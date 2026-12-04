@@ -36,6 +36,7 @@ import {
   PortalPanelMoreMenu,
   PortalTabOverflowChip
 } from './portal-tab-overflow'
+
 /** Chat panes AND group/bot chat tabs (HADESK-228) share the conversation header contract:
  *  no tab strip in Simple mode (floating toggle only), unified 48px chat bar in Engineer mode. */
 function isConversationPane(paneId: string): boolean {
@@ -95,6 +96,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   if (sidePanel) {
     const onlyOverview = options.shown.length <= 1 && options.shown[0] === OVERVIEW_PANE_ID
     const overflowCount = Math.max(0, options.shown.length - 3)
+
     return {
       conversationBar: false,
       conversationHeader: null,
@@ -126,6 +128,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     }
 
     const overflowCount = Math.max(0, options.shown.length - 5)
+
     const closeAllExtra = () => {
       for (const id of options.shown) {
         if (id !== 'workspace') {

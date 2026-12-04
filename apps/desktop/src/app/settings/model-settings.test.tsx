@@ -1053,7 +1053,9 @@ describe('ModelSettings stale-aux banner dismissal', () => {
     // First visit: the deliberate cross-provider pin surfaces the banner.
     renderModelSettings()
     expect(await screen.findByText(/still run on/)).toBeTruthy()
-    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').settings.model.staleAuxDismiss }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: resolveTranslations('en').settings.model.staleAuxDismiss })
+    )
 
     await waitFor(() => expect(screen.queryByText(/still run on/)).toBeNull())
 

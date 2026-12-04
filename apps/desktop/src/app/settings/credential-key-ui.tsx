@@ -263,6 +263,7 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
   const editKey = `${group.name}:${group.primary[0]}`
   const primarySet = Boolean(group.primary[1].is_set)
   const busy = rowProps.saving === group.primary[0]
+
   // Every provider card opens its configuration: the row itself used to be
   // inert when the catalog carried no description/docs/advanced metadata, which
   // is common for a provider configured only in a non-default profile. Opening

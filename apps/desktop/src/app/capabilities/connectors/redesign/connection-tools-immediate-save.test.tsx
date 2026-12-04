@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NotificationStack } from '@/components/notifications'
@@ -290,6 +291,25 @@ describe('ConnectionToolsPage immediate saving', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull())
   })
 
+  it('shows and runs the bulk Undo toast under StrictMode', async () => {
+    render(
+      <StrictMode>
+        {elements({}, true)}
+      </StrictMode>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn all off: Issues' }))
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(1))
+
+    const undo = await screen.findByRole('button', { name: 'Undo' })
+
+    fireEvent.click(undo)
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(2))
+    expect(policyCall(1).change.disabled_tools).toEqual(['old_tool'])
+  })
+
   it('retires the earlier Undo offer when a newer edit starts', async () => {
     renderTools({}, true)
 
@@ -366,27 +386,14 @@ describe('ConnectionToolsPage immediate saving', () => {
     expect(await screen.findByText('3 tools turned on.')).toBeTruthy()
   })
 
-  it('keeps the bulk result when Undo fails, then retries the undo from Try again', async () => {
-    const view = renderTools({}, true)
+  it('keeps the bulk result when a back-to-back Undo fails, then retries the undo', async () => {
+    renderTools({}, true)
 
     fireEvent.click(screen.getByRole('button', { name: 'Turn all off: Issues' }))
 
     await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(1))
-    await screen.findByRole('button', { name: 'Undo' })
 
-    view.rerender(
-      elements(
-        {
-          hosted: hostedView({
-            disabled: ['old_tool', 'list_issues', 'create_issue', 'delete_issue'],
-            revision: 'rev-2'
-          })
-        },
-        true
-      )
-    )
-
-    const undo = screen.getByRole('button', { name: 'Undo' })
+    const undo = await screen.findByRole('button', { name: 'Undo' })
     const list = screen.getByRole('switch', { name: 'Turn list_issues on' })
 
     setConnectorPolicy.mockRejectedValueOnce(new Error('undo failed'))

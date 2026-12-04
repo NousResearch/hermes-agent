@@ -65,6 +65,8 @@ export function useConnectionToolsEditor({
   const [pending, setPending] = useState(false)
   const [notice, setNotice] = useState<ConnectionToolsNotice | null>(null)
 
+  // A refetch that lands while a write is pending, remembered until the write settles.
+  const pendingSyncRef = useRef(false)
   const pendingRef = useRef(false)
   // The latest authoritative list, readable after an await even when the prop has just changed.
   const savedDisabledRef = useRef<readonly string[]>(savedDisabled)
@@ -97,9 +99,14 @@ export function useConnectionToolsEditor({
   }
 
   const adoptSaved = (saved: string[]) => {
+    pendingSyncRef.current = false
     acceptedRef.current = saved
     setLocal(saved)
     setBaseline(saved)
+  }
+
+  const notePendingSync = () => {
+    pendingSyncRef.current = true
   }
 
   const unmount = () => {
@@ -107,7 +114,14 @@ export function useConnectionToolsEditor({
     invalidateUndo()
   }
 
-  useEffect(() => unmount, [])
+  const lifecycle = () => {
+    // StrictMode runs setup -> cleanup -> setup; the second setup must re-arm unmount guards.
+    mountedRef.current = true
+
+    return unmount
+  }
+
+  useEffect(lifecycle, [])
 
   const savedKey = [...savedDisabled].sort().join('\u0000')
 
@@ -115,6 +129,8 @@ export function useConnectionToolsEditor({
     // A refetch can land while a later write is in flight (the previous write's invalidation), and
     // its older list must not paint over the optimistic one. The write reconciles when it settles.
     if (pendingRef.current) {
+      notePendingSync()
+
       return
     }
 
@@ -150,15 +166,16 @@ export function useConnectionToolsEditor({
     setPending(false)
 
     if (result === 'saved') {
+      pendingSyncRef.current = false
       acceptedRef.current = attempted
       setBaseline(attempted)
 
       return result
     }
 
-    // The write did not land: adopt whatever the backend last confirmed, even if a refetch landed
-    // while this write was pending and matched a key this effect had already seen.
-    adoptSaved([...savedDisabledRef.current])
+    // A failed write restores the last confirmed set unless a real refetch landed while it was
+    // pending. Without that refetch, the stale prop is older than our previous successful write.
+    adoptSaved(pendingSyncRef.current ? [...savedDisabledRef.current] : [...acceptedRef.current])
 
     if (result === 'conflict') {
       handlers.current.onConflict()

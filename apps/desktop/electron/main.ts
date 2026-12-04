@@ -5665,10 +5665,9 @@ async function watchPreviewFile(owner, rawUrl) {
   const watchDir = path.dirname(filePath)
   const targetName = path.basename(filePath)
   const id = crypto.randomBytes(12).toString('base64url')
+  const initialSnapshot = process.platform === 'darwin' ? await fileWatchSnapshot(filePath).catch(() => null) : undefined
+  if (!owner || owner.isDestroyed()) { return { id, path: filePath } }
   let timer: ReturnType<typeof setTimeout> | null = null
-
-  // Proactive teardown: the watch must not outlive the window that asked for
-  // it by whole quit-cycles waiting on a change event that never comes.
   const offOwnerDestroyed = onPreviewWatchOwnerDestroyed(owner, () => stopPreviewFileWatch(id))
 
   const emit = () => {
@@ -5702,7 +5701,7 @@ async function watchPreviewFile(owner, rawUrl) {
       }, PREVIEW_WATCH_DEBOUNCE_MS)
     },
     snapshot: () => fileWatchSnapshot(filePath),
-    initialSnapshot: process.platform === 'darwin' ? await fileWatchSnapshot(filePath).catch(() => null) : undefined,
+    initialSnapshot,
     pollMs: process.platform === 'darwin' ? 500 : undefined,
     onPollChange: emit,
     onTrip: ({ events, windowMs }) =>
@@ -5767,10 +5766,9 @@ async function watchDirectory(owner, rawDir) {
   }
 
   const id = crypto.randomBytes(12).toString('base64url')
+  const initialSnapshot = process.platform === 'darwin' ? await dirWatchSnapshot(watchDir).catch(() => null) : undefined
+  if (!owner || owner.isDestroyed()) { return { id, path: watchDir } }
   let timer: ReturnType<typeof setTimeout> | null = null
-
-  // Same proactive teardown as a file watch: a closed window's directory
-  // watch must not keep polling the disk-plugin door until quit.
   const offOwnerDestroyed = onPreviewWatchOwnerDestroyed(owner, () => stopPreviewFileWatch(id))
 
   const emit = () => {
@@ -5794,7 +5792,7 @@ async function watchDirectory(owner, rawDir) {
       }, PREVIEW_WATCH_DEBOUNCE_MS)
     },
     snapshot: () => dirWatchSnapshot(watchDir),
-    initialSnapshot: process.platform === 'darwin' ? await dirWatchSnapshot(watchDir).catch(() => null) : undefined,
+    initialSnapshot,
     pollMs: process.platform === 'darwin' ? 2000 : undefined,
     onPollChange: emit,
     onTrip: ({ events, windowMs }) =>

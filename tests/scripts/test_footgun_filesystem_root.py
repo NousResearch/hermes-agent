@@ -7,7 +7,6 @@ filesystem. The run is refused up front with an error naming the cause and a
 distinct exit status, instead of appearing to hang.
 """
 import importlib.util
-import os
 import shutil
 import subprocess
 import sys
@@ -37,7 +36,7 @@ def run_cli(*args: str, timeout: int = 60) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts/check-windows-footguns.py"), *args],
         capture_output=True, text=True, encoding="utf-8", cwd=str(REPO_ROOT),
-        timeout=timeout,
+        timeout=timeout, check=False,
     )
 
 
@@ -71,7 +70,7 @@ def test_drive_relative_path_is_not_a_root(linter):
     assert linter.is_filesystem_root(Path("C:foo")) is False
 
 
-@pytest.mark.skipif(os.name != "nt", reason="drive anchors only exist on Windows")
+@pytest.mark.platforms("windows")
 def test_windows_drive_anchor_is_a_root(linter):
     assert linter.is_filesystem_root(Path("C:\\")) is True
     assert linter.is_filesystem_root(Path("C:\\Users")) is False

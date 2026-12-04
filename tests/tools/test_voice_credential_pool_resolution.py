@@ -170,12 +170,56 @@ class TestMultiplexScope:
         finally:
             ss.reset_secret_scope(token)
 
+    def test_profile_reads_its_own_pool_but_never_the_root_fallback(self, tmp_path, monkeypatch):
+        """#156913: a pool-only OpenAI key stays usable for the profile that owns it once the
+        process multiplexes; a profile with no rows of its own still gets nothing."""
+        import json
+
+        from agent import secret_scope as ss
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        from tools.tool_backend_helpers import resolve_openai_audio_api_key
+
+        root, other = tmp_path / "hermes", tmp_path / "hermes" / "profiles" / "b"
+        other.mkdir(parents=True)
+        row = {"id": "aa1111", "label": "k", "auth_type": "api_key", "priority": 0,
+               "source": "manual", "access_token": "sk-root-pool"}
+        legacy = {**row, "id": "bb2222", "access_token": "sk-root-legacy"}
+        (root / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {
+            "openai-api": [row], "custom:groq": [legacy]}}))
+        (other / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {}}))
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        ss.set_multiplex_active(True)
+        resolved = {}
+        for name, home in (("root", root), ("other", other)):
+            home_token = set_hermes_home_override(str(home))
+            token = ss.set_secret_scope({}, profile_home=str(home))
+            try:
+                resolved[name] = resolve_openai_audio_api_key()
+            finally:
+                ss.reset_secret_scope(token)
+                reset_hermes_home_override(home_token)
+        assert resolved == {"root": "sk-root-pool", "other": ""}
+        # No bound scope: no owning profile, so not even the launch profile's own pool answers.
+        assert resolve_provider_secret("GROQ_API_KEY", "groq") == ""
+        # The row actually selected must be one of the profile's own (a row removed between the
+        # ownership read and the pool load must not hand over a fallback row).
+        foreign = SimpleNamespace(has_credentials=lambda: True,
+                                  peek=lambda: SimpleNamespace(id="root99", runtime_api_key="sk-x", access_token="sk-x"))
+        home_token = set_hermes_home_override(str(root))
+        token = ss.set_secret_scope({}, profile_home=str(root))
+        try:
+            with patch("agent.credential_pool.load_pool", return_value=foreign):
+                assert resolve_openai_audio_api_key() == ""
+        finally:
+            ss.reset_secret_scope(token)
+            reset_hermes_home_override(home_token)
+
 
 class TestToolWiring:
     """The tools' module-level helpers delegate to the shared resolver."""
 
     def test_transcription_tools_delegates(self):
-        from tools import transcription_tools as tt
+        from speech.transcription import transcriber as tt
 
         def fake_load_pool(pid):
             return _fake_pool("stt-pool-key" if pid == "groq" else "")

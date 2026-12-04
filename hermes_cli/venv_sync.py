@@ -1,6 +1,6 @@
 """Pre-venv entry point for PM's dependency transaction.
 
-Stdlib-only at import: installers call this before dependencies exist.
+Stdlib-only at import: launch (``hermes_bootstrap``) imports it before dependencies exist.
 All checkout roots use PM's selected generation and facts; sealed payloads
 remain build-owned. ``--check`` is passive and never provisions tools.
 """
@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 
 from hermes_cli.steward import UPDATE_MECHANISMS
@@ -119,7 +120,10 @@ def sync(project_root: Path | None = None, *, check: bool = False) -> dict:
             return {"state": "would-sync", "ok": True}
         publish_stage("Updating Python dependencies")
         refuse_foreign_owned_venv(root)
-        pm.sync_venv(explicit=True, project_root=root, evict_incompatible_plugins=True)
+        from pm.extras import first_generation_selection
+
+        pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
+                     evict_incompatible_plugins=True)
         collect_superseded_generations(root)
         publish_launchers(root)
         return {"state": "synced", "ok": True}
@@ -197,26 +201,110 @@ def _completion_attempts_path(project_root: Path) -> Path:
     return completion_pending_path(project_root).with_name("source-completion-attempts")
 
 
-def _record_completion_attempt(root: Path, *, failed: bool) -> None:
+#: What a launch-time dependency sync consumes. A failed sync is recorded against
+#: these inputs (#139952): relaunching over the same inputs repeats the same doomed
+#: repair and backs off, while a corrected source update is a fresh repair.
+_SYNC_INPUTS = ("pyproject.toml", "setup.py", "uv.lock", "pm/lock.json")
+
+
+def _sync_inputs_digest(root: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    for name in _SYNC_INPUTS:
+        try:
+            digest.update((root / name).read_bytes())
+        except OSError:
+            digest.update(b"-")
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _read_completion_attempts(record: Path) -> tuple[int, str | None]:
+    """``(attempts, inputs digest or None)``; raises OSError/ValueError when unreadable."""
+    lines = record.read_text(encoding="utf-8-sig").split()
+    return int(lines[0]) if lines else 0, lines[1] if len(lines) > 1 else None
+
+
+def _record_completion_attempt(root: Path, *, failed: bool, inputs: str | None = None) -> None:
     """Track consecutive completion-tail failures beside the pending marker.
 
     The pending marker itself is armed *before* the tail runs (a crash between
     the dependency commit and the tail must leave the obligation), so the
     marker alone cannot distinguish "never tried" from "tried and failed N
     times". The attempts record can: success clears both, failure bumps it.
+    *inputs* (a failed dependency sync's input digest) restarts the count when
+    the failures before it were for other inputs. A tail attempt (no *inputs*)
+    is charged against the tree it runs on, so failed syncs of other inputs --
+    which ``completion_retry_state`` already ignores -- never carry into it.
     """
     record = _completion_attempts_path(root)
     if not failed:
         record.unlink(missing_ok=True)
         return
     try:
-        attempts = int(record.read_text(encoding="utf-8-sig").strip() or "0") + 1
+        attempts, recorded = _read_completion_attempts(record)
     except (OSError, ValueError):
-        attempts = 1
+        attempts, recorded = 0, None
+    if recorded is not None and recorded != (inputs or _sync_inputs_digest(root)):
+        attempts = 0
     try:
-        record.write_text(f"{attempts}\n", encoding="utf-8")
+        record.write_text(f"{attempts + 1}\n" + (f"{inputs}\n" if inputs else ""), encoding="utf-8")
     except OSError:
         pass  # a read-only install state degrades to unbounded retries, never blocks boot
+
+
+def _charge_completion_attempt(root: Path) -> tuple[bytes, int, int] | None:
+    """Charge the tail attempt BEFORE its child starts (#127284); returns the record it replaced.
+
+    A tail that dies with the launch that started it -- the Desktop stopping its backend at a
+    deadline, the kill-on-close job taking the child down with it, a power loss -- never returns
+    to be counted, so a charge taken only on a non-zero exit left every later launch at attempt
+    0 and the backoff and cap above never engaged. Only success (``clear_completion``) or the
+    user's own interrupt (``_refund_completion_attempt``) takes the charge back; re-arming the
+    pending marker on the stale-dependency path writes the marker alone and never touches it.
+    """
+    record = _completion_attempts_path(root)
+    try:
+        before = record.stat()
+        # Bytes, not text: a damaged record must not stop the owed tail from starting.
+        previous = (record.read_bytes(), before.st_atime_ns, before.st_mtime_ns)
+    except OSError:
+        previous = None
+    _record_completion_attempt(root, failed=True)
+    return previous
+
+
+def _refund_completion_attempt(root: Path, previous: tuple[bytes, int, int] | None) -> None:
+    """A tail the user interrupted (Ctrl+C) did not fail: restore the record its charge replaced,
+    age included, so the failures before it keep their backoff window."""
+    record = _completion_attempts_path(root)
+    try:
+        if previous is None:
+            record.unlink(missing_ok=True)
+            return
+        data, atime_ns, mtime_ns = previous
+        record.write_bytes(data)
+        os.utime(record, ns=(atime_ns, mtime_ns))
+    except OSError:
+        pass  # bookkeeping never blocks a launch; the charge stands
+
+
+def record_failed_sync(project_root: Path) -> None:
+    """A dependency sync of the tree's current inputs failed: count it against those inputs."""
+    root = Path(project_root)
+    _record_completion_attempt(root, failed=True, inputs=_sync_inputs_digest(root))
+
+
+def dependency_sync_failed(project_root: Path) -> bool:
+    """A sync of the tree's current dependency inputs is on record as failed (the attempts record
+    carries their digest until a completion clears or a tail charge replaces it)."""
+    root = Path(project_root)
+    try:
+        attempts, inputs = _read_completion_attempts(_completion_attempts_path(root))
+    except (OSError, ValueError):
+        return False
+    return attempts > 0 and inputs == _sync_inputs_digest(root)
 
 
 def completion_retry_state(project_root: Path, *, now=None) -> tuple[bool, int, int]:
@@ -230,10 +318,11 @@ def completion_retry_state(project_root: Path, *, now=None) -> tuple[bool, int, 
 
     record = _completion_attempts_path(project_root)
     try:
-        attempts = int(record.read_text(encoding="utf-8-sig").strip() or "0")
+        attempts, inputs = _read_completion_attempts(record)
     except (OSError, ValueError):
         return True, 0, 0
-    if attempts <= 0:
+    if attempts <= 0 or (inputs is not None and inputs != _sync_inputs_digest(project_root)):
+        # Failed syncs of other inputs say nothing about this tree's repair.
         return True, 0, 0
     if attempts >= COMPLETION_RETRY_MAX_ATTEMPTS:
         return False, attempts, 0
@@ -340,6 +429,58 @@ def _tree_matches_completed_stamp(root: Path) -> bool:
     return info.commit == commit and not info.dirty
 
 
+# `hermes update` flags that report and exit without changing anything (subcommands/update.py).
+_REPORT_ONLY_UPDATE_FLAGS = frozenset({"--check", "--plan", "--list-venv-holders"})
+
+
+def _may_retry_completion(root: Path, command: list[str], *, current: bool) -> bool:
+    """Whether this launch runs the owed repair now; a suppressed one says why when it matters."""
+    import sys
+
+    if not current and command[:1] == ["update"] and not _REPORT_ONLY_UPDATE_FLAGS & set(command):
+        # `hermes update` is the remedy every backed-off launch names: it always tries the repair.
+        # Its report-only forms change nothing, so they stay inside the backoff like any launch.
+        return True
+    may_retry, attempts, backoff = completion_retry_state(root)
+    if not may_retry and attempts >= COMPLETION_RETRY_MAX_ATTEMPTS:
+        # The tail has failed often enough that every relaunch re-running it
+        # does more harm than good (#122206: "every launch burns ~4 minutes").
+        # Leave the marker for an explicit `hermes update`; say so once.
+        print(
+            f"hermes: a source update could not be finished automatically "
+            f"({attempts} attempts); run `hermes update` from a shell to finish it",
+            file=sys.stderr, flush=True,
+        )
+    elif not may_retry and not current:
+        # Inside the backoff window a finished-dependencies tail waits silently (the record's age
+        # tracks the wait); stale dependencies are worth one line in front of the user.
+        print(
+            f"hermes: running with the previous dependencies after {attempts} failed syncs; "
+            f"next automatic retry in {max(1, backoff // 60)} min, or run `hermes update` to finish it",
+            file=sys.stderr, flush=True,
+        )
+    return may_retry
+
+
+def _relaunch_target(root: Path, python: Path, *, same: bool) -> Path | None:
+    """*python*, unless this process is a relaunch into that same interpreter and is still stale.
+
+    A relaunched child that is still stale would find the same install state in the next child
+    too: exec'ing would loop forever (#122513), so it boots as it is. The marker can outlive the
+    relaunch that set it (a restore re-execs ``sys.orig_argv``), so a marked child whose sync DID
+    make the install current relaunches once more: that next child boots current, never here.
+    """
+    import sys
+
+    import pm
+
+    if same and getattr(sys, "_hermes_relaunched", False) and not pm.venv_is_current(project_root=root):
+        print("hermes: relaunching did not leave this install current; running with the "
+              "dependencies it has — run `hermes update` to finish it", file=sys.stderr, flush=True)
+        return None
+    return python
+
+
 def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     """Finish a self-managed source update before importing app dependencies.
 
@@ -375,6 +516,10 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
             or not (root / ".git").exists()
             or not (root / "pyproject.toml").is_file()):
         return None
+    from pm.environments import named_install_state_dir
+
+    if named_install_state_dir() is not None:
+        return None  # It keeps the interpreter its launcher chose; the install's update is not its to finish.
     stamp = read_install_stamp(root)
     if not stamp:
         from hermes_cli.post_update import step_adopt_blessed_checkout
@@ -396,20 +541,12 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
         return _prepare_borrowed_launch(root, owner, current=current)
     pending = completion_pending_path(root)
     owed_to_cli = current and pending.is_file() and _supervised_child()
-    _may_retry, _attempts, _backoff = completion_retry_state(root)
-    if not _may_retry and _attempts >= COMPLETION_RETRY_MAX_ATTEMPTS:
-        # The tail has failed often enough that every relaunch re-running it
-        # does more harm than good (#122206: "every launch burns ~4 minutes").
-        # Leave the marker for an explicit `hermes update`; say so once.
-        print(
-            f"hermes: a source update could not be finished automatically "
-            f"({_attempts} attempts); run `hermes update` from a shell to finish it",
-            file=sys.stderr, flush=True,
-        )
-    elif not _may_retry:
-        # Backoff window not yet elapsed: skip this launch's retry without
-        # noise (the record's age tracks the wait), leaving the marker armed.
-        pass
+    if not _may_retry_completion(root, command, current=current):
+        if not current:
+            # No repair ran, so this install is exactly as stale as it was: a relaunch would land
+            # back here with the same answer and exec again, forever. Boot on the previous
+            # dependency generation, as a launch whose sync failed does.
+            return None
     elif not owed_to_cli and (not current or pending.is_file()):
         # The marker alone first (a process the live update spawned runs under its claim and
         # inherits no checkout lock); install_root still names the checkout whose held lock
@@ -423,6 +560,10 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
             if not lock.acquired and read_live_update(install_root=root) is not None:
                 if current:
                     return None
+                if dependency_sync_failed(root):
+                    # A sync of these inputs is on record as failed: a gateway the update resumes
+                    # now would repeat it before serving, inside the resume's readiness window (#145470).
+                    raise RuntimeError("a dependency sync for these inputs already failed")
                 # A process the update spawns before its dependencies are current (a restarted
                 # gateway) would boot on a tree built for another interpreter. Sync — never the
                 # tail, which is the updater's — then relaunch below into a current install.
@@ -450,7 +591,7 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     same = os.path.normcase(os.path.abspath(python)) == os.path.normcase(os.path.abspath(sys.executable))
     if not current or not same:
         publish_launchers(root)
-        return python
+        return _relaunch_target(root, python, same=same)
     if owed_to_cli:
         # Left owed, not dropped: say so (once, in the process that boots) where an
         # operator of the unit will read it.
@@ -510,7 +651,16 @@ def _finish_source_update(root: Path, *, current: bool, pending: Path) -> None:
         completed = _tree_matches_completed_stamp(root)
         # ponytail: commit-only match; a product dir deleted by hand is rebuilt on demand
         # by its own entry point (the TUI/web freshness gates), not here.
-        _sync_source_dependencies(root, arm=not completed)
+        try:
+            _sync_source_dependencies(root, arm=not completed)
+        except Exception:
+            # The pending marker is armed before this sync. A sync failure is
+            # therefore an automatic completion failure too: without recording
+            # it, every Desktop relaunch bypasses the retry backoff and starts
+            # the same expensive repair again.
+            if not completed:
+                record_failed_sync(root)
+            raise
         if completed:
             clear_completion(root)
             return
@@ -540,6 +690,7 @@ def _finish_source_update(root: Path, *, current: bool, pending: Path) -> None:
     # fd; Windows: created suspended and bound to the lock owner's kill-on-close job), so a
     # contender never sees the checkout free while it builds. A child the job refuses never runs:
     # the tail stays owed.
+    charged_over = _charge_completion_attempt(root)
     try:
         code = run(
             [sys.executable, "-I", "-B", "-u",
@@ -551,8 +702,17 @@ def _finish_source_update(root: Path, *, current: bool, pending: Path) -> None:
     except CustodyRefused as exc:
         print(f"hermes: {exc.reason}", file=sys.stderr, flush=True)
         code = 1
+    except KeyboardInterrupt:
+        _refund_completion_attempt(root, charged_over)
+        raise
+    except OSError:
+        # A child that could not be spawned did not spend a completion attempt.
+        _refund_completion_attempt(root, charged_over)
+        raise
     if code != 0:
-        _record_completion_attempt(root, failed=True)
+        # Already charged; the backoff window runs from this failure, not from the start.
+        with suppress(OSError):
+            os.utime(_completion_attempts_path(root))
         raise RuntimeError(
             "source update completion failed; run `hermes update` to finish it"
         )
@@ -568,8 +728,7 @@ def _sync_source_dependencies(root: Path, *, arm: bool, borrowed_from: Path | No
     import sys
     import pm
     from pm.client import ensure_tools_for_sync
-    from pm.environments import runtime_facts_path
-    from pm.extras import legacy_selection
+    from pm.extras import first_generation_selection
 
     if borrowed_from is not None:
         print(f"hermes: preparing dependencies for this data root (the checkout's updates belong to "
@@ -583,7 +742,7 @@ def _sync_source_dependencies(root: Path, *, arm: bool, borrowed_from: Path | No
         arm_completion(root)
     # Main-era installs have no PM ledger; carry what their venv held.
     # Established PM installs retain their recorded extras and plugin union instead.
-    extras = legacy_selection(root) if not runtime_facts_path(root).is_file() else None
+    extras = first_generation_selection(root)
     # Same order as `hermes update`: an interrupted update or a hand-run
     # `git pull` leaves this tree's lockfile ahead of the installed tools.
     ensure_tools_for_sync()
@@ -617,7 +776,14 @@ def relaunch_command(
         if option in ("-W", "-X") and index < len(original):
             options.append(original[index])
             index += 1
-    prefix = f"import sys, runpy; sys.path.insert(0, {str(root)!r}); sys.argv = {argv!r}; "
+    # _hermes_relaunched marks the child this starts (not processes it spawns) for _relaunch_target;
+    # a restore re-execs sys.orig_argv and keeps it, which is why that guard re-checks currency.
+    prefix = (f"import sys, runpy; sys.path.insert(0, {str(root)!r}); sys.argv = {argv!r}; "
+              "sys._hermes_relaunched = True; ")
+    if argv[0] == "-m" and original[index:index + 1] == ["-m"]:
+        # Python is still locating the module (a package's __init__ imported the bootstrap):
+        # argv[0] is "-m" and __main__ has no spec yet, so the module name is on the command line.
+        module = original[index + 1]
     if argv[0] == "-c":
         body = f"exec({original[index + 1]!r})"
     elif module and module != "__main__":

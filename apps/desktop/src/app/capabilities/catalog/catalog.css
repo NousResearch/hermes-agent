@@ -1,0 +1,111 @@
+/* Registered so the gradient can glide instead of jump. Written per card by
+   `trackCatalogPointer`: x/y is the pointer clamped to the card, near is 0–1. */
+@property --catalog-x {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+@property --catalog-y {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+@property --catalog-near {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
+/* Each card carries one accent (`--catalog-accent`, set by class). Its gradient
+   keeps one shape and strength and only its center drifts toward the pointer,
+   onto it when on the card. Light surfaces show tint far more than dark ones,
+   so light gets a softer wash from the bottom-left; `:root.dark` restores
+   the stronger top-left glow. */
+[data-catalog-card] {
+  /* How far the gradient leans from its rest point toward the pointer: all the
+     way on the card itself, falling off fast with distance to the box. */
+  --catalog-follow: calc(var(--catalog-near) * var(--catalog-near));
+  --catalog-rest-x: 0%;
+  --catalog-rest-y: 100%;
+  --catalog-tint: 6%;
+  border-color: transparent;
+  background:
+    radial-gradient(
+      140% 100% at calc(var(--catalog-rest-x) + (var(--catalog-x) - var(--catalog-rest-x)) * var(--catalog-follow))
+        calc(var(--catalog-rest-y) + (var(--catalog-y) - var(--catalog-rest-y)) * var(--catalog-follow)),
+      color-mix(in srgb, var(--catalog-accent) var(--catalog-tint), transparent),
+      transparent 70%
+    )
+    var(--ui-chat-bubble-background);
+  contain: layout style paint;
+  transition: border-color 0.1s ease, box-shadow 0.1s ease;
+}
+
+[data-catalog-card]:is(:hover, :focus-within) {
+  transition: none;
+}
+:root.dark [data-catalog-card] {
+  --catalog-rest-x: 0%;
+  --catalog-rest-y: 0%;
+  --catalog-tint: 11%;
+}
+
+[data-catalog-card]:is(:hover, :focus-within) {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Only allocate the masked conic-gradient border layer on hovered/focused cards: keeping an
+   always-present mask-composite pseudo-element on every card forces dozens of masked layers and
+   jank while scrolling the Hermes Market discovery page. */
+[data-catalog-card]:is(:hover, :focus-within)::after {
+  background: conic-gradient(from var(--catalog-arc), transparent 0deg, var(--color-primary) 60deg, transparent 130deg);
+  border-radius: inherit;
+  content: '';
+  inset: 0;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 1;
+  padding: 1.5px;
+  pointer-events: none;
+  position: absolute;
+}
+@property --catalog-arc { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+
+/* Uniform alternative to Masonry: same column tracks, cards in a row share one
+   height. Rows start at a complete text card (4-line description, two chip
+   rows, dates ≈ 250px) and grow for a card with a hero image, so image and
+   description always show in full. */
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  grid-auto-rows: minmax(16rem, auto);
+  gap: calc(var(--spacing) * 3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-catalog-card] {
+    transition: none;
+  }
+}
+
+/* The redesign has no pointer aura: its cards are flat collection surfaces with one hairline, and
+   hover only steps the edge (library-card's rule). Classic keeps the gradient and the sweep. */
+:root[data-shell='portal'] [data-catalog-card] {
+  border-color: var(--portal-stroke-hairline);
+  background: var(--portal-surface-card);
+  transition: none;
+}
+/* Editorial artwork keeps its brand wash, on the redesign's card surface instead of Classic's. */
+:root[data-shell='portal'] [data-catalog-card][data-catalog-editorial-art] {
+  background: color-mix(in srgb, var(--color-primary) 28%, var(--portal-surface-card));
+}
+:root[data-shell='portal'] [data-catalog-card]:is(:hover, :focus-within) {
+  border-color: var(--portal-stroke-control);
+  box-shadow: none;
+}
+:root[data-shell='portal'] [data-catalog-card]::after {
+  content: none;
+}

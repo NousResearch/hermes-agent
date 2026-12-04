@@ -16,6 +16,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { registry } from '@/contrib/registry'
+import { modelDisplayParts } from '@/lib/model-status-label'
 import { queryClient } from '@/lib/query-client'
 import { $favoriteModels, favoriteModelKey, toggleFavoriteModel } from '@/store/favorite-models'
 import { $localModelsEnabled } from '@/store/local-models-flag'
@@ -148,6 +149,102 @@ describe('the current row effort', () => {
   })
 })
 
+describe('usage-window plan rows', () => {
+  it('says a spent all-model allowance once, never as a note on every row', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          authenticated: true,
+          models: ['example/model-b', 'example/model-free:free'],
+          name: 'Nous',
+          plan_usage: {
+            gauges: [{ label: 'day', left_fraction: 0, scope: 'all', style: 'red' }],
+            kind: 'usage_window'
+          },
+          slug: 'nous',
+          usage_free_models: ['example/model-free:free'],
+          usage_multipliers: { 'example/model-b': 3 }
+        }
+      ]
+    })
+    renderMenu({ model: 'example/model-free:free', provider: 'nous' })
+
+    await screen.findByText('Free')
+    // The gateway's multiplier in the old tag slot; no basis sent, so no basis line. A spent all-model
+    // allowance shows once under the provider, not on each row.
+    expect(screen.getByText('3×')).toBeTruthy()
+    expect(screen.queryByText(/1× =/)).toBeNull()
+    expect(screen.getByText('Daily limit reached', { exact: false })).toBeTruthy()
+    expect(screen.queryByText('used up')).toBeNull()
+  })
+
+  it('shows the basis line once and words a top-tier limit once, never per row', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          authenticated: true,
+          models: ['example/model-b', 'example/model-a', 'example/model-free:free'],
+          name: 'Nous',
+          plan_usage: {
+            credits_pay: true,
+            gauges: [
+              { label: 'day', left_fraction: 0.5, scope: 'all', style: 'green' },
+              { label: 'top_tier', left_fraction: 0, scope: 'top_tier', style: 'red' }
+            ],
+            kind: 'usage_window'
+          },
+          slug: 'nous',
+          usage_basis: 'example/model-a',
+          usage_basis_name: 'Model A',
+          usage_free_models: ['example/model-free:free'],
+          usage_multipliers: { 'example/model-a': 1, 'example/model-b': 0.5 },
+          // Tier words: ignored.
+          usage_levels: { 'example/model-b': 'top_tier' }
+        }
+      ]
+    })
+    renderMenu({ model: 'example/model-free:free', provider: 'nous' })
+
+    await screen.findByText('0.5×')
+    expect(screen.getByText('1×')).toBeTruthy()
+    expect(screen.getAllByText('1× = Model A price')).toHaveLength(1)
+    expect(screen.queryByText('Large')).toBeNull()
+    expect(screen.queryByText('uses credits')).toBeNull()
+    expect(screen.getByText('· Large models now use your credits (pay as you go)', { exact: false })).toBeTruthy()
+  })
+})
+
+describe('usage-window plan sections', () => {
+  it('a pinned current model the catalog omits goes under Other models, never under Recommended', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          authenticated: true,
+          models: ['example/model-a', 'example/model-b'],
+          name: 'Nous',
+          plan_usage: {
+            featured_model_ids: ['example/model-a'],
+            gauges: [{ label: 'day', left_fraction: 0.5, scope: 'all', style: 'green' }],
+            kind: 'usage_window'
+          },
+          slug: 'nous'
+        }
+      ]
+    })
+    renderMenu({ model: 'custom/model-x', provider: 'nous' })
+
+    const recommended = await screen.findByText('Recommended')
+    const other = screen.getByText('Other models')
+    const pick = screen.getByText(/model[- ]a/i)
+    const pinned = screen.getByText(/model[- ]x/i)
+    const follows = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+
+    expect(follows(recommended, pick)).toBe(true)
+    expect(follows(pick, other)).toBe(true)
+    expect(follows(other, pinned)).toBe(true)
+  })
+})
+
 describe('the reasoning-effort badge (#51833)', () => {
   it('renders the effort as its own Badge chip beside the name, never inside it', async () => {
     renderMenu({ effort: 'high', model: 'gemini-2.5-flash', provider: 'google' })
@@ -161,7 +258,7 @@ describe('the reasoning-effort badge (#51833)', () => {
     // …as a SIBLING of the truncating model-name span, so it can never read as
     // part of a differently-named model. The `-flash` variant tag is its own
     // chip between them (#118083); the name itself stays free of both.
-    const nameSpan = badge.parentElement?.querySelector('.truncate')
+    const nameSpan = badge.closest('[role="menuitem"]')?.querySelector('.truncate')
 
     expect(nameSpan?.className).toContain('truncate')
     expect(nameSpan?.contains(badge)).toBe(false)
@@ -193,9 +290,56 @@ describe('the reasoning-effort badge (#51833)', () => {
   })
 })
 
+describe('the Daybreak switch', () => {
+  const codexCatalog = {
+    providers: [
+      {
+        name: 'OpenAI Codex',
+        slug: 'openai-codex',
+        models: ['gpt-6-sol', 'gpt-6.1-sol'],
+        capabilities: {
+          'gpt-6-sol': { fast: true, reasoning: false, daybreak: true },
+          'gpt-6.1-sol': { fast: true, reasoning: false }
+        }
+      }
+    ]
+  }
+
+  const rowTexts = async () => {
+    await waitFor(() =>
+      expect(screen.queryAllByRole('menuitem').some(row => row.textContent?.includes('6.1'))).toBe(true)
+    )
+
+    return screen
+      .queryAllByRole('menuitem')
+      .map(row => row.textContent ?? '')
+      .filter(text => /gpt-6/i.test(text))
+  }
+
+  it('labels only the models the account catalog lists while the profile switch is on', async () => {
+    getGlobalModelOptions.mockResolvedValue(codexCatalog)
+    renderMenu({}, { daybreak: { on: true, set: vi.fn() } })
+
+    const rows = await rowTexts()
+
+    expect(rows.filter(text => text.includes('Daybreak'))).toHaveLength(1)
+    expect(rows.find(text => text.includes('Daybreak'))).toMatch(/gpt-6-sol/i)
+  })
+
+  it('never labels a row while the switch is off or on a surface without it', async () => {
+    getGlobalModelOptions.mockResolvedValue(codexCatalog)
+    renderMenu({}, { daybreak: { on: false, set: vi.fn() } })
+    expect((await rowTexts()).some(text => text.includes('Daybreak'))).toBe(false)
+    cleanup()
+
+    renderMenu()
+    expect((await rowTexts()).some(text => text.includes('Daybreak'))).toBe(false)
+  })
+})
+
 // A minimal controller — these tests are about the CATALOG's own behaviour
 // (what it lists, what it offers), not about what any host does with a pick.
-function renderMenu(current: Partial<ModelMenuController['current']> = {}) {
+function renderMenu(current: Partial<ModelMenuController['current']> = {}, host: Partial<ModelMenuController> = {}) {
   const select = vi.fn()
 
   const controller: ModelMenuController = {
@@ -203,7 +347,8 @@ function renderMenu(current: Partial<ModelMenuController['current']> = {}) {
     current: { effort: '', fast: false, model: '', provider: '', ...current },
     presetFor: () => ({}),
     select,
-    setOptions: vi.fn()
+    setOptions: vi.fn(),
+    ...host
   }
 
   const client: QueryClient = queryClient
@@ -398,6 +543,19 @@ describe('the catalog owns favorite models', () => {
 })
 
 describe('the current model the catalog omits (#57534)', () => {
+  it.each([false, true])('shows the current Codex model in the menu only when listed (%s)', async listed => {
+    const model = 'gpt-6.2-sol'
+
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [{ models: listed ? ['gpt-6-sol', model] : ['gpt-6-sol'], name: 'OpenAI Codex', slug: 'openai-codex' }]
+    })
+
+    renderMenu({ model, provider: 'openai-codex' })
+
+    await screen.findByText(modelDisplayParts('gpt-6-sol').name)
+    expect(Boolean(screen.queryByText(modelDisplayParts(model).name)?.closest('[role="menuitem"]'))).toBe(listed)
+  })
+
   it('renders the current model as a selectable row when the provider catalog lacks it', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [{ models: ['openai/gpt-4o-mini'], name: 'OpenRouter', slug: 'openrouter' }]
@@ -410,6 +568,29 @@ describe('the current model the catalog omits (#57534)', () => {
     const row = (await screen.findByText('Qwen 2.5 72B Instruct')).closest('[role="menuitem"]')!
 
     expect(row.textContent).toContain('Qwen 2.5 72B Instruct')
+  })
+
+  it.each(['openai-codex', 'review-proxy'])('keeps the current model for a custom endpoint named %s', async slug => {
+    const model = 'gpt-6.2-sol'
+    const provider = `custom:${slug}`
+
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          aliases: [provider],
+          api_url: 'https://proxy.example/v1',
+          is_user_defined: true,
+          models: ['gpt-6-sol'],
+          name: 'Proxy',
+          slug
+        }
+      ]
+    })
+
+    renderMenu({ model, provider })
+
+    await screen.findByText(modelDisplayParts('gpt-6-sol').name)
+    expect(screen.getByText(modelDisplayParts(model).name).closest('[role="menuitem"]')).not.toBeNull()
   })
 
   it('does not inject the current model into a provider that is not the current one', async () => {
@@ -733,5 +914,100 @@ describe('the catalog renders per-model pricing', () => {
     await screen.findByText('Sonnet 5')
     expect(screen.queryByText(/\/Mtok/)).toBeNull()
     expect(screen.queryByText('free')).toBeNull()
+  })
+})
+
+describe('model rows give the name the free space', () => {
+  beforeEach(() => setShowModelPricing(true))
+  afterEach(() => setShowModelPricing(false))
+
+  it('keeps a name floor and wraps secondary tags instead of squeezing the name', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          models: ['anthropic/claude-sonnet-5'],
+          name: 'Nous Portal',
+          slug: 'nous',
+          pricing: {
+            'anthropic/claude-sonnet-5': {
+              input: '$1.60',
+              output: '$8.00',
+              cache: '$0.16',
+              free: false,
+              discount_percent: 20
+            }
+          }
+        }
+      ]
+    })
+
+    renderMenu()
+
+    const row = (await screen.findByText('Sonnet 5')).closest('[role="menuitem"]')!
+    const name = row.querySelector('span.min-w-0.truncate')
+    const nameGroup = name?.parentElement
+    const price = row.querySelector('[data-slot="model-price"]')
+
+    // One row, two independent columns: the name grows inside its floor while
+    // the price/sale/effort column wraps as a unit rather than stealing width.
+    expect(name?.className).toContain('min-w-0')
+    // The name sizes to its text so the variant tag and row badge stay snug
+    // against it; only a genuinely narrow row shrinks it.
+    expect(name?.className).not.toContain('flex-1')
+    expect(nameGroup?.className).toContain('min-w-28')
+    expect(nameGroup?.className).toContain('flex-1')
+    expect(price?.parentElement?.className).toContain('flex-wrap')
+    expect(price?.parentElement?.contains(name)).toBe(false)
+  })
+
+  it('keeps the variant tag snug against the name instead of stranding it at the row edge', async () => {
+    renderMenu()
+
+    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
+    const name = row.querySelector('span.min-w-0.truncate')
+    const tag = name?.nextElementSibling as HTMLElement | null
+
+    expect(tag?.textContent).toBe('Flash')
+    expect(name?.className).not.toContain('flex-1')
+  })
+
+  it('omits the empty trailing column when a row has no rates, badges, or settings', async () => {
+    renderMenu()
+
+    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
+
+    expect(row.querySelector('.flex-wrap')).toBeNull()
+  })
+})
+
+describe('row speed chip gating', () => {
+  it('never labels a fast-only or -fast variant row as Ultrafast when serviceTier is ultrafast', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          capabilities: {
+            'claude-opus-4.8': { fast: true, reasoning: true },
+            'claude-sonnet-5': { fast: false, reasoning: true },
+            'claude-sonnet-5-fast': { fast: false, reasoning: true }
+          },
+          models: ['claude-opus-4.8', 'claude-sonnet-5', 'claude-sonnet-5-fast'],
+          name: 'Anthropic',
+          slug: 'anthropic'
+        }
+      ]
+    })
+
+    renderMenu({ fast: true, model: 'claude-sonnet-5-fast', provider: 'anthropic', serviceTier: 'ultrafast' })
+
+    const variantRow = (await screen.findByText('Sonnet 5')).closest('[role="menuitem"]')!
+    expect(variantRow.textContent).toContain('Fast')
+    expect(variantRow.textContent).not.toContain('Ultrafast')
+    cleanup()
+
+    renderMenu({ fast: true, model: 'claude-opus-4.8', provider: 'anthropic', serviceTier: 'ultrafast' })
+
+    const paramRow = (await screen.findByText('Opus 4.8')).closest('[role="menuitem"]')!
+    expect(paramRow.textContent).not.toContain('Ultrafast')
+    expect(paramRow.textContent).not.toContain('Fast')
   })
 })

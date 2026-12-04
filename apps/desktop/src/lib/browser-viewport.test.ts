@@ -236,8 +236,27 @@ describe('browser visible viewport', () => {
     expect(document.documentElement.getAttribute('data-virtual-keyboard')).toBeNull()
   })
 
+  it('keeps a pinch-zoomed non-touch window shrink from reading as a keyboard (HADESK-368)', () => {
+    vi.stubGlobal('navigator', { ...navigator, maxTouchPoints: 0 })
+    vi.stubGlobal('innerWidth', 1200)
+    vi.stubGlobal('innerHeight', 900)
+    viewport.height = 900
+    const editor = document.createElement('textarea')
+    root.append(editor)
+    dispose = installBrowserViewport()
+
+    // A trackpad pinch to 2x halves the visual viewport and leaves the layout viewport alone.
+    resize(450, 0, 2)
+    editor.focus()
+    // Then the window itself gets shorter, still pinched.
+    vi.stubGlobal('innerHeight', 650)
+    resize(325, 0, 2)
+    expect(document.documentElement.getAttribute('data-virtual-keyboard')).toBeNull()
+  })
+
   it('signals short viewport and virtual keyboard on resizes-visual and iOS focus-zoom without triggering on pinch-zoom (HADESK-368)', () => {
-    vi.stubGlobal('navigator', { ...navigator, maxTouchPoints: 5 })
+    // No touch display yet: a keyboard laid over the layout viewport is enough on its own.
+    vi.stubGlobal('navigator', { ...navigator, maxTouchPoints: 0 })
     vi.stubGlobal('innerWidth', 390)
     vi.stubGlobal('innerHeight', 844)
     viewport.height = 844
@@ -258,7 +277,9 @@ describe('browser visible viewport', () => {
     expect(document.documentElement.getAttribute('data-virtual-keyboard')).toBe('open')
     expect(document.documentElement.hasAttribute('data-viewport-short')).toBe(true)
 
-    // Focus-zoomed iOS Safari: innerHeight follows viewport.height (361 @ 402/359 zoom -> ~404px unzoomed).
+    // Focus-zoomed iOS Safari: innerHeight follows viewport.height (361 @ 402/359 zoom -> ~404px unzoomed),
+    // so only the touch display lets it count.
+    vi.stubGlobal('navigator', { ...navigator, maxTouchPoints: 5 })
     vi.stubGlobal('innerHeight', 361)
     resize(361, 353, 402 / 359)
     expect(root.hasAttribute('data-browser-viewport')).toBe(false)

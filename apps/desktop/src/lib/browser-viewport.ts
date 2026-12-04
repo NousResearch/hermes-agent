@@ -81,7 +81,10 @@ function resolveShortThresholdPx(docEl: HTMLElement): number {
 
 /** True on phones and tablets (including tablets paired with a mouse/trackpad via `any-pointer: coarse`
  *  or `maxTouchPoints`), false on non-touch desktop monitors where a `resizes-content` height shrink
- *  with an auto-focused composer is a window drag or DevTools dock rather than a software keyboard. */
+ *  with an auto-focused composer is a window drag or DevTools dock rather than a software keyboard.
+ *  Touch laptops count too, so a vertical window shrink there with a text field focused reads as a
+ *  keyboard: the two give the same measurements, and leaving them out would leave out mouse-paired
+ *  tablets as well. */
 function hasTouchCapableDisplay(): boolean {
   if (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) {
     return true
@@ -198,7 +201,10 @@ export function installBrowserViewport(): () => void {
     // report keyboard/short state reliably, without false-triggering on
     // non-touch desktop window resizes while the composer is auto-focused.
     const drop = baseline.height - height
-    const canInferKeyboard = !layoutMatchesVisual || hasTouchCapableDisplay()
+    // A keyboard laid over the page leaves less visible height than layout height once pinch is taken
+    // out; a pinch alone doesn't, so a pinch-zoomed desktop window still needs a touch display here.
+    const keyboardOverLayout = window.innerHeight - height >= 1
+    const canInferKeyboard = keyboardOverLayout || hasTouchCapableDisplay()
     const keyboardOpen = textFocused && canInferKeyboard && drop >= VIRTUAL_KEYBOARD_DROP_MIN_PX
     const shortViewport = effectiveHeight <= resolveShortThresholdPx(docEl)
     syncSignals(keyboardOpen, shortViewport)

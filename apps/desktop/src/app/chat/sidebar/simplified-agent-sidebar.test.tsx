@@ -24,6 +24,7 @@ import {
   $hiddenSidebarAgentsExpanded,
   $portalAgentsSectionOpen,
   $portalPinnedSectionOpen,
+  $portalProjectsSectionOpen,
   $sidebarAgentExpanded,
   $sidebarAgentScroll,
   agentSidebarKey,
@@ -40,6 +41,7 @@ import {
   requestSessionSearchFocus,
   setSidebarOpen
 } from '@/store/layout'
+import { $portalAgentProjects, $portalProjectExpanded, createPortalProject } from '@/store/portal-projects'
 import { $portalCarriedSessions, carryPortalSession } from '@/store/portal-projects-carried'
 import type * as ProfileModule from '@/store/profile'
 import {
@@ -137,7 +139,29 @@ describe('Portal sidebar', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Search sessions' }), { target: { value } })
   }
 
+  it('lists recent project chats under agents and projects in an independent section', () => {
+    $portalAgentProjects.set({})
+    $portalProjectExpanded.set({})
+    createPortalProject({ connectionId: null, profile: 'default' }, 'Sample project', 'regular')
+    mount()
+
+    const agentsSection = screen.getByRole('region', { name: 'Agents' })
+    const projectsSection = screen.getByRole('region', { name: 'Projects' })
+    expect(within(agentsSection).getByRole('button', { name: 'Regular chat' })).toBeTruthy()
+    expect(within(agentsSection).queryByText('Sample project')).toBeNull()
+    expect(within(projectsSection).queryByText('Sample project')).toBeNull()
+    fireEvent.click(within(projectsSection).getByRole('button', { name: 'Projects' }))
+    expect(within(projectsSection).getByText('Sample project')).toBeTruthy()
+    fireEvent.click(within(projectsSection).getByRole('button', { name: 'Regular chat' }))
+    expect(resume).toHaveBeenCalledWith('regular', expect.objectContaining({ profile: 'default' }))
+    fireEvent.click(within(agentsSection).getByRole('button', { name: /^Agents/ }))
+    expect(within(projectsSection).getByText('Sample project')).toBeTruthy()
+  })
+
   beforeEach(() => {
+    $portalAgentProjects.set({})
+    $portalProjectExpanded.set({})
+    $portalProjectsSectionOpen.set(false)
     $hiddenSidebarAgents.set([])
     $hiddenSidebarAgentsExpanded.set(false)
     $sidebarAgentExpanded.set({})
@@ -1160,7 +1184,7 @@ describe('Portal sidebar', () => {
           last_active: 900 - index
         })
       ),
-      ...Array.from({ length: 5 }, (_, index) =>
+      ...Array.from({ length: 8 }, (_, index) =>
         makeSessionInfo({ id: `chat-${index}`, title: `Recent ${index}`, profile: 'default', last_active: 500 - index })
       )
     ])
@@ -1170,16 +1194,14 @@ describe('Portal sidebar', () => {
     const pins = within(screen.getByRole('region', { name: 'Pinned' }))
     const agent = within(screen.getByRole('group', { name: /^Hermes ·/ }))
 
-    // Pinned owns all four; the agent lists none of them, and still states all nine chats as its own.
     expect(pins.getAllByText(/^Pinned \d$/)).toHaveLength(4)
     expect(agent.queryAllByText(/^Pinned \d$/)).toHaveLength(0)
     expect(agent.queryAllByRole('img', { name: 'Pinned' })).toHaveLength(0)
-    expect(agent.getAllByText(/^Recent \d$/)).toHaveLength(AGENT_CHAT_CAP)
-    expect(agent.getByText('9 chats')).toBeTruthy()
-
-    // The cap counts its five unpinned chats: Show more reveals the rest, still no pin among them.
-    fireEvent.click(agent.getByRole('button', { name: 'Show more' }))
     expect(agent.getAllByText(/^Recent \d$/)).toHaveLength(5)
+    expect(agent.getByText('12 chats')).toBeTruthy()
+
+    fireEvent.click(agent.getByRole('button', { name: 'Show more' }))
+    expect(agent.getAllByText(/^Recent \d$/)).toHaveLength(8)
     expect(agent.queryAllByText(/^Pinned \d$/)).toHaveLength(0)
 
     // A search still lists a matching pinned chat under its agent, beside the Pinned hit.

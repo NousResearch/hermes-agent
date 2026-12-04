@@ -421,6 +421,22 @@ def test_root_config_outage_only_drops_the_channel_from_display_reads(official_c
     assert "Channel-record hygiene unreadable" in capsys.readouterr().out
 
 
+def test_banner_reads_no_channel_while_user_config_is_ignored(official_checkout, monkeypatch):
+    """--ignore-user-config / --safe-mode read no config.yaml, and refuse `hermes update`, so the
+    banner names no track rather than reading the root or guessing the default."""
+    from hermes_cli import banner, update_channel
+
+    env = official_checkout
+    reads = []
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    monkeypatch.setattr(update_channel, "read_channel_config",
+                        lambda home=None: reads.append(home) or _install_config(env.repo, "main"))
+    monkeypatch.setattr("hermes_cli.config.get_project_root", lambda: env.repo)
+
+    label = banner.format_banner_version_label()
+    assert "·" not in label and reads == []
+
+
 def test_root_config_outage_leaves_update_status_reports_unknown(official_checkout, monkeypatch, capsys):
     """`hermes --version` / `/version` and the REST check report no status on a root outage:
     the version lines still print, and REST answers its normal `behind: null` payload."""

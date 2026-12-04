@@ -481,6 +481,12 @@ def test_metrics_never_fetch_another_profiles_remote_root_config(official_checko
     assert shared_metrics_install.install_v4_snapshot_fields({})["release_channel"] == "stable"
     assert reads == [None]
 
+    # A stamped bundle's channel comes from its install stamp, which needs no config read.
+    monkeypatch.setenv("HERMES_HOME", str(env.worker))
+    monkeypatch.setattr(update_channel, "_read_stamp", lambda root: {"payload": "bundled", "tag": "v0.23.6"})
+    assert shared_metrics_install.install_v4_snapshot_fields({})["release_channel"] == "stable"
+    assert reads == [None]
+
 
 def test_banner_and_shared_metrics_read_root_channel_from_named_profile(official_checkout, monkeypatch):
     from hermes_cli import banner

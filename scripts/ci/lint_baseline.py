@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tokenize
 import tomllib
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
@@ -320,10 +322,37 @@ def _run_pair_parallel(
         return f_ruff.result(), f_ty.result()
 
 
+_TRIVIAL_TOKENS = frozenset({
+    tokenize.COMMENT,
+    tokenize.NL,
+    tokenize.NEWLINE,
+    tokenize.INDENT,
+    tokenize.DEDENT,
+    tokenize.ENDMARKER,
+    tokenize.ENCODING,
+})
+
+
+def _normalized_code_lines(text: str) -> list[tuple[tuple[int, str], ...]] | list[str]:
+    """Per-line code tokens ignoring comments and whitespace (falls back to stripped lines)."""
+    raw_lines = text.splitlines()
+    per_line: list[list[tuple[int, str]]] = [[] for _ in raw_lines]
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type in _TRIVIAL_TOKENS:
+                continue
+            lineno = tok.start[0]
+            if 1 <= lineno <= len(per_line):
+                per_line[lineno - 1].append((tok.type, tok.string))
+    except (tokenize.TokenError, IndentationError):
+        return [line.strip() for line in raw_lines]
+    return [tuple(items) for items in per_line]
+
+
 def _diff_hunks(base_text: str, head_text: str) -> list[list[int]]:
     """Return compact ``-U0`` diff hunks ``[base_start, base_count, head_start, head_count]``."""
-    base_lines = base_text.splitlines()
-    head_lines = head_text.splitlines()
+    base_lines = _normalized_code_lines(base_text)
+    head_lines = _normalized_code_lines(head_text)
     if base_lines == head_lines:
         return []
     hunks: list[list[int]] = []

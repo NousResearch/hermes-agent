@@ -675,6 +675,20 @@ def test_location_aware_diff_prevents_masking_and_annotates_new_line(tmp_path, m
     assert "pkg/mod.py:2:" in summary_above
     assert "pkg/mod.py:6:" not in summary_above.split("## ruff")[0]
 
+    # 3c: Adding a comment or whitespace edit on a line with a pre-existing error stays grandfathered.
+    repo3, _ = _init_repo(tmp_path / "comment-same-line")
+    (repo3 / "pkg/mod.py").write_text("BAD: int = 'x'\n", encoding="utf-8")
+    _git(repo3, "commit", "-q", "-am", "base error")
+    base3 = _git(repo3, "rev-parse", "HEAD")
+
+    (repo3 / "pkg/mod.py").write_text("BAD: int = 'x'  # pre-existing explanation\n", encoding="utf-8")
+    _git(repo3, "commit", "-q", "-am", "comment-only edit on error line")
+    assert lint_baseline.main([
+        "--repo", str(repo3), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base3, "--baseline-dir", str(tmp_path / "no-cache"),
+        "--out-dir", str(tmp_path / "out-comment"), "--ty-gate",
+    ]) == 0
+
 
 def test_ty_analysis_env_pinned_identically_across_base_head_and_entry_points(tmp_path, monkeypatch):
     from ty import find_ty_bin

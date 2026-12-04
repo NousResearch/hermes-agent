@@ -20,6 +20,7 @@ import {
   SIDEBAR_FILTERED_PAGE_SIZE,
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
+import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
 import {
   $messagingSessions,
@@ -507,6 +508,9 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       // pre-archive-commit can land post-prune, and only the generation
       // delta (not tombstone membership) still names the doomed row then.
       const removalSnapshot = captureSessionTombstoneGenerations()
+      // Same for project moves: a page read before a membership write landed still has the old
+      // `project_id`, and must not put the chat back in its old project.
+      const membershipEpoch = captureMembershipWriteEpoch()
       const recordPinCounts = captureIaPinCounts(sessionProfile)
 
       try {
@@ -605,7 +609,10 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             // Filter AFTER the merge: the guard must also catch survivors
             // (a stale previous slice can still hold the doomed row through
             // the keep set once the tombstone prune has cleared membership).
-            const next = dropRemovalRaced(mergeSessionPage(previous, incoming, sessionsToKeep()), removalSnapshot)
+            const next = keepLandedPortalMemberships(
+              dropRemovalRaced(mergeSessionPage(previous, incoming, sessionsToKeep()), removalSnapshot),
+              membershipEpoch
+            )
 
             committedRecents = next
 

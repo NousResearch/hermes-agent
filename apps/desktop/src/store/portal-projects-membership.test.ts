@@ -200,6 +200,53 @@ describe('local-only project moves on a project_id-capable backend', () => {
   })
 })
 
+describe('Undo of a project move', () => {
+  it('leaves a chat moved again since, and restores on a fence read when Undo runs', async () => {
+    const { backendProject } = seedProjects()
+    $sessions.set([{ id: 's-1', profile: 'default', project_id: 'p_old', started_at: 1 } as SessionInfo])
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: 'p_backend', revision: 2 })
+    await moveSessionToPortalProjectSynced(owner, 's-1', backendProject)
+
+    const undo = {
+      backendSupported: true,
+      fallbackProject: null,
+      movedTo: { storedProjectId: 'p_backend' },
+      storedProjectId: 'p_old'
+    }
+
+    // Another device moved the chat on after this move: Undo must not send it back.
+    getSessionMutationSnapshot.mockResolvedValueOnce({
+      exists: true,
+      project_id: 'p_newer',
+      runtime_generation: 1,
+      runtime_revision: 3,
+      session_id: 's-1'
+    })
+    setSessionProjectMembershipRemote.mockClear()
+
+    expect(await restorePortalSessionMembershipSynced(owner, 's-1', undo)).toBe(false)
+    expect(setSessionProjectMembershipRemote).not.toHaveBeenCalled()
+
+    // Still where the move put it: the restore is fenced on the revision Undo just read.
+    getSessionMutationSnapshot.mockResolvedValueOnce({
+      exists: true,
+      project_id: 'p_backend',
+      runtime_generation: 1,
+      runtime_revision: 2,
+      session_id: 's-1'
+    })
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: 'p_old', revision: 3 })
+
+    expect(await restorePortalSessionMembershipSynced(owner, 's-1', undo)).toBe(true)
+    expect(setSessionProjectMembershipRemote).toHaveBeenCalledWith(
+      's-1',
+      { project_id: 'p_old', state: 'assigned' },
+      { profile: 'default' },
+      { identity: expect.objectContaining({ expected_generation: 1, expected_revision: 2 }) }
+    )
+  })
+})
+
 describe('overlapping membership writes for one chat', () => {
   function deferredReplies() {
     const replies: { reject: (error: Error) => void; resolve: (value: unknown) => void }[] = []

@@ -399,8 +399,10 @@ def test_build_job_prompt_inline_script_receives_configured_workdir(monkeypatch,
     workdir.mkdir()
     observed: dict = {}
 
-    def run_script(script_path, workdir=None, cancel_event=None, interpreter=None):
+    def run_script(script_path, workdir=None, cancel_event=None, interpreter=None,
+                   *, require_complete_output=False):
         observed["script_workdir"] = workdir
+        observed["complete_output_required"] = require_complete_output
         return True, "collected data"
 
     monkeypatch.setattr(scheduler_script, "_run_job_script", run_script)
@@ -409,4 +411,5 @@ def test_build_job_prompt_inline_script_receives_configured_workdir(monkeypatch,
          "workdir": str(workdir)})
 
     assert observed["script_workdir"] == str(workdir)
+    assert observed["complete_output_required"]
     assert "collected data" in prompt

@@ -420,6 +420,19 @@ _STARTING = ("The old backend runs but does not return a usable GET /api/health 
              "working state cannot be recorded before a move.")
 
 
+class _Clock:
+    """``time`` for the module under test: ``sleep`` advances ``monotonic``, so waits are measured, not slept."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 def test_a_backend_the_update_just_restarted_is_given_time_to_answer(tmp_path, monkeypatch, capsys):
     """The update's cleanup restarts the backend it stopped just before this step (Windows: about 20 s to
     answer): a plan that names only the health check is asked again instead of read as a refusal."""
@@ -431,7 +444,7 @@ def test_a_backend_the_update_just_restarted_is_given_time_to_answer(tmp_path, m
         return answers.pop(0), ""
 
     monkeypatch.setattr(mig, "dry_run", dry_run)
-    monkeypatch.setattr(mig.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mig, "time", _Clock())
     _move(tmp_path)
     assert engine.applies == [TOKEN] and engine.dry_runs == 3
     assert "Moving it to the gateway now" in capsys.readouterr().out
@@ -439,15 +452,19 @@ def test_a_backend_the_update_just_restarted_is_given_time_to_answer(tmp_path, m
 
 def test_a_backend_that_never_answers_is_not_moved_after_the_wait(tmp_path, monkeypatch, capsys):
     engine = Engine(monkeypatch, tmp_path, _plan(blockers=[_STARTING], steps=[]))
-    monkeypatch.setattr(mig.time, "sleep", lambda s: None)
-    _move(tmp_path)
+    clock = _Clock()
+    monkeypatch.setattr(mig, "time", clock)
+    _move(tmp_path, budget=mig.Budget(10_000))
     assert engine.applies == []
     assert engine.dry_runs == 1 + int(mig._STARTING_WAIT_SECONDS / mig._POLL_SECONDS)
+    assert clock.now - 1000.0 == pytest.approx(mig._STARTING_WAIT_SECONDS)
     assert "does not return a usable GET /api/health" in capsys.readouterr().out
 
 
 def test_any_other_blocker_is_not_waited_for(tmp_path, monkeypatch):
     engine = Engine(monkeypatch, tmp_path, _plan(blockers=[_STARTING, "1 turn(s) are running"], steps=[]))
-    monkeypatch.setattr(mig.time, "sleep", lambda s: pytest.fail("waited for a real blocker"))
+    clock = _Clock()
+    clock.sleep = lambda s: pytest.fail("waited for a real blocker")
+    monkeypatch.setattr(mig, "time", clock)
     _move(tmp_path)
     assert engine.applies == [] and engine.dry_runs == 1

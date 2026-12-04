@@ -308,8 +308,20 @@ class _FaultASGIWrapper:
 
 
 class RunningFakeHttpMcpServer:
-    def __init__(self, *, stateless: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        stateless: bool = False,
+        ssl_certfile: str | None = None,
+        ssl_keyfile: str | None = None,
+        ssl_ca_certs: str | None = None,
+        ssl_cert_reqs: int | None = None,
+    ) -> None:
         self.stateless = stateless
+        self.ssl_certfile = ssl_certfile
+        self.ssl_keyfile = ssl_keyfile
+        self.ssl_ca_certs = ssl_ca_certs
+        self.ssl_cert_reqs = ssl_cert_reqs
         self.faults = HttpFaultConfig()
         self._mcp = self._build_mcp()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -317,7 +329,8 @@ class RunningFakeHttpMcpServer:
         self._sock.bind(("127.0.0.1", 0))
         self._sock.listen(64)
         self.port = int(self._sock.getsockname()[1])
-        self.url = f"http://127.0.0.1:{self.port}/mcp"
+        scheme = "https" if ssl_certfile else "http"
+        self.url = f"{scheme}://127.0.0.1:{self.port}/mcp"
         self._server: Any = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -394,7 +407,15 @@ class RunningFakeHttpMcpServer:
             host="127.0.0.1",
         )
         wrapped = _FaultASGIWrapper(starlette_app, self.faults)
-        config = uvicorn.Config(wrapped, host="127.0.0.1", port=self.port, log_level="critical")
+        cfg_kwargs: dict[str, Any] = {"host": "127.0.0.1", "port": self.port, "log_level": "critical"}
+        if self.ssl_certfile:
+            cfg_kwargs["ssl_certfile"] = self.ssl_certfile
+            cfg_kwargs["ssl_keyfile"] = self.ssl_keyfile
+            if self.ssl_ca_certs:
+                cfg_kwargs["ssl_ca_certs"] = self.ssl_ca_certs
+            if self.ssl_cert_reqs is not None:
+                cfg_kwargs["ssl_cert_reqs"] = self.ssl_cert_reqs
+        config = uvicorn.Config(wrapped, **cfg_kwargs)
         self._server = uvicorn.Server(config)
 
         def _serve() -> None:

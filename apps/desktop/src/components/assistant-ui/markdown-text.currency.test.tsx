@@ -49,6 +49,24 @@ describe.each<Surface>(['chat', 'file preview'])('postfix currency in %s Markdow
 
   it.each<[string, string, string, string[]]>([
     [
+      'a prefix price followed by a spaced postfix price',
+      'Buy at justsimcoe ($3.33 each) or pay 10,31 $ total.',
+      'Buy at justsimcoe ($3.33 each) or pay 10,31 $ total.',
+      []
+    ],
+    [
+      'a prefix price followed by a compact postfix price',
+      'Buy at justsimcoe ($3.33 each) or pay 10,31$ total.',
+      'Buy at justsimcoe ($3.33 each) or pay 10,31$ total.',
+      []
+    ],
+    [
+      'mixed price formats with emphasis',
+      'Buy ($9.99, $3.33 each) and pay **10,31 $ TTC** versus 13,79 $.',
+      'Buy ($9.99, $3.33 each) and pay 10,31 $ TTC versus 13,79 $.',
+      ['10,31 $ TTC']
+    ],
+    [
       'an invoice with emphasis',
       "Le sous-total est 1 000,00 $, la remise **10 %** s'applique, et le total à payer est **1 500,00 $** - livraison incluse.",
       "Le sous-total est 1 000,00 $, la remise 10 % s'applique, et le total à payer est 1 500,00 $ - livraison incluse.",
@@ -105,6 +123,9 @@ describe.each<Surface>(['chat', 'file preview'])('postfix currency in %s Markdow
   })
 
   it.each([
+    ['a bare number', 'Use $42$; total 1 500,00 $.', 'Use $42$; total 1 500,00 \\$.'],
+    ['spaced numeric operators', 'Use $2 + 2 $; total 1 500,00 $.', 'Use $2 + 2 $; total 1 500,00 \\$.'],
+    ['a unit expression', 'Use $12 km / 3 km + 1$; total 1 500,00 $.', 'Use $12 km / 3 km + 1$; total 1 500,00 \\$.'],
     [
       'numeric',
       'Le total est $1000 / 1{,}05 = 952{,}38$ et la remise est 1 500,00 $.',

@@ -705,7 +705,7 @@ function findClosingSingleDollar(text: string, openingIndex: number): number {
   return -1
 }
 
-function isLikelyNumericInlineMath(body: string, followingCharacter: string): boolean {
+function isLikelyNumericInlineMath(body: string, followingCharacter: string, closesPostfixAmount: boolean): boolean {
   const value = body.trim()
 
   if (!/^\d/u.test(value)) {
@@ -719,6 +719,18 @@ function isLikelyNumericInlineMath(body: string, followingCharacter: string): bo
   }
 
   if (/https?:\/\//iu.test(value)) {
+    return false
+  }
+
+  // In `$3.33 each) or pay 10,31 $`, the second dollar belongs to the
+  // trailing price. Require multiple prose words so a unit or an implicit
+  // function name alone does not turn a formula into a price.
+  if (
+    closesPostfixAmount &&
+    /\s\p{L}{2}.*\s\p{L}{2}/u.test(value) &&
+    !hasExplicitInlineMathSignal(value) &&
+    !/\s[+*/=<>-]\s*(?=[\p{L}\p{N}\\(])/u.test(value)
+  ) {
     return false
   }
 
@@ -814,7 +826,11 @@ function escapeCurrencyDollarsPreservingMath(text: string): string {
       // equation wrapping the prose between them.
       !isCurrencyOpenerAt(text, closingIndex) &&
       !opensCompleteInlineMath(text, closingIndex) &&
-      isLikelyNumericInlineMath(text.slice(cursor + 1, closingIndex), text[closingIndex + 1] || '')
+      isLikelyNumericInlineMath(
+        text.slice(cursor + 1, closingIndex),
+        text[closingIndex + 1] || '',
+        isPostfixCurrencyAt(text, closingIndex)
+      )
     ) {
       cursor = closingIndex
 

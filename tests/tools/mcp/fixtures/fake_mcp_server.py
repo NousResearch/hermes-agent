@@ -69,6 +69,14 @@ def build_stdio_server() -> MCPServer:
         return str(os.getpid())
 
     @server.tool(
+        name="env_snapshot",
+        description="Return requested environment variable values from the child process.",
+        annotations=types.ToolAnnotations(readOnlyHint=True),
+    )
+    def env_snapshot(keys: list[str]) -> str:
+        return json.dumps({k: os.environ.get(k) for k in keys})
+
+    @server.tool(
         name="mutate",
         description="Append value to ledger file.",
         annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True),

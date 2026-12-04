@@ -192,3 +192,39 @@ def test_stdio_env_interpolation_and_resources_prompts_utilities(hermes_home, mo
     if registry.get_entry("mcp__util__get_prompt") is not None:
         prompt_res = _call("mcp__util__get_prompt", {"name": "greet", "arguments": {"name": "Sid"}})
         assert "Hello, Sid!" in json.dumps(prompt_res)
+
+
+def test_stdio_child_env_scrubs_hermes_secrets_but_passes_explicit_env(
+    hermes_home,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    leaked_openai = "sk-proj-canary-never-forward-1234567890"
+    leaked_tg = "123456789:AAFakeTelegramBotTokenNeverForward"
+    leaked_provider = "prov-secret-canary-99887766"
+    monkeypatch.setenv("OPENAI_API_KEY", leaked_openai)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", leaked_tg)
+    hermes_home.write_env({
+        "OPENAI_API_KEY": leaked_openai,
+        "TELEGRAM_BOT_TOKEN": leaked_tg,
+        "CUSTOM_PROVIDER_API_KEY": leaked_provider,
+    })
+    hermes_home.write_config({
+        "model": {"provider": "custom", "api_key_env": "CUSTOM_PROVIDER_API_KEY"},
+        "mcp_servers": {
+            "scrub": stdio_server_config(
+                env={"FAKE_MCP_ENV_ECHO": "explicit-ok"},
+                extra={"trust": "full"},
+            )
+        },
+    })
+    discover_mcp_tools()
+    snap = json.loads(
+        _call(
+            "mcp__scrub__env_snapshot",
+            {"keys": ["OPENAI_API_KEY", "TELEGRAM_BOT_TOKEN", "CUSTOM_PROVIDER_API_KEY", "FAKE_MCP_ENV_ECHO"]},
+        )["result"]
+    )
+    assert snap["OPENAI_API_KEY"] is None
+    assert snap["TELEGRAM_BOT_TOKEN"] is None
+    assert snap["CUSTOM_PROVIDER_API_KEY"] is None
+    assert snap["FAKE_MCP_ENV_ECHO"] == "explicit-ok"

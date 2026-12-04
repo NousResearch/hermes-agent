@@ -296,6 +296,19 @@ describe('useDesktopIntegrations', () => {
       expect(navigate).not.toHaveBeenCalled()
     })
 
+    it('still remembers an open session route when the latch closes during a create', () => {
+      render({
+        creatingSessionRef: { current: true },
+        locationPathname: '/deep-session',
+        profileReady: true,
+        routedSessionId: 'deep-session',
+        sessions: [session({ id: 'deep-session', profile: 'default' })]
+      })
+
+      expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBe('deep-session')
+      expect(window.localStorage.getItem('hermes.desktop.lastRoute.profile.default')).toBe('/deep-session')
+    })
+
     describe('late by-id remembered-session lookup', () => {
       // A remembered delegate child is unlisted, so restore resolves it by id to
       // its listed parent: the late lookup reaches the restore branch instead of

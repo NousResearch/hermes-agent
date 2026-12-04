@@ -437,7 +437,7 @@ export function useDesktopIntegrations({
 
       restoredRef.current = true
 
-      if (creatingSessionRef?.current || locationPathname === NEW_CHAT_ROUTE) {
+      if (locationPathname === NEW_CHAT_ROUTE) {
         return
       }
     }

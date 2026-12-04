@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { hostHas } from '@/lib/host-capabilities'
 import { closeMeterContext, meterContextsClosed } from '@/lib/mic-meter-context'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
+import { $audioInputDeviceId, openMicrophoneStream } from '@/store/audio-input'
 
 type BrowserAudioContext = typeof AudioContext
 
@@ -317,9 +318,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     let stream: MediaStream
 
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true }
-      })
+      stream = await openMicrophoneStream($audioInputDeviceId.get())
     } catch (error) {
       checkCurrent()
       throw micError(error, copy)

@@ -3873,6 +3873,18 @@ export const deOverrides = {
       'Anpassen oder fortfahren'
     ],
     startVoice: 'Sprachkonversation starten',
+    microphone: {
+      title: 'Mikrofon',
+      description:
+        'Über welchen Eingang Hermes bei Sprachchat, Diktat und Aktivierungswort zuhört. Gilt nur für diesen Computer.',
+      systemDefault: 'Systemstandard',
+      chooseTitle: 'Mikrofon auswählen',
+      chooseDescription:
+        'Dieser Computer hat mehrere Eingänge. Wähle den, in den du sprichst – virtuelle Mixer bleiben stumm, wenn ihre App nicht läuft.',
+      useThis: 'Dieses Mikrofon verwenden',
+      virtualHint: 'Virtuelles Gerät – oft stumm',
+      silent: label => `Keine Sprache auf „${label}“. Wechsle das Mikrofon, falls du gesprochen hast.`
+    },
     openDirective: 'Öffnen',
     queueMessage: 'Nachricht einreihen',
     steer: 'Laufenden Lauf steuern',

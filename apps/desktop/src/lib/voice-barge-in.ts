@@ -25,6 +25,7 @@
 
 import { closeMeterContext, meterContextsClosed } from '@/lib/mic-meter-context'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
+import { $audioInputDeviceId, openMicrophoneStream } from '@/store/audio-input'
 import { $voiceSilenceMs } from '@/store/voice-prefs'
 
 const CALIBRATION_MS = 400
@@ -213,9 +214,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
         return
       }
 
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true }
-      })
+      stream = await openMicrophoneStream($audioInputDeviceId.get())
 
       if (disposed) {
         cleanup()

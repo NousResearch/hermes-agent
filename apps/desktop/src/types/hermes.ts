@@ -571,6 +571,10 @@ export interface HermesConfig {
     barge_in?: unknown
     barge_in_threshold_multiplier?: unknown
     silence_duration?: unknown
+    realtime?: {
+      enabled?: unknown
+      brain?: unknown
+    } | null
   }
 }
 

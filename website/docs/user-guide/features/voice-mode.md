@@ -276,6 +276,157 @@ The agent **knows** it was interrupted: the next message carries a short note te
 
 Whisper sometimes generates phantom text from silence or background noise ("Thank you for watching", "Subscribe", etc.). The agent filters these out using a set of 26 known hallucination phrases across multiple languages, plus a regex pattern that catches repetitive variations.
 
+### Realtime Input Backend (xAI Grok S2S)
+
+A realtime voice pipeline backed by xAI's [Speech to Speech API](https://docs.x.ai/developers/model-capabilities/audio/speech-to-speech) over WebSocket. Instead of record → local VAD → batch Whisper, the mic streams continuously to `grok-voice` and the **server** does the voice-activity detection and transcription — lower latency endpointing, streaming ASR with vocabulary biasing, and natural barge-in.
+
+By default (`brain: supervisor`, see [below](#supervisor-brain-chat-supervisor-pattern)) grok-voice is Hermes' voice: it talks to you directly and hands anything real to the Hermes agent — full toolset, approvals, memory, prompt cache — through a consult tool. The opt-in `brain: ears` keeps the S2S session **ears only**: every utterance becomes a Hermes turn and replies are spoken by your normal `tts.provider` (pick `xai` for the same voice roster as S2S so the whole loop is one voice). `ears` applies to the CLI/TUI and Discord; the desktop app and web dashboard always run the supervisor brain.
+
+```yaml
+# ~/.hermes/config.yaml
+voice:
+  realtime:
+    enabled: true               # default brain: supervisor — grok-voice speaks, consults Hermes
+    # brain: "ears"             # opt-in (CLI/Discord): every utterance is a Hermes turn
+    model: "grok-voice-latest"
+    # vad_threshold: 0.85       # optional server VAD tuning
+    # vad_silence_ms: 800
+    # language_hint: "en"       # BCP-47 transcription bias
+    # keyterms: ["Hermes", "Nous Research"]
+    idle_pause_seconds: 120     # auto-pause the hot mic after silence (0 = never)
+
+# ears brain only — the supervisor speaks for itself:
+#   voice.auto_tts: true        # speak replies when voice mode turns on
+#   tts.provider: "xai"         # any TTS provider works; xai shares the S2S voice roster
+```
+
+Requires xAI credentials (`XAI_API_KEY` in `~/.hermes/.env`, or xAI OAuth via `hermes auth add xai`). No local STT provider is needed — transcription happens server-side.
+
+Usage differences from classic voice mode:
+
+- `/voice on` **starts listening immediately** — no push-to-talk. Just talk; the server endpoints your utterance. With the default supervisor brain grok-voice answers (and consults Hermes for real work); with `brain: ears` the transcript becomes the agent turn.
+- The record key (Ctrl+B) **pauses/resumes** listening instead of starting a recording.
+- Barge-in (`ears` brain) uses the server's VAD: speaking during playback cuts TTS; speaking during generation interrupts the agent turn (`voice.barge_in: false` switches to half-duplex — the mic is suppressed while the agent works or speaks). The supervisor brain has its own half-duplex rules — see [Supervisor notes](#supervisor-brain-chat-supervisor-pattern) below.
+- Saying **"stop"** still ends the voice chat; typed stop phrases work too.
+- After `idle_pause_seconds` with no speech, listening auto-pauses (the always-hot mic streams billable audio to xAI; don't leave it running overnight). Press the record key to resume.
+- If the realtime connection fails or dies, voice mode falls back to the classic push-to-talk recorder automatically.
+
+#### Supervisor brain (chat-supervisor pattern)
+
+`voice.realtime.brain` picks who answers your voice:
+
+- **`supervisor`** (default) — grok-voice speaks as Hermes' voice and converses with you **instantly** (greetings, chit-chat, follow-ups), delegating anything real — facts, files, code, commands, web — to Hermes through a `consult_hermes` tool. Hermes runs the task as a normal turn in the background while you keep talking; tool progress can be spoken as short verbatim lines (`narrate_progress`), and when the task finishes grok summarizes the result aloud. The full text always lands in the session (the terminal transcript in the CLI; the chat/session history on the other surfaces).
+- **`ears`** (CLI/TUI and Discord only) — every utterance becomes a Hermes turn; replies speak via your `tts.provider`. Maximum fidelity: you always hear Hermes' own words. The desktop app and web dashboard ignore this setting and always run the supervisor brain.
+
+```yaml
+voice:
+  realtime:
+    enabled: true
+    brain: "supervisor"       # the default; shown for clarity
+    voice: "eve"              # any S2S voice, or a custom voice ID
+    narrate_progress: true    # "Running terminal command." while consults run
+    instructions: ""          # optional extra lines for the voice persona
+```
+
+The supervisor brain is shared across surfaces: the CLI/TUI runs it locally
+(half-duplex mic gating), while the **desktop app**, the **Webapp**
+(`hermes webapp`) and the **web dashboard** hold the xAI socket directly in
+the browser — the backend mints an ephemeral token (`voice.realtime_token`
+RPC) and hands over the same server-built session config, and browser echo
+cancellation gives **full duplex on open speakers**. Browser surfaces are
+supervisor-only. In the desktop app and the Webapp, the composer's voice
+conversation button (or its hotkey) starts the realtime conversation whenever
+`voice.realtime.enabled` is on, in the redesigned interface and in classic
+alike, and consults run as normal turns in the open chat. The dashboard's
+**Chat** page has a **Voice chat** button at the top of its side panel (in the
+model and tools sheet on a phone); its consults run in a dedicated session
+created for the call, which appears in the session list like any other, so
+the full answers can be read or resumed there after the call.
+
+#### Discord voice channels
+
+Set `voice.realtime.discord: true` (alongside `enabled: true`; both must be
+on) and the gateway's Discord bot uses the realtime backend inside voice
+channels after `/voice join`:
+
+```yaml
+voice:
+  realtime:
+    enabled: true
+    discord: true
+    brain: "supervisor"   # default; or "ears"
+```
+
+- **`supervisor`** — grok-voice lives in the VC: it answers instantly through
+  the voice connection, delegates real work to Hermes (`consult_hermes`), and
+  speaks the result summary when the turn finishes. Consults run as normal
+  turns in your conversation with the bot in the bound text channel — the same
+  session (and the same `channel_prompt`) your typed messages use, so you can
+  type a follow-up about something you asked by voice. Consult replies are
+  spoken in the VC and not posted to the text channel (opt in with
+  `voice.realtime.discord_text_mirror: true`); tool progress is not spoken and
+  not posted either (opt in with `voice.realtime.narrate_progress: true`), and
+  the channel shows no typing indicator for a voice-only consult. Typed
+  messages in the text channel still get their usual tool progress and text
+  replies; while a supervisor session is live, their replies are not read
+  aloud by classic TTS (grok owns the speaker). The spoken conversation with
+  grok is never echoed as text. The bot's speech ducks under you
+  the moment you start talking (server-side barge-in — the receive path never
+  contains the bot's own audio, so it is always full duplex). With two or more
+  humans in the VC, an utterance must start or end with a wake name (`Hermes`,
+  the bot name, or `voice.realtime.wake_names`); one person talks naturally.
+  `voice.realtime.require_wake_name` is `auto` by default (`true`/`false` override).
+- **`ears`** — keeps the classic flow (each utterance becomes an agent turn,
+  replies play via your `tts.provider`) but swaps the 1.5-second
+  silence-detection + Whisper pipeline for server-side VAD + streaming
+  transcription: faster endpointing and better vocabulary handling
+  (`keyterms`, `language_hint`).
+
+The supervisor voice plays through the same continuous mixer as the
+[voice-channel ambience](../messaging/discord.md) (`discord.voice_fx`), so
+the ambient bed and ducking keep working; `voice_fx` does **not** need to be
+enabled. If the realtime connection dies, the channel falls back to the
+classic transcription pipeline automatically. The VC inactivity timeout
+(`discord.voice_channel_inactivity_timeout_seconds`) still disconnects idle
+sessions, which also bounds the always-streaming mic cost.
+
+Supervisor notes:
+
+- **Half-duplex by default**: the mic is muted while the assistant speaks, so open laptop speakers can't feed it its own voice (the "it talks to itself" loop). You can still interrupt: **talk clearly over it** — speech well above the tracked speaker-bleed level (`voice.barge_in_threshold_multiplier`, default 3×) cuts playback and opens the mic — or tap the record key to cut the speech instantly while staying in the conversation. Set `voice.realtime.full_duplex: true` for effortless talk-over with headphones.
+- grok-voice speaks its own replies (the classic TTS pipeline stays silent while the session is live). The spoken conversation is voice-only — neither side's speech is echoed as text. The sidecar transcription is approximate and is kept only to detect the spoken stop phrase.
+- Speaking while Hermes works never interrupts the consult — chat freely, ask for status, or keep going. One consult runs at a time: a new request while Hermes is busy is **not** queued — the voice model tells you so; corrections or additions to the running task go through `steer_hermes` instead.
+- If Hermes hits a command-approval prompt mid-consult, the voice says so ("Hermes needs your approval in the terminal").
+- The supervisor is instructed to never invent technical results — if it can't answer from the conversation alone, it must consult. Verbatim fidelity still lives in the terminal transcript, not the spoken summary.
+
+Echo note (`ears` brain): with barge-in enabled and open speakers, loud TTS playback can trip the server VAD (the default threshold `0.85` is deliberately high). Use headphones, or set `voice.barge_in: false` for half-duplex. The supervisor brain is half-duplex by default, so this only applies once `full_duplex: true` is set.
+
+#### Realtime settings reference
+
+| Setting | Default | What it does |
+|---|---|---|
+| `voice.realtime.enabled` | `false` | Turns realtime voice on for the CLI/TUI, the desktop app, the Webapp and the dashboard |
+| `voice.realtime.discord` | `false` | Also use it in Discord voice channels (needs `enabled` too) |
+| `voice.realtime.brain` | `supervisor` | `supervisor` or `ears`; `ears` applies to the CLI/TUI and Discord only, and any other value means `supervisor` |
+| `voice.realtime.model` | `grok-voice-latest` | Realtime model |
+| `voice.realtime.voice` | `eve` | The supervisor's speaking voice: an S2S voice name or a custom voice ID |
+| `voice.realtime.instructions` | `""` | Extra lines added to the supervisor's prompt |
+| `voice.realtime.narrate_progress` | `false` | CLI/TUI and Discord: speak a short line about each tool a consult runs, at most every 12 seconds. The desktop app, the Webapp and the dashboard always do this |
+| `voice.realtime.full_duplex` | `false` | CLI/TUI supervisor: keep the mic open while the assistant speaks (use headphones). Discord voice channels are always full duplex, and browser surfaces rely on echo cancellation |
+| `voice.realtime.vad_threshold` | server default (`0.85`) | Speech-detection threshold, above 0 and at most 1; higher needs louder speech |
+| `voice.realtime.vad_silence_ms` | server default | Milliseconds of silence that end your turn |
+| `voice.realtime.vad_prefix_padding_ms` | server default (`333`) | Milliseconds of audio kept from just before you start speaking, so the first syllable isn't cut off |
+| `voice.realtime.language_hint` | `""` (detect) | BCP-47 language code that biases transcription, such as `en` |
+| `voice.realtime.keyterms` | `[]` | Words to bias transcription toward, up to 100 terms of at most 50 characters. Hermes always adds a few of its own (`Hermes`, `repository`, `branch` and similar), and the desktop app adds the workspace's folder names |
+| `voice.realtime.idle_pause_seconds` | `120` | CLI/TUI: pause the always-on mic after this many seconds without speech (`0` = never) |
+| `voice.realtime.url` | `wss://api.x.ai/v1/realtime` | Realtime endpoint, for a proxy or self-hosted endpoint. Browser tokens are minted at the matching `https://…/client_secrets` |
+| `voice.realtime.require_wake_name` | `auto` | Discord: `auto` asks for a wake name only while two or more people are in the voice channel; `true` or `false` forces it |
+| `voice.realtime.wake_names` | `[]` | Discord: extra wake names, up to 16 (only the first two words of each count). The bot's name and `Hermes` always work |
+| `voice.realtime.discord_text_mirror` | `false` | Discord: also post consult replies in the bound text channel |
+
+`voice.barge_in` (default `true`) and `voice.barge_in_threshold_multiplier` (default `3.0`, used only when above `1`) are shared with classic voice mode and apply to realtime too.
+
+The on/off settings (`enabled`, `discord`, `narrate_progress`, `full_duplex`, `discord_text_mirror` and `voice.barge_in`) also accept text: only `"true"`, `"yes"`, `"on"` or `"1"` turn one on, so a quoted `"false"`, `"no"` or `"0"` is off. Leaving a setting out keeps its default; a number outside its range is ignored and keeps the default too.
+
 ---
 
 ## Gateway Voice Reply (Telegram & Discord)
@@ -468,9 +619,13 @@ When the bot joins a voice channel, it:
 When the bot is in a voice channel:
 
 - Transcripts appear in the text channel: `[Voice] @user: what you said`
+  (classic and `ears` pipelines; a realtime `supervisor` conversation is
+  voice-only and posts nothing per utterance)
 - Agent responses are sent as text in the channel AND spoken in the VC
 - The text channel is the one where `/voice join` was issued
 - Running `/voice join` from another text channel moves the binding there; speech captured before the move, whether still being transcribed or not yet finished, is dropped, not posted to the new channel
+- Spoken turns share your conversation with the bot in that text channel:
+  same session history and the same `channel_prompt` as your typed messages
 
 ### Echo Prevention
 

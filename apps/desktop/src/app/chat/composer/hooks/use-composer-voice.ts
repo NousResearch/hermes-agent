@@ -1,9 +1,12 @@
+import { type RealtimeTokenGrant, realtimeVoiceContextKeyterms } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
 import { chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
+import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { triggerHaptic } from '@/lib/haptics'
 import {
   adoptSpokenReplySession,
@@ -13,14 +16,16 @@ import {
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
 import { toLiveHistory } from '@/lib/voice-live'
+import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
+import { ensureAudioInputChoice } from '@/store/audio-input'
 import { $voiceConversationStartRequest, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { $gateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import { $voiceLiveStatus, refreshVoiceLiveStatus, selectedVoiceChatMode } from '@/store/voice-live'
-import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
+import { $autoSpeakReplies, $realtimeVoiceEnabled, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { resumeWakeAfterVoice } from '@/store/wake-word'
 
@@ -31,6 +36,7 @@ import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
+import { useRealtimeVoiceConversation } from './use-realtime-voice-conversation'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 import { useVoiceRecorder } from './use-voice-recorder'
@@ -75,6 +81,9 @@ export function useComposerVoice({
   const { t } = useI18n()
   // A tile's composer speaks ITS transcript, not the primary chat's.
   const { $messages } = useComposerScope()
+  // This composer's working directory (the tile's, or the primary session's)
+  // — the same source ChatBar reads, so realtime keyterms stay scoped.
+  const cwd = useStore(useSessionView().$cwd)
 
   // Wake the voice loop once when a pending reply first becomes speakable,
   // without re-rendering the composer for every streamed token. The live
@@ -105,6 +114,14 @@ export function useComposerVoice({
   const ownsWakeIndicatorRef = useRef(false)
   const previousSessionIdRef = useRef(sessionId)
   const voiceStartRequest = useStore($voiceConversationStartRequest)
+  // Missing/failed realtime support falls back to the classic STT/TTS loop.
+  const [realtimeUnavailable, setRealtimeUnavailable] = useState(false)
+  // Latched at conversation START, like liveEngineActive: a mid-call config
+  // refresh (e.g. after a Settings visit) flipping `voice.realtime.enabled`
+  // must not swap the engine and tear the live session down. Availability stays
+  // live, so a dead realtime transport can still fall back to classic.
+  const [realtimeLatched, setRealtimeLatched] = useState(false)
+  const realtimeMode = realtimeLatched && !realtimeUnavailable
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- session-id adopt token, not an atom mirror
   useEffect(() => {
@@ -221,7 +238,7 @@ export function useComposerVoice({
   const chainedConversation = useVoiceConversation({
     busy,
     consumePendingResponse,
-    enabled: voiceConversationActive && !liveEngineActive,
+    enabled: voiceConversationActive && !liveEngineActive && !realtimeMode,
     onFatalError: () => setVoiceConversationActive(false),
     // Speaking over the model mid-generation interrupts the in-flight turn —
     // the same seam as the Stop button — so the interjection becomes the next
@@ -245,7 +262,7 @@ export function useComposerVoice({
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
     busy,
     consumePendingResponse,
-    enabled: voiceConversationActive && liveEngineActive,
+    enabled: voiceConversationActive && liveEngineActive && !realtimeMode,
     onFatalError: () => setVoiceConversationActive(false),
     onInterrupt,
     onStopWord: () => setVoiceConversationActive(false),
@@ -254,31 +271,108 @@ export function useComposerVoice({
     seedHistory: seedLiveHistory
   })
 
-  const conversation = liveEngineActive ? liveConversation : chainedConversation
+  // Ephemeral grants are minted fresh per dial and never reused. Resolving
+  // null (older backend without the RPC) makes the hook stand down quietly;
+  // flipping realtimeUnavailable re-renders with the classic loop enabled,
+  // so the conversation continues instead of dying.
+  const requestRealtimeToken = useCallback(async (): Promise<RealtimeTokenGrant | null> => {
+    const gateway = $gateway.get()
+
+    if (!gateway) {
+      throw new Error('gateway not connected')
+    }
+
+    try {
+      return await gateway.request<RealtimeTokenGrant>('voice.realtime_token', {
+        keyterms: realtimeVoiceContextKeyterms(cwd)
+      })
+    } catch (error) {
+      if (isMissingRpcMethod(error)) {
+        setRealtimeUnavailable(true)
+
+        return null
+      }
+
+      throw error
+    }
+  }, [cwd])
+
+  // Consult/steer submissions bypass the voice-turn busy gate — the submit
+  // pipeline owns interrupt semantics for turns started while one runs.
+  const submitConsultTask = useCallback(
+    async (text: string): Promise<boolean> => {
+      triggerHaptic('submit')
+      resetBrowseState(sessionId)
+      clearDraft()
+
+      // The submit pipeline returns false when the turn was dropped (busy
+      // guard, deferred credential, read-only transcript, middleware
+      // cancel). Report that, or the voice model tells the user "on it"
+      // for a task that never started.
+      return (await onSubmit(text)) !== false
+    },
+    [clearDraft, onSubmit, sessionId]
+  )
+
+  const realtimeConversation = useRealtimeVoiceConversation({
+    busy,
+    enabled: voiceConversationActive && realtimeMode,
+    sessionId,
+    requestToken: requestRealtimeToken,
+    submitTask: submitConsultTask,
+    onInterrupt,
+    // Match CLI/Discord: a dead realtime transport degrades to classic voice
+    // without ending the user's hands-free session. The classic hook reports
+    // its own actionable setup error if STT/TTS is unavailable too.
+    onFatalError: () => setRealtimeUnavailable(true),
+    onStopWord: () => setVoiceConversationActive(false),
+    isStopWord: isVoiceStopCommand,
+    pendingResponse: pendingTurnResponse,
+    consumePendingResponse,
+    beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
+    failureLabel: t.assistant.thread.readAloudFailed
+  })
+
+  const conversation = realtimeMode
+    ? realtimeConversation
+    : liveEngineActive
+      ? liveConversation
+      : chainedConversation
 
   /** Turn the conversation on with the engine `voice.voice_chat_mode` selects,
    *  decided in the same state batch so the other engine never sees a frame of
    *  `enabled`. gpt-live selected but not startable (no OpenAI key on the
-   *  gateway) falls back to chained with a notice rather than a dead button. */
+   *  gateway) falls back to chained with a notice rather than a dead button.
+   *  Realtime (xAI S2S) wins when enabled; its own fallback lands on chained. */
   const activateConversation = useCallback(() => {
-    const status = $voiceLiveStatus.get()
-    let live = false
-
-    if (selectedVoiceChatMode(status) === 'gpt-live') {
-      if (status?.available) {
-        live = true
-      } else {
-        notify({
-          id: 'voice-live-unavailable',
-          kind: 'warning',
-          message: t.notifications.voice.liveUnavailable(status?.reason ?? 'not configured')
-        })
+    void ensureAudioInputChoice().then(ok => {
+      if (!ok) {
+        return
       }
-    }
 
-    setLiveEngineActive(live)
-    setVoiceConversationActive(true)
-    recordFeatureUse('voice_conversation')
+      // Latch the engine from the CURRENT setting so the conversation stays
+      // pinned to it until it ends; a later config change takes the next one.
+      const realtime = $realtimeVoiceEnabled.get()
+      const status = $voiceLiveStatus.get()
+      let live = false
+
+      if (!realtime && selectedVoiceChatMode(status) === 'gpt-live') {
+        if (status?.available) {
+          live = true
+        } else {
+          notify({
+            id: 'voice-live-unavailable',
+            kind: 'warning',
+            message: t.notifications.voice.liveUnavailable(status?.reason ?? 'not configured')
+          })
+        }
+      }
+
+      setRealtimeLatched(realtime)
+      setLiveEngineActive(live)
+      setVoiceConversationActive(true)
+      recordFeatureUse('voice_conversation')
+    })
   }, [t])
 
   useEffect(() => {

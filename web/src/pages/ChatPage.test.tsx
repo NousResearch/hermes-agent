@@ -114,6 +114,7 @@ vi.mock("@xterm/xterm", () => ({ Terminal: FakeTerminal }));
 vi.mock("@/components/ChatSidebar", () => ({
   ChatSidebar: () => null,
 }));
+vi.mock("@/components/VoiceCallCard", () => ({ VoiceCallCard: () => null }));
 vi.mock("@/components/ChatSessionList", () => ({
   ChatSessionList: () => null,
 }));

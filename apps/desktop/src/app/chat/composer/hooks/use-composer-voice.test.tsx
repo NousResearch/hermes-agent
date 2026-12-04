@@ -81,6 +81,7 @@ vi.mock('@/store/notifications', () => ({
 
 vi.mock('@/store/voice-prefs', () => ({
   $autoSpeakReplies: { get: () => false },
+  $realtimeVoiceEnabled: { get: () => false },
   $voiceStopPhrase: { get: () => null },
   setAutoSpeakReplies: vi.fn(async () => undefined)
 }))

@@ -2,6 +2,8 @@ import { act, cleanup, render } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $autoSpeakReplies, $realtimeVoiceEnabled } from '@/store/voice-prefs'
+
 import { markActiveComposer, requestComposerDictation, requestVoiceToggle } from '../focus'
 import { ComposerScopeProvider, ComposerSurfaceProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
@@ -9,8 +11,25 @@ import { useComposerVoice } from './use-composer-voice'
 
 const mocks = vi.hoisted(() => ({
   conversationEnabled: [] as boolean[],
+  realtimeEnabled: [] as boolean[],
   dictate: vi.fn(),
   endConversation: vi.fn(async () => undefined)
+}))
+
+vi.mock('./use-realtime-voice-conversation', () => ({
+  useRealtimeVoiceConversation: ({ enabled }: { enabled: boolean }) => {
+    mocks.realtimeEnabled.push(enabled)
+
+    return {
+      end: mocks.endConversation,
+      levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
+      muted: false,
+      start: vi.fn(),
+      status: 'idle',
+      stopTurn: vi.fn(),
+      toggleMute: vi.fn()
+    }
+  }
 }))
 
 vi.mock('./use-voice-recorder', () => ({
@@ -78,6 +97,7 @@ vi.mock('@/store/voice-prefs', async () => {
   return {
     $autoSpeakReplies: atom(false),
     $bargeInEnabled: atom(true),
+    $realtimeVoiceEnabled: atom(false),
     $voiceStopPhrase: atom(null),
     setAutoSpeakReplies: vi.fn(async () => undefined)
   }
@@ -132,6 +152,9 @@ afterEach(() => {
   mocks.dictate.mockClear()
   mocks.endConversation.mockClear()
   mocks.conversationEnabled.length = 0
+  mocks.realtimeEnabled.length = 0
+  $realtimeVoiceEnabled.set(false)
+  $autoSpeakReplies.set(false)
   markActiveComposer('main')
 })
 
@@ -175,5 +198,32 @@ describe('composer voice shortcuts', () => {
     })
     expect(mocks.dictate).toHaveBeenCalledTimes(2)
     expect(mocks.conversationEnabled).toContain(true)
+  })
+
+  it('latches the realtime engine so a config flip mid-call never tears it down', async () => {
+    $realtimeVoiceEnabled.set(true)
+    renderComposers(mountComposer('main', false))
+    markActiveComposer('main')
+
+    await act(async () => {
+      requestVoiceToggle('active')
+      await new Promise(resolve => window.setTimeout(resolve, 0))
+    })
+
+    // The realtime engine latched on at conversation start.
+    expect(mocks.realtimeEnabled).toContain(true)
+
+    // A config refresh (e.g. after opening Settings) disables realtime, then a
+    // re-render arrives — as the first consult creating the session would.
+    await act(async () => {
+      $realtimeVoiceEnabled.set(false)
+      $autoSpeakReplies.set(true)
+      await new Promise(resolve => window.setTimeout(resolve, 0))
+    })
+
+    // The live realtime conversation stays enabled (latched) and the classic
+    // engine is never silently swapped in, so the socket is not torn down.
+    expect(mocks.realtimeEnabled.at(-1)).toBe(true)
+    expect(mocks.conversationEnabled).not.toContain(true)
   })
 })

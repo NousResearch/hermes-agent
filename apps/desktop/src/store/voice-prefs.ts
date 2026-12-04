@@ -1,3 +1,4 @@
+import type { VoiceStopPhraseConfig } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { persistBoolean, readKey, storedBoolean } from '@/lib/storage'
@@ -46,9 +47,7 @@ const BACKEND_DEFAULT_STOP_PHRASES: readonly string[] = ['stop']
 // Defaults to "stop" (the backend default) before config loads.
 export const $voiceStopPhrase = atom<string | null>(BACKEND_DEFAULT_STOP_PHRASES[0])
 
-/** How the desktop matcher should treat `voice.stop_phrases` (#117801). */
-export type VoiceStopPhraseConfig =
-  { mode: 'default' } | { mode: 'custom'; phrases: readonly string[] } | { mode: 'disabled' }
+export type { VoiceStopPhraseConfig }
 
 // Full matcher config — kept in sync with `$voiceStopPhrase` so the spoken
 // stop recognizer honours the same list the notice advertises.
@@ -164,6 +163,32 @@ export function applyVoiceSilenceMsFromConfig(config: ConfigPayload, defaults?: 
   const defaultSeconds = silenceSeconds(voiceValue(defaults, 'silence_duration')) ?? BACKEND_SILENCE_SECONDS_DEFAULT
 
   $voiceSilenceMs.set(seconds !== null && seconds !== defaultSeconds ? seconds * 1_000 : DESKTOP_SILENCE_MS_DEFAULT)
+}
+
+// `voice.realtime.enabled` — the xAI realtime voice conversation replaces the
+// classic STT→turn→TTS loop when on. `voice.realtime.brain` is a CLI/Discord
+// knob: browser surfaces are supervisor-only (`voice.realtime_token` builds
+// the supervisor session regardless), so it never gates the desktop.
+export const $realtimeVoiceEnabled = atom<boolean>(false)
+
+// Mirrors `utils/env.is_truthy_value` (the set RealtimeConfig coerces its
+// switches with): a quoted `"false"`/`"no"`/`"0"`/`"off"` in config.yaml is off,
+// so `Boolean("false")` truthiness never turns realtime on against the backend.
+const CONFIG_TRUTHY_STRINGS = new Set(['1', 'true', 'yes', 'on'])
+
+function configFlagEnabled(value: unknown): boolean {
+  if (value == null) {
+    return false
+  }
+
+  return typeof value === 'string' ? CONFIG_TRUTHY_STRINGS.has(value.trim().toLowerCase()) : Boolean(value)
+}
+
+/** Seed the realtime-voice gate from a loaded config payload. */
+export function applyRealtimeVoiceFromConfig(
+  config: { voice?: { realtime?: { enabled?: unknown } | null } | null } | null | undefined
+) {
+  $realtimeVoiceEnabled.set(configFlagEnabled(config?.voice?.realtime?.enabled))
 }
 
 // `voice.thinking_sound` — ambient bubble blips while the agent works during a

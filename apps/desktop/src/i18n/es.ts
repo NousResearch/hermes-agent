@@ -3864,6 +3864,18 @@ export const esOverrides = {
       'Ajustar o continuar'
     ],
     startVoice: 'Iniciar conversación de voz',
+    microphone: {
+      title: 'Micrófono',
+      description:
+        'La entrada por la que Hermes escucha en el chat de voz, el dictado y la palabra de activación. Solo en este equipo.',
+      systemDefault: 'Predeterminado del sistema',
+      chooseTitle: 'Elige un micrófono',
+      chooseDescription:
+        'Este equipo tiene varias entradas. Elige aquella por la que hablas: los mezcladores virtuales permanecen en silencio si su aplicación no está en ejecución.',
+      useThis: 'Usar este micrófono',
+      virtualHint: 'Dispositivo virtual: a menudo en silencio',
+      silent: label => `No se detecta voz en «${label}». Cambia de micrófono si estabas hablando.`
+    },
     openDirective: 'Abrir',
     queueMessage: 'Poner mensaje en cola',
     steer: 'Guiar la ejecución actual',

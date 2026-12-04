@@ -87,6 +87,7 @@ vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: FakeWebglAddon }));
 vi.mock("@xterm/xterm", () => ({ Terminal: FakeTerminal }));
 vi.mock("@/components/ChatSidebar", () => ({ ChatSidebar: () => null }));
+vi.mock("@/components/VoiceCallCard", () => ({ VoiceCallCard: () => null }));
 vi.mock("@/components/ChatSessionList", () => ({ ChatSessionList: () => null }));
 vi.mock("@/components/Backdrop", () => ({ Backdrop: () => null }));
 vi.mock("@/plugins", () => ({ PluginSlot: () => null }));

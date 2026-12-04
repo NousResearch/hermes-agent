@@ -461,6 +461,9 @@ def _osv_store_entries(
                 cache.clear()
         persisted = False
         for key, verdict, is_error in updates:
+            existing = cache.get(key)
+            if is_error and existing is not None and existing.verdict is not None:
+                continue
             soft_ttl, hard_ttl = _osv_ttls(key[2], verdict, is_error)
             cache[key] = _OsvCacheEntry(
                 verdict=verdict,
@@ -614,10 +617,7 @@ def _osv_publish_and_enrich(
                     {"queries": [_osv_query_payload(eco, pkg, ver) for eco, pkg, ver in keys]},
                 )
             except urllib.error.HTTPError as exc:
-                if exc.code not in (404, 405):
-                    logger.debug("OSV batch query failed (%s); negative-caching batch", exc, exc_info=True)
-                    _osv_store_entries(path, [(k, None, True) for k in keys], started_at)
-                    return
+                logger.debug("OSV batch query returned HTTP %s; falling back to per-package queries", exc.code)
                 body = {}
             except Exception as exc:
                 logger.debug("OSV batch query failed (%s); negative-caching batch", exc, exc_info=True)

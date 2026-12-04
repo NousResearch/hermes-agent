@@ -6,15 +6,15 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 export const GLOBAL_NAV_DEFAULT_WIDTH = 200
 export const GLOBAL_NAV_MIN_WIDTH = 200
 export const GLOBAL_NAV_MAX_WIDTH = 240
-/** 80px matches Electron window-chrome.ts macOS traffic-light cluster (11px + 58px + 11px) so icons centre at x=40. */
-export const GLOBAL_NAV_COLLAPSED_WIDTH = 80
+/** Slimmed from 80px: 40px icon buttons with 5px either side, icons centre at x=25. */
+export const GLOBAL_NAV_COLLAPSED_WIDTH = 50
 export const GLOBAL_NAV_COLLAPSE_SNAP_PX = 160
 export const GLOBAL_NAV_EXPAND_SNAP_PX = 120
 /** Over-drag past the maximum gives this much resistance before it springs back. */
 export const GLOBAL_NAV_RUBBER_MAX_PX = 16
 /** The over-drag distance over which the rubber band approaches its maximum. */
 export const GLOBAL_NAV_RUBBER_SLACK_PX = 40
-/** Motion budget for a full 80↔200 snap, scaled by the distance actually travelled. */
+/** Motion budget for a full 50↔200 snap, scaled by the distance actually travelled. */
 export const GLOBAL_NAV_EXPAND_MS = 240
 export const GLOBAL_NAV_COLLAPSE_MS = 150
 
@@ -76,7 +76,7 @@ export const $globalNavWidth = persistentAtom<number>(
   Codecs.json<number>(value => (typeof value === 'number' ? clampGlobalNavWidth(value) : GLOBAL_NAV_DEFAULT_WIDTH))
 )
 
-/** Whether the global nav sidebar is collapsed to the 80px icon strip. */
+/** Whether the global nav sidebar is collapsed to the 50px icon strip. */
 export const $globalNavCollapsed = persistentAtom<boolean>(
   'hermes.desktop.globalNavCollapsed.v1',
   false,

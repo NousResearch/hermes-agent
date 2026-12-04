@@ -25,6 +25,7 @@ import { $approvalModes, type ApprovalMode, setApprovalModeForProfile } from '@/
 import { copyFilePath } from '@/store/file-actions'
 import { revealFileInTree } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
+import { requestStartHomeSession } from '@/store/projects'
 import {
   $projectTree,
   openProjectAddFolder,
@@ -97,15 +98,12 @@ function ComposerProjectPill({
 
   const effectiveCwd = (cwdProp || viewCwd || globalCwd || '').trim()
 
-  if (!effectiveCwd) {
-    return null
-  }
-
-  const projectName = projectNameForCwd(effectiveCwd)
+  const isHome = !effectiveCwd
+  const projectName = isHome ? '' : projectNameForCwd(effectiveCwd)
   const activeProjectId = projectIdForCwd(effectiveCwd)
   const activeProject = activeProjectId ? projects.find(project => project.id === activeProjectId) : undefined
-  const label = projectName || pathLeaf(effectiveCwd)
-  const fullPath = displayPath(effectiveCwd)
+  const label = isHome ? t.sidebar.projects.home : projectName || pathLeaf(effectiveCwd)
+  const fullPath = isHome ? t.sidebar.projects.home : displayPath(effectiveCwd)
   const pickableProjects = projects
     .map(project => ({ cwd: projectRootCwd(project), project }))
     .filter(entry => Boolean(entry.cwd))
@@ -162,6 +160,11 @@ function ComposerProjectPill({
           {fullPath}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuItem disabled={busy} onSelect={() => requestStartHomeSession({ openTab: true })}>
+          <FolderOpen className="size-3.5 shrink-0 opacity-70" />
+          <span className="min-w-0 flex-1 truncate">{t.sidebar.projects.home}</span>
+          {isHome && <Check className="size-3.5 shrink-0 opacity-80" />}
+        </DropdownMenuItem>
         {onChangeCwd && pickableProjects.length > 0 && (
           <>
             {pickableProjects.slice(0, 8).map(({ cwd: projectCwd, project }) => {
@@ -215,10 +218,10 @@ function ComposerProjectPill({
           </>
         )}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => void copyFilePath(effectiveCwd)}>
+        <DropdownMenuItem disabled={isHome} onSelect={() => void copyFilePath(effectiveCwd)}>
           <span>{t.fileMenu.copyPath}</span>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => revealFileInTree(effectiveCwd)}>
+        <DropdownMenuItem disabled={isHome} onSelect={() => revealFileInTree(effectiveCwd)}>
           <span>{t.fileMenu.revealInSidebar}</span>
         </DropdownMenuItem>
       </DropdownMenuContent>

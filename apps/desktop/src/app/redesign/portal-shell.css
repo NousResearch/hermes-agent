@@ -297,6 +297,24 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   margin-bottom: 0.25rem;
 }
 
+:root[data-shell='portal'] .portal-nav-logo-btn {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--portal-radius-chip);
+  background: transparent;
+  cursor: pointer;
+  transition: filter 120ms ease;
+}
+:root[data-shell='portal'] .portal-nav-logo-btn:hover {
+  filter: brightness(1.15);
+}
+:root[data-shell='portal'] .portal-nav-logo-btn:focus-visible {
+  outline: 2px solid var(--portal-surface-brand);
+  outline-offset: 2px;
+}
+
 :root[data-shell='portal'] .portal-nav-wing-badge {
   position: relative;
   display: inline-block;

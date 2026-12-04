@@ -173,7 +173,7 @@ export function titlebarControlsPosition(
 export const TITLEBAR_CHROME_CHANGED_EVENT = 'hermes:titlebar-chrome-changed'
 
 /** Width of the redesign's left rail column: `--portal-rail-width` (tokens/space.css) in px. */
-export const PORTAL_RAIL_WIDTH = 80
+export const PORTAL_RAIL_WIDTH = 50
 /** Band controls clear macOS traffic lights, which Electron seats from x 23 whatever the rail's
  *  width: Figma's breadcrumb starts its Back/Forward group at x = 150 (navigation 16292:15284). */
 export const PORTAL_BAND_LEAD_MAC = 150

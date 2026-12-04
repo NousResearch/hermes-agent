@@ -378,6 +378,33 @@ describe('useDesktopIntegrations', () => {
         expect(navigate).not.toHaveBeenCalled()
       })
 
+      it('restores like the listed path when the user left `/` only before the lookup started', async () => {
+        const settleLookup = deferLookup()
+        const result = render({
+          creatingSessionRef: { current: false },
+          locationPathname: '/other-session',
+          routedSessionId: 'other-session',
+          sessions
+        })
+        const onFreshChat: RenderProps = {
+          activeProfile: 'default',
+          creatingSessionRef: { current: false },
+          locationPathname: '/',
+          profileReady: false,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: null,
+          sessions
+        }
+
+        // Booted on a deep link, back on the fresh chat before boot publishes renderer.ready.
+        result.rerender(onFreshChat)
+        result.rerender({ ...onFreshChat, profileReady: true })
+        await settleLookup()
+
+        expect(navigate).toHaveBeenCalledWith('/parent-session', { replace: true })
+      })
+
       it('does not hijack a route a direct hash write opened before the route effect ran', async () => {
         const settleLookup = deferLookup()
 

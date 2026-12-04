@@ -182,7 +182,7 @@ interface ColdStartRestoreContext {
   activeProfile: string
   creatingSessionRef?: { readonly current: boolean }
   diskPluginsScanPending: boolean
-  leftNewChatRef: { readonly current: boolean }
+  leftNewChatRef: { current: boolean }
   locationPathname: string
   navigate: (to: string, options?: { replace?: boolean }) => void
   resumeLastSession: boolean | undefined
@@ -277,6 +277,8 @@ function restoreRememberedSession(
   // Unlisted (or delegate row in a list slice): resolve by id. A delegate child
   // repairs to its parent (#56983), an orphan or foreign-profile id clears, and
   // a fetch failure keeps the remembered value for the next launch.
+  // The route is `/` here, so only a departure from now on may cancel this restore.
+  leftNewChatRef.current = false
   void resolveRememberedSessionId(last, getSession)
     .then(remembered => {
       if (!remembered || !sessionBelongsToProfile(sessions, remembered, activeProfile)) {

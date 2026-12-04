@@ -72,6 +72,22 @@ def test_standalone_dashboard_refusal_exit_reaches_the_s6_slot(monkeypatch, caps
     assert _run_sh(FINISH, str(exit_info.value.code), "0", env={"HERMES_DASHBOARD": "1"}) == finish_rc
 
 
+def test_a_run_killed_before_the_handoff_is_restarted(tmp_path):
+    """./finish parks the slot once ./run has seen the Webapp serve (exit 0), not on the boot plan alone:
+    a run stopped during its wait (a signal, `s6-svc -r`; also the wait on a foreground gateway, which
+    never ends by itself) is started again and waits again."""
+    if shutil.which("sh") is None:
+        pytest.skip("requires a POSIX sh to exercise the shipped s6 script")
+    mark = tmp_path / "serve"
+    mark.write_text("webapp\n")
+    text = FINISH.read_text().replace("/run/hermes-dashboard/serve", str(mark))
+
+    def finish(*args):
+        return subprocess.run(["sh", "-c", text, "finish", *args], env={**os.environ, "HERMES_DASHBOARD": "1"},
+                              capture_output=True, text=True, timeout=10, check=False).returncode
+    assert (finish("0", "0"), finish("256", "15"), finish("1", "0")) == (125, 0, 0)
+
+
 _SERVING = "⚠ install out of sync (pnpm: not installed or outdated)\nServing at http://127.0.0.1:9119"
 
 

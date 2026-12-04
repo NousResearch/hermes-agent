@@ -3,16 +3,28 @@
 A host with a large swap never OOM-kills an overcommitted workload: it thrashes, sometimes for an
 hour, and every further command Hermes launches feeds it. One monitor thread per process samples
 the kernel's memory pressure-stall file (its "full" line: time in which every non-idle task was
-stalled on memory) for the host and, when this process's own cgroup has a memory limit, for that
-cgroup too; the larger reading counts.
+stalled on memory) for the host and, when this process's own cgroup is under a memory limit, for
+that cgroup too; the larger reading counts.
 
-- Stop: the MEAN stall share over the last ``sustain_seconds``, taken from the kernel's cumulative
+- Trip: the MEAN stall share over the last ``sustain_seconds``, taken from the kernel's cumulative
   stall counter, reaches ``stall_percent``. A mean, because a real thrash oscillates: during one
   recorded storm whose ten-minute means were 20 and 25 percent the kernel's own 10 s average read
-  28, 3 and 1 at three instants, so a level that must hold without a dip never trips. The
-  still-running command this process launched that holds the most memory is then stopped through
-  its normal stop path, and its own result says why.
-- Hold: while the kernel's 10 s average is at half of ``stall_percent`` a new launch waits.
+  28, 3 and 1 at three instants, so a level that must hold without a dip never trips.
+- In the stall: the host's "full" line also fills up when one foreign cgroup thrashes against its
+  own limit on an otherwise quiet machine, so a trip alone says nothing about this process's
+  commands. A command is in the stall when the cgroup that holds it (its own transient scope,
+  otherwise this process's cgroup) spent at least half of ``stall_percent`` of the same window
+  with a task stalled (the "some" line, again from the cumulative counter, from the command's
+  first reading when it started inside the window). While the host is in full stall every running
+  task is stalled, so a command running through a host-wide thrash shows about as much; one
+  whose cgroup shows none is idle or the stall lives elsewhere, and stopping it relieves nothing.
+  A cgroup without a pressure file (the root cgroup, cgroup v1, per-cgroup pressure switched
+  off) cannot say: the host's file stands in for it.
+- Stop: at a trip, the command in the stall that holds the most memory is stopped through its
+  normal stop path, and its own result says why.
+- Hold: a trip with a command of this process in the stall establishes a storm; until a full
+  window is back under half of ``stall_percent`` (or trips with none of them in it) a new launch
+  waits. A trip with no own command in the stall stops nothing and holds nothing.
 
 Inert (no thread, no reads) when disabled, off Linux, or on a kernel without pressure-stall
 files. Only local commands are measured: a remote backend's memory is not this host's.
@@ -21,13 +33,14 @@ files. Only local commands are measured: a remote backend's memory is not this h
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 import weakref
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextvars import Context, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +50,7 @@ from hermes_cli.config import cfg_get, load_config_readonly
 from hermes_constants import get_routing_process_hermes_home
 from hermes_platform.host import facts
 from hermes_platform.host.memory_pressure import (
-    cgroup_dir, cgroup_memory_bytes, cgroup_memory_limit_bytes, memory_stall, session_memory_bytes,
+    MemoryStall, cgroup_dir, cgroup_memory_bytes, cgroup_memory_cap_bytes, memory_stall, session_memory_bytes,
     sibling_cgroup_memory_bytes)
 from tools.context import is_interrupted
 
@@ -74,12 +87,17 @@ class GuardSettings:
         if not isinstance(raw, dict):
             return defaults
         numbers = {}
-        for key in ("stall_percent", "sustain_seconds"):
+        # A zero or negative level trips every window, a zero window acts on a single sample.
+        for key, ceiling in (("stall_percent", 100.0), ("sustain_seconds", math.inf)):
             try:
-                numbers[key] = float(raw.get(key, getattr(defaults, key)))
+                number = float(raw.get(key, getattr(defaults, key)))
             except (TypeError, ValueError):
-                logger.warning("terminal.memory_thrash_guard.%s=%r is not a number; using %s",
-                               key, raw.get(key), getattr(defaults, key))
+                number = math.nan
+            if math.isfinite(number) and 0 < number <= ceiling:
+                numbers[key] = number
+            else:
+                logger.warning("terminal.memory_thrash_guard.%s=%r is not a positive number%s; using %s", key,
+                               raw.get(key), "" if ceiling == math.inf else f" up to {ceiling:g}", getattr(defaults, key))
         return cls(enabled=bool(raw.get("enabled", defaults.enabled)), **numbers)
 
     @property
@@ -103,32 +121,63 @@ def _launch_profile_settings() -> GuardSettings:
 @dataclass(frozen=True)
 class _Sample:
     at: float                    # time.monotonic()
-    avg10: float                 # the kernel's own 10 s average, percent: drives the launch hold
-    # Cumulative stall of each pressure file read: the host's, the own limited cgroup's. By
-    # file, so a counter is only ever compared with itself (a process can change cgroup).
+    # Cumulative "full" stall of each pressure file the trip reads: the host's, the own limited
+    # cgroup's. By file, so a counter is only ever compared with itself (a process can change cgroup).
     stalled_us: dict[Path, int]
+    # Cumulative "some" stall of the cgroup holding each running command, with the file it was
+    # read from: systemd moves a command into its scope a moment after it starts.
+    commands: dict[_Launched, tuple[Path, int]] = field(default_factory=dict)
 
 
-def read_memory_stall() -> _Sample | None:
-    """One reading of the memory stall, or ``None`` on a kernel without pressure-stall files."""
+def read_memory_stall(running: Iterable[_Launched] = ()) -> _Sample | None:
+    """One reading of the memory stall, for the host and for each of *running*; ``None`` on a
+    kernel without pressure-stall files."""
     host_file = lifecycle_ledger._PSI_ROOT / "memory"
     host = memory_stall(host_file)
     if host is None:
         return None
-    readings = {host_file: host}
+    readings: dict[Path, MemoryStall | None] = {host_file: host}
+
+    def stall_of(cgroup: Path | None) -> tuple[Path, MemoryStall]:
+        file = cgroup / "memory.pressure" if cgroup is not None else host_file
+        if file not in readings:
+            readings[file] = memory_stall(file)
+        # No pressure file for this cgroup: the host's stands in.
+        return (file, reading) if (reading := readings[file]) is not None else (host_file, host)
+
     own = cgroup_dir()
+    full = {host_file: host.full_us}
     # A capped service or container can thrash against its own limit while the host is idle.
-    if own is not None and cgroup_memory_limit_bytes(own) is not None and (limited := memory_stall(own / "memory.pressure")):
-        readings[own / "memory.pressure"] = limited
-    return _Sample(time.monotonic(), max(reading.avg10 for reading in readings.values()),
-                   {file: reading.total_us for file, reading in readings.items()})
+    if own is not None and cgroup_memory_cap_bytes(own) is not None:
+        file, limited = stall_of(own)
+        full[file] = limited.full_us
+    commands = {}
+    for command in running:
+        file, reading = stall_of(_own_scope(command) or own)
+        commands[command] = (file, reading.some_us)
+    return _Sample(time.monotonic(), full, commands)
+
+
+def stalled_commands(window: deque[_Sample], level: float) -> list[_Launched]:
+    """The running commands that are in the stall: the cgroup holding each spent *level* percent
+    or more of the window with a task stalled on memory. A command is measured from its first
+    reading in *window*, and only against the same file's counter."""
+    newest = window[-1]
+    stalled = []
+    for command, (file, total) in newest.commands.items():
+        first = next(sample for sample in window if sample.commands.get(command, (None, 0))[0] == file)
+        seconds = newest.at - first.at
+        # Microseconds stalled per second of wall time, as a percent.
+        if seconds > 0 and (total - first.commands[command][1]) / (seconds * 1e4) >= level:
+            stalled.append(command)
+    return stalled
 
 
 def _victim_floor_bytes() -> int:
-    """Smallest command worth stopping: ``_VICTIM_FLOOR_SHARE`` of physical RAM, or of this
-    process's own cgroup memory limit when that is smaller (a container's RAM is its limit)."""
+    """Smallest command worth stopping: ``_VICTIM_FLOOR_SHARE`` of physical RAM, or of the memory
+    limit this process's cgroup is under when that is smaller (a container's RAM is its limit)."""
     own = cgroup_dir()
-    sizes = (facts.ram_total_bytes(), cgroup_memory_limit_bytes(own) if own is not None else None)
+    sizes = (facts.ram_total_bytes(), cgroup_memory_cap_bytes(own) if own is not None else None)
     return int(_VICTIM_FLOOR_SHARE * min((size for size in sizes if size), default=0))
 
 
@@ -201,6 +250,15 @@ class _Launched:
         return self.context.run(self.command.stop, note)
 
 
+def _own_scope(command: _Launched) -> Path | None:
+    """cgroup of *command*'s own transient scope, once the command is in it. The pid's cgroup is
+    trusted only while it is the scope itself: before systemd-run moved it, or without a scope,
+    it is this process's cgroup with everything else in it."""
+    unit, pid = command.unit(), command.pid()
+    cgroup = cgroup_dir(pid) if unit and pid is not None else None
+    return cgroup if cgroup is not None and cgroup.name == unit else None
+
+
 def memory_by_command(commands: list[_Launched]) -> dict[_Launched, int]:
     """Bytes each still-running command holds, resident plus swapped out. A command in its own
     transient scope is read from that cgroup; any other from the processes of the session it
@@ -210,11 +268,8 @@ def memory_by_command(commands: list[_Launched]) -> dict[_Launched, int]:
     for command in commands:
         if (pid := command.pid()) is None:
             continue
-        unit = command.unit()
-        # The pid's cgroup is trusted only while it is the scope itself: before systemd-run
-        # moved it, or without a scope, it is this process's cgroup with everything else in it.
-        cgroup = cgroup_dir(pid) if unit else None
-        scoped = cgroup_memory_bytes(cgroup) if cgroup is not None and cgroup.name == unit else None
+        scope = _own_scope(command)
+        scoped = cgroup_memory_bytes(scope) if scope is not None else None
         if scoped is None:
             by_session[pid] = command
         else:
@@ -229,9 +284,8 @@ def larger_foreign_scope(victim: _Launched, used: int, running: list[_Launched])
     process did not launch and that holds more than *used* bytes; ``None`` when there is none or
     *victim* has no scope. Every Hermes process puts its commands' scopes under the same parent,
     so this is how one process sees that the host's largest Hermes command is another's."""
-    unit = victim.unit()
-    cgroup = cgroup_dir(victim.pid()) if unit else None
-    if cgroup is None or cgroup.name != unit:
+    cgroup = _own_scope(victim)
+    if cgroup is None:
         return None
     own = {command.unit() for command in running}
     foreign = {name: size for name, size in sibling_cgroup_memory_bytes(cgroup, "hermes-*.scope").items()
@@ -246,7 +300,8 @@ class MemoryThrashGuard:
         self._changed = threading.Condition()
         self._active: bool | None = None  # None until the first launch decides
         self._settings = GuardSettings()
-        self._level = 0.0  # the kernel's 10 s average at the last sample
+        # Established by a trip with a command of this process in the stall: launches wait.
+        self._storm = False
         self._launched: list[_Launched] = []
         self._window: deque[_Sample] = deque()
         # The last trip was left to another Hermes process whose command was larger.
@@ -264,7 +319,6 @@ class MemoryThrashGuard:
         first = read_memory_stall() if self._settings.enabled else None
         if first is None:
             return False
-        self._level = first.avg10
         self._window.append(first)
         # Not a context thread: one monitor serves every profile of this process, and each stop
         # runs in the context its own command was launched in (``_Launched.context``).
@@ -282,14 +336,12 @@ class MemoryThrashGuard:
                 logger.warning("host memory guard: sample failed", exc_info=True)
 
     def _tick(self) -> None:
-        sample = read_memory_stall()
-        if sample is None:
-            return
         with self._changed:
-            self._level = sample.avg10
             self._launched = [command for command in self._launched if not command.finished()]
             running = list(self._launched)
-            self._changed.notify_all()
+        sample = read_memory_stall(running)
+        if sample is None:
+            return
         self._window.append(sample)
         # Keep one sample at least sustain_seconds old: the window is measured from it.
         while len(self._window) > 2 and sample.at - self._window[1].at >= self._settings.sustain_seconds:
@@ -309,24 +361,39 @@ class MemoryThrashGuard:
                      if file in first.stalled_us), default=0) / (seconds * 1e4)
         if share < self._settings.stall_percent:
             self._deferred = False
+            if share < self._settings.hold_percent:
+                self._set_storm(False)
             return
+        stalled = stalled_commands(self._window, self._settings.hold_percent)
         # Whatever is decided, the next decision needs a full window of its own (also when the
         # stop below raises): a stopped command's memory takes that long to show in the mean.
         self._restart_window(sample)
-        self._act(running, share, seconds)
+        self._set_storm(bool(stalled))
+        if stalled:
+            self._act(stalled, share, seconds)
+        else:
+            logger.info("host memory guard: memory stall %.0f%% for %.0fs, but none of this process's %d running"
+                        " command(s) is stalled with it: the stall is elsewhere; nothing stopped, launches not"
+                        " held", share, seconds, len(running))
+
+    def _set_storm(self, storm: bool) -> None:
+        with self._changed:
+            self._storm = storm
+            self._changed.notify_all()
 
     def _restart_window(self, sample: _Sample) -> None:
         self._window.clear()
         self._window.append(sample)
 
     def _act(self, running: list[_Launched], share: float, seconds: float) -> None:
+        """Stop the largest of *running*, the commands that are in the stall."""
         usage = memory_by_command(running)
         floor = _victim_floor_bytes()
         victim = max((command for command, used in usage.items() if used >= floor),
                      key=usage.__getitem__, default=None)
         stalled = f"memory stall {share:.0f}% for {seconds:.0f}s"
         if victim is None:
-            logger.warning("host memory guard: %s, but none of this process's %d running command(s) holds"
+            logger.warning("host memory guard: %s, but none of this process's %d stalled command(s) holds"
                            " %.1f GB or more; nothing stopped", stalled, len(usage), floor / 2**30)
             return
         held = usage[victim] / 2**30
@@ -344,14 +411,14 @@ class MemoryThrashGuard:
                        "stopped" if stopped else "could not stop", victim.pid(), held, len(usage))
 
     def hold_launch(self) -> float:
-        """Wait while memory is stalled at half the trip level, at most ``_HOLD_MAX_S`` and never
-        past a user interrupt; returns the seconds waited. Without pressure this is two attribute
-        reads: the monitor's last sample decides, so a launch does no I/O for it."""
-        if not self.active() or self._level < self._settings.hold_percent:
+        """Wait while a storm is established, at most ``_HOLD_MAX_S`` and never past a user
+        interrupt; returns the seconds waited. Without a storm this is two attribute reads: the
+        monitor decides, so a launch does no I/O for it."""
+        if not self.active() or not self._storm:
             return 0.0
         started = time.monotonic()
         with self._changed:
-            while (self._level >= self._settings.hold_percent and not is_interrupted()
+            while (self._storm and not is_interrupted()
                    and (left := started + _HOLD_MAX_S - time.monotonic()) > 0):
                 self._changed.wait(min(left, 0.2))  # short slices: the interrupt bit has no notifier
         return time.monotonic() - started
@@ -375,8 +442,8 @@ _guard = MemoryThrashGuard()
 
 
 def hold_launch() -> str:
-    """Hold a model-facing launch while memory is stalled; returns the sentence its result should
-    carry, or ``""`` when it did not wait."""
+    """Hold a model-facing launch while a memory storm with this process's commands in it is
+    established; returns the sentence its result should carry, or ``""`` when it did not wait."""
     waited = _guard.hold_launch()
     return _HOLD_NOTE.format(seconds=max(waited, 1.0)) if waited else ""
 

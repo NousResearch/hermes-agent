@@ -1,6 +1,6 @@
 """Live Linux memory readings: the pressure-stall files (the one parser of their format, for
-any resource), a cgroup's memory limit and usage (its own and its siblings'), and the memory
-held by whole process sessions.
+any resource), a cgroup's memory limit (its own, and the smallest up to the root) and usage (its
+own and its siblings'), and the memory held by whole process sessions.
 
 Unlike the cached facts next door these change every second, so every call reads the kernel
 again. Off Linux, on cgroup v1, or where a file is missing, a reader answers ``None`` (or zero
@@ -44,6 +44,13 @@ def cgroup_memory_limit_bytes(cgroup: Path) -> int | None:
     return _byte_count(cgroup / "memory.max")
 
 
+def cgroup_memory_cap_bytes(cgroup: Path) -> int | None:
+    """Smallest ``memory.max`` on the path from *cgroup* up to the cgroup root: a limit set on
+    an ancestor caps *cgroup* just the same. ``None`` when no level is limited."""
+    limits = (cgroup_memory_limit_bytes(level) for level in (cgroup, *cgroup.parents) if level.is_relative_to(_CGROUP_ROOT))
+    return min((limit for limit in limits if limit is not None), default=None)
+
+
 def cgroup_memory_bytes(cgroup: Path) -> int | None:
     """Memory charged to *cgroup* and its descendants, resident plus swapped out
     (``memory.current`` + ``memory.swap.current``): under thrash most of a heavy command sits in
@@ -65,10 +72,11 @@ def sibling_cgroup_memory_bytes(cgroup: Path, pattern: str) -> dict[str, int]:
 
 
 class MemoryStall(NamedTuple):
-    """The ``full`` line of a pressure-stall file: every non-idle task stalled on memory at once."""
+    """Cumulative microseconds stalled on memory since boot (or since the cgroup was created),
+    from the ``total`` of each line of a pressure-stall file."""
 
-    avg10: float   # percent of the last 10 s, the kernel's own moving average
-    total_us: int  # microseconds stalled since boot (or since the cgroup was created)
+    some_us: int  # at least one task was stalled
+    full_us: int  # every non-idle task was stalled at once
 
 
 def pressure_stall(path: Path) -> dict[str, dict[str, float]]:
@@ -90,12 +98,12 @@ def pressure_stall(path: Path) -> dict[str, dict[str, float]]:
 
 
 def memory_stall(path: Path) -> MemoryStall | None:
-    """The ``full`` line of ``/proc/pressure/memory`` or of a cgroup's ``memory.pressure``;
-    ``None`` without one."""
-    full = pressure_stall(path).get("full", {})
+    """The stall counters of ``/proc/pressure/memory`` or of a cgroup's ``memory.pressure``;
+    ``None`` when the file is missing or lacks either line."""
+    lines = pressure_stall(path)
     try:
-        return MemoryStall(full["avg10"], int(full["total"]))
-    except (KeyError, ValueError, OverflowError):  # no such field, or a total of nan / inf
+        return MemoryStall(int(lines["some"]["total"]), int(lines["full"]["total"]))
+    except (KeyError, ValueError, OverflowError):  # no such line or field, or a total of nan / inf
         return None
 
 

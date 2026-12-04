@@ -440,22 +440,27 @@ The agent has the same filesystem access as your user account. Use `hermes tools
 
 #### Host memory guard
 
-A Linux machine with a large swap file does not kill an overcommitted workload: it thrashes, and can stay unusable for an hour while every further command makes it worse. The host memory guard notices that and stops the largest command Hermes launched. It is **off by default** because it stops a running command; turn it on with:
+A Linux machine with a large swap file does not kill an overcommitted workload: it thrashes, and can stay unusable for an hour while every further command makes it worse. The host memory guard notices that and, when commands Hermes launched are part of the stall, stops the largest of them and makes new ones wait. It is **off by default** because it stops a running command; turn it on with:
 
 ```yaml
 terminal:
   memory_thrash_guard:
     enabled: true
-    stall_percent: 20     # trip level: mean percent of time stalled on memory
-    sustain_seconds: 120  # window the mean is taken over
+    stall_percent: 20     # trip level: mean percent of time stalled on memory (above 0, at most 100)
+    sustain_seconds: 120  # window the mean is taken over (above 0)
 ```
 
-The signal is the kernel's memory pressure-stall record in `/proc/pressure/memory` (its `full` line: time in which every runnable task was stalled waiting for memory). When Hermes itself runs inside a cgroup with a memory limit (a systemd unit with `MemoryMax`, a container), that cgroup's own `memory.pressure` is read too and the larger value counts.
+A value outside those ranges is replaced by the default, with a warning in the log.
 
-- **Stop:** when the mean stall share over the last `sustain_seconds`, computed from the kernel's cumulative stall counter, reaches `stall_percent`, Hermes stops the still-running local command it launched that holds the most memory (resident plus swapped out), foreground or background, through the same path as a normal kill. That command's result says it was stopped by the host memory guard, with the measured stall and size, and tells the agent to rerun it with less parallelism. The next decision is a full window later.
-- **Never a small command:** a command holding less than 5% of physical RAM (or of Hermes's own cgroup memory limit when that is smaller) is never stopped; if nothing larger is running, nothing is stopped and one line is logged for that window.
+The signal is the kernel's memory pressure-stall record in `/proc/pressure/memory` (its `full` line: time in which every runnable task was stalled waiting for memory). When Hermes itself runs inside a cgroup under a memory limit (a systemd unit with `MemoryMax`, a container; the limit may sit on a parent cgroup), that cgroup's own `memory.pressure` is read too and the larger value counts. The guard **trips** when the mean stall share over the last `sustain_seconds`, computed from the kernel's cumulative stall counter, reaches `stall_percent`.
+
+A trip alone is not enough. The host-wide figure also fills up when a single unrelated cgroup (a container or service thrashing against its own memory cap) is the only busy thing on a quiet machine. So at a trip the guard checks each running command it launched: a command is **in the stall** when the cgroup that holds it (its own systemd scope under a supervised gateway, otherwise the cgroup Hermes runs in) spent at least half of `stall_percent` of the same window with a task stalled on memory (the `some` line of its `memory.pressure`). An idle command, and any command while the stall lives in another cgroup, is not in the stall. Where a cgroup has no pressure file (the root cgroup, cgroup v1, per-cgroup pressure switched off) the host's record stands in for it.
+
+- **Stop:** at a trip, Hermes stops the local command it launched that is in the stall and holds the most memory (resident plus swapped out), foreground or background, through the same path as a normal kill. That command's result says it was stopped by the host memory guard, with the measured stall and size, and tells the agent to rerun it with less parallelism. The next decision is a full window later.
+- **Nothing of ours in the stall:** a trip in which no command Hermes launched is in the stall stops nothing and delays nothing; one line per window in the log says the stall is elsewhere.
+- **Never a small command:** a command holding less than 5% of physical RAM (or of the memory limit Hermes's cgroup is under when that is smaller) is never stopped; if no stalled command is larger, nothing is stopped and one line is logged for that window.
 - **Largest on the host:** under a supervised gateway each command runs in its own systemd scope, and Hermes can see the scopes of other Hermes processes. If one of those holds more than this process's largest command, this process stops nothing for one window and leaves it to that scope's owner; if the stall is still there a window later, it stops its own largest. Without systemd scopes (plain CLI, containers) each Hermes process only sees and stops its own commands.
-- **Hold:** while the kernel's 10-second average (`full avg10`) is at or above half of `stall_percent`, a new terminal command (foreground or background) waits until it drops or 30 seconds pass, then starts normally; its result notes the wait. With no pressure a launch does no extra work.
+- **Hold:** a trip with at least one Hermes command in the stall starts a storm. Until a later full window's mean is back under half of `stall_percent` (or a later trip finds no Hermes command in the stall), a new terminal command (foreground or background) waits for the storm to end or 30 seconds, whichever comes first, then starts normally; its result notes the wait. Outside a storm a launch never waits and does no extra work, whatever the host's short-term averages read.
 
 The defaults come from a measurement, not from the probe: over nine heavy days a many-core host under heavy but healthy swap use kept its ten-minute mean stall in single digits, while a recorded hour-long thrash that ended in a freeze averaged 20 to 25 percent. The mean is used because the kernel's short averages oscillate during a thrash and dip far below it.
 

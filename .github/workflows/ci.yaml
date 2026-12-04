@@ -493,10 +493,6 @@ jobs:
         env:
           REPORT_URL: ${{ steps.ci-timings-html.outputs.artifact-url }}
         run: |
-          if [ ! -f scripts/ci/check_ci_budgets.py ] || [ ! -f scripts/ci/ci_budgets.json ]; then
-            echo "Skipping CI execution budgets: target commit predates budget evaluator"
-            exit 0
-          fi
           python3 scripts/ci/check_ci_budgets.py \
             --timings ci-timings.json \
             --budgets scripts/ci/ci_budgets.json \

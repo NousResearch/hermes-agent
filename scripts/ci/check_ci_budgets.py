@@ -20,10 +20,12 @@ import argparse
 import fnmatch
 import json
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_BUDGETS = Path(__file__).resolve().with_name("ci_budgets.json")
+SUPPORTED_SCHEMA_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -51,7 +53,15 @@ class BudgetEvaluation:
 
 def load_budgets(path: Path) -> list[BudgetEntry]:
     raw = json.loads(path.read_text(encoding="utf-8-sig"))
-    items = raw.get("budgets") if isinstance(raw, dict) else None
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: expected JSON object")
+    version = raw.get("version")
+    if isinstance(version, bool) or version != SUPPORTED_SCHEMA_VERSION:
+        raise ValueError(
+            f"{path}: unsupported budget schema version {version!r} "
+            f"(expected {SUPPORTED_SCHEMA_VERSION})"
+        )
+    items = raw.get("budgets")
     if not isinstance(items, list) or not items:
         raise ValueError(f"{path}: expected non-empty 'budgets' list")
     entries: list[BudgetEntry] = []
@@ -77,26 +87,30 @@ def _match_budget(job_name: str, budgets: list[BudgetEntry]) -> BudgetEntry | No
     return None
 
 
-def evaluate_budgets(timings: dict, budgets: list[BudgetEntry]) -> list[BudgetEvaluation]:
-    """Match completed successful jobs' execution duration against ``budgets``."""
-    results: list[BudgetEvaluation] = []
+def _successful_jobs(timings: dict) -> list[tuple[str, str, float]]:
+    out: list[tuple[str, str, float]] = []
     for job in timings.get("jobs") or []:
-        if not isinstance(job, dict):
-            continue
-        if job.get("conclusion") != "success":
+        if not isinstance(job, dict) or job.get("conclusion") != "success":
             continue
         dur = job.get("duration_s")
         if not isinstance(dur, (int, float)) or isinstance(dur, bool) or dur < 0:
             continue
-        name = str(job.get("name") or "")
+        out.append((str(job.get("name") or ""), str(job.get("workflow_name") or ""), float(dur)))
+    return out
+
+
+def evaluate_budgets(timings: dict, budgets: list[BudgetEntry]) -> list[BudgetEvaluation]:
+    """Match completed successful jobs' execution duration against ``budgets``."""
+    results: list[BudgetEvaluation] = []
+    for name, workflow_name, dur in _successful_jobs(timings):
         entry = _match_budget(name, budgets)
         if entry is None:
             continue
         results.append(
             BudgetEvaluation(
                 job_name=name,
-                workflow_name=str(job.get("workflow_name") or ""),
-                duration_s=float(dur),
+                workflow_name=workflow_name,
+                duration_s=dur,
                 budget_s=entry.max_s,
                 pattern=entry.pattern,
             )
@@ -104,33 +118,58 @@ def evaluate_budgets(timings: dict, budgets: list[BudgetEntry]) -> list[BudgetEv
     return sorted(results, key=lambda r: (not r.breached, -r.overage_s, r.job_name))
 
 
+def find_coverage_gaps(
+    timings: dict,
+    budgets: list[BudgetEntry],
+    evaluations: list[BudgetEvaluation],
+) -> tuple[list[tuple[str, float]], list[str]]:
+    """Return ``(unbudgeted_successful_jobs, unmatched_budget_patterns)`` for drift visibility."""
+    unbudgeted = sorted(
+        ((name, dur) for name, _, dur in _successful_jobs(timings) if _match_budget(name, budgets) is None),
+        key=lambda item: item[0],
+    )
+    matched_patterns = {e.pattern for e in evaluations}
+    unmatched_patterns = [entry.pattern for entry in budgets if entry.pattern not in matched_patterns]
+    return unbudgeted, unmatched_patterns
+
+
 def _fmt_s(seconds: float) -> str:
-    if seconds < 60:
+    if seconds < 59.95:
         return f"{seconds:.1f}s"
-    mins = int(seconds // 60)
-    rem = seconds % 60
-    return f"{mins}m" if rem == 0 else f"{mins}m{rem:.0f}s"
+    s = round(seconds)
+    return f"{s // 60}m{s % 60:02d}s"
 
 
-def render_summary(evaluations: list[BudgetEvaluation]) -> str:
+def render_summary(
+    evaluations: list[BudgetEvaluation],
+    *,
+    unbudgeted: Sequence[tuple[str, float]] = (),
+    unmatched_patterns: Sequence[str] = (),
+) -> str:
     breaches = [e for e in evaluations if e.breached]
     lines = ["## CI Execution Budget Check\n"]
     if not evaluations:
         lines.append("_No budgeted jobs completed in this run._\n")
-        return "\n".join(lines)
-    if breaches:
-        lines.append(f"**Status:** {len(breaches)} of {len(evaluations)} budgeted job(s) exceeded execution budget.\n")
     else:
-        lines.append(f"**Status:** All {len(evaluations)} budgeted job(s) within execution budget.\n")
-    lines.append("| Job | Execution | Budget | Headroom / Overage | Status |")
-    lines.append("|---|---:|---:|---:|---|")
-    for e in evaluations:
-        label = f"{e.workflow_name} / {e.job_name}" if e.workflow_name else e.job_name
-        delta = e.overage_s
-        delta_str = f"+{_fmt_s(delta)}" if delta > 0 else f"-{_fmt_s(-delta)}"
-        status = "OVER BUDGET" if e.breached else "ok"
-        lines.append(f"| {label} | {_fmt_s(e.duration_s)} | {_fmt_s(e.budget_s)} | {delta_str} | {status} |")
-    lines.append("")
+        if breaches:
+            lines.append(f"**Status:** {len(breaches)} of {len(evaluations)} budgeted job(s) exceeded execution budget.\n")
+        else:
+            lines.append(f"**Status:** All {len(evaluations)} budgeted job(s) within execution budget.\n")
+        lines.append("| Job | Execution | Budget | Headroom / Overage | Status |")
+        lines.append("|---|---:|---:|---:|---|")
+        for e in evaluations:
+            label = f"{e.workflow_name} / {e.job_name}" if e.workflow_name else e.job_name
+            delta = e.overage_s
+            delta_str = f"+{_fmt_s(delta)}" if delta > 0 else f"-{_fmt_s(-delta)}"
+            status = "OVER BUDGET" if e.breached else "ok"
+            lines.append(f"| {label} | {_fmt_s(e.duration_s)} | {_fmt_s(e.budget_s)} | {delta_str} | {status} |")
+        lines.append("")
+    if unbudgeted:
+        joined = ", ".join(f"`{name}` ({_fmt_s(dur)})" for name, dur in unbudgeted)
+        lines.append(f"**Unbudgeted successful lanes ({len(unbudgeted)}):** {joined}\n")
+    if unmatched_patterns:
+        joined = ", ".join(f"`{pattern}`" for pattern in unmatched_patterns)
+        lines.append(f"**Unmatched budget patterns ({len(unmatched_patterns)}):** {joined}\n")
     return "\n".join(lines)
 
 
@@ -173,9 +212,14 @@ def main(argv: list[str] | None = None) -> int:
     budgets = load_budgets(args.budgets)
     timings = json.loads(args.timings.read_text(encoding="utf-8-sig"))
     evaluations = evaluate_budgets(timings, budgets)
+    unbudgeted, unmatched_patterns = find_coverage_gaps(timings, budgets, evaluations)
     breaches = [e for e in evaluations if e.breached]
 
-    summary = render_summary(evaluations)
+    summary = render_summary(
+        evaluations,
+        unbudgeted=unbudgeted,
+        unmatched_patterns=unmatched_patterns,
+    )
     if args.summary_out:
         args.summary_out.parent.mkdir(parents=True, exist_ok=True)
         with open(args.summary_out, "a", encoding="utf-8") as fh:

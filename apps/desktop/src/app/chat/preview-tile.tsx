@@ -55,6 +55,7 @@ import {
   setPreviewTabPinned
 } from '@/store/preview'
 import { explicitOpenBlocksZone, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import { $focusedTreePaneId } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow } from '@/store/windows'
 
@@ -301,9 +302,19 @@ export function watchPreviewTiles(): void {
     // and gather the preview into it (root-row column, never a second split or
     // a tab inside the chat's own column), then front the page.
     if (!$narrowViewport.get()) {
+      // A preview opened while it was stacked over a conversation (a session
+      // tile's reveal) leaves that group active on a NEIGHBOUR when gathered;
+      // remember the chat that owned the open and hand its group back below.
+      const chatPane = $focusedTreePaneId.get()
+
       openOverviewPane()
       revealTreePane(OVERVIEW_PANE_ID)
       prepareDeveloperToolPanel(paneId)
+
+      if (chatPane && chatPane !== paneId) {
+        revealTreePane(chatPane)
+      }
+
       revealTreePane(paneId)
 
       return

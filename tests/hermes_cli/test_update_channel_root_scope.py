@@ -559,6 +559,12 @@ def test_doctor_offers_set_channel_only_for_the_running_checkout(official_checko
     other_issue = next(i for i in finding.manual_issues if update_channel.install_id(other) in i)
     assert str(other) in other_issue and "that checkout" in other_issue
 
+    # A record with no channel still says which checkout it names.
+    _write_yaml(env.worker / "config.yaml", {"update": {"installs": {
+        update_channel.install_id(other): {"path": str(other)}}}})
+    _check_channel_record_hygiene()
+    assert str(other) in capsys.readouterr().out
+
 
 def test_doctor_never_calls_root_records_reached_through_a_profile_symlink_ignored(official_checkout, monkeypatch, capsys):
     """A profile config.yaml linked to the root's holds the authoritative records: removing them

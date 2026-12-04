@@ -8,6 +8,7 @@ Compression and reset may later advance the physical target, never FIFO identity
 from dataclasses import asdict, replace
 from datetime import datetime
 import json
+import logging
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -17,6 +18,8 @@ from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.core.errors import AuthorityRefusal
 from persistence.conversation.sessions import parse_model_config
+
+logger = logging.getLogger(__name__)
 
 
 def bind_native_transport(authority, actor, identity):
@@ -61,6 +64,27 @@ def resolve_local_target(authority, actor, sid):
     return adopt_legacy_session(authority, actor, row)
 
 
+def _adoptable_cwd(row, value):
+    """The row's saved workspace when this host can still launch there, else None.
+
+    ``build_policy`` refuses a cwd that is not an absolute existing directory, and adoption
+    re-fed the stored stamp verbatim: a folder deleted since, another host's home, or a
+    container-only ``/workspace`` made the row impossible to open (``invalid_params field=cwd``
+    on every roster click, #145332 and #163616). Dropping it lets the profile's resolved cwd
+    stand, which is exactly the path a row that saved none already takes.
+    """
+    if isinstance(value, str) and value and Path(value).is_absolute():
+        try:
+            if Path(value).is_dir():
+                return value
+        except OSError:
+            pass  # permission denied, stale mount: not a workspace this host can launch in
+    if value:
+        logger.warning("legacy session %s: saved cwd %r is not an existing directory on this host; "
+                       "adopting on the profile's cwd", row.session_id, value)
+    return None
+
+
 def legacy_launch_params(row):
     """``(create params, api_mode)`` a legacy row resumes on.
 
@@ -70,7 +94,9 @@ def legacy_launch_params(row):
     their workspace only there. ``api_mode`` is no create field, so it is
     returned apart.
     """
-    params = {key: getattr(row, key) for key in ('cwd', 'model') if getattr(row, key)}
+    params = {'model': row.model} if row.model else {}
+    if cwd := _adoptable_cwd(row, row.cwd):
+        params['cwd'] = cwd
     saved = parse_model_config(row.model_config)
     from persistence.gateway.routing import gateway_runtime
     route = gateway_runtime(row.model_config, billing_provider=row.billing_provider, billing_base_url=row.billing_base_url)
@@ -95,8 +121,9 @@ def legacy_launch_params(row):
         # Without a provider, adoption below heals it to the entry serving the model, else the profile.
         route.pop('provider')
         route.pop('api_mode', None)
-    if row.source == 'acp' and 'cwd' not in params and Path(str(saved.get('cwd') or '')).is_absolute():
-        params['cwd'] = saved['cwd']
+    if row.source == 'acp' and 'cwd' not in params:
+        if cwd := _adoptable_cwd(row, saved.get('cwd')):
+            params['cwd'] = cwd
     params.update({key: route[key] for key in ('provider', 'base_url') if key in route})
     reasoning = saved.get('reasoning_config')
     if isinstance(reasoning, dict):

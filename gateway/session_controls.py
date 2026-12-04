@@ -964,7 +964,14 @@ class AuthorityConnection:
             # a finite viewer reads its ledger (tokens, cost, model, exit reason) from here, the same
             # dict the in-process one-shot wrote from `run_conversation`.
             from gateway.session_results import admission_result
-            saved = admission_result(authority_persistence(self.authority), receipt.admission_id)
+            # A full disk ended it unsaved: the result settlement will store. Snapshot it BEFORE the
+            # storage read, since a settlement landing in between clears ``shown`` after the read missed.
+            live = self.authority.sessions.get(ref.session_id)
+            pending = None
+            if live is not None:
+                with live.event_stream.lock:
+                    pending = live.shown.get(receipt.admission_id, (None, None))[1]
+            saved = admission_result(authority_persistence(self.authority), receipt.admission_id) or pending
             if saved is not None:
                 out['result'] = saved['result']
                 out['usage'] = saved.get('usage') or {}

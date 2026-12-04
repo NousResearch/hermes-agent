@@ -73,7 +73,7 @@ import {
   ROSTER_KEY,
   saveBotMeta
 } from './data'
-import { labeled, ResizableFrame } from './dialog-parts'
+import { labeled } from './dialog-parts'
 import { GROUP_CHAT_MAX_MEMBERS, uniqueGroupChatName } from './group-chat'
 import { memberMachineOffline, setGroupMembership } from './group-chat-view-members'
 import {
@@ -86,7 +86,7 @@ import { useBots } from './i18n'
 import { botProfileIdentity, displayName } from './labels'
 import { ModelPicker } from './model-picker'
 import type { CapabilityEntry, ProfileConfigurePayload, ProfileDescribeResponse } from './profile-config'
-import { CapabilitiesView, capabilitiesViewRoutesConnections, CheckList } from './profile-config'
+import { CapabilitiesView, CheckList } from './profile-config'
 import { deleteBot } from './profile-ops'
 import { botRosterMeta } from './routing'
 import { composeSoul } from './soul'
@@ -122,7 +122,11 @@ export function singleFlight<T>(ref: { current: null | Promise<T> }, start: () =
 
 /** The clone source's capability catalog, staged before the profile exists. */
 interface CapabilityCatalog {
+  /** The machine + clone source this catalog was read for (`capsKey`). */
+  key: string
   mcp: CapabilityEntry[]
+  /** Catalog plugins (and the connectors they ship) to install once Create made the profile. */
+  plugins: CapabilityEntry[]
   skills: CapabilityEntry[]
   source: string
   toolsets: CapabilityEntry[]
@@ -164,12 +168,75 @@ function capabilityPayload(
   return payload
 }
 
+type CreatedAgentRequest = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
+
+type CapabilityKind = 'mcp' | 'plugins' | 'skills' | 'toolsets'
+
 /** Gateway RPC on a create target: `target` is a registry connection id (its
  *  default backend, no gateway switch) or '' for the active gateway. */
-function requestOnTarget<T>(target: string, method: string, params: Record<string, unknown> = {}): Promise<T> {
-  return target
-    ? host.requestProfile({ connectionId: target, mode: 'remote', profile: 'default', targetProfile: 'default' }, method, params)
-    : host.request(method, params)
+function requestOnTarget<T>(
+  target: string,
+  method: string,
+  params: Record<string, unknown> = {},
+  timeoutMs?: number
+): Promise<T> {
+  const route = { connectionId: target, mode: 'remote', profile: 'default', targetProfile: 'default' } as const
+
+  if (timeoutMs !== undefined) {
+    return target ? host.requestProfile(route, method, params, timeoutMs) : host.request(method, params, timeoutMs)
+  }
+
+  return target ? host.requestProfile(route, method, params) : host.request(method, params)
+}
+
+/** A catalog install can clone a repository and resolve dependencies: the
+ *  ordinary 30 s RPC deadline can expire on an install that succeeds. */
+const PLUGIN_INSTALL_TIMEOUT_MS = 120_000
+
+/** The installable catalog plugins the target machine runs (`plugins.manage
+ *  onboarding`), as unticked rows; an older backend offers none. */
+function loadStagedPlugins(request: CreatedAgentRequest): Promise<CapabilityEntry[]> {
+  return request<{ onboarding?: { description?: string; name: string; title?: string }[] }>('plugins.manage', {
+    action: 'onboarding'
+  })
+    .then(res =>
+      (res?.onboarding || []).map(row => ({
+        name: row.name,
+        description: [row.title, row.description].filter(Boolean).join(' — '),
+        enabled: false
+      }))
+    )
+    .catch(() => [])
+}
+
+/** Install the staged plugin picks into the profile Create just made, one at a
+ *  time on its own machine. Returns a line per failure: the agent exists either
+ *  way, so a failed install is a warning on it, never a failed Create. */
+async function installStagedPlugins(
+  request: CreatedAgentRequest,
+  profile: string,
+  picks: string[],
+  failed: (name: string) => string
+): Promise<string[]> {
+  const problems: string[] = []
+
+  for (const name of picks) {
+    try {
+      const res = await request<{ error?: string; ok?: boolean }>(
+        'plugins.manage',
+        { action: 'install', catalog_name: name, enable: true, profile },
+        PLUGIN_INSTALL_TIMEOUT_MS
+      )
+
+      if (res && res.ok === false) {
+        problems.push(`${failed(name)}: ${res.error || ''}`.trim())
+      }
+    } catch (err) {
+      problems.push(`${failed(name)}: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  return problems
 }
 
 /** Delete a draft profile the New Agent dialog minted, on the `target` it was
@@ -187,58 +254,162 @@ function discardDraftProfile(draft: string, target: string) {
     .catch(err => host.notifyError(err, `Could not clean up draft profile "${draft}"`))
 }
 
-/** The live Capabilities surface needs a real profile. Materialize it whenever
- *  the tab is showing a valid, untaken name that has no draft yet, not only on
- *  the tab click: a user who opens the tab first and names the bot after (or
- *  renames it) otherwise sat on a spinner forever. Debounced so typing a name
- *  does not mint a draft per keystroke. */
-function useCapabilitiesDraft(ready: boolean, slug: string, draft: null | string, materialize: () => void) {
-  // The timer is keyed on the name, but must run the LATEST callback: a title
-  // or description typed during the wait belongs in the created profile.
-  const latest = useRef(materialize)
-  latest.current = materialize
-
-  useEffect(() => {
-    if (!ready || draft === slug) {
-      return
-    }
-
-    const timer = window.setTimeout(() => latest.current(), 800)
-
-    return () => window.clearTimeout(timer)
-  }, [ready, slug, draft])
-}
-
-/** New Bot's live Capabilities tab: a hint until the name is usable, a spinner
- *  until its draft profile exists, then the real surface pinned to that draft. */
-function CapabilitiesTab({ connection, draft, hint }: { connection?: string; draft: null | string; hint: null | string }) {
+/** The Advanced tab's staged Skills / Tools / MCP checklists: the clone
+ *  source's catalog, toggled in memory and applied when Create runs. Nothing
+ *  here touches a profile, so backing out leaves nothing behind. */
+function StagedCapabilities({
+  caps,
+  failed,
+  filter,
+  kind,
+  noSkills,
+  onFilter,
+  onToggle
+}: {
+  caps: CapabilityCatalog | null
+  failed: boolean
+  filter: string
+  kind: string
+  noSkills: boolean
+  onFilter: (value: string) => void
+  onToggle: (kind: CapabilityKind, name: string, enabled: boolean) => void
+}) {
   const b = useBots()
-  const note = 'px-2 py-3 text-center text-xs text-(--ui-text-tertiary)'
 
-  if (hint) {
-    return <div className={note}>{hint}</div>
-  }
-
-  if (!draft) {
-    return (
-      <div className="flex justify-center py-4">
-        <GlyphSpinner className="text-(--ui-text-tertiary)" spinner="breathe" />
+  return failed ? (
+    <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">{b.editor.newerGateway}</div>
+  ) : !caps ? (
+    <div className="flex justify-center py-4">
+      <GlyphSpinner className="text-(--ui-text-tertiary)" spinner="breathe" />
+    </div>
+  ) : kind === 'skills' ? (
+    noSkills ? (
+      <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">
+        {b.editor.emptySkillsHint}
+      </div>
+    ) : (
+      <div className="grid gap-1.5">
+        <Input
+          className="h-7 text-xs"
+          onChange={event => onFilter(event.target.value)}
+          placeholder={b.tools.filterSkills}
+          value={filter}
+        />
+        <div
+          className="overflow-y-auto overscroll-contain"
+          style={{
+            maxHeight: 200
+          }}
+        >
+          <CheckList
+            columns={2}
+            items={
+              filter.trim()
+                ? caps.skills.filter(s => s.name.toLowerCase().includes(filter.trim().toLowerCase()))
+                : caps.skills
+            }
+            onToggle={(name, enabled) => onToggle('skills', name, enabled)}
+          />
+        </div>
+        <div className="text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
+          {b.editor.catalogHint(caps.source)}
+        </div>
       </div>
     )
-  }
-
-  // The tab list is gated on the same export, so this is only reachable via
-  // persisted tab state on a build that lacks it — a message rather than
-  // rendering `undefined` as a component, which throws.
-  if (!CapabilitiesView) {
-    return <div className={note}>{b.editor.newerDesktop}</div>
-  }
-
-  return (
-    <ResizableFrame>
-      <CapabilitiesView embedded fixedProfile={draft} {...(connection ? { fixedConnection: connection } : {})} />
-    </ResizableFrame>
+  ) : kind === 'toolsets' ? (
+    <div className="grid gap-1.5">
+      <div
+        className="overflow-y-auto overscroll-contain"
+        style={{
+          maxHeight: 200
+        }}
+      >
+        <CheckList
+          columns={2}
+          items={caps.toolsets}
+          onToggle={(name, enabled) => onToggle('toolsets', name, enabled)}
+        />
+      </div>
+      <div className="text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
+        {b.editor.defaultToolsHint}
+      </div>
+    </div>
+  ) : kind === 'plugins' ? (
+    caps.plugins.length === 0 ? (
+      <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">{b.editor.noPlugins}</div>
+    ) : (
+      <div className="grid gap-1.5">
+        <div className="overflow-y-auto overscroll-contain" style={{ maxHeight: 200 }}>
+          <CheckList
+            columns={2}
+            items={caps.plugins}
+            onToggle={(name, enabled) => onToggle('plugins', name, enabled)}
+          />
+        </div>
+        <div className="text-[0.65rem] leading-4 text-(--ui-text-quaternary)">{b.editor.pluginsHint}</div>
+      </div>
+    )
+  ) : caps.mcp.length === 0 ? (
+    <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">{b.tools.noMcpServers}</div>
+  ) : (
+    <div className="grid gap-1.5">
+      <div
+        className="overflow-y-auto overscroll-contain"
+        style={{
+          maxHeight: 200
+        }}
+      >
+        <div className="grid gap-1">
+          {caps.mcp.map(m => (
+            <label className="flex items-start gap-2 text-xs text-(--ui-text-secondary)" key={m.name}>
+              <Checkbox
+                checked={!!m.enabled}
+                onCheckedChange={value => onToggle('mcp', m.name, Boolean(value))}
+              />
+              <span className="min-w-0">
+                <span>{m.name}</span>
+                {m.description ? (
+                  <div className="truncate text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
+                    {m.description}
+                  </div>
+                ) : null}
+              </span>
+            </label>
+          ))}
+        </div>
+      </div>
+      <div className="text-sm leading-5 text-(--ui-text-tertiary)">{b.editor.mcpHint}</div>
+    </div>
   )
+}
+
+/** Mirror of hermes_cli.profiles._RESERVED_NAMES (`default` is the main
+ *  profile, so it reads as taken instead): profiles.create refuses these, so
+ *  the form says so while typing rather than in a toast after Create. */
+const RESERVED_PROFILE_NAMES = new Set(['hermes', 'test', 'tmp', 'root', 'sudo'])
+
+/** Why the typed name cannot be created, shown under the Name field. */
+function NameNotice({
+  reserved,
+  slug,
+  taken,
+  targetLabel
+}: {
+  reserved: boolean
+  slug: string
+  taken: boolean
+  targetLabel: string
+}) {
+  const b = useBots()
+  const text = reserved
+    ? b.editor.nameReserved(slug)
+    : taken
+      ? targetLabel
+        ? b.editor.nameTakenOn(slug, targetLabel)
+        : b.editor.nameTaken(slug)
+      : null
+
+  return text ? <div className="text-sm text-(--ui-accent)">{text}</div> : null
 }
 
 /** Is `slug` already a bot on the create target (`target`: a remote connection
@@ -316,7 +487,6 @@ function useDraftProfile(
   return { discardDraft, draftGenRef, draftTargetRef, draftReceiptRef }
 }
 
-type CreatedAgentRequest = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
 
 interface CreatedAgentAppearance {
   activeConnectionId: string
@@ -441,8 +611,8 @@ function useCreateDialogTarget(open: boolean) {
     ? (connections || []).find(c => c.id === targetConnection)?.label || targetConnection
     : ''
   const createTarget = remoteTarget ? targetConnection : ''
-  const requestForTarget = <T,>(method: string, params: Record<string, unknown> = {}): Promise<T> =>
-    requestOnTarget<T>(createTarget, method, params)
+  const requestForTarget: CreatedAgentRequest = (method, params = {}, timeoutMs) =>
+    requestOnTarget(createTarget, method, params, timeoutMs)
 
   return {
     activeConnectionId,
@@ -461,9 +631,8 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   const b = useBots()
   const portal = (typeof sdk !== 'undefined' && 'usePortalShell' in sdk ? sdk.usePortalShell : undefined)?.() ?? false
   const [name, setName] = useState('')
-  // Create mode: the profile is created LAZILY. Capability toggles are staged in
-  // component state; the profile is materialized either on Create (submit) or on
-  // opening the live Capabilities tab (ensureAgentCreated), whichever comes first.
+  // Nothing is written until Create: capability toggles are staged in component
+  // state and applied by ensureAgentCreated() right after profiles.create.
   const createdRef = useRef<null | string>(null)
   // In-flight profiles.create shared across concurrent triggers (Create
   // button + Capabilities tab). Distinct from createdRef on purpose:
@@ -495,10 +664,9 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
     targetConnection,
     targetLabel
   } = useCreateDialogTarget(open)
-  // Set once ensureAgentCreated() materializes the profile for the live
-  // Capabilities tab (CapabilitiesView needs a real backend to point at). State —
-  // not just createdRef — because the render must flip when it lands.
-  const [createdForCaps, setCreatedForCaps] = useState<null | string>(null)
+  const [capKind, setCapKind] = useState('skills')
+  const capsKeyRef = useRef('')
+  const capsLoadRef = useRef<null | string>(null)
   const [caps, setCaps] = useState<CapabilityCatalog | null>(null)
   const [capsFailed, setCapsFailed] = useState(false)
 
@@ -513,10 +681,11 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   const [error, setError] = useState<null | string>(null)
   const { slug, title: botTitle } = botProfileIdentity(name, title)
   const descriptionText = [botTitle, description].filter(Boolean).join(' — ')
-  const valid = slug.length > 0 && PROFILE_ID_ARG_RE.test(slug)
+  const reserved = RESERVED_PROFILE_NAMES.has(slug)
+  const valid = slug.length > 0 && PROFILE_ID_ARG_RE.test(slug) && !reserved
 
-  // Once the draft profile is materialized (Capabilities tab) it
-  // shows up in the roster — its OWN slug must not read as "taken".
+  // Once Create has made the profile it shows up in the roster — its OWN slug
+  // must not read as "taken" while the rest of Create runs.
   // A remote-target create is gated by the TARGET machine's roster: a local
   // name clash is fine there, and the remote's own duplicate check rejects
   // real collisions at profiles.create time.
@@ -540,7 +709,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
     setNoSkills(false)
     setShareAuth(true)
     setAdvTab('general')
-    setCreatedForCaps(null)
+    setCapKind('skills')
     setCaps(null)
     setCapsFailed(false)
     setDirtyCaps({
@@ -552,7 +721,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
     setTargetConnection('')
     setBusy(false)
     setError(null)
-    createdRef.current = flightRef.current = draftReceiptRef.current = null
+    createdRef.current = flightRef.current = draftReceiptRef.current = capsLoadRef.current = null
   }
 
   // Capability catalog for the tabs: the profile doesn't exist yet, so show
@@ -562,37 +731,59 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   // switched must not key the preview (or the describe call) either.
   const capSource = cloneFrom === '__none__' || remoteTarget ? 'default' : cloneFrom
 
-  const materializeForCaps = () =>
-    void ensureAgentCreated()
-      .then(created => created && setCreatedForCaps(created))
-      .catch(err => host.notifyError(err, b.bot.createFailed))
-
-  useCapabilitiesDraft(advTab === 'capabilities' && valid && !taken, slug, createdForCaps, materializeForCaps)
+  // One catalog load per machine + clone source: a second door (Advanced,
+  // then a tab) shares the pending one, and a reply for a key the dialog has
+  // left (machine or clone change, reset) never replaces newer picks.
+  const capsKey = `${createTarget}\u0000${capSource}`
+  capsKeyRef.current = capsKey
 
   const ensureCaps = () => {
-    if ((caps && caps.source === capSource) || capsFailed) {
+    if ((caps && caps.key === capsKey) || capsFailed || capsLoadRef.current === capsKey) {
       return
     }
 
-    requestForTarget<ProfileDescribeResponse>('profiles.describe', {
-      name: capSource
-    })
-      .then(res => {
+    const key = capsKey
+    const stale = () => {
+      if (capsLoadRef.current !== key || capsKeyRef.current !== key) {
+        if (capsLoadRef.current === key) {
+          capsLoadRef.current = null
+        }
+
+        return true
+      }
+
+      capsLoadRef.current = null
+
+      return false
+    }
+
+    capsLoadRef.current = key
+    Promise.all([
+      requestForTarget<ProfileDescribeResponse>('profiles.describe', { name: capSource }),
+      loadStagedPlugins(requestForTarget)
+    ])
+      .then(([res, plugins]) => {
+        if (stale()) {
+          return
+        }
+
         setCaps({
+          key,
           source: capSource,
           skills: res.skills || [],
           toolsets: res.toolsets || [],
-          mcp: res.mcp_servers || []
+          mcp: res.mcp_servers || [],
+          plugins
         })
       })
-      .catch(() => setCapsFailed(true))
+      .catch(() => !stale() && setCapsFailed(true))
   }
 
-  const toggleCap = (kind: 'mcp' | 'skills' | 'toolsets', name: string, enabled: boolean) => {
-    setDirtyCaps(prev => ({
-      ...prev,
-      [kind === 'mcp' ? 'mcp' : kind]: true
-    }))
+  const toggleCap = (kind: CapabilityKind, name: string, enabled: boolean) => {
+    if (kind !== 'plugins') {
+      setDirtyCaps(prev => ({ ...prev, [kind]: true }))
+    }
+
     setCaps(prev =>
       prev
         ? {
@@ -619,7 +810,6 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
     // discard it and create fresh under the new slug.
     if (createdRef.current && createdRef.current !== slug) {
       discardDraft()
-      setCreatedForCaps(null)
     }
 
     if (createdRef.current) {
@@ -702,7 +892,28 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         /* capability application is best-effort */
       }
 
-      // Cancelled while configure ran: the discard already deleted the draft,
+      // Plugin and connector installs need the profile, so they run here, on
+      // the machine Create used; a failure joins the creation warnings.
+      const pluginPicks = (caps?.plugins || []).filter(p => p.enabled).map(p => p.name)
+      const installProblems = await installStagedPlugins(
+        requestForTarget,
+        slug,
+        pluginPicks,
+        b.editor.pluginInstallFailed
+      )
+
+      if (installProblems.length && generation === draftGenRef.current) {
+        const prior = draftReceiptRef.current?.warning?.message
+        draftReceiptRef.current = {
+          owner,
+          warning: {
+            title: creationWarningTitle(slug, owner, connections),
+            message: [prior, ...installProblems].filter(Boolean).join('\n')
+          }
+        }
+      }
+
+      // Cancelled while configure or an install ran: the discard already deleted the draft,
       // so it gets no bot meta and is not adopted.
       if (generation !== draftGenRef.current) {
         return null
@@ -892,11 +1103,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             b.editor.name,
             <Input autoFocus onChange={event => setName(event.target.value)} placeholder="inbox-triage" value={name} />
           )}
-          {taken ? (
-            <div className="text-sm text-(--ui-accent)">
-              {remoteTarget ? b.editor.nameTakenOn(slug, targetLabel) : b.editor.nameTaken(slug)}
-            </div>
-          ) : null}
+          <NameNotice reserved={reserved} slug={slug} taken={taken} targetLabel={remoteTarget ? targetLabel : ''} />
           {/* Multi-connection desktops choose WHERE the agent lives. Hidden */
           /* on single-connection setups — the active gateway is the only */
           /* possible home, exactly the old behavior. */}
@@ -907,7 +1114,6 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
                   onValueChange={value => {
                     // A draft minted on the old home is not this bot anymore.
                     discardDraft()
-                    setCreatedForCaps(null)
                     setTargetConnection(value === (activeConnectionId || 'local') ? '' : value)
                     // The capability catalog and clone list belong to the
                     // target backend — refetch for the new home. The live
@@ -974,16 +1180,13 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
                   setAdvTab(id)
                   setCapFilter('')
 
-                  if (id === 'capabilities') {
-                    // The live surface needs a real profile; a name typed later
-                    // is picked up by useCapabilitiesDraft.
-                    materializeForCaps()
-                  } else if (id !== 'general') {
+                  // Staged only: the profile is created by Create, never by a tab.
+                  if (id !== 'general') {
                     ensureCaps()
                   }
                 }}
                 options={
-                  CapabilitiesView && (!remoteTarget || capabilitiesViewRoutesConnections)
+                  CapabilitiesView
                     ? [
                         { id: 'general', label: b.editor.general },
                         { id: 'capabilities', label: b.editor.capabilities }
@@ -1062,101 +1265,33 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
                     {b.editor.createEmpty}
                   </label>
                 </div>
-              ) : advTab === 'capabilities' ? (
-                <CapabilitiesTab
-                  connection={remoteTarget ? targetConnection : undefined}
-                  draft={createdForCaps === slug ? createdForCaps : null}
-                  hint={!valid ? b.editor.nameFirstHint : taken ? b.editor.nameTakenHint : null}
-                />
-              ) : capsFailed ? (
-                <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">{b.editor.newerGateway}</div>
-              ) : !caps ? (
-                <div className="flex justify-center py-4">
-                  <GlyphSpinner className="text-(--ui-text-tertiary)" spinner="breathe" />
-                </div>
-              ) : advTab === 'skills' ? (
-                noSkills ? (
-                  <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">
-                    {b.editor.emptySkillsHint}
-                  </div>
-                ) : (
-                  <div className="grid gap-1.5">
-                    <Input
-                      className="h-7 text-xs"
-                      onChange={event => setCapFilter(event.target.value)}
-                      placeholder={b.tools.filterSkills}
-                      value={capFilter}
-                    />
-                    <div
-                      className="overflow-y-auto overscroll-contain"
-                      style={{
-                        maxHeight: 200
-                      }}
-                    >
-                      <CheckList
-                        columns={2}
-                        items={
-                          capFilter.trim()
-                            ? caps.skills.filter(s => s.name.toLowerCase().includes(capFilter.trim().toLowerCase()))
-                            : caps.skills
-                        }
-                        onToggle={(name, enabled) => toggleCap('skills', name, enabled)}
-                      />
-                    </div>
-                    <div className="text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
-                      {b.editor.catalogHint(caps.source)}
-                    </div>
-                  </div>
-                )
-              ) : advTab === 'toolsets' ? (
-                <div className="grid gap-1.5">
-                  <div
-                    className="overflow-y-auto overscroll-contain"
-                    style={{
-                      maxHeight: 200
-                    }}
-                  >
-                    <CheckList
-                      columns={2}
-                      items={caps.toolsets}
-                      onToggle={(name, enabled) => toggleCap('toolsets', name, enabled)}
-                    />
-                  </div>
-                  <div className="text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
-                    {b.editor.defaultToolsHint}
-                  </div>
-                </div>
-              ) : caps.mcp.length === 0 ? (
-                <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">{b.tools.noMcpServers}</div>
               ) : (
-                <div className="grid gap-1.5">
-                  <div
-                    className="overflow-y-auto overscroll-contain"
-                    style={{
-                      maxHeight: 200
-                    }}
-                  >
-                    <div className="grid gap-1">
-                      {caps.mcp.map(m => (
-                        <label className="flex items-start gap-2 text-xs text-(--ui-text-secondary)" key={m.name}>
-                          <Checkbox
-                            checked={!!m.enabled}
-                            onCheckedChange={value => toggleCap('mcp', m.name, Boolean(value))}
-                          />
-                          <span className="min-w-0">
-                            <span>{m.name}</span>
-                            {m.description ? (
-                              <div className="truncate text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
-                                {m.description}
-                              </div>
-                            ) : null}
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="text-sm leading-5 text-(--ui-text-tertiary)">{b.editor.mcpHint}</div>
-                </div>
+                <>
+                  {advTab === 'capabilities' ? (
+                    <SegmentedControl
+                      onChange={id => {
+                        setCapKind(id)
+                        setCapFilter('')
+                      }}
+                      options={[
+                        { id: 'skills', label: b.editor.skills },
+                        { id: 'toolsets', label: b.editor.tools },
+                        { id: 'mcp', label: 'MCP' },
+                        { id: 'plugins', label: b.editor.plugins }
+                      ]}
+                      value={capKind}
+                    />
+                  ) : null}
+                  <StagedCapabilities
+                    caps={caps}
+                    failed={capsFailed}
+                    filter={capFilter}
+                    kind={advTab === 'capabilities' ? capKind : advTab}
+                    noSkills={noSkills}
+                    onFilter={setCapFilter}
+                    onToggle={toggleCap}
+                  />
+                </>
               )}
             </div>
           ) : null}
@@ -1498,7 +1633,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   }
 
   // Reset per open so a cancelled draft doesn't leak into the next one.
-  // eslint-disable-next-line no-restricted-syntax -- Clears a dialog-owned request intent; no reactive state is copied.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- Clears a dialog-owned request intent; no reactive state is copied.
   useEffect(() => {
     if (open) {
       intent.current = {}

@@ -3,6 +3,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introZh } from './intro-zh'
+import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import { zhApproval } from './zh_approval'
 import { zhCatalog, zhSkillDeepLink } from './zh_catalog'
@@ -3314,6 +3315,7 @@ export const zhOverrides = {
   },
 
   composer: {
+    ...portalComposerCopy.zh,
     message: '消息',
     switchingProfile: profile => `正在切换到 ${profile}…`,
     switchingProfileSlow: '仍在连接。现在发送的消息会等待连接完成后发给此智能体。',
@@ -3362,6 +3364,7 @@ export const zhOverrides = {
     stopDictation: '停止听写',
     transcribingDictation: '正在转写听写',
     voiceControls: '语音',
+    sessionControls: '会话控制',
     voiceEngine: '语音聊天引擎',
     voiceEngineChained: '语音转文字 + Hermes 语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给 Hermes）',
@@ -4747,6 +4750,7 @@ export const zhOverrides = {
     emptySlashCommand: '空 slash 命令',
     slashCommandIgnoredTitle: '命令未发送',
     slashCommandIgnoredBody: 'Slash 命令不能与附件同时使用。请移除附件或单独发送命令。',
+    steerAttachmentsIgnoredBody: '引导消息无法携带附件；请使用 /queue，或在本轮结束后发送。',
     desktopCommands: '桌面端命令',
     skillCommandsAvailable: count => `${count} 个技能命令可用。`,
     warningLine: message => `警告：${message}`,

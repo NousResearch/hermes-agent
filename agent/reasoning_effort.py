@@ -244,7 +244,7 @@ def tokenhub_effort(requested: Optional[str]) -> str:
     """TokenHub's top-level ``reasoning_effort``: ``high`` when no level was chosen, else the
     request clamped to low/medium/high. Shared by the tencent-tokenhub profile and the host-based
     branch base_url-only agents take; callers handle thinking-off themselves."""
-    return "high" if requested is None else clamp_effort(requested, TOKENHUB_EFFORTS)
+    return "high" if requested is None else (clamp_effort(requested, TOKENHUB_EFFORTS) or "high")
 
 
 def generic_nested_reasoning(reasoning_config: Optional[dict]) -> dict:

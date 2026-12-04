@@ -4102,6 +4102,13 @@ html[data-hermes-desktop-host='browser'] [data-slot='sidebar-container'] {
   height: 100%;
 }
 
+/* Counter-zoom the xterm host back to effective 1× under Webapp CSS zoom so
+   WebGL's device-pixel-content-box observer and xterm's pointer-to-cell mapper
+   stay in 1:1 coordinate space (fontSize is scaled in JS to match UI scale). */
+html[data-hermes-desktop-host='browser'] [data-xterm-host] {
+  zoom: calc(1 / var(--browser-ui-scale, 1));
+}
+
 /* Keep-alive hidden panes (see pane-visibility.ts) hide with `visibility:
    hidden` so the layout box — and with it scroll positions — survives a tab
    round-trip. But `visibility` is inherited-and-overridable: third-party

@@ -3,17 +3,14 @@ import './connections.css'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 
+import { PageCard, PageSection } from '../../../redesign/page-section'
 import { cardKey } from '../derive'
 import type { ConnectorCardModel } from '../types'
 
 import { useConnectionsCopy } from './connections-copy'
 import { ConnectorAppRow } from './connections-directory'
 import { ConnectionsToolbar } from './connections-filter'
-import {
-  type ConnectionsFilterState,
-  EMPTY_CONNECTIONS_FILTER,
-  groupCardsBySubgroup
-} from './filter-logic'
+import { type ConnectionsFilterState, EMPTY_CONNECTIONS_FILTER, groupCardsBySubgroup } from './filter-logic'
 import { categoryOfCard, type ConnectionCategoryId, type ConnectionInterfaceMode } from './taxonomy'
 
 export interface ConnectionsCategoryDetailProps {
@@ -80,7 +77,7 @@ export function ConnectionsCategoryDetail({
       />
 
       {groups.length === 0 ? (
-        <div className="conn-empty">
+        <PageCard className="conn-empty">
           <p className="conn-empty-title">{copy.filters.noResultsTitle}</p>
           <p className="conn-empty-body">
             {scopedFilter.query.trim().length > 0
@@ -95,16 +92,17 @@ export function ConnectionsCategoryDetail({
           >
             {copy.filters.clear}
           </Button>
-        </div>
+        </PageCard>
       ) : (
         <div className="conn-sections">
           {groups.map(group => (
-            <section className="conn-section" key={group.id}>
-              <div className="conn-section-head">
-                <h2 className="conn-section-title">{copy.subgroups[group.id]}</h2>
-                <span className="conn-section-count">{group.cards.length}</span>
-              </div>
-              <div className="conn-card-surface">
+            <PageSection
+              className="conn-section"
+              key={group.id}
+              meta={group.cards.length}
+              title={copy.subgroups[group.id]}
+            >
+              <PageCard>
                 <div className="conn-grid">
                   {group.cards.map(card => (
                     <ConnectorAppRow
@@ -117,8 +115,8 @@ export function ConnectionsCategoryDetail({
                     />
                   ))}
                 </div>
-              </div>
-            </section>
+              </PageCard>
+            </PageSection>
           ))}
         </div>
       )}

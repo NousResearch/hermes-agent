@@ -23,6 +23,7 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { activeGatewayConnectionId } from '@/store/gateway'
+import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { notify } from '@/store/notifications'
 import {
   $portalProjectOrderByAgent,
@@ -37,6 +38,7 @@ import {
   $portalProjectBackendSupport,
   $portalProjectExpanded,
   $portalProjectImportDismissed,
+  activePortalProjects,
   agentPortalProjectsFor,
   armPortalProjectNewChat,
   dismissPortalProjectImport,
@@ -47,6 +49,7 @@ import {
   setPortalProjectExpanded
 } from '@/store/portal-projects'
 import { $portalProjectImporting, importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
+import { fetchLocalPortalProjectSessions } from '@/store/portal-projects-local'
 import {
   addPortalProjectFolderSynced,
   deletePortalProjectSynced,
@@ -442,6 +445,17 @@ function PortalProjectRow({
     void fetchPortalProjectSessions(owner, project.id)
   }, [failed, gatewayOpen, hydrated, loading, open, owner, project.backend, project.id, searching])
 
+  // A remote owner still refreshing after its connect would answer lookups unreliably; wait for it.
+  const ownerConnecting = useStoreSelector($hydratingSecondaryConnections, ids =>
+    Boolean(owner.connectionId && ids.has(owner.connectionId))
+  )
+
+  useEffect(() => {
+    if (open && !project.backend && !searching && gatewayOpen && !ownerConnecting) {
+      void fetchLocalPortalProjectSessions(owner, project.id)
+    }
+  }, [gatewayOpen, open, owner, ownerConnecting, project.backend, project.id, searching])
+
   const startChatInProject = () => {
     armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {
       backend: Boolean(project.backend)
@@ -634,7 +648,7 @@ export function PortalAgentProjects({
   const [dragProject, setDragProject] = useState<null | string>(null)
   const [dropTarget, setDropTarget] = useState<null | string>(null)
   const ownerKey = agentSidebarKey(owner)
-  const ordered = sortPortalProjects(projects, projectOrder[ownerKey])
+  const ordered = sortPortalProjects(activePortalProjects(projects), projectOrder[ownerKey])
   const keys = ordered.map(project => project.id)
   const reorderable = keys.length > 1
   const entry = agentPortalProjectsFor(allProjects, owner)
@@ -643,7 +657,7 @@ export function PortalAgentProjects({
   const showImportBanner = !searching && legacyCandidates.length > 0 && !importDismissed[ownerKey]
   const isImporting = Boolean(importing[ownerKey])
 
-  if (projects.length === 0 && !showImportBanner) {
+  if (ordered.length === 0 && !showImportBanner) {
     return null
   }
 

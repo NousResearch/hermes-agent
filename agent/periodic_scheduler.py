@@ -42,12 +42,12 @@ class ScheduledHandle:
 
     def __init__(self, scheduler: PeriodicScheduler, fn: Callable[[], object], interval: float):
         self._scheduler = scheduler
-        self._fn = fn
+        self._fn: Optional[Callable[[], object]] = fn
         self._interval = interval
         self._cancelled = False
         self._runner: Optional[threading.Thread] = None
         # Safe to reuse because this scheduler never overlaps runs of one handle.
-        self._context = copy_context()
+        self._context: Optional[Context] = copy_context()
 
     @property
     def cancelled(self) -> bool:

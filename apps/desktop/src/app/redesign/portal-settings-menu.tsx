@@ -11,7 +11,7 @@ import { DOCS_URL } from '@/lib/docs'
 import { openExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 import { $activeConnectionId } from '@/store/connections'
-import { $globalNavCollapsed, $globalSettingsMenuOpen } from '@/store/global-nav'
+import { $globalNavEffectiveWidth, $globalSettingsMenuOpen, globalNavProgress } from '@/store/global-nav'
 import { $activeGatewayProfile } from '@/store/profile'
 
 import { agentPageHref } from '../agent-settings/landing'
@@ -21,6 +21,7 @@ import { SETTINGS_ROUTE } from '../routes'
 import { REDESIGN_SETTINGS_SECTIONS, redesignSettingsLabels } from '../settings/redesign-navigation'
 import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 
+import { $widthClass } from './breakpoints'
 import { useRailMenuCollisionPadding } from './portal-status-menu'
 
 interface PortalSettingsMenuProps {
@@ -38,7 +39,9 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
   const { locale, t } = useI18n()
   const navigate = useNavigate()
   const { pathname, search } = useLocation()
-  const collapsed = useStore($globalNavCollapsed)
+  const width = useStore($globalNavEffectiveWidth)
+  const compact = useStore($widthClass) === 'compact'
+  const collapsed = globalNavProgress(width) === 0 || compact
   const open = useStore($globalSettingsMenuOpen)
   const activeConnectionId = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
@@ -94,21 +97,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
     }
   }
 
-  const trigger = collapsed ? (
-    <Button
-      aria-current={active ? 'page' : undefined}
-      aria-expanded={open}
-      aria-haspopup="menu"
-      aria-label={t.commandCenter.settings}
-      className="portal-chrome-button"
-      data-slot="global-nav-settings"
-      size="icon"
-      type="button"
-      variant="ghost"
-    >
-      <Codicon name="settings-gear" />
-    </Button>
-  ) : (
+  const trigger = (
     <button
       aria-current={active ? 'page' : undefined}
       aria-expanded={open}
@@ -127,13 +116,9 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
 
   return (
     <Popover onOpenChange={setOpen} open={open}>
-      {collapsed ? (
-        <Tip label={t.commandCenter.settings} placement="left-rail">
-          <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-        </Tip>
-      ) : (
+      <Tip disabled={!collapsed} label={t.commandCenter.settings} placement="left-rail">
         <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      )}
+      </Tip>
       <PopoverContent
         align="end"
         aria-label={statusOpen ? t.commandCenter.sections.system : t.commandCenter.settings}

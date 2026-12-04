@@ -33,6 +33,22 @@
   padding-bottom: var(--portal-composer-dock-floor);
 }
 
+/* The simplified composer (HADESK-378) sits closer to the floor, and when its
+   outside `.portal-composer-meta` sub-row is present (Engineer folder/approvals
+   or Simple's Approvals-off chip), that 32px row already buffers the card from
+   the window bottom so the old 30px floor becomes redundant dead space. */
+:root[data-shell='portal']
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]):has([data-portal-composer]) {
+  --portal-composer-dock-floor: var(--portal-space-compact);
+}
+
+:root[data-shell='portal']
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]):has(
+    [data-portal-composer] .portal-composer-meta
+  ) {
+  --portal-composer-dock-floor: var(--portal-space-tight);
+}
+
 :root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
   content: '';
   position: absolute;
@@ -78,8 +94,19 @@
 }
 
 /* The chat's top chrome: the zone's own header row is the 48px chat bar (tree-group), carrying the
-   tab strip + "+" on the left and this trailing cluster on the right in both Simple and Engineer
-   modes. It is in flow, at the top of the chat column, never above the window. */
+   leading compact nav button (below 640px), the tab strip on the left and this trailing cluster on
+   the right. It is in flow, at the top of the chat column, never above the window. */
+:root[data-shell='portal'] [data-slot='portal-chat-bar-leading'] {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  align-self: stretch;
+  background-color: transparent;
+  -webkit-app-region: no-drag;
+}
+
 :root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] {
   position: relative;
   z-index: 1;
@@ -95,7 +122,7 @@
   -webkit-app-region: no-drag;
 }
 
-:root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] .portal-chrome-button {
+:root[data-shell='portal'] :is([data-slot='portal-chat-bar-leading'], [data-slot='portal-chat-bar-tools']) .portal-chrome-button {
   inline-size: 1.75rem;
   block-size: 1.75rem;
 }
@@ -140,4 +167,10 @@
     --portal-composer-dock-floor: var(--portal-space-compact);
     --portal-composer-dock-fade: var(--portal-space-tight);
   }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
+  --portal-composer-dock-floor: var(--portal-space-compact);
+  --portal-composer-dock-fade: var(--portal-space-tight);
 }

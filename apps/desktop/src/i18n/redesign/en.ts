@@ -734,6 +734,7 @@ export const enRedesign: RedesignOverlay = {
     newSessionIn: label => `New chat in ${label}`
   },
   composer: {
+    portalPlaceholders: ['Ask Hermes anything', 'Give Hermes a task', 'Make a routine with Hermes'],
     voiceEngineChained: 'Speech-to-text + agent voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to the agent)',
     commandDescs: {
@@ -767,7 +768,8 @@ export const enRedesign: RedesignOverlay = {
     ],
     queueDroppedBody:
       'This background queue entry was dropped because its chat could not be resumed after repeated attempts. Nothing else in the queue was affected.',
-    browseAllSessions: 'Browse all chats…'
+    browseAllSessions: 'Browse all chats…',
+    sessionControls: 'Chat controls'
   },
   statusStack: {
     coding: {

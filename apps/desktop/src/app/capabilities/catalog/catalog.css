@@ -90,3 +90,24 @@
     transition: none;
   }
 }
+
+/* The redesign has no pointer aura and no card border (HADESK-379): flat fill only, hover lifts
+   the surface softly. Classic keeps the gradient and the sweep. */
+:root[data-shell='portal'] [data-catalog-card] {
+  border: 0;
+  background: var(--ui-bg-card);
+  transition: none;
+}
+/* Editorial artwork keeps its brand wash, on the redesign's card surface instead of Classic's. */
+:root[data-shell='portal'] [data-catalog-card][data-catalog-editorial-art] {
+  background: color-mix(in srgb, var(--color-primary) 28%, var(--ui-bg-card));
+}
+:root[data-shell='portal'] [data-catalog-card]:is(:hover, :focus-within) {
+  background:
+    linear-gradient(var(--portal-surface-row-hover), var(--portal-surface-row-hover)),
+    var(--ui-bg-card);
+  box-shadow: none;
+}
+:root[data-shell='portal'] [data-catalog-card]::after {
+  content: none;
+}

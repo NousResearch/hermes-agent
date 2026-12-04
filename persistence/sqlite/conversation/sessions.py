@@ -7,8 +7,9 @@ import json
 import re
 import time
 from contextlib import contextmanager
-from types import SimpleNamespace
-from typing import Any, Iterator, Mapping, Optional, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Generator, Mapping, Optional, Sequence
 
 from persistence import AuthorityRefusal, RetiredSessionError, SessionId
 from persistence.authority.vocabulary import OwnerRule
@@ -166,8 +167,8 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         system_prompt_hash=row.get("system_prompt_hash"),
         parent_session_id=row.get("parent_session_id"),
         lineage_kind=kind,
-        reset_from=_stripped(config.get("_reset_from")),
-        branched_from=_stripped(config.get("_branched_from")),
+        reset_from=SessionId(rf) if (rf := _stripped(config.get("_reset_from"))) else None,
+        branched_from=SessionId(bf) if (bf := _stripped(config.get("_branched_from"))) else None,
         started_at=(started or UNTRUSTED_INSTANT).timestamp(),
         ended_at=None if ended is None else ended.timestamp(),
         end_reason=row.get("end_reason"),
@@ -228,7 +229,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
 
 
 @contextmanager
-def _title_refusals(session_id: SessionId) -> Iterator[None]:
+def _title_refusals(session_id: SessionId) -> Generator[None, None, None]:
     """The store's title ``ValueError`` refusals as :class:`TitleConflict` and :class:`CanonicalTitleLocked`, with the
     store's text; any other ``ValueError`` (a title too long) stays as raised."""
     try:
@@ -324,10 +325,24 @@ def _read_bot_sessions(holder, subject, operator, rule):
     return fields
 
 
+@dataclass(frozen=True, slots=True)
+class _DbPathRef:
+    db_path: Path
+
+
 def _roster_session(fields: Optional[Mapping[str, Any]]) -> Optional[RosterSession]:
     if fields is None:
         return None
-    return RosterSession(**{**fields, "id": SessionId(fields["id"]), "resolved_id": SessionId(fields["resolved_id"])})
+    return RosterSession(
+        id=SessionId(fields["id"]),
+        resolved_id=SessionId(fields["resolved_id"]),
+        title=fields["title"],
+        root_title=fields["root_title"],
+        preview=fields["preview"],
+        started_at=fields["started_at"],
+        last_active=fields["last_active"],
+        message_count=fields["message_count"],
+    )
 
 
 class SQLiteSessionRepository:
@@ -705,7 +720,7 @@ class SQLiteSessionRepository:
 
     def store_owner(self) -> Optional[str]:
         # The copy reads only the holder's db_path, so the bound path answers without opening the store.
-        return _own_profile_name(SimpleNamespace(db_path=self._store.store_path))
+        return _own_profile_name(_DbPathRef(db_path=self._store.store_path))
 
     def resolve_id(self, id_or_prefix: str) -> Optional[SessionId]:
         holder = self._store.holder()

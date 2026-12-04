@@ -208,3 +208,51 @@ it.each([
   expect(bindingsFor('nav.back')).toEqual([])
   expect(bindingsFor('nav.forward')).toEqual([])
 })
+
+it.each(['MacIntel', 'Win32'])(
+  'an app window binds numbered slot shortcuts on %s; moving to a browser tab clears browser-owned slots and moving back restores them',
+  async platform => {
+    const mac = platform === 'MacIntel'
+    setPlatform(platform)
+    const moveTo = stubDisplayMode('standalone')
+    const { bindingsFor, setBinding } = await import('@/store/keybinds')
+
+    setBinding('profile.switch.2', ['mod+shift+2'])
+
+    for (let slot = 1; slot <= 9; slot += 1) {
+      expect(bindingsFor(`view.tabSlot.${slot}`)).toEqual([`mod+${slot}`])
+      expect(bindingsFor(`profile.switch.${slot}`)).toEqual(slot === 2 ? ['mod+shift+2'] : [`mod+${slot}`])
+      expect(bindingsFor(`session.slot.${slot}`)).toEqual([`ctrl+${slot}`])
+    }
+
+    moveTo('browser')
+
+    for (let slot = 1; slot <= 9; slot += 1) {
+      expect(bindingsFor(`view.tabSlot.${slot}`)).toEqual([])
+      expect(bindingsFor(`profile.switch.${slot}`)).toEqual(slot === 2 ? ['mod+shift+2'] : [])
+      expect(bindingsFor(`session.slot.${slot}`)).toEqual(mac ? [`ctrl+${slot}`] : [])
+      expect(bindingsFor(`profile.switch.${slot + 9}`)).toEqual([`mod+alt+${slot}`])
+    }
+
+    moveTo('standalone')
+
+    for (let slot = 1; slot <= 9; slot += 1) {
+      expect(bindingsFor(`view.tabSlot.${slot}`)).toEqual([`mod+${slot}`])
+      expect(bindingsFor(`profile.switch.${slot}`)).toEqual(slot === 2 ? ['mod+shift+2'] : [`mod+${slot}`])
+      expect(bindingsFor(`session.slot.${slot}`)).toEqual([`ctrl+${slot}`])
+    }
+  }
+)
+
+it('a non-Chromium web-app window leaves numbered slot shortcuts unbound off macOS', async () => {
+  setPlatform('Win32')
+  setUserAgent(FIREFOX_UA)
+  stubDisplayMode('standalone')
+  const { bindingsFor } = await import('@/store/keybinds')
+
+  for (let slot = 1; slot <= 9; slot += 1) {
+    expect(bindingsFor(`view.tabSlot.${slot}`)).toEqual([])
+    expect(bindingsFor(`profile.switch.${slot}`)).toEqual([])
+    expect(bindingsFor(`session.slot.${slot}`)).toEqual([])
+  }
+})

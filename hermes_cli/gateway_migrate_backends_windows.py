@@ -829,15 +829,39 @@ def foreign_task(home) -> Optional[str]:
     *home*). The task is named after the profile only, so another installation or custom root can share it:
     its launcher's ``HERMES_HOME`` must be read and be *home*. One whose home cannot be read is not taken."""
     from hermes_cli import gateway_windows as w
-    from hermes_cli.gateway_runtime_service_identity import Unverified, launcher_text, read_definition
-    from hermes_cli.gateway_service_owner import _resolve, service_definition_homes, service_definition_launchers
     if not w.is_task_registered():
         return None
     xml = w._query_scheduled_task_xml(w.get_task_name())
     if not xml:
         return "cannot be read (Task Scheduler did not return its definition), so whose home it runs is unknown"
-    launchers = list(dict.fromkeys([*service_definition_launchers(xml), *_TASK_COMMAND.findall(xml)]))
-    homes: list[str] = []
+    return _foreign_definition(xml, home, _TASK_COMMAND.findall(xml))
+
+
+def foreign_startup_entry(home) -> Optional[str]:
+    """:func:`foreign_task` for the Startup-folder login item, which is named after the profile only too."""
+    from hermes_cli import gateway_windows as w
+    from hermes_cli.gateway_runtime_service_identity import Unverified, launcher_text, read_definition
+    from hermes_cli.gateway_service_owner import service_definition_homes
+    for entry in (w.get_startup_entry_path(), w._legacy_startup_entry_path()):
+        if not entry.exists():
+            continue
+        try:
+            definition = launcher_text(read_definition(entry))
+        except (OSError, ValueError, Unverified):
+            return f"{entry} cannot be read, so whose home it runs is unknown"
+        # a legacy .cmd entry sets HERMES_HOME itself; a task's XML is no launcher and names none
+        if (why := _foreign_definition(definition, home, homes=service_definition_homes(definition))) is not None:
+            return f"{entry} {why}"
+    return None
+
+
+def _foreign_definition(definition: str, home, commands=(), homes=()) -> Optional[str]:
+    """Why *definition* (a task's XML, a Startup-folder entry) does not run *home*, else None: the launchers it
+    starts (and *commands*) are read for their HERMES_HOME, besides the *homes* it sets itself."""
+    from hermes_cli.gateway_runtime_service_identity import Unverified, launcher_text, read_definition
+    from hermes_cli.gateway_service_owner import _resolve, service_definition_homes, service_definition_launchers
+    launchers = list(dict.fromkeys([*service_definition_launchers(definition), *commands]))
+    homes = list(homes)
     for launcher in launchers:
         try:
             homes += service_definition_homes(launcher_text(read_definition(Path(launcher))))
@@ -865,8 +889,9 @@ def gateway_state(home: Path) -> dict:
     # A disabled task starts nothing at sign-in: not auto-start (the plan refuses, see _gateway).
     installed = task or w.is_startup_entry_installed()
     enabled = task_state(w.get_task_name()) != "disabled" if task else installed
+    foreign = foreign_task(home) if task else foreign_startup_entry(home) if installed else None
     return {"kind": "windows", "installed": installed, "enabled": enabled, "active": pid is not None,
-            "running_pid": pid, "unit": w.get_task_name(), "task": task, "foreign": foreign_task(home) if task else None,
+            "running_pid": pid, "unit": w.get_task_name(), "task": task, "foreign": foreign,
             "launcher_files": [str(p) for p in _launcher_paths() if p.exists()]}
 
 

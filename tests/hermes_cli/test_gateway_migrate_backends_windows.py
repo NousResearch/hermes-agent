@@ -248,8 +248,8 @@ class WindowsHost(FakeHost):
         return None  # no lingering on Windows: get_systemd_linger_status says "not supported"
 
     def gateway_state(self):
-        return {**super().gateway_state(), "kind": "windows", "unit": "Hermes_Gateway", "task": False,
-                "launcher_files": []}
+        return {**super().gateway_state(), "kind": "windows", "unit": "Hermes_Gateway",
+                "task": self.gw.get("task", False), "launcher_files": []}
 
 
 @pytest.mark.parametrize("dry_run", [True, False])

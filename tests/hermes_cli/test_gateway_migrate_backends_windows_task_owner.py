@@ -87,6 +87,15 @@ def test_a_task_whose_home_cannot_be_read_is_not_taken(tmp_path, task, unreadabl
     assert gw.foreign_task(tmp_path / "mine") is not None
 
 
+def test_a_home_named_in_the_task_definition_itself_is_no_proof(tmp_path, task, monkeypatch):
+    """Only a launcher the task starts says whose home it runs: text in the task's XML (a description, an
+    argument) is not read as the home."""
+    xml = (f'<Task><RegistrationInfo><Description>HERMES_HOME={tmp_path / "mine"}\r\n</Description></RegistrationInfo>'
+           '<Actions><Exec><Command>C:\\Hermes\\hermes.exe</Command></Exec></Actions></Task>')
+    monkeypatch.setattr(w, "_query_scheduled_task_xml", lambda name: xml)
+    assert gw.foreign_task(tmp_path / "mine") is not None
+
+
 def test_the_gateway_state_carries_whose_task_it_is(tmp_path, task, monkeypatch):
     import gateway.status
     monkeypatch.setattr(gateway.status, "live_gateway_pid_for_home", lambda home: None)
@@ -110,6 +119,68 @@ def test_a_move_beside_another_homes_task_is_refused_and_changes_nothing(moved_h
     out = " ".join(capsys.readouterr().out.split())
     assert code == engine.EXIT_BLOCKED and _files(home) == before and host.calls == []
     assert r"Hermes_Gateway runs HERMES_HOME=C:\other\home" in out
+
+
+@pytest.fixture
+def startup_entry(tmp_path, monkeypatch):
+    """No task; ``startup_entry(home)`` writes the profile's Startup-folder login item as ``hermes gateway
+    install`` writes it for *home* (its ``.vbs`` chains to that home's ``gateway-service`` launcher)."""
+    entry = tmp_path / "Startup" / "Hermes_Gateway.vbs"
+    entry.parent.mkdir()
+    monkeypatch.setattr(w, "is_task_registered", lambda: False)
+    monkeypatch.setattr(w, "get_task_name", lambda: "Hermes_Gateway")
+    monkeypatch.setattr(w, "get_startup_entry_path", lambda: entry)
+    monkeypatch.setattr(w, "_legacy_startup_entry_path", lambda: entry.with_suffix(".cmd"))
+
+    def install(home):
+        launcher = home / "gateway-service" / "Hermes_Gateway.vbs"
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_text(f'env.Item("HERMES_HOME") = "{home}"\r\n', encoding="utf-8")
+        entry.write_text(w._build_startup_launcher(launcher.with_suffix(".cmd")), encoding="utf-16")
+    return install
+
+
+def test_another_homes_startup_login_item_is_not_taken_as_this_homes_autostart(tmp_path, startup_entry, monkeypatch):
+    import gateway.status
+    monkeypatch.setattr(gateway.status, "live_gateway_pid_for_home", lambda home: None)
+    monkeypatch.setattr(gw, "_launcher_paths", list)
+    startup_entry(tmp_path / "other")
+    state = gw.gateway_state(tmp_path / "mine")
+    assert state["installed"] and str(tmp_path / "other") in state["foreign"]
+    startup_entry(tmp_path / "mine")
+    assert gw.gateway_state(tmp_path / "mine")["foreign"] is None
+
+
+def test_a_legacy_cmd_login_item_is_judged_by_the_home_it_sets(tmp_path, startup_entry):
+    legacy = w._legacy_startup_entry_path()
+    legacy.write_text(f'@echo off\r\nset "HERMES_HOME={tmp_path / "other"}"\r\n', encoding="utf-8")
+    why = gw.foreign_startup_entry(tmp_path / "mine")
+    assert why is not None and str(tmp_path / "other") in why
+    legacy.write_text(f'@echo off\r\nset "HERMES_HOME={tmp_path / "mine"}"\r\n', encoding="utf-8")
+    assert gw.foreign_startup_entry(tmp_path / "mine") is None
+
+
+@pytest.mark.parametrize("unreadable", ["its launcher is gone", "the entry is no text"])
+def test_a_startup_login_item_whose_home_cannot_be_read_is_not_taken(tmp_path, startup_entry, unreadable):
+    startup_entry(tmp_path / "mine")
+    if unreadable == "its launcher is gone":
+        (tmp_path / "mine" / "gateway-service" / "Hermes_Gateway.vbs").unlink()
+    else:
+        w.get_startup_entry_path().write_bytes(b"\x80\x81")
+    assert gw.foreign_startup_entry(tmp_path / "mine") is not None
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_move_beside_another_homes_startup_login_item_is_refused(moved_home, capsys, dry_run):
+    home = moved_home
+    host = WindowsHost(home)
+    host.task_writable = True
+    host.gw.update(installed=True, enabled=True, task=False, foreign=r"C:\S\Hermes_Gateway.vbs runs HERMES_HOME=C:\o")
+    before = _files(home)
+    code = engine.cmd_apply(host, _args(dry_run=dry_run))
+    out = " ".join(capsys.readouterr().out.split())
+    assert code == engine.EXIT_BLOCKED and _files(home) == before and host.calls == []
+    assert r"Startup-folder login item C:\S\Hermes_Gateway.vbs runs HERMES_HOME=C:\o" in out
 
 
 @pytest.mark.parametrize("verb", ["stop", "restart"])

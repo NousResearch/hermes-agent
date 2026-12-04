@@ -119,15 +119,18 @@ class TestReviewForkCarriesTheParentManager:
             fork, _rt, _routed = bg.build_cache_parity_fork(parent, max_iterations=3)
 
         assert captured["skip_memory"] is True, "the review fork must stay memory-provider-free"
+        assert getattr(fork, "_memory_manager", None) is None, "the fork must own no manager"
         assert getattr(fork, "_memory_write_mirror", None) is parent._memory_manager
         assert fork._memory_write_origin == "background_review"
 
 
 class TestReviewForkMemoryToolMirrors:
     def test_review_write_reaches_the_provider_with_review_provenance(self, tmp_path, monkeypatch):
+        store = _store(tmp_path, monkeypatch)
         mgr, provider = _manager()
+        mgr.initialize_all("sess-review")  # after HERMES_HOME: the manager is bound, not on the fallback
         agent = _agent(
-            _memory_store=_store(tmp_path, monkeypatch), _memory_manager=None,
+            _memory_store=store, _memory_manager=None,
             _memory_write_mirror=mgr, session_id="sess-review", _parent_session_id=None,
             platform="cli", _memory_write_origin="background_review",
             _memory_write_context="background_review",
@@ -144,11 +147,39 @@ class TestReviewForkMemoryToolMirrors:
         assert call["metadata"]["execution_context"] == "background_review"
         assert call["metadata"]["session_id"] == "sess-review"
 
+    def test_batched_review_adds_mirror_once_per_committed_op(self, tmp_path, monkeypatch):
+        """A batch mirrors per committed op, not per tool call."""
+        store = _store(tmp_path, monkeypatch)
+        mgr, provider = _manager()
+        mgr.initialize_all("sess-review")
+        agent = _agent(
+            _memory_store=store, _memory_manager=None,
+            _memory_write_mirror=mgr, session_id="sess-review", _parent_session_id=None,
+            platform="cli", _memory_write_origin="background_review",
+            _memory_write_context="background_review",
+        )
+
+        result = json.loads(INLINE_TOOL_EXECUTORS["memory"](
+            agent,
+            {"action": "batch", "target": "memory", "operations": [
+                {"action": "add", "content": "first review fact"},
+                {"action": "add", "content": "second review fact"},
+            ]},
+            InlineToolContext(effective_task_id=""),
+        ))
+
+        assert result["success"] is True
+        assert len(provider.calls) == 2, "one mirror per committed op, not per tool call"
+        assert [call["content"] for call in provider.calls] == ["first review fact", "second review fact"]
+        assert all(call["metadata"]["write_origin"] == "background_review" for call in provider.calls)
+
     def test_foreground_agent_still_mirrors_through_its_own_manager(self, tmp_path, monkeypatch):
         """Control: the ordinary agent path is unchanged (mirror attr absent, own manager used)."""
+        store = _store(tmp_path, monkeypatch)
         mgr, provider = _manager()
+        mgr.initialize_all("sess-review")
         agent = _agent(
-            _memory_store=_store(tmp_path, monkeypatch), _memory_manager=mgr,
+            _memory_store=store, _memory_manager=mgr,
             session_id="sess-foreground", _parent_session_id=None, platform="cli",
             _memory_write_origin="assistant_tool",
         )

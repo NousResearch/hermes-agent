@@ -315,7 +315,7 @@ export function ConnectionSheet({
           <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6">
             {banner ? <SheetBanner banner={banner} busy={busy} onDismiss={() => setBanner(null)} /> : null}
 
-            <div className="grid gap-3">
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
               <AvailabilitySection
                 agentControls={agentControls}
                 hostedWay={hostedWay}

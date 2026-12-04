@@ -712,9 +712,8 @@ See [the bundled update contract](https://github.com/NousResearch/hermes-agent/b
 
 ## Explicit exclusions and policy
 
-- Desktop Playwright E2E (`e2e-desktop.yml`) is deferred at the owner's request
-  because it is flaky. It is reported as deferred, not passed. Stabilize it
-  and prove repeatable CI runs before adding it to this gate.
+- Desktop core E2E (`e2e-desktop-core.yml`) and Desktop update E2E
+  (`e2e-desktop-update.yml`) are required on release runs.
 - Install/update E2E and native signed-package acceptance are **not** deferred.
   Only a claim without the `install-e2e`, `smoke` or `upgrade` lane removes
   them, and the gate then requires them to be skipped.

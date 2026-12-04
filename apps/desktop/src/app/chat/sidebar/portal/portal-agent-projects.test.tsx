@@ -256,6 +256,26 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     )
   })
 
+  it('lists only active projects: an archived projects.list row stays in the store but not the sidebar', () => {
+    mergeBackendPortalProjects(remoteOwner, [
+      { created_at: 1, folders: [{ path: '/srv/live' }], id: 'p_live', name: 'Alpha Live', primary_path: '/srv/live' },
+      {
+        archived: true,
+        created_at: 2,
+        folders: [{ path: '/srv/old' }],
+        id: 'p_old',
+        name: 'Beta Archived',
+        primary_path: '/srv/old'
+      }
+    ])
+
+    renderProjectList({})
+
+    expect(screen.getByRole('button', { name: /^Alpha Live/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^Beta Archived/ })).toBeNull()
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), remoteOwner).projects.map(p => p.id)).toContain('p_old')
+  })
+
   it('does not issue RPCs for local-only projects when expanded', () => {
     const localOwner = { connectionId: null, profile: 'default' }
     const created = createPortalProject(localOwner, 'Local scratch')!

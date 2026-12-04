@@ -1,12 +1,14 @@
 import './portal-page-header.css'
 
 import { useStore } from '@nanostores/react'
+import { atom } from 'nanostores'
 import {
   type ComponentProps,
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -14,6 +16,7 @@ import {
   useState
 } from 'react'
 
+import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { Button } from '@/components/ui/button'
@@ -95,6 +98,12 @@ interface PageStickyBarProps extends Omit<ComponentProps<'div'>, 'title'> {
   children?: ReactNode
 }
 
+let pageNavToggleMounts = 0
+
+/** True while the workspace page's PageStickyBar already supplies the compact page nav toggle.
+ *  Only bars inside the workspace pane count: a route tile stays mounted while hidden behind it. */
+export const $pageHasNavToggle = atom(false)
+
 /**
  * The one slim bar a scrolling page keeps at its top (DESIGN.md › Page header): the compact page
  * name once the H1 has gone, the tabs, and the search/filter controls. It is opaque and sits above
@@ -113,6 +122,21 @@ export function PageStickyBar({
 }: PageStickyBarProps) {
   const { t } = useI18n()
   const navOpen = useStore($openSheet) === 'nav'
+  const workspaceHosted = useContext(WorkspacePageHeaderHostContext)
+
+  useLayoutEffect(() => {
+    if (!workspaceHosted) {
+      return
+    }
+
+    pageNavToggleMounts += 1
+    $pageHasNavToggle.set(true)
+
+    return () => {
+      pageNavToggleMounts = Math.max(0, pageNavToggleMounts - 1)
+      $pageHasNavToggle.set(pageNavToggleMounts > 0)
+    }
+  }, [workspaceHosted])
 
   return (
     <div

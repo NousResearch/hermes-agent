@@ -127,9 +127,30 @@ test('tall resizes-content phone keyboard collapses composer while keeping draft
     const tabletInput = composer(tabletPage)
 
     await expect(tabletInput).toBeVisible({ timeout: 120_000 })
+
+    const tabletHtml = tabletPage.locator('html')
+    const statusBar = tabletPage.locator('[data-slot="portal-status-bar"]')
+    const frame = tabletPage.locator('[data-slot="layout-cover"]').first()
+    // The workspace frame's floor gap: the open status bar's room, or the 6px resting gap.
+    const frameFloor = () => frame.evaluate(el => Number.parseFloat(getComputedStyle(el).marginBlockEnd))
+
+    await expect(tabletHtml).toHaveAttribute('data-portal-status-bar', /.*/)
+    await expect(statusBar).toBeVisible()
+    const restingFloor = await frameFloor()
+
+    expect(restingFloor, 'the open bar reserves its floor gap').toBeGreaterThan(6)
+
     await tabletInput.click()
     await tabletPage.setViewportSize({ height: 500, width: 1024 })
-    await expect(tabletPage.locator('html')).toHaveAttribute('data-virtual-keyboard', 'open')
+    await expect(tabletHtml).toHaveAttribute('data-virtual-keyboard', 'open')
+    // The raised keyboard hides the bar, so the frame gives its floor gap back.
+    await expect(statusBar).toBeHidden()
+    await expect.poll(frameFloor).toBe(6)
+
+    await tabletPage.setViewportSize({ height: 800, width: 1024 })
+    await expect(tabletHtml).not.toHaveAttribute('data-virtual-keyboard', /.+/)
+    await expect(statusBar).toBeVisible()
+    await expect.poll(frameFloor).toBe(restingFloor)
     await tabletCtx.close()
   })
 })

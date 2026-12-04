@@ -14,8 +14,8 @@ from .._backend import SQLiteStore, register_repository
 from .._holder import StoreHolder, set_token_delta_applier
 from ._store.sessions import get_recent_session_model_route
 from ._store.usage import (
-    auxiliary_usage_by_task, get_prompt_cache_clock, prompt_cache_generation, record_auxiliary_usage,
-    update_session_billing_route, update_token_counts, usage_totals,
+    auxiliary_usage_by_task, get_prompt_cache_clock, main_loop_route_pairs, prompt_cache_generation,
+    record_auxiliary_usage, update_session_billing_route, update_token_counts, usage_totals,
 )
 from ._errors import refusals
 
@@ -114,6 +114,14 @@ class SQLiteUsageRepository:
                 estimated_cost_usd=float(row["estimated_cost_usd"]))
             for task, row in rows.items()
         }
+
+    def main_loop_route_pairs(self, session_id: SessionId) -> Optional[tuple[BillingRoute, ...]]:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            pairs = main_loop_route_pairs(holder, session_id)
+        if pairs is None:
+            return None
+        return tuple(BillingRoute(model=model, billing_provider=provider) for provider, model in pairs)
 
     def prompt_cache_clock(self, session_id: SessionId) -> Optional[PromptCacheClockRecord]:
         holder = self._store.holder()

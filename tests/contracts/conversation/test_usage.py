@@ -1,6 +1,6 @@
 """Contract cases for ``persistence.conversation.usage.UsageRepository``.
 
-Runs against every registered backend from the shared fixture. Sessions are minted through the sessions capability (``store.sessions.create``), never through the seeding seam, because the lineage walk and the model and ``model_config`` promises are about real session rows. The session row's accounting columns are read through ``SessionRepository.get``. Each case asserts one outcome: queued deltas apply in queue order (the last queued route is the recent route), deltas flushed once equal the same deltas flushed one by one, an empty flush writes nothing, two callers queueing into one session sum, an apply failure is logged and dropped; ``set_billing_route`` replaces provider and base URL, keeps the mode on ``None``, leaves the model, ``model_config`` and stored prompt alone, is not undone by later deltas, and ignores an unknown id; ``auxiliary_usage_by_task`` sums over the lineage chain cut at a branch, excludes main-loop rows, keys by task, and never crosses scopes; a per-turn route ``task`` counts in the session but never becomes the recent route.
+Runs against every registered backend from the shared fixture. Sessions are minted through the sessions capability (``store.sessions.create``), never through the seeding seam, because the lineage walk and the model and ``model_config`` promises are about real session rows. The session row's accounting columns are read through ``SessionRepository.get``. Each case asserts one outcome: queued deltas apply in queue order (the last queued route is the recent route), deltas flushed once equal the same deltas flushed one by one, an empty flush writes nothing, two callers queueing into one session sum, an apply failure is logged and dropped; ``set_billing_route`` replaces provider and base URL, keeps the mode on ``None``, leaves the model, ``model_config`` and stored prompt alone, is not undone by later deltas, and ignores an unknown id; ``auxiliary_usage_by_task`` sums over the lineage chain cut at a branch, excludes main-loop rows, keys by task, and never crosses scopes; a per-turn route ``task`` counts in the session but never becomes the recent route; ``main_loop_route_pairs`` names only the chain's main-loop routes and fails closed on a URL-shaped identifier.
 """
 
 from __future__ import annotations
@@ -420,3 +420,23 @@ def test_auxiliary_usage_for_a_missing_row_mints_the_unknown_placeholder(backend
     row = store_a.sessions.get(SessionId("ua-early"))
     assert row is not None and row.source == "unknown" and row.api_call_count == 0
     assert store_a.usage.auxiliary_usage_by_task(SessionId("ua-early"))["title_generation"].api_call_count == 1
+
+
+def _plain(route: BillingRoute) -> BillingRoute:
+    return BillingRoute(model=route.model, billing_provider=route.billing_provider)
+
+
+def test_main_loop_route_pairs_name_the_routes_the_lineage_ran_on(backend, scope_a):
+    """CONTRACT: the main-loop routes over the lineage chain, model and provider only, sorted; auxiliary rows never count, the walk is cut at an explicit branch, an empty id is ``()``, and a URL-shaped identifier anywhere on the chain fails closed to ``()``."""
+    store_a = backend.open(scope_a)
+    build_lineage(backend, scope_a)
+    usage = store_a.usage
+    usage.queue_usage(SessionId("ua-child"), delta(ROUTE_B, inp=1))
+    assert usage.flush_usage() is True
+    assert usage.main_loop_route_pairs(SessionId("ua-grandchild")) == (_plain(ROUTE_A), _plain(ROUTE_B))
+    assert usage.main_loop_route_pairs(SessionId("ua-branch-child")) == (_plain(ROUTE_A),)
+    assert usage.main_loop_route_pairs(SessionId("")) == ()
+    usage.queue_usage(SessionId("ua-root"), delta(BillingRoute(model="https://credential.invalid/m", billing_provider="prov-a"), inp=1))
+    assert usage.flush_usage() is True
+    assert usage.main_loop_route_pairs(SessionId("ua-grandchild")) == ()
+    assert usage.main_loop_route_pairs(SessionId("ua-branch-child")) == (_plain(ROUTE_A),)

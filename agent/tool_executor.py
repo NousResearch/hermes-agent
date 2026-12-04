@@ -220,8 +220,7 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str) 
     _maybe_inject_run_budget_wrapup(agent, messages)
     _maybe_inject_iteration_budget_warning(agent, messages)
     try:
-        persisted = flush_with_attached_offers(agent, messages)
-        if not persisted:
+        if not (persisted := flush_with_attached_offers(agent, messages)):
             agent._incremental_persistence_failed = True
             # The flush recorded any classified cause; default to 'unknown' only if nothing more specific exists.
             if getattr(agent, "_last_persistence_error_cause", None) is None:

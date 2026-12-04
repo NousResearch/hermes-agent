@@ -28,6 +28,7 @@ import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { Search } from '@/lib/icons'
+import { lastInputModality } from '@/lib/input-modality'
 import { isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { openCommandPalette } from '@/store/command-palette'
@@ -325,6 +326,18 @@ function navProgressStyle(width: number, direction: NavDirection): CSSProperties
   } as CSSProperties
 }
 
+/** Hover-open delay for the resize handle, matching `Tip`'s default: a cursor crossing the
+ *  six-pixel strip with no intent must not flash the hint. */
+const RESIZE_TIP_DELAY_MS = 200
+
+/** True only when keyboard input drove the focus — the one focus state allowed to keep the
+ *  separator's tip open. Radix opens a tip on ANY trigger focus, so a pointer click or drag must
+ *  never latch it; the device behind the last interaction (not `:focus-visible`, which Chromium
+ *  reports after mouse-driven focus restores) is `suppressNonKeyboardFocusOpen`'s own gate. */
+function hasKeyboardFocus(): boolean {
+  return lastInputModality() === 'keyboard'
+}
+
 /** Manages global nav sidebar width CSS var sync, `[` keyboard toggle, edge drag-resize/collapse and
  *  the splitter's keyboard/resize contract (HADESK-326). */
 function useGlobalNavResize() {
@@ -347,12 +360,75 @@ function useGlobalNavResize() {
   const crossedCollapseSnap = useRef(false)
   const navId = useId()
 
+  // HADESK-326 tooltip lifecycle: a 6px strip has no room for a linger. The hint is hover-only
+  // (opened by our timer, closed the instant the pointer leaves) or keyboard-focus-only; Radix's
+  // own hover/focus transitions are gated so a click/drag can never latch it open.
+  const [tipOpen, setTipOpen] = useState(false)
+  const tipTimerRef = useRef<number | null>(null)
+  const pointerInsideRef = useRef(false)
+  const suppressHoverRef = useRef(false)
+  const keyboardFocusRef = useRef(false)
+
   const cancelSnap = useCallback(() => {
     if (frameRef.current !== null) {
       cancelAnimationFrame(frameRef.current)
       frameRef.current = null
     }
   }, [])
+
+  const cancelTipTimer = useCallback(() => {
+    if (tipTimerRef.current !== null) {
+      window.clearTimeout(tipTimerRef.current)
+      tipTimerRef.current = null
+    }
+  }, [])
+
+  const closeResizeTip = useCallback(() => {
+    cancelTipTimer()
+    setTipOpen(false)
+  }, [cancelTipTimer])
+
+  /** Hover may open the hint only while the pointer is on the strip, no drag owns the pointer,
+   *  and a release has not muted the edge. */
+  const canHoverOpenTip = useCallback(
+    () => pointerInsideRef.current && !dragRef.current && !suppressHoverRef.current,
+    []
+  )
+
+  const scheduleResizeTip = useCallback(() => {
+    if (tipTimerRef.current !== null) {
+      return
+    }
+
+    tipTimerRef.current = window.setTimeout(() => {
+      tipTimerRef.current = null
+
+      if (canHoverOpenTip()) {
+        setTipOpen(true)
+      }
+    }, RESIZE_TIP_DELAY_MS)
+  }, [canHoverOpenTip])
+
+  const onResizeTipOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) {
+        // Radix also requests an open on its own hover/focus timers. Accept only when the
+        // pointer is deliberately on the strip or the separator holds keyboard focus.
+        if (keyboardFocusRef.current || canHoverOpenTip()) {
+          cancelTipTimer()
+          setTipOpen(true)
+        }
+
+        return
+      }
+
+      // Radix's pointerleave close must not dismiss a tip that Tab focus still owns.
+      if (!keyboardFocusRef.current) {
+        closeResizeTip()
+      }
+    },
+    [cancelTipTimer, canHoverOpenTip, closeResizeTip]
+  )
 
   const commit = useCallback((nextCollapsed: boolean, width: number) => {
     setGlobalNavCollapsed(nextCollapsed)
@@ -419,10 +495,11 @@ function useGlobalNavResize() {
   useEffect(() => {
     return () => {
       cancelSnap()
+      cancelTipTimer()
       cleanupDragRef.current?.()
       $globalNavDragWidth.set(null)
     }
-  }, [cancelSnap])
+  }, [cancelSnap, cancelTipTimer])
 
   // Mirror live sidebar width onto :root so workspace frames, overlays, and status bar stay aligned.
   useLayoutEffect(() => {
@@ -477,11 +554,27 @@ function useGlobalNavResize() {
       return
     }
 
+    const handle = event.currentTarget
+    // Focus that Tab granted survives a click on the strip; focus a pointer granted does not.
+    const keyboardOwnedFocus = keyboardFocusRef.current
+
+    // A pointer never owns the hint: cancel a pending hover open, and drop pointer-granted focus
+    // so Radix's focus-open cannot outlive the cursor.
+    keyboardFocusRef.current = false
+    closeResizeTip()
+    pointerInsideRef.current = true
+    suppressHoverRef.current = false
+
+    if (document.activeElement === handle && !keyboardOwnedFocus) {
+      handle.blur()
+    }
+
+    // No mouse focus on the separator: Radix opens a tip on ANY trigger focus, so a click or drag
+    // would latch the hint to the strip after the pointer left.
     event.preventDefault()
     cancelSnap()
     cleanupDragRef.current?.()
 
-    const handle = event.currentTarget
     const pointerId = event.pointerId
     const isRtl = getComputedStyle(document.documentElement).direction === 'rtl'
     const startWidth = $globalNavEffectiveWidth.get()
@@ -556,7 +649,9 @@ function useGlobalNavResize() {
       const finalWidth = $globalNavDragWidth.get() ?? drag.startWidth
       detach()
       // Hide the blue line and its hint until the pointer leaves and comes back.
+      suppressHoverRef.current = true
       setSuppressHover(true)
+      closeResizeTip()
 
       if (!drag.moved) {
         if (wasCollapsed) {
@@ -597,6 +692,13 @@ function useGlobalNavResize() {
     const current = $globalNavEffectiveWidth.get()
     const isCollapsed = globalNavProgress(current) === 0
 
+    if (event.key === 'Escape') {
+      keyboardFocusRef.current = false
+      closeResizeTip()
+
+      return
+    }
+
     if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
       event.preventDefault()
       event.stopPropagation()
@@ -617,6 +719,42 @@ function useGlobalNavResize() {
     }
   }
 
+  const onResizeFocus = () => {
+    const width = $globalNavEffectiveWidth.get()
+    setAriaValueText(describeNavWidth(globalNavProgress(width) === 0, width))
+
+    if (hasKeyboardFocus()) {
+      keyboardFocusRef.current = true
+      cancelTipTimer()
+      setTipOpen(true)
+    }
+  }
+
+  const onResizePointerEnter = () => {
+    pointerInsideRef.current = true
+    suppressHoverRef.current = false
+    setSuppressHover(false)
+
+    if (!dragging && !keyboardFocusRef.current) {
+      scheduleResizeTip()
+    }
+  }
+
+  const onResizePointerLeave = () => {
+    pointerInsideRef.current = false
+    suppressHoverRef.current = false
+    setSuppressHover(false)
+
+    if (!keyboardFocusRef.current) {
+      closeResizeTip()
+    }
+  }
+
+  const onResizeBlur = () => {
+    keyboardFocusRef.current = false
+    closeResizeTip()
+  }
+
   const collapsingPreview = !collapsed && dragging && dragWidth !== null && dragWidth < GLOBAL_NAV_COLLAPSE_SNAP_PX
   const resizeHint = collapsed ? 'Drag to resize · click to expand' : 'Drag to resize · click to collapse'
 
@@ -629,17 +767,17 @@ function useGlobalNavResize() {
     dragging,
     effectiveWidth,
     navId,
-    onResizeFocus: () => {
-      const width = $globalNavEffectiveWidth.get()
-      setAriaValueText(describeNavWidth(globalNavProgress(width) === 0, width))
-    },
+    onResizeBlur,
+    onResizeFocus,
     onResizeKeyDown,
     onResizePointerDown,
-    onResizePointerEnter: () => setSuppressHover(false),
-    onResizePointerLeave: () => setSuppressHover(false),
+    onResizePointerEnter,
+    onResizePointerLeave,
+    onResizeTipOpenChange,
     progress,
     resizeHint,
-    suppressHover
+    suppressHover,
+    tipOpen
   }
 }
 
@@ -662,14 +800,17 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
     dragging,
     effectiveWidth,
     navId,
+    onResizeBlur,
     onResizeFocus,
     onResizeKeyDown,
     onResizePointerDown,
     onResizePointerEnter,
     onResizePointerLeave,
+    onResizeTipOpenChange,
     progress,
     resizeHint,
-    suppressHover
+    suppressHover,
+    tipOpen
   } = useGlobalNavResize()
   const routeView =
     pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
@@ -898,7 +1039,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
           </span>
         </>
       )}
-      <Tip disabled={suppressHover || dragging} label={resizeHint} placement="left-rail">
+      <Tip label={resizeHint} onOpenChange={onResizeTipOpenChange} open={tipOpen} placement="left-rail">
         <div
           aria-controls={navId}
           aria-label={collapsed ? 'Expand sidebar' : 'Resize or collapse sidebar'}
@@ -909,6 +1050,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
           aria-valuetext={ariaValueText}
           className="portal-nav-resize-handle"
           data-slot="global-nav-resize-handle"
+          onBlur={onResizeBlur}
           onFocus={onResizeFocus}
           onKeyDown={onResizeKeyDown}
           onPointerDown={onResizePointerDown}

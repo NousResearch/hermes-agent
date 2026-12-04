@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -374,6 +374,78 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     moveTo(10_000)
     expect(Number.parseFloat(nav.style.width)).toBe(256)
     fireEvent.pointerUp(window)
+  })
+
+  it('opens the resize hint on hover and drops it the instant the pointer leaves the strip', async () => {
+    mount('/')
+    const handle = resizeHandle()
+
+    fireEvent.pointerEnter(handle)
+    expect((await screen.findByRole('tooltip')).textContent).toContain('Drag to resize · click to collapse')
+
+    fireEvent.pointerLeave(handle)
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+  })
+
+  it('does not latch the hint (or focus) to the handle when a drag ends and the pointer leaves', async () => {
+    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    mount('/')
+    const handle = resizeHandle()
+
+    // The reported jank: press inside the hover-open delay so that open fires while the drag owns
+    // the pointer, then release with the cursor off the strip.
+    fireEvent.pointerDown(document.body) // pointer modality, as a real click reports
+    fireEvent.pointerEnter(handle)
+    fireEvent.pointerMove(handle, { pointerType: 'mouse', clientX: 200 })
+
+    // A click can leave DOM focus on the tabbable separator; Radix opens a tip on ANY trigger
+    // focus, so that focus must not survive the pointer leaving the drag region.
+    act(() => handle.focus())
+    fireEvent.pointerDown(handle, { button: 0, clientX: 200, pointerId: 1 })
+    moveTo(140)
+
+    // The delayed hover open resolves mid-drag and must stay unseen.
+    await new Promise(resolve => setTimeout(resolve, 240))
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    fireEvent.pointerUp(window)
+    fireEvent.pointerLeave(handle)
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+    expect(document.activeElement).not.toBe(handle)
+
+    // A stray move inside the strip must not resurrect it: only a fresh enter may.
+    fireEvent.pointerMove(handle, { pointerType: 'mouse' })
+    await new Promise(resolve => setTimeout(resolve, 260))
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    fireEvent.pointerEnter(handle)
+    expect(await screen.findByRole('tooltip')).toBeTruthy()
+    fireEvent.pointerLeave(handle)
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+  })
+
+  it('keeps the hint on keyboard focus, resizes from the keys, and dismisses it on Escape or blur', async () => {
+    document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const handle = resizeHandle()
+
+    fireEvent.keyDown(document, { key: 'Tab' })
+    act(() => handle.focus())
+    expect((await screen.findByRole('tooltip')).textContent).toContain('Drag to resize · click to collapse')
+
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    expect(nav.style.width).toBe('208px')
+
+    fireEvent.keyDown(handle, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+
+    // Dismissing the hint leaves the separator focused, so the keyboard contract still works.
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(nav.style.width).toBe('200px')
+
+    act(() => handle.blur())
+    expect(document.activeElement).not.toBe(handle)
   })
 
   it('never raises the resize hint while a drag is in progress', async () => {

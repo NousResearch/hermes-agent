@@ -1106,6 +1106,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             run_message = self._native_image_run_message()
             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
+            if _accepts_keyword(agent.run_conversation, "hold_silence_reply"):
+                from gateway.response_filters import silence_allowed
+                kwargs["hold_silence_reply"] = (ctx.source.platform == Platform.LOCAL and not ctx.mute_notification_reply
+                    and silence_allowed(ctx.persist_user_display_kind, ctx.reply_expected))
             from gateway.session_api_turn import api_execution
             api = api_execution.get()
             if api is not None and api.get('relay_metadata') and _accepts_keyword(agent.run_conversation, "relay_metadata"):
@@ -1547,11 +1551,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         common = {
             "messages": result.get("messages", []), "api_calls": result.get("api_calls", 0),
             "failed": result.get("failed", False), "failure_reason": result.get("failure_reason"),
+            "turn_exit_reason": result.get("turn_exit_reason"),
             # Usage-window limit (agent/plan_limits.py): the gateway offers the plan's model as a button.
             "usage_limit": result.get("usage_limit"),
             "partial": result.get("partial", False), "completed": result.get("completed"),
             "interrupted": result.get("interrupted", False), "interrupt_message": result.get("interrupt_message"),
             "error": result.get("error"),
+            **{key: result[key] for key in ("silence_row_id", "silence_turn_id") if key in result},
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
             "compression_exhausted": result.get("compression_exhausted", False),
             "compression_deferred": result.get("compression_deferred", False),

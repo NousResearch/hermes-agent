@@ -120,6 +120,8 @@ class GatewayTurnPersistenceMixin:
         if _is_gateway_hidden_reasoning_incomplete_turn(agent_result):
             response = ""
         _intentional_silence = self._is_intentional_silence(agent_result, response)
+        if source.platform == Platform.LOCAL and any(agent_result.get(key) for key in ('failed', 'partial', 'interrupted', 'error')):
+            _intentional_silence = False
         # A queued (/queue) chain's TERMINAL turn owns the silence verdict, not the event that
         # opened the chain: an internal follow-up, or a message not addressed to the bot, may go
         # silent; any other human one must not.
@@ -205,6 +207,15 @@ class GatewayTurnPersistenceMixin:
                     "moved from %s to %s before compression finished",
                     session_key or "?", _run_start_session_id, session_entry.session_id,
                 )
+        if source.platform == Platform.LOCAL:
+            # Settlement/replay must retain the terminal turn's delivery verdict, not
+            # rediscover silence from the raw marker (or refill a transformed empty reply).
+            from gateway.session_results import execution_result
+            from gateway.reply_delivery import settle_local_reply_for_runner
+            await settle_local_reply_for_runner(self, agent_result, _intentional_silence)
+            captured = execution_result.get()
+            if captured is not None and isinstance(captured.get("result"), dict):
+                captured["result"]["silenced"] = bool(_intentional_silence)
         return response, _intentional_silence, agent_messages
 
     # reasoning_style → (header catalog key, per-line quote prefix for blank / non-blank lines)

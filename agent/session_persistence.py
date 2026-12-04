@@ -313,6 +313,14 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
             if uid is not None:
                 store_uids.add(uid)
             continue
+        if (getattr(agent, "_hold_silence_reply", False) is True and not is_history
+                and msg.get("role") == "assistant" and msg.get("content")
+                and msg.get("display_kind") in (None, "hidden")):
+            # Hide before the first durable write, including empty-notification,
+            # recovery and Codex writers that bypass _build_assistant_message.
+            msg["display_kind"] = "hidden"
+            msg["display_metadata"] = {**(msg.get("display_metadata") or {}),
+                                       "pending_silence_turn": agent._current_turn_id}
         if getattr(agent, "_mute_notification_reply", False) and not is_history:
             # Only new rows, never the cached history prefix. Keep evidence/model
             # context intact while transcript pollers omit unsolicited presentation.

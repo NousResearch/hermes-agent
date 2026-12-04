@@ -1562,6 +1562,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 )
                 first_response = _unexpected_silence_reply()
                 _already_streamed = False
+        if turn_ctx.source.platform == Platform.LOCAL:
+            from gateway.reply_delivery import settle_local_reply_for_runner
+            await settle_local_reply_for_runner(self, _delivery_result, _silent)
         await self._record_room_silence_decision(
             session_key, _delivery_result, _silent,
             display_kind=turn_ctx.persist_user_display_kind, reply_expected=turn_ctx.reply_expected)
@@ -1587,12 +1590,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             except Exception as e:
                 logger.warning("Failed to send first response before queued message: %s", e)
             else:
-                # One source of truth for "this turn's final already reached the chat": the normal
-                # completion path (`_hmwa_deliver_turn_response`) consults ``already_sent`` on the
-                # result the queued lane hands back. Every early `return result` after this point
-                # (follow-up text refused, stale goal continuation) otherwise re-sends the text the
-                # fallback just delivered — the #81052 duplicate. A REFUSED send reports False, and
-                # the completion send stays the fallback so the user is not left with nothing.
+                # An early chain return must not resend a successfully delivered final
+                # (#81052). Refused sends leave ordinary completion as the fallback.
                 if _text_delivered and isinstance(result, dict):
                     result["already_sent"] = True
                     # The queued lane already uploaded this response's MEDIA: attachments; without

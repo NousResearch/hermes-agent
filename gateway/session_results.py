@@ -72,6 +72,11 @@ def prepare_result(row, response, outcome, result=None):
     if outcome in ('failed', 'interrupted'):
         value['failed' if outcome == 'failed' else 'interrupted'] = True
         value['completed'] = False
+    if value.get('silenced') is True and outcome == 'completed':
+        # Preserve the structured receipt and model-facing rows, but never replay the
+        # suppressed marker or the prose that a transform replaced.
+        value = {**value, 'final_response': '', 'pre_transform_response': None}
+        result = {**result, 'result': value}
     # Compact before redacting, so the walk covers this turn's output, not every earlier turn.
     from session_rules.results import compact_result
     return outcome, _redacted(compact_result(result, user_message=row['payload'].get('text')))

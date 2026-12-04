@@ -43,6 +43,7 @@ from ._store.messages import (
     message_count, purge_stale_tool_call_markers, replace_messages, resolve_active_row_id,
     set_latest_matching_message_display_kind, set_message_reaction, set_user_message_content, take_unseen_reactions,
 )
+from ._store.reply_delivery import settle_reply_visibility
 from ._store.messages_sql import _parse_tool_calls
 from ._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
 from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_display, rewind_user_turn
@@ -430,6 +431,11 @@ class SQLiteMessageRepository:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             return deactivate_messages_by_display_kind(holder, session_id, display_kind)
+
+    def settle_reply_visibility(self, session_id: SessionId, message_id: MessageId, *, turn_id: str, hidden: bool) -> bool:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return settle_reply_visibility(holder, session_id, message_id, turn_id=turn_id, hidden=hidden)
 
     def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str,
                                                  display_kind: str,

@@ -9,6 +9,7 @@ import {
   MESSAGING_SESSION_SOURCE_IDS,
   normalizeSessionSource
 } from '@/lib/session-source'
+import { latestCoveredRows } from '@/store/covered-session-rows'
 import { gatewayActivationEpoch } from '@/store/gateway'
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { captureIaPinCounts } from '@/store/ia-pin-metrics'
@@ -363,9 +364,13 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       // Drop any non-messaging source the broad exclude didn't catch (custom
       // sources) — those stay in local recents, not a platform section.
-      const rows = dropRemovalRaced(dropTombstoned(
-        stampMessagingRowsWithListServer(result.sessions.filter(s => isMessagingSource(s.source)), listServer)
-      ), removalSnapshot)
+      const page = stampMessagingRowsWithListServer(result.sessions.filter(s => isMessagingSource(s.source)), listServer)
+      const rows = dropRemovalRaced(dropTombstoned(carryForwardFailedProfileSessions(
+        latestCoveredRows('messaging', $messagingSessions.get(), page, result.uncovered_connections),
+        page,
+        null,
+        result.uncovered_connections
+      )), removalSnapshot)
 
       setMessagingListServer(listServer)
 
@@ -450,7 +455,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         ...prev.filter(s => !inPlatform(s)),
         ...mergeSessionPage(
           prev.filter(inPlatform),
-          carryForwardFailedProfileSessions(prev.filter(inPlatform), incoming, result.errors),
+          carryForwardFailedProfileSessions(prev.filter(inPlatform), incoming, result.errors, result.uncovered_connections),
           sessionsToKeep(displayProfile)
         )
       ])
@@ -620,8 +625,15 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             // survive through the pin/selection/tile keep set. Start from the
             // authoritative page instead.
             const previous = snapshot.painted ? [] : prev
+            // A gateway this answer did not cover keeps the rows of the last answer that covered
+            // it, else its rows on screen (a cache-painted list included).
             const incoming = dropTombstoned(
-              carryForwardFailedProfileSessions(previous, recents.sessions ?? [], recents.errors ?? result.errors)
+              carryForwardFailedProfileSessions(
+                latestCoveredRows('recents', prev, recents.sessions ?? [], recents.uncovered_connections),
+                carryForwardFailedProfileSessions(previous, recents.sessions ?? [], recents.errors ?? result.errors),
+                null,
+                recents.uncovered_connections
+              )
             )
 
             // Filter AFTER the merge: the guard must also catch survivors
@@ -678,10 +690,12 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // optimistic tombstone applies here too — the batched page can carry
           // a cron run whose delete/archive RPC is still in flight (#50928).
           setCronSessions(prev => {
+            const page = dropRemovalRaced(dropTombstoned(result.cron.sessions ?? []), removalSnapshot)
             const incoming = carryForwardFailedProfileSessions(
-              prev,
-              dropRemovalRaced(dropTombstoned(result.cron.sessions ?? []), removalSnapshot),
-              result.cron.errors ?? result.errors
+              latestCoveredRows('cron', prev, page, result.cron.uncovered_connections),
+              carryForwardFailedProfileSessions(prev, page, result.cron.errors ?? result.errors),
+              null,
+              result.cron.uncovered_connections
             )
 
             return sameCronSignature(prev, incoming) ? prev : incoming
@@ -691,15 +705,17 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // didn't catch (custom sources stay in local recents), then split per
           // platform in the UI.
           const messagingErrors = result.messaging.errors ?? result.errors
+          const messagingPage = stampMessagingRowsWithListServer(
+            (result.messaging.sessions ?? []).filter(s => isMessagingSource(s.source)), listServer
+          )
 
           const messagingRows = dropRemovalRaced(
             dropTombstoned(
               carryForwardFailedProfileSessions(
-                $messagingSessions.get(),
-                stampMessagingRowsWithListServer(
-                  (result.messaging.sessions ?? []).filter(s => isMessagingSource(s.source)), listServer
-                ),
-                messagingErrors
+                latestCoveredRows('messaging', $messagingSessions.get(), messagingPage, result.messaging.uncovered_connections),
+                carryForwardFailedProfileSessions($messagingSessions.get(), messagingPage, messagingErrors),
+                null,
+                result.messaging.uncovered_connections
               )
             ),
             removalSnapshot

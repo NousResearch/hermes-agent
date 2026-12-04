@@ -901,6 +901,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               keybindActionId: 'session.new'
             })
           }}
+          onSplit={props.onNewSessionSplit}
           sessions={all}
         />
         <SidebarStorageCorruptNotice />

@@ -16,8 +16,10 @@ import threading
 import time
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
+from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_process_hermes_home
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
@@ -385,11 +387,12 @@ def _sanitize_subprocess_env(base_env: dict | None, extra_env: dict | None = Non
 
 
 def _terminal_env(env: dict) -> dict:
-    """*env* with the user's tools first on PATH (``_user_tools_first``), for background commands."""
+    """*env* with the user's tools first on PATH (``_user_tools_first``), for background commands,
+    stamped as a turn's child like a foreground command (:func:`_make_run_env`)."""
     path_key = _path_env_key(env)
     if path_key is not None:
         env[path_key] = _user_tools_first(env[path_key])
-    return env
+    return mark_turn_child_env(env)
 
 
 def hermes_subprocess_env(
@@ -770,7 +773,7 @@ def _resolve_hermes_bin_dir() -> str | None:
     the shim."""
     global _HERMES_BIN_DIR, _HERMES_BIN_DIR_IS_PAYLOAD
     if _HERMES_BIN_DIR is not _SENTINEL:
-        return _HERMES_BIN_DIR  # type: ignore[return-value]
+        return _HERMES_BIN_DIR if isinstance(_HERMES_BIN_DIR, str) else None
     from pm.environments import payload_command_dir
 
     # A payload's venv also holds a `hermes`, but on Windows its redirector names the
@@ -939,6 +942,8 @@ def _make_run_env(env: dict) -> dict:
     if published:
         run_env.update(published)
         run_env.pop("WAYLAND_DISPLAY", None)  # X11 desktop; a leaked Wayland socket flips GTK/Chromium backends
+    # A `hermes chat -q` this command runs is this turn's request, not a person's (agent.turn_lineage).
+    mark_turn_child_env(run_env)
     return run_env
 
 
@@ -1028,25 +1033,178 @@ def _append_dropped_path_entries(cmd_string: str, parent_path: str) -> str:
 
 
 # --- Process-group teardown (POSIX) ---
+def _group_is_alive(proc, pgid: int) -> bool:
+    """Reap the wrapper and probe whether any member of ``pgid`` is still alive."""
+    with contextlib.suppress(Exception):
+        proc.poll()
+    try:
+        os.killpg(pgid, 0)  # windows-footgun: ok — POSIX process-group alive probe
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, even if we cannot signal it
+    return True
+
+
 def _wait_for_group_exit(proc, pgid: int, timeout: float) -> bool:
     """Wait until the process group is gone, reaping the wrapper as we go (a dead
     but unreaped group leader still makes ``killpg(pgid, 0)`` succeed).
     POSIX-only; callers are behind the _IS_WINDOWS gate."""
     deadline = time.monotonic() + timeout
     while True:
-        try:
-            proc.poll()
-        except Exception:
-            pass
-        try:
-            os.killpg(pgid, 0)  # windows-footgun: ok — POSIX process-group alive probe
-        except ProcessLookupError:
+        if not _group_is_alive(proc, pgid):
             return True
-        except PermissionError:
-            pass  # exists, even if we cannot signal it
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.05)
+
+
+def _stop_foreground_scope_unit(proc) -> None:
+    unit = getattr(proc, "_hermes_scope_unit", None)
+    if unit and not systemd_scope._stop_systemd_unit(unit):
+        logger.debug(
+            "foreground scope %s could not be reaped; the unit may "
+            "outlive the command (its cgroup still holds survivors)", unit)
+
+
+@dataclass
+class _PendingPosixGroupKill:
+    proc: object
+    pgid: int
+    expected_start: object
+    descendants: list
+    term_sent_at: float
+
+    @classmethod
+    def finish_batch(cls, items: "list[_PendingPosixGroupKill]") -> None:
+        _finish_posix_group_kills(items, stop_scopes=True)
+
+
+def _snapshot_descendants(pid: int) -> list:
+    """Best-effort recursive psutil child snapshot; empty on any failure so a broken
+    psutil snapshot can never abort the process-group kill path."""
+    try:
+        import psutil  # health: allow PLC0415 -- optional dependency, lazy to avoid startup cost
+    except ImportError:
+        return []
+    try:
+        return psutil.Process(pid).children(recursive=True)
+    except Exception:
+        logger.debug("psutil descendant snapshot failed for pid %s", pid, exc_info=True)
+        return []
+
+
+def _start_posix_group_term(proc) -> _PendingPosixGroupKill | None:
+    """Phase 1 of POSIX group teardown: snapshot descendants and send SIGTERM without waiting.
+    Returns a pending token when the group needs a TERM grace wait + SIGKILL escalation, or
+    None when teardown already completed."""
+    expected_start = getattr(proc, "_hermes_pgid_start", None)
+    try:
+        pgid = os.getpgid(proc.pid)
+    except ProcessLookupError:
+        if (pgid := getattr(proc, "_hermes_pgid", None)) is None:
+            raise
+    descendants = _snapshot_descendants(proc.pid)
+    if not _leader_is_ours(pgid, expected_start):
+        _sweep_escaped_descendants(descendants, pgid)
+        return None
+    if pgid == os.getpgrp():
+        _kill_known_pids(proc, descendants)
+        _sweep_escaped_descendants(descendants, pgid)
+        return None
+    try:
+        os.killpg(pgid, signal.SIGTERM)  # windows-footgun: ok — POSIX only (see _IS_WINDOWS gate in caller)
+    except ProcessLookupError:
+        _sweep_escaped_descendants(descendants, pgid)
+        return None
+    except PermissionError:
+        # macOS answers killpg with EPERM (not ESRCH) once the group's only members are unreaped
+        # zombies (#116855). Signal snapshotted PIDs directly instead of letting EPERM escape.
+        _kill_known_pids(proc, descendants)
+        _sweep_escaped_descendants(descendants, pgid)
+        return None
+    return _PendingPosixGroupKill(proc, pgid, expected_start, descendants, time.monotonic())
+
+
+def _complete_posix_group_item(item: _PendingPosixGroupKill, *, sweep: bool, stop_scopes: bool) -> None:
+    if sweep:
+        _sweep_escaped_descendants(item.descendants, item.pgid)
+    if stop_scopes:
+        _stop_foreground_scope_unit(item.proc)
+
+
+def _sleep_until_earliest(earliest_due: float | None) -> None:
+    if earliest_due is None:
+        return
+    sleep_s = min(0.05, max(0.0, earliest_due - time.monotonic()))
+    if sleep_s > 0:
+        time.sleep(sleep_s)
+
+
+def _escalate_posix_group(item: _PendingPosixGroupKill, *, stop_scopes: bool) -> tuple[_PendingPosixGroupKill, float] | None:
+    if not _leader_is_ours(item.pgid, item.expected_start):
+        # Leader exited during the grace window; do not SIGKILL a recycled PGID.
+        _complete_posix_group_item(item, sweep=False, stop_scopes=stop_scopes)
+        return None
+    try:
+        os.killpg(item.pgid, signal.SIGKILL)  # windows-footgun: ok — POSIX only (caller gated)
+    except ProcessLookupError:
+        _complete_posix_group_item(item, sweep=True, stop_scopes=stop_scopes)
+        return None
+    except PermissionError:
+        _kill_known_pids(item.proc, item.descendants)
+        _complete_posix_group_item(item, sweep=True, stop_scopes=stop_scopes)
+        return None
+    return (item, time.monotonic())
+
+
+def _finish_posix_group_kills(
+    items: list[_PendingPosixGroupKill],
+    *,
+    term_grace_s: float = 1.0,
+    kill_wait_s: float = 2.0,
+    stop_scopes: bool = False,
+) -> None:
+    """Phase 2+3 of POSIX group teardown: share one TERM grace wait across all ``items``, fan out
+    SIGKILL to survivors, share one exit wait, then sweep escaped descendants and stop scopes."""
+    waiting = list(items)
+    escalated: list[tuple[_PendingPosixGroupKill, float]] = []
+
+    while waiting:
+        now = time.monotonic()
+        still_waiting: list[_PendingPosixGroupKill] = []
+        earliest_due: float | None = None
+        for item in waiting:
+            if not _group_is_alive(item.proc, item.pgid):
+                _complete_posix_group_item(item, sweep=True, stop_scopes=stop_scopes)
+                continue
+            due = item.term_sent_at + term_grace_s
+            if now >= due:
+                if (esc := _escalate_posix_group(item, stop_scopes=stop_scopes)) is not None:
+                    escalated.append(esc)
+            else:
+                still_waiting.append(item)
+                earliest_due = due if earliest_due is None else min(earliest_due, due)
+        waiting = still_waiting
+        if waiting:
+            _sleep_until_earliest(earliest_due)
+
+    while escalated:
+        now = time.monotonic()
+        still_escalated: list[tuple[_PendingPosixGroupKill, float]] = []
+        earliest_due = None
+        for item, kill_sent_at in escalated:
+            due = kill_sent_at + kill_wait_s
+            if not _group_is_alive(item.proc, item.pgid) or now >= due:
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    item.proc.wait(timeout=0.2)
+                _complete_posix_group_item(item, sweep=True, stop_scopes=stop_scopes)
+            else:
+                still_escalated.append((item, kill_sent_at))
+                earliest_due = due if earliest_due is None else min(earliest_due, due)
+        escalated = still_escalated
+        if escalated:
+            _sleep_until_earliest(earliest_due)
 
 
 def _sweep_escaped_descendants(descendants: list, pgid: int) -> None:
@@ -1104,57 +1262,9 @@ def _kill_process_group_posix(proc) -> None:
     grandchildren under load. POSIX-only (_IS_WINDOWS handled by the caller).
     PID-reuse guard (#43044): the group is only signalled while its leader's start
     time still matches the spawn-time baseline — a recycled PGID is never killed."""
-    expected_start = getattr(proc, "_hermes_pgid_start", None)
-    try:
-        pgid = os.getpgid(proc.pid)
-    except ProcessLookupError:
-        if (pgid := getattr(proc, "_hermes_pgid", None)) is None:
-            raise
-    if not _leader_is_ours(pgid, expected_start):
-        # Leader exited and its PID/PGID may have been recycled onto an unrelated
-        # process group; signalling the stale number is unsafe. Bail out — a rare
-        # orphaned grandchild may leak, which is strictly preferable to killing a
-        # stranger. Sweep the snapshotted descendants by PID (identity-checked)
-        # so we still reach escapees that are verifiably ours.
-        descendants = []
-        try:
-            import psutil
-            descendants = psutil.Process(proc.pid).children(recursive=True)
-        except Exception:
-            pass
-        _sweep_escaped_descendants(descendants, pgid)
-        return
-    try:  # psutil children snapshot; empty on any failure (must never break the kill)
-        import psutil
-        descendants = psutil.Process(proc.pid).children(recursive=True)
-    except Exception:
-        descendants = []
-    if pgid == os.getpgrp():
-        # The child shares OUR group (a spawner that skipped setsid — the Darwin gateway's
-        # posix_spawn shim, #107029): killpg would signal the caller itself. Tear down by PID.
-        _kill_known_pids(proc, descendants)
-    else:
-        try:
-            os.killpg(pgid, signal.SIGTERM)  # windows-footgun: ok — POSIX only (see _IS_WINDOWS gate in caller)
-            if not _wait_for_group_exit(proc, pgid, 1.0):
-                if not _leader_is_ours(pgid, expected_start):
-                    # Leader exited during the grace window; do not escalate to
-                    # SIGKILL on a possibly-recycled PGID.
-                    return
-                os.killpg(pgid, signal.SIGKILL)  # windows-footgun: ok — POSIX only (see _IS_WINDOWS gate in caller)
-                _wait_for_group_exit(proc, pgid, 2.0)
-                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-                    proc.wait(timeout=0.2)
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            # macOS answers killpg with EPERM (not ESRCH) once the group's only members are
-            # unreaped zombies — rg exiting between the caller's poll() and the TERM after the
-            # drain hit its limit (#116855). Nothing group-wide is signalable, and the error
-            # must not escape: the caller still owns the output it drained. Signal the known
-            # PIDs instead so a live child (a group we may not signal) cannot outlive us.
-            _kill_known_pids(proc, descendants)
-    _sweep_escaped_descendants(descendants, pgid)
+    pending = _start_posix_group_term(proc)
+    if pending is not None:
+        _finish_posix_group_kills([pending])
 
 
 def _kill_known_pids(proc, descendants) -> None:
@@ -1541,6 +1651,25 @@ class LocalEnvironment(BaseEnvironment):
             proc._hermes_pgid = proc._hermes_owned_pgid = proc.pid
         return proc
 
+    def _start_graceful_kill(self, proc):
+        """Send SIGTERM without waiting so exit cleanup can share one grace window across all live
+        commands. Falls back to inline ``_kill_process`` on Windows or if ``_kill_process`` was overridden."""
+        if _IS_WINDOWS or getattr(self._kill_process, "__func__", None) is not LocalEnvironment._kill_process:
+            self._kill_process(proc)
+            return None
+        try:
+            pending = _start_posix_group_term(proc)
+        except Exception as exc:
+            with contextlib.suppress(Exception):
+                proc.kill()
+            _stop_foreground_scope_unit(proc)
+            if not isinstance(exc, OSError):
+                raise
+            return None
+        if pending is None:
+            _stop_foreground_scope_unit(proc)
+        return pending
+
     def _kill_process(self, proc):
         """Kill the entire process group (all children), then the transient scope that
         held them: a double-forked descendant reparented to init still dies with its
@@ -1556,12 +1685,7 @@ class LocalEnvironment(BaseEnvironment):
             if not isinstance(exc, OSError):  # ProcessLookupError / PermissionError are expected
                 raise
         finally:
-            unit = getattr(proc, "_hermes_scope_unit", None)
-            if unit:
-                if not systemd_scope._stop_systemd_unit(unit):
-                    logger.debug(
-                        "foreground scope %s could not be reaped; the unit may "
-                        "outlive the command (its cgroup still holds survivors)", unit)
+            _stop_foreground_scope_unit(proc)
 
     def _force_kill_process(self, proc):
         """SIGKILL the whole group with no TERM grace or wait: the caller os._exit()s next."""

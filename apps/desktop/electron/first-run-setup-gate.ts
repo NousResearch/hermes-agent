@@ -1,9 +1,11 @@
+export type LocalSetupKind = 'none' | 'installed' | 'bundled'
+
 interface FirstRunSetupBackend {
   activeRoot?: string
   kind?: string
   platform?: string
   /** What the local setup card represents: 'none' = installer offer, the rest = use existing. */
-  local?: 'none' | 'installed' | 'bundled'
+  local?: LocalSetupKind
 }
 
 interface FirstRunSetupGateOptions {

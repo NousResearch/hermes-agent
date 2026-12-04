@@ -55,6 +55,9 @@ export const enGatewayHost: GatewayHostTranslations = {
     noLan: 'This computer has no network address other devices can reach.',
     modePublic: 'My own URL',
     modePublicDetail: port =>
-      `An HTTPS address you already run, such as Tailscale Serve or a tunnel, forwarding to http://127.0.0.1:${port}.`
+      `An HTTPS address you already run, such as Tailscale Serve or a tunnel, forwarding to http://127.0.0.1:${port}.`,
+    multiAccount: providers =>
+      `Sign-in through ${providers} can let in more than one account. Everyone who signs in acts as you, with the same chats, memory, agent and terminal. Give each person their own profile or Hermes instance.`,
+    multiAccountDocs: 'One owner per Hermes'
   }
 }

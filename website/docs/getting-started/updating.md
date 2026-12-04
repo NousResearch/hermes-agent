@@ -44,7 +44,8 @@ hermes update --set-channel stable   # back to releases only
 hermes update --channel main         # one run against main; nothing is saved
 ```
 
-The choice is stored per install under `update.installs` in `config.yaml`. An
+The choice is stored per install under `update.installs` in the root
+`config.yaml` (shared across all profiles using that checkout). An
 install that never chose a channel only moves forward: a checkout already newer
 than the latest release (for example one that tracked `main` before this default)
 stays where it is until a newer release ships. Running `--set-channel stable`

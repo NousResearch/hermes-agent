@@ -46,7 +46,7 @@ _last_interactive_skill_commands_by_key: dict[tuple, dict[str, dict[str, Any]]] 
 # The on-disk signature each published map was scanned at (same key). The one gateway serves every
 # local session for its whole lifetime, so a skill installed or removed from another terminal must
 # move this signature and rescan on the next lookup instead of waiting for /reload skills (CFG-8).
-_skill_commands_sig_by_key: dict[tuple, tuple] = {}
+_skill_commands_sig_by_key: dict[tuple, Optional[tuple]] = {}
 _publish_lock = threading.Lock()
 # ``\w`` keeps Unicode letters (CJK, Cyrillic) so a ``name: 小说拆条`` skill registers ``/小说拆条``
 # instead of slugging to "" and being dropped (#12351); Telegram's ``[a-z0-9_]`` menu limit is

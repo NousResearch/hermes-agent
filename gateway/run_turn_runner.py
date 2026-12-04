@@ -199,6 +199,12 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # provider kept in a session pin): pick another model, no key or sign-in can fix it (#151085).
         # Checked down the chain: the gateway's channel resolver wraps it in a RuntimeError.
         return f"⚠️ {exc}", "invalid_provider", False
+    no_provider = next((link for link in _cause_chain(exc)
+                        if isinstance(link, AuthError) and link.code == "no_provider_configured"), None)
+    if no_provider is not None:
+        # Nothing is selected, so the generic "use /login" reply misleads a named profile whose login
+        # is shared but whose provider choice is its own: the resolver's sentence names the fix (#88609).
+        return f"⚠️ {no_provider}", auth_permanent, False
     if isinstance(exc, AuthorityRefusal) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.
@@ -1049,7 +1055,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 "history contains pending tool outputs from an interrupted turn. "
                 "IGNORE those pending results. Address the user's NEW message "
                 "below FIRST. Do NOT re-execute old tool calls from the history.]\n\n"
-                + ctx.message
+                + (ctx.message or "")
             )
         self._prepend_pending_note("_pending_skills_reload_notes")
         if api_text is not None:
@@ -1276,7 +1282,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         "compression finished",
                         ctx.session_key or "?", ctx.session_id, entry_session_id,
                     )
-                else:
+                elif agent_session_id is not None:
                     entry.session_id = agent_session_id
                     runner.session_store._save()
                     runner.session_store._record_gateway_session_peer(agent_session_id, ctx.session_key, ctx.source)

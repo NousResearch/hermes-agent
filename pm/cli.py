@@ -493,7 +493,7 @@ def cmd_doctor(args) -> int:
         if fact is None and nix and not soft:
             print(f"- {name}: provided by the Nix package")
             continue
-        if not facts.installed(name, lockfile.version(name), store.root, identity):
+        if fact is None or not facts.installed(name, lockfile.version(name), store.root, identity):
             state = "not installed" if fact is None else "outdated"
             print(f"{'?' if soft else '✗'} {name}: {state}")
             bad += 0 if soft else 1

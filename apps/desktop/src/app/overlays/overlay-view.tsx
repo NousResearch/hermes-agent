@@ -167,7 +167,7 @@ function PortalOverlayChrome({
         // buttons: clear their real footprint (--window-controls-right) rather than sitting on the
         // native X. They stay on the physical right in RTL, so the end edge only needs it in LTR.
         <div
-          className="pointer-events-auto absolute end-[max(var(--portal-space-tight),var(--window-controls-right,0px))] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag] rtl:end-[var(--portal-space-tight)]"
+          className="pointer-events-auto absolute end-[var(--portal-space-tight)] sm:end-[max(var(--portal-space-tight),var(--window-controls-right,0px))] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag] rtl:end-[var(--portal-space-tight)]"
           data-slot="overlay-chrome-end"
         >
           {titlebarActions}

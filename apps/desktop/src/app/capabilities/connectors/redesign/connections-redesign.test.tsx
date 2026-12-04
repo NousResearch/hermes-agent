@@ -168,7 +168,6 @@ function baseViewProps(overrides: Partial<ConnectionsViewProps> = {}): Connectio
     onConnect: vi.fn(ok),
     onDisconnectApp: vi.fn(ok),
     onGiveUp: vi.fn(),
-    onInstall: vi.fn(),
     onOpenCard: vi.fn(),
     onReconnect: vi.fn(),
     onRemoveAccount: vi.fn(ok),
@@ -359,12 +358,10 @@ function baseSheetProps(overrides: Partial<ConnectionSheetProps> = {}): Connecti
     card: hostedCard('Gmail', 'gmail', { accounts: [WORK], connected: true }),
     controller: CONTROLLER,
     hosted: hostedView({ accounts: [WORK], listSlugs: new Set(['gmail']) }),
-    installing: false,
     onClose: vi.fn(),
     onConnect: vi.fn(ok),
     onDisconnectApp: vi.fn(ok),
     onGiveUp: vi.fn(),
-    onInstall: vi.fn(),
     onOpenToolsPage: vi.fn(),
     onReconnect: vi.fn(),
     onRemoveAccount: vi.fn(ok),
@@ -407,6 +404,31 @@ describe('ConnectionSheet', () => {
 
     fireEvent.click(screen.getByRole('switch', { name: 'Available to agents' }))
     expect(onToggleForMe).toHaveBeenCalledWith(false)
+  })
+
+  it('describes a local server switch as this agent only, with no sign-in claim', () => {
+    const local: ConnectorCardModel = {
+      inCatalog: false,
+      name: 'everything',
+      residency: 'local',
+      slug: 'everything',
+      state: 'connected',
+      stateWord: 'connected',
+      ways: {
+        hosted: null,
+        local: { serverEnabled: true, serverName: 'everything', state: 'connected', target: 'npx -y server' }
+      }
+    }
+    renderSheet({ card: local, hosted: hostedView() })
+
+    const toggle = screen.getByRole('switch', { name: 'Available to this agent' })
+    const card = toggle.closest('section') as HTMLElement
+
+    expect(within(card).getByRole('heading', { level: 3, name: 'Available to this agent' })).toBeTruthy()
+    expect(card.textContent).not.toMatch(/all agents|signed in/i)
+
+    fireEvent.click(toggle)
+    expect(CONTROLLER.setServerEnabled).toHaveBeenCalledWith('everything', false)
   })
 
   it('portals out of the covered layout, holding only its own header actions', () => {

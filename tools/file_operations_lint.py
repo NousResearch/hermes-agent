@@ -9,7 +9,7 @@ import json
 import logging
 import os
 import tomllib
-from typing import Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
 from tools.file_operations_common import ExecuteResult, LintResult
 
@@ -141,6 +141,16 @@ class LintMixin:
     """Post-write syntax lint + LSP diagnostics. Requires ``_exec``,
     ``_has_command``, ``_escape_shell_arg``, ``_escape_native_tool_arg`` and
     ``env`` from the host class."""
+
+    if TYPE_CHECKING:
+        env: Any
+        cwd: str
+
+        def _exec(self, command: str, cwd: Optional[str] = None, timeout: Optional[int] = None,
+                  stdin_data: Optional[str] = None) -> ExecuteResult: ...
+        def _has_command(self, cmd: str) -> bool: ...
+        def _escape_shell_arg(self, arg: str, translate_path: bool = True) -> str: ...
+        def _escape_native_tool_arg(self, arg: str) -> str: ...
 
     def _check_lint(self, path: str, content: Optional[str] = None) -> LintResult:
         """Syntax-check ``path``: in-process linter when one matches the

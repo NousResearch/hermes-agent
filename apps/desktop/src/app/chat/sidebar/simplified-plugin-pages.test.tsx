@@ -24,7 +24,7 @@ afterEach(() => {
 it.each([
   [en.simplifiedAgents.chats, '/', '/artifacts'],
   [en.profiles.title, '/profiles', '/'],
-  [en.sidebar.nav.capabilities, '/capabilities', '/'],
+  ['Hermes Market', '/capabilities', '/'],
   [en.simplifiedAgents.library, '/artifacts', '/'],
   [en.cron.title, '/cron', '/']
 ])('navigates from the core %s destination to %s without plugin pages', (label, route, from) => {
@@ -71,7 +71,7 @@ it('keeps plugin pages reachable and respects visibility, preferences, and unloa
         </RootTooltipProvider>
       </MemoryRouter>
     )
-    const capabilities = screen.getByRole('button', { name: 'Capabilities' })
+    const capabilities = screen.getByRole('button', { name: 'Hermes Market' })
     expect(capabilities.hasAttribute('aria-current')).toBe(false)
     expect(screen.queryByRole('button', { name: 'Advanced page' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Hidden page' })).toBeNull()
@@ -161,8 +161,7 @@ it('does not offer a broken settings shortcut for a plugin without a settings pa
 })
 
 const railLabels = () =>
-  within(screen.getByRole('navigation'))
-    .getAllByRole('button')
+  [...screen.getByRole('navigation').querySelectorAll('[data-slot="rail-core"] button, [data-slot="rail-plugins"] button, .portal-rail-foot button')]
     .map(button => button.getAttribute('aria-label'))
 
 it('applies nav preferences to the rail’s core destinations as classic does to its nav rows', () => {
@@ -191,10 +190,9 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       en.profiles.title,
       'Board',
       en.simplifiedAgents.library,
-      // Connections and Capabilities both host setup surfaces; Capabilities (the Plugins off switch)
-      // is never hidden.
+      // Connections and Hermes Market both host setup surfaces; Hermes Market is never hidden.
       'Connections',
-      en.sidebar.nav.capabilities,
+      'Hermes Market',
       en.commandCenter.settings
     ])
     act(dispose)
@@ -202,7 +200,7 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       en.simplifiedAgents.chats,
       en.profiles.title,
       'Connections',
-      en.sidebar.nav.capabilities,
+      'Hermes Market',
       en.simplifiedAgents.library,
       en.cron.title,
       en.commandCenter.settings
@@ -251,9 +249,9 @@ it('separates plugin destinations behind a horizontal divider and scrollable plu
       </MemoryRouter>
     )
 
-  // Without plugins: no divider and no plugin scroll container.
+  // Without plugins: no plugin divider and no plugin scroll container.
   const initial = mountNav()
-  expect(screen.queryByRole('separator')).toBeNull()
+  expect(initial.container.querySelector("[data-slot='rail-divider']")).toBeNull()
   expect(initial.container.querySelector("[data-slot='rail-plugins']")).toBeNull()
   cleanup()
 
@@ -264,7 +262,7 @@ it('separates plugin destinations behind a horizontal divider and scrollable plu
 
   try {
     const { container } = mountNav()
-    const divider = screen.getByRole('separator')
+    const divider = container.querySelector<HTMLElement>("[data-slot='rail-divider']")!
     const core = container.querySelector<HTMLElement>("[data-slot='rail-core']")
     const plugins = container.querySelector<HTMLElement>("[data-slot='rail-plugins']")
 

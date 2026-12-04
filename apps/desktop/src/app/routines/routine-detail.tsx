@@ -63,16 +63,20 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
 
   return (
     <div className="routines-detail">
-      <nav aria-label={t.cron.title} className="routines-breadcrumb">
+      <nav aria-label={t.cron.title} className="portal-page-breadcrumb">
         {onBack ? (
-          <button onClick={onBack} type="button">
+          <button className="portal-page-breadcrumb-link" onClick={onBack} type="button">
             {t.cron.title}
           </button>
         ) : (
           <span>{t.cron.title}</span>
         )}
-        <Codicon aria-hidden name="chevron-right" size="0.75rem" />
-        <span aria-current="page">{agentLabel(job.profile ?? '')}</span>
+        <span aria-hidden className="portal-page-breadcrumb-sep">
+          /
+        </span>
+        <span aria-current="page" className="truncate">
+          {agentLabel(job.profile ?? '')}
+        </span>
       </nav>
       <PageHeader
         actions={<RoutineHeaderActions actions={actions} job={job} />}

@@ -1731,16 +1731,15 @@ async def _discover_gateway_mcp_tools(config: object) -> None:
     once per served profile in its ``_profile_runtime_scope`` (#95518), renewing a startup-watchdog
     progress lease and logging start/end per profile (#160479)."""
     from hermes_startup_watchdog import report_startup_progress
-    from tools.mcp.oauth import suppress_interactive_oauth
-    from tools.mcp.common import _core as _mcp_core
-    from tools.mcp.discovery import discover_mcp_tools
+    from tools.mcp.auth import suppress_interactive_oauth
+    from tools.mcp.manager import discover_mcp_tools
+    from tools.mcp.runtime import discovery_pass_lease_seconds
     loop = asyncio.get_running_loop()
     with suppress_interactive_oauth():
         if not getattr(config, "multiplex_profiles", False):
             await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
             return
-        lease_s = float(_mcp_core._MCP_DISCOVERY_PASS_MAX_SEC
-                        + _mcp_core._MCP_DISCOVERY_LOCK_MAX_RETRIES * _mcp_core._MCP_DISCOVERY_LOCK_RETRY_DELAY_S)
+        lease_s = discovery_pass_lease_seconds()
         for profile_name, profile_home in _multiplex_profile_homes(config):
             report_startup_progress(lease_s, phase=f"mcp_discovery:{profile_name}")
             started = time.monotonic()
@@ -2897,7 +2896,7 @@ def _drain_gateway_watch_events(completion_queue) -> list[dict]:
 
 # Weak ref to the active GatewayRunner; tools like send_message route through its live adapters.
 import weakref as _weakref
-_gateway_runner_ref: _weakref.ref = lambda: None
+_gateway_runner_ref: Callable[[], Optional[Any]] = lambda: None
 
 
 def _normalize_empty_agent_response(
@@ -4372,12 +4371,12 @@ async def _shutdown_mcp_servers_nonblocking(timeout: float = 5.0, config: Any = 
     pass_timeout = max(1.0, timeout / (len(profile_homes) + 1))
 
     def _do() -> None:
-        from tools.mcp.common import _core
-        from tools.mcp.lifecycle import shutdown_mcp_servers
+        from tools.mcp.runtime import shutdown_mcp_servers
+        from tools.mcp.models import current_registry_scope
         for profile_name, profile_home in profile_homes:
             try:
                 with _profile_runtime_scope(Path(profile_home), hydrate_secrets=False):
-                    shutdown_mcp_servers(scope=_core._mcp_registry_scope(), timeout=pass_timeout)
+                    shutdown_mcp_servers(scope=current_registry_scope(), timeout=pass_timeout)
             except Exception:
                 logger.debug("MCP shutdown raised for profile '%s'", profile_name, exc_info=True)
         try:

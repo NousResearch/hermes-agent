@@ -1429,24 +1429,19 @@ def _start_chat_background_prefetch() -> None:
 
 
 def _first_run_setup_guard(args) -> None:
-    """No provider configured: offer `hermes setup` (TTY) or exit 1 with guidance."""
+    """No provider configured: offer `hermes setup` (TTY) or exit 1 with guidance. A named profile is told
+    its own fix: provider selection is per profile, and a bare `hermes config set` edits another home."""
+    from agent.auxiliary_unavailable import no_provider_message_for_profile
+    from hermes_cli.setup import is_interactive_stdin, print_noninteractive_setup_guidance
+    profile_message = no_provider_message_for_profile()
     print()
-    print(
-        "It looks like Hermes isn't configured yet -- no API keys or providers found."
-    )
+    print(profile_message or "It looks like Hermes isn't configured yet -- no API keys or providers found.")
     print()
-    print("  Run:  hermes setup")
-    print()
-
-    from hermes_cli.setup import (
-        is_interactive_stdin,
-        print_noninteractive_setup_guidance,
-    )
-
+    if profile_message is None:
+        print("  Run:  hermes setup\n")
     if not is_interactive_stdin():
-        print_noninteractive_setup_guidance(
-            "No interactive TTY detected for the first-run setup prompt."
-        )
+        if profile_message is None:
+            print_noninteractive_setup_guidance("No interactive TTY detected for the first-run setup prompt.")
         sys.exit(1)
 
     try:
@@ -2611,7 +2606,7 @@ def _is_tui_chat_launch(args) -> bool:
 def _agent_subcommand_selected(args) -> bool:
     """True for ``cron run/tick``, ``gateway run``, ``curator run`` (see _AGENT_SUBCOMMANDS)."""
     _sub_attr, _sub_set = _AGENT_SUBCOMMANDS.get(args.command, (None, None))
-    return bool(_sub_attr and getattr(args, _sub_attr, None) in _sub_set)
+    return bool(_sub_attr and _sub_set is not None and getattr(args, _sub_attr, None) in _sub_set)
 
 
 def _should_background_mcp_startup(args) -> bool:

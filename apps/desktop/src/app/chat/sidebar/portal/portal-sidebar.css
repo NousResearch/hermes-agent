@@ -66,7 +66,7 @@
   color: var(--ui-text-primary);
   font-family: var(--portal-font-display);
   font-size: var(--portal-sidebar-wordmark-size);
-  font-weight: var(--portal-weight-light);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-sidebar-wordmark-tracking);
   line-height: var(--portal-sidebar-wordmark-line);
 }
@@ -227,7 +227,7 @@
   color: var(--portal-sidebar-key-ink);
   font-family: var(--portal-sidebar-key-font);
   font-size: var(--portal-type-micro-size);
-  font-weight: var(--portal-weight-regular);
+  font-weight: var(--portal-weight-display);
   text-transform: uppercase;
 }
 
@@ -633,12 +633,22 @@ button.portal-section-title:hover {
 }
 
 /* Keep Group chat rows on the exact same title and age typography as Pinned & Agent chat rows. */
-.portal-sidebar [data-slot='group-chats-section'] [data-slot='row-button'] > span:last-child > span:first-child > span:first-child {
+.portal-sidebar
+  [data-slot='group-chats-section']
+  :is([data-slot='row-button'], [data-slot='canonical-group-row'])
+  > span:last-child
+  > span:first-child
+  > span:first-child {
   font-size: var(--portal-type-ui-size);
   font-weight: var(--portal-sidebar-row-weight);
 }
 
-.portal-sidebar [data-slot='group-chats-section'] [data-slot='row-button'] > span:last-child > span:first-child > span:last-child {
+.portal-sidebar
+  [data-slot='group-chats-section']
+  :is([data-slot='row-button'], [data-slot='canonical-group-row'])
+  > span:last-child
+  > span:first-child
+  > span:last-child {
   font-family: var(--portal-sidebar-meta-font);
   font-size: var(--portal-sidebar-caption);
   letter-spacing: var(--portal-tracking-ui);
@@ -668,6 +678,17 @@ button.portal-section-title:hover {
 
 .portal-session-row[aria-current='page'] {
   background: var(--portal-sidebar-row-selected);
+}
+
+/* Open chat name stays SemiBold (600); idle/unread chat names rest at Medium (500) (HADESK-332). */
+.portal-session-row[aria-current='page'] .portal-session-title,
+.portal-sidebar
+  [data-slot='group-chats-section']
+  :is([data-slot='row-button'], [data-slot='canonical-group-row'])[aria-current='page']
+  > span:last-child
+  > span:first-child
+  > span:first-child {
+  font-weight: var(--portal-weight-semibold);
 }
 
 [data-slot='gateway-heading']:has(> :is(.portal-machine-row, .portal-machine-status):active) {
@@ -712,7 +733,7 @@ button.portal-section-title:hover {
 .portal-machine-status {
   display: flex;
   flex-shrink: 0;
-  max-width: 40%;
+  max-width: 50%;
   align-items: center;
   gap: 0.25rem;
   margin-inline-start: auto;
@@ -753,8 +774,7 @@ button.portal-section-title:hover {
   color: var(--ui-text-tertiary);
 }
 
-/* The 5px leading dot (notif 16292:15533): quiet when settled, full ink for the open chat, green for
-   unread news (1252:38769), brand spinner + arc while a turn runs, orange while waiting. */
+/* The leading glyph slot: quiet 5px dot when settled, SVG spinner/dotted ring or static dot when live. */
 .portal-row-mark {
   display: inline-flex;
   flex-shrink: 0;
@@ -764,20 +784,12 @@ button.portal-section-title:hover {
   height: var(--portal-sidebar-dot);
 }
 
-.portal-row-mark > span:not(.portal-row-spinner),
-.portal-row-mark > span:not(.portal-row-spinner) > span {
+.portal-row-mark > span:not(.portal-indicator-dot),
+.portal-row-mark > span:not(.portal-indicator-dot) > span {
   display: block;
   width: 100%;
   height: 100%;
   border-radius: 50%;
-}
-
-.portal-row-mark > .portal-row-spinner {
-  flex-shrink: 0;
-  width: 0.75rem;
-  height: 0.75rem;
-  color: var(--portal-text-brand);
-  font-size: var(--portal-type-meta-size);
 }
 
 .portal-row-mark[data-state='idle'] > span > span {
@@ -785,94 +797,22 @@ button.portal-section-title:hover {
 }
 
 .portal-row-mark[data-state='draft'] > span > span {
-  background: transparent;
   border: 1px solid var(--portal-sidebar-dot-ink);
-}
-
-.portal-row-mark[data-state='unread'] > span > span {
-  background: var(--portal-sidebar-green);
+  background: transparent;
 }
 
 [aria-current='page'] > .portal-row-mark[data-state='idle'] > span > span {
   background: var(--portal-sidebar-row-selected-ink);
 }
 
-/* Agent Screen uses data-state="working" for an agent-held live screen (DESIGN.md: green). */
-.portal-agent-screen .portal-row-mark[data-state='working'] > span:not(.portal-row-spinner) > span {
+/* Agent Screen uses data-state="working" for an agent-held live screen (DESIGN.md: green) and
+   "needs-input" when a person holds it (amber). */
+.portal-agent-screen .portal-row-mark[data-state='working'] > span > span {
   background: var(--portal-sidebar-green);
 }
 
-.portal-row-mark[data-state='stalled'] > span > span {
-  border: 1.5px solid var(--portal-text-brand);
-  background: transparent;
-}
-
-/* Sessions waiting on background subagents (HADESK-249): distinct pulsing violet mark. */
-@keyframes portal-delegating-pulse {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--portal-sidebar-violet) 55%, transparent);
-    opacity: 1;
-  }
-
-  50% {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--portal-sidebar-violet) 0%, transparent);
-    opacity: 0.65;
-  }
-}
-
-.portal-row-mark[data-state='delegating'] > span > span {
-  background: var(--portal-sidebar-violet);
-  animation: portal-delegating-pulse var(--portal-motion-pulse) ease-in-out infinite;
-}
-
-.portal-row-mark[data-state='background'] > span > span {
-  border: 1.5px solid var(--ui-text-secondary);
-  background: transparent;
-}
-
-.portal-row-mark[data-state='needs-input'] > span > span {
-  background: var(--portal-sidebar-orange);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .portal-row-mark[data-state='delegating'] > span > span {
-    animation: none;
-  }
-}
-
-.portal-sidebar .portal-session-row > .arc-border.arc-row {
-  --arc-c0: transparent;
-  --arc-c1: var(--portal-text-brand);
-  --arc-radius: var(--portal-sidebar-chat-radius);
-}
-
-.portal-sidebar .portal-project-row > .arc-border.arc-row {
-  --arc-c0: transparent;
-  --arc-c1: var(--portal-text-brand);
-  --arc-radius: var(--portal-sidebar-row-radius);
-}
-
-.portal-sidebar [data-slot='agent-heading'] > .arc-border.arc-row {
-  --arc-c0: transparent;
-  --arc-c1: var(--portal-text-brand);
-  --arc-radius: var(--portal-sidebar-agent-radius);
-}
-
-:root.dark .portal-sidebar [data-slot='agent-heading'][data-active-agent] > .arc-border.arc-row {
-  --arc-c1: var(--portal-sidebar-row-selected-ink);
-}
-
-:root.dark
-  .portal-sidebar
-  [data-slot='agent-heading'][data-active-agent]
-  .portal-collapsed-live-mark
-  > .portal-row-spinner {
-  color: var(--portal-sidebar-row-selected-ink);
-}
-
-.portal-collapsed-live-mark {
-  margin-inline: 0.25rem;
+.portal-agent-screen .portal-row-mark[data-state='needs-input'] > span > span {
+  background: var(--portal-sidebar-amber);
 }
 
 /* Trailing actions take the meta label's place on hover, keyboard focus or an open menu. The box is a
@@ -1625,12 +1565,20 @@ button.portal-section-title:hover {
   color: var(--ui-text-primary);
 }
 
-.portal-hidden-row:is([data-attention='approval'], [data-attention='input'], [data-attention='failed']) {
+.portal-hidden-row:is([data-attention='approval'], [data-attention='input']) {
+  background: color-mix(in srgb, var(--portal-sidebar-amber) 9%, transparent);
+}
+
+.portal-hidden-row:is([data-attention='approval'], [data-attention='input'])
+  .portal-agent-subtitle {
+  color: var(--portal-sidebar-amber);
+}
+
+.portal-hidden-row[data-attention='failed'] {
   background: color-mix(in srgb, var(--portal-sidebar-orange) 9%, transparent);
 }
 
-.portal-hidden-row:is([data-attention='approval'], [data-attention='input'], [data-attention='failed'])
-  .portal-agent-subtitle {
+.portal-hidden-row[data-attention='failed'] .portal-agent-subtitle {
   color: var(--portal-sidebar-orange);
 }
 
@@ -1654,6 +1602,10 @@ button.portal-section-title:hover {
     20% 20%
   );
   background: var(--portal-sidebar-orange);
+}
+
+.portal-hidden-dot:is([data-attention='approval'], [data-attention='input']) {
+  background: var(--portal-sidebar-amber);
 }
 
 .portal-hidden-dot[data-attention='running'] {
@@ -1785,6 +1737,26 @@ button.portal-section-title:hover {
   margin-bottom: 0.25rem;
 }
 
+.portal-project-import-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin: 0.125rem var(--portal-sidebar-chat-end) 0.25rem var(--portal-sidebar-chat-start);
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-sidebar-row-radius);
+  background: var(--portal-surface-control);
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.35;
+}
+
+.portal-project-import-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
 .portal-project-item {
   position: relative;
   display: flex;
@@ -1855,7 +1827,7 @@ button.portal-section-title:hover {
   transform: rotate(90deg);
 }
 
-.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-live-mark,
+.portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-rollup,
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-count,
 .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-chevron {
   opacity: 0;
@@ -2004,6 +1976,7 @@ button.portal-section-title:hover {
   color: var(--portal-text-primary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
 }
 
 :root[data-shell='portal'] .portal-create-project-hint {

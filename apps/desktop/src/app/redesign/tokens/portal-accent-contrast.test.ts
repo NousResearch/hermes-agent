@@ -366,3 +366,64 @@ describe('navy surface accent invariance', () => {
     expect(snapshot(LIGHT_SIDEBAR_AGENT_TOKENS, active)).toEqual(snapshot(LIGHT_SIDEBAR_AGENT_TOKENS, lightBlue))
   })
 })
+
+describe('status attention amber contrast', () => {
+  const resolveRgb = (token: string, mode: 'dark' | 'light'): Rgb => {
+    const [r, g, b] = evaluateCssColor(`var(${token})`, tokenTable(mode, 'blue'))
+
+    return [r, g, b]
+  }
+
+  it('meets AA (>= 4.5:1) on dark sidebar and panels', () => {
+    const darkAttention = resolveRgb('--portal-status-attention', 'dark')
+    const darkSidebarAmber = resolveRgb('--portal-sidebar-amber', 'dark')
+
+    expect(darkSidebarAmber).toEqual(darkAttention)
+
+    for (const panel of darkPanels) {
+      expect(contrast(darkAttention, panel)).toBeGreaterThanOrEqual(AA)
+    }
+  })
+
+  it('meets AA (>= 4.5:1) on light sidebar and panels', () => {
+    const lightAttention = resolveRgb('--portal-status-attention', 'light')
+    const lightSidebarAmber = resolveRgb('--portal-sidebar-amber', 'light')
+
+    expect(lightSidebarAmber).toEqual(lightAttention)
+
+    for (const panel of [...lightPanels, rgb('#eeeeee')]) {
+      expect(contrast(lightAttention, panel)).toBeGreaterThanOrEqual(AA)
+    }
+  })
+
+  it.each(['dark', 'light'] as const)(
+    'resolves warning and waiting badge ink to --portal-status-attention in %s mode',
+    mode => {
+      const attention = resolveRgb('--portal-status-attention', mode)
+
+      expect(resolveRgb('--portal-badge-warn-ink', mode)).toEqual(attention)
+      expect(resolveRgb('--portal-badge-waiting-ink', mode)).toEqual(attention)
+    }
+  )
+
+  it.each(['dark', 'light'] as const)(
+    'meets AA (>= 4.5:1) over Overview 10% and hidden-row 9% attention tints in %s mode',
+    mode => {
+      const attention = resolveRgb('--portal-status-attention', mode)
+      const sidebarAmber = resolveRgb('--portal-sidebar-amber', mode)
+      const overviewGrounds = mode === 'dark' ? darkPanels : lightPanels
+      const sidebarGround = mode === 'dark' ? darkWindow : rgb('#eeeeee')
+
+      for (const ground of overviewGrounds) {
+        expect(contrast(attention, mix(attention, ground, 0.1))).toBeGreaterThanOrEqual(AA)
+      }
+
+      expect(contrast(sidebarAmber, mix(sidebarAmber, sidebarGround, 0.09))).toBeGreaterThanOrEqual(AA)
+    }
+  )
+
+  it.each(['dark', 'light'] as const)('keeps pending orange distinct from attention amber in %s mode', mode => {
+    expect(resolveRgb('--portal-status-pending', mode)).not.toEqual(resolveRgb('--portal-status-attention', mode))
+    expect(resolveRgb('--portal-sidebar-orange', mode)).not.toEqual(resolveRgb('--portal-sidebar-amber', mode))
+  })
+})

@@ -125,7 +125,7 @@ def _owner(home: Path | str, owner: dict[str, Any]) -> dict[str, str]:
         raise ValueError("owner requires profile_home, session_id, lease_id and live_session_id")
     if pinned["profile_home"] != str(Path(home).resolve()):
         raise ValueError("owner belongs to a different profile home")
-    return pinned
+    return {k: str(v) for k, v in pinned.items()}
 
 
 def _delivery_id(value: str) -> str:

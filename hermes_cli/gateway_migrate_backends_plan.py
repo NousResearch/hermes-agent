@@ -1268,6 +1268,10 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         plan.blockers.append(f"{problem}: fix it and re-run the dry run. Nothing changed.")
         return plan
     _select(plan, host.backends(), address, host)
+    if plan.powershell and not (plan.candidates or plan.unsupported or plan.blockers) and (
+            hidden := host.windows_hidden_backend()):
+        plan.blockers.append(hidden)  # an elevated or other-session backend: the scan cannot read it
+        return plan
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
     if (plan.unsupported or plan.candidates) and (elsewhere := run_elsewhere_refusal(host.home)) is not None:
         # A plugin runs this profile elsewhere. The gateway a move starts would refuse the profile, and

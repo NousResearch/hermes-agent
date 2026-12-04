@@ -229,6 +229,10 @@ class WindowsHost(FakeHost):
         return self.task_writable
 
     store_blocker = None
+    hidden_blocker = None
+
+    def windows_hidden_backend(self):
+        return self.hidden_blocker
 
     def windows_store_autostart(self):
         return self.store_blocker
@@ -793,3 +797,61 @@ def test_a_store_install_keeps_the_printed_steps_and_changes_nothing(home, capsy
 
     assert code == engine.EXIT_UNSUPPORTED and host.calls == [] and _files(home) == before
     assert "Microsoft Store (MSIX) install" in out and 'schtasks /End /TN "Hermes Dashboard"' in out
+
+
+# --------------------------------------------------------------------------- a backend this user cannot read
+
+
+def test_a_listener_this_user_cannot_identify_is_a_blocker_not_nothing_to_do(home, capsys):
+    """An elevated or session-0 dashboard: its command line is unreadable, so the scan lists nothing."""
+    host = WindowsHost(home)
+    host.old["active"] = False  # the scan sees no backend
+    host.hidden_blocker = gw.hidden_listener_blocker(
+        [{"pid": 8096, "exe": r"C:\Users\u\AppData\Local\hermes\tools\python\python.exe", "host": "127.0.0.1",
+          "port": 9230, "session": 0, "hermes": True}])
+    before = _files(home)
+
+    code = engine.cmd_apply(host, _args(dry_run=True))
+    out = capsys.readouterr().out
+
+    assert code != engine.EXIT_OK and host.calls == [] and _files(home) == before
+    assert "pid 8096" in out and "taskkill /PID 8096 /T /F" in out and "nothing to migrate" not in out
+
+
+class _Conn(SimpleNamespace):
+    pass
+
+
+def test_hidden_listeners_lists_only_unreadable_processes_inside_the_install(monkeypatch):
+    import psutil
+    root = r"C:\Users\u\AppData\Local\hermes"
+    procs = {
+        1: (psutil.AccessDenied(1), root + r"\tools\python\python.exe"),  # elevated backend
+        2: (["python.exe", "-m", "x"], root + r"\tools\python\python.exe"),  # readable: the scan saw it
+        3: (psutil.AccessDenied(3), r"C:\Windows\System32\svchost.exe"),  # not Hermes
+    }
+
+    class P:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def cmdline(self):
+            v = procs[self.pid][0]
+            if isinstance(v, Exception):
+                raise v
+            return v
+
+        def exe(self):
+            return procs[self.pid][1]
+
+    listen = psutil.CONN_LISTEN
+    conns = [_Conn(status=listen, pid=p, laddr=SimpleNamespace(ip="127.0.0.1", port=9230 + p)) for p in procs]
+    conns.append(_Conn(status="ESTABLISHED", pid=1, laddr=SimpleNamespace(ip="127.0.0.1", port=1)))
+    monkeypatch.setattr(psutil, "net_connections", lambda kind="tcp": conns)
+    monkeypatch.setattr(psutil, "Process", P)
+    monkeypatch.setattr(gw, "_session_of", lambda pid: 0)
+
+    rows = gw.hidden_listeners([root])
+
+    assert [(r["pid"], r["port"], r["session"]) for r in rows] == [(1, 9231, 0)]
+    assert gw.hidden_listener_blocker([]) is None

@@ -64,6 +64,65 @@ def process_rows() -> list[tuple[int, str]]:
     return rows
 
 
+def hidden_listeners(roots: list[str], own_roots: Optional[list[str]] = None) -> list[dict]:
+    """``{"pid", "exe", "host", "port", "session"}`` for each listening process whose command line this user
+    cannot read (it runs as administrator or in another session, so the scan above never lists it) and whose
+    program file is inside one of *roots* (the Hermes install). Such a process may be an old backend: the plan
+    names it instead of reporting nothing to migrate."""
+    import psutil
+    found: dict[int, dict] = {}
+    try:
+        conns = psutil.net_connections(kind="tcp")
+    except (psutil.Error, OSError):
+        return []
+    import ntpath
+    norm = [ntpath.normcase(ntpath.normpath(r)) + "\\" for r in roots if r]
+    own = [ntpath.normcase(ntpath.normpath(r)) + "\\" for r in (own_roots or []) if r]
+    for c in conns:
+        if c.status != psutil.CONN_LISTEN or not c.pid or c.pid in found or not c.laddr:
+            continue
+        try:
+            proc = psutil.Process(c.pid)
+        except psutil.Error:
+            continue
+        try:
+            proc.cmdline()
+            continue  # readable: the scan saw it
+        except psutil.AccessDenied:
+            pass
+        except psutil.Error:
+            continue
+        exe = ""
+        with contextlib.suppress(psutil.Error, OSError):
+            exe = proc.exe() or ""
+        if not exe or not any(ntpath.normcase(exe).startswith(r) for r in norm):
+            continue
+        # Hermes only when its program is under this installation's own root, not merely the shared Python.
+        hermes = any(ntpath.normcase(exe).startswith(r) for r in own)
+        found[c.pid] = {"pid": c.pid, "exe": exe, "host": c.laddr.ip, "port": c.laddr.port,
+                        "session": _session_of(c.pid), "hermes": hermes}
+    return sorted(found.values(), key=lambda d: (d["port"], d["pid"]))
+
+
+def hidden_listener_blocker(rows: list[dict]) -> Optional[str]:
+    if not rows:
+        return None
+    r = rows[0]
+    where = f"{r['host']}:{r['port']}"
+    session = "an unreadable Windows session" if r["session"] is None else f"Windows session {r['session']}"
+    if r.get("hermes"):
+        return (f"A Hermes process (pid {r['pid']}, {r['exe']}, {session}) listens on {where}, but "
+                f"this user cannot read its command line: it runs as administrator or in another session, so the "
+                f"move cannot tell what it is or stop it. If it is this home's old dashboard or serve, stop it from "
+                f"an administrator window (taskkill /PID {r['pid']} /T /F), start it again from the signed-in "
+                f"desktop without administrator rights, and re-run. Nothing changed.")
+    return (f"An unidentified process (pid {r['pid']}, {r['exe']}, {session}) listens on {where}. It runs the "
+            f"Python that Hermes uses, but this user cannot read its command line (it runs as administrator or in "
+            f"another session), so the move cannot tell whether it is this home's old dashboard or serve. Find "
+            f"out what it is from an administrator window; if it is the old backend, stop it there, start it "
+            f"again from the signed-in desktop without administrator rights, and re-run. Nothing changed.")
+
+
 def _ppid(pid: int) -> Optional[int]:
     import psutil
     with contextlib.suppress(Exception):

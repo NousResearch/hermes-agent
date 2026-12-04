@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeAll, expect, it } from 'vitest'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $workspaceIsPage } from '@/app/routes'
@@ -10,7 +10,7 @@ import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { group } from '@/components/pane-shell/tree/model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
-import { $narrowViewport } from '@/components/pane-shell/tree/store'
+import { $narrowViewport, $newSessionTabAction } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { en } from '@/i18n/en'
 import { setInterfaceMode } from '@/store/interface-mode'
@@ -32,7 +32,7 @@ const panes = () => {
       area: 'panes',
       id: 'workspace',
       title: 'My chat',
-      data: { placement: 'main', newTab: () => {} },
+      data: { placement: 'main' },
       render: () => null
     }),
     registry.register({ area: 'panes', id: 'test-tool', title: 'Tool', data: { placement: 'main' }, render: () => null })
@@ -43,6 +43,7 @@ const panes = () => {
 
 afterEach(() => {
   cleanup()
+  $newSessionTabAction.set(null)
   $widthClass.set('wide')
   $narrowViewport.set(false)
   $workspaceIsPage.set(false)
@@ -65,10 +66,12 @@ function renderZone(node = group(['workspace'], { id: 'main' })) {
 
 const header = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-panel-header]')
 
-it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, no "+" button, and top-right controls', () => {
+it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, a + that opens a chat tab, and top-right controls', () => {
   const dispose = panes()
+  const openTab = vi.fn()
   $shellChoice.set(true)
   setInterfaceMode('advanced')
+  $newSessionTabAction.set(openTab)
 
   try {
     const { container } = renderZone()
@@ -77,7 +80,10 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, n
     // The lone chat tab now lives in the bar (the band pill is gone).
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
-    expect(screen.queryByRole('button', { name: /New (session )?tab/ })).toBeNull()
+    // The bar's "+" mints another chat tab (the strip's own action, openNewSessionTab).
+    const newTab = screen.getByRole('button', { name: /New (chat|session) tab/ })
+    fireEvent.click(newTab)
+    expect(openTab).toHaveBeenCalledTimes(1)
   } finally {
     dispose()
   }

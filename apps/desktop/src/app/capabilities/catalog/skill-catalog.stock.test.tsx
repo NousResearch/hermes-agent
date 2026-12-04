@@ -10,7 +10,7 @@ import stock from './provider-fixtures/official-stock.json'
 import { SkillCatalog } from './skill-catalog'
 import { $catalogCardView } from './store'
 
-// Captured with every affected catalog module replaced by upstream 64a0dbbcedd.
+// Stock rendering: passes unchanged on pristine upstream d13b8ddeb2 with only this test, its fixture and its snapshot added.
 const profile = { connectionId: 'local', profile: 'alice' }
 const api = vi.fn()
 

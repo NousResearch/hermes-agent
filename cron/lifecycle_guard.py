@@ -59,8 +59,16 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # (approval/gate.py, skipped on force=True) as the only cover, while this hard block — documented as
     # "force=True cannot help here" — let them through (#80260).
     r"|(?:launchctl\s+(?:kickstart|unload|load|stop|restart|submit|bootstrap|bootout|remove|disable)\b[^\n]*\bhermes[.\-]?gateway)"
-    # Branch C: systemctl ops on a hermes-gateway unit.
-    r"|(?:systemctl\s+(?:-\S+\s+)*(?:restart|stop|start)\b[^\n]*\bhermes[.\-]?gateway)"
+    # Branch C: systemctl ops on a hermes-gateway unit. `try-restart` (restarts an ACTIVE unit,
+    # and a running gateway's unit is active), `condrestart` (its alias), `reload-or-restart`,
+    # `reload-or-try-restart`, `try-reload-or-restart` and `force-reload` (all fall back to a
+    # restart when the unit does not support reload) terminate the process exactly like
+    # `restart`; `kill` sends SIGTERM to every process in the unit by default. Plain `reload`
+    # stays out: it runs ExecReload and does not terminate the unit, so it cannot reproduce the
+    # respawn loop this guard exists to prevent. The same verbs are applied to this process's own
+    # unit, whatever it is named, by the cgroup-derived pass in
+    # `contains_gateway_lifecycle_command` (#162851).
+    r"|(?:systemctl\s+(?:-\S+\s+)*(?:reload-or-try-restart|try-reload-or-restart|reload-or-restart|try-restart|condrestart|force-reload|restart|stop|start|kill)\b[^\n]*\bhermes[.\-]?gateway)"
     # Branch D: pkill/kill of the gateway process, both token orders. Leading \b keeps "skill" from
     # matching as "kill".
     # `taskkill` / `Stop-Process` are the Windows spellings of the same operation; `\bp?kill\b`
@@ -375,6 +383,113 @@ def _named_profile_is_current(named: str) -> bool:
     return bool(current) and named.strip().casefold() == current.strip().casefold()
 
 
+# --- own systemd unit identity ---------------------------------------------------------------
+
+# Verbs that terminate (or can terminate) the systemd unit this process runs under.
+# `condrestart` is an alias of `try-restart` (restart an active unit); `force-reload`,
+# `try-reload-or-restart` and `reload-or-try-restart` reload when the unit supports it and
+# restart it otherwise, so they carry the same foot-gun as `restart`. `kill` sends SIGTERM to
+# every process in the unit by default. Plain `reload` is deliberately absent: it runs
+# ExecReload and does not terminate the unit, so it cannot start the respawn loop this guard
+# exists to prevent.
+_OWN_UNIT_LIFECYCLE_VERBS = frozenset({
+    "start", "stop", "restart", "try-restart", "condrestart",
+    "reload-or-restart", "reload-or-try-restart", "try-reload-or-restart", "force-reload",
+    "kill",
+})
+
+# systemctl options that consume the next token, so an option value (`-t service`, `--signal
+# TERM`) is never mistaken for the action or a unit operand.
+_SYSTEMCTL_VALUE_OPTIONS = frozenset({
+    "--host", "-H", "--machine", "-M", "--root", "--image", "--image-policy", "--signal", "-s",
+    "--kill-whom", "--kill-who", "--type", "-t", "--state", "--property", "-p", "--job-mode",
+    "--lines", "-n", "--output", "-o", "--timestamp", "--what", "--preset-mode",
+    "--boot-loader-menu", "--boot-loader-entry", "--reboot-argument", "--when",
+})
+
+
+def _read_proc_self_cgroup() -> Optional[str]:
+    """Raw ``/proc/self/cgroup`` text; ``None`` when it cannot be read (never raises)."""
+    try:
+        return Path("/proc/self/cgroup").read_text(encoding="utf-8-sig", errors="surrogateescape")
+    except (OSError, ValueError):
+        return None
+
+
+def _self_systemd_unit() -> Optional[str]:
+    """Name (without ``.service``) of the systemd unit this process runs under, or ``None``.
+
+    Read from the process's own cgroup: the deepest ``*.service`` path component is the unit that
+    owns this process, on the cgroup v2 (``0::/path``) hierarchy and on the cgroup v1
+    ``name=systemd`` hierarchy alike. No ``.service`` component means systemd is not supervising
+    this process (a login-session scope, a container) or this is not Linux; no extra target is
+    then added and every existing verdict is unchanged. This is the identity source the
+    self-aware target work uses (#116583), so the two can share it; ``systemctl`` is never run.
+    """
+    try:
+        text = _read_proc_self_cgroup()
+    except (OSError, ValueError):
+        return None
+    if not text:
+        return None
+    candidates: list[tuple[bool, str]] = []
+    for line in text.splitlines():
+        fields = line.split(":", 2)
+        if len(fields) != 3:
+            continue
+        hierarchy, controllers, cgroup_path = fields
+        preferred = hierarchy == "0" or "systemd" in controllers
+        candidates.append((preferred, cgroup_path))
+    candidates.sort(key=lambda item: not item[0])
+    for _, cgroup_path in candidates:
+        for component in reversed(cgroup_path.rstrip("/").split("/")):
+            if component.endswith(".service") and len(component) > len(".service"):
+                return component[: -len(".service")]
+    return None
+
+
+def _unit_operand_names_self(token: str, own_unit: str) -> bool:
+    """Whether a systemctl operand names *own_unit* (``name`` and ``name.service`` both match)."""
+    name = token.strip().strip("\"'").casefold().rsplit("/", 1)[-1].removesuffix(".service")
+    return name == own_unit.casefold()
+
+
+def _systemctl_segment_targets_own_unit(segment: list[str], own_unit: str) -> bool:
+    """True when *segment* runs a lifecycle ``systemctl`` verb against *own_unit*.
+
+    Token-aware like the rest of the guard: the executable is read at the executed position
+    (``sudo``/``env``/absolute paths peeled), options and their values are skipped so
+    ``-t service`` never reads as the action, and only real operands are compared. Quotes and
+    splices are resolved by the shell tokenizer before this runs.
+    """
+    index = _executed_command_index(segment)
+    if index is None or _executable_name(segment[index]).casefold() != "systemctl":
+        return False
+    action: Optional[str] = None
+    operands: list[str] = []
+    cursor = index + 1
+    parse_options = True
+    while cursor < len(segment):
+        argument = segment[cursor]
+        cursor += 1
+        if parse_options and argument == "--":
+            parse_options = False
+            continue
+        if parse_options and argument.startswith("-"):
+            option, separator, _ = argument.partition("=")
+            option_key = option.casefold() if option.startswith("--") else option
+            if option_key in _SYSTEMCTL_VALUE_OPTIONS and not separator:
+                cursor += 1  # the option's value is not an operand
+            continue
+        if action is None:
+            action = argument.casefold()
+        else:
+            operands.append(argument)
+    return action in _OWN_UNIT_LIFECYCLE_VERBS and any(
+        _unit_operand_names_self(operand, own_unit) for operand in operands
+    )
+
+
 # --- direct string scans ----------------------------------------------------------------------
 
 def _contains_launchctl_gateway_lifecycle(normalized_text: str) -> bool:
@@ -390,8 +505,8 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
     Passes, in order: raw-text regex (the only pass that fires on inputs shlex cannot tokenize, e.g.
     Python source); profile-flag form; the same regex on each shell-tokenized segment with quotes/
     escapes resolved (closes splice bypasses like ``kick"start"`` / ``kick\\start``);
-    order-independent launchctl pass. Single choke point for every recursion level of
-    ``_contains_unsafe_gateway_action``.
+    order-independent launchctl pass; own-unit systemctl pass (#162851). Single choke point for
+    every recursion level of ``_contains_unsafe_gateway_action``.
 
     That second pass exists because a real shell resolves quote-splicing (``kick"start"``) and
     backslash-escaping (``kick\\start``) into one literal word — ``kickstart`` — before the command ever
@@ -437,6 +552,7 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
     # Token-aware second pass (#80269): re-run the pattern on shell-tokenized segments where quotes/escapes
     # are resolved, closing splice bypasses like `kick"start"`. Runs after the profile-flag check so both
     # passes apply independently.
+    own_unit = _self_systemd_unit()
     for segment in _iter_command_segments(normalized):
         joined = " ".join(segment)
         if joined and _GATEWAY_LIFECYCLE_PATTERN.search(joined):
@@ -444,6 +560,17 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
         stripped = _ARGV_LIST_PUNCTUATION.sub(" ", joined)
         if stripped != joined and _GATEWAY_LIFECYCLE_PATTERN.search(stripped):
             return True
+        # Own-unit pass (#162851): Branch C anchors on the `hermes-gateway` NAME, so a supervised
+        # gateway running under any other unit name could stop/restart itself. Compare executed
+        # systemctl targets with the unit this process runs under, resolved from its cgroup. The
+        # argv-list form (`subprocess.run(["systemctl", "restart", ...])`) is checked on the
+        # punctuation-stripped tokens too, the same re-split the Branch C rescan uses (#68289).
+        if own_unit:
+            token_lists = [segment]
+            if stripped != joined:
+                token_lists.append(stripped.split())
+            if any(_systemctl_segment_targets_own_unit(tokens, own_unit) for tokens in token_lists):
+                return True
     # The label may be built in an earlier `;`-segment, so no pass above sees verb + label together.
     # Order-independent launchctl pass (#77083): a shell loop can build the gateway label from a variable
     # defined in an earlier `;`-separated segment (`label=${item%%:*}; launchctl bootout

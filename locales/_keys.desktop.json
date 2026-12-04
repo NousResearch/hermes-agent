@@ -3163,6 +3163,7 @@
     "settings.backup.replaces",
     "settings.backup.replacesTitle",
     "settings.backup.retry",
+    "settings.backup.routinesPaused",
     "settings.backup.signIn",
     "settings.backup.signInHelp",
     "settings.backup.signInTitle",

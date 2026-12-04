@@ -335,7 +335,7 @@ export const arSettings = {
         description: 'مساحة عمل منخفضة الوهج'
       },
       system: {
-        label: 'النظام',
+        label: 'تلقائي',
         description: 'اتباع مظهر نظام التشغيل'
       }
     },

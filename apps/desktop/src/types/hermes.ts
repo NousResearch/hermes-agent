@@ -611,6 +611,11 @@ export interface SessionCreateResponse {
   stored_session_id?: string
 }
 
+export type ProjectMembershipEdit =
+  | { state: 'assigned'; project_id: string }
+  | { state: 'detached' }
+  | { state: 'auto' }
+
 export interface SessionInfo {
   archived?: boolean
   cwd?: null | string
@@ -624,6 +629,10 @@ export interface SessionInfo {
    *  groups by this instead of probing git in the GUI. Null for non-git
    *  workspaces and not-yet-backfilled rows. */
   git_repo_root?: null | string
+  /** Explicit tri-state project membership (`sessions.project_id`):
+   *  `null` = folder-infer, `""` = explicitly detached (loose / Home),
+   *  non-empty string = explicit project id, `undefined` = older backend predating the column. */
+  project_id?: null | string
   ended_at: null | number
   id: string
   /** Original root id of a compression chain, when this entry is a projected

@@ -223,6 +223,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         origin_json=row.get("origin_json"),
         tool_names=row.get("tool_names"),
         prompt_cache_clock=row.get("prompt_cache_clock"),
+        project_id=row.get("project_id"),
     )
 
 

@@ -91,13 +91,17 @@ def store_pair(tmp_path):
 
 
 def _tear_sessions_btree(path: Path) -> None:
-    """Overwrite the cell pointers of the ``sessions`` root page: canonical-table damage, not FTS."""
+    """Zero the page-type byte of the ``sessions`` root page: canonical-table damage, not FTS.
+
+    Overwriting the page-type byte fails ``btreeInitPage`` deterministically; writing an
+    out-of-page cell pointer (``0xFFFF``) makes SQLite 3.53's ``PRAGMA integrity_check``
+    alternate between raising and returning different row texts on the same file."""
     with closing(sqlite3.connect(path)) as raw:
         page_size = raw.execute("PRAGMA page_size").fetchone()[0]
         root = raw.execute("SELECT rootpage FROM sqlite_master WHERE name='sessions'").fetchone()[0]
     with open(path, "r+b") as f:
-        f.seek((root - 1) * page_size + 8)
-        f.write(b"\xff\xff" * 8)
+        f.seek((root - 1) * page_size)
+        f.write(b"\x00")
 
 
 def _corrupt_fts_index_data(path: Path) -> None:

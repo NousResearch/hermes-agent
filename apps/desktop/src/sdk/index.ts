@@ -29,8 +29,6 @@ import {
   $newSessionTabAction,
   $paneVisible,
   adoptContributedPanes,
-  registerPaneCloser,
-  removeTreePane,
   revealTreePane,
   undismissTreePanes
 } from '@/components/pane-shell/tree/store'
@@ -42,7 +40,6 @@ import {
   type WorkspaceNewSessionTarget
 } from '@/components/pane-shell/workspace-scope'
 import { onGatewayEvent } from '@/contrib/events'
-import { registry } from '@/contrib/registry'
 import type { PluginWorkspaceOptions, WorkspaceMode } from '@/contrib/types'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
 import { traceIdentityChange } from '@/lib/identity-trace'
@@ -108,6 +105,7 @@ import { logBotWake } from './bot-wake-log'
 import { pluginDecisions, profiles, skills, toolsets } from './bridge'
 import { composerHost } from './composer'
 import { i18nHost } from './i18n'
+import { openPluginWorkspace } from './open-workspace'
 import { planPluginOpenSession } from './plugin-open-session-plan'
 import { profileBackendHost } from './profile-backend'
 import { dropLeftoverProfilePrefs, warmProfile } from './profile-local'
@@ -1160,47 +1158,7 @@ export const host = {
    *  fires `onClose`. Feature-detect on older desktops
    *  (`typeof host.openWorkspace === 'function'`) and keep an in-panel
    *  fallback. */
-  openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => {
-    const key = (id ?? '').trim()
-
-    if (!key || typeof options?.render !== 'function') {
-      throw new Error('openWorkspace: an id and a render function are required')
-    }
-
-    const paneId = `plugin-workspace:${key}`
-
-    const dispose = registry.register({
-      area: 'panes',
-      data: {
-        approvalScope: options.approvalScope,
-        // The session-tile shape: a full workspace surface docked beside main,
-        // closeable so it keeps its tab when it lands in a zone of its own.
-        dock: options.dock ?? { pane: 'workspace', pos: 'center' },
-        headerVeto: options.headerVeto,
-        minWidth: options.minWidth ?? '22rem',
-        placement: 'main',
-        uncloseable: options.uncloseable
-      },
-      id: paneId,
-      render: options.render,
-      title: options.title ?? key
-    })
-
-    const close = () => {
-      registerPaneCloser(paneId)
-      dispose()
-      removeTreePane(paneId)
-      options.onClose?.()
-    }
-
-    // Route the tab's Close through OUR teardown: without a closer, closing a
-    // core-sourced contributed pane only dismisses it and the registration
-    // would leak past the plugin surface that owns it.
-    registerPaneCloser(paneId, close)
-    revealTreePane(paneId)
-
-    return close
-  },
+  openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => openPluginWorkspace(id, options),
 
   /** Name a workspace owner on its tabs (a bot's display name). A canonical
    *  chat's STORED title is an identity the backend resolves by name; this is

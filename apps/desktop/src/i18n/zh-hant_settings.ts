@@ -305,7 +305,7 @@ export const zhHantSettings = {
     modeOptions: {
       light: { label: '明亮', description: '明亮的桌面介面' },
       dark: { label: '深色', description: '降低眩光的工作區' },
-      system: { label: '跟隨系統', description: '跟隨作業系統外觀' }
+      system: { label: '自動', description: '跟隨作業系統外觀' }
     },
     appearance: {
       redesign: {

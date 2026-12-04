@@ -492,6 +492,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noSpeechDetected: string
       playbackFailed: string
       recordingFailed: string
+      retryTranscription: string
+      saveRecording: string
       sayStopToEnd: (phrase: string) => string
       transcriptionFailed: string
       transcriptionUnavailable: string

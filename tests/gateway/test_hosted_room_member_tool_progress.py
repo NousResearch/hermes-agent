@@ -7,6 +7,7 @@ driver's existing info poll carries it into ``groups.state`` ``member_activity``
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -115,3 +116,144 @@ def test_groups_state_names_the_tool_a_member_transport_reports(tmp_path: Path, 
         assert task_progress("room-1", service.rpc.task.task_id, 1) == {}
     finally:
         service.stop(timeout=5)
+
+
+_MARKER = "ARGUMENT_ONLY_MARKER_5310"
+
+
+def test_member_receipt_keeps_each_finished_tools_name_outcome_and_duration_only(hosted_owner):
+    from gateway.run_turn_progress import _tool_complete_payload, _tool_lifecycle_payload
+    from gateway.session_authority import admission_row
+    from gateway.session_hosted_rpc import HostedRoomAuthorityRPC
+    from persistence.gateway.hosted_rooms import HostedTaskIdentity
+    authority, loop, principal, _agent = hosted_owner
+    rpc = HostedRoomAuthorityRPC(authority, loop, room_id='room', member_id='scout', profile='default',
+                                 principal=principal, authorize=lambda *args: True)
+    coords = dict(profile='default', source='bot_room')
+    sid = rpc.create(**coords, title='Group: room')['session_id']
+    receipts = []
+    rpc.submit(**coords, session_id=sid, prompt='read the notes', task=HostedTaskIdentity('room', 'task', 'thread', 'turn'),
+               execution_generation=1, on_terminal=receipts.append)
+    row = admission_row(authority.persistence.admissions.claim(epoch=authority.epoch, session_id=sid))
+    authority.executing[sid] = row['generation']
+    # Arguments a one-to-one row would preview: a private path and a token-bearing URL.
+    calls = (('c1', 'read_file', {'path': f'private/{_MARKER}.md'}, '{"content": "ok"}', False),
+             ('c2', 'web_extract', {'urls': [f'https://example.invalid/?token={_MARKER}']}, '{"error": "offline"}', True))
+    for call_id, name, args, result, is_error in calls:
+        authority.publish_execution(sid, row['generation'], 'tool.start', _tool_lifecycle_payload(call_id, name, args))
+        authority.publish_execution(sid, row['generation'], 'tool.complete',
+                                    _tool_complete_payload(call_id, name, args, result, is_error=is_error))
+    authority.persistence.admissions.settle(epoch=authority.epoch, admission_id=row['admission_id'], generation=row['generation'],
+                                            outcome='completed', result={'result': {'final_response': 'Read them.'}, 'usage': {}})
+
+    history = rpc.history(**coords, session_id=sid)
+    tools = history[-1]['tools']
+    assert [(t['name'], t['status']) for t in tools] == [('read_file', 'ok'), ('web_extract', 'error')]
+    assert all(set(t) == {'name', 'status', 'duration_s'} and t['duration_s'] >= 0 for t in tools)
+    assert receipts and receipts[0]['tools'] == tools
+    assert _MARKER not in json.dumps([history[-1], receipts[0]])
+
+
+class _TwoMemberRPC(_ToolRPC):
+    """Every submitted prompt is kept; each turn answers from ``replies`` (text, tools)."""
+
+    def __init__(self, replies) -> None:
+        super().__init__()
+        self.prompts, self.replies = [], list(replies)
+
+    def submit(self, *, task, on_terminal, prompt, **_kwargs):
+        self.prompts.append(prompt)
+        text, tools = self.replies.pop(0)
+        on_terminal({"status": "settled", "text": text, **({"tools": tools} if tools else {})})
+        self.submitted.set()
+        return {"accepted": True}
+
+    def info(self, *, profile, session_id, source):
+        return {"active": False, "task_id": None}
+
+
+def test_room_log_keeps_a_members_tools_under_its_reply_and_out_of_the_next_prompt(tmp_path: Path, store):
+    from gateway import hosted_rooms
+    from tui_gateway.hosted_room_service import HostedRoomService
+    # A receipt (an older or misbehaving member gateway) that still carries argument text: the room drops it.
+    tools = [{"name": "read_file", "preview": f"private/{_MARKER}.md", "status": "ok", "duration_s": 0.2},
+             {"name": "web_search", "preview": _MARKER, "status": "error", "duration_s": 1.5}]
+    server = SimpleNamespace(_methods={}, _sessions={}, _sessions_lock=threading.Lock())
+    service = HostedRoomService(server, store=store, placement="profile")
+    service.rpc = service.runtime.rpc = _TwoMemberRPC([("Notes read. @hermes please review.", tools), ("Looks good.", None)])
+    service.local_profiles = lambda: ("default", "scout")
+    service.create_room(room_id="room-1", name="Research notes", members=[
+        {"member_id": "default", "profile": "default", "handle": "hermes"},
+        {"member_id": "scout", "profile": "scout", "handle": "scout"}])
+    service.start()
+    try:
+        service.send(room_id="room-1", event_id="user-1", payload={"text": "@scout read the notes", "thread_id": "thread-1"})
+
+        def page():
+            return hosted_rooms.read_events(store, placement="profile", room_id="room-1", since_seq=0, limit=100)
+        wait_until(lambda: len(service.rpc.prompts) == 2, timeout=10)
+        wait_until(lambda: any(e["kind"] == "turn.tools" for e in page()["events"]), timeout=10)
+        log = page()["events"]
+        reply = next(e for e in log if e["kind"] == "message.member" and e["actor"]["id"] == "scout")
+        record = next(e for e in log if e["kind"] == "turn.tools")
+        assert record["payload"]["message_event_id"] == reply["event_id"] and record["payload"]["member_id"] == "scout"
+        assert record["payload"]["tools"] == [{"name": "read_file", "status": "ok", "duration_s": 0.2},
+                                              {"name": "web_search", "status": "error", "duration_s": 1.5}]
+        # Nothing argument-derived in the log or in the page a member's gateway replicates.
+        assert _MARKER not in json.dumps(page())
+        # The next member reads the reply, never the tool record.
+        assert "Notes read." in service.rpc.prompts[1]
+        assert not any(word in service.rpc.prompts[1] for word in ("read_file", "web_search", _MARKER))
+    finally:
+        service.stop(timeout=5)
+
+
+@pytest.mark.parametrize("record_fits", [False, True])
+def test_a_tool_record_never_costs_a_reply_its_settlement(tmp_path: Path, record_fits):
+    import sqlite3
+    import time
+
+    import persistence.sqlite.gateway.hosted_rooms as repo
+    from gateway import hosted_room_discussion as discussion
+    from gateway import hosted_room_driver as driver
+    from gateway import hosted_rooms
+    from session_rules.hosted_rooms import _actor_json, _payload_json
+    from tui_gateway.hosted_room_service import HostedRoomService
+    handle = open_persistence(profile_scope(home=tmp_path))
+    try:
+        kw = dict(room_id="room", placement="shared")
+        service = HostedRoomService(SimpleNamespace(_methods={}, _sessions={}, _sessions_lock=threading.Lock()),
+                                    store=handle, placement="shared")
+        service.local_profiles = lambda: ["writer", "reviewer"]
+        service.create_room(room_id="room", name="Room", members=[
+            dict(member_id=name, profile=name, handle=name) for name in ("writer", "reviewer")])
+        service.send(room_id="room", event_id="input", payload={"text": "@writer read the notes", "thread_id": "t"})
+        task, = driver.list_tasks(handle, **kw, status="queued")
+        lease = driver.acquire_lease(handle, **kw, gateway_id=service._room("room")["authority_gateway_id"], authority_epoch=1,
+                                     process_generation="test", ttl_seconds=300, clock=time.time)
+        attempt = driver.start_task(handle, task["identity"], lease, placement="shared", expected_cancel_generation=0, clock=time.time)
+        result = {"text": "Notes read. @reviewer check them", "tools": [{"name": "read_file", "status": "ok", "duration_s": 0.3}]}
+        driver.settle_task(handle, attempt, placement="shared", settlement_id="result", status="settled", result=result, clock=time.time)
+        room = service._room("room")
+        start = service._events("room")
+        plan = discussion.plan_publication(room, start, discussion.reconstruct_task_plan(
+            room, start, task, local_profiles=["writer", "reviewer"]), status="settled", result=result,
+            local_profiles=["writer", "reviewer"])
+
+        def size(event):
+            return sum(len(x.encode()) for x in (event.event_id, event.kind, _actor_json(dict(event.actor)),
+                                                 _payload_json(dict(event.payload))))
+        # Leave exactly main's reply + settlement, or that plus the record.
+        left = sum(size(event) for event in plan.events) + (size(plan.record) if record_fits else 0)
+        with sqlite3.connect(tmp_path / "shared-state.db") as con:
+            con.execute("update hosted_rooms set event_bytes=? where room_id=?", (repo.MAX_GATEWAY_EVENT_BYTES - left, "room"))
+        for _ in range(2):  # a second pass (retry) adds nothing
+            service._publish_terminal_tasks(service._room("room"))
+        log = service._events("room")
+        kinds = [event["kind"] for event in log]
+        assert kinds == ["message.user", "message.member", "turn.settled", *(["turn.tools"] if record_fits else [])]
+        decision = discussion.plan_next_task(service._room("room"), log, local_profiles=["writer", "reviewer"])
+        assert decision.task is not None and decision.task.member.member_id == "reviewer"
+        assert "Notes read." in decision.task.payload["prompt"]
+    finally:
+        handle.close()

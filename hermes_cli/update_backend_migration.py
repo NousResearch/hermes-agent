@@ -147,6 +147,43 @@ def dashboard_only_false_alarm(plan, restart) -> bool:
                 "failed_or_stale_units", "stopped_unmapped_pids", "unrestarted_units", "left_running_units")))
 
 
+#: Found on test guests (Linux; Windows by another worker): with a second profile and no explicit
+#: ``gateway.multiplex_profiles: true`` in the default profile's config.yaml, the gateway the move starts writes
+#: that key on its first start (``gateway_multiplex_mode.persist_resolved_default``). The move's record then no
+#: longer matches config.yaml, so ``--restore`` refuses and a rollback cannot put the file back as it was.
+#: Until the engine accounts for that write, ``hermes update`` does not move such a home by itself.
+MULTIPLEX_WRITE_REASON = (
+    "this home has more than one profile and its config.yaml does not yet say gateway.multiplex_profiles: true; the "
+    "gateway's first start writes it, after which `--restore` refuses and a rollback cannot put config.yaml back. "
+    "`hermes update` leaves such a home for you to move")
+
+
+def _named_profiles(root: Path) -> bool:
+    try:
+        return any(p.is_dir() for p in (Path(root) / "profiles").iterdir())
+    except OSError:
+        return False
+
+
+def gateway_start_rewrites_config(home: Path) -> bool:
+    """Would the gateway the move starts write ``gateway.multiplex_profiles: true`` into this home's config.yaml?
+    Only for the default (root) home with a named profile beside it whose file does not already say true (the
+    file, not an environment override: ``persist_resolved_default`` reads and writes the file)."""
+    from hermes_cli.dashboard_procs import _normalized_home_for_compare
+    from hermes_constants import get_default_hermes_root
+    root = get_default_hermes_root()
+    if _normalized_home_for_compare(str(home)) != _normalized_home_for_compare(str(root)) or not _named_profiles(root):
+        return False
+    try:
+        from hermes_cli.config import read_user_config_raw
+        cfg = read_user_config_raw(Path(root) / "config.yaml") or {}
+    except Exception:  # health: allow BLE001 -- unreadable: not proven safe
+        return True
+    section = cfg.get("gateway") if isinstance(cfg.get("gateway"), dict) else {}
+    in_file = cfg.get("multiplex_profiles", section.get("multiplex_profiles"))
+    return in_file is not True
+
+
 def update_finished(restart, update_complete: Optional[bool], plan=None) -> bool:
     """Is the fleet healthy on the new code? ``update_complete`` from this release's tail; for an older
     release's tail (None), no unfinished follow-up on this update's receipt. The fleet check's dashboard-only
@@ -323,6 +360,8 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
     """Plan, and when nothing rules it out move, the old backend of *home*; print what happened."""
     if (earlier := earlier_record(home)) is not None:
         return _not_moved(home, notice, *earlier)
+    if gateway_start_rewrites_config(home):
+        return _not_moved(home, notice, MULTIPLEX_WRITE_REASON, apply_command(home))
     data, why = dry_run(home, min(_DRY_RUN_TIMEOUT_SECONDS, budget.left()))
     # Wall clock, dry runs included; and only while the budget still leaves room for a dry run and the move.
     starting_until = time.monotonic() + _STARTING_WAIT_SECONDS

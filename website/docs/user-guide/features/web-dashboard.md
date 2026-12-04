@@ -687,6 +687,9 @@ Otherwise it prints its notice, the reason, and the command to run:
 - anything else the dry run lists as a blocker (another profile's backend served by the default gateway after
   the fold, for example), or a backend moved by hand (exit 6: Docker, Nix, a system unit, Windows, a host
   without a user service manager);
+- the default profile has another profile beside it and its `config.yaml` does not yet say
+  `gateway.multiplex_profiles: true`: the gateway's first start writes that key, after which `--restore` and a
+  rollback cannot put `config.yaml` back (set the key, or move it yourself);
 - an earlier move of this profile was rolled back, failed, or was undone with `--restore`, or its
   `backend_migration.json` cannot be read: the update does not try again by itself;
 - the update did not finish (a gateway restart or another follow-up is owed), or the dry run or the start did

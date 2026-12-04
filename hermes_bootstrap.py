@@ -579,6 +579,7 @@ class RelaunchExit(SystemExit):
 
 
 from pm.environments import activate_dependencies, install_state_permission_message
+from hermes_constants import HomeDirectoryUnresolvedError
 from hermes_cli._early_recovery import recover_if_needed
 
 from hermes_cli._parser import command_argv
@@ -619,6 +620,9 @@ if not _pm_repair:
     except (RuntimeError, OSError) as exc:
         if isinstance(exc, PermissionError) and (message := install_state_permission_message(_root, exc)):
             print(f"hermes: {message}", file=sys.stderr)
+            raise SystemExit(1) from None
+        if isinstance(exc, HomeDirectoryUnresolvedError):  # an environment gap; `pm repair` cannot fill it
+            print(f"hermes: {exc}", file=sys.stderr)
             raise SystemExit(1) from None
         if command_argv(sys.argv[1:])[:1] != ["pm"]:
             print(f"hermes: {exc}; run `hermes pm repair`", file=sys.stderr)

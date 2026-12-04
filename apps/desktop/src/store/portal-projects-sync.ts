@@ -1034,10 +1034,20 @@ export interface PortalMembershipUndoTarget {
   movedTo?: { localProjectId?: string; storedProjectId: string | null }
 }
 
-/** Whether a newer move of this window is still in flight for the chat: the stored membership and
- *  local filing an Undo fence reads do not show it yet. */
+/** Whether a move of this window newer than the chat's newest landed one is still in flight: the
+ *  stored membership and local filing an Undo fence reads do not show it yet. An older write still
+ *  in flight cannot repaint the landed move (its reply is ordered by revision), so it does not count.
+ *  Without a landed revision to order by, any write in flight counts. */
 function membershipWritePending(owner: AgentSidebarOwner, sessionId: string): boolean {
-  return Boolean(membershipWrites.get(portalOptimisticKey(owner, sessionId))?.pending.size)
+  const writes = membershipWrites.get(portalOptimisticKey(owner, sessionId))
+
+  if (!writes?.pending.size) {
+    return false
+  }
+
+  const landed = writes.applied?.generation
+
+  return landed === undefined || [...writes.pending].some(generation => generation > landed)
 }
 
 /** The fence an Undo write is sent on, read when Undo runs: `null` when the chat has moved on since

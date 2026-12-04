@@ -717,6 +717,7 @@ class TestBuildMessageEvent:
         event = await adapter._build_message_event(msg, env)
         assert event.source.chat_type == "group"
         assert event.source.thread_id == "spaces/G/threads/T1"
+        assert "spaces/G" not in adapter._last_inbound_thread
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("verdict, fetched", [(True, 1), (False, 0), (None, 0)])
@@ -802,6 +803,7 @@ class TestSend:
     @pytest.mark.asyncio
     async def test_with_typing_card_patches_instead_of_creating(self, adapter):
         adapter._typing_messages["spaces/S"] = "spaces/S/messages/THINK"
+        adapter._typing_card_threads["spaces/S"] = "spaces/S/threads/T"
         adapter._patch_message = AsyncMock(
             return_value=type("R", (), {"success": True,
                                         "message_id": "spaces/S/messages/THINK",
@@ -820,6 +822,36 @@ class TestSend:
         # the cleanup pass would later delete and tombstone.
         from plugins.platforms.google_chat.adapter import _TYPING_CONSUMED_SENTINEL
         assert adapter._typing_messages["spaces/S"] == _TYPING_CONSUMED_SENTINEL
+
+
+    @pytest.mark.asyncio
+    async def test_sibling_thread_does_not_patch_or_clear_typing_card(self, adapter):
+        thread_a = "spaces/S/threads/A"
+        thread_b = "spaces/S/threads/B"
+        card_a = "spaces/S/messages/CARD_A"
+        adapter._typing_messages["spaces/S"] = card_a
+        adapter._typing_card_threads["spaces/S"] = thread_a
+        adapter._patch_message = AsyncMock()
+        adapter._create_message = AsyncMock(
+            return_value=type("R", (), {"success": True, "message_id": "M_B", "error": None})()
+        )
+
+        result = await adapter.send("spaces/S", "reply B", metadata={"thread_id": thread_b})
+
+        assert result.success is True
+        adapter._patch_message.assert_not_awaited()
+        adapter._create_message.assert_awaited_once()
+        assert adapter._create_message.await_args.args[1]["thread"]["name"] == thread_b
+        assert adapter._typing_messages["spaces/S"] == card_a
+        assert adapter._typing_card_threads["spaces/S"] == thread_a
+
+        event = MagicMock()
+        event.source = MagicMock()
+        event.source.chat_id = "spaces/S"
+        event.source.thread_id = thread_b
+        await adapter.on_processing_complete(event, ProcessingOutcome.CANCELLED)
+        adapter._patch_message.assert_not_awaited()
+        assert adapter._typing_messages["spaces/S"] == card_a
 
 
     @pytest.mark.asyncio
@@ -1006,6 +1038,7 @@ class TestTypingLifecycle:
         """CANCELLED path: send() never ran. Patch the typing card with a
         benign final state instead of deleting (no tombstone)."""
         adapter._typing_messages["spaces/S"] = "spaces/S/messages/THINK"
+        adapter._typing_card_threads["spaces/S"] = None
         adapter._patch_message = AsyncMock(
             return_value=type("R", (), {"success": True,
                                         "message_id": "spaces/S/messages/THINK",
@@ -1014,6 +1047,7 @@ class TestTypingLifecycle:
         event = MagicMock()
         event.source = MagicMock()
         event.source.chat_id = "spaces/S"
+        event.source.thread_id = None
         await adapter.on_processing_complete(event, ProcessingOutcome.CANCELLED)
         adapter._patch_message.assert_awaited_once()
         # Patched with a final-state label, not deleted.

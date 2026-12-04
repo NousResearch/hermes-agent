@@ -350,17 +350,19 @@ def _fingerprint(path: Path) -> Optional[str]:
         return None
 
 
-def _replace(staged: Path, path: Path) -> None:
-    """``os.replace``; on Windows a refused rename is tried again for up to ~11 s (still one atomic rename).
-    The file is the one the staged copy was checked against (``_staged_copy``); before each retry it must still
-    be, or a save made while the rename was refused would be overwritten: the user's file is kept instead."""
-    before = _fingerprint(path) if sys.platform == "win32" else None
+def _replace(staged: Path, path: Path, *, windows: Optional[bool] = None) -> None:
+    """``os.replace``; on Windows (*windows*, default: this host) a refused rename is tried again for up to
+    ~11 s (still one atomic rename). The file is the one the staged copy was checked against
+    (``_staged_copy``); before each retry it must still be, or a save made while the rename was refused would
+    be overwritten: the user's file is kept instead."""
+    windows = sys.platform == "win32" if windows is None else windows
+    before = _fingerprint(path) if windows else None
     for attempt in range(1, _WINDOWS_REPLACE_TRIES + 1):
         try:
             os.replace(staged, path)
             return
         except PermissionError as exc:
-            if sys.platform != "win32" or attempt == _WINDOWS_REPLACE_TRIES:
+            if not windows or attempt == _WINDOWS_REPLACE_TRIES:
                 raise
             time.sleep(0.2 * attempt)
             with contextlib.suppress(PermissionError):  # still held open: the next rename says so

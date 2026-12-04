@@ -366,10 +366,19 @@ def supervisor(pid: int, argv: list[str]) -> tuple[str, Optional[str], Optional[
     if schedule is not None and any(p == schedule for p, _name in _ancestors(pid)):
         tasks = tasks_running(_query_tasks_xml(), argv)
         return "scheduled-task", (tasks[0][0] if len(tasks) == 1 else None), None
-    entries = startup_entries_running(argv)
-    if len(entries) == 1:
+    # Started some other way (`hermes update` relaunches a backend it stopped from its argv), but one
+    # enabled task runs exactly this command: that task starts it again at the next sign-in, so it is
+    # the supervisor the move must disable.
+    enabled = [name for name, on in tasks_running(_query_tasks_xml(), argv) if on]
+    if len(enabled) == 1:
+        return "scheduled-task", enabled[0], None
+    if enabled:  # several tasks start it: which one to disable is the operator's call (printed steps)
+        return "scheduled-task", None, None
+    others: list[Path] = []
+    entries = startup_entries_running(argv, other_installs=others)
+    if len(entries) == 1 and not others:
         return "startup-folder", entries[0].name, str(entries[0])
-    if entries:
+    if entries or others:  # several, or one this installation cannot be shown to own: printed steps
         return "startup-folder", None, None
     return "manual", None, None
 

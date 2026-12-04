@@ -213,11 +213,13 @@ def install_hosting() -> str:
 
 def _root_release_channel() -> str:
     from hermes_cli.config_backend import supports_file_tooling
-    from hermes_cli.update_channel import channel_config_path, read_channel_config
+    from hermes_cli.update_channel import _package_channel, _read_stamp, channel_config_path, read_channel_config
     from hermes_constants import get_hermes_home
 
     if not supports_file_tooling() and channel_config_path().parent.resolve() != get_hermes_home().resolve():
-        return "unknown"  # another profile's remote config is a network fetch, here under the session lock
+        # Another profile's remote config is a network fetch, here under the session lock; a stamped
+        # bundle's channel comes from its install stamp and needs no config.
+        return release_channel({}) if _package_channel(_read_stamp(_project_root())) else "unknown"
     return release_channel(read_channel_config())
 
 

@@ -462,6 +462,18 @@ ${payload}
     expect(artifacts.map(artifact => artifact.value)).toEqual(['/work/poem.md'])
   })
 
+  it('does not let a creation cue on the line above index a bare path at column 0', () => {
+    const artifacts = collectArtifactsForSession(makeSession(), [
+      {
+        content: ['Saved to /work/report.md', '/work/notes.md was only read'].join('\n'),
+        role: 'assistant',
+        timestamp: 1_781_774_001
+      }
+    ])
+
+    expect(artifacts.map(artifact => artifact.value)).toEqual(['/work/report.md'])
+  })
+
   it('does not index extensionless or unknown-extension bare paths from prose', () => {
     const artifacts = collectArtifactsForSession(makeSession(), [
       {

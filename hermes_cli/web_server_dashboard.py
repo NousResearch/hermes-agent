@@ -1308,11 +1308,13 @@ def _plugin_api_mounted(app, name: str) -> bool:
     """Whether ``app`` already serves ``/api/plugins/<name>/`` — read from the route table itself,
     so anything that rebuilds the routes (a test restoring its snapshot) cannot leave a stale
     "mounted" record that blocks the remount."""
+    if not name:
+        return False
     prefix = f"/api/plugins/{name}"
     return any(
         getattr(r, "endpoint", None) is not _plugin_api_hot_mount
         and (getattr(r, "path", "") == prefix or getattr(r, "path", "").startswith(prefix + "/"))
-        for r in app.router.routes
+        for r in list(app.router.routes)
     )
 
 
@@ -1320,14 +1322,18 @@ class _PluginApiHotMount:
     """ASGI fallback for ``/api/plugins/{name}/{path}`` requests no mounted router matched.
 
     Registered after every startup router, so it only sees plugins that are not mounted yet
-    (auth and ``_plugin_api_runtime_gate`` already ran). On a successful hot mount the SAME
-    request is re-routed to the fresh routes in-process — no redirect: Desktop's transport
-    never follows a 3xx and would fail the first poll. A second miss lands back here, finds the
-    plugin mounted and gets the plain 404, so re-routing cannot loop. A class instance, not a
-    function: Starlette wraps plain functions as ``request -> response`` endpoints.
+    (auth and ``_plugin_api_runtime_gate`` already ran). On a successful hot mount — or when a
+    concurrent request mounted the plugin while this one waited — the SAME request is re-routed
+    once to the fresh routes in-process (no redirect: Desktop's transport never follows a 3xx
+    and would fail the first poll). A second miss carries ``hermes.plugin_api_rerouted`` and
+    gets the plain 404, so re-routing cannot loop. A class instance, not a function: Starlette
+    wraps plain functions as ``request -> response`` endpoints.
     """
 
     async def __call__(self, scope, receive, send) -> None:
+        if scope.get("hermes.plugin_api_rerouted"):
+            await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
+            return
         from hermes_cli.web_server import app
         from hermes_cli.web_server_plugin_profiles import plugin_request_scope
         name = str(scope.get("path_params", {}).get("name", ""))
@@ -1335,7 +1341,12 @@ class _PluginApiHotMount:
             mounted = await asyncio.to_thread(_try_hot_mount_plugin_api, name)
         if mounted:
             _log.info("Hot-mounted plugin API routes on first request: /api/plugins/%s/", name)
-            await app.router(dict(scope, path_params={}), receive, send)
+        if mounted or _plugin_api_mounted(app, name):
+            await app.router(
+                {**scope, "path_params": {}, "hermes.plugin_api_rerouted": True},
+                receive,
+                send,
+            )
             return
         await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
 

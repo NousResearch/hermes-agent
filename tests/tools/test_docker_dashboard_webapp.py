@@ -159,6 +159,27 @@ def test_webapp_already_at_the_dashboard_address_is_kept(helper, home, tmp_path)
     assert _plan(helper, home, tmp_path)["serve"] == "webapp"
 
 
+def test_a_session_token_behind_a_public_url_takes_the_webapp(helper, home, tmp_path):
+    """A public URL (the dashboard's, or the user's own webapp.public_url) gates the loopback Webapp, so the
+    session-token sign-in provider takes the token there."""
+    token = {"HERMES_DASHBOARD_SESSION_TOKEN": "t" * 43}
+    got = _plan(helper, home, tmp_path, HERMES_DASHBOARD_HOST="127.0.0.1",
+                HERMES_DASHBOARD_PUBLIC_URL="https://env.example.com", **token)
+    assert got["serve"] == "webapp", got
+    (home / "config.yaml").write_text("webapp:\n  public_url: https://w.example.com\n")
+    assert _plan(helper, home, tmp_path, HERMES_DASHBOARD_HOST="127.0.0.1", **token)["serve"] == "webapp"
+
+
+@pytest.mark.parametrize(("config", "says"), [
+    ("secrets:\n  vault:\n    enabled: true\n", "external secret source"),
+    ("webapp:\n  public_url: ftp://w.example.com\n", "would keep the Webapp off"),
+], ids=["secret-source", "bad-webapp-public-url"])
+def test_backend_migration_blockers_keep_the_dashboard(helper, home, tmp_path, config, says):
+    (home / "config.yaml").write_text(config)
+    got = _plan(helper, home, tmp_path)
+    assert got["serve"] == "dashboard" and says in got["reason"], got
+
+
 def test_a_standalone_profile_keeps_the_dashboard(helper, home, tmp_path):
     profile = home / "profiles" / "coder"
     profile.mkdir(parents=True)

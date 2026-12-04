@@ -663,10 +663,6 @@
     display: none;
   }
 
-  .library-table-card {
-    padding-inline: 0.75rem;
-  }
-
   .library-preview-head {
     flex-wrap: wrap;
   }

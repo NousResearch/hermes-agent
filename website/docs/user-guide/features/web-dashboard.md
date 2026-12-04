@@ -577,7 +577,7 @@ How you get in afterwards depends on the address (details in
   through a one-use link.
 
 The dry run's last lines and the **Move** card with its confirmation say this before anything changes.
-When `hermes update` moves a backend by itself, or prints why it did not, it says the same (see
+When `hermes update` carries out the move by itself, or prints why it did not, it says the same (see
 [Moving it during `hermes update`](#moving-it-during-hermes-update)).
 
 #### Keeping or restoring the dashboard {#keeping-or-restoring-the-dashboard}

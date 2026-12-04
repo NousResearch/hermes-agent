@@ -551,7 +551,9 @@ def _extract_member_atomically(
         if execute_bits:
             # When the umask probe failed, retain mkstemp's documented 0600
             # fallback rather than turning an executable into execute-only.
-            mode = (mode if mode is not None else 0o600) | execute_bits
+            base = mode if mode is not None else 0o600
+            # Execute only where the umask already grants read: a 077 umask keeps the file owner-only.
+            mode = base | (execute_bits & ((base & 0o444) >> 2))
     else:
         # Deliberately NOT a faithful mode copy: setuid/setgid are dropped.
         # ``preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve

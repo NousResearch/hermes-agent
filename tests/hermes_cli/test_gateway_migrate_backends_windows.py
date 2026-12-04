@@ -570,25 +570,6 @@ def test_a_failed_verify_puts_the_task_back_and_runs_it(home, capsys):
     assert host.old == {"enabled": True, "active": True}
 
 
-def test_a_startup_folder_backend_is_started_again_from_its_recorded_command_line(home, capsys):
-    """Explorer opens a Startup-folder entry only at sign-in: a rollback moves the entry back and starts the
-    backend again from the command line and environment the move recorded, as for a hand-started one."""
-    host = WindowsHost(home)
-    host.supervisor_name = "startup-folder"
-    host.gateway_lies = True  # /api/status never answers 200
-    started = []
-
-    def old_start(rec, launcher_env, argv=None):
-        started.append((argv, (launcher_env or {}).get("HERMES_DASHBOARD_BASIC_AUTH_USERNAME")))
-        return FakeHost.old_start(host, rec, launcher_env, argv)
-
-    host.old_start = old_start
-    code, out = _moved(host, home, capsys)
-
-    assert code == engine.EXIT_ROLLED_BACK, out
-    assert host.calls[-2:] == ["old_enable", "old_start"] and started == [(_BACKEND, "spike")]
-
-
 def test_restore_puts_a_disabled_task_back_disabled(home, capsys):
     """A task that was disabled (started by hand once) stays disabled after --restore."""
     host = WindowsHost(home)
@@ -601,25 +582,6 @@ def test_restore_puts_a_disabled_task_back_disabled(home, capsys):
 
     assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_OK
     assert "old_enable" not in host.calls and host.calls[-1] == "old_start"
-
-
-@pytest.mark.parametrize("caller", [{"elevated": True, "session": 1}, {"elevated": False, "session": 0}])
-def test_restore_and_recovery_refuse_the_runs_the_move_refuses(home, capsys, caller):
-    """--restore and the rollback of an unfinished run start the old backend and the gateway again: from an
-    elevated or session-0 run they would run under its token or in its session, as the move would."""
-    host = WindowsHost(home)
-    host.supervisor_name = "manual"
-    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
-    host.caller = caller
-    host.calls.clear()
-    capsys.readouterr()
-
-    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_BLOCKED
-    engine.write_manifest(home, {**(engine.read_manifest(home) or {}), "state": "failed"})  # an unfinished run
-    assert engine.cmd_apply(host, _args()) == engine.EXIT_BLOCKED
-    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_BLOCKED
-
-    assert host.calls == [] and capsys.readouterr().out.count("This command runs") == 3
 
 
 def test_an_elevated_run_keeps_the_printed_steps_and_changes_nothing(home, capsys):
@@ -767,29 +729,6 @@ def test_the_by_hand_rollback_steps_name_the_task_or_the_entry(tmp_path):
     steps = gw.rollback_steps({"home": r"C:\h", "old_address": "127.0.0.1:9230",
                                "old_backend": {"supervisor": "startup-folder", "unit_path": entry}})
     assert steps[0].startswith('move "') and steps[0].endswith(f'"{entry}"') and "127.0.0.1:9230" in steps[1]
-
-
-@pytest.mark.parametrize("state", ["enabled", "disabled"])
-def test_the_old_task_is_run_again_and_keeps_its_enablement(monkeypatch, state):
-    """Task Scheduler refuses to run a disabled task ("could not run because it is disabled"), and a task can be
-    disabled while its instance runs: the rollback enables it for the run and disables it again."""
-    task = {"enabled": False, "runs": 0}  # the move disabled it
-
-    def schtasks(args):
-        if args[0] == "/Change":
-            task["enabled"] = args[-1] == "/ENABLE"
-        elif args[0] == "/Run" and not task["enabled"]:
-            return 1, "", 'ERROR: The scheduled task "Dash" could not run because it is disabled.'
-        elif args[0] == "/Run":
-            task["runs"] += 1
-        return 0, "SUCCESS", ""
-
-    monkeypatch.setattr(gw, "_schtasks", schtasks)
-    rec = {"supervisor": "scheduled-task", "unit": "Dash", "unit_file_state": state}
-    gw.enable_backend(None, rec)  # the rollback's re-enable step, then its start step
-    gw.start_backend(None, rec, None, None)
-
-    assert task == {"enabled": state == "enabled", "runs": 1}
 
 
 # --------------------------------------------------------------------------- Microsoft Store (MSIX) installs

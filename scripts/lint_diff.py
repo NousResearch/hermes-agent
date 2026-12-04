@@ -323,10 +323,14 @@ def _match_hunk_group(
 
 
 def _context_score(bm: LineMeta, hm: LineMeta) -> int:
-    """Require surrounding code-line continuity (prev or next) to prove code actually moved."""
-    prev_ok = bool(bm.prev and bm.prev == hm.prev)
-    next_ok = bool(bm.next and bm.next == hm.next)
-    return int(prev_ok) + int(next_ok)
+    """Score (>0) when moved-line evidence holds: neighbor continuity, isolated file, or named statement."""
+    neighbors = int(bool(bm.prev and bm.prev == hm.prev)) + int(bool(bm.next and bm.next == hm.next))
+    if neighbors:
+        return neighbors + 1
+    isolated = (not bm.prev and not bm.next) or (not hm.prev and not hm.next)
+    if isolated or bm.lhs or bm.names:
+        return 1
+    return 0
 
 
 def _pair_moved(

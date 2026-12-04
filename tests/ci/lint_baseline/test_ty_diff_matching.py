@@ -350,3 +350,49 @@ def test_move_pairing_does_not_cancel_unrelated_return_annotation_swaps(tmp_path
     assert lint_baseline.main([
         "--repo", str(repo), "--ty-bin", ty_bin, "ty-gate", "--base", base_sha, "--head", "HEAD",
     ]) == 1
+
+
+def test_formatting_literal_return_and_isolated_statement_extraction_stay_grandfathered(tmp_path):
+    """Parenthesizing `return ""` and extracting a single statement into an empty file stay green."""
+    from ty import find_ty_bin
+
+    ty_bin = find_ty_bin()
+    ruff_bin, _ = _make_fake_tools(tmp_path)
+
+    # (a) Formatting-only edit on a statement with only keywords/empty-string literal.
+    repo, _ = _init_repo(tmp_path / "fmt-lit")
+    (repo / "pkg/mod.py").write_text('def f() -> int:\n    return ""\n', encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "base with bad empty-string return")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "pkg/mod.py").write_text('def f() -> int:\n    return ("")\n', encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "parenthesize empty-string return")
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(tmp_path / "fmt-nocache"),
+        "--out-dir", str(tmp_path / "out-fmt"), "--ty-gate",
+    ]) == 0
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ty-bin", ty_bin, "ty-gate", "--base", base_sha, "--head", "HEAD",
+    ]) == 0
+
+    # (b) Extracting an isolated module-level statement alone into a new file (no neighbors).
+    repo2, _ = _init_repo(tmp_path / "iso-extract")
+    (repo2 / "pkg/mod.py").write_text(
+        "A = 1\nBAD: int = 'x'\nB = 2\n", encoding="utf-8"
+    )
+    _git(repo2, "commit", "-q", "-am", "base with module-level BAD between A and B")
+    base2 = _git(repo2, "rev-parse", "HEAD")
+
+    (repo2 / "pkg/mod.py").write_text("A = 1\nB = 2\n", encoding="utf-8")
+    (repo2 / "pkg/extracted_const.py").write_text("BAD: int = 'x'\n", encoding="utf-8")
+    _git(repo2, "add", "--all")
+    _git(repo2, "commit", "-q", "-m", "extract isolated BAD assignment into new module")
+    assert lint_baseline.main([
+        "--repo", str(repo2), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base2, "--baseline-dir", str(tmp_path / "iso-nocache"),
+        "--out-dir", str(tmp_path / "out-iso"), "--ty-gate",
+    ]) == 0
+    assert lint_baseline.main([
+        "--repo", str(repo2), "--ty-bin", ty_bin, "ty-gate", "--base", base2, "--head", "HEAD",
+    ]) == 0

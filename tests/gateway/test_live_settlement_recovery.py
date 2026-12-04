@@ -229,10 +229,14 @@ async def test_full_disk_ends_the_turn_for_its_viewers_and_settles_once_space_re
             await late.close()
         assert (receipt['status'], receipt['outcome']) == ('terminal', 'completed')
         assert turn_exit_code(receipt['result'], kanban_worker=False) == 1, 'unfinished work must not exit 0'
+        # A viewer recovering from the receipt prints the warning its peers got with the frame.
+        assert receipt['result']['storage_warning'] == shown['warning']
         disk['full'] = False
         await asyncio.wait_for(drain, 5)
         row = authority.persistence.admissions.get(admission_id=head.admission_id)
         assert (row.status, row.outcome) == ('terminal', 'completed')
+        stored = session_results.admission_result(authority.persistence, head.admission_id)
+        assert stored['result']['storage_warning'] == shown['warning']
         assert authority.persistence.admissions.get(admission_id=follower.admission_id).status == 'terminal'
     assert calls == ['head', 'follower'], 'a settlement retry must never re-run inference'
     assert [c['text'] for c in completions()] == ['head done', 'follower done']
@@ -319,8 +323,10 @@ async def test_a_contended_write_after_the_full_disk_frame_never_revokes_the_sho
     terminal and no second ``message.complete`` is published when the exact settlement lands."""
     from gateway.session_controls import AuthorityConnection
     from persistence.core.errors import DiskFull, StoreContention
+    # The agent's own flush committed the reply (its row address); only the outcome write was refused.
     db, authority, _disk, completions = _full_disk_owner(
-        tmp_path, monkeypatch, [DiskFull('database or disk is full')] * 3 + [StoreContention('database is locked')])
+        tmp_path, monkeypatch, [DiskFull('database or disk is full')] * 3 + [StoreContention('database is locked')],
+        persisted_turn={'row_ids': [1, 2], 'user_row_id': 1, 'final_assistant_row_id': 2, 'complete': True})
     with db:
         head = await authority.submit(ACTOR, Submission('head', REF, {'text': 'head'}, 'queue'))
         await asyncio.wait_for(authority._drain(REF), 5)
@@ -333,3 +339,6 @@ async def test_a_contended_write_after_the_full_disk_frame_never_revokes_the_sho
     assert (row.status, row.outcome) == ('terminal', 'completed')
     assert (receipt['status'], receipt['outcome']) == ('terminal', 'completed'), receipt
     assert [(c['admission_id'], c['failure_reason']) for c in completions()] == [(head.admission_id, 'disk_full')]
+    warning = completions()[0]['warning']
+    assert 'could not record how this turn ended' in warning and 'not saved' not in warning, warning
+    assert receipt['result']['storage_warning'] == warning

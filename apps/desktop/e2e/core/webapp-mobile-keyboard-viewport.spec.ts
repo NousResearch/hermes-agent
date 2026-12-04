@@ -152,5 +152,41 @@ test('tall resizes-content phone keyboard collapses composer while keeping draft
     await expect(statusBar).toBeVisible()
     await expect.poll(frameFloor).toBe(restingFloor)
     await tabletCtx.close()
+
+    // A notched phone (Chromium's safe-area emulation): with the keyboard up the app root ends at the
+    // keyboard, instead of running past it by the top inset.
+    const notchCtx = await browser.newContext({
+      colorScheme: 'dark',
+      hasTouch: true,
+      isMobile: true,
+      viewport: { height: 860, width: 412 }
+    })
+
+    await notchCtx.addInitScript(() => {
+      localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
+    })
+
+    const notchPage = await notchCtx.newPage()
+    const cdp = await notchCtx.newCDPSession(notchPage)
+
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34, top: 47 } })
+    await notchPage.goto(webappLaunchLink(sandbox))
+    const notchInput = composer(notchPage)
+    const notchHtml = notchPage.locator('html')
+
+    const rootEdges = () =>
+      notchPage.locator('#root').evaluate(el => {
+        const box = el.getBoundingClientRect()
+
+        return { bottom: box.bottom, top: box.top }
+      })
+
+    await expect(notchInput).toBeVisible({ timeout: 120_000 })
+    await expect(notchHtml).toHaveAttribute('data-portal-safe-area', '')
+    await notchInput.click()
+    await notchPage.setViewportSize({ height: 540, width: 412 })
+    await expect(notchHtml).toHaveAttribute('data-virtual-keyboard', 'open')
+    await expect.poll(rootEdges).toEqual({ bottom: 540, top: 47 })
+    await notchCtx.close()
   })
 })

@@ -1009,6 +1009,8 @@ export const en: Translations = {
       terminalFontPlaceholder: 'MesloLGS NF or a CSS font stack',
       terminalFontPreview: 'Glyph preview',
       terminalFontReset: 'Use default',
+      terminalFontSizeTitle: 'Terminal Font Size',
+      terminalFontSizeDesc: 'Text size for the terminal panes, in pixels. Changes apply to open terminals immediately; the default is 11.',
       chatFontTitle: 'Chat Font',
       chatFontDesc:
         "Choose an installed font for chat and the rest of the app. Handy for readability faces such as OpenDyslexic; leave blank to use the theme's font.",

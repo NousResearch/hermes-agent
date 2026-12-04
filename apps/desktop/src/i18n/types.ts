@@ -822,6 +822,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       terminalFontPlaceholder: string
       terminalFontPreview: string
       terminalFontReset: string
+      terminalFontSizeTitle: string
+      terminalFontSizeDesc: string
       chatFontTitle: string
       chatFontDesc: string
       chatFontPlaceholder: string

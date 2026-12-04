@@ -169,6 +169,11 @@ export const SETTINGS_MANIFEST = {
       ['font', 'monospace', 'nerd font', 'glyphs', 'shell'],
       'terminalFont'
     ),
+    terminalFontSize: appearanceSetting(
+      'typography',
+      ['font', 'size', 'scale', 'terminal', 'monospace', 'text'],
+      'terminalFontSize'
+    ),
     simplifiedAgents: {
       subpage: 'general',
       available: () => PORTAL_SHELL_RELEASE_ENABLED,

@@ -562,6 +562,8 @@ export const jaOverrides = {
       terminalFontPlaceholder: 'MesloLGS NF または CSS フォントスタック',
       terminalFontPreview: 'グリフのプレビュー',
       terminalFontReset: '既定値を使用',
+      terminalFontSizeTitle: 'ターミナルフォントサイズ',
+      terminalFontSizeDesc: 'ターミナルペインの文字サイズ（ピクセル）。開いているターミナルに即時反映されます。既定値は 11 です。',
       chatFontTitle: 'チャットフォント',
       chatFontDesc:
         'チャットとアプリ全体に使うインストール済みフォントを選択します。OpenDyslexic などの読みやすいフォントに便利です。空欄ならテーマのフォントを使います。',

@@ -788,6 +788,8 @@ export const zhOverrides = {
       terminalFontPlaceholder: 'MesloLGS NF 或 CSS 字体栈',
       terminalFontPreview: '字形预览',
       terminalFontReset: '使用默认字体',
+      terminalFontSizeTitle: '终端字体大小',
+      terminalFontSizeDesc: '终端面板的文本大小，以像素为单位。更改会立即应用到已打开的终端；默认为 11。',
       chatFontTitle: '聊天字体',
       chatFontDesc: '为聊天及应用界面选择已安装的字体，适合 OpenDyslexic 等易读字体；留空则使用主题字体。',
       chatFontPlaceholder: 'OpenDyslexic 或 CSS 字体栈',

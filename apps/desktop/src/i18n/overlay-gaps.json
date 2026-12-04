@@ -1093,6 +1093,8 @@
   "settings.appearance.terminalFontPlaceholder": ["ar"],
   "settings.appearance.terminalFontPreview": ["ar"],
   "settings.appearance.terminalFontReset": ["ar"],
+  "settings.appearance.terminalFontSizeDesc": ["ar"],
+  "settings.appearance.terminalFontSizeTitle": ["ar"],
   "settings.appearance.terminalFontTitle": ["ar"],
   "settings.appearance.themeSearchPlaceholder": ["ar","ja","ru"],
   "settings.appearance.tipsDesc": ["ru"],

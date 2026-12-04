@@ -1047,6 +1047,8 @@ export const frOverrides = {
       terminalFontPlaceholder: 'MesloLGS NF ou une pile de polices CSS',
       terminalFontPreview: 'Aperçu des glyphes',
       terminalFontReset: 'Utiliser la valeur par défaut',
+      terminalFontSizeTitle: 'Taille de police du terminal',
+      terminalFontSizeDesc: 'Taille du texte des volets de terminal, en pixels. Toute modification est appliquée immédiatement aux terminales ouvertes ; la valeur par défaut est 11.',
       chatFontTitle: 'Police de la conversation',
       chatFontDesc:
         "Choisissez une police installée pour la conversation et le reste de l'application. Pratique pour des polices plus lisibles comme OpenDyslexic ; laissez vide pour utiliser celle du thème.",

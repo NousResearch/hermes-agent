@@ -18,6 +18,40 @@ export const TERMINAL_FONT_SUGGESTIONS = [
 /** The profile-backed value as written in config.yaml. Empty means bundled default. */
 export const $terminalFontFamily = atom('')
 
+/** Profile-backed terminal font size. 11 is the long-standing built-in default. */
+export const DEFAULT_TERMINAL_FONT_SIZE = 11
+export const TERMINAL_FONT_SIZE_MIN = 8
+export const TERMINAL_FONT_SIZE_MAX = 32
+export const TERMINAL_FONT_SIZE_SUGGESTIONS = [10, 11, 12, 13, 14, 16, 18] as const
+
+export const $terminalFontSize = atom<number>(DEFAULT_TERMINAL_FONT_SIZE)
+
+/** Accept a config number, a numeric string, or nothing at all — always land in range. */
+export function normalizeTerminalFontSize(value: unknown): number {
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    return DEFAULT_TERMINAL_FONT_SIZE
+  }
+
+  const text = String(value).trim()
+
+  if (!text) {
+    return DEFAULT_TERMINAL_FONT_SIZE
+  }
+
+  const numeric = Number(text)
+
+  // Blank sentinels (0, '') mean "unset"; everything else clamps into the band.
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return DEFAULT_TERMINAL_FONT_SIZE
+  }
+
+  return Math.min(TERMINAL_FONT_SIZE_MAX, Math.max(TERMINAL_FONT_SIZE_MIN, Math.round(numeric)))
+}
+
+export function setTerminalFontSizeFromConfig(value: unknown): void {
+  $terminalFontSize.set(normalizeTerminalFontSize(value))
+}
+
 export function normalizeTerminalFontFamily(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
@@ -97,18 +131,36 @@ export async function prepareTerminalFontFamily(
 }
 
 export interface TerminalFontTarget {
-  options: { fontFamily?: string }
+  options: { fontFamily?: string; fontSize?: number }
   rows: number
   refresh: (start: number, end: number) => void
 }
 
-interface ApplyTerminalFontOptions {
+interface RepaintOptions {
   clearTextureAtlas: () => void
   fit: () => void
+  term: TerminalFontTarget
+}
+
+interface ApplyTerminalFontOptions extends RepaintOptions {
   fontFamily: string
   isCurrent: () => boolean
-  term: TerminalFontTarget
   warm?: (fontFamily: string) => Promise<void>
+}
+
+/** xterm re-measures cells on its own; the WebGL atlas keyed by size/family must be rebuilt. */
+function repaintTerminal({ clearTextureAtlas, fit, term }: RepaintOptions): void {
+  fit()
+
+  try {
+    clearTextureAtlas()
+  } catch {
+    // WebGL context lost or uninitialized — the DOM fallback has no atlas.
+  }
+
+  if (term.rows > 0) {
+    term.refresh(0, term.rows - 1)
+  }
 }
 
 /** Apply a live font change without recreating the xterm instance or its PTY. */
@@ -127,17 +179,30 @@ export async function applyTerminalFontFamily({
   }
 
   term.options.fontFamily = fontFamily
-  fit()
+  repaintTerminal({ clearTextureAtlas, fit, term })
 
-  try {
-    clearTextureAtlas()
-  } catch {
-    // WebGL context lost or uninitialized — the DOM fallback has no atlas.
+  return true
+}
+
+interface ApplyTerminalFontSizeOptions extends RepaintOptions {
+  isCurrent: () => boolean
+  size: number
+}
+
+/** Same live path as the family: an option write plus an atlas rebuild, no PTY churn. */
+export function applyTerminalFontSize({
+  clearTextureAtlas,
+  fit,
+  isCurrent,
+  size,
+  term
+}: ApplyTerminalFontSizeOptions): boolean {
+  if (!isCurrent()) {
+    return false
   }
 
-  if (term.rows > 0) {
-    term.refresh(0, term.rows - 1)
-  }
+  term.options.fontSize = size
+  repaintTerminal({ clearTextureAtlas, fit, term })
 
   return true
 }

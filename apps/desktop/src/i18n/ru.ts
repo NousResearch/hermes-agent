@@ -542,6 +542,8 @@ export const ruOverrides = {
       terminalFontPlaceholder: 'MesloLGS NF или CSS-стек шрифтов',
       terminalFontPreview: 'Предпросмотр глифов',
       terminalFontReset: 'Использовать по умолчанию',
+      terminalFontSizeTitle: 'Размер шрифта терминала',
+      terminalFontSizeDesc: 'Размер текста в панелях терминала, в пикселях. Изменения применяются сразу к открытым терминалам; по умолчанию 11.',
       chatFontTitle: 'Шрифт чата',
       chatFontDesc:
         'Выберите установленный шрифт для чата и всего интерфейса. Удобно для шрифтов повышенной читаемости, например OpenDyslexic; оставьте пустым, чтобы использовать шрифт темы.',

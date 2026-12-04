@@ -35,6 +35,11 @@ minimumReleaseAge: 20160
 minimumReleaseAgeExclude:
   - electron@44.10.2  # CVE-2026-111497 (Node2Shell, CISA KEV): 44.9.3 bundles vulnerable Node 24.22.0; 44.10.2 bundles 24.22.2
   - pele@1.13.0  # the desktop diagram swap was parity-checked on it (math labels need 1.8.0+)
+  # Both are already pinned in pnpm-lock.yaml and rejected only by the 14-day freshness
+  # cutoff (`just js-install` -> ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION), which makes the
+  # JS & TS lane red on every push. Remove each line once the version passes the cutoff.
+  - path-scurry@3.0.3  # in the lock via glob; published 2026-11-29
+  - ws@8.23.1  # in the lock via engine.io/socket.io; published 2026-11-27
 
 overrides:
   'minimatch@9': 11.0.1

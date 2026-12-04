@@ -15,6 +15,7 @@ import { registry } from '@/contrib/registry'
 import { en } from '@/i18n/en'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { CHAT_SIDEBAR_PANE_ID } from '@/store/layout'
+import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $shellChoice } from '@/store/shell-variant'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
@@ -486,5 +487,33 @@ it('Classic CompactTabPicker keeps its "N tabs" count at compact touch widths (H
   } finally {
     window.matchMedia = origMatchMedia
     act(() => disposers.forEach(dispose => dispose()))
+  }
+})
+
+// The side panel's strip follows its content in the redesign, never the zone's strip mode, so the
+// body menu of a lone Overview has no strip toggle or disabled close rows to offer.
+it('a lone Simple-mode Overview body menu offers no strip toggle or dead close rows', () => {
+  const dispose = registry.register({
+    area: 'panes',
+    data: { uncloseable: true },
+    id: OVERVIEW_PANE_ID,
+    render: () => <div>Overview</div>,
+    title: 'Overview'
+  })
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+
+  try {
+    const { container } = renderZone(group([OVERVIEW_PANE_ID], { id: 'side' }))
+
+    expect(container.querySelector('[data-zone-tabstrip]')).toBeNull()
+    fireEvent.contextMenu(container.querySelector('[data-zone-body="side"] .relative.min-h-0')!, { button: 2 })
+
+    const rows = screen.getAllByRole('menuitem')
+
+    expect(rows.some(row => /^(show|hide) tabs/i.test(row.textContent?.trim() ?? ''))).toBe(false)
+    expect(rows.filter(row => row.hasAttribute('data-disabled')).map(row => row.textContent?.trim())).toEqual([])
+  } finally {
+    act(() => dispose())
   }
 })

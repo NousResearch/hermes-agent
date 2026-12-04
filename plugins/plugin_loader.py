@@ -22,6 +22,29 @@ _log = logging.getLogger(__name__)
 
 _MODULE_LOAD_LOCKS: dict[str, threading.RLock] = {}
 _MODULE_LOAD_LOCKS_GUARD = threading.Lock()
+# Cap for the no-import discovery sniff: enough for any real plugin module, small enough that a
+# pathological ``__init__.py`` cannot make startup read megabytes per directory.
+SNIFF_MAX_CHARS = 262_144
+
+
+def module_mentions_contract(plugin_dir: Path, *markers: str,
+                             logger: Optional[logging.Logger] = None) -> bool:
+    """True when any of *markers* appears anywhere in ``plugin_dir/__init__.py`` (no import).
+
+    The scan covers the whole module, not its first kilobytes: the registration entry point and the
+    base-class name sit at the **bottom** of a documented plugin, so an 8 KB window skipped
+    directories whose docstring ran past it — the configured ``context.engine`` / computer-use /
+    cron-provider choice then silently fell back to the built-in, with only a "not found" warning
+    to show for it. The memory family already pays for that lesson with an AST fallback
+    (``plugins/memory/__init__.py``); the shared sniff is the cheap half of the same fix.
+    """
+    init_file = plugin_dir / "__init__.py"
+    try:
+        source = init_file.read_text(errors="replace", encoding="utf-8-sig")[:SNIFF_MAX_CHARS]
+    except OSError as exc:  # one mode-000 / ACL-denied child must not abort discovery
+        (logger or _log).warning("Skipping unreadable plugin module %s: %s", init_file, exc)
+        return False
+    return any(marker in source for marker in markers)
 # Inside bounded_load_wait(), how long a second caller waits for another thread's in-flight load of
 # the same module. Past it the module is marked stalled (a hung import) and later bounded callers
 # refuse at once until it finishes. Other callers (agent builds) wait for the load to finish.

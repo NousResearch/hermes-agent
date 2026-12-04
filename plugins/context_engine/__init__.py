@@ -23,13 +23,10 @@ _BUILTIN_ENGINE_NAMES = frozenset({"compressor"})
 
 
 def _is_context_engine_dir(path: Path) -> bool:
-    """Cheap text heuristic: ``__init__.py`` mentions the context engine contract."""
-    init_file = path / "__init__.py"
-    try:
-        source = init_file.read_text(errors="replace", encoding="utf-8-sig")[:8192]
-    except OSError:
-        return False
-    return "register_context_engine" in source or "ContextEngine" in source
+    """Cheap text heuristic: ``__init__.py`` mentions the context engine contract, anywhere in the
+    module (a documented engine registers at the bottom, past any kilobyte-sized sniff window)."""
+    return _loader.module_mentions_contract(path, "register_context_engine", "ContextEngine",
+                                            logger=logger)
 
 
 def _iter_engine_dirs() -> list[tuple[str, Path]]:

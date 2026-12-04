@@ -1,6 +1,6 @@
 """In-memory reference ``SessionSearch`` repository (test fixture).
 
-It reads the rows the sessions and messages references store, plus rows planted through the fixture seam ``seed_session`` / ``seed_message`` (sessions in this module's own ``search`` table, messages through the transcript store), and runs the store's query routes over them: the sanitizer, the word route with its substring and OR-relaxed retries, the ``tool`` role substring route and the CJK routes, with the store's filters, order, paging, snippets and context windows. Word matching models the store's tokenizer (letters, digits and marks; case and Latin diacritics folded); substring matching models its trigram index (one-to-one case folding) and its LIKE scans (ASCII case folding, text read up to the first NUL). Relevance is not modelled: equal-rank rows keep id order.
+It reads the rows the sessions and messages references store, plus rows planted through the fixture seam ``seed_session`` / ``seed_message`` (sessions in this module's own ``search`` table, messages through the transcript store), and runs the store's query routes over them: the sanitizer, the word route with its substring and OR-relaxed retries, the ``tool`` role substring route and the CJK routes, with the store's filters, order, paging, snippets and context windows. Word matching models the store's tokenizer (letters, digits and marks; case and Latin diacritics folded); substring matching models its trigram index (one-to-one case folding) and its LIKE scans (ASCII case folding, text read up to the first NUL). Relevance is not modelled on the FTS routes (equal-rank rows keep id order); the LIKE scans rank by distinct words matched, then newest.
 
 Index administration: there is no derived index, so an admitted ``rebuild_search_index`` reports 0 indexes; ``search_index_rebuild_status`` reads a marker planted with ``seed_deferred_rebuild`` and the rebuild leaves it alone; ``retry_deferred_search_recovery`` is always False because nothing is ever deferred.
 """
@@ -49,6 +49,19 @@ def _count_cjk(text: str) -> int:
 
 def _non_operator_tokens(text: str) -> list[str]:
     return [token for token in text.split() if token.upper() not in _OPERATORS]
+
+
+def _rank_terms(text: str) -> list[str]:
+    """The distinct non-operator words not preceded by ``NOT`` (the CJK scan's rank terms)."""
+    terms, negate = [], False
+    for token in text.split():
+        if token.upper() in _OPERATORS:
+            negate = token.upper() == "NOT"
+            continue
+        if not negate and token not in terms:
+            terms.append(token)
+        negate = False
+    return terms
 
 
 def _quote_tokens(text: str) -> str:
@@ -635,11 +648,16 @@ def _tool_route(pool: list[_Row], text: str, sort: SearchSort, limit: int, offse
         return any(like_contains(column, term) for column in row.like_columns())
 
     matched = [row for row in pool if any(all(present(row, term) != negated for term, negated in group) for group in groups)]
-    return [(row, like_snippet(row.content, first)) for row in _page(_scanned(matched, sort), limit, offset)]
+    if sort is SearchSort.RELEVANCE:  # distinct positive terms matched first, then newest
+        positive = list(dict.fromkeys(term for group in groups for term, negated in group if not negated))
+        ordered = sorted(matched, key=lambda r: (sum(present(r, t) for t in positive), r.timestamp, r.id), reverse=True)
+    else:
+        ordered = _scanned(matched, sort)
+    return [(row, like_snippet(row.content, first)) for row in _page(ordered, limit, offset)]
 
 
 def _cjk_route(pool: list[_Row], text: str, unindexed: bool, sort: SearchSort, limit: int, offset: int) -> list[tuple[_Row, Optional[str]]]:
-    """CJK text: the substring index when every CJK word has three or more CJK characters, else any word by LIKE, newest first."""
+    """CJK text: the substring index when every CJK word has three or more CJK characters, else any word by LIKE: rows matching more of the words first, then newest."""
     raw = _strip_cjk_wildcards(text).strip('"').strip()
     tokens = _non_operator_tokens(raw)
     short = any(_count_cjk(token) < 3 for token in tokens if any(_is_cjk(char) for char in token))
@@ -649,8 +667,13 @@ def _cjk_route(pool: list[_Row], text: str, unindexed: bool, sort: SearchSort, l
         except QuerySyntaxError:
             pass
     terms = tokens or [raw]
-    matched = [row for row in pool if any(like_contains(column, term) for term in terms for column in row.like_columns())]
-    ordered = sorted(matched, key=lambda r: (r.timestamp, r.id), reverse=True)
+
+    def present(row: _Row, term: str) -> bool:
+        return any(like_contains(column, term) for column in row.like_columns())
+
+    ranked = _rank_terms(raw) or terms  # a NOT-ed word matches but never lifts a row
+    matched = [row for row in pool if any(present(row, term) for term in terms)]
+    ordered = sorted(matched, key=lambda r: (sum(present(r, t) for t in ranked), r.timestamp, r.id), reverse=True)
     return [(row, like_snippet(row.content, terms[0])) for row in _page(ordered, limit, offset)]
 
 

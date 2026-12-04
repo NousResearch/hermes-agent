@@ -1,0 +1,121 @@
+"""Whose gateway task the Windows move of ``hermes gateway migrate --backends`` may take.
+
+A profile's gateway Scheduled Task is named after the profile only (``Hermes_Gateway_<name>``), so two
+installations or custom roots can share it. The move accepts a registered task as this home's sign-in
+launcher and ends it on a rollback or restart, so it must first read whose home the task's launcher runs:
+another home's task, or one whose home cannot be read, is refused before anything changes and never ended.
+Task Scheduler answers through ``gateway_windows`` and is replaced with fixed data here; the launcher
+files are real files.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from hermes_cli import gateway_migrate_backends_apply as engine
+from hermes_cli import gateway_migrate_backends_windows as gw
+from hermes_cli import gateway_windows as w
+from tests.hermes_cli.test_gateway_migrate_backends_apply import _args, _files
+from tests.hermes_cli.test_gateway_migrate_backends_windows import WindowsHost
+
+
+def _task_xml(launcher) -> str:
+    return ('<?xml version="1.0" encoding="UTF-16"?>\r\n'
+            '<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\r\n'
+            '  <Actions Context="Author"><Exec><Command>wscript.exe</Command>'
+            f'<Arguments>//B //Nologo "{launcher}"</Arguments></Exec></Actions>\r\n</Task>\r\n')
+
+
+@pytest.fixture
+def moved_home(tmp_path, monkeypatch):
+    """A home the move runs on (``HERMES_HOME``), its waits shortened."""
+    h = tmp_path / "hermes-home"
+    h.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(h))
+    for name in ("VERIFY_SECONDS", "ROLLBACK_VERIFY_SECONDS", "RESTART_HANDOFF_SECONDS"):
+        monkeypatch.setattr(engine, name, 0.0)
+    (h / "config.yaml").write_text("model:\n  default: fake-model\n", encoding="utf-8")
+    (h / ".env").write_text("OPENAI_API_KEY=t2-fake\n", encoding="utf-8")
+    os.chmod(h / ".env", 0o600)
+    return h
+
+
+@pytest.fixture
+def task(tmp_path, monkeypatch):
+    """A registered ``Hermes_Gateway`` task whose ``.vbs`` launcher runs ``task["home"]``."""
+    state = {"registered": True, "home": None, "xml": True}
+    launcher = tmp_path / "gateway-service" / "Hermes_Gateway.vbs"
+    launcher.parent.mkdir()
+
+    def query(name):
+        if not state["xml"]:
+            return None
+        if state["home"] is not None:
+            launcher.write_text(f'env.Item("HERMES_HOME") = "{state["home"]}"\r\n', encoding="utf-8")
+        return _task_xml(launcher)
+
+    monkeypatch.setattr(w, "is_task_registered", lambda: state["registered"])
+    monkeypatch.setattr(w, "get_task_name", lambda: "Hermes_Gateway")
+    monkeypatch.setattr(w, "_query_scheduled_task_xml", query)
+    return state
+
+
+def test_this_homes_own_task_is_taken(tmp_path, task):
+    task["home"] = tmp_path / "mine"
+    assert gw.foreign_task(tmp_path / "mine") is None
+
+
+def test_no_task_is_nobody_elses(tmp_path, task):
+    task["registered"] = False
+    assert gw.foreign_task(tmp_path / "mine") is None
+
+
+def test_another_homes_task_is_named_with_its_home(tmp_path, task):
+    task["home"] = tmp_path / "other"
+    why = gw.foreign_task(tmp_path / "mine")
+    assert why is not None and str(tmp_path / "other") in why
+
+
+@pytest.mark.parametrize("unreadable", ["no xml", "no launcher file", "no home in the launcher"])
+def test_a_task_whose_home_cannot_be_read_is_not_taken(tmp_path, task, unreadable):
+    if unreadable == "no xml":
+        task["xml"] = False
+    elif unreadable == "no home in the launcher":
+        (tmp_path / "gateway-service" / "Hermes_Gateway.vbs").write_text("WScript.Quit 0\r\n", encoding="utf-8")
+    assert gw.foreign_task(tmp_path / "mine") is not None
+
+
+def test_the_gateway_state_carries_whose_task_it_is(tmp_path, task, monkeypatch):
+    import gateway.status
+    monkeypatch.setattr(gateway.status, "live_gateway_pid_for_home", lambda home: None)
+    monkeypatch.setattr(gw, "task_state", lambda name: "enabled")
+    monkeypatch.setattr(gw, "_launcher_paths", list)
+    task["home"] = tmp_path / "other"
+    assert str(tmp_path / "other") in gw.gateway_state(tmp_path / "mine")["foreign"]
+    task["home"] = tmp_path / "mine"
+    assert gw.gateway_state(tmp_path / "mine")["foreign"] is None
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_move_beside_another_homes_task_is_refused_and_changes_nothing(moved_home, capsys, dry_run):
+    home = moved_home
+    host = WindowsHost(home)
+    host.task_writable = True  # a backend the move could drive: the gateway check is what refuses
+    host.gw.update(installed=True, enabled=True, task=True, unit="Hermes_Gateway",
+                   foreign=r"runs HERMES_HOME=C:\other\home")
+    before = _files(home)
+    code = engine.cmd_apply(host, _args(dry_run=dry_run))
+    out = " ".join(capsys.readouterr().out.split())
+    assert code == engine.EXIT_BLOCKED and _files(home) == before and host.calls == []
+    assert r"Hermes_Gateway runs HERMES_HOME=C:\other\home" in out
+
+
+@pytest.mark.parametrize("verb", ["stop", "restart"])
+def test_another_homes_task_is_never_ended(tmp_path, task, monkeypatch, verb):
+    task["home"] = tmp_path / "other"
+    monkeypatch.setattr(w, "_hermes_home", lambda: tmp_path / "mine")
+    monkeypatch.setattr(w, "stop", lambda: pytest.fail("another home's task was ended"))
+    with pytest.raises(RuntimeError, match="another Hermes home"):
+        gw.gateway_verb(verb)

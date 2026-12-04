@@ -657,6 +657,7 @@ def test_the_gateway_is_started_without_touching_a_registered_gateway_task(monke
     monkeypatch.setattr(w, "stop", lambda: calls.append("stop") or pids.clear())
     monkeypatch.setattr(w, "_wait_for_gateway_absent", lambda timeout_s=0: not pids)
     monkeypatch.setattr(w, "_mark_planned_restart", lambda: calls.append("marker"))
+    monkeypatch.setattr(gw, "foreign_task", lambda home: None)  # this home's task (test_..._task_owner.py)
 
     gw.gateway_verb("start")
     gw.gateway_verb("start")  # already running: nothing
@@ -921,6 +922,7 @@ def test_a_disabled_gateway_task_is_not_autostart_and_blocks_the_plan(home, caps
     monkeypatch.setattr(w, "is_task_registered", lambda: True)
     monkeypatch.setattr(w, "get_task_name", lambda: "Hermes_Gateway")
     monkeypatch.setattr(gw, "task_state", lambda name: "disabled")
+    monkeypatch.setattr(gw, "foreign_task", lambda home: None)
     monkeypatch.setattr(gw, "_launcher_paths", list)
     state = gw.gateway_state(home)
     assert state["installed"] and not state["enabled"]

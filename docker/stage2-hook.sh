@@ -20,6 +20,28 @@ set -eu
 HERMES_HOME="${HERMES_HOME:-/opt/data}"
 INSTALL_DIR="/opt/hermes"
 
+# --- Resolve commands only from root-owned directories ---
+# The image PATH puts /opt/data/.local/bin (the hermes user's own bin, which an
+# agent can write) ahead of /usr/bin. This hook runs as root, so a `readlink` or
+# `chown` saved there by an earlier session would run as root. Drop entries under
+# the hermes home or $HERMES_HOME (and relative ones) for this hook and its
+# children. Shell builtins only: no external command runs before PATH is clean.
+_hook_path=""
+_old_ifs=$IFS
+IFS=:
+set -f
+for _p in $PATH; do
+    case "$_p" in
+        /opt/data|/opt/data/*|"$HERMES_HOME"|"$HERMES_HOME"/*|""|[!/]*) continue ;;
+    esac
+    _hook_path="${_hook_path:+$_hook_path:}$_p"
+done
+set +f
+IFS=$_old_ifs
+PATH=${_hook_path:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
+export PATH
+unset _hook_path _old_ifs _p
+
 # Drop to hermes via s6-setuidgid, but skip it when already non-root.
 as_hermes() { [ "$(id -u)" = 0 ] || { "$@"; return; }; s6-setuidgid hermes "$@"; }
 
@@ -252,7 +274,22 @@ persist_data_dir() {
             return 0
         fi
         persist_fix_owner "$_pd_target"
-        as_hermes cp -a --update=none -- "$PERSIST_DATA_LINK"/. "$_pd_target"/ 2>/dev/null || \
+        # Entry by entry, not `cp --update=none`: that skips existing files but
+        # still re-applies the image's modes and times to existing directories.
+        # find lists a directory before its contents, so a missing directory is
+        # copied whole and its entries are then skipped as present.
+        # shellcheck disable=SC2016  # expanded by the inner shell
+        as_hermes sh -c '
+            cd "$1" || exit 1
+            find . -mindepth 1 -print | {
+                rc=0
+                while IFS= read -r rel; do
+                    if [ -e "$2/$rel" ] || [ -L "$2/$rel" ]; then continue; fi
+                    cp -a -- "$rel" "$2/$rel" || rc=1
+                done
+                exit "$rc"
+            }
+        ' persist-merge "$PERSIST_DATA_LINK" "$_pd_target" 2>/dev/null || \
             echo "[stage2] Warning: could not add every image default to $_pd_target; using it as saved" >&2
     else
         if ! mkdir -- "$_pd_target" 2>/dev/null || \

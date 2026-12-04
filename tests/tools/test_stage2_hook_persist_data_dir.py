@@ -98,6 +98,26 @@ def test_saved_home_wins_and_only_missing_files_are_added(
     assert (target / ".profile").read_text(encoding="utf-8") == "image profile\n"
 
 
+def test_merge_keeps_existing_directory_modes_and_adds_nested_entries(
+    block: str, image_home: Path, base: Path,
+) -> None:
+    (image_home / ".config" / "app").mkdir(parents=True)
+    (image_home / ".config" / "app" / "defaults").write_text("image\n", encoding="utf-8")
+    (image_home / ".config" / "new").mkdir()
+    image_home.chmod(0o700)
+    (image_home / ".config").chmod(0o700)
+    target = base / "workspace" / "opt" / "data"
+    (target / ".config" / "app").mkdir(parents=True)
+    target.chmod(0o750)
+    (target / ".config").chmod(0o755)
+    proc = _run(block, image_home, str(target))
+    assert proc.returncode == 0, proc.stderr
+    assert target.stat().st_mode & 0o777 == 0o750
+    assert (target / ".config").stat().st_mode & 0o777 == 0o755
+    assert (target / ".config" / "app" / "defaults").read_text(encoding="utf-8") == "image\n"
+    assert (target / ".config" / "new").is_dir()
+
+
 def test_second_boot_of_same_machine_is_idempotent(block: str, image_home: Path, base: Path) -> None:
     target = base / "workspace" / "opt" / "data"
     assert _run(block, image_home, str(target)).returncode == 0
@@ -163,3 +183,20 @@ def test_failed_move_leaves_the_home(block: str, image_home: Path, base: Path) -
     target = base / "workspace" / "opt" / "data"
     proc = _run(block, image_home, str(target), stubs="mv() { return 1; }")
     _assert_refused(proc, image_home, "could not move")
+
+
+def test_hook_path_drops_the_writable_home(tmp_path: Path) -> None:
+    """Root runs the hook: a command saved in ~/.local/bin must not shadow the system one."""
+    text = STAGE2_HOOK.read_text(encoding="utf-8")
+    start = text.index("# --- Resolve commands only from root-owned directories ---")
+    snippet = text[start : text.index("# Drop to hermes via", start)]
+    script = (
+        "set -eu\n"
+        "HERMES_HOME=/srv/hermes\n"
+        "PATH='/opt/hermes/bin:/opt/data/.local/bin:/srv/hermes/bin:/opt/data::rel/bin:/usr/bin:/bin'\n"
+        + snippet
+        + 'printf "%s" "$PATH"\n'
+    )
+    proc = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "/opt/hermes/bin:/usr/bin:/bin"

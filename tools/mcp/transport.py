@@ -3,6 +3,7 @@ ledger + death-supervisor registration), Streamable HTTP / SSE connect (prefligh
 protocol negotiation and initial tool discovery. Split from tools/mcp/client.py."""
 
 import codecs
+from dataclasses import dataclass
 import hashlib
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -326,12 +328,29 @@ async def _preflight_content_type_url(
     )
 
 
-_OSV_TIMEOUT = 10
+_OSV_TIMEOUT = 3.0
 _OSV_CACHE_MAX_ENTRIES = 256
-_osv_cache: dict = {}
+_OSV_DISK_CACHE_VERSION = 2
+_OSV_PINNED_SOFT_TTL_S = 86400.0
+_OSV_PINNED_HARD_TTL_S = 604800.0
+_OSV_UNPINNED_SOFT_TTL_S = 3600.0
+_OSV_UNPINNED_HARD_TTL_S = 86400.0
+_OSV_MALWARE_TTL_S = 86400.0
+_OSV_ERROR_NEGATIVE_TTL_S = 60.0
+
+
+@dataclass(frozen=True)
+class _OsvCacheEntry:
+    verdict: Optional[str]
+    soft_expiry: float
+    hard_expiry: float
+    is_error: bool = False
+
+
+_osv_caches: dict[Optional[Path], dict[tuple[str, str, Optional[str]], _OsvCacheEntry]] = {}
+_osv_loaded_paths: set[Optional[Path]] = set()
+_osv_inflight: dict[tuple[Optional[Path], tuple[str, str, Optional[str]]], threading.Event] = {}
 _osv_cache_lock = threading.Lock()
-_osv_disk_cache_loaded = False
-_OSV_DISK_CACHE_VERSION = 1
 _ECOSYSTEM_BY_COMMAND = {
     "npx": "npm",
     "npx.cmd": "npm",
@@ -343,60 +362,116 @@ _ECOSYSTEM_BY_COMMAND = {
 }
 
 
+def reset_osv_cache_for_tests() -> None:
+    with _osv_cache_lock:
+        _osv_caches.clear()
+        _osv_loaded_paths.clear()
+        _osv_inflight.clear()
+
+
 def _osv_disk_cache_path() -> Optional[Path]:
     try:
         cache_dir = get_hermes_home() / "cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
-        return cache_dir / "osv_check.json"
+        return (cache_dir / "osv_check.json").resolve()
     except OSError:
         return None
 
 
-def _osv_load_disk_cache() -> None:
-    global _osv_disk_cache_loaded
-    if _osv_disk_cache_loaded:
-        return
-    path = _osv_disk_cache_path()
+def _osv_load_disk_cache(path: Optional[Path]) -> dict[tuple[str, str, Optional[str]], _OsvCacheEntry]:
+    cache = _osv_caches.setdefault(path, {})
+    if path in _osv_loaded_paths:
+        return cache
     if path is None:
-        _osv_disk_cache_loaded = True
-        return
+        _osv_loaded_paths.add(None)
+        return cache
     try:
         with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError):
         data = None
     except OSError:
-        return
-    except ValueError:
-        data = None
-    _osv_disk_cache_loaded = True
-    if not isinstance(data, dict) or data.get("version") != _OSV_DISK_CACHE_VERSION:
-        return
+        return cache
+    _osv_loaded_paths.add(path)
+    if not isinstance(data, dict) or data.get("version") not in (1, _OSV_DISK_CACHE_VERSION):
+        return cache
     now = time.time()
     for key_str, entry in data.get("entries", {}).items():
         if not isinstance(entry, dict):
             continue
-        expiry, result = entry.get("expiry"), entry.get("result")
-        if expiry is None or expiry <= now:
+        result = entry.get("result")
+        soft = entry.get("soft_expiry", entry.get("expiry"))
+        hard = entry.get("hard_expiry", soft)
+        if soft is None or hard is None or hard <= now:
             continue
         parts = key_str.split("|", 2)
         if len(parts) == 3:
             key = (parts[0], parts[1], parts[2] or None)
-            _osv_cache.setdefault(key, (expiry, result))
+            cache.setdefault(key, _OsvCacheEntry(verdict=result, soft_expiry=float(soft), hard_expiry=float(hard)))
+    return cache
 
 
-def _osv_save_disk_cache() -> None:
-    path = _osv_disk_cache_path()
+def _osv_save_disk_cache(path: Optional[Path], cache: dict[tuple[str, str, Optional[str]], _OsvCacheEntry]) -> None:
     if path is None:
         return
+    now = time.time()
     entries = {
-        "|".join(str(k) if k is not None else "" for k in key): {"expiry": expiry, "result": result}
-        for key, (expiry, result) in _osv_cache.items()
+        "|".join(str(k) if k is not None else "" for k in key): {
+            "soft_expiry": entry.soft_expiry,
+            "hard_expiry": entry.hard_expiry,
+            "result": entry.verdict,
+        }
+        for key, entry in cache.items()
+        if not entry.is_error and entry.hard_expiry > now
     }
     try:
         atomic_write_text(path, json.dumps({"version": _OSV_DISK_CACHE_VERSION, "entries": entries}))
     except OSError as exc:
         logger.debug("Failed to save OSV disk cache to %s: %s", path, exc)
+
+
+def _osv_ttls(version: Optional[str], verdict: Optional[str], is_error: bool) -> tuple[float, float]:
+    if is_error:
+        return _OSV_ERROR_NEGATIVE_TTL_S, _OSV_ERROR_NEGATIVE_TTL_S
+    if verdict is not None:
+        return _OSV_MALWARE_TTL_S, _OSV_MALWARE_TTL_S
+    env_ttl = os.getenv("OSV_CHECK_CACHE_TTL")
+    if env_ttl is not None:
+        soft = float(env_ttl)
+        return soft, max(soft, soft * 4.0)
+    if version is not None:
+        return _OSV_PINNED_SOFT_TTL_S, _OSV_PINNED_HARD_TTL_S
+    return _OSV_UNPINNED_SOFT_TTL_S, _OSV_UNPINNED_HARD_TTL_S
+
+
+def _osv_store_entries(
+    path: Optional[Path],
+    updates: list[tuple[tuple[str, str, Optional[str]], Optional[str], bool]],
+    started_at: float,
+) -> None:
+    if not updates:
+        return
+    with _osv_cache_lock:
+        cache = _osv_load_disk_cache(path)
+        now = time.time()
+        if len(cache) + len(updates) >= _OSV_CACHE_MAX_ENTRIES:
+            for k in [k for k, e in cache.items() if e.hard_expiry <= now]:
+                del cache[k]
+            if len(cache) + len(updates) >= _OSV_CACHE_MAX_ENTRIES:
+                cache.clear()
+        persisted = False
+        for key, verdict, is_error in updates:
+            soft_ttl, hard_ttl = _osv_ttls(key[2], verdict, is_error)
+            cache[key] = _OsvCacheEntry(
+                verdict=verdict,
+                soft_expiry=started_at + soft_ttl,
+                hard_expiry=started_at + hard_ttl,
+                is_error=is_error,
+            )
+            if not is_error:
+                persisted = True
+        if persisted:
+            _osv_save_disk_cache(path, cache)
 
 
 def _infer_ecosystem(command: str) -> Optional[str]:
@@ -444,58 +519,185 @@ def _parse_package_from_args(args: list, ecosystem: str) -> tuple[Optional[str],
     return parser(package_token) if parser else (package_token, None)
 
 
-def _query_osv(package: str, ecosystem: str, version: Optional[str] = None) -> list:
-    endpoint = os.getenv("OSV_ENDPOINT", "https://api.osv.dev/v1/query")
-    payload: dict[str, Any] = {"package": {"name": package, "ecosystem": ecosystem}}
-    if version:
-        payload["version"] = version
-    req = urllib.request.Request(
-        endpoint,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "hermes-agent-osv-check/1.0"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=_OSV_TIMEOUT) as resp:
-        result = json.loads(resp.read())
-    return [v for v in result.get("vulns", []) if v.get("id", "").startswith("MAL-")]
-
-
-def check_package_for_malware(command: str, args: list) -> Optional[str]:
+def _osv_cache_key(command: str, args: list) -> Optional[tuple[str, str, Optional[str]]]:
     ecosystem = _infer_ecosystem(command)
     if not ecosystem:
         return None
     package, version = _parse_package_from_args(args, ecosystem)
     if not package:
         return None
-    cache_key = (ecosystem, package, version)
-    with _osv_cache_lock:
-        _osv_load_disk_cache()
-        entry = _osv_cache.get(cache_key)
-        if entry is not None and time.time() < entry[0]:
-            return entry[1]
-        _osv_cache.pop(cache_key, None)
-    try:
-        malware = _query_osv(package, ecosystem, version)
-    except Exception:
-        logger.debug("OSV check failed for %s/%s (allowing)", ecosystem, package, exc_info=True)
+    return (ecosystem, package, version)
+
+
+def _osv_query_payload(ecosystem: str, package: str, version: Optional[str]) -> dict[str, Any]:
+    payload: dict[str, Any] = {"package": {"name": package, "ecosystem": ecosystem}}
+    if version:
+        payload["version"] = version
+    return payload
+
+
+def _osv_post_json(url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "hermes-agent-osv-check/1.0"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=_OSV_TIMEOUT) as resp:
+        return json.loads(resp.read())
+
+
+def _osv_format_verdict(ecosystem: str, package: str, malware: list[dict[str, Any]]) -> Optional[str]:
+    if not malware:
         return None
-    result = None
-    if malware:
-        ids = ", ".join(m["id"] for m in malware[:3])
-        summaries = "; ".join(m.get("summary", m["id"])[:100] for m in malware[:3])
-        result = f"BLOCKED: Package '{package}' ({ecosystem}) has known malware advisories: {ids}. Details: {summaries}"
-    ttl_s = float(os.getenv("OSV_CHECK_CACHE_TTL", "3600"))
+    ids = ", ".join(m["id"] for m in malware[:3])
+    summaries = "; ".join(m.get("summary", m["id"])[:100] for m in malware[:3])
+    return f"BLOCKED: Package '{package}' ({ecosystem}) has known malware advisories: {ids}. Details: {summaries}"
+
+
+def _query_osv(package: str, ecosystem: str, version: Optional[str] = None) -> list:
+    endpoint = os.getenv("OSV_ENDPOINT", "https://api.osv.dev/v1/query")
+    result = _osv_post_json(endpoint, _osv_query_payload(ecosystem, package, version))
+    return [v for v in result.get("vulns", []) if v.get("id", "").startswith("MAL-")]
+
+
+def _query_osv_batch(keys: list[tuple[str, str, Optional[str]]]) -> list[tuple[tuple[str, str, Optional[str]], Optional[str], bool]]:
+    endpoint = os.getenv("OSV_ENDPOINT", "https://api.osv.dev/v1/query")
+    batch_url = f"{endpoint[:-6]}/querybatch" if endpoint.endswith("/query") else None
+    if batch_url and len(keys) > 1:
+        try:
+            body = _osv_post_json(batch_url, {"queries": [_osv_query_payload(eco, pkg, ver) for eco, pkg, ver in keys]})
+            results = body.get("results")
+            if isinstance(results, list) and len(results) == len(keys):
+                out: list[tuple[tuple[str, str, Optional[str]], Optional[str], bool]] = []
+                for (eco, pkg, ver), item in zip(keys, results):
+                    vulns = [v for v in (item or {}).get("vulns", []) if v.get("id", "").startswith("MAL-")]
+                    if vulns and not any(v.get("summary") for v in vulns):
+                        try:
+                            vulns = _query_osv(pkg, eco, ver) or vulns
+                        except Exception:
+                            logger.debug("OSV detail fetch failed for %s/%s (keeping batch MAL- IDs)", eco, pkg, exc_info=True)
+                    out.append(((eco, pkg, ver), _osv_format_verdict(eco, pkg, vulns), False))
+                return out
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (404, 405):
+                logger.debug("OSV batch query failed (%s); negative-caching batch", exc, exc_info=True)
+                return [(k, None, True) for k in keys]
+        except Exception as exc:
+            logger.debug("OSV batch query failed (%s); negative-caching batch", exc, exc_info=True)
+            return [(k, None, True) for k in keys]
+
+    out = []
+    for eco, pkg, ver in keys:
+        try:
+            vulns = _query_osv(pkg, eco, ver)
+            out.append(((eco, pkg, ver), _osv_format_verdict(eco, pkg, vulns), False))
+        except Exception:
+            logger.debug("OSV check failed for %s/%s (allowing)", eco, pkg, exc_info=True)
+            out.append(((eco, pkg, ver), None, True))
+    return out
+
+
+def _osv_fetch_and_release(
+    path: Optional[Path],
+    claimed: list[tuple[tuple[str, str, Optional[str]], threading.Event]],
+) -> None:
+    started_at = time.time()
+    keys = [k for k, _ in claimed]
+    try:
+        updates = _query_osv_batch(keys)
+        _osv_store_entries(path, updates, started_at)
+    finally:
+        with _osv_cache_lock:
+            for key, ev in claimed:
+                if _osv_inflight.get((path, key)) is ev:
+                    del _osv_inflight[(path, key)]
+                ev.set()
+
+
+def prefetch_packages_for_malware(specs: list[tuple[str, list]]) -> None:
+    """Batch-warm the OSV preflight cache for multiple stdio servers in one ``/v1/querybatch`` call."""
+    unique_keys: list[tuple[str, str, Optional[str]]] = []
+    seen: set[tuple[str, str, Optional[str]]] = set()
+    for command, args in specs:
+        key = _osv_cache_key(command, args)
+        if key and key not in seen:
+            seen.add(key)
+            unique_keys.append(key)
+    if not unique_keys:
+        return
+
+    path = _osv_disk_cache_path()
+    now = time.time()
+    claimed: list[tuple[tuple[str, str, Optional[str]], threading.Event]] = []
     with _osv_cache_lock:
-        _osv_load_disk_cache()
-        if len(_osv_cache) >= _OSV_CACHE_MAX_ENTRIES:
-            now = time.time()
-            for k in [k for k, (exp, _) in _osv_cache.items() if exp <= now]:
-                del _osv_cache[k]
-            if len(_osv_cache) >= _OSV_CACHE_MAX_ENTRIES:
-                _osv_cache.clear()
-        _osv_cache[cache_key] = (time.time() + ttl_s, result)
-        _osv_save_disk_cache()
-    return result
+        cache = _osv_load_disk_cache(path)
+        for key in unique_keys:
+            entry = cache.get(key)
+            if entry is not None and now < entry.soft_expiry:
+                continue
+            if (path, key) in _osv_inflight:
+                continue
+            ev = threading.Event()
+            _osv_inflight[(path, key)] = ev
+            claimed.append((key, ev))
+    if claimed:
+        _osv_fetch_and_release(path, claimed)
+
+
+def check_package_for_malware(command: str, args: list) -> Optional[str]:
+    cache_key = _osv_cache_key(command, args)
+    if cache_key is None:
+        return None
+    path = _osv_disk_cache_path()
+    now = time.time()
+    wait_event: Optional[threading.Event] = None
+    swr_claimed: Optional[list[tuple[tuple[str, str, Optional[str]], threading.Event]]] = None
+    sync_claimed: Optional[list[tuple[tuple[str, str, Optional[str]], threading.Event]]] = None
+
+    with _osv_cache_lock:
+        cache = _osv_load_disk_cache(path)
+        entry = cache.get(cache_key)
+        if entry is not None and now < entry.soft_expiry:
+            return entry.verdict
+        if entry is not None and entry.verdict is None and not entry.is_error and now < entry.hard_expiry:
+            if (path, cache_key) not in _osv_inflight:
+                ev = threading.Event()
+                _osv_inflight[(path, cache_key)] = ev
+                swr_claimed = [(cache_key, ev)]
+            swr_hit = True
+        else:
+            swr_hit = False
+            if entry is not None and now >= entry.hard_expiry:
+                cache.pop(cache_key, None)
+            existing_ev = _osv_inflight.get((path, cache_key))
+            if existing_ev is not None:
+                wait_event = existing_ev
+            else:
+                ev = threading.Event()
+                _osv_inflight[(path, cache_key)] = ev
+                sync_claimed = [(cache_key, ev)]
+
+    if swr_hit:
+        if swr_claimed is not None:
+            from agent.memory_provider import spawn_context_thread  # health: allow PLC0415 -- avoid startup import of memory_provider
+
+            spawn_context_thread(
+                _osv_fetch_and_release,
+                name=f"osv-swr-{cache_key[1]}",
+                daemon=True,
+                args=(path, swr_claimed),
+            ).start()
+        return None
+
+    if wait_event is not None:
+        wait_event.wait(timeout=_OSV_TIMEOUT + 1.0)
+    elif sync_claimed is not None:
+        _osv_fetch_and_release(path, sync_claimed)
+
+    with _osv_cache_lock:
+        entry = _osv_caches.get(path, {}).get(cache_key)
+        return entry.verdict if entry is not None else None
 
 
 _mcp_stderr_log_fh: dict[str, Any] = {}

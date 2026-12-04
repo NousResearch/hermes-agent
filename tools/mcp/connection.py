@@ -1305,7 +1305,7 @@ class MCPServerTask:
                     _store.connect_errors.pop(key, None)
 
 
-_OSV_MALWARE_CHECK_TIMEOUT_S = 12.0
+_OSV_MALWARE_CHECK_TIMEOUT_S = 5.0
 
 
 async def _preflight_stdio_command(server_name: str, command: str, args: list) -> tuple[str, list]:

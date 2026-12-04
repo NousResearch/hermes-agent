@@ -6,7 +6,7 @@ export const deCatalog = {
     review: (action: string) => `${action} prüfen`,
     confirm: (action: string) => `${action} bestätigen`,
     actions: { install: 'Installation', update: 'Aktualisierung', uninstall: 'Deinstallation' },
-    managed: 'Von dieser Quelle verwaltet. Änderungen hier prüfen, statt lokale Dateien zu bearbeiten oder zu löschen.',
+    managed: 'Aus dieser Quelle installiert. Lokale Bearbeitung ist erlaubt. Bei lokalen Änderungen fragen Update und Entfernen zuerst nach.',
     loading: 'Quelle wird geladen…',
     empty: 'Diese Quelle enthält keine passenden Skills.',
     signIn: 'Melden Sie sich über das bereitstellende Plugin an, um diese Quelle zu durchsuchen.',

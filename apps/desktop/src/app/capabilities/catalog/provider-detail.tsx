@@ -45,7 +45,7 @@ export function ProviderDetail({ entry, profile }: { entry: CatalogEntry; profil
 
   return <section className="space-y-3">
     <p>{c.status[entry.management?.managed_state ?? entry.provider!.managed_state]}</p>
-    {entry.management && <p>{c.managed}</p>}
+    {entry.management?.managed_state === 'installed' && <p>{c.managed}</p>}
     {query.isPending && <p role="status">{t.skills.loading}</p>}
     {query.error && <><p role="alert">{query.error.message}</p><Button onClick={() => void query.refetch()} size="sm" variant="secondary">{t.catalog.retry}</Button></>}
     {query.data && <><h4>{c.preview}</h4><pre className="whitespace-pre-wrap break-words text-xs text-(--ui-text-secondary)">{query.data.skill_md}</pre></>}

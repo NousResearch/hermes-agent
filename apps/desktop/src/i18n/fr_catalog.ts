@@ -6,7 +6,7 @@ export const frCatalog = {
     review: (action: string) => `Vérifier ${action}`,
     confirm: (action: string) => `Confirmer ${action}`,
     actions: { install: 'l’installation', update: 'la mise à jour', uninstall: 'la désinstallation' },
-    managed: 'Géré par cette source. Vérifiez les modifications ici plutôt que de modifier ou supprimer des fichiers locaux.',
+    managed: 'Installé depuis cette source. Vous pouvez le modifier localement. Si vous avez des modifications locales, une mise à jour ou une suppression demande d’abord confirmation.',
     loading: 'Chargement de la source…',
     empty: 'Cette source ne contient aucune compétence correspondante.',
     signIn: 'Connectez-vous via le plugin fournisseur pour parcourir cette source.',

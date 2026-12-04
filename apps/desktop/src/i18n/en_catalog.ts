@@ -87,7 +87,7 @@ export const enCatalog: CatalogTranslations = {
     review: (action: string) => `Review ${action}`,
     confirm: (action: string) => `Confirm ${action}`,
     actions: { install: 'install', update: 'update', uninstall: 'uninstall' },
-    managed: 'Managed by this source. Review changes here instead of editing or deleting local files.',
+    managed: 'Installed from this source. You can edit it locally. If you have local edits, an update or removal asks first.',
     loading: 'Loading source…',
     empty: 'This source has no matching skills.',
     signIn: 'Sign in through the providing plugin to browse this source.',

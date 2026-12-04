@@ -67,7 +67,7 @@ export const zhCatalog = {
     review: (action: string) => `审查${action}`,
     confirm: (action: string) => `确认${action}`,
     actions: { install: '安装', update: '更新', uninstall: '卸载' },
-    managed: '由此来源管理。请在此审查更改，而不是编辑或删除本地文件。',
+    managed: '从此来源安装。可以在本地编辑。如有本地更改，更新或删除前会先确认。',
     loading: '正在加载来源…',
     empty: '此来源没有匹配的技能。',
     signIn: '请通过提供此来源的插件登录后再浏览。',

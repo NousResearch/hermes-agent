@@ -6,7 +6,7 @@ export const esCatalog = {
     review: (action: string) => `Revisar ${action}`,
     confirm: (action: string) => `Confirmar ${action}`,
     actions: { install: 'la instalación', update: 'la actualización', uninstall: 'la desinstalación' },
-    managed: 'Gestionado por esta fuente. Revisa los cambios aquí en lugar de editar o eliminar archivos locales.',
+    managed: 'Instalado desde esta fuente. Puedes editarlo localmente. Si tienes cambios locales, actualizar o eliminar pide confirmación primero.',
     loading: 'Cargando la fuente…',
     empty: 'Esta fuente no tiene skills que coincidan.',
     signIn: 'Inicia sesión a través del plugin proveedor para explorar esta fuente.',

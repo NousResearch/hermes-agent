@@ -335,6 +335,7 @@ it.each(['installed', 'removed', 'unmanaged_local', 'pending', 'unavailable'] as
   const dialog = screen.getByRole('dialog')
   await within(dialog).findByText(managedState === 'installed' ? 'Installed' : { removed: 'Removed outside this source', unmanaged_local: 'Unmanaged local copy', pending: 'Operation pending', unavailable: 'Source unavailable' }[managedState])
   expect(within(dialog).queryByText('Local delete Example skill')).toBeNull()
+  expect(within(dialog).queryByText(/^Installed from this source\./) !== null).toBe(managedState === 'installed')
   expect(rows.length).toBeGreaterThan(0)
 })
 

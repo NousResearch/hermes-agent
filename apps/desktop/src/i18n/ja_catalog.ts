@@ -69,7 +69,7 @@ export const jaCatalog = {
     review: (action: string) => `${action}を確認`,
     confirm: (action: string) => `${action}を確定`,
     actions: { install: 'インストール', update: '更新', uninstall: 'アンインストール' },
-    managed: 'このソースが管理しています。ローカルファイルを編集・削除する代わりに、ここで変更を確認してください。',
+    managed: 'このソースからインストールされています。ローカルで編集できます。ローカルで変更がある場合、更新や削除の前に確認します。',
     loading: 'ソースを読み込み中…',
     empty: 'このソースに一致するスキルはありません。',
     signIn: 'このソースを閲覧するには、提供元プラグインでサインインしてください。',

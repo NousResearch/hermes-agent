@@ -90,7 +90,7 @@ export const zhHantOverrides = {
       review: (action: string) => `審查${action}`,
       confirm: (action: string) => `確認${action}`,
       actions: { install: '安裝', update: '更新', uninstall: '解除安裝' },
-      managed: '由此來源管理。請在此審查變更，而不要編輯或刪除本機檔案。',
+      managed: '從此來源安裝。可以在本機編輯。如有本機變更，更新或移除前會先確認。',
       loading: '正在載入來源…',
       empty: '此來源沒有符合的技能。',
       signIn: '請透過提供此來源的外掛程式登入後再瀏覽。',

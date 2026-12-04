@@ -128,6 +128,32 @@ def test_resume_reuses_the_surviving_branch(tmp_path, monkeypatch):
                           check=True).stdout.strip() == tip
 
 
+def test_resume_does_not_recreate_a_tree_on_a_full_disk(tmp_path, monkeypatch, capsys):
+    """Recreating writes a whole checkout: the same space gate as ``-w``. Without a terminal it is
+    refused with the commands past it."""
+    import shutil
+    from collections import namedtuple
+
+    from hermes_cli.worktree_ops import _setup_worktree
+    from hermes_constants import get_hermes_home
+
+    repo = _repo(tmp_path)
+    monkeypatch.chdir(repo)
+    tree = Path(_setup_worktree(str(repo), sync_base=False, retain_db=get_hermes_home() / 'state.db')['path'])
+    with open_persistence(profile_scope()) as store:
+        seed_session(store, 'tui-wt', 'tui', cwd=str(tree))
+        seed_messages(store, 'tui-wt', {'role': 'user', 'content': 'hello'})
+    subprocess.run(['git', '-C', str(repo), 'worktree', 'remove', '--force', '--force', str(tree)], check=True)
+    (get_hermes_home() / 'config.yaml').write_text('worktree_min_free_gb: 2\n', encoding='utf-8')
+    monkeypatch.setattr(shutil, 'disk_usage', lambda _p: namedtuple('U', 'total used free')(10 ** 12, 0, 1024))
+    monkeypatch.chdir(tmp_path)
+
+    _resume('tui-wt')
+    assert not tree.exists()
+    err = capsys.readouterr().err
+    assert 'worktree prune --emergency' in err and f'worktree add {tree}' in err
+
+
 def test_resume_never_creates_a_missing_dir_the_launcher_did_not_make(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     foreign = repo / '.worktrees' / 'hermes-deadbeef'  # looks like ours; no launcher record

@@ -92,7 +92,9 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     """Recreate the launcher-made tree a resumed session's missing *cwd* names -> its path, or None.
 
     Reuses the branch when it survived (its commits come back), else makes it again from the repo's
-    current HEAD. The tree is locked for the session so the stale-tree prune keeps it. Never raises.
+    current HEAD. Like a ``-w`` launch it first checks the disk has room (``resolve_shortfall``:
+    asks on a terminal, else prints the refusal and the commands past it). The tree is locked for
+    the session so the stale-tree prune keeps it. Never raises.
     """
     if not cwd or os.path.isdir(cwd):
         return None
@@ -114,12 +116,17 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     env = noninteractive_repo_git_env(repo_root)
     if env is None:
         return None
+    from hermes_cli.worktree_space import resolve_shortfall
     try:
+        reuse = _branch_exists(repo_root, branch)
+        args = [str(tree), branch] if reuse else [str(tree), "-b", branch, "HEAD"]
+        # Recreating writes a whole checkout: the same space gate as `-w`, and the same ways past it.
+        if not resolve_shortfall(repo_root, branch if reuse else "HEAD",
+                                 anyway=f"recreate it yourself: git -C {repo_root} worktree add {' '.join(args)}"):
+            return None
         # A tree deleted by hand leaves its admin entry; drop it so the path can be added again.
         _git_quiet(["worktree", "prune"], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
         tree.parent.mkdir(parents=True, exist_ok=True)
-        args = ([str(tree), branch] if _branch_exists(repo_root, branch)
-                else [str(tree), "-b", branch, "HEAD"])
         result = _git(["worktree", "add", *args], repo_root, timeout=120, stdin=subprocess.DEVNULL, env=env)
         if result.returncode != 0:
             logger.warning("could not recreate worktree %s: %s", tree, result.stderr.strip())

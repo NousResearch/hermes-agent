@@ -196,6 +196,11 @@ measuring.
   `hermes worktree prune --emergency` (below) and measures again, **[2] Create the worktree anyway**
   (this time only), **[3] Cancel** (also Enter, Ctrl-C and end of input). Without a terminal the
   launch prints the refusal and exits with status 1.
+- A resume that recreates a `-w` tree a quit removed (`hermes --resume`, `-c`) goes through the
+  same check and the same choice on a terminal; without one it prints the refusal and the `git
+  worktree add` command that recreates the tree by hand, and the session resumes without it.
+- The check measures the branch the new tree checks out (an existing branch, or the base a new
+  branch starts from), not the current one.
 - `/worktree new` inside a session prints the refusal; `/worktree new --anyway [name]` creates the
   tree regardless.
 - A subagent asked for its own worktree runs in the parent's directory instead, and a warning is

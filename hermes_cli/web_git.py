@@ -743,7 +743,8 @@ def _worktree_for_existing(root: str, raw_name: str, options: dict) -> dict:
     if not remote and existing == _default_branch(root, run=_git_write):
         _git_ok(root, ["switch", existing])
         return {"path": root, "branch": existing, "repoRoot": root}
-    _check_disk_space(root, options)  # a new checkout needs room; switching the main tree does not
+    # A new checkout of what git will check out needs room; switching the main tree does not.
+    _check_disk_space(root, options, requested if remote else existing)
     target = _unique_dir(os.path.join(root, ".worktrees", _slugify(existing)))
     if remote:
         # Best-effort freshness: on failure (offline, branch gone) the last known ref is still
@@ -772,9 +773,9 @@ class WorktreeLowDisk(RuntimeError):
         self.shortfall = shortfall
 
 
-def _check_disk_space(root: str, options: dict) -> None:
+def _check_disk_space(root: str, options: dict, ref: str) -> None:
     from hermes_cli.worktree_space import worktree_space_shortfall
-    shortfall = None if options.get("ignoreDiskSpace") else worktree_space_shortfall(root)
+    shortfall = None if options.get("ignoreDiskSpace") else worktree_space_shortfall(root, ref)
     if shortfall is not None:
         raise WorktreeLowDisk(shortfall)
 
@@ -790,7 +791,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
             record_worktree_repo(root)
         return result
 
-    _check_disk_space(root, options)
+    _check_disk_space(root, options, str(options.get("base") or "HEAD"))
     slug = _slugify(options.get("name") or f"work-{os.urandom(4).hex()}")
     branch = _sanitize_branch(options.get("branch") or "") or f"hermes/{slug}"
     target = _unique_dir(os.path.join(root, ".worktrees", slug))

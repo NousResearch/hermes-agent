@@ -72,8 +72,9 @@ def _free_bytes(repo_root: str) -> Optional[int]:
         return None
 
 
-def _checkout_bytes(repo_root: str) -> int:
-    """Sum of the blob sizes at HEAD (what a checkout writes); 0 when git cannot say.
+def _checkout_bytes(repo_root: str, ref: str) -> int:
+    """Sum of the blob sizes at *ref* (what checking it out writes); 0 when git cannot say (also
+    for a ref not here yet: the floor alone gates).
 
     Never fetches: a partial clone lazily fetches a blob it lacks just to print its size, onto
     the disk being measured. With lazy fetch off git prints no size for it, so it counts at the
@@ -81,8 +82,8 @@ def _checkout_bytes(repo_root: str) -> int:
     for ``--no-lazy-fetch`` (before 2.44) fails the call: 0, and the floor alone gates."""
     from hermes_cli._subprocess_compat import noninteractive_git_env
     try:
-        out = subprocess.run(["git", "--no-lazy-fetch", "ls-tree", "-r", "-l", "-z", "HEAD"], cwd=repo_root,
-                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        out = subprocess.run(["git", "--no-lazy-fetch", "ls-tree", "-r", "-l", "-z", "--end-of-options", ref],
+                             cwd=repo_root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
                              stdin=subprocess.DEVNULL, env=noninteractive_git_env(), check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("worktree space: git ls-tree failed in %s: %s", repo_root, exc)
@@ -100,8 +101,9 @@ def _checkout_bytes(repo_root: str) -> int:
     return sum(known) + unknown * (sum(known) // len(known) if known else _UNKNOWN_BLOB_BYTES)
 
 
-def worktree_space_shortfall(repo_root: str) -> Optional[WorktreeSpaceShortfall]:
-    """How far the disk under ``<repo_root>/.worktrees`` is from room for one more checkout, or
+def worktree_space_shortfall(repo_root: str, ref: str = "HEAD") -> Optional[WorktreeSpaceShortfall]:
+    """How far the disk under ``<repo_root>/.worktrees`` is from room for one more checkout of
+    *ref* (the branch or base the new tree starts from), or
     None when there is room, the check is off (``worktree_min_free_gb`` <= 0) or free space
     cannot be read. Below the floor alone it refuses without sizing the checkout."""
     floor = _floor_bytes()
@@ -110,7 +112,7 @@ def worktree_space_shortfall(repo_root: str) -> Optional[WorktreeSpaceShortfall]
     free = _free_bytes(repo_root)
     if free is None:
         return None
-    checkout = 0 if free < floor else _checkout_bytes(repo_root)
+    checkout = 0 if free < floor else _checkout_bytes(repo_root, ref)
     shortfall = WorktreeSpaceShortfall(str(_existing_dir(Path(repo_root) / ".worktrees")), free, checkout, floor)
     return shortfall if free < shortfall.need_bytes else None
 
@@ -163,16 +165,17 @@ _CHOICES = ["Free space now (hermes worktree prune --emergency)",
 _FREE, _ANYWAY, _CANCEL = range(3)
 
 
-def resolve_shortfall(repo_root: str) -> bool:
-    """True when a fresh worktree of *repo_root* may be created. On a terminal a shortfall is
-    put to the user (free space and re-measure / create anyway / cancel, the default, also on
-    Esc and Ctrl-C); otherwise it is printed to stderr and refused. Call it on the main thread
-    before any full-screen UI owns the terminal."""
-    s = worktree_space_shortfall(repo_root)
+def resolve_shortfall(repo_root: str, ref: str = "HEAD", *, anyway: str = "run hermes without -w") -> bool:
+    """True when a fresh worktree of *repo_root* checking out *ref* may be created. On a terminal
+    a shortfall is put to the user (free space and re-measure / create anyway / cancel, the
+    default, also on Esc and Ctrl-C); otherwise it is printed to stderr, with *anyway* as the
+    way past it without the margin, and refused. Call it on the main thread before any
+    full-screen UI owns the terminal."""
+    s = worktree_space_shortfall(repo_root, ref)
     if s is None:
         return True
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print(shortfall_message(s), file=sys.stderr)
+        print(shortfall_message(s, anyway=anyway), file=sys.stderr)
         return False
     from hermes_cli.curses_ui import curses_radiolist
     while s is not None:
@@ -186,7 +189,7 @@ def resolve_shortfall(repo_root: str) -> bool:
             return False
         before = s.free_bytes
         _free_space_now(repo_root)
-        s = worktree_space_shortfall(repo_root)
+        s = worktree_space_shortfall(repo_root, ref)
         after = s.free_bytes if s else _free_bytes(repo_root) or 0
         print(f"\nFreed {_size(max(0, after - before))}; {_size(after)} free now.")
     return True

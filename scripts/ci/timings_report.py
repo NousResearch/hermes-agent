@@ -288,52 +288,60 @@ def _normalize_job(raw: dict) -> dict:
 _Window = tuple[datetime, datetime, datetime]  # (created, started, completed)
 
 
-def _trigger(job: _Window, ran: list[_Window]) -> _Window | None:
-    """The job whose completion created ``job``: the last to complete at or before its creation.
+# GitHub creates a job a second or two after the last of its ``needs:``
+# finishes; any job completing this close before the latest one may be that
+# last need instead.
+_DISPATCH_WINDOW_S = 5.0
 
-    GitHub creates a job when the last of its ``needs:`` finishes, so this
-    one is a real dependency; the jobs that finished earlier may not be.
-    Strictly earlier completion keeps chains finite when zero-length jobs
-    share one timestamp.
+
+def _triggers(job: _Window, ran: list[_Window]) -> list[_Window]:
+    """The jobs whose completion may have created ``job``, latest completion first.
+
+    Timestamps alone don't say which of the jobs that completed just before
+    ``job`` was created is its last need: an unrelated job can finish in the
+    dispatch gap. Strictly earlier completion keeps chains finite when
+    zero-length jobs share one timestamp.
     """
     created, _, completed = job
-    preds = [w for w in ran if w[2] <= created and w[2] < completed]
-    return max(preds, key=lambda w: w[2]) if preds else None
+    preds = sorted((w for w in ran if w[2] <= created and w[2] < completed), key=lambda w: w[2], reverse=True)
+    return [w for w in preds if (preds[0][2] - w[2]).total_seconds() <= _DISPATCH_WINDOW_S]
 
 
 def _critical_path(ran: list[_Window]) -> tuple[float, float]:
-    """(execution, queue) seconds along the trigger chain of the last job to finish."""
+    """(execution, queue) seconds along the chain that ends with the last job to finish.
+
+    Each step goes to the latest-completing of the job's possible triggers
+    (``_triggers``): what the report shows, not a verdict input.
+    """
     execution = queue = 0.0
     job: _Window | None = max(ran, key=lambda w: w[2])
     while job is not None:
         created, started, completed = job
         execution += (completed - started).total_seconds()
         queue += max((started - created).total_seconds(), 0.0)
-        job = _trigger(job, ran)
+        job = next(iter(_triggers(job, ran)), None)
     return execution, queue
 
 
 def _wall_without_queue(ran: list[_Window]) -> float:
-    """Wall time had every job started the moment it was created.
+    """An estimate of the wall time had every job started the moment it was created.
 
-    Replays the run with queue removed: each job begins after its trigger
-    (``_trigger``) finishes in the replay, plus the dispatch gap it really
-    had. Only the trigger is a certain dependency: queueing reorders
-    completions, so jobs that merely finished earlier would chain unrelated
-    branches. The result is a lower bound (a job's other ``needs:`` are
-    ignored), but every job counts as an end point, so a slower lane hidden
-    behind another lane's queue still shows. With no queue it equals the
-    wall time.
+    Replays the run with queue removed: each job begins after one of its
+    possible triggers (``_triggers``) finishes in the replay, plus the
+    dispatch gap it really had, taking whichever trigger lets it begin
+    earliest. Timestamps don't give a job's real ``needs:``: queueing
+    reorders completions, so chaining a job behind everything that finished
+    before it would link unrelated branches. Following one trigger ignores
+    the job's other needs, so this undercounts; every job counts as an end
+    point, so a slower lane hidden behind another lane's queue still shows.
+    With no queue it equals the wall time.
     """
     t0 = min(w[0] for w in ran)
     replayed: dict[_Window, float] = {}
     for job in sorted(ran, key=lambda w: w[2]):  # a trigger completes before its job
         created, started, completed = job
-        trigger = _trigger(job, ran)
-        if trigger is None:
-            ready = (created - t0).total_seconds()
-        else:
-            ready = replayed[trigger] + (created - trigger[2]).total_seconds()
+        ready = min((replayed[t] + (created - t[2]).total_seconds() for t in _triggers(job, ran)),
+                    default=(created - t0).total_seconds())
         replayed[job] = ready + (completed - started).total_seconds()
     return max(replayed.values())
 
@@ -551,9 +559,10 @@ def compute_stats(timings: dict, baseline: dict | None = None) -> dict:
     if wall["wall"] is None or (baseline and bl_wall["wall"] is None):
         # Timings from before the split measured wall time from the first
         # start: measure both runs that way, or the first job's queue would
-        # read as a regression. Until main saves a new baseline, this run's
-        # split no longer adds up to its wall time.
-        wall["wall"], bl_wall["wall"] = wall["since_first_start"], bl_wall["since_first_start"]
+        # read as a regression. That wall time leaves out queue the split
+        # counts, so the split is dropped too; per-job queue times stay.
+        wall = {key: None for key in wall} | {"wall": wall["since_first_start"]}
+        bl_wall = {key: None for key in bl_wall} | {"wall": bl_wall["since_first_start"]}
     compute = sum(j.get("duration_s") or 0 for j in jobs)
     bl_compute = sum(j.get("duration_s") or 0 for j in bl_jobs) if baseline else None
 
@@ -824,7 +833,7 @@ def _stats_cards(stats: dict) -> str:
         _duration_card("Wall: Execution", stats["wall_execution"], stats["bl_wall_execution"]),
         _duration_card("Wall: Queue", stats["wall_queue"], stats["bl_wall_queue"]),
         _duration_card("Wall: Between Jobs", stats["wall_between"], stats["bl_wall_between"]),
-        _duration_card("Wall Without Queue", stats["wall_without_queue"], stats["bl_wall_without_queue"]),
+        _duration_card("Wall Without Queue (est.)", stats["wall_without_queue"], stats["bl_wall_without_queue"]),
         _duration_card("Total Compute", stats["compute"], stats["bl_compute"]),
         _duration_card("Total Queue", stats["total_queue"], stats["bl_total_queue"]),
         f'<div class="stat-card"><span class="stat-label">Jobs Faster</span>'
@@ -1061,7 +1070,7 @@ def generate_summary(timings: dict, baseline: dict | None = None) -> str:
         ("↳ execution (critical path)", "wall_execution", "bl_wall_execution"),
         ("↳ queue (critical path)", "wall_queue", "bl_wall_queue"),
         ("↳ between jobs", "wall_between", "bl_wall_between"),
-        ("Wall time without queue", "wall_without_queue", "bl_wall_without_queue"),
+        ("Wall time without queue (estimate)", "wall_without_queue", "bl_wall_without_queue"),
         ("Total compute", "compute", "bl_compute"),
         ("Total queue (all jobs)", "total_queue", "bl_total_queue"),
     ]
@@ -1098,25 +1107,27 @@ def _wall_split_text(stats: dict) -> str:
 def _wall_verdict(stats: dict) -> tuple[str, str]:
     """(severity, sentence) comparing this run's wall time with the baseline's.
 
-    Queue time mostly measures runner capacity, not the PR: when both runs
-    carry the split, the warning judges wall time without queue. A PR that
-    itself adds queue (more matrix jobs, a scarcer runner label) shows in the
-    queue figures, not in the severity; this is an advisory check.
+    Wall time warns past ``_TIMINGS_WARN_PCT``, as before queue was split
+    out, unless the estimated wall time without queue grew less: then the
+    slowdown is runner queue, which mostly measures runner capacity, not the
+    PR. The estimate is never the only reason to warn, so it can only
+    silence a wall-time warning, never add one. A PR that itself adds queue
+    (more matrix jobs, a scarcer runner label) shows in the queue figures.
     """
     wall, bl_wall = stats["wall"], stats["bl_wall"] or 0
     split = _wall_split_text(stats)
     if bl_wall <= 0:
         return "debug", f"Wall time {fmt_dur(wall)}" + (f": {split}." if split else ".")
-    text = f"Wall time {fmt_dur(wall)} vs {fmt_dur(bl_wall)} ({(wall - bl_wall) / bl_wall * 100:+.1f}%)"
+    grew = (wall - bl_wall) / bl_wall
+    text = f"Wall time {fmt_dur(wall)} vs {fmt_dur(bl_wall)} ({grew * 100:+.1f}%)"
     no_queue, bl_no_queue = stats["wall_without_queue"], stats["bl_wall_without_queue"]
     if no_queue is None or not bl_no_queue:
-        judged = (wall - bl_wall) / bl_wall
-        return ("warning" if judged > _TIMINGS_WARN_PCT else "debug"), text + (f": {split}." if split else ".")
-    judged = (no_queue - bl_no_queue) / bl_no_queue
+        return ("warning" if grew > _TIMINGS_WARN_PCT else "debug"), text + (f": {split}." if split else ".")
+    estimate_grew = (no_queue - bl_no_queue) / bl_no_queue
     text += (f": execution {fmt_dur(stats['wall_execution'])} vs {fmt_dur(stats['bl_wall_execution'])},"
              f" queue {fmt_dur(stats['wall_queue'])} vs {fmt_dur(stats['bl_wall_queue'])}."
-             f" Without queue {fmt_dur(no_queue)} vs {fmt_dur(bl_no_queue)} ({judged * 100:+.1f}%).")
-    return ("warning" if judged > _TIMINGS_WARN_PCT else "debug"), text
+             f" Without queue ≈{fmt_dur(no_queue)} vs ≈{fmt_dur(bl_no_queue)} ({estimate_grew * 100:+.1f}%, estimated).")
+    return ("warning" if min(grew, estimate_grew) > _TIMINGS_WARN_PCT else "debug"), text
 
 
 def generate_review_status(

@@ -107,6 +107,28 @@ def test_queue_on_one_branch_does_not_chain_it_to_an_unrelated_branch():
     assert _verdict(current, baseline)["kind"] == "debug"
 
 
+def test_removing_queue_never_warns_when_wall_time_fell():
+    """The estimate follows one trigger per job, so it can undercount a baseline whose gate
+    waited on a queued short lane; wall time that fell is never a regression."""
+    baseline = _timings(_raw("long", 0, 0, 100), _raw("short", 0, 100, 110), _raw("gate", 110, 110, 210))
+    current = _timings(_raw("long", 0, 0, 100), _raw("short", 0, 0, 10), _raw("gate", 100, 100, 200))
+    stats = timings_report.compute_stats(current, baseline)
+    assert stats["wall"] < stats["bl_wall"]
+    assert _verdict(current, baseline)["kind"] == "debug"
+
+
+def test_an_unrelated_job_finishing_in_the_dispatch_gap_does_not_hide_queue():
+    """A queued plan finishes at 59s, independent tests at 60s, and the plan's shard is created
+    at 61s: either may have created the shard, and the replay must not pick the tests."""
+    baseline = _timings(_raw("plan", 0, 0, 10), _raw("tests", 0, 0, 60),
+                        _raw("shard", 12, 12, 62), _raw("gate", 63, 63, 64))
+    current = _timings(_raw("plan", 0, 49, 59), _raw("tests", 0, 0, 60),
+                       _raw("shard", 61, 61, 111), _raw("gate", 112, 112, 113))
+    stats = timings_report.compute_stats(current, baseline)
+    assert stats["wall_without_queue"] == stats["bl_wall_without_queue"] == 64
+    assert _verdict(current, baseline)["kind"] == "debug"
+
+
 def test_a_baseline_from_before_created_at_compares_like_for_like():
     """A main baseline saved before the split has no ``created_at``: both runs' wall time is
     then measured from the first start, so the first job's queue is no regression."""
@@ -117,8 +139,21 @@ def test_a_baseline_from_before_created_at_compares_like_for_like():
     stats = timings_report.compute_stats(current, old)
     assert stats["bl_wall"] == stats["wall"] == 231
     assert stats["bl_wall_execution"] is None and stats["bl_total_queue"] is None
-    assert stats["wall_queue"] == 180 + 4
+    assert stats["total_queue"] == 180 + 2 + 4, "per-job queue times stay"
     assert _verdict(current, old)["kind"] == "debug"
+
+
+def test_a_baseline_from_before_created_at_shows_no_split_its_wall_time_leaves_out():
+    """Measured from the first start, wall time leaves out the first job's queue: a split
+    that counts it would show more queue than the wall time it is part of."""
+    old = _timings(_raw("job", 0, 0, 10))
+    for job in old["jobs"]:
+        del job["created_at"], job["queue_s"]
+    current = _timings(_raw("job", 0, 100, 110))
+    stats = timings_report.compute_stats(current, old)
+    assert stats["wall"] == 10
+    assert stats["wall_queue"] is None and stats["wall_execution"] is None
+    assert "queue" not in _verdict(current, old)["summary"]
 
 
 def test_a_job_carried_into_a_rerun_has_no_queue_time():

@@ -7,6 +7,8 @@ they would in a clone, against tiny trees that keep every check fast.
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -24,17 +26,24 @@ from scripts.code_health import cli
 from scripts.code_health.config import ENFORCEMENT
 
 REPO = Path(__file__).resolve().parents[2]
-_GUARD_SCRIPTS = (
-    "scripts/check-windows-footguns.py", "scripts/check_bash_shebangs.py",
-    "scripts/check_no_tmp_literals.py", "scripts/check_detached_spawns.py", "scripts/install_root_lint.py",
-    "scripts/check_config_yaml_writers.py", "scripts/check_config_yaml_readers.py",
-    "scripts/check_profile_create_entry.py", "scripts/ci/check_os_marker_fakes.py", "scripts/check-case-collisions.py",
-    "scripts/ci/check_lazy_deps_imports.py", "scripts/ci/check_profile_archive_boundary.py",
-    "scripts/ci/check_agents_md_size.py", "scripts/ci/check_blob_size.py", "scripts/ci/check_line_endings.py",
-    "scripts/check_desktop_design_tokens.py",
-    "scripts/ci/check_dockerfile_downloads.py", "scripts/check_tool_discovery.py",
-    "scripts/check_packaged_imports.py", "scripts/ci/check_backend_imports.py",
-)
+
+
+def _load_guard_scripts() -> tuple[str, ...]:
+    loader = importlib.machinery.SourceFileLoader("_scripts_check_mod", str(REPO / "scripts/check"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = mod
+    try:
+        loader.exec_module(mod)
+    finally:
+        sys.modules.pop(loader.name, None)
+    scripts = {argv[0] for argv in (*mod._GUARDS.values(), *mod._DIFF_GUARDS.values())}
+    scripts.discard("scripts/move/generate_shims.py")
+    return tuple(sorted(scripts))
+
+
+_GUARD_SCRIPTS = _load_guard_scripts()
 _SUPPORT = ("scripts/ci/profile_scope_patterns.json", "scripts/install_root_lint_baseline.json", "agent/subdirectory_hints.py",
             *_GUARD_SCRIPTS)
 # The config guards fail when a tree they scan is missing, so the fixture carries an empty stand-in.

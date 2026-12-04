@@ -389,13 +389,16 @@ def _launcher_settings(home: Path | None = None) -> tuple[str, str, str, str]:
     """Return (python_path, working_dir, hermes_home, profile_arg) for generated launchers.
     ``home`` targets another profile's HERMES_HOME (per-profile cold-start, #110959)."""
     from hermes_cli.gateway import PROJECT_ROOT, _profile_arg, get_python_path  # avoid circular init
+    from hermes_constants import get_default_hermes_root
 
     hermes_home = str(home if home is not None else _hermes_home())
+    profile_arg = ("--profile default" if Path(hermes_home).resolve() == get_default_hermes_root().resolve()
+                   else _profile_arg(hermes_home))
     return (
         _preserve_hermes_home_path(get_python_path()),
         _stable_gateway_working_dir(PROJECT_ROOT, home),
         hermes_home,
-        _profile_arg(hermes_home),
+        profile_arg,
     )
 
 

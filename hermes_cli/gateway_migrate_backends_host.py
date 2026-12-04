@@ -350,9 +350,9 @@ def _fingerprint(path: Path) -> Optional[str]:
         return None
 
 
-def _replace(staged: Path, path: Path, *, windows: Optional[bool] = None) -> None:
+def _replace(staged: Path, path: Path, *, checked: Optional[str], windows: Optional[bool] = None) -> None:
     """``os.replace``; on Windows (*windows*, default: this host) a refused rename is tried again for up to
-    ~11 s (still one atomic rename). The file is the one the staged copy was checked against
+    ~11 s (still one atomic rename). *checked* is the digest the staged copy was checked against
     (``_staged_copy``); a retry renames only after the file was read and still holds those bytes, or a save
     made while the rename was refused would be overwritten: the user's file is kept instead. A file that
     cannot be read is never renamed over again (the refusal is raised)."""
@@ -363,6 +363,7 @@ def _replace(staged: Path, path: Path, *, windows: Optional[bool] = None) -> Non
             before = _fingerprint(path)
         except PermissionError:
             windows = False  # nothing to check a retry against: one rename, as off Windows
+        windows = windows and before == checked  # saved since the check: one rename, as off Windows
     attempt = 1
     while True:
         try:
@@ -388,11 +389,12 @@ def _replace(staged: Path, path: Path, *, windows: Optional[bool] = None) -> Non
             break
 
 
-def _publish(staged: Path, path: Path) -> bytes:
-    """Rename *staged* over *path*; returns the bytes published (read from the private copy before)."""
+def _publish(staged: Path, path: Path, checked: Optional[str]) -> bytes:
+    """Rename *staged* over *path* (checked against *checked*); returns the bytes published (read from the
+    private copy before)."""
     from utils.files import fsync_directory
     data = staged.read_bytes()
-    _replace(staged, path)
+    _replace(staged, path, checked=checked)
     fsync_directory(path.parent)
     fsync_directory(staged.parent)
     return data
@@ -685,7 +687,7 @@ class SystemHost:
                 _set_nested(cfg, key, value)
             _write_user_config(staged, cfg)  # the writer keeps the copy's mode: the file's own (below)
             drop_other_access(staged)
-            return _publish(staged, path)
+            return _publish(staged, path, expect)
 
     def set_env(self, values: dict[str, str], *, expect: object = False) -> Optional[bytes]:
         """Write sign-in keys into ``.env``, which is private (0600) before the first secret byte lands;
@@ -706,7 +708,7 @@ class SystemHost:
             for key, value in values.items():
                 save_env_value(key, value, env_path=staged)  # it keeps the copy's 0600
             os.chmod(staged, 0o600)  # a .env that did not exist: the writer's new file
-            return _publish(staged, env)
+            return _publish(staged, env, expect)
 
     def webapp_settings(self):
         """The gateway's own ``webapp_settings`` judged on :meth:`effective_config`."""

@@ -198,6 +198,43 @@ async def test_send_media_rejects_an_explicit_unfronted_platform_before_upload(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("primary_media, target_media", [(False, True), (True, False)])
+async def test_explicit_platform_media_is_gated_on_the_target_platform_ops(
+    tmp_path, primary_media, target_media
+):
+    """supported_ops are per platform: a Telegram attachment follows Telegram's op set,
+    whatever the Discord primary advertises."""
+    def ops(media):
+        return ("send", "edit", "typing", "get_chat_info") + (("send_media",) if media else ())
+
+    class PerPlatformStub(StubConnector):
+        def descriptor_for_platform(self, platform):
+            media = {"discord": primary_media, "telegram": target_media}[platform]
+            return make_desc(platform=platform, supported_ops=ops(media))
+
+    primary = make_desc(platform="discord", supported_ops=ops(primary_media))
+    stub = PerPlatformStub(primary)
+    stub._identities.append(("telegram", "telegram-bot"))
+    adapter = RelayAdapter(PlatformConfig(), primary, transport=stub)
+    adapter._media_client = fake = FakeMediaClient()
+    audio = tmp_path / "brief.mp3"
+    audio.write_bytes(b"fake audio")
+
+    result = await adapter.send_voice(
+        "12345", str(audio), metadata={"_relay_logical_platform": "telegram"}
+    )
+
+    sent_media = [a for a in stub.sent if a["op"] == "send_media"]
+    if target_media:
+        assert result.success
+        assert fake.uploads and len(sent_media) == 1
+        assert stub.sent_platforms[stub.sent.index(sent_media[0])] == "telegram"
+    else:
+        assert not fake.uploads and not sent_media
+        assert stub.sent_platforms == ["telegram"]  # the fallback notice only
+
+
+@pytest.mark.asyncio
 async def test_op_gating_falls_back_when_not_advertised(tmp_path: Path):
     # Connector advertises only the legacy ops — send_media must never hit the wire.
     adapter, stub, _fake = _adapter(

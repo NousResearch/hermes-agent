@@ -259,12 +259,11 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
                     or self._chat_platform(chat_id))
         return super().warning_notifications_enabled(platform)
 
-    def _descriptor_for_chat(self, chat_id: str) -> CapabilityDescriptor:
-        """The descriptor governing a specific chat. Platform caps genuinely differ
-        (Discord 2000 / Telegram 4096 / Slack 39000), so the primary's scalar cap
-        either fragments needlessly or over-sends into a platform 400. Falls back to
-        the scalar when the chat's platform is unknown (never saw inbound)."""
-        per_platform = self._negotiated_descriptor(self._platform_by_chat.get(str(chat_id)))
+    def _descriptor_for_chat(self, chat_id: str, platform: Optional[str] = None) -> CapabilityDescriptor:
+        """The descriptor governing a specific chat (caps AND supported_ops are per platform:
+        Discord 2000 / Telegram 4096 / Slack 39000). ``platform`` is an explicit target (cron);
+        else the chat's inbound platform; else the scalar (chat never seen inbound)."""
+        per_platform = self._negotiated_descriptor(platform or self._platform_by_chat.get(str(chat_id)))
         return per_platform if per_platform is not None else self.descriptor
 
     def max_message_length_for_chat(self, chat_id: str) -> int:
@@ -443,7 +442,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         a lost ack too, unless ``surface_ambiguous`` (a fallback there would re-send).
         """
         op = action["op"]
-        if self._transport is None or not self.descriptor.supports_op(op):
+        if self._transport is None or not self._descriptor_for_chat(chat_id, platform).supports_op(op):
             return None
         try:
             result = await self._transport.send_outbound(
@@ -1564,7 +1563,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         # Op-gated so a legacy connector (which would only answer "unsupported op")
         # gets the same local fallback without a round trip.
-        if self._transport is None or not self.descriptor.supports_op("get_chat_info"):
+        if self._transport is None or not self._descriptor_for_chat(chat_id).supports_op("get_chat_info"):
             return {"name": chat_id, "type": "dm"}
         return await self._transport.get_chat_info(chat_id)
 
@@ -1655,7 +1654,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         platform = media_metadata.pop("_relay_logical_platform", None)
         if platform and not self.fronts_platform(platform):
             return SendResult(success=False, error=f"relay does not front platform {platform}")
-        if self._transport is None or not self.descriptor.supports_op("send_media"):
+        if self._transport is None or not self._descriptor_for_chat(chat_id, platform).supports_op("send_media"):
             return None
         source_url = source
         if source_is_path:
@@ -1928,7 +1927,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         positional (c0..cN / other) — choice text is arbitrary UTF-8 and would blow
         the 64-byte callback budget. Open-ended clarifies and unavailable lanes fall
         back to base."""
-        if choices and self.descriptor.supports_op("prompt"):
+        if choices and self._descriptor_for_chat(chat_id).supports_op("prompt"):
             # Clipped button labels are unreadable (#78115): long options go in full in the text.
             text, numbered = clarify_text_with_choices(f"❓ {question}", choices, max_label_cols=48,
                 limit=self.max_message_length_for_chat(chat_id), len_fn=self.message_len_fn_for_chat(chat_id))

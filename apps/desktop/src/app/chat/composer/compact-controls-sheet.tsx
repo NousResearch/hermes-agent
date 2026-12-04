@@ -16,22 +16,19 @@ import { hostHas } from '@/lib/host-capabilities'
 import { SlidersHorizontal, Zap, ZapFilled } from '@/lib/icons'
 import { formatModelPillLabel } from '@/lib/model-status-label'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
-import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $approvalModes, type ApprovalMode } from '@/store/approval-mode'
 import { repoStatusForCwd } from '@/store/coding-status'
-import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $projectTree, projectNameForCwd } from '@/store/projects'
-import { toggleReview } from '@/store/review'
 import { $currentCwd, $currentModelSource, $defaultReasoningEffort, setModelPickerOpen } from '@/store/session'
-import { $botChatSessionIds, $sessionStates, $sessionTiles, isBotChatSession } from '@/store/session-states'
 import { $signUpRequired } from '@/store/visitor-access'
 
+import { useComposerCodingRow } from './coding-status'
 import { useComposerModelPillLabel } from './contrib'
 import { GHOST_ICON_BTN } from './control-classes'
 import { onComposerModelMenuRequest } from './focus'
-import { useComposerBranch } from './hooks/use-composer-branch'
 import { ModelPill } from './model-pill'
 import { ReasoningPill } from './reasoning-pill'
 import { RICH_INPUT_SLOT } from './rich-editor'
@@ -430,41 +427,28 @@ function CompactSheetGitSection({
   onCloseSheet: () => void
   sessionId?: null | string
 }) {
-  const scope = useComposerScope()
-  const showsAdvancedChrome = useStore($showsAdvancedChrome)
-
-  const botChat = useStoresSelector([$botChatSessionIds, $sessionStates, $sessionTiles], () =>
-    isBotChatSession(sessionId)
-  )
-
-  const resolvedRepoPath = !guidedChat && showsAdvancedChrome && !botChat ? cwd?.trim() || undefined : undefined
-  const status = useStore(repoStatusForCwd(resolvedRepoPath))
   const fallbackDraftRef = useRef('')
 
-  const { handleBranchOff, handleConvertBranch, handleListBranches, handleSwitchBranch, openInWorktree } =
-    useComposerBranch({ clearDraft: clearDraft ?? (() => undefined), cwd, draftRef: draftRef ?? fallbackDraftRef })
+  const row = useComposerCodingRow({
+    clearDraft: clearDraft ?? (() => undefined),
+    cwd,
+    draftRef: draftRef ?? fallbackDraftRef,
+    guidedChat,
+    onLeave: onCloseSheet,
+    sessionId
+  })
 
-  if (!resolvedRepoPath || !status) {
+  const repoPath = row?.repoPath?.trim() || undefined
+  const status = useStore(repoStatusForCwd(repoPath))
+
+  // The row hides itself outside a repo; the section skips its divider too.
+  if (!row || !repoPath || !status) {
     return null
   }
 
   return (
     <div className="border-t border-(--ui-stroke-tertiary) pt-2" data-slot="composer-controls-git-section">
-      <CodingStatusRow
-        onBranchOff={handleBranchOff}
-        onConvertBranch={handleConvertBranch}
-        onListBranches={handleListBranches}
-        onOpen={() => {
-          onCloseSheet()
-          toggleReview(scope.target === 'main' ? null : (cwd ?? null), scope.target)
-        }}
-        onOpenWorktree={path => {
-          onCloseSheet()
-          openInWorktree(path)
-        }}
-        onSwitchBranch={handleSwitchBranch}
-        repoPath={resolvedRepoPath}
-      />
+      <CodingStatusRow {...row} />
     </div>
   )
 }

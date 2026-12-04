@@ -24,12 +24,10 @@ _USER_NAMESPACE = "_hermes_user_computer_use"
 
 
 def _is_computer_use_dir(path: Path) -> bool:
-    """Cheap text heuristic: ``__init__.py`` mentions the computer-use provider contract."""
-    try:
-        source = (path / "__init__.py").read_text(errors="replace", encoding="utf-8-sig")[:8192]
-    except OSError:
-        return False
-    return "register_computer_use_provider" in source or "ComputerUseProvider" in source
+    """Cheap text heuristic: ``__init__.py`` mentions the computer-use provider contract, anywhere
+    in the module (the registration entry point sits at the bottom of a documented provider)."""
+    return _loader.module_mentions_contract(path, "register_computer_use_provider",
+                                           "ComputerUseProvider")
 
 
 def _iter_provider_dirs() -> list[tuple[str, Path]]:

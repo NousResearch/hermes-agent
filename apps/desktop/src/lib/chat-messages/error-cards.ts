@@ -21,22 +21,6 @@ function shedError(message: ChatMessage): ChatMessage {
   return copy
 }
 
-// Where the conversation's newest prompt sits in `messages`: matched by id, or by its
-// stored row when the page carries the hydrated copy. Absent from the page = after it.
-function latestUserIndex(messages: ChatMessage[], latestUser: ChatMessage | undefined): number {
-  if (!latestUser) {
-    return messages.findLastIndex(isVisibleUser)
-  }
-
-  const index = messages.findLastIndex(
-    message =>
-      isVisibleUser(message) &&
-      (message.id === latestUser.id || (latestUser.rowId !== undefined && message.rowId === latestUser.rowId))
-  )
-
-  return index === -1 ? messages.length : index
-}
-
 /**
  * The error cards this transcript should still paint as live. A failed turn's card
  * is the way forward for the conversation's latest turn on the route that failed;
@@ -50,25 +34,36 @@ function latestUserIndex(messages: ChatMessage[], latestUser: ChatMessage | unde
  * retires, so the runtime repository's identity cache stays warm.
  *
  * `latestUser` is the conversation's newest visible prompt (the live store's tail),
- * because `messages` may be an older display page that stops before it: a page
- * without that prompt holds only history.
+ * because `messages` may be an older display page that stops before it. A later
+ * prompt counts only on proof: one in `messages`, or a stored row id after the
+ * row of the prompt the card answers. Without proof (a receipt still pending) the
+ * card stays.
  */
 export function retireSupersededErrorCards(
   messages: ChatMessage[],
   route: SessionRoute,
   latestUser?: ChatMessage
 ): ChatMessage[] {
-  const lastUserIndex = latestUserIndex(messages, latestUser)
+  const lastUserIndex = messages.findLastIndex(isVisibleUser)
+  const latestRow = latestUser?.rowId
+  let askedRow: number | undefined
   let retired: ChatMessage[] | null = null
 
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index]
 
+    if (isVisibleUser(message)) {
+      askedRow = message.rowId
+    }
+
+    const turnRow = askedRow ?? message.rowId
+    const laterPrompt = index < lastUserIndex || (latestRow !== undefined && turnRow !== undefined && latestRow > turnRow)
+
     const stale =
       message.role === 'assistant' &&
       !message.hidden &&
       Boolean(message.error) &&
-      (index < lastUserIndex || errorSurfaceRouteLeft(message.errorSurface, route))
+      (laterPrompt || errorSurfaceRouteLeft(message.errorSurface, route))
 
     if (stale && !retired) {
       retired = messages.slice(0, index)

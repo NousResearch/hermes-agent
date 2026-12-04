@@ -380,7 +380,7 @@ def supervisor(pid: int, argv: list[str]) -> tuple[str, Optional[str], Optional[
     unit_path is a Startup-folder entry that starts the same command too (drive_kind refuses that)."""
     others: list[Path] = []
     entries = startup_entries_running(argv, other_installs=others)
-    beside = str((entries or others)[0]) if entries or others else None
+    beside = str(entries[0]) if entries else None  # only this installation's: the steps move it
     schedule = _schedule_service_pid()
     if schedule is not None and any(p == schedule for p, _name in _ancestors(pid)):
         tasks = tasks_running(_query_tasks_xml(), argv)

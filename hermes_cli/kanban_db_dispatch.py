@@ -157,6 +157,14 @@ class DispatchResult:
     """Subset of :attr:`spawn_failed` where the HOST refused the worker (no
     restart-safe process scope, profile config unavailable). Nothing about the
     card ran and no retry was spent: a host problem, not a card problem."""
+    spawn_failed_stuck: list[str] = field(default_factory=list)
+    """Subset of :attr:`spawn_failed_blocked` whose block is STICKY: parked for
+    an operator (explicit block, protocol-violation or terminal-provider trip),
+    so it will NOT come back on the next tick. The remainder of
+    :attr:`spawn_failed_blocked` tripped the plain failure budget and
+    ``recompute_ready`` lifts it once the counter clears — that half really does
+    wait for the next tick, and a summary that told both halves to wait (or both
+    halves to call an operator) would be wrong for one of them (#SHA-5726 AR 2)."""
     skipped_locked: bool = False
     """True when another process held the board's dispatch lock: this tick did
     no DB writes; the lock holder is making progress on the same board."""
@@ -2212,6 +2220,8 @@ def _dispatch_lane_task(
         ):
             result.auto_blocked.append(claimed.id)
             result.spawn_failed_blocked.append(claimed.id)
+            if _kb.is_sticky_block(conn, claimed.id):
+                result.spawn_failed_stuck.append(claimed.id)
         return False
     _kbw.set_workspace_path(conn, claimed.id, str(workspace))
     if claimed.workspace_kind == "worktree":
@@ -2255,6 +2265,8 @@ def _dispatch_lane_task(
         ):
             result.auto_blocked.append(claimed.id)
             result.spawn_failed_blocked.append(claimed.id)
+            if _kb.is_sticky_block(conn, claimed.id):
+                result.spawn_failed_stuck.append(claimed.id)
         return False
 
 

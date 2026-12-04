@@ -126,23 +126,47 @@ def _no_spawn_reason(
             f"{res.capacity_reason}. {n} ready/review row(s) wait for the next dispatcher tick "
             f"(gateway/daemon, kanban.dispatch_interval_seconds)"
         )
+    # One label per bucket, and the label comes from the bucket KEY only. The
+    # previous build swapped in "blocked" for every entry when any card had been
+    # blocked by the circuit breaker, so a pass with spawn_failed=1,
+    # already_claimed=1 printed "blocked=1, blocked=1" — two different counts
+    # under one name (#SHA-5726 AR 1). no_capacity is named here too, or a pass
+    # with a failed spawn plus waiting rows omits capacity entirely (AR 3).
     named = [
-        f"{res.spawn_failed_blocked and 'blocked' or _BUCKET_LABELS[key]}="
-        f"{buckets[key]}"
-        for key in ("spawn_failed", "rate_limited", "already_claimed", "not_ready")
+        f"{_BUCKET_LABELS[key]}={buckets[key]}"
+        for key in (
+            "spawn_failed",
+            "rate_limited",
+            "already_claimed",
+            "no_capacity",
+            "not_ready",
+        )
         if buckets.get(key)
     ]
+    if buckets.get("spawn_failed_blocked"):
+        # Counted apart from the parent bucket, not substituted for it.
+        named.append(f"blocked={buckets['spawn_failed_blocked']}")
     detail = _spawn_failure_detail(res)
     if len(named) > 1:
+        # A blocked card is in this branch too (spawn_failed + blocked are two
+        # keys), so the next step has to travel with the sentence: the per-card
+        # truth, not a generic "wait for the next tick" (#SHA-5726 AR 2).
+        next_step = _spawn_failure_next_step(res)
         return (
             f"{', '.join(named)} — nothing started, and the reason is not a single "
             f"cause: read the per-row lines above"
+            + (f". {next_step}" if next_step else "")
             + (f". {detail}" if detail else "")
         )
     if buckets.get("spawn_failed"):
-        verb = "blocked" if buckets.get("spawn_failed_blocked") else "raised"
+        if _spawn_failure_next_step(res):
+            return (
+                f"{buckets['spawn_failed']} row(s) were claimed and the spawn failed; "
+                f"{_spawn_failure_next_step(res)}"
+                + (f". {detail}" if detail else "")
+            )
         return (
-            f"{buckets['spawn_failed']} row(s) were claimed and the spawn {verb}; the claim "
+            f"{buckets['spawn_failed']} row(s) were claimed and the spawn raised; the claim "
             f"was released, so the card(s) wait for the next dispatcher tick"
             + (f". {detail}" if detail else "")
         )
@@ -176,6 +200,50 @@ def _no_spawn_reason(
             "left waiting without a named reason (dispatcher bug: report it, do not re-dispatch)"
         )
     return "no ready or review rows on this board"
+
+
+def _spawn_failure_next_step(res: kbd.DispatchResult) -> str:
+    """What happens to a spawn failure NEXT: the truth per card, not one guess.
+
+    Three shapes, and they need three different instructions:
+
+    * the spawn merely raised and the claim was released — the card is back in
+      its lane and the next dispatcher tick picks it up again;
+    * the card was blocked by the circuit breaker on the plain failure budget —
+      ``recompute_ready`` skips it while ``consecutive_failures`` sits at the
+      limit, so it needs an operator to raise ``max_retries``/the failure limit
+      or reassign it, and it does not come back on its own;
+    * the block is sticky (explicit block, protocol violation, terminal provider)
+      — same operator action, and ``recompute_ready`` will never lift it.
+
+    Telling a blocked card it "waits for the next dispatcher tick" is the AR-2
+    defect: the next tick skips it (#SHA-5726 AR 2).
+    """
+    blocked = len(res.spawn_failed_blocked)
+    stuck = [tid for tid in res.spawn_failed_stuck if tid in res.spawn_failed_blocked]
+    if not blocked:
+        return ""
+    waits = [tid for tid in res.spawn_failed if tid not in res.spawn_failed_blocked]
+    parts = []
+    if blocked == len(res.spawn_failed):
+        parts.append(
+            f"{blocked} row(s) hit the failure limit and are blocked: the dispatcher will not "
+            f"respawn them; an operator must raise the retry budget or reassign the card"
+        )
+    else:
+        if waits:
+            parts.append(
+                f"{len(waits)} row(s) wait for the next dispatcher tick"
+            )
+        parts.append(
+            f"{blocked} hit the failure limit and are blocked for an operator "
+            f"(no automatic respawn)"
+        )
+    if stuck and len(stuck) == blocked:
+        parts.append("the block is sticky, so it will not lift on its own")
+    elif stuck:
+        parts.append(f"{len(stuck)} of the blocked cards are sticky")
+    return "; ".join(parts)
 
 
 def _spawn_failure_detail(res: kbd.DispatchResult) -> str:
@@ -342,9 +410,16 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
     if res.claim_lost:
         print(f"Claimed by another dispatcher first: {', '.join(res.claim_lost)}")
     if res.spawn_failed:
-        print(f"Spawn failed (claim released, card waits): {', '.join(res.spawn_failed)}")
+        waits = [tid for tid in res.spawn_failed if tid not in res.spawn_failed_blocked]
+        if waits:
+            print(f"Spawn failed (claim released, card waits): {', '.join(waits)}")
         if res.spawn_failed_blocked:
-            print(f"  blocked by the circuit breaker (operator action): {', '.join(res.spawn_failed_blocked)}")
+            print(f"Spawn failed (blocked by the failure limit): {', '.join(res.spawn_failed_blocked)}")
+            if res.spawn_failed_stuck:
+                print(
+                    "  will not respawn on the next tick (operator action): "
+                    f"{', '.join(res.spawn_failed_stuck)}"
+                )
         if res.spawn_failed_infrastructure:
             print(f"  host refused the worker (no retry spent): {', '.join(res.spawn_failed_infrastructure)}")
     if res.skipped_locked:

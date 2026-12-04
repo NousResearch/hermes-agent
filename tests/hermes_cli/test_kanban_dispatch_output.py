@@ -406,3 +406,165 @@ def test_claim_lost_says_every_candidate_only_when_that_is_true(
     # Both causes are named, each with its own count.
     assert "claimed=1" in reason, out
     assert "not ready=2" in reason, out
+
+
+# ------------------------------------- AR round 3: circuit breaker must not relabel
+
+
+def test_a_blocked_card_never_relabels_the_other_buckets(
+    isolated_kanban_home, monkeypatch, capsys
+):
+    """AR finding 1 (High): a non-empty blocked list used to replace the label
+    for every bucket, printing ``blocked=1, blocked=1`` for spawn_failed=1 and
+    already_claimed=1. Each count must keep its own name."""
+    from hermes_cli import kanban as kb_cli
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"kanban": {}})
+    _fresh_board(kb)
+    res = kbd.DispatchResult(
+        spawn_failed=["t_fail"],
+        spawn_failed_blocked=["t_fail"],
+        spawn_failed_stuck=["t_fail"],
+        claim_lost=["t_claimed"],
+    )
+    assert res.bucket_counts()["spawn_failed"] == 1
+    assert res.bucket_counts()["already_claimed"] == 1
+    monkeypatch.setattr(kbd, "dispatch_once", lambda conn, **kw: res)
+
+    kb_cli._cmd_dispatch(_dispatch_args())
+    out = capsys.readouterr().out
+    reason = out.split("Nothing started this pass:")[1]
+
+    assert "raised=1" in reason, out
+    assert "claimed=1" in reason, out
+    assert "blocked=1" in reason, out
+    assert "blocked=1, blocked=" not in reason, out
+
+    # The same probe shape AR measured: spawn_failed=1 with not_ready=2.
+    res2 = kbd.DispatchResult(
+        spawn_failed=["t_fail"],
+        spawn_failed_blocked=["t_fail"],
+        spawn_failed_stuck=["t_fail"],
+        skipped_unassigned=["t_b", "t_c"],
+    )
+    monkeypatch.setattr(kbd, "dispatch_once", lambda conn, **kw: res2)
+    kb_cli._cmd_dispatch(_dispatch_args())
+    out = capsys.readouterr().out
+    reason = out.split("Nothing started this pass:")[1]
+    assert "not ready=2" in reason, out
+    assert "raised=1" in reason, out
+    assert "blocked=1, blocked=" not in reason, out
+
+
+def test_a_blocked_card_is_never_told_to_wait_for_the_next_tick(
+    isolated_kanban_home, monkeypatch, capsys
+):
+    """AR finding 2 (Medium): a circuit-breaker block skips the next tick, so
+    the sentence must name the operator action instead of 'wait for the next
+    tick'. A plain raised spawn keeps the wait-it-out sentence."""
+    from hermes_cli import kanban as kb_cli
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"kanban": {}})
+    _fresh_board(kb)
+
+    blocked = kbd.DispatchResult(
+        spawn_failed=["t_fail"],
+        spawn_failed_blocked=["t_fail"],
+        spawn_failed_stuck=["t_fail"],
+    )
+    monkeypatch.setattr(kbd, "dispatch_once", lambda conn, **kw: blocked)
+    kb_cli._cmd_dispatch(_dispatch_args())
+    out = capsys.readouterr().out
+    reason = out.split("Nothing started this pass:")[1]
+    assert "wait for the next dispatcher tick" not in reason, out
+    assert "operator must raise the retry budget" in reason, out
+    assert "will not respawn on the next tick" in out, out
+
+    # A counter-tripped block that is NOT sticky still needs an operator, but
+    # must not claim the block is permanent.
+    counter = kbd.DispatchResult(spawn_failed=["t_fail"], spawn_failed_blocked=["t_fail"])
+    monkeypatch.setattr(kbd, "dispatch_once", lambda conn, **kw: counter)
+    kb_cli._cmd_dispatch(_dispatch_args())
+    out = capsys.readouterr().out
+    reason = out.split("Nothing started this pass:")[1]
+    assert "wait for the next dispatcher tick" not in reason, out
+    assert "operator must raise the retry budget" in reason, out
+    assert "sticky" not in reason, out
+
+    # Nothing blocked: the released claim really does wait for the next tick.
+    raised = kbd.DispatchResult(spawn_failed=["t_fail"])
+    monkeypatch.setattr(kbd, "dispatch_once", lambda conn, **kw: raised)
+    kb_cli._cmd_dispatch(_dispatch_args())
+    out = capsys.readouterr().out
+    reason = out.split("Nothing started this pass:")[1]
+    assert "wait for the next dispatcher tick" in reason, out
+    assert "operator must raise the retry budget" not in reason, out
+
+
+def test_no_capacity_is_named_beside_a_failed_spawn(
+    isolated_kanban_home, monkeypatch, capsys
+):
+    """AR finding 3 (Low): with a failed spawn plus waiting rows the summary
+    sentence omitted capacity entirely."""
+    from hermes_cli import kanban as kb_cli
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"kanban": {}})
+    _fresh_board(kb)
+    res = kbd.DispatchResult(
+        spawn_failed=["t_fail"], capacity_deferred=["t_wait1", "t_wait2"]
+    )
+    monkeypatch.setattr(kbd, "dispatch_once", lambda conn, **kw: res)
+
+    kb_cli._cmd_dispatch(_dispatch_args())
+    out = capsys.readouterr().out
+    reason = out.split("Nothing started this pass:")[1]
+    assert "out of capacity=2" in reason, out
+    assert "raised=1" in reason, out
+    # The bucket line above still carries the same number.
+    assert "No capacity:  2" in out, out
+
+
+def test_a_real_spawn_failure_at_the_limit_names_the_operator(
+    isolated_kanban_home, monkeypatch, capsys
+):
+    """End-to-end on the real dispatch path (not a hand-built result): a spawn
+    that keeps raising past max_retries blocks the card, and the CLI must not
+    tell the operator to wait for the next tick."""
+    from hermes_cli import kanban as kb_cli
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"kanban": {}})
+    monkeypatch.setattr(kbd, "derive_default_max_in_progress", lambda sample=None: None)
+    monkeypatch.setattr(kbd, "_memory_pressure_level", lambda sample=None: "unknown")
+
+    _fresh_board(kb)
+    task_id = _ready_card(kb, "always-raises")
+
+    def _boom(*args, **kwargs):
+        raise _PythonOnlyFailure("wake path exploded")
+
+    monkeypatch.setattr(kbd, "_default_spawn", _boom)
+
+    # failure_limit=1: the first failed spawn trips the breaker.
+    kb_cli._cmd_dispatch(_dispatch_args(failure_limit=1))
+    out = capsys.readouterr().out
+    assert "Spawn failed: 1" in out, out
+    reason = out.split("Nothing started this pass:")[1]
+    assert "operator must raise the retry budget" in reason, out
+    assert "wait for the next dispatcher tick" not in reason, out
+
+    from hermes_cli import kanban_db_connect as kbc
+
+    with kbc.connect_closing() as conn:
+        row = conn.execute(
+            "SELECT status, consecutive_failures FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+    assert row["status"] == "blocked", dict(row)
+    assert int(row["consecutive_failures"]) >= 1, dict(row)

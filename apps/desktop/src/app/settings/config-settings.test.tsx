@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { createRef } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
@@ -435,6 +435,38 @@ it.each([false, true])(
     }
   }
 )
+
+it('exposes all five Advanced subpages as tabs in the redesigned global page', async () => {
+  $shellChoice.set(true)
+  getHermesConfigRecord.mockResolvedValue({ agent: { max_turns: 42 } })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const input = createRef<HTMLInputElement>()
+
+  function LocationProbe() {
+    return <output data-testid="location">{useLocation().search}</output>
+  }
+
+  render(
+    <MemoryRouter initialEntries={['/settings?tab=config:advanced']}>
+      <QueryClientProvider client={client}>
+        <ConfigSettings activeSectionId="advanced" importInputRef={input} />
+        <LocationProbe />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  const tabs = await screen.findAllByRole('tab')
+  expect(tabs.map(tab => tab.textContent)).toEqual([
+    'Desktop & startup',
+    'Agent limits',
+    'Tool access',
+    'Terminal backend',
+    'Output limits'
+  ])
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Agent limits' }))
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('page=runtime'))
+})
 
 it('shows the whole agent Runtime & Limits page and leaves desktop and tool-key settings to their own pages', async () => {
   $shellChoice.set(true)

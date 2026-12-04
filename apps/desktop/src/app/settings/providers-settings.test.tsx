@@ -47,6 +47,7 @@ vi.mock('@/store/onboarding', () => ({
 // + import (the first-test timeout flake under CI load).
 const { ProvidersSettings } = await import('./providers-settings')
 const { $settingsScopeOverride } = await import('@/store/settings-scope')
+const { $localModelsEnabled } = await import('@/store/local-models-flag')
 const { SettingsOwnerContext } = await import('./profile-scope')
 const { $activeGatewayProfile, $profiles } = await import('@/store/profile')
 
@@ -179,6 +180,7 @@ describe('ProvidersSettings', () => {
   })
 
   it('keeps an agent-owned provider read, sign-in and removal on that agent', async () => {
+    $shellChoice.set(true)
     const owner = { connectionId: 'local', profile: 'research' }
 
     await act(async () => {
@@ -195,6 +197,8 @@ describe('ProvidersSettings', () => {
 
     fireEvent.click(await screen.findByText('Nous Portal'))
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', owner)
+    // The agent page draws the same account rows on the redesign's card as global Settings.
+    expect(document.querySelector('.global-settings-card')?.textContent).toContain('Nous Portal')
 
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Nous Portal' }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
@@ -257,6 +261,36 @@ describe('ProvidersSettings', () => {
       expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', 'beta')
     } finally {
       $settingsScopeOverride.set(null)
+    }
+  })
+
+  it('cards the accounts and offers every provider sub-view on the standalone redesign page', async () => {
+    $shellChoice.set(true)
+    $localModelsEnabled.set(true)
+    const onViewChange = vi.fn()
+
+    try {
+      const { container } = await act(async () =>
+        render(
+          <ProvidersSettings
+            onClose={vi.fn()}
+            onViewChange={onViewChange}
+            showViewSwitcher
+            view="accounts"
+          />
+        )
+      )
+
+      expect(await screen.findByText('Nous Portal')).toBeTruthy()
+      const card = container.querySelector('.global-settings-card')!
+      expect(card.textContent).toContain('Nous Portal')
+
+      const tabs = screen.getAllByRole('tab').map(tab => tab.textContent)
+      expect(tabs).toEqual(['Accounts', 'API keys', 'Custom Endpoints', 'Local Models'])
+      fireEvent.click(screen.getByRole('tab', { name: 'API keys' }))
+      expect(onViewChange).toHaveBeenCalledWith('keys')
+    } finally {
+      $localModelsEnabled.set(false)
     }
   })
 

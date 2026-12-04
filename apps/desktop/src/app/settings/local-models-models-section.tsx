@@ -6,7 +6,8 @@ import { Download, Search } from '@/lib/icons'
 import type { LocalCatalogModel, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
 import { CatalogModelRow, SideloadedModelRow } from './local-models-model-rows'
-import { ListRow, SettingsSection } from './primitives'
+import { LocalModelsSectionFrame } from './local-models-section'
+import { ListRow } from './primitives'
 
 // Catalog display order: what runs well leads. Resident (all on GPU)
 // first, then spilled (works, slower), then doesn't-fit; catalog order
@@ -42,7 +43,7 @@ export function LocalModelsModelsSection({
   const sortedCatalog = [...catalog].sort((a, b) => fitRank(a) - fitRank(b))
 
   return (
-    <SettingsSection icon={Download} meta={`${catalog.length}`} title={copy.modelsTitle}>
+    <LocalModelsSectionFrame icon={Download} meta={`${catalog.length}`} title={copy.modelsTitle}>
       {!hasRecommendation && (
         <ListRow
           action={
@@ -74,6 +75,6 @@ export function LocalModelsModelsSection({
       </div>
 
       {lastError?.kind === 'model-download' && <p className="text-[0.75rem] text-destructive">{lastError.error}</p>}
-    </SettingsSection>
+    </LocalModelsSectionFrame>
   )
 }

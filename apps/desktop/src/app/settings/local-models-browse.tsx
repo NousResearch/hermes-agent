@@ -29,7 +29,8 @@ import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { downloadStatusText, gbLabel, LocalModelDownloadActions, ProgressBar } from './local-model-download-progress'
 import { useScopedLocalModelsOwner } from './local-models-owner'
-import { ListRow, Pill, SettingsSection } from './primitives'
+import { LocalModelsSectionFrame } from './local-models-section'
+import { ListRow, Pill } from './primitives'
 
 function fitTone(fit: HFFileGroup['fit']): 'destructive' | 'muted' | 'success' | 'warn' {
   if (fit === 'fits-gpu') {
@@ -193,7 +194,7 @@ export function LocalModelsBrowseSection(): ReactElement {
   }, [copy.browseTitle, copy.sideloadAlreadyPresent, copy.sideloadDone, copy.sideloadTitle, onChanged, owner])
 
   return (
-    <SettingsSection
+    <LocalModelsSectionFrame
       aside={
         <Button onClick={sideload} size="sm" variant="outline">
           <FolderOpen className="mr-1 size-3.5" />
@@ -322,6 +323,6 @@ export function LocalModelsBrowseSection(): ReactElement {
           ))}
         </div>
       </div>
-    </SettingsSection>
+    </LocalModelsSectionFrame>
   )
 }

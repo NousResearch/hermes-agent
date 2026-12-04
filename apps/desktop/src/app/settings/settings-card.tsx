@@ -56,10 +56,14 @@ export function SettingsGroup({ children, description, id, meta, title }: Settin
 
 /** The page's one-line description under its H1 (856:3405). The heading belongs to the route frame,
  *  so the page renders only the line; classic pages never had one. */
-export function SettingsPageDescription({ children }: { children: ReactNode }) {
+export function SettingsPageDescription({ children, className }: { children: ReactNode; className?: string }) {
   const redesign = usePortalShell()
 
-  return redesign ? <p data-slot="page-description">{children}</p> : null
+  return redesign ? (
+    <p className={className} data-slot="page-description">
+      {children}
+    </p>
+  ) : null
 }
 
 interface SettingsAddRowProps extends Omit<ComponentProps<'button'>, 'className' | 'type'> {

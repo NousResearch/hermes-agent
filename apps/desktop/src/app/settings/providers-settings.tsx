@@ -38,8 +38,16 @@ import { providerGroup, providerMeta, providerPriority } from './helpers'
 import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope, useSettingsRequestScope } from './profile-scope'
-import { SettingsAddRow, SettingsCard, SettingsCardSkeleton, SettingsEmptyRow, SettingsOverview } from './settings-card'
+import {
+  SettingsAddRow,
+  SettingsCard,
+  SettingsCardSkeleton,
+  SettingsEmptyRow,
+  SettingsGroup,
+  SettingsOverview
+} from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 
 type RemoveMode = 'disconnect' | 'sign_out'
@@ -158,6 +166,121 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
 // the two surfaces stay visually identical. Selecting a provider hands
 // off to the shared onboarding overlay, which runs that provider's real
 // sign-in flow; the key affordances open the API-key catalog below.
+interface PortalOAuthPickerProps {
+  collapsible: boolean
+  connected: OAuthProvider[]
+  disconnecting: null | string
+  featured: null | OAuthProvider
+  onOpenKeys: () => void
+  onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
+  onTerminalDisconnect: (provider: OAuthProvider) => void
+  onWantApiKey: () => void
+  onWantLocalModels: () => void
+  others: OAuthProvider[]
+  profile?: ProfileScope
+  setShowAll: (update: (showAll: boolean) => boolean) => void
+  showAll: boolean
+  showOthers: boolean
+}
+
+/** The redesign's Accounts view (895:21016): the onboarding rows on the one card. */
+function PortalOAuthPicker({
+  collapsible,
+  connected,
+  disconnecting,
+  featured,
+  onOpenKeys,
+  onRemove,
+  onTerminalDisconnect,
+  onWantApiKey,
+  onWantLocalModels,
+  others,
+  profile,
+  setShowAll,
+  showAll,
+  showOthers
+}: PortalOAuthPickerProps) {
+  const { t } = useI18n()
+  const p = t.settings.providers
+  const select = (provider: OAuthProvider) => startManualProviderOAuth(provider.id, profile)
+
+  return (
+    <SettingsGroup
+      description={p.intro}
+      meta={
+        <Button onClick={onWantApiKey} size="inline" type="button" variant="textStrong">
+          {p.haveApiKey}
+        </Button>
+      }
+      title={p.connectAccount}
+    >
+      <SettingsCard className="portal-provider-list">
+        {featured && (
+          <div className="portal-provider-row">
+            <FeaturedProviderRow onSelect={select} provider={featured} />
+          </div>
+        )}
+        {$localModelsEnabled.get() && (
+          <div className="portal-provider-row">
+            <LocalModelsProviderRow onClick={onWantLocalModels} />
+          </div>
+        )}
+        {connected.length > 0 && (
+          <div className="portal-provider-row portal-provider-row-label">
+            <span>{p.connected}</span>
+          </div>
+        )}
+        {connected.map(provider => (
+          <div className="portal-provider-row" key={provider.id}>
+            <ConnectedProviderRow
+              disconnecting={disconnecting === provider.id}
+              onOpenKeys={onOpenKeys}
+              onRemove={onRemove}
+              onSelect={select}
+              onTerminalDisconnect={onTerminalDisconnect}
+              provider={provider}
+            />
+          </div>
+        ))}
+        {showOthers && (
+          <>
+            {connected.length > 0 && (
+              <div className="portal-provider-row portal-provider-row-label">
+                <span>{p.otherProviders}</span>
+              </div>
+            )}
+            {others.map(provider => (
+              <div className="portal-provider-row" key={provider.id}>
+                <ProviderRow onSelect={select} provider={provider} />
+              </div>
+            ))}
+            <div className="portal-provider-row">
+              <FireworksProviderRow onClick={onWantApiKey} />
+            </div>
+            <div className="portal-provider-row">
+              <OpenRouterProviderRow onClick={onWantApiKey} />
+            </div>
+          </>
+        )}
+        {collapsible && (
+          <div className="portal-provider-row portal-provider-row-action">
+            <Button
+              className="py-1 text-[length:var(--conversation-caption-font-size)]"
+              onClick={() => setShowAll(value => !value)}
+              size="inline"
+              type="button"
+              variant="text"
+            >
+              {showAll ? p.collapse : connected.length > 0 ? p.connectAnother : p.otherProviders}
+              <ChevronDown className={cn('size-3.5 transition', showAll && 'rotate-180')} />
+            </Button>
+          </div>
+        )}
+      </SettingsCard>
+    </SettingsGroup>
+  )
+}
+
 function OAuthPicker({
   disconnecting,
   onOpenKeys,
@@ -179,6 +302,7 @@ function OAuthPicker({
 }) {
   const { t } = useI18n()
   const p = t.settings.providers
+  const redesign = usePortalShell()
   const [showAll, setShowAll] = useState(false)
   const ordered = useMemo(() => sortProviders(providers), [providers])
 
@@ -200,6 +324,27 @@ function OAuthPicker({
   const others = rest.filter(p => !isConnected(p))
   const collapsible = others.length > 0
   const showOthers = !collapsible || showAll
+
+  if (redesign) {
+    return (
+      <PortalOAuthPicker
+        collapsible={collapsible}
+        connected={connected}
+        disconnecting={disconnecting}
+        featured={featured}
+        onOpenKeys={onOpenKeys}
+        onRemove={onRemove}
+        onTerminalDisconnect={onTerminalDisconnect}
+        onWantApiKey={onWantApiKey}
+        onWantLocalModels={onWantLocalModels}
+        others={others}
+        profile={profile}
+        setShowAll={setShowAll}
+        showAll={showAll}
+        showOthers={showOthers}
+      />
+    )
+  }
 
   return (
     <section className="mb-5 grid gap-2">
@@ -561,6 +706,7 @@ export function ProvidersSettings({
   onConfigSaved,
   onMainModelChanged,
   onViewChange,
+  showViewSwitcher = false,
   view
 }: ProvidersSettingsProps) {
   const { t } = useI18n()
@@ -737,10 +883,25 @@ export function ProvidersSettings({
   const showApiKeys = view === 'keys' || (!hasOauth && view !== 'custom-endpoints')
 
   const keyGroups = buildProviderKeyGroups(vars)
+  const viewTabs = redesign && showViewSwitcher ? (
+    <SettingsSubviewTabs
+      onChange={onViewChange}
+      tabs={[
+        { id: 'accounts', label: t.settings.nav.providerAccounts },
+        { id: 'keys', label: t.settings.nav.providerApiKeys },
+        { id: 'custom-endpoints', label: t.settings.nav.providerCustomEndpoints },
+        ...($localModelsEnabled.get()
+          ? [{ id: 'local' as const, label: t.settings.nav.providerLocalModels }]
+          : [])
+      ]}
+      value={view}
+    />
+  ) : null
 
   if (showApiKeys && redesign) {
     return (
       <RedesignProviderKeys
+        header={viewTabs}
         keyGroups={keyGroups}
         onLocalEndpoint={() => startManualLocalEndpoint(null, requestScope)}
         onQueryChange={setKeyQuery}
@@ -765,6 +926,7 @@ export function ProvidersSettings({
 
     return (
       <SettingsContent>
+        {viewTabs}
         <SettingsProfileScope className="mb-5" />
         <LocalEndpointRow onOpen={reason => startManualLocalEndpoint(reason, requestScope)} />
         {keyGroups.length > 0 ? (
@@ -805,18 +967,25 @@ export function ProvidersSettings({
   }
 
   if (view === 'custom-endpoints') {
-    return <CustomEndpointsSettings onConfigSaved={onConfigSaved} onMainModelChanged={onMainModelChanged} />
+    return (
+      <CustomEndpointsSettings
+        header={viewTabs}
+        onConfigSaved={onConfigSaved}
+        onMainModelChanged={onMainModelChanged}
+      />
+    )
   }
 
   if (view === 'local') {
     // Strict --local gate: without the launch flag the pane doesn't render
     // even when local models are configured — a stale ?pview=local deep link
     // (or an old shortcut) lands on the accounts view instead.
-    return $localModelsEnabled.get() ? <LocalModelsSettings /> : null
+    return $localModelsEnabled.get() ? <LocalModelsSettings header={viewTabs} /> : null
   }
 
   return (
     <SettingsContent>
+      {viewTabs}
       <SettingsProfileScope className="mb-5" />
       <OAuthPicker
         disconnecting={disconnecting}
@@ -839,6 +1008,7 @@ function matchesKeyQuery(group: ProviderKeyGroup, q: string): boolean {
 }
 
 interface RedesignProviderKeysProps {
+  header?: ReactNode
   keyGroups: ProviderKeyGroup[]
   openProvider: null | string
   query: string
@@ -851,6 +1021,7 @@ interface RedesignProviderKeysProps {
 /** API keys in the redesign (895:21016): the providers that have a key, as one card ending in
  *  "+ Add key", which opens the searchable list of every other provider (and the custom endpoint). */
 function RedesignProviderKeys({
+  header,
   keyGroups,
   openProvider,
   query,
@@ -883,6 +1054,7 @@ function RedesignProviderKeys({
 
   return (
     <SettingsContent>
+      {header}
       <SettingsProfileScope className="mb-5" />
       <SettingsOverview>
         <SettingsCard className="provider-keys-card">
@@ -928,5 +1100,7 @@ interface ProvidersSettingsProps {
   onConfigSaved?: () => void
   onMainModelChanged?: (provider: string, model: string) => void
   onViewChange: (view: ProviderView) => void
+  /** Standalone redesign page: the visible stand-in for the hidden sidebar's provider sub-nav. */
+  showViewSwitcher?: boolean
   view: ProviderView
 }

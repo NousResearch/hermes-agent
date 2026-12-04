@@ -169,6 +169,7 @@ describe('Appearance overview', () => {
   it('preserves specialized subpages and the classic general page', () => {
     const { container, unmount } = renderPage('typography')
     expect(container.querySelector('[data-slot="appearance-overview"]')).toBeNull()
+    expect(container.querySelector('.global-settings-card')).toBeTruthy()
     fireEvent.click(screen.getAllByRole('button', { name: '175%' })[1]!)
     expect($chatTextScale.get()).toBe(175)
     unmount()
@@ -192,7 +193,7 @@ describe('Theme search', () => {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
     renderPage('theme')
 
-    expect(screen.getByText('Theme')).toBeTruthy()
+    expect(screen.getAllByText('Theme').length).toBeGreaterThan(0)
     expect(search()).toBeNull()
   })
 

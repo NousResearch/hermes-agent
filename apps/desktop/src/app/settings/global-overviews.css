@@ -83,6 +83,41 @@
   }
 }
 
+/* In-page sub-view switcher: the destinations the hidden OverlayNav owned on the redesign. */
+.portal-settings-tabs {
+  display: flex;
+  gap: 0.25rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--portal-stroke-hairline);
+}
+
+.portal-settings-tab {
+  flex: none;
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-ui-size);
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.portal-settings-tab:hover {
+  color: var(--portal-text-primary);
+}
+
+.portal-settings-tab[aria-selected='true'] {
+  border-bottom-color: var(--portal-text-brand);
+  color: var(--portal-text-primary);
+  font-weight: var(--portal-weight-medium);
+}
+
+.portal-settings-tab:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: calc(var(--portal-focus-ring-offset) * -1);
+}
+
 /* Section head (856:3409): 15 Medium title, 12px to its card, optional right-aligned meta. */
 .global-settings-section {
   display: grid;
@@ -223,6 +258,51 @@
 }
 
 /* ── Page-specific ─────────────────────────────────────────────────────────── */
+
+/* Model settings' blocks: 24px in global Settings, the page rhythm inside Agent Settings (895:22651). */
+.model-settings-stack {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.agent-settings-body .model-settings-stack {
+  gap: var(--portal-page-rhythm);
+}
+
+/* Machines' connection panels (18563:12326): cloud agent picker / remote address / SSH form. */
+.portal-connection-panel > div:not([data-slot='settings-row']) {
+  padding-inline: 1rem;
+}
+
+.portal-connection-panel > [data-slot='settings-row'] {
+  padding-inline: 1rem;
+}
+
+/* Providers ▸ Accounts (895:21016): the onboarding rows seated on the one card. */
+.portal-provider-list > .portal-provider-row {
+  padding: 0.25rem;
+}
+
+.portal-provider-list > .portal-provider-row + .portal-provider-row {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.portal-provider-row > button,
+.portal-provider-row > div {
+  width: 100%;
+}
+
+.portal-provider-row-label {
+  padding: 0.5rem 1rem 0.25rem;
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+}
+
+.portal-provider-row-action {
+  padding: 0.5rem 1rem;
+}
 
 .global-shortcut-primary > div {
   min-height: 4rem;

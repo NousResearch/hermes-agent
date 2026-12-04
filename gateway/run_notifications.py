@@ -453,8 +453,16 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         channel with a live transport — the launch profile's (``profile`` ``None``) first."""
         for platform, platform_cfg, home, transport in self._home_channel_transports():
             yield None, platform, platform_cfg, home, transport
+        from cron.scheduler_preflight import has_credential_platform
+        relay = self._primary_adapters().get(Platform.RELAY)
         for profile, profile_cfg in (getattr(self, "_profile_configs", None) or {}).items():
             adapters = (getattr(self, "_profile_adapters", None) or {}).get(profile) or {}
+            owned = (getattr(self, "_profile_bot_platforms", None) or {}).get(profile)
+            if relay is not None and not has_credential_platform(adapters, owned):
+                # A profile with no bot of its own rides the process Relay (one connector socket for
+                # every profile; only the primary's map holds it on a shared host), resolved against
+                # ITS config so its own Relay opt-out holds: cron's satellite grant.
+                adapters = {Platform.RELAY: relay, **adapters}
             for platform, platform_cfg in profile_cfg.platforms.items():
                 home = platform_cfg.home_channel
                 if not home or not home.chat_id:

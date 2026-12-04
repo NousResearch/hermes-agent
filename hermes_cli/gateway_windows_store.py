@@ -20,6 +20,11 @@ import ntpath
 import os
 from pathlib import Path
 
+from hermes_cli.gateway_runtime_service_identity import (
+    _vbs_identity,
+    launcher_text,
+    read_definition,
+)
 from hermes_platform.resolver.windows_package import (
     alias_present,
     alias_starts_package,
@@ -106,33 +111,70 @@ def is_own_alias(executable: str) -> bool:
     return any(key == ntpath.normcase(ntpath.normpath(path)) for path in alias_candidates(_python()))
 
 
-def refresh_dead_launcher(home: Path, task_name: str) -> bool:
-    """Re-render ``home``'s launcher when the interpreter it runs no longer exists; True if rewritten.
-
-    A Store update replaces the versioned payload folder that interpreter lived in, and a Store
-    install has no ``hermes update`` to re-render it, so the task and the Startup entry kept running a
-    dead launcher (#150448). Only a launcher this installer wrote for ``home`` is touched, and only
-    its files: the task and the Startup entry already point at them.
-    """
-    from hermes_cli.gateway_runtime_service_identity import _vbs_identity, launcher_text, read_definition
-
-    w = _w()
-    vbs = home / "gateway-service" / f"{w._sanitize_filename(task_name)}.vbs"
+def _launcher_identity(home: Path, task_name: str) -> tuple[Path, str, str | None] | None:
+    """``(vbs, configured home, program)`` of ``home``'s launcher, or ``None`` when there is no
+    launcher this installer wrote."""
+    vbs = home / "gateway-service" / f"{_w()._sanitize_filename(task_name)}.vbs"
     try:
         configured, argv = _vbs_identity(launcher_text(read_definition(vbs)))
     except (OSError, ValueError):
-        return False
-    interpreter = Path(argv[0]) if argv else None
+        return None
+    return vbs, configured, argv[0] if argv else None
+
+
+def _cannot_start(program: str) -> bool:
+    """Whether a sign-in start of a launcher running ``program`` can never reach the gateway: a program
+    inside a package (no identity at sign-in), or one of this install's aliases that Windows no longer
+    starts (turned off, or that path is gone while another is there)."""
+    return is_packaged_program(program) or is_own_alias(program) and not _usable_alias(program, _python())
+
+
+def launcher_blocked(home: Path, task_name: str) -> bool:
+    """Whether ``home``'s launcher runs a program a sign-in start cannot (see ``_cannot_start``)."""
+    found = _launcher_identity(home, task_name)
+    return found is not None and found[2] is not None and _cannot_start(found[2])
+
+
+def _needs_repair(program: str) -> bool:
+    """Whether a launcher running ``program`` can never start the gateway and is this install's to repair.
+
+    A Store install repairs only launchers that cannot start: a program inside a package never starts
+    at sign-in (#154335) and a package update deletes the versioned folder it names (#150448), and an
+    alias path of this install may be gone while another is there. A script install sharing the home
+    keeps its own launcher for its own ``hermes update``, working or not. Elsewhere the rule is
+    unchanged: an interpreter that no longer exists.
+    """
+    if is_packaged_program(_python()):
+        return _cannot_start(program)
+    path = Path(program)
     try:
-        if (interpreter is None or not interpreter.is_absolute() or interpreter.exists()
-                or os.path.normcase(str(Path(configured).resolve())) != os.path.normcase(str(home.resolve()))):
-            return False
+        return path.is_absolute() and not path.exists()
     except OSError:  # Path.exists() raises on access denied before Python 3.13: not provably dead
         return False
+
+
+def refresh_dead_launcher(home: Path, task_name: str) -> bool:
+    """Re-render ``home``'s launcher when its program can never start the gateway; True if rewritten.
+
+    A Store install has no ``hermes update`` to re-render it, so ensure does. Only a launcher this
+    installer wrote for ``home`` is touched, and only its files: the task and the Startup entry
+    already point at them. With the alias off the launcher is left as it is: nothing could replace
+    it with one that runs.
+    """
+    found = _launcher_identity(home, task_name)
+    if found is None or found[2] is None or not _needs_repair(found[2]):
+        return False
+    vbs, configured, program = found
+    try:
+        if os.path.normcase(str(Path(configured).resolve())) != os.path.normcase(str(home.resolve())):
+            return False
+    except OSError:  # an unreadable home cannot be proved to be ``home``: discovery must keep going
+        return False
+    w = _w()
     try:
         # The installed spelling, which the gate proved is ``home``: ensure passes a resolved, normcased home.
         rendered = w._render_launchers(w._launcher_settings(Path(configured)), vbs.with_suffix(".cmd"))
-    except AliasUnavailable as exc:  # nothing could replace it with a launcher that runs
+    except AliasUnavailable as exc:
         logger.warning("Kept the gateway launcher %s: %s", vbs, exc)
         return False
     rewritten = False
@@ -146,5 +188,28 @@ def refresh_dead_launcher(home: Path, task_name: str) -> bool:
         except OSError:
             logger.warning("Could not re-render the gateway launcher %s", path, exc_info=True)
     if rewritten:
-        logger.info("Re-rendered the gateway launcher %s: its interpreter %s no longer exists", vbs, interpreter)
+        logger.info("Re-rendered the gateway launcher %s: %s can never start the gateway", vbs, program)
     return rewritten
+
+
+def task_launcher_script() -> Path:
+    """The launcher an automatic repair of the task or the Startup entry points them at.
+
+    Normally re-rendered for this install. On a Store install, a working launcher that runs another
+    install's program (a script install sharing the home) is kept as it is: automatic paths never
+    take auto-start over from it, only an explicit ``hermes gateway install`` does.
+    """
+    w = _w()
+    if is_packaged_program(_python()):
+        found = _launcher_identity(w._hermes_home(), w.get_task_name())
+        program = found[2] if found else None
+        if program and not _cannot_start(program) and not is_own_alias(program) and _exists(program):
+            return found[0].with_suffix(".cmd")
+    return w._write_task_script()
+
+
+def _exists(program: str) -> bool:
+    try:
+        return Path(program).is_file()
+    except OSError:  # access denied before Python 3.13: not provably runnable
+        return False

@@ -362,6 +362,59 @@ export function rememberComposerCaretOnGesture(editor: HTMLElement) {
   rememberComposerCaret(editor)
 }
 
+/** Pointer epoch per editor: the gesture counter value of the last pointer
+ *  press, still unclaimed by a selectionchange.
+ *
+ *  A click's caret exists BEFORE the selectionchange that attests to it — the
+ *  focus event lands in between — so a focus-time repair cannot wait for the
+ *  memory to catch up, and a wall-clock window is the wrong shape: it expires
+ *  on its own, while the press it describes is still the thing that put the
+ *  caret where it is. This epoch ends only when a caret change is recorded
+ *  (the pointer's own selectionchange, or a keyboard/input one after it). */
+const pointerPresses = new WeakMap<HTMLElement, number>()
+
+/** A pointer press inside `editor`: the caret it places is the user's own. */
+export function noteComposerPointerGesture(editor: HTMLElement) {
+  noteComposerGesture(editor)
+  pointerPresses.set(editor, caretGestures.get(editor) ?? 0)
+}
+
+/** True while the last pointer press has not yet been seen by a
+ *  selectionchange — i.e. the caret on screen is the one that press placed.
+ *  Programmatic focus never bumps this, so Chromium's invented caret can't
+ *  masquerade as a user's. */
+export function composerCaretPointerPlaced(editor: HTMLElement): boolean {
+  const press = pointerPresses.get(editor)
+
+  return press !== undefined && press > (caretRecorded.get(editor) ?? 0)
+}
+
+/** Did the user put the live caret where it is, or did a paint / programmatic
+ *  focus park it there? On screen the two are identical — both are a collapsed
+ *  caret at offset 0 — so a start caret is only Chromium's litter when nothing
+ *  the user did accounts for it.
+ *
+ *  A gesture-driven selectionchange is the only writer of the memory, so
+ *  "recorded offset === live offset for this draft text" means the caret in
+ *  front of us is exactly the one the user last placed (a click on the first
+ *  character, Home, ⌘↑). A pointer press still waiting for its selectionchange
+ *  counts too: the caret is already placed, only the echo is late. */
+export function composerCaretIsUserPlaced(editor: HTMLElement): boolean {
+  if (composerCaretPointerPlaced(editor)) {
+    return true
+  }
+
+  const hit = composerSelectionRange(editor)
+
+  if (!hit?.range.collapsed) {
+    return false
+  }
+
+  const remembered = rememberedCaretFor(editor)
+
+  return remembered !== null && remembered === caretOffsetInEditor(editor)
+}
+
 /** Is the live selection a collapsed caret parked at the draft's very start?
  *
  *  Both shapes Chromium invents land here: a repaint leaves the boundary on the
@@ -380,11 +433,13 @@ function isCaretAtDraftStart(editor: HTMLElement, hit: ReturnType<typeof compose
 /** Repair a caret a paint or a programmatic focus parked at the draft's start:
  *  put back the caret the user actually left, or — when nothing was ever
  *  recorded — park it at the end so a keystroke appends. No-op for a real
- *  caret anywhere else, an empty editor, or a non-collapsed selection. */
+ *  caret anywhere else, an empty editor, a non-collapsed selection, and for a
+ *  start caret the user placed themselves (a click on the first character,
+ *  Home, ⌘↑): that one is not litter and must not be moved at all. */
 export function normalizeLeadingCaret(editor: HTMLElement) {
   const hit = composerSelectionRange(editor)
 
-  if (!isCaretAtDraftStart(editor, hit)) {
+  if (!isCaretAtDraftStart(editor, hit) || composerCaretIsUserPlaced(editor)) {
     return
   }
 
@@ -424,11 +479,15 @@ export function insertComposerContentsAtCaret(editor: HTMLElement, text: string,
 
   // A caret Chromium parked at the draft's start (a programmatic focus, or the
   // paint that runs after one) is not where the user left it: restore the
-  // remembered caret before measuring the insert point. Only the remembered
-  // caret moves it — the start-caret heuristic never picks the landing spot.
+  // remembered caret before measuring the insert point. A start caret the user
+  // placed — clicked the first character, pressed Home or ⌘↑ — is NOT that
+  // litter; treating it as such is what appended a paste to the end of a draft
+  // whose caret was on its first character. Only the memory moves the caret;
+  // this heuristic never picks the landing spot, it only vetoes one.
   const rawHit = composerSelectionRange(editor)
+  const inventedStart = isCaretAtDraftStart(editor, rawHit) && !composerCaretIsUserPlaced(editor)
 
-  if (isCaretAtDraftStart(editor, rawHit)) {
+  if (inventedStart) {
     const remembered = rememberedCaretFor(editor)
 
     if (remembered !== null && remembered > 0) {
@@ -436,9 +495,10 @@ export function insertComposerContentsAtCaret(editor: HTMLElement, text: string,
     }
   }
 
-  // Still at the start of a non-empty draft: there is no real caret to insert
-  // at, so the insert appends instead of prepending to the sentence.
-  const hit = isCaretAtDraftStart(editor, composerSelectionRange(editor)) ? null : composerSelectionRange(editor)
+  // Still an invented start caret on a non-empty draft: there is no real caret
+  // to insert at, so the insert appends instead of prepending to the sentence.
+  const liveHit = composerSelectionRange(editor)
+  const hit = isCaretAtDraftStart(editor, liveHit) && !composerCaretIsUserPlaced(editor) ? null : liveHit
 
   const fragment = document.createDocumentFragment()
 

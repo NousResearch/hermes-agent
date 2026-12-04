@@ -215,4 +215,86 @@ describe('paste at the caret', () => {
 
     expect(composerPlainText(editor)).toBe('hello worldZ')
   })
+
+  // The same offset 0 is two different things: Chromium's litter (above) and a
+  // caret the user deliberately put on the first character. The three ways to
+  // get there below must all insert AT the front — the start-caret guard is
+  // only allowed to veto a caret nothing the user did accounts for.
+  it('inserts at the front when the user clicked the first character', () => {
+    const editor = setup()
+
+    editor.textContent = 'hello world'
+
+    // pointerdown lands first (it is what places the click caret), then the
+    // caret is on character 0, then focus, then the selectionchange echo.
+    act(() => {
+      fireEvent.pointerDown(editor, { button: 0 })
+    })
+    caretAt(editor, editor.firstChild!, 0)
+    editor.focus()
+    flushSelectionChange()
+
+    pasteInto(editor, 'Z')
+
+    expect(composerPlainText(editor)).toBe('Zhello world')
+  })
+
+  it('inserts at the front after Home', () => {
+    const editor = setup()
+
+    editor.textContent = 'hello world'
+
+    act(() => {
+      fireEvent.keyDown(editor, { key: 'Home' })
+    })
+    caretAt(editor, editor.firstChild!, 0)
+    flushSelectionChange()
+
+    pasteInto(editor, 'Z')
+
+    expect(composerPlainText(editor)).toBe('Zhello world')
+  })
+
+  it('inserts at the front after ⌘↑', () => {
+    const editor = setup()
+
+    editor.textContent = 'hello world'
+
+    act(() => {
+      fireEvent.keyDown(editor, { key: 'ArrowUp', metaKey: true })
+    })
+    caretAt(editor, editor.firstChild!, 0)
+    flushSelectionChange()
+
+    pasteInto(editor, 'Z')
+
+    expect(composerPlainText(editor)).toBe('Zhello world')
+  })
+
+  it('keeps a front caret across a pause between the click and the paste', () => {
+    const editor = setup()
+
+    editor.textContent = 'hello world'
+
+    act(() => {
+      fireEvent.pointerDown(editor, { button: 0 })
+    })
+    caretAt(editor, editor.firstChild!, 0)
+    editor.focus()
+    flushSelectionChange()
+
+    // The old gate was a 250 ms wall-clock window, so a pause could expire it.
+    // Push the clock forward five seconds: the pointer epoch is claimed by a
+    // selectionchange, not by time, so nothing here may depend on the pause.
+    const base = performance.now()
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(base + 5_000)
+
+    try {
+      pasteInto(editor, 'Z')
+    } finally {
+      clock.mockRestore()
+    }
+
+    expect(composerPlainText(editor)).toBe('Zhello world')
+  })
 })

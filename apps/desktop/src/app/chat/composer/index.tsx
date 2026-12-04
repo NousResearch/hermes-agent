@@ -95,6 +95,7 @@ import { PreparedImageRecovery } from './prepared-image-recovery'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
 import { RestoredDraftNotice } from './restored-draft-notice'
 import {
+  composerCaretPointerPlaced,
   composerPlainText,
   deleteChipBeforeCaret,
   deleteSelectionInEditor,
@@ -103,6 +104,7 @@ import {
   normalizeComposerEditorDom,
   normalizeLeadingCaret,
   noteComposerGesture,
+  noteComposerPointerGesture,
   rememberComposerCaretOnGesture,
   RICH_INPUT_SLOT
 } from './rich-editor'
@@ -124,13 +126,6 @@ import {
   selectionLinkLabel
 } from './url-refs'
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
-
-/** How long a pointer press inside the composer keeps its own caret placement
- *  authoritative. Chromium places the click caret on mousedown and then fires
- *  focus; a press this recent means the caret at the draft's start is the
- *  user's (they clicked there), not one Chromium invented, so the remembered
- *  caret must not override it. */
-const POINTER_FOCUS_WINDOW_MS = 250
 
 export function ChatBar({
   busy,
@@ -259,9 +254,8 @@ export function ChatBar({
   // remembered on every gesture-driven selectionchange, so a programmatic focus
   // (Chromium parks the caret at the draft's start) can be repaired from it.
   // See noteComposerGesture / normalizeLeadingCaret in ./rich-editor.
-  // `pointerFocusAtRef` marks a pointer press inside the editor, whose caret
-  // placement is the user's own and must never be overridden.
-  const pointerFocusAtRef = useRef(0)
+  // A pointer press is its own epoch (noteComposerPointerGesture): its caret
+  // exists before its selectionchange does, and it never expires on a clock.
 
   useEffect(
     () => () => {
@@ -1214,17 +1208,17 @@ export function ChatBar({
           // while the document selection is elsewhere (you clicked into the
           // transcript, a session swap, ⌘L). That invented caret is repaired
           // from the caret the user actually left; a pointer press inside the
-          // editor places the caret itself and is left alone.
+          // editor places the caret itself and is left alone — the epoch ends
+          // when its own selectionchange is recorded, not on a timer.
           const editor = event.currentTarget
-          const pointerPlaced = performance.now() - pointerFocusAtRef.current < POINTER_FOCUS_WINDOW_MS
 
-          if (!pointerPlaced) {
+          if (!composerCaretPointerPlaced(editor)) {
             normalizeLeadingCaret(editor)
 
             // Chromium can apply the invented caret after the focus event, so
             // the repair runs once more after the frame.
             window.requestAnimationFrame(() => {
-              if (performance.now() - pointerFocusAtRef.current < POINTER_FOCUS_WINDOW_MS) {
+              if (composerCaretPointerPlaced(editor)) {
                 return
               }
 
@@ -1242,9 +1236,9 @@ export function ChatBar({
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
         onPointerDown={event => {
-          // The click places its own caret on mousedown, before focus lands.
-          pointerFocusAtRef.current = performance.now()
-          noteComposerGesture(event.currentTarget)
+          // The click places its own caret on mousedown, before focus lands —
+          // and before its selectionchange, which is what claims this epoch.
+          noteComposerPointerGesture(event.currentTarget)
         }}
         ref={editorRef}
         role="textbox"

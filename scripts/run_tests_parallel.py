@@ -168,7 +168,7 @@ _DURATIONS_FILE = "test_durations.json"
 _SLICE_WEIGHTS_FILE = "scripts/run_tests_slice_weights.json"
 _SLICE_WEIGHT_FLOOR_SECONDS = 8.0
 # One per-file progress line (_print_progress), as it reads in a CI job log.
-_PROGRESS_LINE = re.compile(r"[✓✗] (tests/\S+\.py) \((?:[^()]*, )?(\d+(?:\.\d+)?)s\)\s*$")
+_PROGRESS_LINE = re.compile(r"[✓✗] (tests[/\\].+?\.py) \((?:[^()]*, )?(\d+(?:\.\d+)?)s\)\s*$")
 
 
 def _split_pathspec(value: str) -> list[str]:
@@ -1014,7 +1014,10 @@ def _slice_weights_from_logs(logs: list[str]) -> dict[str, float]:
     for text in logs:
         for match in map(_PROGRESS_LINE.search, text.splitlines()):
             if match:
-                walls.setdefault(match[1], []).append(float(match[2]))
+                path = match[1]
+                if path.startswith("tests\\"):
+                    path = path.replace("\\", "/")
+                walls.setdefault(path, []).append(float(match[2]))
     medians = {path: statistics.median(times) for path, times in sorted(walls.items())}
     return {path: 2 ** round(math.log2(wall)) for path, wall in medians.items()
             if wall >= _SLICE_WEIGHT_FLOOR_SECONDS}

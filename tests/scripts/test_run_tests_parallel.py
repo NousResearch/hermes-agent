@@ -881,6 +881,19 @@ def test_slice_weights_regenerate_from_the_runners_own_progress_lines(tmp_path, 
     assert rtp._load_slice_weights(root) == written
 
 
+def test_slice_weights_preserve_spaces_in_progress_paths(tmp_path, capsys) -> None:
+    rtp = _load_runner("rtp_spaces")
+    name = "tests/regression fixtures/test_example.py"
+    rtp._print_progress(1, 1, tmp_path / name, 0, 17.0, tmp_path, 1, 0, {}, {"passed": 1}, 17.0)
+    assert rtp._slice_weights_from_logs([capsys.readouterr().out]) == {name: 16}
+
+
+def test_slice_weights_normalize_windows_progress_paths() -> None:
+    rtp = _load_runner("rtp_windows_progress")
+    log = r"[100.0% |     1/~1 | ✓1 | ✗0] ✓ tests\tools\test_example.py (1✓, 17.0s)"
+    assert rtp._slice_weights_from_logs([log]) == {"tests/tools/test_example.py": 16}
+
+
 def test_slice_weights_match_windows_paths_by_their_posix_form() -> None:
     """The weights file holds POSIX paths; a Windows checkout looks files up by
     backslash paths, so the weights must still reach them (Windows arm64 slices too)."""

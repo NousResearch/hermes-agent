@@ -52,7 +52,8 @@ def read_paths(data: bytes) -> list[str]:
 
 def main() -> int:
     started = time.monotonic()
-    files = plain_sources(read_paths(sys.stdin.buffer.read()))
+    # git ls-files still names tracked files deleted from the working tree.
+    files = [p for p in plain_sources(read_paths(sys.stdin.buffer.read())) if os.path.isfile(p)]
     compile_quietly = functools.partial(compileall.compile_file, quiet=2)
     with ProcessPoolExecutor() as pool:
         results = list(pool.map(compile_quietly, files, chunksize=64))

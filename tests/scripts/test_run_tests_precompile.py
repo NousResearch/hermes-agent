@@ -55,3 +55,13 @@ def test_compiles_plain_sources_and_reports_each_failure(tmp_path) -> None:
     assert "1 failed to compile: pkg/broken.py" in out
     compiled = sorted(p.name.split(".")[0] for p in (tmp_path / "pkg" / "__pycache__").glob("*.pyc"))
     assert compiled == ["mod"]
+
+
+def test_deleted_sources_are_not_counted_as_precompiled(tmp_path) -> None:
+    (tmp_path / "present.py").write_bytes(b"VALUE = 1\n")
+    result = subprocess.run(
+        [sys.executable, str(_SCRIPT)], cwd=tmp_path, input=b"present.py\0deleted.py\0",
+        capture_output=True, timeout=120, check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode()
+    assert "precompiled 1/1 files" in result.stdout.decode()

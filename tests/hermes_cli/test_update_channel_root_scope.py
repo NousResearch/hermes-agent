@@ -472,21 +472,23 @@ def test_banner_and_shared_metrics_read_root_channel_from_named_profile(official
 
     env = official_checkout
     _write_yaml(env.root / "config.yaml", _install_config(env.repo, "main"))
-    _write_yaml(env.worker / "config.yaml", {})
+    _write_yaml(env.worker / "config.yaml", _install_config(env.repo, "stable"))
 
     monkeypatch.setattr("hermes_cli.config.get_project_root", lambda: env.repo)
-    monkeypatch.setattr(banner, "get_git_banner_state", lambda: None)
+    monkeypatch.setattr(banner, "get_git_banner_state",
+                        lambda: {"upstream": "abc1234", "local": "abc1234", "ahead": 0})
     monkeypatch.setattr(shared_metrics_install, "_project_root", lambda: env.repo)
     monkeypatch.setattr(
         shared_metrics_install, "_version_info",
         lambda: SimpleNamespace(branch="main", commit=env.installed_sha, commit_date=1700000000),
     )
 
-    # On official checkout with root=main and empty worker config: banner must NOT say "· stable".
+    # Root says main, the ignored worker record says stable: the banner shows main's upstream
+    # label, which neither the profile record nor an omitted label would produce.
     label = banner.format_banner_version_label()
-    assert "· stable" not in label
+    assert label.endswith("· upstream abc1234")
 
-    # Snapshot must report "main", not "stable" from empty worker config.
+    # Snapshot must report the root's "main", not the worker's "stable".
     fields = shared_metrics_install.install_v4_snapshot_fields({})
     assert fields["release_channel"] == "main"
 

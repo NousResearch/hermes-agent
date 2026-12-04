@@ -2,8 +2,12 @@ import { Codicon } from '@/components/ui/codicon'
 import { isBundledLocale, useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const EN_PINNED_EMPTY: [string, string] = ['Pin your go-to chats.', 'Drop a chat here to pin it.']
+
 const copy = {
-  en: ['Pin your go-to chats.', 'Drop a chat here to pin it.'],
+  en: EN_PINNED_EMPTY,
+  it: EN_PINNED_EMPTY,
   de: ['Wichtige Chats anpinnen.', 'Chat hierher ziehen zum Anpinnen.'],
   es: ['Fija tus chats habituales.', 'Arrastra un chat aquí para fijarlo.'],
   fr: ['Épinglez vos conversations favorites.', 'Glissez une conversation ici pour l’épingler.'],

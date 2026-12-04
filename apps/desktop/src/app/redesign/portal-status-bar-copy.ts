@@ -6,8 +6,12 @@ interface StatusBarCopy {
   open: string
 }
 
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const EN_STATUS_BAR: StatusBarCopy = { collapse: 'Collapse status bar', open: 'Open status bar' }
+
 const copy = {
-  en: { collapse: 'Collapse status bar', open: 'Open status bar' },
+  en: EN_STATUS_BAR,
+  it: EN_STATUS_BAR,
   fr: { collapse: 'Réduire la barre d’état', open: 'Ouvrir la barre d’état' },
   de: { collapse: 'Statusleiste einklappen', open: 'Statusleiste öffnen' },
   es: { collapse: 'Contraer la barra de estado', open: 'Abrir la barra de estado' },

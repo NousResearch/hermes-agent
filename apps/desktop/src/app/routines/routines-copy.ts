@@ -1466,7 +1466,8 @@ const ar: RoutinesCopy = {
   openRoutines: 'فتح المهام الروتينية'
 }
 
-const COPY: Record<BundledLocale, RoutinesCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, RoutinesCopy> = { en, it: en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function routinesCopy(locale: string): RoutinesCopy {
   return COPY[isBundledLocale(locale) ? locale : 'en']

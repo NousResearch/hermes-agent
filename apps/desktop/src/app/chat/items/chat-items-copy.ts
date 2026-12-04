@@ -184,7 +184,8 @@ const ar: ChatItemsCopy = {
   close: 'إغلاق'
 }
 
-const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, ChatItemsCopy> = { en, it: en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export function chatItemsCopy(locale: string): ChatItemsCopy {
   return COPY[isBundledLocale(locale) ? locale : 'en']

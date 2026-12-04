@@ -1,5 +1,5 @@
 import { useI18n } from '@/i18n'
-import { NEW_SESSION_TITLE } from '@/lib/chat-runtime'
+import { newSessionTitle } from '@/lib/chat-runtime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $draftTitles, draftTitleIn } from '@/store/composer'
 import { usePortalShell } from '@/store/shell-variant'
@@ -27,6 +27,7 @@ export function SessionDraftTitle({ scope }: SessionDraftTitleProps) {
   const portal = usePortalShell()
   const draft = useStoreSelector($draftTitles, titles => draftTitleIn(titles, scope))
 
-  // Classic keeps main's fixed English placeholder; the redesign names it in its own wording.
-  return draft || (portal ? t.sidebar.nav['new-session'] : NEW_SESSION_TITLE)
+  // Classic uses the localized placeholder (upstream keeps a fixed English one here); the redesign
+  // names it in its own wording.
+  return draft || (portal ? t.sidebar.nav['new-session'] : newSessionTitle())
 }

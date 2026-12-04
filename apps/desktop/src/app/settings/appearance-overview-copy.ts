@@ -16,20 +16,24 @@ interface AppearanceOverviewCopy {
   advancedDescription: string
 }
 
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const EN_APPEARANCE_OVERVIEW: AppearanceOverviewCopy = {
+  intro: 'Choose how Hermes looks. The basics are below; everything else lives in Advanced.',
+  reading: 'Reading & display',
+  size: 'Text size',
+  sizeDescription: 'Scales chat text and the composer.',
+  small: 'Small', default: 'Default', large: 'Large',
+  languageDescription: 'Interface language. Chats stay in whatever language you write.',
+  tips: 'Tips & guided tours',
+  tipsDescription: 'Occasional hints while you learn the app. Turns off after 30 days.',
+  artwork: 'Background artwork',
+  artworkDescription: 'Paints an artwork behind the app. Off leaves the plain background and its grain.',
+  advancedDescription: 'Themes, scale, fonts, chat details and window layout'
+}
+
 const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
-  en: {
-    intro: 'Choose how Hermes looks. The basics are below; everything else lives in Advanced.',
-    reading: 'Reading & display',
-    size: 'Text size',
-    sizeDescription: 'Scales chat text and the composer.',
-    small: 'Small', default: 'Default', large: 'Large',
-    languageDescription: 'Interface language. Chats stay in whatever language you write.',
-    tips: 'Tips & guided tours',
-    tipsDescription: 'Occasional hints while you learn the app. Turns off after 30 days.',
-    artwork: 'Background artwork',
-    artworkDescription: 'Paints an artwork behind the app. Off leaves the plain background and its grain.',
-    advancedDescription: 'Themes, scale, fonts, chat details and window layout'
-  },
+  en: EN_APPEARANCE_OVERVIEW,
+  it: EN_APPEARANCE_OVERVIEW,
   zh: {
     intro: '选择 Hermes 的外观。下方是基本选项，其他设置都在「高级」中。',
     reading: '阅读与显示', size: '文字大小',

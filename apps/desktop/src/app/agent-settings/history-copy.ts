@@ -111,6 +111,8 @@ type HistoryCopy = typeof en
 
 const copy = {
   en,
+  // `it` rides on the English copy until the dedicated pass translates the redesign modules.
+  it: en,
   fr: {
     title: 'Historique',
     search: 'Rechercher un titre, un aperçu ou un identifiant',

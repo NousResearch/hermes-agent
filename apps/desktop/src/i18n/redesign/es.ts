@@ -732,7 +732,8 @@ export const esRedesign: RedesignOverlay = {
     attachUrlDesc: 'El agente obtendrá la página y la incluirá como contexto para este turno.',
     queueDroppedBody:
       'Se descartó esta entrada en segundo plano porque su chat no se pudo reanudar tras varios intentos. El resto de la cola no se ha visto afectado.',
-    browseAllSessions: 'Ver todos los chats…'
+    browseAllSessions: 'Ver todos los chats…',
+    sessionControls: 'Controles del chat'
   },
   updates: {
     bundleOutOfSyncDesc:

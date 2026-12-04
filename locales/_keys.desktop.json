@@ -1080,6 +1080,7 @@
     "composer.restoredDraftNotice",
     "composer.restoredDraftUndo",
     "composer.send",
+    "composer.sessionControls",
     "composer.snippets.codeReview.description",
     "composer.snippets.codeReview.label",
     "composer.snippets.codeReview.text",

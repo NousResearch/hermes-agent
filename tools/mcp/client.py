@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 from tools.mcp.state import _DEFAULT_TOOL_TIMEOUT, mcp_field
 from tools.mcp.config import _npx_cached_bin, _packaged_npx_entry
-from tools.mcp.sampling import ElicitationHandler, SamplingHandler
+from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.transport import MCPServerTransportMixin
 from tools.mcp.connection import MCPConnectionLifecycle
 
@@ -39,7 +39,7 @@ async def _preflight_stdio_command(server_name: str, command: str, args: list) -
     cached-npx swap. The preflight must see the REAL command/args: anything that rewrites argv to a
     wrapper or resolved binary has to happen after it, or the check silently inspects the wrapper
     and becomes a no-op (``_infer_ecosystem`` keys off the command basename being npx/uvx/pipx)."""
-    from tools.mcp.osv_check import check_package_for_malware
+    from tools.mcp.transport import check_package_for_malware
     try:
         malware_error = await asyncio.wait_for(
             asyncio.to_thread(check_package_for_malware, command, args), timeout=_OSV_MALWARE_CHECK_TIMEOUT_S)

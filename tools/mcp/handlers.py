@@ -26,7 +26,7 @@ from tools.mcp.content import (
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _mcp_call_failed_message)
-from tools.mcp.liveness import liveness_for
+from tools.mcp.errors import liveness_for
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -83,7 +83,7 @@ def _acquire_call_server(server_name: str, tool_timeout: float):
     server task to rebuild (probing a dead transport would re-arm the breaker forever)."""
     from tools.mcp import discovery as _discovery  # lazy: discovery -> registration -> handlers cycle
     not_connected = tool_error(f"MCP server '{server_name}' is not connected")
-    from tools.mcp.liveness import unavailable_details
+    from tools.mcp.errors import unavailable_details
     details = unavailable_details(server_name)
     if details is not None:
         decl, current, sentence = details

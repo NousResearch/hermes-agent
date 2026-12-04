@@ -18,7 +18,7 @@ def _set_interactive_stdin(monkeypatch, *, is_tty: bool = True) -> None:
 
     mock_stdin = MagicMock()
     mock_stdin.isatty.return_value = is_tty
-    monkeypatch.setattr("tools.mcp.auth.callback.sys.stdin", mock_stdin)
+    monkeypatch.setattr("tools.mcp.auth.flows.sys.stdin", mock_stdin)
 
 
 # ---------------------------------------------------------------------------

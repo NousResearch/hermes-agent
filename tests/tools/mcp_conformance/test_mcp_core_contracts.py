@@ -239,7 +239,7 @@ def _sign_in_gateway(tmp_path, cfg):
 def test_every_interactive_sign_in_probes_in_login_mode(tmp_path, monkeypatch, entry):
     import hermes_cli.mcp_config as mc
     from tools.mcp.auth import _is_interactive
-    from tools.mcp.auth.provider import _authorization_requested
+    from tools.mcp.auth.coordinator import _authorization_requested
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     seen: list[tuple[bool, bool]] = []

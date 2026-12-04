@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from hermes_platform import declaration
-from tools.mcp.liveness import parse_liveness
+from tools.mcp.errors import parse_liveness
 
 def _decl(tmp_path, *, min_version=None):
     executable = tmp_path / "example-app"
@@ -94,7 +94,7 @@ def test_parse_liveness_rejects_non_identifier_field_names(tmp_path, field):
 
 def test_invalid_registered_liveness_degrades_to_static(monkeypatch):
     from hermes_cli import agent_plugins
-    from tools.mcp.liveness import liveness_for
+    from tools.mcp.errors import liveness_for
 
     monkeypatch.setattr(agent_plugins, "liveness_for", lambda name: {"kind": "server_json"}, raising=False)
     assert liveness_for("example-server").kind == "static"
@@ -245,7 +245,7 @@ def test_running_app_with_live_endpoint_reports_the_missing_connection(tmp_path,
     \"<slug> is not running. Start <slug>\" for an app that IS running."""
     from hermes_cli import agent_plugins
     from hermes_platform.resolver.core import CheckState
-    from tools.mcp import liveness as mcp_liveness
+    from tools.mcp import errors as mcp_liveness
 
     class _RunningApp:
         def __init__(self, _definition):
@@ -282,7 +282,7 @@ def test_static_liveness_cannot_claim_the_app_is_not_running(tmp_path, monkeypat
     """Static/unknown liveness kinds have no app probe, so their honest state is the missing
     connection — not a verdict that an app they cannot see is stopped (#119975)."""
     from hermes_cli import agent_plugins
-    from tools.mcp import liveness as mcp_liveness
+    from tools.mcp import errors as mcp_liveness
 
     monkeypatch.setattr(agent_plugins, "liveness_for", lambda name: {"kind": "static"}, raising=False)
     decl = _decl(tmp_path)
@@ -303,7 +303,7 @@ def test_gpu_requirement_hides_a_connected_server_and_says_which_gpu(monkeypatch
     state the Plugins tab can carry, with a sentence that names the GPU instead of "Install <app>"."""
     from hermes_cli import agent_plugins
     from hermes_platform.host import facts
-    from tools.mcp import liveness as mcp_liveness, handlers as mcp_tool_handlers
+    from tools.mcp import errors as mcp_liveness, handlers as mcp_tool_handlers
     from tui_gateway.contracts.tools_mcp_plugins import PluginServerState
 
     monkeypatch.setattr(facts, "gpu_class", lambda: "intel")
@@ -326,7 +326,7 @@ def test_gpu_requirement_hides_a_connected_server_and_says_which_gpu(monkeypatch
 def test_describe_prefers_the_plugin_title_over_the_server_slug(tmp_path):
     """The Plugins tab knows the plugin's catalog title; the sentence should name the app by
     it instead of the declaration's slug (#119975)."""
-    from tools.mcp import liveness as mcp_liveness
+    from tools.mcp import errors as mcp_liveness
 
     decl = _decl(tmp_path)
     sentence = mcp_liveness.describe(decl, None, "hermes_not_connected", display_name="Example Tools")

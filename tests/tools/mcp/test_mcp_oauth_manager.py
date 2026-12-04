@@ -68,7 +68,7 @@ def test_manager_restore_entry_preserves_newer_concurrent_entry(tmp_path, monkey
 def _set_interactive_stdin(monkeypatch, *, is_tty: bool = True) -> None:
     mock_stdin = MagicMock()
     mock_stdin.isatty.return_value = is_tty
-    monkeypatch.setattr("tools.mcp.auth.callback.sys.stdin", mock_stdin)
+    monkeypatch.setattr("tools.mcp.auth.flows.sys.stdin", mock_stdin)
 
 
 
@@ -814,7 +814,7 @@ async def test_refresh_restarts_flow_when_disk_pair_is_from_another_issuer(tmp_p
     (401 -> full auth) instead of building a POST from the foreign grant or
     raising OAuthTokenError, and it must not keep the fence.
     """
-    from tools.mcp.auth.provider import _RefreshCompletedByPeer
+    from tools.mcp.auth.coordinator import _RefreshCompletedByPeer
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     endpoint = "https://idp.example.com/oauth/token"

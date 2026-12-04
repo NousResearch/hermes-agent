@@ -13,8 +13,8 @@ import pytest
 
 pytest.importorskip("mcp.types")
 
-from tools.mcp.elicitation_form import bound_form_asker
-from tools.mcp.sampling import ElicitationHandler
+from tools.mcp.elicitation import bound_form_asker
+from tools.mcp.elicitation import ElicitationHandler
 
 SCHEMA = {
     "type": "object",
@@ -97,7 +97,7 @@ def test_headless_session_declines_without_asking(monkeypatch):
     ({"type": "string", "format": "date"}, "2026-10-25", "2026-10-25"),
 ])
 def test_valid_answers_keep_their_exact_value(spec, answer, value):
-    from tools.mcp.elicitation_form import coerce_answer, parse_form
+    from tools.mcp.elicitation import coerce_answer, parse_form
     field = parse_form({"properties": {"x": spec}})[0]
     assert coerce_answer(field, answer) == (True, value, "")
 
@@ -113,7 +113,7 @@ def test_valid_answers_keep_their_exact_value(spec, answer, value):
     ({"type": "string", "format": "date"}, "20261025"),
 ])
 def test_invalid_answers_are_reasked(spec, answer):
-    from tools.mcp.elicitation_form import coerce_answer, parse_form
+    from tools.mcp.elicitation import coerce_answer, parse_form
     field = parse_form({"properties": {"x": spec}})[0]
     present, _value, error = coerce_answer(field, answer)
     assert not present and error
@@ -152,7 +152,7 @@ def test_no_question_opens_after_the_elicitation_deadline(monkeypatch):
     ("Us", (False, None, "'Us' is not one of: US, us")),  # ambiguous: re-asked, never guessed
 ])
 def test_enum_pick_is_never_swapped_for_another_option(answer, outcome):
-    from tools.mcp.elicitation_form import coerce_answer, parse_form
+    from tools.mcp.elicitation import coerce_answer, parse_form
     field = parse_form({"properties": {"region": {"type": "string", "enum": ["US", "us"]}}})[0]
     assert coerce_answer(field, answer) == outcome
 

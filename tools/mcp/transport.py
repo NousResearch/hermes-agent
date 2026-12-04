@@ -2,14 +2,20 @@
 ledger + death-supervisor registration), Streamable HTTP / SSE connect (preflight, identity header, client certs, OAuth),
 protocol negotiation and initial tool discovery. Split from tools/mcp/client.py."""
 
-import logging
 import asyncio
+import json
+import logging
 import os
+import re
+import threading
+import time
 import urllib.parse
 import urllib.request
 from contextlib import asynccontextmanager
-from typing import Dict, Optional, Set
-from utils import normalize_proxy_url
+from pathlib import Path
+from typing import Any, Dict, Optional, Set
+from hermes_constants import get_hermes_home
+from utils import atomic_write_text, normalize_proxy_url
 from agent.deadline import clamp_timeout
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
@@ -108,7 +114,7 @@ def _live_endpoint(server_name: str) -> Optional[tuple[str, dict]]:
     from hermes_platform import declaration
     from hermes_platform.host import facts
     from hermes_platform.resolver.app import AppResolver
-    from tools.mcp.liveness import liveness_for
+    from tools.mcp.errors import liveness_for
 
     live = liveness_for(server_name)
     if live.kind != "server_json":
@@ -782,7 +788,179 @@ class MCPServerTransportMixin:
         if not owned and not self._ready.is_set():
             return
         self._registered_tool_names = _registration._register_server_tools(self.name, self, self._config)
-        with _core._lock:  # a retained initial-failure server that just published tools has recovered
+        with _core._lock:
             for key in owned:
                 if _core._servers.get(key) is self:
                     _core._server_connect_errors.pop(key, None)
+
+
+_OSV_TIMEOUT = 10
+_OSV_CACHE_MAX_ENTRIES = 256
+_osv_cache: dict = {}
+_osv_cache_lock = threading.Lock()
+_osv_disk_cache_loaded = False
+_OSV_DISK_CACHE_VERSION = 1
+_ECOSYSTEM_BY_COMMAND = {
+    "npx": "npm",
+    "npx.cmd": "npm",
+    "uvx": "PyPI",
+    "uvx.cmd": "PyPI",
+    "uvx.exe": "PyPI",
+    "pipx": "PyPI",
+    "pipx.exe": "PyPI",
+}
+
+
+def _osv_disk_cache_path() -> Optional[Path]:
+    try:
+        cache_dir = get_hermes_home() / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return cache_dir / "osv_check.json"
+    except OSError:
+        return None
+
+
+def _osv_load_disk_cache() -> None:
+    global _osv_disk_cache_loaded
+    if _osv_disk_cache_loaded:
+        return
+    path = _osv_disk_cache_path()
+    if path is None:
+        _osv_disk_cache_loaded = True
+        return
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        data = None
+    except OSError:
+        return
+    except ValueError:
+        data = None
+    _osv_disk_cache_loaded = True
+    if not isinstance(data, dict) or data.get("version") != _OSV_DISK_CACHE_VERSION:
+        return
+    now = time.time()
+    for key_str, entry in data.get("entries", {}).items():
+        if not isinstance(entry, dict):
+            continue
+        expiry, result = entry.get("expiry"), entry.get("result")
+        if expiry is None or expiry <= now:
+            continue
+        parts = key_str.split("|", 2)
+        if len(parts) == 3:
+            key = (parts[0], parts[1], parts[2] or None)
+            _osv_cache.setdefault(key, (expiry, result))
+
+
+def _osv_save_disk_cache() -> None:
+    path = _osv_disk_cache_path()
+    if path is None:
+        return
+    entries = {
+        "|".join(str(k) if k is not None else "" for k in key): {"expiry": expiry, "result": result}
+        for key, (expiry, result) in _osv_cache.items()
+    }
+    try:
+        atomic_write_text(path, json.dumps({"version": _OSV_DISK_CACHE_VERSION, "entries": entries}))
+    except OSError as exc:
+        logger.debug("Failed to save OSV disk cache to %s: %s", path, exc)
+
+
+def _infer_ecosystem(command: str) -> Optional[str]:
+    return _ECOSYSTEM_BY_COMMAND.get(re.split(r"[\\/]", command)[-1].lower())
+
+
+def _parse_npm_package(token: str) -> tuple[Optional[str], Optional[str]]:
+    if token.startswith("@"):
+        match = re.match(r"^(@[^/]+/[^@]+)(?:@(.+))?$", token)
+        return (match.group(1), match.group(2)) if match else (token, None)
+    if "@" in token:
+        name, version = token.rsplit("@", 1)
+        return name, version if version != "latest" else None
+    return token, None
+
+
+def _parse_pypi_package(token: str) -> tuple[Optional[str], Optional[str]]:
+    match = re.match(r"^([a-zA-Z0-9._-]+)(?:\[[^\]]*\])?(?:==(.+))?$", token)
+    return (match.group(1), match.group(2)) if match else (token, None)
+
+
+_PACKAGE_PARSERS = {"npm": _parse_npm_package, "PyPI": _parse_pypi_package}
+
+
+def _parse_package_from_args(args: list, ecosystem: str) -> tuple[Optional[str], Optional[str]]:
+    package_token, take_next = None, False
+    for arg in args or ():
+        if not isinstance(arg, str):
+            continue
+        if take_next:
+            package_token = arg
+            break
+        if arg in ("--package", "-p"):
+            take_next = True
+            continue
+        if arg.startswith("--package="):
+            package_token = arg[len("--package="):]
+            break
+        if not arg.startswith("-"):
+            package_token = arg
+            break
+    if not package_token:
+        return None, None
+    parser = _PACKAGE_PARSERS.get(ecosystem)
+    return parser(package_token) if parser else (package_token, None)
+
+
+def _query_osv(package: str, ecosystem: str, version: Optional[str] = None) -> list:
+    endpoint = os.getenv("OSV_ENDPOINT", "https://api.osv.dev/v1/query")
+    payload: dict[str, Any] = {"package": {"name": package, "ecosystem": ecosystem}}
+    if version:
+        payload["version"] = version
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "hermes-agent-osv-check/1.0"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=_OSV_TIMEOUT) as resp:
+        result = json.loads(resp.read())
+    return [v for v in result.get("vulns", []) if v.get("id", "").startswith("MAL-")]
+
+
+def check_package_for_malware(command: str, args: list) -> Optional[str]:
+    ecosystem = _infer_ecosystem(command)
+    if not ecosystem:
+        return None
+    package, version = _parse_package_from_args(args, ecosystem)
+    if not package:
+        return None
+    cache_key = (ecosystem, package, version)
+    with _osv_cache_lock:
+        _osv_load_disk_cache()
+        entry = _osv_cache.get(cache_key)
+        if entry is not None and time.time() < entry[0]:
+            return entry[1]
+        _osv_cache.pop(cache_key, None)
+    try:
+        malware = _query_osv(package, ecosystem, version)
+    except Exception:
+        logger.debug("OSV check failed for %s/%s (allowing)", ecosystem, package, exc_info=True)
+        return None
+    result = None
+    if malware:
+        ids = ", ".join(m["id"] for m in malware[:3])
+        summaries = "; ".join(m.get("summary", m["id"])[:100] for m in malware[:3])
+        result = f"BLOCKED: Package '{package}' ({ecosystem}) has known malware advisories: {ids}. Details: {summaries}"
+    ttl_s = float(os.getenv("OSV_CHECK_CACHE_TTL", "3600"))
+    with _osv_cache_lock:
+        _osv_load_disk_cache()
+        if len(_osv_cache) >= _OSV_CACHE_MAX_ENTRIES:
+            now = time.time()
+            for k in [k for k, (exp, _) in _osv_cache.items() if exp <= now]:
+                del _osv_cache[k]
+            if len(_osv_cache) >= _OSV_CACHE_MAX_ENTRIES:
+                _osv_cache.clear()
+        _osv_cache[cache_key] = (time.time() + ttl_s, result)
+        _osv_save_disk_cache()
+    return result

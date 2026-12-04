@@ -74,7 +74,7 @@ async def _make_flow(tmp_path, monkeypatch, *, registered=True):
 
 @pytest.mark.asyncio
 async def test_discovery_request_gets_default_user_agent(tmp_path, monkeypatch):
-    from tools.mcp.auth.provider import DEFAULT_AUTH_REQUEST_USER_AGENT
+    from tools.mcp.auth.coordinator import DEFAULT_AUTH_REQUEST_USER_AGENT
 
     httpx, req, flow = await _make_flow(tmp_path, monkeypatch)
     outbound = await flow.__anext__()

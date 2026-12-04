@@ -15,7 +15,7 @@ from tools.mcp import config as _mcp_config
 from tools.mcp import discovery as _discovery
 from tools.mcp import errors as _errors
 from tools.mcp import registration as _registration
-from tools.mcp import sampling as _sampling
+from tools.mcp import elicitation as _sampling
 from tools.mcp import transport as _transport
 from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.state import (
@@ -26,7 +26,7 @@ from tools.mcp.state import (
     mcp_server_enabled,
 )
 from tools.mcp.errors import _is_method_not_found_error
-from tools.mcp.liveness import liveness_for
+from tools.mcp.errors import liveness_for
 from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
 from tools.mcp.schema import mcp_prefixed_tool_name
 

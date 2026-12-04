@@ -23,7 +23,7 @@ from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
 from tools.mcp.config import _ENV_VAR_PATTERN
 from tools.mcp.state import _env_ref_name, mcp_server_enabled
-from tools.mcp.liveness import liveness_for
+from tools.mcp.errors import liveness_for
 from hermes_cli.plugins import discover_plugins
 
 logger = logging.getLogger(__name__)
@@ -1326,10 +1326,10 @@ def _reauth_oauth_server(
     # terminals), where _is_interactive() alone would refuse to open a browser.
     try:
         from tools.mcp.auth import login_connect_timeout
-        from tools.mcp.auth.provider import interactive_login
+        from tools.mcp.auth.coordinator import interactive_login
 
         if selected_flow == "device":
-            from tools.mcp.auth.device import login_device
+            from tools.mcp.auth.flows import login_device
             asyncio.run(login_device(name, url, oauth_cfg))
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
         # interactive_login: a server that serves initialize + tools/list anonymously never

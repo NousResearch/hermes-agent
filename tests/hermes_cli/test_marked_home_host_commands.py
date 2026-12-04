@@ -362,7 +362,7 @@ def test_mcp_login_clears_no_token_and_calls_no_server_for_a_marked_profile(home
     pytest.importorskip("mcp")
     from hermes_cli import mcp_config
     from tools.mcp import auth as mcp_oauth
-    from tools.mcp.auth import device as mcp_oauth_device
+    from tools.mcp.auth import flows as mcp_oauth_device
 
     did: list = []
 

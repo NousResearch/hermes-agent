@@ -9,12 +9,13 @@ import pytest
 from urllib.parse import parse_qsl
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
-from mcp.shared.auth import OAuthMetadata
 from tools.mcp.auth import HermesTokenStorage
 from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS
 
-# --- test_mcp_oauth_issuer_origin.py ---
 pytest.importorskip('mcp.client.auth.oauth2')
+from mcp.shared.auth import OAuthMetadata
+
+# --- test_mcp_oauth_issuer_origin.py ---
 _s0_RESOURCE = 'https://res.example/mcp'
 AS_ORIGIN = 'https://as.example'
 ADVERTISED = f'{AS_ORIGIN}/mcp-issuer'

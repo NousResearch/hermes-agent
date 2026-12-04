@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import patch
 import pytest
-from mcp.types import ElicitResult
-from tools.mcp.elicitation import ElicitationHandler
+from tools.mcp.elicitation import ElicitationHandler, bound_form_asker
 import contextvars
 from types import SimpleNamespace
-from tools.mcp.elicitation import bound_form_asker
+
+pytest.importorskip('mcp.types')
+from mcp.types import ElicitResult
 
 # --- test_mcp_elicitation.py ---
-pytest.importorskip('mcp.types')
 
 def _s0__form_params(message='please confirm', schema=None):
     """Build a stand-in for ElicitRequestFormParams.

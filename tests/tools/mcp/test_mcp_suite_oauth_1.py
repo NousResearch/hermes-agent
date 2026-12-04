@@ -8,10 +8,9 @@ from evals.mcp_device_flow import DEVICE_GRANT, run_cli
 from types import SimpleNamespace
 from urllib.parse import parse_qsl, urlsplit
 from urllib.parse import parse_qs
-from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthMetadata
 from pydantic import AnyUrl
 from tools.mcp.auth import HermesTokenStorage
-from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS
+from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, HermesProviderMixin
 import asyncio
 import io
 import socket
@@ -25,15 +24,13 @@ import sys
 import json
 import os
 import time
-from mcp.shared.auth import OAuthToken
 from tools.mcp.auth.coordinator import bind_issuer_from_context, enforce_refresh_token_issuer
+
+pytest.importorskip('mcp.client.auth.oauth2', reason='MCP SDK 1.26.0+ required for OAuth coverage')
 from mcp.client.auth.oauth2 import OAuthClientProvider
-from mcp.client.auth.utils import validate_authorization_response_iss
-from mcp.shared.auth import AuthorizationCodeResult
-from tools.mcp.auth.coordinator import HermesProviderMixin
+from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthMetadata, OAuthToken
 
 # --- test_mcp_device_flow.py ---
-pytest.importorskip('mcp.client.auth.oauth2', reason='MCP SDK 1.26.0+ required for device-flow coverage')
 
 @pytest.mark.parametrize('mode', ['success', 'preregistered', 'multi_issuer'])
 def test_device_login_registers_authorizes_and_persists(mode):
@@ -980,9 +977,14 @@ def test_set_tokens_stamps_bound_issuer_and_get_tokens_keeps_it_out_of_the_sdk_m
 
 
 # --- test_mcp_oauth_missing_iss.py ---
-_mcp_auth_utils = pytest.importorskip('mcp.client.auth.utils', reason='mcp 2.x SDK not installed')
-if not hasattr(_mcp_auth_utils, 'validate_authorization_response_iss'):
-    pytest.skip('mcp 2.x SDK not installed (older mcp distribution present)', allow_module_level=True)
+try:
+    from mcp.client.auth.utils import validate_authorization_response_iss
+    from mcp.shared.auth import AuthorizationCodeResult
+    _HAS_MCP_2X_ISS_CHECK = True
+except ImportError:
+    validate_authorization_response_iss = None  # type: ignore[assignment]
+    AuthorizationCodeResult = None  # type: ignore[assignment]
+    _HAS_MCP_2X_ISS_CHECK = False
 
 class _Provider(HermesProviderMixin, OAuthClientProvider):
     pass
@@ -1006,6 +1008,7 @@ def _redirect_passes_sdk_check(provider: _Provider) -> bool:
         return False
     return True
 
+@pytest.mark.skipif(not _HAS_MCP_2X_ISS_CHECK, reason='mcp 2.x SDK not installed')
 @pytest.mark.parametrize('issuer, iss, expected', [('https://api.figma.com', None, True), ('https://api.figma.com', 'https://evil.example', False), ('https://auth.example.com', None, False)])
 def test_missing_iss_is_tolerated_for_figma_only(issuer, iss, expected):
     assert _redirect_passes_sdk_check(_provider_for(issuer, iss_in_redirect=iss)) is expected

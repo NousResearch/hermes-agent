@@ -1,21 +1,20 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as SessionsApi from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import type * as GatewayStore from '@/store/gateway'
 import {
   $portalAgentProjects,
+  $portalLocalProjectSessions,
   agentPortalProjectsFor,
   createPortalProject,
   mergePortalProjectView,
+  moveSessionToPortalProject,
+  type PortalProject,
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
-import {
-  $portalLocalProjectSessions,
-  fetchLocalPortalProjectSessions,
-  portalProjectSessionsEntry
-} from '@/store/portal-projects-local'
+import { fetchLocalPortalProjectSessions, portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { $sessions } from '@/store/session'
 import { $removedSessionIds, tombstoneSessions } from '@/store/session-removal'
 
@@ -32,8 +31,25 @@ vi.mock('@/store/gateway', async importOriginal => ({
 
 const owner = { connectionId: null, profile: 'default' }
 
-const row = (id: string, startedAt: number): SessionInfo =>
-  ({ id, message_count: 2, profile: 'default', project_id: null, started_at: startedAt, title: id }) as SessionInfo
+const row = (id: string, startedAt: number, cwd?: string): SessionInfo =>
+  ({ cwd, id, message_count: 2, profile: 'default', project_id: null, started_at: startedAt, title: id }) as SessionInfo
+
+const recent = row('recent-1', 2000)
+
+const viewIds = (project: PortalProject) =>
+  mergePortalProjectView({
+    agentProjects: agentPortalProjectsFor($portalAgentProjects.get(), owner),
+    allAgentSessionsById: new Map([[recent.id, recent]]),
+    archivedIds: new Set(),
+    backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
+    backendSupportsProjectId: true,
+    isPinned: () => false,
+    loadedProjectSessions: [],
+    owner,
+    project,
+    removedIds: new Set(),
+    searching: false
+  }).sessions.map(session => session.id)
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -41,6 +57,12 @@ beforeEach(() => {
   $portalLocalProjectSessions.set({})
   getSession.mockReset()
   recordPortalBackendProjectSupport(owner, true)
+  // After a reload only the recents window is loaded; the filed chats are older than it.
+  $sessions.set([recent])
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('a local-only project after a reload', () => {
@@ -81,5 +103,31 @@ describe('a local-only project after a reload', () => {
     $removedSessionIds.set(new Set())
 
     expect(view().sessions).toEqual([])
+  })
+
+  it('lists a filed chat whose first lookup failed once a retry reaches it', async () => {
+    vi.useFakeTimers()
+    const project = createPortalProject(owner, 'Notes', 'old-1')!.project
+    getSession.mockRejectedValueOnce(new Error('fetch failed')).mockResolvedValue(row('old-1', 10))
+
+    await fetchLocalPortalProjectSessions(owner, project.id)
+    expect(viewIds(project)).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    await fetchLocalPortalProjectSessions(owner, project.id)
+
+    expect(viewIds(project)).toEqual(['old-1'])
+  })
+
+  it('drops a read chat from its folder-backed project once it is detached', async () => {
+    const project = createPortalProject(owner, 'Notes', 'old-1', '/work/notes')!.project
+    getSession.mockResolvedValue(row('old-1', 10, '/work/notes'))
+
+    await fetchLocalPortalProjectSessions(owner, project.id)
+    expect(viewIds(project)).toEqual(['old-1'])
+
+    moveSessionToPortalProject(owner, 'old-1', null, { detach: true })
+
+    expect(viewIds(project)).toEqual([])
   })
 })

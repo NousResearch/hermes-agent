@@ -20,6 +20,7 @@ import { $portalDensity } from '@/store/portal-density'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
+  $portalLocalProjectSessions,
   $portalOptimisticSessionProject,
   $portalProjectBackendSupport,
   $portalProjectExpanded,
@@ -36,7 +37,7 @@ import {
   portalOptimisticKey,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
-import { $portalLocalProjectSessions, portalProjectSessionsEntry } from '@/store/portal-projects-local'
+import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
 import { $projects, $projectTree, refreshProjectTree } from '@/store/projects'

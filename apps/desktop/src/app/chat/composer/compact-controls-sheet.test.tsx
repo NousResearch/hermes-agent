@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -6,10 +6,11 @@ import { $widthClass } from '@/app/redesign/breakpoints'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { $approvalModes } from '@/store/approval-mode'
 import { $projectTree } from '@/store/projects'
-import { $currentCwd, $gatewayState } from '@/store/session'
+import { $currentCwd, $gatewayState, $modelPickerOpen } from '@/store/session'
 
 import { ComposerCompactKeyboardControlsButton, useCompactControlsSheet } from './compact-controls-sheet'
 import { ComposerModelRow } from './controls'
+import { requestModelMenuToggle } from './focus'
 import { RICH_INPUT_SLOT } from './rich-editor'
 import type { ChatBarState } from './types'
 
@@ -50,20 +51,21 @@ function sampleModel(): ChatBarState['model'] {
 function Harness({
   compactControls,
   cwd = '/home/user/hermes-desktop',
+  model = sampleModel(),
   onChangeCwd = vi.fn(async () => {}),
   profile = 'default'
 }: {
   compactControls: boolean
   cwd?: string
+  model?: ChatBarState['model']
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   profile?: string
 }) {
   const sheet = useCompactControlsSheet(compactControls, false)
   const draftRef = useRef('unsent mobile draft')
-  const model = sampleModel()
 
   return (
-    <div>
+    <div data-composer-target="main">
       <ComposerModelRow
         busy={false}
         clearDraft={vi.fn()}
@@ -123,6 +125,7 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     $projectTree.set([])
     $currentCwd.set('')
     $approvalModes.set({})
+    $modelPickerOpen.set(false)
   })
 
   it('keeps the 4 inline pills untouched when compactControls is false', () => {
@@ -201,5 +204,31 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
     expect(window.document.activeElement).not.toBe(editor)
+  })
+
+  it('answers the model-menu request (hotkey, Switch provider) by opening the closed sheet, then hands it to the pill', async () => {
+    render(<Harness compactControls />)
+
+    act(() => {
+      expect(requestModelMenuToggle()).toBe(true)
+    })
+    await screen.findByRole('dialog', { name: 'Session controls' })
+
+    // Open, the sheet's own model pill owns the request: its menu opens and the sheet stays.
+    act(() => {
+      requestModelMenuToggle()
+    })
+    await screen.findByRole('menuitem', { name: 'Switch model item' })
+    expect(screen.getByRole('dialog', { name: 'Session controls' })).toBeTruthy()
+  })
+
+  it('opens the full model picker on the request when there is no live model menu', async () => {
+    render(<Harness compactControls model={{ ...sampleModel(), modelMenuContent: undefined }} />)
+
+    act(() => {
+      requestModelMenuToggle()
+    })
+    await waitFor(() => expect($modelPickerOpen.get()).toBe(true))
+    expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull()
   })
 })

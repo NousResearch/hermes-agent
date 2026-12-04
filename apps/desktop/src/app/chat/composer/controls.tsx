@@ -324,6 +324,7 @@ export function ComposerModelRow({
           onChangeCwd={onChangeCwd}
           onCloseAutoFocus={compactSheet.handleCloseAutoFocus}
           onOpenChange={compactSheet.setOpen}
+          onRequestOpen={compactSheet.openSheet}
           open={compactSheet.open}
           profile={profile}
           sessionId={sessionId}

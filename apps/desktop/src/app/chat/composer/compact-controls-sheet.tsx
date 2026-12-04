@@ -3,7 +3,7 @@ import './compact-controls-sheet.css'
 import { DEFAULT_REASONING_EFFORT } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { type MutableRefObject, useCallback, useRef, useState } from 'react'
+import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { $widthClass } from '@/app/redesign/breakpoints'
@@ -24,12 +24,13 @@ import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $activeGatewayProfile } from '@/store/profile'
 import { projectNameForCwd } from '@/store/projects'
 import { toggleReview } from '@/store/review'
-import { $currentCwd, $currentModelSource, $defaultReasoningEffort } from '@/store/session'
+import { $currentCwd, $currentModelSource, $defaultReasoningEffort, setModelPickerOpen } from '@/store/session'
 import { $botChatSessionIds, $sessionStates, $sessionTiles, isBotChatSession } from '@/store/session-states'
 import { $signUpRequired } from '@/store/visitor-access'
 
 import { useComposerModelPillLabel } from './contrib'
 import { GHOST_ICON_BTN } from './control-classes'
+import { onComposerModelMenuRequest } from './focus'
 import { useComposerBranch } from './hooks/use-composer-branch'
 import { ModelPill } from './model-pill'
 import { ReasoningPill } from './reasoning-pill'
@@ -483,6 +484,8 @@ export interface ComposerCompactControlsSheetProps {
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   onCloseAutoFocus: (event: Event) => void
   onOpenChange: (open: boolean) => void
+  /** Opens the sheet the way its triggers do (keeping the editor's caret for the close). */
+  onRequestOpen: () => void
   open: boolean
   profile?: null | string
   sessionId?: null | string
@@ -502,6 +505,7 @@ export function ComposerCompactControlsSheet({
   onChangeCwd,
   onCloseAutoFocus,
   onOpenChange,
+  onRequestOpen,
   open,
   profile,
   sessionId
@@ -510,6 +514,28 @@ export function ComposerCompactControlsSheet({
   const view = useSessionView()
   const viewCwd = useStore(view.$cwd)
   const globalCwd = useStore($currentCwd)
+  const scope = useComposerScope()
+  const hasLiveMenu = Boolean(model.modelMenuContent)
+
+  // The `composer.modelPicker` hotkey and an error card's "Switch provider" reach the model menu
+  // through ModelPill's listener, and this composer's only ModelPill is inside the sheet, mounted
+  // while it is open. Closed, the sheet answers instead: it opens on the Model row, or with no
+  // live menu opens the full picker, as the pill would.
+  useEffect(
+    () =>
+      onComposerModelMenuRequest(target => {
+        if (!active || open || disabled || target !== scope.target) {
+          return
+        }
+
+        if (hasLiveMenu) {
+          onRequestOpen()
+        } else {
+          setModelPickerOpen(true)
+        }
+      }),
+    [active, disabled, hasLiveMenu, onRequestOpen, open, scope.target]
+  )
 
   if (!active) {
     return null

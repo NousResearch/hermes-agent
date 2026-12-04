@@ -4,8 +4,8 @@ when the move's own plan is clean, else print why not.
 Reached only from :func:`hermes_cli.update_backend_notice.print_old_backend_notice`, after the update saw an
 old backend (so an update without one runs nothing new), and after the tail's multiplex fold
 (``gateway_migrate.maybe_auto_migrate_after_update``), so each plan is built against the gateways the fold
-left. Older releases' update tails import that function from the NEW tree after the checkout moves, so the
-first update to this code already moves the backend.
+left. An update finishes in a fresh interpreter started from the NEW tree (``update_completion.run_completion``
+in every release since v0.22.0), so the first update to this code already runs this step.
 
 The decision is the engine's: this module runs the updated tree's own ``hermes gateway migrate --backends
 --apply --dry-run --json`` (the plan, with every refusal the apply path adds) as a child for each profile whose
@@ -121,57 +121,17 @@ def earlier_record(home: Path) -> Optional[tuple[str, str]]:
     return f"its migration record {path} has an unrecognized state", status_command(home)
 
 
-def dashboard_only_false_alarm(plan, restart) -> bool:
-    """The fleet check's "no rows even though gateway runtimes were expected" on a host where nothing but a
-    serve/dashboard unit ran: ``_fleet_probe_expected_runtimes`` counts every restarted service, the old backend's
-    unit too, but only gateways publish rows, so such an update always ends incomplete. True only when the restart
-    phase touched nothing but serve/dashboard units and nothing else says a gateway existed or was left owed."""
-    from hermes_cli.update_cmd_fleet import _is_serve_or_dashboard_unit
-    if plan is None or any(getattr(r, "kind", None) == "gateway" for r in getattr(plan, "runtimes", None) or ()):
-        return False
-    services = [str(u).rsplit("/", 1)[-1].removesuffix(".service") for u in getattr(restart, "restarted_services", ())]
-    if not services or not all(_is_serve_or_dashboard_unit(f"{name}.service") for name in services):
-        return False
-    pre, killed = restart.fleet_probe_signals()
-    return (pre is not None and not pre and not killed
-            and not any(getattr(restart, name, None) for name in (
-                "failed_or_stale_units", "stopped_unmapped_pids", "unrestarted_units", "left_running_units")))
-
-
-def _false_alarm_reason() -> str:
-    """The ``gateway_restart`` follow-up text the fleet check records for its dashboard-only false alarm:
-    ``_owed_restart_reason`` with a gateway owed and nothing else (no stopped PID, unit or serve process)."""
-    from hermes_cli.update_cmd_fleet_verify import _GATEWAY_OWED_REASON, _GATEWAY_RECOVERY
-    return _GATEWAY_OWED_REASON + _GATEWAY_RECOVERY
-
-
-def update_finished(restart, update_complete: Optional[bool], plan=None) -> bool:
-    """One rule, for this release's tail and an older one's alike: move only after an update that finished with
-    no follow-up, or whose only follow-up is the fleet check's dashboard-only false alarm, recognized by its
-    shape (:func:`dashboard_only_false_alarm`) AND its exact reason text. Read from the update's own receipt
-    (finalized before this step on every path), so an older tail's two-argument call is judged the same way.
-    A missing or unreadable receipt, a run that is not a success, a ``False`` completion: not finished. The
-    next update tries again."""
+def update_finished(restart, update_complete: Optional[bool]) -> bool:
+    """Move only after an update that finished with no follow-up, read from the update's own receipt (finalized
+    before this step on every path). A missing or unreadable receipt, a run that is not a success, an incomplete
+    restart, a ``False`` completion: not finished."""
     if update_complete is False:
         return False
     from hermes_cli.update_receipt import read_latest_receipt
     receipt = read_latest_receipt()
     if not isinstance(receipt, dict) or receipt.get("outcome") != "success":
         return False
-    followups = receipt.get("followups") or []
-    incomplete = bool(getattr(restart, "incomplete", True))
-    if not followups:
-        return not incomplete
-    if not incomplete or len(followups) != 1 or not isinstance(followups[0], dict):
-        return False
-    only = followups[0]
-    if only.get("step") != "gateway_restart" or only.get("reason") != _false_alarm_reason():
-        return False
-    try:
-        return dashboard_only_false_alarm(plan, restart)
-    except Exception:  # health: allow BLE001 -- an older release's restart record may lack a field: not proven
-        logger.debug("Dashboard-only fleet check not judged", exc_info=True)
-        return False
+    return not receipt.get("followups") and not getattr(restart, "incomplete", True)
 
 
 def _target(home: Path) -> tuple[str, tuple[str, ...]]:
@@ -431,7 +391,7 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
 
 
 def move_or_explain(home: Path, notice: Optional[str], restart, *, update_complete: Optional[bool],
-                    siblings: tuple = (), budget: Optional[Budget] = None, plan=None) -> None:
+                    siblings: tuple = (), budget: Optional[Budget] = None) -> None:
     """The update's old-backend step for this profile (*home*; *notice* is its old-backend paragraph, or None
     when none was found) and for the other profiles whose backends the update saw (``(name, home)`` pairs)."""
     from hermes_constants import get_default_hermes_root
@@ -445,7 +405,7 @@ def move_or_explain(home: Path, notice: Optional[str], restart, *, update_comple
         for _home, text, _own in targets:
             print(f"\n{text}")
         return
-    if not update_finished(restart, update_complete, plan):
+    if not update_finished(restart, update_complete):
         for target, text, _own in targets:
             _not_moved(target, text, "the update did not finish on the new code (see the follow-ups above); the "
                                      "next `hermes update` tries again", apply_command(target), "deferred")

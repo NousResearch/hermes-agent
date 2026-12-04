@@ -183,8 +183,8 @@ def print_old_backend_notice(plan, restart, *, timeout: float = _SCAN_TIMEOUT_SE
     """After an update that saw an old backend (``plan`` is the update's pre-update inventory, ``restart`` its
     restart outcome), move it to the gateway when nothing rules that out, else print :func:`old_backend_notice`
     and why it was not moved (``update_backend_migration``); the same for each other profile whose backend the
-    update met. Runs after the tail's multiplex fold, so every plan sees the gateways the fold left. Older
-    releases' update tails call this name from the updated tree with no ``update_complete``. Never raises."""
+    update met. Runs after the tail's multiplex fold, so every plan sees the gateways the fold left. The tail
+    of an update that is still owed a follow-up calls it with no ``update_complete``. Never raises."""
     from hermes_cli.update_cmd_common import _best_effort
     with _best_effort("Old backend notice after update failed: %s"):  # never fails a committed update
         notice = _run_with_deadline(old_backend_notice, timeout) if update_saw_old_backend(plan, restart) else None
@@ -194,8 +194,7 @@ def print_old_backend_notice(plan, restart, *, timeout: float = _SCAN_TIMEOUT_SE
         from hermes_constants import get_hermes_home
         try:
             from hermes_cli.update_backend_migration import move_or_explain
-            move_or_explain(get_hermes_home(), notice, restart, update_complete=update_complete, siblings=siblings,
-                            plan=plan)
+            move_or_explain(get_hermes_home(), notice, restart, update_complete=update_complete, siblings=siblings)
         except (Exception, SystemExit) as exc:  # health: allow BLE001 -- a committed update never fails here
             logger.warning("Old backend move after update failed: %s", exc, exc_info=True)
             if notice:

@@ -1172,6 +1172,27 @@ class CLISessionMixin:
         except (Exception, KeyboardInterrupt) as e:
             logger.debug("Could not persist active CLI session before close: %s", e)
 
+    def _print_resume_hint(self, session_title):
+        """How to resume this session, unless the last turn's reply never reached the store: then
+        resuming would not bring it back, and saying so replaces the command."""
+        sid, cause = getattr(self, "_unsaved_reply", None) or (None, None)
+        if cause and sid == self.session_id:
+            from storage_user_copy import unsaved_exit_notice
+            print(unsaved_exit_notice(cause))
+            return
+        print(t("cli.session.exit_resume_hint"))
+        # Session IDs are profile-constrained: non-default profiles need `-p <profile>` in
+        # the hint ("default"/"custom" use the standard HERMES_HOME).
+        try:
+            from hermes_cli.profiles import get_active_profile_name
+            _active_profile = get_active_profile_name()
+        except Exception:  # health: allow BLE001 -- moved from _print_exit_summary: the epilogue never fails on it
+            _active_profile = "default"
+        profile_flag = "" if _active_profile in ("default", "custom") else f" -p {_active_profile}"
+        print(f"  hermes --resume {self.session_id}{profile_flag}")
+        if session_title:
+            print(f"  hermes -c \"{session_title}\"{profile_flag}")
+
     def _print_exit_summary(self, clear_screen: bool = True):
         """Print session resume info on exit. ``clear_screen`` (interactive TUI teardown)
         wipes screen + scrollback first; single-query mode passes False to keep the answer.
@@ -1222,18 +1243,7 @@ class CLISessionMixin:
             with contextlib.suppress(Exception):
                 session_title = self._session_db.get_session_title(self._title_session_id())
 
-        print(t("cli.session.exit_resume_hint"))
-        # Session IDs are profile-constrained: non-default profiles need `-p <profile>` in
-        # the hint ("default"/"custom" use the standard HERMES_HOME).
-        try:
-            from hermes_cli.profiles import get_active_profile_name
-            _active_profile = get_active_profile_name()
-        except Exception:
-            _active_profile = "default"
-        profile_flag = "" if _active_profile in ("default", "custom") else f" -p {_active_profile}"
-        print(f"  hermes --resume {self.session_id}{profile_flag}")
-        if session_title:
-            print(f"  hermes -c \"{session_title}\"{profile_flag}")
+        self._print_resume_hint(session_title)
         print()
         print(t("cli.session.exit_label_session", session_id=self.session_id))
         if session_title:

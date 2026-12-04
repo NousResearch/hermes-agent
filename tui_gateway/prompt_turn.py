@@ -901,6 +901,14 @@ def _absorb_turn_result(
     return status_note
 
 
+def _unsaved_marks(result: dict) -> dict:
+    """A reply the store did not take (``turn_finalizer._stamp_unsaved``): the same ``unsaved`` and
+    ``warning`` the session authority's ``message.complete`` carries."""
+    if not isinstance(result.get("unsaved"), str):
+        return {}
+    return {"unsaved": result["unsaved"], "warning": result.get("warning")}
+
+
 def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
     """Committed row addresses of this turn (``agent.persisted_turn_receipt``); the pre-turn
     prefix is unchanged when every history row kept its committed row id."""
@@ -976,6 +984,7 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
         payload["reasoning"] = last_reasoning
     if status_note:
         payload["warning"] = status_note
+    payload.update(_unsaved_marks(result))
     # A runtime that delivers its final message as an interim (the Codex app-server bridge routes every
     # completed agentMessage there) never sets response_previewed; the client would render it twice (#125951).
     was_delivered = getattr(agent, "_interim_text_was_delivered", None)

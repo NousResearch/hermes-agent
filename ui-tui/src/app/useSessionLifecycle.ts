@@ -70,13 +70,21 @@ const reportNewSessionNotices = (info: null | SessionInfo, msg: string | undefin
   }
 }
 
-export const writeActiveSessionFile = (sessionId: null | string, file = process.env.HERMES_TUI_ACTIVE_SESSION_FILE) => {
+// `unsaved`: the storage cause once a reply of this session was not saved (message.complete), so
+// the shell epilogue offers no resume command that would come back without it.
+export const writeActiveSessionFile = (
+  sessionId: null | string,
+  file = process.env.HERMES_TUI_ACTIVE_SESSION_FILE,
+  unsaved: null | string = null
+) => {
   if (!file || !sessionId) {
     return
   }
 
   try {
-    writeFileSync(file, JSON.stringify({ session_id: sessionId }), { mode: 0o600 })
+    writeFileSync(file, JSON.stringify(unsaved ? { session_id: sessionId, unsaved } : { session_id: sessionId }), {
+      mode: 0o600
+    })
   } catch {
     // Best-effort shell epilogue hint only; never break live session changes.
   }

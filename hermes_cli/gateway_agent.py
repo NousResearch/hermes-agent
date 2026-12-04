@@ -37,7 +37,7 @@ _RESULT_DEFAULTS = {
     "completed": True, "interrupted": False, "interrupt_message": None, "api_calls": 0,
     "pending_steer": None, "last_reasoning": None, "response_previewed": False,
     "response_transformed": False, "pre_transform_response": None, "billing_block": None,
-    "auxiliary_usage": {},
+    "auxiliary_usage": {}, "unsaved": None, "warning": None,
 }
 # ``session.usage`` / ``session.stats`` (wave_a2 contract, session-cumulative) → the agent attributes
 # main's status bar, spinner (``↓ N tok``) and /usage read off ``AIAgent``.
@@ -1334,6 +1334,8 @@ class GatewayAgent:
         usage = dict(receipt.get("usage") or {})
         status = (complete or {}).get("status") or (complete or {}).get("outcome")
         out = {**_RESULT_DEFAULTS, **stored}
+        for key in ("unsaved", "warning"):  # live frame first: a full disk may keep the stored result from landing
+            out[key] = (complete or {}).get(key) or out[key]
         if "final_response" not in stored:
             out["final_response"] = (complete or {}).get("text") or (complete or {}).get("content") or ""
         if status in {"interrupted", "cancelled"} or (complete or {}).get("outcome") == "cancelled":

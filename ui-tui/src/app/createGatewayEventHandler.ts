@@ -71,6 +71,7 @@ import {
   stderrLooksLikeProblem,
   stderrProblemActivity
 } from './userMessages.js'
+import { writeActiveSessionFile } from './useSessionLifecycle.js'
 import { handleVoiceCapture } from './voicePartialStore.js'
 import { isWakeUserDisabled } from './wakeState.js'
 
@@ -121,6 +122,19 @@ export const mergeUsageStable = (prev: Usage, patch: Partial<Usage> | undefined)
 // review: …"). plugin.card: a plugin posted a card (ctx.post_card, no model
 // turn); the terminal shows its text.
 const SYSTEM_LINE_EVENTS: ReadonlySet<string> = new Set(['review.summary', 'plugin.card'])
+
+// The turn's warning line; a reply the store did not take also marks the session for the shell
+// epilogue (no resume command). Sticky: the next turn reloads history from the store, so a lost
+// reply never comes back.
+const noteCompletionWarning = (payload?: { unsaved?: null | string; warning?: null | string } | null) => {
+  if (payload?.warning) {
+    turnController.pushActivity(payload.warning, 'warn')
+  }
+
+  if (payload?.unsaved) {
+    writeActiveSessionFile(getUiState().storedSid, undefined, payload.unsaved)
+  }
+}
 
 const statusFromBusy = () => (getUiState().busy ? 'running…' : 'ready')
 
@@ -1895,9 +1909,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
         setStatus('ready')
 
-        if (ev.payload?.warning) {
-          turnController.pushActivity(ev.payload.warning, 'warn')
-        }
+        noteCompletionWarning(ev.payload)
 
         if (ev.payload?.usage) {
           patchUiState(state => ({ ...state, usage: mergeUsageStable(state.usage, ev.payload!.usage ?? undefined) }))

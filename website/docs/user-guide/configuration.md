@@ -154,6 +154,11 @@ shared by every profile, so the value is read from the root profile's `config.ya
 snapshots, btrfs, ZFS), deleting a file a snapshot still references frees nothing, so the
 reserve cannot help there.
 
+A reply you were shown but Hermes could not save is flagged under it ("This reply was not
+saved…") in the CLI, the TUI and the desktop app. The chat keeps it in mind for the rest of that
+run, but the stored session does not have it, so the exit summary prints no `--resume` command
+for that session: resuming would bring the conversation back without that reply.
+
 ## Database Settings
 
 The `database:` section controls how Hermes opens its SQLite state database

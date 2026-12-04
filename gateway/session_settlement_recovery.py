@@ -71,6 +71,8 @@ def completion_payload(row, settled, response, captured):
                 complete['text'] = complete['content'] = final
         if isinstance(captured_result.get('warning'), str) and captured_result['warning']:
             complete['warning'] = captured_result['warning']
+        if isinstance(captured_result.get('unsaved'), str):
+            complete['unsaved'] = captured_result['unsaved']
         if isinstance(captured_result.get('billing_block'), dict):
             complete['billing'] = captured_result['billing_block']
         if isinstance(captured_result.get('failure_reason'), str) and captured_result['failure_reason']:

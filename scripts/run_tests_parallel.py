@@ -1416,7 +1416,7 @@ def main() -> int:
         help=(
             f"Regenerate {_SLICE_WEIGHTS_FILE} (what --slice partitions by) "
             "from the per-file progress lines of full runs: the log of each Linux "
-            "slice job of a main push, saved one job at a time "
+            "slice job of three green main pushes, saved one job at a time "
             "(gh run view <run-id> --job <job-id> --log), then exit (no tests run)."
         ),
     )

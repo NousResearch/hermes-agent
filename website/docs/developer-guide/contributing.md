@@ -315,11 +315,13 @@ same partition from the checkout alone: longest-first over the committed
 more on CI, rounded to a power of two (every other file counts as 2 s). Stale
 weights never drop or repeat a file; they only unbalance the slices, and the
 runner notes entries for deleted files. To regenerate them, save the logs of
-all slice jobs of a recent green `main` run and pass them in:
+all slice jobs of three recent green `main` runs and pass them in together.
+A file's median across the three runs keeps one slow runner, or a flaky file
+whose progress line adds up both attempts, from moving it to another bucket:
 
 ```bash
-gh run view <run-id> --job <job-id> --log > slice1.log   # once per slice job
-python scripts/run_tests_parallel.py --write-slice-weights slice*.log
+gh run view <run-id> --job <job-id> --log > run<run-id>-<job-id>.log   # each slice job of each run
+python scripts/run_tests_parallel.py --write-slice-weights run*.log
 ```
 
 Run the relevant JS workspace checks for JS changes. Native install/update

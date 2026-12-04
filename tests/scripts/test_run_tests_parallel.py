@@ -857,19 +857,20 @@ def test_slice_weights_regenerate_from_the_runners_own_progress_lines(tmp_path, 
     rtp = _load_runner("rtp_regen")
     root = tmp_path
 
-    def progress(walls: dict[str, float]) -> str:
+    def progress(walls: dict[str, float], rc: int) -> str:
         for name, wall in walls.items():
-            rtp._print_progress(1, 10, root / name, 0, wall, root, 1, 0, {}, {"passed": 3, "skipped": 1}, wall)
+            rtp._print_progress(1, 10, root / name, rc, wall, root, 1, 0, {}, {"passed": 3, "skipped": 1}, wall)
         return capsys.readouterr().out
 
-    runs = [{"tests/slow.py": 100.0, "tests/mid.py": 12.0, "tests/fast.py": 1.5},
-            {"tests/slow.py": 140.0, "tests/mid.py": 23.0, "tests/fast.py": 9.0},
-            {"tests/slow.py": 900.0, "tests/mid.py": 20.0}]
+    # Each median picks its bucket apart from min/mean/max and floor/ceil; edge.py sits on the floor.
+    runs = [{"tests/slow.py": 100.0, "tests/mid.py": 7.0, "tests/edge.py": 8.0, "tests/fast.py": 1.5},
+            {"tests/slow.py": 190.0, "tests/mid.py": 23.0, "tests/edge.py": 8.0, "tests/fast.py": 9.0},
+            {"tests/slow.py": 900.0, "tests/mid.py": 20.0, "tests/edge.py": 8.0}]
     logs = []
     for i, walls in enumerate(runs):
-        text = progress(walls)
-        if i == 1:  # a GitHub job log: every line carries a timestamp, and failed files print ✗
-            text = "".join(f"2026-12-03T13:25:07.3147735Z {line.replace('✓', '✗', 1)}\n" for line in text.splitlines())
+        text = progress(walls, rc=int(i == 1))  # run 1's files failed, so the runner printed ✗ for them
+        if i == 1:  # a GitHub job log: every line carries a timestamp
+            text = "".join(f"2026-12-03T13:25:07.3147735Z {line}\n" for line in text.splitlines())
         logs.append(tmp_path / f"run{i}.log")
         logs[-1].write_text(text, encoding="utf-8")
     (root / "scripts").mkdir()
@@ -877,7 +878,10 @@ def test_slice_weights_regenerate_from_the_runners_own_progress_lines(tmp_path, 
     assert rtp._write_slice_weights([str(p) for p in logs], root) == 0
 
     written = json.loads((root / "scripts" / "run_tests_slice_weights.json").read_text(encoding="utf-8"))
-    assert written == {"tests/mid.py": 16, "tests/slow.py": 128}
+    assert written == {"tests/edge.py": 8, "tests/mid.py": 16, "tests/slow.py": 256}
+    assert rtp._load_slice_weights(root) == written
+    (tmp_path / "empty.log").write_text("no progress lines here\n", encoding="utf-8")
+    assert rtp._write_slice_weights([str(tmp_path / "empty.log")], root) == 1  # keeps the weights it had
     assert rtp._load_slice_weights(root) == written
 
 

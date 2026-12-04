@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 _GB = 1024 ** 3
 _DEFAULT_MIN_FREE_GB = 2
+_UNKNOWN_BLOB_BYTES = 64 * 1024  # a blob a partial clone lacks, when no present blob gives a mean
 
 
 @dataclass(frozen=True)
@@ -72,36 +73,44 @@ def _free_bytes(repo_root: str) -> Optional[int]:
 
 
 def _checkout_bytes(repo_root: str) -> int:
-    """Sum of the blob sizes at HEAD (what a checkout writes); 0 when git cannot say."""
+    """Sum of the blob sizes at HEAD (what a checkout writes); 0 when git cannot say.
+
+    Never fetches: a partial clone lazily fetches a blob it lacks just to print its size, onto
+    the disk being measured. With lazy fetch off git prints no size for it, so it counts at the
+    mean size of the blobs that are here (``_UNKNOWN_BLOB_BYTES`` when none are). A git too old
+    for ``--no-lazy-fetch`` (before 2.44) fails the call: 0, and the floor alone gates."""
     from hermes_cli._subprocess_compat import noninteractive_git_env
     try:
-        out = subprocess.run(["git", "ls-tree", "-r", "-l", "-z", "HEAD"], cwd=repo_root, capture_output=True,
-                             text=True, encoding="utf-8", errors="replace", timeout=10,
+        out = subprocess.run(["git", "--no-lazy-fetch", "ls-tree", "-r", "-l", "-z", "HEAD"], cwd=repo_root,
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
                              stdin=subprocess.DEVNULL, env=noninteractive_git_env(), check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("worktree space: git ls-tree failed in %s: %s", repo_root, exc)
         return 0
     if out.returncode != 0:
         return 0
-    total = 0
+    known, unknown = [], 0
     for entry in out.stdout.split("\0"):
         fields = entry.split("\t", 1)[0].split()
-        if len(fields) == 4 and fields[1] == "blob" and fields[3].isdigit():
-            total += int(fields[3])
-    return total
+        if len(fields) == 4 and fields[1] == "blob":
+            if fields[3].isdigit():
+                known.append(int(fields[3]))
+            else:  # "BAD": not in this partial clone
+                unknown += 1
+    return sum(known) + unknown * (sum(known) // len(known) if known else _UNKNOWN_BLOB_BYTES)
 
 
 def worktree_space_shortfall(repo_root: str) -> Optional[WorktreeSpaceShortfall]:
     """How far the disk under ``<repo_root>/.worktrees`` is from room for one more checkout, or
     None when there is room, the check is off (``worktree_min_free_gb`` <= 0) or free space
-    cannot be read."""
+    cannot be read. Below the floor alone it refuses without sizing the checkout."""
     floor = _floor_bytes()
     if floor <= 0:
         return None
     free = _free_bytes(repo_root)
     if free is None:
         return None
-    checkout = _checkout_bytes(repo_root)
+    checkout = 0 if free < floor else _checkout_bytes(repo_root)
     shortfall = WorktreeSpaceShortfall(str(_existing_dir(Path(repo_root) / ".worktrees")), free, checkout, floor)
     return shortfall if free < shortfall.need_bytes else None
 
@@ -114,9 +123,10 @@ def _size(n: int) -> str:
 
 def shortfall_summary(s: WorktreeSpaceShortfall) -> str:
     """What happened, without any command: for every surface."""
-    return (f"Not creating a worktree: {s.path} is on a disk with {_size(s.free_bytes)} free. A new worktree "
-            f"of this repo needs about {_size(s.checkout_bytes)}, and Hermes keeps {_size(s.floor_bytes)} "
-            "free so sessions and tools can still write.")
+    checkout = (f"A new worktree of this repo needs about {_size(s.checkout_bytes)}, and Hermes keeps"
+                if s.checkout_bytes else "Hermes keeps")
+    return (f"Not creating a worktree: {s.path} is on a disk with {_size(s.free_bytes)} free. {checkout} "
+            f"{_size(s.floor_bytes)} free so sessions and tools can still write.")
 
 
 def shortfall_message(s: WorktreeSpaceShortfall, *, anyway: str = "run hermes without -w") -> str:

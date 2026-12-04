@@ -54,6 +54,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
     def __init__(self, authority, loop):
         self.authority, self.loop = authority, loop
         self.member_rpcs = {}
+        self._transport_installed = False
         super().__init__(None, store=authority_persistence(authority), placement='profile')
 
     def _make_rpc(self, server):

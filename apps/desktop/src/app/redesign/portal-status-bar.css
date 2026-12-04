@@ -65,9 +65,10 @@
   --portal-workspace-inset-end: var(--portal-developer-rail-width);
 }
 
-/* The frame's floor gap makes room for the open bar. */
+/* The frame's floor gap makes room for the open bar, but not while a short viewport or a raised
+   keyboard hides it (below). */
 @media (min-width: 640px) and (min-height: 30.01rem) {
-  :root[data-shell='portal'][data-portal-status-bar] {
+  :root[data-shell='portal'][data-portal-status-bar]:not([data-viewport-short], [data-virtual-keyboard='open']) {
     --portal-workspace-inset-bottom: var(--portal-status-bar-open-inset);
   }
 }
@@ -95,6 +96,13 @@
   color: var(--portal-text-primary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-display);
+}
+
+/* A version pill with an update waiting carries the classic bar's `text-primary` signal: it keeps
+   brand ink so the waiting update still stands out among the primary-ink chips. */
+:root[data-shell='portal'] [data-slot='portal-status-bar-items'] > .text-primary {
+  color: var(--portal-text-brand);
 }
 
 /* The workspace is the one chip that gives way when the window is narrow. */
@@ -148,6 +156,10 @@
   :root[data-shell='portal'] [data-slot='portal-status-bar'] {
     display: none;
   }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open']) [data-slot='portal-status-bar'] {
+  display: none;
 }
 
 /* ── The System popover's rows, under the machine card ──────────────────────────────────────── */

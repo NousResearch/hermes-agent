@@ -78,8 +78,19 @@
 }
 
 /* The chat's top chrome: the zone's own header row is the 48px chat bar (tree-group), carrying the
-   tab strip + "+" on the left and this trailing cluster on the right in both Simple and Engineer
-   modes. It is in flow, at the top of the chat column, never above the window. */
+   leading compact nav button (below 640px), the tab strip on the left and this trailing cluster on
+   the right. It is in flow, at the top of the chat column, never above the window. */
+:root[data-shell='portal'] [data-slot='portal-chat-bar-leading'] {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  align-self: stretch;
+  background-color: transparent;
+  -webkit-app-region: no-drag;
+}
+
 :root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] {
   position: relative;
   z-index: 1;
@@ -95,7 +106,7 @@
   -webkit-app-region: no-drag;
 }
 
-:root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] .portal-chrome-button {
+:root[data-shell='portal'] :is([data-slot='portal-chat-bar-leading'], [data-slot='portal-chat-bar-tools']) .portal-chrome-button {
   inline-size: 1.75rem;
   block-size: 1.75rem;
 }
@@ -112,6 +123,7 @@
   color: var(--ui-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-caption);
   text-overflow: ellipsis;
   text-transform: uppercase;
@@ -139,4 +151,10 @@
     --portal-composer-dock-floor: var(--portal-space-compact);
     --portal-composer-dock-fade: var(--portal-space-tight);
   }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
+  --portal-composer-dock-floor: var(--portal-space-compact);
+  --portal-composer-dock-fade: var(--portal-space-tight);
 }

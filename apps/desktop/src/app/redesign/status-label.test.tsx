@@ -51,15 +51,33 @@ function primitive(name: string): string {
   return value
 }
 
-/** The `var(--portal-raw-*)` a colour role in one of color.css's theme blocks names. */
-function role(block: string, name: string): string {
-  const value = new RegExp(`${name}:\\s*var\\((--portal-raw-[\\w-]+)\\)`).exec(block)?.[1]
-
-  if (!value) {
-    throw new Error(`no ${name} role naming a primitive`)
+/** A colour role in color.css, resolved per mode (light falls back to base) through any role
+ *  aliases down to its hex primitive in raw.css. */
+function role(mode: 'dark' | 'light', name: string, seen = new Set<string>()): string {
+  if (seen.has(name)) {
+    throw new Error(`cyclic ${name} role`)
   }
 
-  return primitive(value)
+  const blocks = mode === 'light' ? [light, base] : [base]
+  let ref: string | undefined
+
+  for (const block of blocks) {
+    ref = new RegExp(`(?<![\\w-])${name}:\\s*var\\((--portal-[\\w-]+)\\)`).exec(block)?.[1]
+
+    if (ref) {
+      break
+    }
+  }
+
+  if (!ref) {
+    throw new Error(`no ${name} role in ${mode} mode`)
+  }
+
+  if (ref.startsWith('--portal-raw-')) {
+    return primitive(ref)
+  }
+
+  return role(mode, ref, new Set([...seen, name]))
 }
 
 const base = /:root\[data-shell='portal'\] \{([^}]*)\}/.exec(color)?.[1] ?? ''
@@ -72,22 +90,20 @@ afterEach(cleanup)
 
 describe('StatusLabel', () => {
   it.each(['dark', 'light'] as const)('keeps every tone at AA in %s mode', mode => {
-    const block = mode === 'dark' ? base : light
-
     for (const tone of TONES) {
       // Each fill is an opaque hex, so the page ground never dilutes it: the pair is what AA judges.
-      const fill = rgb(role(block, `--portal-badge-${tone}-fill`))
-      const ink = rgb(role(block, `--portal-badge-${tone}-ink`))
+      const fill = rgb(role(mode, `--portal-badge-${tone}-fill`))
+      const ink = rgb(role(mode, `--portal-badge-${tone}-ink`))
 
       expect(contrast(ink, fill), `${tone} on ${GROUNDS[mode]} in ${mode}`).toBeGreaterThanOrEqual(AA)
     }
   })
 
   it('keeps CONNECTED white on green in dark and green on a pale tint in light', () => {
-    expect(rgb(role(base, '--portal-badge-ok-ink'))).toEqual(rgb('#ffffff'))
-    expect(rgb(role(base, '--portal-badge-ok-fill'))).toEqual(rgb('#007a3d'))
-    expect(rgb(role(light, '--portal-badge-ok-ink'))).toEqual(rgb('#007a3d'))
-    expect(rgb(role(light, '--portal-badge-ok-fill'))).toEqual(rgb('#e6f4ec'))
+    expect(rgb(role('dark', '--portal-badge-ok-ink'))).toEqual(rgb('#ffffff'))
+    expect(rgb(role('dark', '--portal-badge-ok-fill'))).toEqual(rgb('#007a3d'))
+    expect(rgb(role('light', '--portal-badge-ok-ink'))).toEqual(rgb('#007a3d'))
+    expect(rgb(role('light', '--portal-badge-ok-fill'))).toEqual(rgb('#e6f4ec'))
   })
 
   it('renders one pill per tone', () => {

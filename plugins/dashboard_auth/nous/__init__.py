@@ -49,6 +49,7 @@ class NousDashboardAuthProvider(JwtOAuthProvider):
     name = "nous"
     display_name = "Nous Research"
     supports_peer_pass = True
+    single_account = True  # Portal admits only the account that registered this agent client
 
     def __init__(self, *, client_id: str, portal_url: str, token_leeway: float = DEFAULT_TOKEN_LEEWAY_SECONDS) -> None:
         # Defense-in-depth: register() filters too, but a malformed id must never construct a provider.
@@ -209,4 +210,6 @@ def _swap_provider() -> Callable[[], None]:
     previous = snapshot_registration(NousDashboardAuthProvider.name)
     provider = NousDashboardAuthProvider(**_settings())
     register_global_provider(provider)
-    return lambda: restore_registration(NousDashboardAuthProvider.name, provider, previous)
+    def _teardown() -> None:
+        restore_registration(NousDashboardAuthProvider.name, provider, previous)
+    return _teardown

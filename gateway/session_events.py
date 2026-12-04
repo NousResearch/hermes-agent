@@ -4,6 +4,7 @@ import logging
 import threading
 import time
 import uuid
+from typing import Any
 import weakref
 
 from tui_gateway import event_replay
@@ -76,9 +77,10 @@ class SessionEvents:
         # ``execution`` stamps this frame alone; the shared stamp is read without the lock elsewhere.
         with self.lock:
             self.watermark()
-            frame = {'jsonrpc': '2.0', 'method': 'event', 'params': {
+            frame_params: dict[str, Any] = {
                 **(self.execution if execution is None else execution), 'type': event_type, 'session_id': self._key,
-                'payload': deepcopy(payload), 'replay_epoch': self.epoch}}
+                'payload': deepcopy(payload), 'replay_epoch': self.epoch}
+            frame: dict[str, Any] = {'jsonrpc': '2.0', 'method': 'event', 'params': frame_params}
             event_replay._stamp_event(frame)
             if frame['params']['seq'] <= self.sequence:
                 # Another publisher may evict us after watermark's lookup.

@@ -219,7 +219,8 @@ def _record_migration(home: Path, feature: LeftCoreFeature) -> None:
             if feature.native_on_own_platform and platform == feature.platform:
                 continue
             carried = _core_carried(feature, selection) if selection is not None else set()
-            current = known.get(platform) if isinstance(known.get(platform), list) else []
+            raw_current = known.get(platform)
+            current = raw_current if isinstance(raw_current, list) else []
             if missing := [ts for ts in feature.toolsets if ts not in current and ts not in carried]:
                 known[platform] = sorted({*map(str, current), *missing})
         if known:

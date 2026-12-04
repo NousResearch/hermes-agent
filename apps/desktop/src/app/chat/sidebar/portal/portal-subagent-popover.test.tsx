@@ -10,6 +10,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
 import { releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { $findInPage, closeFindBar, openFindBar } from '@/store/find-in-page'
+import { $liveWorkRoster, $liveWorkRosterRoutes, setLiveWorkRosterSource } from '@/store/live-work-roster'
 import { $sessions } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
@@ -91,6 +92,8 @@ const windowEscape = vi.fn()
 
 beforeEach(() => {
   clearAllSessionStates()
+  $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
   $subagentsBySession.set({})
   window.addEventListener('keydown', windowEscape)
 })
@@ -103,6 +106,8 @@ afterEach(() => {
   closeSubagentPopover()
   releaseApprovalKey()
   clearAllSessionStates()
+  $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
   $subagentsBySession.set({})
   $sessions.set([])
 })
@@ -226,6 +231,82 @@ describe('the popover task list', () => {
     expect(stateOf('broke')).toBe('Failed')
     expect(stateOf('cut')).toBe('Failed')
     expect(stateOf('ok')).toBe('Done')
+  })
+
+  it('lists running tasks from the live-work roster for a reloaded row with no live subagent stream', () => {
+    const sid = 's-reloaded'
+
+    $sessions.set([makeCwdSession('/repo', { id: sid, title: 'Reloaded chat' })])
+    setLiveWorkRosterSource(
+      'ambient',
+      [
+        {
+          background: 0,
+          session_id: sid,
+          subagents: 2,
+          tasks: [
+            { goal: 'Verifying token contrast', started_at: 200, status: 'queued', subagent_id: 'tokens' },
+            { goal: 'Checking contrast on 14 screens', started_at: 100, status: 'running', subagent_id: 'audit' }
+          ]
+        }
+      ],
+      500,
+      [sid]
+    )
+
+    render(
+      <MemoryRouter>
+        <div data-testid="row">Reloaded chat</div>
+        <PortalSubagentPopoverHost />
+      </MemoryRouter>
+    )
+
+    act(() =>
+      scheduleSubagentPopoverOpen(
+        { anchorEl: screen.getByTestId('row'), popoverId: subagentPopoverIdFor(sid), sessionId: sid },
+        true
+      )
+    )
+
+    expect(screen.getByRole('tooltip').textContent).toContain('2 subagents running')
+    const rows = screen.getAllByRole('listitem')
+
+    expect(rows.map(item => item.querySelector('.portal-subagent-popover-goal')?.textContent)).toEqual([
+      'Checking contrast on 14 screens',
+      'Verifying token contrast'
+    ])
+    expect(rows.map(item => item.querySelector('.portal-subagent-popover-id')?.textContent)).toEqual([
+      'audit',
+      'tokens'
+    ])
+    expect(rows.map(item => item.querySelector('.portal-subagent-popover-state')?.textContent)).toEqual([
+      'Running',
+      'Running'
+    ])
+  })
+
+  it('keeps rendering a count-only popover when an older backend omits roster tasks', () => {
+    const sid = 's-legacy-roster'
+
+    $sessions.set([makeCwdSession('/repo', { id: sid, title: 'Legacy backend chat' })])
+    setLiveWorkRosterSource('ambient', [{ background: 0, session_id: sid, subagents: 2 }], 500, [sid])
+
+    render(
+      <MemoryRouter>
+        <div data-testid="row">Legacy backend chat</div>
+        <PortalSubagentPopoverHost />
+      </MemoryRouter>
+    )
+
+    act(() =>
+      scheduleSubagentPopoverOpen(
+        { anchorEl: screen.getByTestId('row'), popoverId: subagentPopoverIdFor(sid), sessionId: sid },
+        true
+      )
+    )
+
+    expect(screen.getByRole('tooltip').textContent).toContain('2 subagents running')
+    expect(screen.queryByRole('list')).toBeNull()
   })
 })
 

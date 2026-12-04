@@ -6,7 +6,16 @@
 
 import { expect, type Page, test } from '@playwright/test'
 
+import { seedUiPreferences } from '../ui-preferences-seed'
+
 import { composer, webappLaunchLink, withWebapp } from './harness'
+
+const CARD_ACCENT_GUIDANCE = {
+  checkIn: 'dismissed',
+  firstTimeSplash: 'seen',
+  renameSplash: 'not_applicable',
+  usageStatsOffer: 'cleared'
+} as const
 
 async function readPaintedColors(page: Page) {
   return page.evaluate(() => {
@@ -48,18 +57,13 @@ test('Portal cards and sidebar agent slabs stay navy across all Appearance accen
   test.setTimeout(180_000)
 
   await withWebapp('webapp-card-accent', async (sandbox, _provider, browser) => {
+    // The 4-mark guidance lives only on disk, so the page can hold it only through `/api/ui-preferences`
+    // hydration, and this explicit seed must outrank the 2-mark default withWebapp wrote.
+    seedUiPreferences(sandbox.hermesHome, { 'hermes.desktop.guidance.v1': JSON.stringify(CARD_ACCENT_GUIDANCE) })
+
     const context = await browser.newContext({ colorScheme: 'dark', viewport: { width: 1280, height: 900 } })
 
     await context.addInitScript(() => {
-      localStorage.setItem(
-        'hermes.desktop.guidance.v1',
-        JSON.stringify({
-          checkIn: 'dismissed',
-          firstTimeSplash: 'seen',
-          renameSplash: 'not_applicable',
-          usageStatsOffer: 'cleared'
-        })
-      )
       localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
     })
 
@@ -67,6 +71,16 @@ test('Portal cards and sidebar agent slabs stay navy across all Appearance accen
 
     await page.goto(webappLaunchLink(sandbox))
     await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+
+    const hydratedGuidance = await page.evaluate(() => {
+      const raw = localStorage.getItem('hermes.desktop.guidance.v1')
+
+      return raw ? (JSON.parse(raw) as Record<string, unknown>) : null
+    })
+
+    expect(hydratedGuidance, '4-mark guidance survives /api/ui-preferences hydration').toMatchObject(
+      CARD_ACCENT_GUIDANCE
+    )
 
     await page.evaluate(() => {
       window.location.hash = '#/settings?tab=config:appearance'

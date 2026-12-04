@@ -14,6 +14,7 @@ import sys
 import time as _time
 from datetime import datetime, timezone, UTC
 from pathlib import Path
+from typing import Any, Callable
 
 from agent.deadline import poll_until
 from hermes_cli.update_cmd_common import _best_effort
@@ -840,7 +841,7 @@ def _pause_windows_gateway_services(service_gateways, token: dict, profiles: dic
         return token
     except Exception as exc:
         restore_names = ([current_service_name] if current_service_name else []) + list(reversed(paused_services))
-        rollback: list[tuple[str, object]] = [(n, lambda n=n: _restore_windows_gateway_service(n)) for n in dict.fromkeys(restore_names)]
+        rollback: list[tuple[str, Callable[[], Any]]] = [(n, lambda n=n: _restore_windows_gateway_service(n)) for n in dict.fromkeys(restore_names)]
         if profiles or unmapped:
             rollback.append(("ordinary gateways", lambda: _resume_windows_gateways_after_update(token)))
         rollback_failures = []
@@ -1530,7 +1531,7 @@ def _verify_relaunched_gateways_alive(token: dict, profiles: dict, unmapped: lis
     deadline = _time.monotonic() + _relaunch_verify_timeout_s(profiles, unmapped, _pid_exists)
     taken: set = set()
     # Profiles first: a gateway on a profile's home is that profile's, never an unmapped entry's.
-    targets = [(("profile", name), lambda _scan, h=Path(get_profile_dir(name)), o=int(old_pid): gateway_windows._live_gateway_pids(
+    targets: list[tuple[tuple[str, Any], Callable[..., Any], bool]] = [(("profile", name), lambda _scan, h=Path(get_profile_dir(name)), o=int(old_pid): gateway_windows._live_gateway_pids(
         home=h, pid_filter=lambda ps: [p for p in ps if int(p) != o]), True) for name, old_pid in sorted(profiles.items())]
     targets += [(("unmapped", i), lambda scan, f=_unmapped_ready_filter(entry, taken): f(scan()), False)
                 for i, entry in enumerate(unmapped)]

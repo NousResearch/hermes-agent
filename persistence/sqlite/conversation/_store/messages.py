@@ -4,6 +4,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import sqlite3
 import time
 from typing import Any, Optional
 from session_rules.turns import (
@@ -13,7 +14,7 @@ from session_rules.turns import (
     restates_inflight_request,
 )
 from persistence.sqlite._state.common import _ended_by_compression, _json_or
-from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _MERGE_DISPLAY_META, _RESET_END_REASONS, _RESET_END_REASONS_SQL, _legacy_reset_child_sql, _sql_json_extract,
 )
@@ -318,7 +319,7 @@ def _bump_session_counters(conn, session_id: str, inserted: int, tool_calls: int
 
 
 def append_message(
-    holder: StoreHolder, session_id: str, role: str, content: str | None = None, tool_name: str | None = None, tool_calls: Any = None,
+    holder: StoreHolder, session_id: str, role: str, content: Any = None, tool_name: str | None = None, tool_calls: Any = None,
     tool_call_id: str | None = None, token_count: int | None = None, finish_reason: str | None = None, reasoning: str | None = None,
     reasoning_content: str | None = None, reasoning_details: Any = None, codex_reasoning_items: Any = None,
     codex_message_items: Any = None, platform_message_id: str | None = None, observed: bool = False,
@@ -761,8 +762,9 @@ def get_active_message_watermark(holder: StoreHolder, session_id: str) -> int:
     arrived concurrently and must survive compaction verbatim."""
     if not session_id:
         return 0
-    return int(holder._read_one(
-        "SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id = ? AND active = 1", (session_id,))[0])
+    row = holder._read_one(
+        "SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id = ? AND active = 1", (session_id,))
+    return int(row[0]) if row is not None else 0
 
 
 def _tail_rows_after_watermark(holder: StoreHolder, conn, sql: str, params) -> tuple[list[int], int]:
@@ -985,9 +987,11 @@ def _archive_and_compact_on_conn(
 
 def _message_column_names(holder: StoreHolder, conn) -> list[str]:
     """Column names of the messages table, cached per-connection era."""
-    if not getattr(holder, "_message_columns_cache", None):
-        holder._message_columns_cache = [r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
-    return holder._message_columns_cache
+    cached = getattr(holder, "_message_columns_cache", None)
+    if not cached:
+        cached = [r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
+        holder._message_columns_cache = cached
+    return cached
 
 
 def set_user_message_content(holder: StoreHolder, session_id: str, row_id: int, content: Any,
@@ -1093,7 +1097,7 @@ def _restated_uids(row) -> tuple[str, ...]:
     records it in ``absorbed_message_uids``. Either is a copy of the request, not a new message."""
     if row["_compressed_summary"]:
         carrier = {"role": row["role"], "content": _decode_content(row["content"]), COMPRESSED_SUMMARY_METADATA_KEY: True}
-        return _uid_list(row["absorbed_message_uids"]) if restates_inflight_request(carrier) else ()
+        return tuple(_uid_list(row["absorbed_message_uids"])) if restates_inflight_request(carrier) else ()
     raw, metadata = row["content"], row["display_metadata"]
     # Cheap gate first (every row passes here): a user row whose stored text (or a JSON list's first part)
     # opens with the frame, or that carries the flag.
@@ -1140,7 +1144,7 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     first_id: dict[tuple[Any, ...], int] = {}
     uid_key: dict[Any, tuple[Any, ...]] = {}  # message_uid -> the display key of its first copy
     removed: dict[Any, bool] = {}  # copy identity -> its newest copy is removed (rows come in id order)
-    identities: dict[tuple[Any, ...], list[Any]] = {}
+    identities: dict[tuple[Any, ...], Optional[list[Any]]] = {}
     removed_ts: set[Any] = set()
     removed_first: dict[Any, int] = {}  # copy identity -> its first removed row (rows come in id order)
     rows = rows if isinstance(rows, list) else list(rows)
@@ -1182,7 +1186,7 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     # copy in a newer generation has a higher id than messages emitted after the original.
     keys = sorted(seen, key=first_id.__getitem__)
     if drop_removed:
-        keys = [key for key in keys if not any(removed[copy] for copy in identities[key])]
+        keys = [key for key in keys if not any(removed[copy] for copy in identities[key] or ())]
     if first_ids is not None:
         first_ids.update((seen[key]["id"], min([first_id[key], *(
             removed_first[copy] for copy in identities[key] or () if copy in removed_first)])) for key in keys)
@@ -1351,7 +1355,7 @@ def display_message_count(holder: StoreHolder, session_id: str) -> int:
     row = holder._read_one(
         "SELECT COUNT(*) FROM (SELECT DISTINCT display_order FROM messages WHERE session_id = ?"
         f"{_DISPLAY_ACTIVE_CLAUSE}{DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql('messages')})", (session_id,))
-    return int(row[0])
+    return int(row[0]) if row is not None else 0
 
 
 def _display_messages_from_conn(holder: StoreHolder, conn, session_id: str) -> Optional[list[dict[str, Any]]]:
@@ -1455,7 +1459,7 @@ def get_messages_around(holder: StoreHolder, session_id: str, around_message_id:
     return {"window": window_msgs, "messages_before": max(0, len(before_rows) - 1), "messages_after": len(after_rows)}
 
 
-def resolve_resume_session_id(holder: StoreHolder, session_id: str) -> str:
+def resolve_resume_session_id(holder: ReadHolder, session_id: str) -> str:
     """Redirect a resume target to the descendant holding the messages: follow the compression chain to
     the live tip (lineage-aware, so delegate/branch children never hijack it), then walk
     ``parent_session_id`` forward to the DEEPEST node with messages (a continuation may hold newer
@@ -1515,7 +1519,7 @@ _REMOVED_IDENTITY_COLUMNS = (
     "CASE WHEN display_identity IS NULL THEN content END AS content")
 
 
-def _with_removed_identities(holder: StoreHolder, rows, session_ids: list[str], conn=None) -> list[Any]:
+def _with_removed_identities(holder: ReadHolder, rows, session_ids: list[str], conn=None) -> list[Any]:
     """*rows* (ordered by id) merged with the identities of *session_ids*' removed rows (``active=0,
     compacted=0``), which ``_dedupe_display_generations(drop_removed=True)`` needs only to hide a copy, never
     to show: no body (a legacy row without a stored display identity keeps its content for the key).
@@ -1566,6 +1570,8 @@ def conversation_revision(holder: StoreHolder, session_id: str, include_ancestor
     row = holder._read_one(
         f"SELECT COUNT(*), COALESCE(MAX(id), 0), (SELECT COALESCE(SUM(transcript_revision), 0) FROM sessions"
         f" WHERE id IN ({marks})) FROM messages WHERE session_id IN ({marks}) AND active = 1", (*ids, *ids))
+    if row is None:
+        return (tuple(ids), 0, 0, 0)
     return (tuple(ids), int(row[0]), int(row[1]), int(row[2]))
 
 
@@ -1716,7 +1722,7 @@ def get_resume_conversations(holder: StoreHolder, session_id: str) -> tuple[list
     return model_history, display_history
 
 
-def _resume_lineage_ids(holder: StoreHolder, session_id: str) -> list[str]:
+def _resume_lineage_ids(holder: ReadHolder, session_id: str) -> list[str]:
     """Session ids a display resume materializes: the VERIFIED compression lineage (root → tip; each
     hop's parent ended ``compression`` and the child is a genuine continuation), or the session alone
     for anything else — an explicit ``/branch`` copy, an API fork, a reset child, or a plain session.
@@ -1764,9 +1770,10 @@ def assert_resume_safe(holder: StoreHolder, session_id: str, max_messages: int, 
     if max_messages == 0:
         return 0
     session_ids, active_clause = _resume_count_scope(holder, session_id, tip_only)
-    message_count = int(holder._read_one("SELECT COUNT(*) FROM ("
+    count_row = holder._read_one("SELECT COUNT(*) FROM ("
         f"SELECT 1 FROM messages WHERE session_id IN ({_placeholders(session_ids)}) "
-        f"AND {active_clause} LIMIT ?)", (*session_ids, max_messages + 1))[0])
+        f"AND {active_clause} LIMIT ?)", (*session_ids, max_messages + 1))
+    message_count = int(count_row[0]) if count_row is not None else 0
     if message_count > max_messages:
         raise SessionResumeTooLargeError(
             message_count, max_messages, scope="in its tip segment" if tip_only else "across its lineage")
@@ -1791,7 +1798,7 @@ def get_ancestor_display_prefix(holder: StoreHolder, session_id: str) -> list[di
         for message in lineage if message.get("_row_id") in ancestor_ids]
 
 
-def get_conversation_root(holder: StoreHolder, session_id: str) -> str:
+def get_conversation_root(holder: ReadHolder, session_id: str) -> str:
     """ROOT id of the lineage: the stable conversation id across compression segments and delegate
     subagents (Nous Portal usage tagging). Unchanged when there is no recorded parent."""
     from persistence.sqlite.conversation._store.sessions import _session_lineage_root_to_tip
@@ -1863,7 +1870,8 @@ def rewind_to_message(holder: StoreHolder, session_id: str, target_message_id: i
 def message_count(holder: StoreHolder, session_id: str | None = None) -> int:
     """Count messages, optionally for a specific session."""
     sql = "SELECT COUNT(*) FROM messages" + (" WHERE session_id = ?" if session_id else "")
-    return holder._read_one(sql, (session_id,) if session_id else ())[0]
+    row = holder._read_one(sql, (session_id,) if session_id else ())
+    return int(row[0]) if row is not None else 0
 
 
 def has_gateway_input_owner(holder: StoreHolder, session_id: str, owner: str) -> bool:
@@ -1898,7 +1906,7 @@ def has_platform_message_id(holder: StoreHolder, session_id: str, platform_messa
         (session_id, platform_message_id)) is not None
 
 
-def _is_explicit_fork_child_row(holder: StoreHolder, session: dict[str, Any], *, include_reset: bool = False) -> bool:
+def _is_explicit_fork_child_row(holder: ReadHolder, session: dict[str, Any], *, include_reset: bool = False) -> bool:
     """True when *session* is a branch, delegate, or tool child of its parent (``include_reset``: also a
     reset fork). Markers only count when they point at ``parent_session_id``: compression copies
     ``model_config`` onto the continuation, so presence-only matching would misclassify it (same binding
@@ -1928,7 +1936,7 @@ def is_explicit_fork_child(holder: StoreHolder, session_id: str) -> bool:
     return bool(session and _is_explicit_fork_child_row(holder, session))
 
 
-def latest_conversation_boundary(holder: StoreHolder, session_key: str, source: str) -> Optional[int]:
+def latest_conversation_boundary(holder: ReadHolder, session_key: str, source: str) -> Optional[int]:
     """Conversation boundaries (``_RESET_END_REASONS`` ends) this peer has crossed, or ``None`` if never
     reset. The peer is ``(session_key, source)``, never the key alone (an API caller may legally reuse a
     Telegram row's key). Read from ``conversation_generations`` (advanced in each boundary's txn), not an
@@ -1968,7 +1976,10 @@ def purge_stale_tool_call_markers(holder: StoreHolder, *, dry_run: bool = False,
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         backup_path = str(holder.db_path.with_name(f"{holder.db_path.name}.pre-clean-markers-backup-{stamp}"))
         with holder._lock:
-            holder._conn.execute("VACUUM INTO ?", (backup_path,))
+            conn = holder._conn
+            if conn is None:
+                raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
+            conn.execute("VACUUM INTO ?", (backup_path,))
         logger.info("Backed up state.db to %s before clean-markers write", backup_path)
     def _do(conn):
         ids = _find_affected(conn)

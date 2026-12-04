@@ -47,7 +47,7 @@
   color: var(--portal-text-primary);
   font-family: var(--portal-font-display);
   font-size: var(--portal-type-display-lg-size);
-  font-weight: var(--portal-weight-light);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-display);
   line-height: 1.1;
 }
@@ -66,6 +66,7 @@
 .ds-not-shown code {
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
 }
 
 .ds-source,
@@ -181,6 +182,7 @@
   color: var(--portal-text-primary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   overflow-wrap: anywhere;
 }
 
@@ -197,6 +199,7 @@
   color: var(--portal-text-quaternary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -377,6 +380,7 @@
   color: var(--portal-text-quaternary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-display);
   text-overflow: ellipsis;
   white-space: nowrap;
 }

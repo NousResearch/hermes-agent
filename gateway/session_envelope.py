@@ -208,16 +208,18 @@ def _prefetched_authorization_scopes(runner, source, provenance, *, fresh: bool 
 async def _role_checked_scopes(runner, source, provenance):
     """Run ``reauthorize_roles`` and yield its ``fresh_roles``, with the homes validation binds
     prepared off the loop: before the check, whose direct-grant test binds them too, and again,
-    fresh, after it, because an .env edit made during connector SDK I/O must not be masked."""
+    fresh, after a check that asked the connector, because an .env edit made during that SDK I/O
+    must not be masked. A direct grant validates with no await after its check, as before."""
     from gateway.session_ingress_context import reauthorize_roles
     async with _prefetched_authorization_scopes(runner, source, provenance):
-        fresh_roles = await reauthorize_roles(runner, source, provenance)
+        fresh_roles, consulted = await reauthorize_roles(runner, source, provenance)
         checked = runner._adapter_for_source(source)
-        async with _prefetched_authorization_scopes(runner, source, provenance, fresh=fresh_roles):
+        async with (_prefetched_authorization_scopes(runner, source, provenance, fresh=True) if consulted
+                    else contextlib.nullcontext()):
             yield fresh_roles
         # The re-read awaited: the connector validation rebound the source to must be the one whose
         # roles were checked, or a replacement installed meanwhile borrows that verdict.
-        if fresh_roles and runner._adapter_for_source(source) is not checked:
+        if consulted and runner._adapter_for_source(source) is not checked:
             raise AuthorityRefusal('not_found')
 
 

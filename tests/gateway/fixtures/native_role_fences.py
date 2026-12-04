@@ -117,6 +117,33 @@ async def fences(runner, authority, adapter, guild, event, peer, mode):
             runner._draining = False
         assert not failures, failures
         assert len(rows(second.ref.session_id)) == 2
+        # A direct grant asks no connector: validation follows its check with no await, so a grant
+        # revoked on a profile scope read in between can never pass on the unchecked role flag.
+        authorize, granted, revoked = runner._is_user_authorized_for_source, [], []
+
+        def watch_grant(source, **kwargs):
+            allowed = authorize(source, **kwargs)
+            if allowed and kwargs.get('allow_adapter_delegation') is False:
+                granted.append(True)
+            return allowed
+
+        def revoke_on_read(*args):
+            if granted and not revoked:
+                revoked.append(os.environ.pop('DISCORD_ALLOWED_USERS'))
+            return read_scope(*args)
+        guild.roles = []  # only the direct grant can admit
+        os.environ['DISCORD_ALLOWED_USERS'] = '200'
+        runner._is_user_authorized_for_source = watch_grant
+        scope_reads.prepare_profile_runtime_scope = revoke_on_read
+        try:
+            await accept(event('direct-grant'))
+        finally:
+            scope_reads.prepare_profile_runtime_scope = read_scope
+            del runner._is_user_authorized_for_source
+            os.environ.pop('DISCORD_ALLOWED_USERS', None)
+            guild.roles = [SimpleNamespace(id=700)]
+        assert granted, 'the direct grant was never checked'
+        assert not revoked, 'a profile scope was re-read between the direct grant and validation'
         print(json.dumps({'mode': mode, 'rows': rows(second.ref.session_id), 'model_calls': 0}), flush=True)
         return
     if mode == 'capture':

@@ -7,7 +7,7 @@
  * snapshot of another version, or one that does not parse, is discarded whole; a malformed chat or
  * record is dropped on its own.
  */
-import type { ArtifactKind, ArtifactRecord } from './artifact-utils'
+import { artifactIdentity, type ArtifactKind, type ArtifactRecord } from './artifact-utils'
 
 export const ITEM_INDEX_VERSION = 1
 
@@ -107,7 +107,7 @@ function decodeItem(raw: unknown, chat: { profile: string; sessionId: string; ti
   }
 
   return {
-    id: `${chat.sessionId}:${item.v}`,
+    id: `${chat.sessionId}:${artifactIdentity(item.v)}`,
     kind: item.k as ArtifactKind,
     value: item.v,
     href: item.h,

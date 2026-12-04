@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 
 import { afterEach, describe, expect, test, vi } from 'vitest'
+
+import { BACKEND_BOOT_WAIT_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
 
 import { DEFAULT_BACKEND_READY_TIMEOUT_MS } from './backend-health'
 import { teardownSshState } from './connection-apply'
@@ -37,19 +38,6 @@ import {
   ticketsServeCommand
 } from './ssh-gateway-attach'
 import { createChildLineStream } from './ssh-line-channel'
-
-// The renderer's boot wait (BACKEND_BOOT_WAIT_TIMEOUT_MS, src/lib/with-timeout.ts) lives outside
-// this tsconfig, so the probe budget test reads it from the source: a change there reaches here.
-function rendererBootWaitMs(): number {
-  const source = readFileSync(new URL('../src/lib/with-timeout.ts', import.meta.url), 'utf8')
-  const match = /export const BACKEND_BOOT_WAIT_TIMEOUT_MS = ([\d_]+)/.exec(source)
-
-  if (!match) {
-    throw new Error('BACKEND_BOOT_WAIT_TIMEOUT_MS not found in src/lib/with-timeout.ts')
-  }
-
-  return Number(match[1].replaceAll('_', ''))
-}
 
 const ENDPOINT = {
   profile_id: '/home/me/.hermes',
@@ -227,7 +215,8 @@ describe('the version rule (probe)', () => {
 
     expect(PROBE_LOCAL_MARGIN_MS).toBeGreaterThan(PROBE_REMOTE_MARGIN_MS)
     expect(worstCase).toBeLessThanOrEqual(DEFAULT_BACKEND_READY_TIMEOUT_MS)
-    expect(worstCase).toBeLessThanOrEqual(rendererBootWaitMs())
+    // The renderer imports the same constant (src/lib/with-timeout.ts).
+    expect(worstCase).toBeLessThanOrEqual(BACKEND_BOOT_WAIT_TIMEOUT_MS)
   })
 
   test('each attempt is bounded by the same arithmetic the budget check uses', async () => {

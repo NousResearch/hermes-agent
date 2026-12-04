@@ -45,11 +45,6 @@ jobs:
         shell: cmd
         run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\${{ matrix.variant == 'A-current' && 'warm_powershell_module_cache.orig.ps1' || 'warm_powershell_module_cache.ps1' }}
 
-      - name: Probe a fresh PowerShell launch
-        shell: bash
-        run: |
-          s=$(python -c "import time;print(time.time())"); powershell.exe -NoProfile -NonInteractive -Command 'Get-ChildItem . | Out-Null'; e=$(python -c "import time;print(time.time())"); python -c "print('fresh launch:', round($e-$s,1), 's')"
-
       - name: Restore per-file duration cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -85,6 +80,7 @@ jobs:
           fi
           SEPARATOR="$(python -c 'import os, sys; sys.stdout.write(os.pathsep)')"
           FILES="$(tr -d '\r' < "$LIST" | paste -sd "$SEPARATOR" -)"
+          ls -la --time-style=full-iso /c/PSModuleAnalysisCachePath/ModuleAnalysisCache; date -u +%T
           scripts/run_tests.sh --files "$FILES" -- \
             ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
             -m "platforms and not integration" \
@@ -94,6 +90,12 @@ jobs:
           OPENROUTER_API_KEY: ''
           OPENAI_API_KEY: ''
           NOUS_API_KEY: ''
+
+      - name: Probe a fresh PowerShell launch (after the tests)
+        if: always()
+        shell: bash
+        run: |
+          s=$(python -c "import time;print(time.time())"); powershell.exe -NoProfile -NonInteractive -Command 'Get-ChildItem . | Out-Null'; e=$(python -c "import time;print(time.time())"); python -c "print('fresh launch:', round($e-$s,1), 's')"
 
       - name: Save per-file duration cache (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('test_durations.json') != ''

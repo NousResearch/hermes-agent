@@ -25,6 +25,7 @@ from hermes_cli.doctor_connectivity import (
     _has_healthy_oauth_fallback_for_apikey_provider, bedrock_is_configured_provider, build_probes, run_probes,
 )
 from hermes_cli.doctor_tools import _safe_which
+from hermes_cli.doctor_mcp import _check_mcp_servers
 
 from hermes_cli.doctor_config import (
     _check_config_drift,
@@ -111,6 +112,7 @@ def _check_api_connectivity(should_fix: bool, f: Finding) -> None:
 # Ordered (section title, check). None title = check prints its own header (or none); order is user-visible.
 DOCTOR_CHECKS = (
     ('Security Advisories', _check_security_advisories), ('MCP Server Security', _check_mcp_security),
+    ('MCP Servers', _check_mcp_servers),
     ('Python Environment', _check_python_environment), ('SSL / CA Certificates', _check_certificates),
     ('Required Packages', _check_required_packages), (None, _check_web_dashboard_import),
     ('Configuration Files', _check_env_file),

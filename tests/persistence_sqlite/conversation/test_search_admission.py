@@ -124,3 +124,32 @@ def test_invalid_search_releases_admission(tmp_path):
         assert all("unknown search result field" in error for error in errors)
     finally:
         holder.close()
+
+
+@pytest.mark.requires_wal
+def test_read_only_search_does_not_wait_for_admission(tmp_path):
+    """A read-only handle searches on its own connection, so a full admission budget does not hold it."""
+    writer = StoreHolder(tmp_path / "state.db")
+    create_session(writer, "s1", "cli", model="m")
+    append_message(writer, "s1", role="user", content="needle")
+    reader = StoreHolder(tmp_path / "state.db", read_only=True)
+    permits = writer._read_budget.search_permits
+    taken = 0
+    workers = ThreadPoolExecutor(max_workers=1)
+    try:
+        while permits.acquire(blocking=False):
+            taken += 1
+        search = workers.submit(search_messages, reader, "needle")
+        try:
+            hits = search.result(timeout=5)
+        finally:
+            for _ in range(taken):  # before shutdown: a search still waiting on admission must be able to finish
+                permits.release()
+            taken = 0
+        assert hits and hits[0]["session_id"] == "s1"
+    finally:
+        for _ in range(taken):
+            permits.release()
+        workers.shutdown(wait=True)
+        reader.close()
+        writer.close()

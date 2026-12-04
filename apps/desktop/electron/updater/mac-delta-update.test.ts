@@ -826,7 +826,10 @@ describe('macOS differential range requests still waiting for headers', () => {
   const blockSize = 4096
 
   // Three changed blocks, each its own download range, so the single-range path prefetches all of them at once.
-  function runSingleRangeDownload(cancellationToken: DownloadUpdateOptions['cancellationToken']): Promise<boolean> {
+  function runSingleRangeDownload(
+    cancellationToken: DownloadUpdateOptions['cancellationToken'],
+    logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+  ): Promise<boolean> {
     const oldZip = buildSyntheticZip(64, {}, blockSize)
     const newZip = buildSyntheticZip(64, { 4: 201, 22: 202, 51: 203 }, blockSize)
     const cacheDir = path.join(dir, 'cache-held-range')
@@ -853,9 +856,55 @@ describe('macOS differential range requests still waiting for headers', () => {
       previousBlockmapBaseUrlOverride: null,
       isUseMultipleRangeRequest: false,
       httpExecutor: new NodeLoopbackHttpExecutor() as unknown as RangeHttpExecutor,
-      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+      logger
     })
   }
+
+  it.each([
+    {
+      answer: 'a 200 with the whole archive',
+      status: 200,
+      contentRange: null,
+      extraBytes: 0,
+      reason: 'Expected HTTP 206'
+    },
+    {
+      answer: 'a 206 for other bytes',
+      status: 206,
+      contentRange: 'bytes 0-4095/262144',
+      extraBytes: 0,
+      reason: 'Content-Range mismatch'
+    },
+    { answer: 'a 206 one byte short', status: 206, contentRange: null, extraBytes: -1, reason: 'response truncated' },
+    { answer: 'a 206 one byte long', status: 206, contentRange: null, extraBytes: 1, reason: 'response exceeded' }
+  ])(
+    'refuses $answer for one range before assembling the archive',
+    async ({ status, contentRange, extraBytes, reason }) => {
+      const start = 4 * blockSize
+      const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+
+      singleRangeHook = (rangeStart, _req, res) => {
+        if (rangeStart !== start) {
+          return false
+        }
+
+        const whole = servedArtifacts.get(zipPath) as Buffer
+        const body = status === 200 ? whole : whole.subarray(start, start + blockSize + extraBytes)
+        res.writeHead(status, {
+          'Content-Length': String(body.length),
+          ...(status === 206
+            ? { 'Content-Range': contentRange ?? `bytes ${start}-${start + blockSize - 1}/${whole.length}` }
+            : {})
+        })
+        res.end(body)
+
+        return true
+      }
+
+      await expect(runSingleRangeDownload(new CancellationToken(), logger)).resolves.toBe(true)
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(reason))
+    }
+  )
 
   it('stops a prefetched range that has no response yet when a sibling range fails', async () => {
     let heldArrived = (): void => undefined

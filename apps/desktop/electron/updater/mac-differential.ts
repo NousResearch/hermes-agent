@@ -847,6 +847,7 @@ class MultipartRangeWriter extends Writable {
   }
 }
 
+/** A prefetched range: the same checks as streamSingleRangeDirect, collected in memory instead of written out. */
 async function fetchSingleRangeBuffer(
   httpExecutor: RangeHttpExecutor,
   url: URL,
@@ -855,63 +856,22 @@ async function fetchSingleRangeBuffer(
   cancellationToken: CancellationToken,
   activeRequests: Set<RangeHttpRequest>
 ): Promise<Buffer> {
-  const expected = op.end - op.start
-  const opened = await openRangeResponse(
+  const chunks: Buffer[] = []
+
+  await streamSingleRangeDirect(
     httpExecutor,
     url,
-    `bytes=${op.start}-${op.end - 1}`,
+    op,
     baseHeaders,
+    async chunk => {
+      chunks.push(chunk)
+    },
+    () => undefined,
     cancellationToken,
     activeRequests
   )
 
-  try {
-    if (opened.statusCode !== 206) {
-      abortResponse(opened.request, opened.response)
-      throw new Error(`Expected HTTP 206 for single range ${op.start}-${op.end - 1}, got ${opened.statusCode}`)
-    }
-
-    const contentRange = headerValue(opened.response.headers, 'content-range')
-
-    if (!verifyContentRangeHeader(contentRange, op.start, op.end)) {
-      abortResponse(opened.request, opened.response)
-      throw new Error(
-        `Single-range Content-Range mismatch: got "${contentRange}", expected bytes ${op.start}-${op.end - 1}`
-      )
-    }
-
-    return await new Promise<Buffer>((resolve, reject) => {
-      const chunks: Buffer[] = []
-      let received = 0
-
-      opened.response.on('error', err => reject(err instanceof Error ? err : new Error(String(err))))
-      opened.response.on('aborted', () => reject(new Error('Single-range response aborted')))
-      opened.response.on('data', (raw: unknown) => {
-        const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array)
-        received += chunk.length
-
-        if (received > expected) {
-          abortResponse(opened.request, opened.response)
-          reject(new Error(`Single-range response exceeded ${expected} bytes`))
-
-          return
-        }
-
-        chunks.push(chunk)
-      })
-      opened.response.on('end', () => {
-        if (received !== expected) {
-          reject(new Error(`Single-range response truncated: got ${received}/${expected} bytes`))
-
-          return
-        }
-
-        resolve(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, expected))
-      })
-    })
-  } finally {
-    activeRequests.delete(opened.request)
-  }
+  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, op.end - op.start)
 }
 
 async function streamSingleRangeDirect(
@@ -948,14 +908,17 @@ async function streamSingleRangeDirect(
     }
 
     let received = 0
+    let overflow: Error | null = null
 
     const sink = new Writable({
       write(chunk: Buffer, _encoding, callback) {
         received += chunk.length
 
         if (received > expected) {
+          // Named before the abort, whose own 'aborted' event would otherwise be reported instead.
+          overflow = new Error(`Range response exceeded ${expected} bytes`)
           abortResponse(opened.request, opened.response)
-          callback(new Error(`Range response exceeded ${expected} bytes`))
+          callback(overflow)
 
           return
         }
@@ -972,7 +935,7 @@ async function streamSingleRangeDirect(
 
     await new Promise<void>((resolve, reject) => {
       opened.response.on('error', err => reject(err instanceof Error ? err : new Error(String(err))))
-      opened.response.on('aborted', () => reject(new Error('Range response aborted')))
+      opened.response.on('aborted', () => reject(overflow ?? new Error('Range response aborted')))
       sink.on('error', reject)
       sink.on('finish', () => {
         if (received !== expected) {

@@ -262,6 +262,47 @@ describe('Undo of a project move', () => {
       { identity: expect.objectContaining({ expected_generation: 1, expected_revision: 2 }) }
     )
   })
+
+  it('sends nothing while a newer move of the chat is still in flight', async () => {
+    const { backendProject, localProject } = seedProjects()
+    $sessions.set([{ id: 's-1', profile: 'default', project_id: 'p_old', started_at: 1 } as SessionInfo])
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: 'p_backend', revision: 2 })
+    await moveSessionToPortalProjectSynced(owner, 's-1', backendProject)
+
+    let land: (value: unknown) => void = () => {}
+    setSessionProjectMembershipRemote.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          land = resolve
+        })
+    )
+    const newer = moveSessionToPortalProjectSynced(owner, 's-1', localProject)
+    await vi.waitFor(() => expect(setSessionProjectMembershipRemote).toHaveBeenCalledTimes(2))
+    // The backend has not committed the newer move: the chat still reads as the first move left it.
+    getSessionMutationSnapshot.mockResolvedValue({
+      exists: true,
+      project_id: 'p_backend',
+      runtime_generation: 1,
+      runtime_revision: 2,
+      session_id: 's-1'
+    })
+
+    const undo = {
+      backendSupported: true,
+      fallbackProject: null,
+      movedTo: { storedProjectId: 'p_backend' },
+      storedProjectId: 'p_old'
+    }
+
+    const restored = await restorePortalSessionMembershipSynced(owner, 's-1', undo)
+    const writesSent = setSessionProjectMembershipRemote.mock.calls.length
+    land({ ok: true, project_id: null, revision: 3 })
+    await newer
+
+    expect(restored).toBe(false)
+    expect(writesSent).toBe(2)
+    expect(shownProject('s-1')).toBe(localProject.id)
+  })
 })
 
 describe('overlapping membership writes for one chat', () => {

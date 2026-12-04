@@ -201,6 +201,10 @@ export function captureMembershipWriteEpoch(): number {
 /** Give back every chat whose membership write landed after `readEpoch` the value that write
  *  confirmed: the page was read before the write and its `project_id` is the past. */
 export function keepLandedPortalMemberships(rows: SessionInfo[], readEpoch: number): SessionInfo[] {
+  if (readEpoch >= membershipWriteEpoch) {
+    return rows
+  }
+
   const newer = [...landedMemberships.values()].filter(write => write.epoch > readEpoch)
 
   if (newer.length === 0) {
@@ -1030,9 +1034,15 @@ export interface PortalMembershipUndoTarget {
   movedTo?: { localProjectId?: string; storedProjectId: string | null }
 }
 
+/** Whether a newer move of this window is still in flight for the chat: the stored membership and
+ *  local filing an Undo fence reads do not show it yet. */
+function membershipWritePending(owner: AgentSidebarOwner, sessionId: string): boolean {
+  return Boolean(membershipWrites.get(portalOptimisticKey(owner, sessionId))?.pending.size)
+}
+
 /** The fence an Undo write is sent on, read when Undo runs: `null` when the chat has moved on since
- *  the move being undone (or its stored membership can't be read), so the restore must not be sent;
- *  `undefined` when there is nothing to check. */
+ *  the move being undone, a newer move of this window is still in flight, or its stored membership
+ *  can't be read, so the restore must not be sent; `undefined` when there is nothing to check. */
 async function undoFence(
   owner: AgentSidebarOwner,
   sessionId: string,
@@ -1042,11 +1052,20 @@ async function undoFence(
     return undefined
   }
 
+  if (membershipWritePending(owner, sessionId)) {
+    return null
+  }
+
   let snapshot
 
   try {
     snapshot = await getSessionMutationSnapshot(sessionId, scopeForPortalOwner(owner))
   } catch {
+    return null
+  }
+
+  // A move started while the snapshot was read is not in it either.
+  if (membershipWritePending(owner, sessionId)) {
     return null
   }
 

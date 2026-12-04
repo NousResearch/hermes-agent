@@ -823,3 +823,51 @@ def test_flush_messages_to_session_db_fences_stale_holder_on_live_db(tmp_path):
     second.coordination.release_turn_lease(session_id="shared", holder=next_holder)
     first.close()
     second.close()
+
+
+@pytest.mark.parametrize("row_state", ["missing", "taken_over"])
+def test_exhausted_turn_stops_only_after_real_row_loss(tmp_path, row_state):
+    """The exhausted-authority recheck stops for a missing row or a real successor lease."""
+    from agent.turn_facade_lease import DurableTurnLease
+    from tests.waiting import wait_until
+
+    owner = open_persistence(profile_scope(home=tmp_path))
+    seed_session(owner, "shared", "test")
+    assert owner.coordination.try_acquire_turn_lease(
+        session_id="shared", holder="owner", ttl_seconds=0.1
+    )
+    expires_at = owner.coordination.turn_lease_expires_at(session_id="shared", holder="owner")
+    assert expires_at is not None
+
+    interrupted = []
+    agent = SimpleNamespace(
+        session_id="shared",
+        interrupt=lambda message, **kwargs: interrupted.append(message),
+    )
+    lease = DurableTurnLease(agent, None, "shared", "owner", expires_at=expires_at, persistence=owner)
+    lease.turn_active = True
+    wait_until(lambda: time.time() > expires_at, timeout=3, what="lease to expire")
+
+    successor = None
+    if row_state == "missing":
+        owner.coordination.release_turn_lease(session_id="shared", holder="owner")
+    else:
+        successor = open_persistence(profile_scope(home=tmp_path))
+        assert successor.coordination.try_acquire_turn_lease(
+            session_id="shared", holder="successor", ttl_seconds=30
+        )
+        assert owner.coordination.turn_lease_expires_at(session_id="shared", holder="successor") is not None
+
+    assert lease.refresh_tick() is False
+    assert interrupted == [
+        "Session turn lease could not be refreshed; stopping to protect the transcript."
+    ]
+    assert owner.coordination.turn_lease_expires_at(session_id="shared", holder="owner") is None
+    if successor is not None:
+        assert owner.coordination.turn_lease_expires_at(session_id="shared", holder="successor") is not None
+    lease.stop_refresher()
+    assert lease.refresh_tick() is False
+    assert len(interrupted) == 1, "a late tick after deactivation must not interrupt again"
+    owner.close()
+    if successor is not None:
+        successor.close()

@@ -132,7 +132,11 @@ jobs:
               "Catalog tests / Catalog tests"
               "Bootstrap installer / install.sh protocol + small fresh-install E2E"
               "Docs Site / docs-site-checks"
-              "OS-specific tests / macOS/Windows lanes off on PR/push (Linux-first)"
+              # No OS entry: tests-os.yml is a reusable workflow whose caller job is
+              # `OS-specific tests`, and ci.yaml deliberately skips that lane on
+              # PR/push (`Linux-first`), so it can only ever report `skipped` — never
+              # `success`. A required name that matches no green check run makes the
+              # whole gate unsatisfiable (AGENTS.md § Lessons learned).
               "Remote terminal backends / SSH + Docker backends (real sshd, real daemon)"
               "Repository guards / Repository guards"
             )

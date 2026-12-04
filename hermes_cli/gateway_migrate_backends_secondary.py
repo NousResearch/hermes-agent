@@ -350,7 +350,10 @@ def record_pending(run, plan) -> None:
 
 
 def pending(m: Optional[dict]) -> list[dict]:
-    return [e for e in (m or {}).get("secondaries") or [] if e.get("state") in ("pending", "left_running")]
+    """The secondaries a later ``--apply`` still retires: never started, left for a turn, or interrupted part
+    way (``stopping``: :func:`_stop` resumes from its recorded stages)."""
+    return [e for e in (m or {}).get("secondaries") or []
+            if e.get("state") in ("pending", "left_running", "stopping")]
 
 
 def retire_pending(run, *, force_interrupt: bool = False) -> None:
@@ -437,10 +440,34 @@ def _snapshot(host, n: int, sec: dict) -> dict:
 
 def _stop(run, sec_host, entry: dict, *, force_interrupt: bool = False) -> None:
     """Stop and disable one secondary through its supervisor, each call recorded before it is made. Refuses
-    (:class:`_Untouched`, no call made) when its process is no longer the one recorded, or a turn runs on it."""
+    (:class:`_Untouched`, no call made) when its process is no longer the one recorded, or a turn runs on it.
+    An entry an interrupted run left part way resumes from its recorded stages: a stop that took effect is not
+    made again, a disable (and the restart guard) is made again, as each is the same twice."""
+    rec = entry["rec"]
+    if entry.get("stopped") == "stopping" and not sec_host.same_process(rec.get("pid"), rec.get("start_time")):
+        entry["stopped"] = True  # an interrupted run's stop took effect: the recorded process is gone
+    if entry.get("stopped") is not True:
+        _stop_process(run, sec_host, entry, force_interrupt=force_interrupt)
+    if entry.get("disabled") is not True:  # not yet, or interrupted part way: disabling again is the same
+        entry["disabled"] = "disabling"
+        run.save()
+        sec_host.old_disable(rec)
+        entry["disabled"] = True
+        run.save()
+    if (dropin := sec_host.old_unit_dropin_path(rec)) is not None:
+        entry["dropin"] = dropin
+        run.save()
+        sec_host.write_old_unit_dropin(dropin)
+
+
+def _stop_process(run, sec_host, entry: dict, *, force_interrupt: bool) -> None:
+    """The stop of :func:`_stop`, made only while the recorded process still runs and no turn runs on it (a
+    resumed stop, whose recorded process still runs, is checked the same way)."""
     from hermes_cli.gateway_migrate_backends_apply import _changed_since_check
     rec = entry["rec"]
     if (changed := _changed_since_check(sec_host, rec)) is not None:
+        if entry.get("stopped") == "stopping":  # an interrupted run may have made the stop: it is not untouched
+            raise RuntimeError(f"it changed after an interrupted stop ({changed})")
         raise _Untouched(f"it changed since the check ({changed}), so it was not touched", "not_touched")
     turns = sec_host.running_turns(rec["pid"], rec.get("start_time")) if rec.get("pid") else 0
     if turns != 0 and not force_interrupt:
@@ -451,15 +478,7 @@ def _stop(run, sec_host, entry: dict, *, force_interrupt: bool = False) -> None:
     run.save()
     sec_host.old_stop(rec)
     entry["stopped"] = True
-    entry["disabled"] = "disabling"
     run.save()
-    sec_host.old_disable(rec)
-    entry["disabled"] = True
-    run.save()
-    if (dropin := sec_host.old_unit_dropin_path(rec)) is not None:
-        entry["dropin"] = dropin
-        run.save()
-        sec_host.write_old_unit_dropin(dropin)
 
 
 def _snapshot_of(entry: dict, key: str):

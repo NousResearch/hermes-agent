@@ -108,6 +108,7 @@ def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
     if shutil.which("rg") is None:
         pytest.skip("rg not installed")
     (tmp_path / "bundle.js").write_text("q" * 1200 + "needle()" + "z" * 300 + "\n", encoding="utf-8")
+    (tmp_path / "cjk.txt").write_text("first\n" + "漢" * 200 + "needle" + "字" * 400 + "\n", encoding="utf-8")
     (tmp_path / "dump.json").write_text('{"k": "' + "x" * GIANT + 'needle' + "y" * 1000 + '"}', encoding="utf-8")
     ops, env = _ops(tmp_path, "rg")
 
@@ -115,6 +116,8 @@ def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
 
     previews = {os.path.basename(m.path): m.content for m in result.matches}
     assert "needle" in previews["bundle.js"] and "needle" in previews["dump.json"]
+    assert "needle" in previews["cjk.txt"] and "\ufffd" not in previews["cjk.txt"]  # no cut characters
+    assert "first" not in previews["cjk.txt"]  # the window stays on the matched line
     assert all(len(c) <= 500 for c in previews.values())
     assert env.max_stdout < STDOUT_CEILING
     # Only rg evaluates the pattern: a backtracking-hostile one must not hang in Python.

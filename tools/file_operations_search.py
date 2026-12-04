@@ -4,6 +4,7 @@
 (no I/O).
 """
 
+import base64
 import os
 import posixpath
 import re
@@ -433,6 +434,26 @@ _OUTPUT_MODE_FLAGS = {"files_only": "-l", "count": "-c"}
 _PREVIEW_CHARS = 500
 # Long rows re-read per search so each previews the text around its match, not the line's start.
 _MATCH_WINDOW_ROWS = 20
+
+
+def _match_window(segment: str, half: int, span: int) -> Optional[str]:
+    """The preview from one ``_window_long_matches`` reply (``<match offset in window>`` then the
+    window's bytes in base64, starting ``span`` bytes before the match unless the file starts
+    sooner): the matched line only, ``half`` characters either side of the match start, partial
+    UTF-8 characters at the cut edges dropped. None for an incomplete reply."""
+    rel, _, b64 = segment.strip().partition("\n")
+    try:
+        raw = base64.b64decode("".join(b64.split()), validate=True)
+    except ValueError:
+        return None
+    if not rel.isdigit() or int(rel) > len(raw):
+        return None
+    pre, post = raw[:int(rel)], raw[int(rel):]
+    line_start, line_end = pre.rfind(b"\n") + 1, post.find(b"\n")
+    before = pre[line_start:].decode("utf-8", "ignore")
+    after = (post if line_end < 0 else post[:line_end]).decode("utf-8", "ignore")
+    lead = "..." if len(before) > half or (line_start == 0 and int(rel) == span) else ""
+    return lead + before[-half:] + after[:2 * half - min(len(before), half)] + "..."
 
 
 def _parse_search_output(result, output_mode: str, limit: int, offset: int,
@@ -1427,28 +1448,30 @@ class SearchMixin:
 
     def _window_long_matches(self, result: SearchResult, pattern: str, rg_executable: str) -> None:
         """A long matched line previewed its first 500 characters, which in a minified bundle or a
-        JSON dump rarely include the match. Re-read just those lines in one fenced shell call: rg
-        (``-o -b``, the caller's pattern unchanged) reports the first match's byte offset and the
-        shell cuts the bytes around it, so the pattern is only ever evaluated by rg and a multi-MB
-        line never crosses the transport whole. Rows whose window does not come back keep their
-        head preview."""
+        JSON dump rarely include the match. One fenced shell call re-reads only a byte window per
+        row: rg (``-n -o -b``, the caller's pattern unchanged, columns capped) reports the first
+        match's absolute byte offset on that line, and ``tail -c | head -c`` streams the bytes
+        around it, base64-wrapped so a cut multibyte character is trimmed here instead of turning
+        into U+FFFD. Nothing buffers the whole line and Python never evaluates the pattern. Rows
+        whose window does not come back keep their head preview."""
         long_rows = [m for m in result.matches if len(m.content) >= _PREVIEW_CHARS][:_MATCH_WINDOW_ROWS]
         if not long_rows:
             return
-        room, rg = _PREVIEW_CHARS - 6, self._quote_executable(rg_executable)
-        pat = self._escape_shell_arg(pattern, translate_path=False)
+        half = (_PREVIEW_CHARS - 6) // 2
+        span = 4 * half  # bytes on each side: room for `half` characters of 4-byte UTF-8
+        rg, pat = self._quote_executable(rg_executable), self._escape_shell_arg(pattern, translate_path=False)
         reads = []
         for m in long_rows:
-            line = f"sed -n '{m.line_number}{{p;q;}}' -- {self._escape_shell_arg(m.path)} 2>/dev/null"
+            path = self._escape_shell_arg(m.path)
             reads.append(
-                f"o=$({line} | {rg} -o -b -e {pat} 2>/dev/null | head -c 64 | head -n 1 | cut -d: -f1); "
-                f"case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {room // 2} ? o - {room // 2} : 0)); "
-                f"echo \"$s\"; {line} | tail -c +$((s + 1)) | head -c {room};; esac")
+                f"o=$({rg} -n -o -b --max-columns 64 -e {pat} -- {path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
+                f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
+                f"echo $((o - s)); tail -c +$((s + 1)) {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
         segments, _, _ = self._fenced_read(*reads)
         for m, out in zip(long_rows, segments or ()):
-            start, sep, text = out.strip("\r\n").partition("\n")  # first line: the window's byte offset
-            if sep and start.isdigit() and text.strip():
-                m.content = ("..." if start != "0" else "") + text.rstrip("\r\n") + "..."
+            window = _match_window(out, half, span)
+            if window:
+                m.content = window
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:

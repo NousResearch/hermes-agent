@@ -44,6 +44,8 @@ class TestGatewayLifecyclePattern:
         "sudo pkill -9 python3",
         "pgrep python | xargs kill -9",
         "kill $(pidof python3)",
+        # #163927: a real killer after timeout's `--kill-after` option still blocks.
+        "timeout --kill-after=3s 10s pgrep python | xargs kill",
         # Windows spellings of the hermes-gateway forms (salvaged from #94379).
         "hermes.exe gateway restart",
         "hermes.cmd gateway stop",
@@ -72,6 +74,8 @@ class TestGatewayLifecyclePattern:
         "pkill -f 'hermes-polis/run.sh'",
         "pkill -f my_hermes_bot.py",
         "pgrep python",
+        # #163927: timeout's `--kill-after` option is not a kill verb feeding the enumerator.
+        "timeout --kill-after=3s 10s pgrep -a python",
         "hermes.exe gateway start",
         "my-hermes.exe gateway restart",
         "python -m pytest tests/ -k kill",

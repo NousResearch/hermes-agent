@@ -112,6 +112,23 @@ export function ConnectionsView({
   )
   const inSubview = activeCategory !== null || toolsCard !== null
   const wantsDisconnect = openCard !== null && disconnectKey !== null && disconnectKey === cardKey(openCard)
+  const sheetOpen = toolsCard === null && openCard !== null
+  const [retainedSheet, setRetainedSheet] = useState<{
+    card: ConnectorCardModel
+    wantsDisconnect: boolean
+  } | null>(null)
+
+  if (
+    sheetOpen &&
+    (retainedSheet === null ||
+      cardKey(retainedSheet.card) !== cardKey(openCard) ||
+      retainedSheet.card !== openCard ||
+      retainedSheet.wantsDisconnect !== wantsDisconnect)
+  ) {
+    setRetainedSheet({ card: openCard, wantsDisconnect })
+  }
+
+  const activeSheet = sheetOpen ? { card: openCard, wantsDisconnect } : retainedSheet
 
   useEffect(() => {
     onSubviewChange?.(inSubview)
@@ -124,6 +141,7 @@ export function ConnectionsView({
     setToolsCardKey(null)
     setDisconnectKey(null)
     setDisconnectOriginToolsKey(null)
+    setRetainedSheet(null)
   }, [profile])
 
   useEffect(() => {
@@ -241,31 +259,33 @@ export function ConnectionsView({
         />
       )}
 
-      {toolsCard === null && openCard !== null ? (
+      {activeSheet !== null ? (
         <ConnectionSheet
           agentControls={agentControls}
-          card={openCard}
+          card={activeSheet.card}
           controller={controller}
           hosted={hosted}
-          initialDisconnect={wantsDisconnect}
-          key={cardKey(openCard)}
+          initialDisconnect={activeSheet.wantsDisconnect}
+          key={cardKey(activeSheet.card)}
           onClose={closeSheet}
-          onConnect={alias => onConnect(openCard, alias)}
-          onDisconnectApp={() => onDisconnectApp(openCard)}
+          onConnect={alias => onConnect(activeSheet.card, alias)}
+          onDisconnectApp={() => onDisconnectApp(activeSheet.card)}
           onDisconnectDismiss={dismissDisconnect}
+          onExitComplete={() => setRetainedSheet(null)}
           onGiveUp={onGiveUp}
           onOpenPlugins={onOpenPlugins}
           onOpenToolsPage={openToolsPage}
-          onReconnect={account => onReconnect(openCard, account)}
-          onRemoveAccount={account => onRemoveAccount(openCard, account)}
-          onRemoveLocalServer={() => onRemoveLocalServer(openCard)}
+          onReconnect={account => onReconnect(activeSheet.card, account)}
+          onRemoveAccount={account => onRemoveAccount(activeSheet.card, account)}
+          onRemoveLocalServer={() => onRemoveLocalServer(activeSheet.card)}
           onRenameAccount={onRenameAccount}
           onRenameOpened={onRenameOpened}
           onStopWaiting={onStopWaiting}
-          onToggleForMe={onToggleForMe === undefined ? undefined : next => onToggleForMe(openCard, next)}
+          onToggleForMe={onToggleForMe === undefined ? undefined : next => onToggleForMe(activeSheet.card, next)}
+          open={sheetOpen}
           pendingRename={pendingRename}
           profile={profile}
-          togglePending={togglePendingKey === openCard.slug}
+          togglePending={togglePendingKey === activeSheet.card.slug}
         />
       ) : null}
     </>

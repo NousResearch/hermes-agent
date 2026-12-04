@@ -44,6 +44,12 @@ interface RoutineSheetProps {
   onDelete: (job: CronJob) => void
 }
 
+interface ActiveRoutineSheet {
+  job: CronJob | null
+  key: string
+  sheet: SheetState
+}
+
 /** The one place a routine is created or changed (rev 1394:21355): a sheet from the stage's end, full
  *  width on compact. Esc, the scrim, × and Cancel close it; focus returns to what opened it. */
 export function RoutineSheet({ onDelete, source }: RoutineSheetProps) {
@@ -53,6 +59,15 @@ export function RoutineSheet({ onDelete, source }: RoutineSheetProps) {
   const open = sheet.mode === 'create' || editing !== null
   // Opened by a store write, not a Radix trigger: remember what had focus so closing returns there.
   const opener = useRef<HTMLElement | null>(null)
+  const [retained, setRetained] = useState<ActiveRoutineSheet | null>(null)
+  const liveKey = editing ? `edit:${editing.id}` : sheet.mode === 'create' ? `create:${sheet.profile ?? ''}` : null
+  const live: ActiveRoutineSheet | null = open && liveKey ? { job: editing, key: liveKey, sheet } : null
+
+  if (live && (retained?.key !== live.key || retained.job !== live.job || retained.sheet !== live.sheet)) {
+    setRetained(live)
+  }
+
+  const active = live ?? retained
 
   return (
     <Sheet onOpenChange={next => !next && closeRoutineSheet()} open={open}>
@@ -68,17 +83,18 @@ export function RoutineSheet({ onDelete, source }: RoutineSheetProps) {
 
           opener.current = null
         }}
+        onExitComplete={() => setRetained(null)}
         onOpenAutoFocus={() => {
           opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
         }}
         side="right"
       >
-        {open && (
+        {active && (
           <RoutineSheetBody
-            job={editing}
-            key={editing ? editing.id : 'create'}
+            job={active.job}
+            key={active.key}
             onDelete={onDelete}
-            sheet={sheet}
+            sheet={active.sheet}
             source={source}
           />
         )}
@@ -182,7 +198,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
 
   return (
     <>
-      <div className="routines-sheet-scroll">
+      <div className="routines-sheet-scroll" data-sheet-scroll="">
         <SheetHeader className="routines-sheet-header">
           <SheetTitle>{job ? copy.editTitle(routineTitle(job)) : copy.createTitle}</SheetTitle>
           <SheetDescription className="sr-only">{job ? routineTitle(job) : copy.emptyDescription}</SheetDescription>

@@ -72,12 +72,13 @@ def _http_probe(
     container: str,
     path: str,
     *,
-    deadline_s: float = 60.0,
+    deadline_s: float = 120.0,
 ) -> tuple[int, str]:
     """Poll ``http://127.0.0.1:9119<path>`` from inside the container.
 
     Returns ``(status_code, body)`` as soon as the dashboard answers any
-    HTTP response — 200, 401, 503, anything. The image doesn't ship
+    HTTP response — 200, 401, 503, anything, except the gateway's
+    ``503 gateway_not_ready`` while it is still starting. The image doesn't ship
     ``curl`` but the venv's stdlib ``urllib`` is good enough; we use a
     proper ``try``/``except`` to intercept ``HTTPError`` because
     ``urlopen`` raises on 4xx/5xx, and we treat those as legitimate
@@ -125,9 +126,14 @@ except urllib.error.HTTPError as h:
             try:
                 status = int(lines[0].strip())
                 body = lines[1] if len(lines) > 1 else ""
-                return status, body
             except (ValueError, IndexError) as exc:
                 last_err = f"parse: {exc!r} / stdout={r.stdout!r}"
+            else:
+                # The gateway's Webapp answers 503 gateway_not_ready while the gateway is still
+                # starting; that is not yet the address's answer.
+                if not (status == 503 and "gateway_not_ready" in body):
+                    return status, body
+                last_err = f"still starting: {body[:120]!r}"
         else:
             last_err = f"rc={r.returncode} stderr={r.stderr!r}"
         time.sleep(min(0.5, max(0.0, end - time.monotonic())))

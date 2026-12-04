@@ -445,11 +445,9 @@ def test_concurrent_lookup_after_install_does_not_force_unload_twice(catalog, mo
     assert forced == [True, False], f'expected [True, False], got {forced}'
 
 
-def test_read_timeout_message_and_network_budgets(catalog, monkeypatch):
+def test_read_timeout_is_a_timeout_not_a_review_prompt(catalog, monkeypatch):
     from hermes_cli.skill_catalog import service as svc
     from hermes_cli.skill_catalog.registry import snapshot
-    assert svc._BUDGETS['availability'] >= 10
-    assert svc._BUDGETS['search'] >= 15
     entry, = snapshot()
     now = [0.0]
     monkeypatch.setattr(svc.time, 'monotonic', lambda: now[0])

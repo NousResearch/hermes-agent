@@ -137,6 +137,8 @@ def collect_superseded_generations(project_root: Path) -> None:
     Without this only a manual `hermes pm gc` reclaimed old environments. Safe
     right after a sync: the collectors skip leased, selected and day-young
     generations and yield to any in-flight install instead of waiting.
+    Every successful sync (launch, update, `hermes pm repair`) passes here, so it also drops a
+    failed-sync record the sync just answered.
     """
     import logging
 
@@ -144,6 +146,7 @@ def collect_superseded_generations(project_root: Path) -> None:
     from pm.environments import install_state_dir
     from pm.runtime import collect_runtime_generations
 
+    _forget_answered_sync_failure(Path(project_root))
     try:
         removed = collect_generations(project_root) + collect_runtime_generations(
             install_state_dir(project_root) / "pm-runtime")
@@ -307,6 +310,22 @@ def dependency_sync_failed(project_root: Path) -> bool:
     except (OSError, ValueError):
         return False
     return attempts > 0 and inputs == _sync_inputs_digest(root)
+
+
+def _forget_answered_sync_failure(root: Path) -> None:
+    """A sync just committed an environment for the tree's current inputs: failed syncs of those
+    same inputs no longer describe it, and left on record they keep every launch announcing a
+    repair that could not finish. A record with no digest (tail failures) stays, as does the
+    pending marker; a repair that restored an older environment answers nothing."""
+    import pm
+
+    record = _completion_attempts_path(root)
+    try:
+        _attempts, inputs = _read_completion_attempts(record)
+        if inputs is not None and inputs == _sync_inputs_digest(root) and pm.venv_is_current(project_root=root):
+            record.unlink(missing_ok=True)
+    except (OSError, ValueError, RuntimeError):  # RuntimeError: a currency probe PM could not answer
+        pass  # bookkeeping never fails a committed sync
 
 
 def completion_retry_state(project_root: Path, *, now=None) -> tuple[bool, int, int]:

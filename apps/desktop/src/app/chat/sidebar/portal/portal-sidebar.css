@@ -942,14 +942,15 @@ button.portal-section-title:hover {
   outline-offset: -2px;
 }
 
-/* The tone moved to the row's leading dot. */
+/* The row's leading dot wears the tone, and the status chip repeats it as the state's only visible
+   word is gone: a tone-colored circle (green connected, orange connecting, grey offline). */
 .portal-machine-status > .portal-status-dot {
-  display: none;
+  display: block;
 }
 
 .portal-status-dot {
-  width: 0.375rem;
-  height: 0.375rem;
+  width: 0.5rem;
+  height: 0.5rem;
   flex-shrink: 0;
   border-radius: 50%;
   background: currentColor;

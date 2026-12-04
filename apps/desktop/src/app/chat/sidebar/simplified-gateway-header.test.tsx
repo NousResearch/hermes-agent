@@ -98,6 +98,12 @@ describe('a machine row status', () => {
     expect(onToggle).not.toHaveBeenCalled()
   })
 
+  it('names this window’s own machine "Cloud" in this header, leaving other machines as they are', () => {
+    mount({ connectionId: 'local', label: 'This device' })
+    expect(screen.getByRole('group', { name: 'Cloud' })).toBeTruthy()
+    expect(statusButton('Cloud')).toBeTruthy()
+  })
+
   it('keeps New agent in place while this window’s machine is offline, saying what it waits for', () => {
     $gatewayState.set('closed')
     mount()

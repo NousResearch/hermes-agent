@@ -1210,20 +1210,14 @@ def _resolve_target_transport(
     from gateway.delivery import DeliveryTransport, resolve_delivery_transport
     target_adapters = adapters
     transport = None
-    if isinstance(adapters, _preflight.SharedRouteAdapters) and adapters.owns(platform):
-        # The profile's own bot on this platform: its own adapter and config, never the primary's
-        # bot or the process Relay (a dropped bot is a miss that fails closed below).
-        own = adapters.get(platform)
-        target_adapters = {platform: own} if own is not None else {}
-    elif isinstance(adapters, _preflight.SharedRouteAdapters):
-        # No bot of its own on this platform: the primary's native adapter serves THIS target only
-        # when an exact primary route maps it to this profile; otherwise only the process Relay may.
-        # See #101113.
+    if isinstance(adapters, _preflight.SharedRouteAdapters):
+        # A platform it owns a bot on: that bot alone (a dropped one fails closed below). Otherwise the
+        # primary's native bot for an exactly routed target, else the process Relay, which the resolver
+        # below admits only if it fronts the platform and THIS profile's config keeps it on. #101113
         shared = adapters.get(platform, target)
-        # No routed native bot: the process Relay may carry the platform. ``resolve_delivery_transport``
-        # below checks that it fronts it and that THIS profile's config keeps the Relay enabled.
-        target_adapters = {platform: shared} if shared is not None else adapters.relay_adapters()
-        if shared is not None:
+        owned = adapters.owns(platform)
+        target_adapters = {platform: shared} if shared is not None else ({} if owned else adapters.relay_adapters())
+        if shared is not None and not owned:
             # The PRIMARY's route authorized this exact native adapter. The satellite's own
             # ``platforms.<p>`` block describes a connector it never runs (no credential), so
             # neither its absence nor ``enabled: false`` may veto the shared transport; only its

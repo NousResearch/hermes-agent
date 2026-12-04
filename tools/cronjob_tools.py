@@ -376,6 +376,7 @@ def _run_claimed_job(job: dict[str, Any], extra_prompt: Optional[str] = None) ->
             # the connector may be the only thing routing the profile here.
             served = profile in (getattr(runner, "_profile_adapters", None) or {})
             if served or getattr(runner, "_is_shared_bot_satellite", lambda _p: False)(profile):
+                # health: allow PLC0415 -- deferred like the cron.scheduler import above: only the in-gateway branch needs it
                 from cron.scheduler_provider import profile_delivery_adapters
 
                 adapters = profile_delivery_adapters(

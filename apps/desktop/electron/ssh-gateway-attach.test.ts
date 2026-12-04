@@ -477,11 +477,24 @@ describe('the remote branch of the native helpers', () => {
 
     expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/config`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:own' })
     expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=work`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:work' })
-    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=default`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:own' })
+    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=default`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:default' })
     expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/profiles`, undefined, 'POST')).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-profile-create:own' })
     expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/profiles/work`, undefined, 'DELETE')).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-profile-registry:work' })
     await expect(nativeGatewayHttpHeaders(descriptor, 'http://127.0.0.1:47001/api/config')).rejects.toThrow('origin mismatch')
     expect(mint).toHaveBeenCalledTimes(5)
+  })
+
+  test('a linked profile (profiles/work -> /data/work) still asks the host for the default profile by name', async () => {
+    const linked: GatewayEndpoint = { ...remote, profile_id: '/data/work' }
+    const mint = vi.fn(async (purpose: string, profile?: null | string) => `${purpose}:${profile ?? 'own'}`)
+    unregister.push(registerRemoteGatewayTickets(baseUrl, linked, { mint }))
+    const descriptor = sshGatewayConnectionDescriptor({ baseUrl, endpoint: linked, source: 'registry:x', hostLabel: 'me@box', ownershipId: 'o1' })
+
+    // The attached home's path names no profile; the host resolves "default" itself, and its own
+    // name ("work") back to its own home.
+    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=default`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:default' })
+    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=work`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:work' })
+    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/config`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:own' })
   })
 
   test('a socket dial mints a host-scoped interactive ticket', async () => {
@@ -548,14 +561,12 @@ describe('the remote branch of the native helpers', () => {
     expect(forget).toHaveBeenCalledTimes(1)
   })
 
-  test('profile names map to the endpoint\'s own profile or the named sibling', () => {
-    expect(remoteTicketProfile(remote, '')).toBeNull()
-    expect(remoteTicketProfile(remote, 'current')).toBeNull()
-    expect(remoteTicketProfile(remote, 'default')).toBeNull()
-    expect(remoteTicketProfile(remote, 'work')).toBe('work')
-    expect(remoteTicketProfile({ ...remote, profile_id: '/home/me/.hermes/profiles/work' }, 'work')).toBeNull()
-    expect(remoteTicketProfile({ ...remote, profile_id: '/home/me/.hermes/profiles/work' }, 'default')).toBe('default')
-    expect(() => remoteTicketProfile(remote, '../x')).toThrow('Invalid profile route')
+  test('every explicit profile name is passed to the host, which resolves its own', () => {
+    expect(remoteTicketProfile('')).toBeNull()
+    expect(remoteTicketProfile('current')).toBeNull()
+    expect(remoteTicketProfile('default')).toBe('default')
+    expect(remoteTicketProfile('work')).toBe('work')
+    expect(() => remoteTicketProfile('../x')).toThrow('Invalid profile route')
   })
 
   test('the descriptor is data only, so it crosses IPC', () => {

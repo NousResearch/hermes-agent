@@ -331,7 +331,7 @@ export function localGatewayDial<T extends { baseUrl: string; gatewayEndpoint?: 
 
       // Another host's gateway mints over its own ticket command; the socket ticket is host-scoped.
       if (isRemoteGatewayDescriptor(current)) {
-        const profile = purpose === 'interactive' ? null : remoteTicketProfile(current.gatewayEndpoint, opts.profile)
+        const profile = purpose === 'interactive' ? null : remoteTicketProfile(opts.profile)
 
         return opts.prepare(current.baseUrl, await remoteTicketsOf(current as RemoteGatewayDescriptor).mint(purpose, profile))
       }
@@ -595,20 +595,13 @@ function remoteTicketsOf(descriptor: RemoteGatewayDescriptor): RemoteGatewayTick
   return tickets
 }
 
-/** The profile name a remote endpoint was attached in (`<root>/profiles/<name>`, else `default`). */
-function remoteOwnProfileName(endpoint: GatewayEndpoint): string {
-  const home = endpoint.profile_id.replace(/[\\/]+$/, '')
-  const parts = home.split(/[\\/]/)
-
-  return parts.length >= 2 && parts[parts.length - 2] === 'profiles' ? parts[parts.length - 1] : 'default'
-}
-
-/** The profile a remote ticket names for `urlOrProfile`: null for the endpoint's own (and for no
- *  selector), else the name, which the host's `tickets --serve` resolves and the gateway checks. */
-export function remoteTicketProfile(endpoint: GatewayEndpoint, urlOrProfile: string, method?: string): null | string {
+/** The profile a remote ticket names for `urlOrProfile`: null for no selector (the endpoint's own),
+ *  else the name, which the host's `tickets --serve` resolves (its own name included: a linked or
+ *  custom-root home does not carry its name in its path) and the gateway checks. */
+export function remoteTicketProfile(urlOrProfile: string, method?: string): null | string {
   const profile = (/^[a-z]+:\/\//.test(urlOrProfile) ? scopedProfileOf(new URL(urlOrProfile), method) : urlOrProfile)?.trim()
 
-  if (!profile || profile === 'current' || profile === remoteOwnProfileName(endpoint)) {return null}
+  if (!profile || profile === 'current') {return null}
 
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(profile)) {throw new Error('Invalid profile route')}
 
@@ -623,7 +616,7 @@ export async function remoteGatewayHttpHeaders(descriptor: RemoteGatewayDescript
 
   const purpose = nativeGrantPurpose(url, method)
 
-  return { 'X-Hermes-Gateway-Ticket': await remoteTicketsOf(descriptor).mint(purpose, remoteTicketProfile(descriptor.gatewayEndpoint, nativeGrantRoute(url, body, method), method)) }
+  return { 'X-Hermes-Gateway-Ticket': await remoteTicketsOf(descriptor).mint(purpose, remoteTicketProfile(nativeGrantRoute(url, body, method), method)) }
 }
 
 export async function nativeGatewayHttpHeaders(descriptor: { gatewayEndpoint: GatewayEndpoint; baseUrl: string }, url: string, launchHome = descriptor.gatewayEndpoint.profile_id, method = 'GET', body?: unknown) {

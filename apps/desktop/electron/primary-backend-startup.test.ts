@@ -82,6 +82,23 @@ test('primary remote descriptor keeps the gateway endpoint of an SSH connection 
   assert.deepEqual(connection.gatewayEndpoint, gatewayEndpoint)
 })
 
+test('primary remote descriptor type-checks the gateway endpoint it carries', () => {
+  // An endpoint missing the fields callers rely on (instance_id, api_origin, …) is a compile error.
+  const connection = createPrimaryRemoteConnection(
+    {
+      baseUrl: 'http://127.0.0.1:37263',
+      // @ts-expect-error not a GatewayEndpoint
+      gatewayEndpoint: { profile_id: '/home/dev/.hermes' },
+      token: '',
+      wsUrl: 'ws://127.0.0.1:37263/api/ws'
+    },
+    [],
+    {}
+  )
+
+  assert.equal(connection.baseUrl, 'http://127.0.0.1:37263')
+})
+
 test('primary remote descriptor preserves the gateway extra headers for REST calls', () => {
   // Chat and the Test button carry the headers via the exact-URL WS store, but
   // fetchJsonForBackend reads descriptor.headers — dropping them here made every

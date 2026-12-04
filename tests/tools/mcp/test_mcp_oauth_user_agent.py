@@ -33,18 +33,18 @@ pytest.importorskip(
 from tools.mcp.auth import (
     token_request_user_agent,
 )
-from tools.mcp.auth.provider import DEFAULT_AUTH_REQUEST_USER_AGENT
+from tools.mcp.auth.coordinator import DEFAULT_AUTH_REQUEST_USER_AGENT
 
 
 def _set_interactive_stdin(monkeypatch, *, is_tty: bool = True) -> None:
     mock_stdin = MagicMock()
     mock_stdin.isatty.return_value = is_tty
-    monkeypatch.setattr("tools.mcp.auth.callback.sys.stdin", mock_stdin)
+    monkeypatch.setattr("tools.mcp.auth.flows.sys.stdin", mock_stdin)
 
 
 @pytest.fixture(autouse=True)
 def clean_port_state():
-    import tools.mcp.auth.callback as mod
+    import tools.mcp.auth.flows as mod
 
     mod._assigned_cimd_ports.clear()
     yield
@@ -246,9 +246,9 @@ def test_device_flow_token_poll_carries_a_user_agent_on_the_wire(
     from mcp.shared.auth import OAuthClientInformationFull
 
     from tools.mcp.auth import _build_client_metadata
-    from tools.mcp.auth.device import _authorize
+    from tools.mcp.auth.flows import _authorize
     from tools.mcp.auth.coordinator import HermesMCPOAuthProvider
-    from tools.mcp.auth.provider import prepare_oauth_config
+    from tools.mcp.auth.coordinator import prepare_oauth_config
     from tools.mcp.client import sdk_httpx
 
     base, seen = device_authorization_server

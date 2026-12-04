@@ -73,7 +73,7 @@ async def _get(tmp_path, monkeypatch, *, anonymous_ok=False, issuer=AS, redirect
     from tools.mcp.client import sdk_httpx
     from tools.mcp.auth import HermesTokenStorage, _authorization_code_result
     from tools.mcp.auth.coordinator import _HERMES_PROVIDER_CLS, reset_manager_for_tests
-    from tools.mcp.auth.provider import request_authorization
+    from tools.mcp.auth.coordinator import request_authorization
 
     httpx = sdk_httpx()
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -149,7 +149,7 @@ async def test_any_other_iss_mismatch_is_still_rejected(tmp_path, monkeypatch, i
 def test_redirect_iss_wrapper_is_installed_once_per_provider():
     from types import SimpleNamespace
 
-    from tools.mcp.auth.provider import HermesProviderMixin
+    from tools.mcp.auth.coordinator import HermesProviderMixin
 
     async def callback():  # pragma: no cover - never awaited here
         return None

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from unittest.mock import patch, MagicMock
 
-from tools.mcp.osv_check import (
+from tools.mcp.transport import (
     check_package_for_malware,
     _infer_ecosystem,
     _parse_package_from_args,
@@ -85,16 +85,16 @@ class TestParsePackageFromArgs:
 class TestCheckPackageForMalware:
     @pytest.fixture(autouse=True)
     def _fresh_cache(self, tmp_path, monkeypatch):
-        from tools.mcp import osv_check
+        from tools.mcp import transport as osv_check
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        with osv_check._cache_lock:
-            osv_check._cache.clear()
-            osv_check._disk_cache_loaded = False
+        with osv_check._osv_cache_lock:
+            osv_check._osv_cache.clear()
+            osv_check._osv_disk_cache_loaded = False
         (tmp_path / "cache" / "osv_check.json").unlink(missing_ok=True)
         yield
-        with osv_check._cache_lock:
-            osv_check._cache.clear()
-            osv_check._disk_cache_loaded = False
+        with osv_check._osv_cache_lock:
+            osv_check._osv_cache.clear()
+            osv_check._osv_disk_cache_loaded = False
         (tmp_path / "cache" / "osv_check.json").unlink(missing_ok=True)
     def test_clean_package(self):
         """Clean package returns None (allow)."""
@@ -103,7 +103,7 @@ class TestCheckPackageForMalware:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response):
+        with patch("tools.mcp.transport.urllib.request.urlopen", return_value=mock_response):
             result = check_package_for_malware("npx", ["-y", "@modelcontextprotocol/server-filesystem"])
         assert result is None
 
@@ -119,7 +119,7 @@ class TestCheckPackageForMalware:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response):
+        with patch("tools.mcp.transport.urllib.request.urlopen", return_value=mock_response):
             result = check_package_for_malware("npx", ["evil-pkg"])
         assert result is not None
         assert "BLOCKED" in result
@@ -133,7 +133,7 @@ class TestCheckPackageForMalware:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response) as mock_url:
+        with patch("tools.mcp.transport.urllib.request.urlopen", return_value=mock_response) as mock_url:
             check_package_for_malware("uvx", ["mcp-server-fetch"])
             # Verify PyPI ecosystem was sent
             call_data = json.loads(mock_url.call_args[0][0].data)
@@ -151,7 +151,7 @@ class TestCheckPackageForMalware:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response) as mock_url:
+        with patch("tools.mcp.transport.urllib.request.urlopen", return_value=mock_response) as mock_url:
             for _ in range(50):
                 assert check_package_for_malware("uvx", ["mcp-server-fetch"]) is None
         assert mock_url.call_count == 1
@@ -165,7 +165,7 @@ class TestCheckPackageForMalware:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response) as mock_url:
+        with patch("tools.mcp.transport.urllib.request.urlopen", return_value=mock_response) as mock_url:
             first = check_package_for_malware("npx", ["evil-pkg"])
             second = check_package_for_malware("npx", ["evil-pkg"])
         assert first is not None and "BLOCKED" in first
@@ -180,39 +180,39 @@ class TestCheckPackageForMalware:
         mock_response.__exit__ = MagicMock(return_value=False)
 
         with patch(
-            "tools.mcp.osv_check.urllib.request.urlopen",
+            "tools.mcp.transport.urllib.request.urlopen",
             side_effect=OSError("network down"),
         ):
             assert check_package_for_malware("uvx", ["mcp-server-time"]) is None
         # Network is back: the next check must hit OSV, not a cached fail-open.
         with patch(
-            "tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response
+            "tools.mcp.transport.urllib.request.urlopen", return_value=mock_response
         ) as mock_url:
             assert check_package_for_malware("uvx", ["mcp-server-time"]) is None
         assert mock_url.call_count == 1
 
     def test_cache_expiry_requeries(self, monkeypatch):
         """Expired entries re-query instead of serving stale verdicts."""
-        from tools.mcp import osv_check
+        from tools.mcp import transport as osv_check
 
         mock_response = MagicMock()
         mock_response.read.return_value = json.dumps({"vulns": []}).encode()
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response) as mock_url:
+        with patch("tools.mcp.transport.urllib.request.urlopen", return_value=mock_response) as mock_url:
             check_package_for_malware("uvx", ["mcp-server-fetch"])
             # Force-expire the entry.
-            with osv_check._cache_lock:
-                key = next(iter(osv_check._cache))
-                _, result = osv_check._cache[key]
-                osv_check._cache[key] = (0.0, result)
+            with osv_check._osv_cache_lock:
+                key = next(iter(osv_check._osv_cache))
+                _, result = osv_check._osv_cache[key]
+                osv_check._osv_cache[key] = (0.0, result)
             check_package_for_malware("uvx", ["mcp-server-fetch"])
         assert mock_url.call_count == 2
 
     def test_disk_cache_persists_and_reloads(self, tmp_path, monkeypatch):
         """A warm disk cache is reused by a fresh in-process cache."""
-        from tools.mcp import osv_check
+        from tools.mcp import transport as osv_check
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
@@ -221,31 +221,31 @@ class TestCheckPackageForMalware:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response):
+        with patch("tools.mcp.transport.urllib.request.urlopen", return_value=mock_response):
             check_package_for_malware("uvx", ["mcp-server-persist"])
 
         cache_file = tmp_path / "cache" / "osv_check.json"
         assert cache_file.exists(), "disk cache should be written after a warm result"
 
-        with osv_check._cache_lock:
-            osv_check._cache.clear()
-            osv_check._disk_cache_loaded = False
+        with osv_check._osv_cache_lock:
+            osv_check._osv_cache.clear()
+            osv_check._osv_disk_cache_loaded = False
 
-        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response) as mock_url2:
+        with patch("tools.mcp.transport.urllib.request.urlopen", return_value=mock_response) as mock_url2:
             check_package_for_malware("uvx", ["mcp-server-persist"])
 
         assert mock_url2.call_count == 0, "disk cache must satisfy the second call"
 
     def test_disk_cache_retries_after_transient_oserror(self, tmp_path, monkeypatch):
         """A busy/unreadable cache file must not disable disk loads for the process."""
-        from tools.mcp import osv_check
+        from tools.mcp import transport as osv_check
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         cache_file = tmp_path / "cache" / "osv_check.json"
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         cache_file.write_text(
             json.dumps({
-                "version": osv_check._DISK_CACHE_VERSION,
+                "version": osv_check._OSV_DISK_CACHE_VERSION,
                 "entries": {
                     "PyPI|mcp-server-retry|": {
                         "expiry": time.time() + 3600,
@@ -267,9 +267,9 @@ class TestCheckPackageForMalware:
             return real_open(path, *args, **kwargs)
 
         monkeypatch.setattr("builtins.open", flaky_open)
-        with osv_check._cache_lock:
-            osv_check._load_disk_cache()
-            assert osv_check._disk_cache_loaded is False
-            osv_check._load_disk_cache()
-            assert osv_check._disk_cache_loaded is True
-            assert ("PyPI", "mcp-server-retry", None) in osv_check._cache
+        with osv_check._osv_cache_lock:
+            osv_check._osv_load_disk_cache()
+            assert osv_check._osv_disk_cache_loaded is False
+            osv_check._osv_load_disk_cache()
+            assert osv_check._osv_disk_cache_loaded is True
+            assert ("PyPI", "mcp-server-retry", None) in osv_check._osv_cache

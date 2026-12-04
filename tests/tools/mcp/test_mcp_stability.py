@@ -149,7 +149,7 @@ class TestStdioPidTracking:
                  patch("tools.mcp.config._write_stderr_log_header"), \
                  patch("tools.mcp.client.check_package_for_malware",
                        return_value=None, create=True), \
-                 patch("tools.mcp.osv_check.check_package_for_malware",
+                 patch("tools.mcp.transport.check_package_for_malware",
                        return_value=None):
                 # Patch stdio_client to raise so the test exits quickly
                 cm = MagicMock()

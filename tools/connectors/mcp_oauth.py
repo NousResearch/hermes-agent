@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
-from tools.mcp.auth.provider import interactive_login
+from tools.mcp.auth.coordinator import interactive_login
 
 logger = logging.getLogger(__name__)
 

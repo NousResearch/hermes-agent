@@ -21,7 +21,7 @@ import pytest
 
 pytest.importorskip("mcp.types")
 
-from tools.mcp.sampling import ElicitationHandler
+from tools.mcp.elicitation import ElicitationHandler
 
 
 def _form_params(message="please confirm"):

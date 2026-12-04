@@ -22,7 +22,7 @@ def _plugin_server_rows(
     if not isinstance(declared, dict):
         return []
     server_name_for = _tools_mod("hermes_cli.plugins_manifest").portable_mcp_server_name
-    liveness = _tools_mod("tools.mcp.liveness")
+    liveness = _tools_mod("tools.mcp.errors")
     core = _tools_mod("tools.mcp.state")._core
     resolve_key = _tools_mod("tools.mcp.state")._resolve_server_key
     # The server sentence's app name: the curated catalog title when the package is a catalog

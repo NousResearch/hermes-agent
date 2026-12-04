@@ -464,7 +464,7 @@ class TestSiblingProbeConsumersRedact:
 
         monkeypatch.setattr("hermes_cli.mcp_config._probe_single_server", boom)
         monkeypatch.setattr(
-            "tools.mcp.auth.callback.humanize_oauth_registration_error",
+            "tools.mcp.auth.flows.humanize_oauth_registration_error",
             lambda *a, **k: None,
         )
         from hermes_cli.mcp_config import cmd_mcp_login

@@ -19,7 +19,7 @@ import threading
 
 threading.Lock = lambda: _thread.allocate_lock()  # the pre-3.13 shape: a function, not a class
 
-import tools.mcp.auth.callback as module
+import tools.mcp.auth.flows as module
 import tools.mcp.auth.storage as storage_module
 
 functions = [

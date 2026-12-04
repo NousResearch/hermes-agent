@@ -47,8 +47,8 @@ def _asm_doc(issuer, **extra):
 
 
 def test_template_matches_only_the_two_entra_multi_tenant_endpoints():
-    from tools.mcp.auth.device import DeviceOAuthMetadata
-    from tools.mcp.auth.provider import entra_issuer_template_matches
+    from tools.mcp.auth.flows import DeviceOAuthMetadata
+    from tools.mcp.auth.coordinator import entra_issuer_template_matches
 
     def meta(issuer):
         # Model-validated so pydantic percent-encodes the braces exactly as on the real wire
@@ -99,7 +99,7 @@ def test_template_matches_only_the_two_entra_multi_tenant_endpoints():
 
 
 def test_template_matches_tolerates_plain_metadata_objects():
-    from tools.mcp.auth.provider import entra_issuer_template_matches
+    from tools.mcp.auth.coordinator import entra_issuer_template_matches
 
     assert entra_issuer_template_matches(
         SimpleNamespace(issuer=TEMPLATE_ISSUER), ORGANIZATIONS
@@ -112,7 +112,7 @@ def test_template_matches_tolerates_plain_metadata_objects():
 @pytest.mark.asyncio
 async def test_device_flow_accepts_the_entra_template_document():
     from mcp.client.auth.exceptions import OAuthFlowError
-    from tools.mcp.auth.device import DeviceOAuthMetadata, _device_metadata
+    from tools.mcp.auth.flows import DeviceOAuthMetadata, _device_metadata
     from tools.mcp.client import sdk_httpx
 
     httpx = sdk_httpx()

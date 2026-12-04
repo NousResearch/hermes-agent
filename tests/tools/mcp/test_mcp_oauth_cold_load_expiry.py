@@ -500,5 +500,5 @@ async def test_initialize_prefetches_oauth_metadata_when_missing(
     )
     # Pre-flight discovery requests are SDK-built (no client default headers merged),
     # so they must carry the stamped User-Agent or WAF-fronted providers 403 them (#113771).
-    from tools.mcp.auth.provider import DEFAULT_AUTH_REQUEST_USER_AGENT
+    from tools.mcp.auth.coordinator import DEFAULT_AUTH_REQUEST_USER_AGENT
     assert seen_user_agents and set(seen_user_agents) == {DEFAULT_AUTH_REQUEST_USER_AGENT}

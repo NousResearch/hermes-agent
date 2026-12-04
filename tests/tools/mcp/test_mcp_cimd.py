@@ -50,7 +50,7 @@ def _document() -> dict:
 def _set_interactive_stdin(monkeypatch, *, is_tty: bool = True) -> None:
     mock_stdin = MagicMock()
     mock_stdin.isatty.return_value = is_tty
-    monkeypatch.setattr("tools.mcp.auth.callback.sys.stdin", mock_stdin)
+    monkeypatch.setattr("tools.mcp.auth.flows.sys.stdin", mock_stdin)
 
 @pytest.fixture(autouse=True)
 def clean_port_state():
@@ -60,7 +60,7 @@ def clean_port_state():
     ``_pick_cimd_port`` and ``_reserve_callback_port`` hold their socket until
     ``_wait_for_callback`` adopts it — which these tests stop short of.
     """
-    import tools.mcp.auth.callback as mod
+    import tools.mcp.auth.flows as mod
 
     mod._assigned_cimd_ports.clear()
     yield
@@ -73,7 +73,7 @@ def clean_port_state():
 @pytest.fixture
 def private_ports(monkeypatch):
     """Swap the pinned range for ports no other test file competes for."""
-    import tools.mcp.auth.callback as mod
+    import tools.mcp.auth.flows as mod
 
     ports = (28890, 28891, 28892)
     monkeypatch.setattr(mod, "_CIMD_PORTS", ports)
@@ -182,7 +182,7 @@ def test_pinned_port_is_held_until_the_callback_adopts_it(
     """A fixed port is as stealable as an ephemeral one in the minutes
     between selection and the browser redirect (#22161), so the socket stays
     bound rather than being probed and released."""
-    import tools.mcp.auth.callback as mod
+    import tools.mcp.auth.flows as mod
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
@@ -207,7 +207,7 @@ def test_pinned_socket_survives_the_ephemeral_eviction_cap(
     concurrency — closing it converts the pinned flow back into a stealable
     window, the exact race the pin exists to prevent (#22161).
     """
-    import tools.mcp.auth.callback as mod
+    import tools.mcp.auth.flows as mod
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
@@ -593,7 +593,7 @@ def test_rejected_dcr_client_leaves_cimd_available(
 
 def _timed_out_waiter_message(monkeypatch, cimd_url):
     """Run a callback waiter to its timeout and return the error text."""
-    import tools.mcp.auth.callback as mod
+    import tools.mcp.auth.flows as mod
 
     # No paste thread and no fail-fast: this exercises the timeout itself.
     monkeypatch.setattr(mod, "_is_interactive", lambda: False)

@@ -33,7 +33,7 @@ PATH_DOC = "/.well-known/oauth-authorization-server/mcp-issuer"
     pytest.param(f"{RESOURCE}#/.well-known/openid-configuration", id="fragment"),
 ])
 async def test_origin_issued_metadata_shim_does_not_read_non_discovery_response(url):
-    from tools.mcp.auth.provider import HermesProviderMixin
+    from tools.mcp.auth.coordinator import HermesProviderMixin
 
     class ResourceResponse:
         status_code = 200
@@ -164,7 +164,7 @@ async def test_path_scoped_issuer_differing_only_by_a_trailing_slash_is_still_re
 
 @pytest.mark.asyncio
 async def test_issuer_equal_to_the_advertised_identifier_is_left_to_the_sdk():
-    from tools.mcp.auth.provider import HermesProviderMixin
+    from tools.mcp.auth.coordinator import HermesProviderMixin
     from tools.mcp.client import sdk_httpx
 
     class _Provider(HermesProviderMixin):

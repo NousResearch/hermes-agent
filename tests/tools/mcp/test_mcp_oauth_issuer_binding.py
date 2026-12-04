@@ -15,7 +15,7 @@ pytest.importorskip("mcp")
 from mcp.shared.auth import OAuthToken
 
 from tools.mcp.auth import HermesTokenStorage
-from tools.mcp.auth.provider import bind_issuer_from_context, enforce_refresh_token_issuer
+from tools.mcp.auth.coordinator import bind_issuer_from_context, enforce_refresh_token_issuer
 
 
 def _token_file(tmp_path):

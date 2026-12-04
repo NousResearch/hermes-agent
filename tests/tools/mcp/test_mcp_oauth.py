@@ -39,14 +39,14 @@ def _find_free_port() -> int:
 
 async def _wait_for_callback(port):
     """Await the per-flow callback waiter on ``port``."""
-    import tools.mcp.auth.callback as mod
+    import tools.mcp.auth.flows as mod
     return await mod._make_callback_waiter(port)()
 
 
 def _set_interactive_stdin(monkeypatch, *, is_tty: bool = True) -> None:
     mock_stdin = MagicMock()
     mock_stdin.isatty.return_value = is_tty
-    monkeypatch.setattr("tools.mcp.auth.callback.sys.stdin", mock_stdin)
+    monkeypatch.setattr("tools.mcp.auth.flows.sys.stdin", mock_stdin)
 
 
 def _hit_callback_when_ready(url: str, timeout: float = 15.0) -> None:
@@ -169,7 +169,7 @@ class TestHermesTokenStorage:
     def test_corrupt_tokens_returns_none(self, tmp_path, monkeypatch):
         import asyncio
         from mcp.shared.auth import OAuthMetadata
-        from tools.mcp.auth.device import DeviceOAuthMetadata
+        from tools.mcp.auth.flows import DeviceOAuthMetadata
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         storage = HermesTokenStorage("bad-server")
@@ -412,7 +412,7 @@ class TestCallbackPortReservation:
 
     def test_reserved_port_cannot_be_stolen(self):
         import socket as sock
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
 
         port = mod._reserve_callback_port()
         try:
@@ -427,7 +427,7 @@ class TestCallbackPortReservation:
                 reserved.close()
 
     def test_pinned_port_is_not_reserved(self):
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
 
         cfg: dict = {"redirect_port": 49399}
         port = mod._configure_callback_port(cfg)
@@ -441,7 +441,7 @@ class TestCallbackPortReservation:
         callback round-trips through it."""
         import asyncio
         import threading
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
 
         # cimd: false keeps this on the ephemeral branch. A CIMD-eligible
         # config would take a pinned port instead, and this test would pass
@@ -480,7 +480,7 @@ class TestCallbackPortReservation:
         """
         import asyncio
         import threading
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
 
         monkeypatch.setattr(mod, "_is_interactive", lambda: False)
         monkeypatch.setattr(mod, "_raise_if_non_interactive", lambda lead: None)
@@ -564,7 +564,7 @@ class TestCallbackPortReservation:
         then calls storage.get_client_info(). A poisoned client.json must fall through to a
         freshly reserved ephemeral port and read as "no registration", so the flow re-registers
         instead of crashing on every attempt until the file is removed by hand (#112568)."""
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
 
         storage = self._seed_client_info(tmp_path, payload)
         cfg: dict = {"cimd": False}  # keep the fresh-port branch, as the sibling tests do
@@ -690,11 +690,11 @@ class TestIsInteractive:
     """_is_interactive() detects headless/daemon/container environments."""
 
     def test_suppress_interactive_oauth_disables_stdin_prompts(self, monkeypatch):
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
 
         mock_stdin = MagicMock()
         mock_stdin.isatty.return_value = True
-        monkeypatch.setattr("tools.mcp.auth.callback.sys.stdin", mock_stdin)
+        monkeypatch.setattr("tools.mcp.auth.flows.sys.stdin", mock_stdin)
 
         assert _is_interactive() is True
         with mod.suppress_interactive_oauth():
@@ -709,11 +709,11 @@ class TestIsInteractive:
         (the original fix's defect); a ContextVar does."""
         import asyncio
         import threading
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
 
         mock_stdin = MagicMock()
         mock_stdin.isatty.return_value = True
-        monkeypatch.setattr("tools.mcp.auth.callback.sys.stdin", mock_stdin)
+        monkeypatch.setattr("tools.mcp.auth.flows.sys.stdin", mock_stdin)
 
         loop = asyncio.new_event_loop()
         loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
@@ -756,7 +756,7 @@ class TestWaitForCallbackNoBlocking:
         Marked interactive so the fail-fast non-interactive guard (#57836)
         does not short-circuit — this test exercises the timeout path.
         """
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
         import asyncio
 
         port = _find_free_port()
@@ -783,7 +783,7 @@ class TestOAuthProviderNonInteractive:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         mock_stdin = MagicMock()
         mock_stdin.isatty.return_value = False
-        monkeypatch.setattr("tools.mcp.auth.callback.sys.stdin", mock_stdin)
+        monkeypatch.setattr("tools.mcp.auth.flows.sys.stdin", mock_stdin)
 
         with pytest.raises(OAuthNonInteractiveError, match="non-interactive"):
             MCPOAuthManager().get_or_build_provider("atlassian", "https://mcp.atlassian.com/v1/mcp", None)
@@ -802,7 +802,7 @@ class TestNonInteractiveFailFastAtCallbackBoundary:
 
     def test_wait_for_callback_rejects_before_binding_when_noninteractive(self, monkeypatch):
         """No listener bound and no poll loop entered when non-interactive."""
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
         import asyncio
 
         port = _find_free_port()
@@ -822,7 +822,7 @@ class TestNonInteractiveFailFastAtCallbackBoundary:
 
     def test_redirect_handler_rejects_and_does_not_open_browser(self, monkeypatch, capsys):
         """Non-interactive redirect must not print an auth URL or open a browser."""
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
         import asyncio
 
         monkeypatch.setattr(mod, "_is_interactive", lambda: False)
@@ -845,7 +845,7 @@ class TestNonInteractiveFailFastAtCallbackBoundary:
         interactive path still prints the URL and does not raise, proving the
         guard does not over-fire and swallow legitimate authorization.
         """
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
         import asyncio
 
         monkeypatch.setattr(mod, "_is_interactive", lambda: True)
@@ -905,7 +905,7 @@ def test_provider_preserves_server_url_path():
     itself for authorization-server discovery via
     ``OAuthContext.get_authorization_base_url``; Hermes must not pre-strip.
     """
-    from tools.mcp.auth import callback as mcp_oauth
+    from tools.mcp.auth import flows as mcp_oauth
     from tools.mcp.auth import coordinator as mcp_oauth_manager
 
     captured: dict = {}
@@ -961,7 +961,7 @@ class TestWaitForCallbackPasteIntegration:
 
     def test_paste_prompt_NOT_shown_when_interactivity_suppressed(self, monkeypatch):
         """Background MCP discovery must not race the CLI/TUI stdin reader."""
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
 
         port = _find_free_port()
         mock_stdin = MagicMock()
@@ -1007,7 +1007,7 @@ class TestWaitForCallbackSkipIntegration:
 
     def test_skip_raises_non_interactive_error(self, monkeypatch):
         """Skip token must raise OAuthNonInteractiveError (mcp_tool handles as non-fatal)."""
-        import tools.mcp.auth.callback as mod
+        import tools.mcp.auth.flows as mod
         port = _find_free_port()
         monkeypatch.setattr(mod, "_is_interactive", lambda: True)
         monkeypatch.setattr("sys.stdin", MagicMock(readline=lambda: "skip\n"))
@@ -1052,7 +1052,7 @@ def test_cancelled_waiter_releases_pinned_port_for_retry(monkeypatch):
     retry reuses the same port and previously died with EADDRINUSE because the listener thread parked
     in select() kept the closed socket alive (#113771)."""
     import socket
-    import tools.mcp.auth.callback as mo
+    import tools.mcp.auth.flows as mo
 
     monkeypatch.setattr(mo, "_is_interactive", lambda: False)
     monkeypatch.setattr(mo, "_raise_if_non_interactive", lambda lead: None)

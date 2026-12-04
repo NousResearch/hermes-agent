@@ -1857,7 +1857,7 @@ def cmd_restore(host, args) -> int:
                            exit_code=EXIT_BLOCKED)
         return EXIT_BLOCKED
     if getattr(args, "detach", False):
-        if (why := _detached_respawn_refused(host, m)) is not None:  # the background run would refuse too
+        if (why := _detached_respawn_refused(host, m) or secondary.detached_respawn_refused(host, m)) is not None:
             if getattr(args, "json", False):
                 print(json.dumps({"detached": False, "mode": "restore", "outcome": "refused",
                                   "message": f"Nothing changed: {why}."}))

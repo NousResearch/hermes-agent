@@ -420,7 +420,8 @@ def status_extra(m: dict, payload: dict) -> dict:
     if not (entries := m.get("secondaries")):
         return payload
     payload["secondaries"] = [_public(e) for e in entries]
-    if waiting := [e for e in entries if e.get("state") in ("pending", "left_running", "restore_pending", "stopping")]:
+    if waiting := [e for e in entries if e.get("state") in ("pending", "left_running", "restore_pending", "stopping",
+                                                             "restore_failed", "put_back_failed")]:
         what = ", ".join(f"profile {e['profile']} ({e['state'].replace('_', ' ')})" for e in waiting)
         payload["message"] = (payload["message"] + "; " if payload["message"] else "") + \
             f"profile dashboards not finished: {what}; run the same command again to finish them"
@@ -502,6 +503,8 @@ def _put_back(sec_host, entry: dict) -> Optional[str]:
             sec_host.old_enable(rec)
         if entry.get("stopped") or entry.get("state") in ("retired", "restore_pending"):
             if not (entry["supervisor"] in _RESPAWNED and sec_host.same_process(rec.get("pid"), rec.get("start_time"))):
+                if entry["supervisor"] in _RESPAWNED and (why := engine._respawn_dies_here(sec_host)) is not None:
+                    return f"it was not started again: {why}"
                 sec_host.old_start(rec, _snapshot_of(entry, "launcher_env"), _snapshot_of(entry, "launcher_argv"))
     except Exception as exc:
         logger.warning("putting back profile %s's dashboard failed", entry.get("profile"), exc_info=True)
@@ -554,7 +557,8 @@ def restore_all(host, run, code: int) -> int:
     return EXIT_ROLLBACK_INCOMPLETE if failed else code
 
 
-_UNDONE = ("stopping", "retired", "restore_pending")
+#: Stopped (or maybe stopped) by a move and not back yet: what ``--restore`` brings back, again after a failure.
+_UNDONE = ("stopping", "retired", "restore_pending", "restore_failed", "put_back_failed")
 
 
 def _to_restore(m: Optional[dict]) -> list[dict]:
@@ -571,6 +575,17 @@ def mark_restore_pending(run) -> None:
         elif e.get("state") in ("pending", "left_running"):
             e["state"] = "not_touched"
     run.save()
+
+
+def detached_respawn_refused(host, m: Optional[dict]) -> Optional[str]:
+    """Why ``--restore --detach`` refuses for the profile dashboards it would bring back, else None: as for the
+    primary, a hand-started one started from the background run's transient systemd unit stops with it."""
+    hand = [e["profile"] for e in _to_restore(m) if e.get("supervisor") in _RESPAWNED]
+    if not hand or host.gateway_kind() != "systemd":
+        return None
+    return (f"the dashboard of profile {', '.join(hand)} was started by hand, and a background run is a transient "
+            f"systemd unit that stops what it starts when the run ends; run it from a terminal, without --detach: "
+            f"{hermes_command(str(host.home), powershell=False)} gateway migrate --backends --restore")
 
 
 def restore_unfinished(m: Optional[dict]) -> bool:

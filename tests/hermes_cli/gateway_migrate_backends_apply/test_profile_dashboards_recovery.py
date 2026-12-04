@@ -100,3 +100,103 @@ def test_a_resumed_stop_still_waits_for_a_running_turn(home, capsys, monkeypatch
     assert "turn(s) are running" in out
 
 
+# --------------------------------------------------------------------------- a failed restore is tried again
+
+
+def test_a_failed_profile_dashboard_restore_is_tried_again_by_the_next_restore(home, capsys, monkeypatch):
+    host = _b2(home)
+    work = host.others[_WORK]
+    assert _apply(host, capsys)[0] == engine.EXIT_OK
+    real = host.old_start
+
+    def start(rec, env, argv=None):
+        if rec.get("unit") == _WORK:
+            raise RuntimeError("Job for hermes-dashboard-work.service failed")
+        return real(rec, env, argv)
+
+    host.old_start = start
+    assert engine.restore(host, yes=True) == engine.EXIT_ROLLBACK_INCOMPLETE
+    assert engine.read_manifest(home)["secondaries"][0]["state"] == "restore_failed"
+    assert "not finished" in engine.status_payload(host)["message"]
+    host.old_start = real
+    capsys.readouterr()
+
+    code = engine.cmd_restore(host, _args(apply=False, restore=True))
+
+    out = capsys.readouterr().out
+    assert code == engine.EXIT_OK, out
+    assert "Nothing to restore" not in out and work["active"] and work["enabled"]
+    assert engine.read_manifest(home)["secondaries"][0]["state"] == "restored"
+
+
+def test_a_profile_dashboard_not_put_back_after_a_failed_retirement_comes_back_with_restore(home, capsys):
+    host = _b2(home)
+    host.serves.discard("work")  # the check after the stop fails
+    real = host.old_start
+    host.old_start = lambda rec, env, argv=None: (_ for _ in ()).throw(RuntimeError("no start")) \
+        if rec.get("unit") == _WORK else real(rec, env, argv)
+    assert _apply(host, capsys)[0] == engine.EXIT_OK
+    assert engine.read_manifest(home)["secondaries"][0]["state"] == "put_back_failed"
+    host.old_start = real
+
+    assert engine.restore(host, yes=True) == engine.EXIT_OK
+    assert host.others[_WORK]["active"] and host.old["active"]
+
+
+# --------------------------------------------------------------------------- the primary's guards cover them too
+
+
+class ManualProfilesHost(ProfilesHost):
+    """B2 with profile work's dashboard started by hand (no unit)."""
+
+    def backends(self):
+        items = [i for i in super().backends() if i.unit != _WORK]
+        o = self.others[_WORK]
+        if o["active"]:
+            items.append(BackendItem(supervisor="manual", running=True, pid=o["pid"], argv=list(o["argv"]),
+                                     hermes_home=str(o["home"]), this_home=False))
+        return items
+
+    def _mine(self, rec):
+        return rec.get("unit") is None and rec.get("pid") == self.others[_WORK]["pid"]
+
+    def old_stop(self, rec):
+        if not self._mine(rec):
+            return super().old_stop(rec)
+        self._change(f"stop:{_WORK}")
+        self.others[_WORK]["active"] = False
+
+    def old_disable(self, rec):
+        if not self._mine(rec):
+            return super().old_disable(rec)
+
+    def old_start(self, rec, launcher_env, argv=None):
+        if not self._mine(rec):
+            return super().old_start(rec, launcher_env, argv)
+        self._change(f"start:{_WORK}")
+        self.others[_WORK]["active"] = True
+
+
+def _manual_b2(home) -> ManualProfilesHost:
+    host = ManualProfilesHost(home)
+    host.add(_WORK, pid=6161, port=9300, home=_work_home(home), argv_extra=("-p", "work", "dashboard", "--isolated"))
+    host.serves.add("work")
+    return host
+
+
+def test_a_background_restore_does_not_start_a_hand_started_profile_dashboard(home, capsys):
+    host = _manual_b2(home)
+    assert _apply(host, capsys)[0] == engine.EXIT_OK
+    assert engine.read_manifest(home)["secondaries"][0]["state"] == "retired"
+
+    assert engine.cmd_restore(host, _args(apply=False, restore=True, detach=True)) == engine.EXIT_BLOCKED
+    assert "profile work" in capsys.readouterr().out and host.spawned == []
+
+    host.caller_unit = f"{DETACHED_UNIT_PREFIX}restore-1.service"  # the background run itself
+    assert engine.restore(host, yes=True, detached=True) == engine.EXIT_ROLLBACK_INCOMPLETE
+    assert f"start:{_WORK}" not in host.calls and not host.others[_WORK]["active"]
+    assert engine.read_manifest(home)["secondaries"][0]["state"] == "restore_failed"
+
+    host.caller_unit = None  # from a terminal
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_OK
+    assert host.others[_WORK]["active"]

@@ -29,8 +29,40 @@ class TestClarifyPrimitive:
     def setup_method(self):
         _clear_clarify_state()
 
+    def test_scoped_resolution_requires_the_exact_owning_session(self, tmp_path):
+        """An explicit session key binds resolution across profiles, platforms, chats and threads."""
+        from dataclasses import replace
+        from approval import clarify_gateway as cm
+        from gateway.config import Platform
+        from gateway.run import _profile_runtime_scope
+        from gateway.session import SessionSource, build_session_key
+        from hermes_constants import get_hermes_home
+
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", thread_id="7")
+        homes = [tmp_path / name for name in ("alpha", "beta")]
+        for home in homes:
+            home.mkdir()
+        with _profile_runtime_scope(homes[0]):
+            owner = build_session_key(source, profile=get_hermes_home().name)
+            entry = cm.register("owned-id", owner, "Pick", ["A", "B"])
+        with _profile_runtime_scope(homes[1]):
+            foreign = build_session_key(source, profile=get_hermes_home().name)
+            for key in (None, "", foreign, *(
+                build_session_key(other, profile="alpha") for other in (
+                    replace(source, platform=Platform.SLACK),
+                    replace(source, chat_id="43"), replace(source, thread_id="8"),
+                )
+            )):
+                assert cm.resolve_gateway_clarify("owned-id", "A", session_key=key) is False
+                assert entry.response is None and not entry.event.is_set()
+        with _profile_runtime_scope(homes[0]):
+            assert cm.resolve_gateway_clarify("owned-id", "B", session_key=owner) is True
+            assert cm.resolve_gateway_clarify("owned-id", "late", session_key=owner) is False
+            assert cm.wait_for_response("owned-id", timeout=0) == "B"
+            assert cm.resolve_gateway_clarify("owned-id", "late", session_key=owner) is False
+
     def test_button_choice_resolves_wait(self):
-        """resolve_gateway_clarify unblocks wait_for_response with the chosen string."""
+        """Existing plugins still unblock the waiter through the documented two-argument API."""
         from approval import clarify_gateway as cm
 
         cm.register("id1", "sk1", "Pick one", ["A", "B", "C"])
@@ -49,8 +81,8 @@ class TestClarifyPrimitive:
 
         entry = cm.register("id-race", "sk-race", "Pick one", ["A", "B"])
 
-        assert cm.resolve_gateway_clarify("id-race", "A") is True
-        assert cm.resolve_gateway_clarify("id-race", "") is False
+        assert cm.resolve_gateway_clarify("id-race", "A", session_key="sk-race") is True
+        assert cm.resolve_gateway_clarify("id-race", "", session_key="sk-race") is False
         assert entry.response == "A"
 
     def test_get_pending_tracks_lifecycle(self):
@@ -59,7 +91,7 @@ class TestClarifyPrimitive:
 
         entry = cm.register("id-pend", "sk-pend", "Pick", ["A", "B"])
         assert cm.get_pending("id-pend") is entry
-        cm.resolve_gateway_clarify("id-pend", "A")
+        cm.resolve_gateway_clarify("id-pend", "A", session_key="sk-pend")
         assert cm.get_pending("id-pend") is None
         assert cm.get_pending("never-registered") is None
 
@@ -124,7 +156,7 @@ class TestClarifyPrimitive:
             fut = pool.submit(waiter)
             time.sleep(0.05)
             # Button wins the race first...
-            assert cm.resolve_gateway_clarify("id-race", "B") is True
+            assert cm.resolve_gateway_clarify("id-race", "B", session_key="sk-race") is True
             # ...then session cleanup runs before the waiter wakes.
             cancelled = cm.clear_session("sk-race")
             assert cancelled == 0
@@ -272,7 +304,7 @@ class TestUnlimitedWait:
         assert t.is_alive()
 
         # Once resolved, the unlimited wait returns the real answer.
-        cm.resolve_gateway_clarify("u1", "B")
+        cm.resolve_gateway_clarify("u1", "B", session_key="sk")
         t.join(timeout=5.0)
         assert not t.is_alive()
         assert result_box["r"] == "B"
@@ -301,7 +333,7 @@ class TestUnlimitedWait:
         assert not t.is_alive()
         assert box["r"] == cm.CANCELLED
         assert not cm.has_pending("sk")
-        assert cm.resolve_gateway_clarify("u2", "late") is False
+        assert cm.resolve_gateway_clarify("u2", "late", session_key="sk") is False
 
 
 class TestMultiSelectTextFallback:

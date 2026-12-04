@@ -131,6 +131,12 @@ export function useCompactControlsSheet(redesigned = true, hudMode = false): Com
   const restoreFocusRef = useRef<(() => void) | null>(null)
   const enabled = redesigned && !hudMode && compactWidth && !signUpRequired
 
+  // Leaving compact (a wider window, the sign-up wall) unmounts the sheet. Drop its open state too,
+  // or coming back to compact would reopen it with no user action.
+  if (!enabled && open) {
+    setOpen(false)
+  }
+
   const openSheet = useCallback(() => {
     restoreFocusRef.current = captureFocusRestore()
     setOpen(true)

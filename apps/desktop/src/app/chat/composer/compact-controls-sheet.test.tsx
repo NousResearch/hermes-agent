@@ -255,6 +255,20 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     expect(window.document.activeElement).not.toBe(editor)
   })
 
+  it('does not reopen the sheet by itself after the window widens and narrows again', async () => {
+    render(<Harness compactControls />)
+
+    fireEvent.click(screen.getByTestId('composer-compact-controls-trigger'))
+    await screen.findByRole('dialog', { name: 'Session controls' })
+
+    act(() => $widthClass.set('wide'))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
+
+    act(() => $widthClass.set('compact'))
+    expect(screen.getByTestId('composer-compact-controls-trigger')).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull()
+  })
+
   it('returns focus to the control that opened the sheet when it was not opened mid-typing', async () => {
     render(<Harness compactControls />)
 

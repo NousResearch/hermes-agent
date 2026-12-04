@@ -407,6 +407,28 @@ def _sigkill(kill, pid: int) -> bool:
         return False
 
 
+def _worker_behind_a_stale_hostname(pid: int, started_at) -> bool:
+    """True when live ``pid`` is provably the worker this row spawned, despite a foreign-looking lock.
+
+    ``claim_lock`` is ``<hostname>:<pid>``, so a hostname change on ONE machine (macOS between
+    network contexts, a DHCP reconfig) makes a genuinely local claim look remote. The reclaim then
+    skipped termination, released the claim under a live worker, and the next dispatch tick spawned
+    a duplicate beside it (#73277).
+
+    The spawn fingerprint carries no hostname: ``_process_fingerprint`` is ``<instantiation
+    epoch>|<start time>``, and the epoch (``boot_id`` + PID-1 start) is equal only on this machine
+    during this boot. A match therefore proves the process is ours more strongly than the prefix
+    ever did, and a row belonging to ANOTHER host can never match it. Only that epoch-carrying
+    string form qualifies: a legacy integer fingerprint compares start times with no epoch, and an
+    UNVERIFIED spawn was never identified at all, so both keep the old "not ours to kill" answer.
+    """
+    if not (isinstance(started_at, str) and "|" in started_at):
+        return False
+    if started_at == UNVERIFIED_WORKER_FINGERPRINT or not _kb._pid_alive(pid):
+        return False
+    return not _pid_recycled(pid, started_at)
+
+
 def _terminate_reclaimed_worker(
     pid: Optional[int],
     claim_lock: Optional[str],
@@ -430,7 +452,11 @@ def _terminate_reclaimed_worker(
     if not pid or pid <= 0 or not claim_lock:
         return info
     if not str(claim_lock).startswith(_kb._host_prefix()):
-        return info
+        # A stale hostname is not the same thing as a remote host: the fingerprint decides
+        # (#73277). See ``_worker_behind_a_stale_hostname``.
+        if not _worker_behind_a_stale_hostname(int(pid), started_at):
+            return info
+        info["hostname_changed"] = True
     info["host_local"] = True
 
     kill = _kill_fn(signal_fn)

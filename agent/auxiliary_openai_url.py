@@ -36,6 +36,8 @@ def _to_openai_base_url(base_url: str) -> str:
     endpoint bills separately); Kimi Code ``/coding`` → ``/coding/v1`` (the OpenAI SDK path 404s
     without it). Anthropic-only gateways keep their path.
     """
+    from agent.redact import redact_log_urls
+
     url = str(base_url or "").strip().rstrip("/")
     if base_url_hostname(url) == "api.actual.inc":
         from hermes_cli.auth import normalize_actual_base_url
@@ -43,18 +45,18 @@ def _to_openai_base_url(base_url: str) -> str:
     if url.endswith("/anthropic"):
         if base_url_host_matches(url, "open.bigmodel.cn") or base_url_host_matches(url, "api.z.ai"):
             rewritten = url[: -len("/anthropic")] + "/coding/paas/v4"
-            logger.debug("Auxiliary client: rewrote ZAI base URL %s → %s", url, rewritten)
+            logger.debug(redact_log_urls(f"Auxiliary client: rewrote ZAI base URL {url} → {rewritten}"))
             return rewritten
         if _is_dual_surface_anthropic_host(url):
             rewritten = url[: -len("/anthropic")] + "/v1"
-            logger.debug("Auxiliary client: rewrote dual-surface base URL %s → %s", url, rewritten)
+            logger.debug(redact_log_urls(f"Auxiliary client: rewrote dual-surface base URL {url} → {rewritten}"))
             return rewritten
-        logger.debug(
-            "Auxiliary client: keeping Anthropic-only base URL %s (no dual-surface host match)", url)
+        logger.debug(redact_log_urls(
+            f"Auxiliary client: keeping Anthropic-only base URL {url} (no dual-surface host match)"))
         return url
     if base_url_host_matches(url, "api.kimi.com") and url.endswith("/coding"):
         rewritten = url + "/v1"
-        logger.debug("Auxiliary client: rewrote Kimi base URL %s → %s", url, rewritten)
+        logger.debug(redact_log_urls(f"Auxiliary client: rewrote Kimi base URL {url} → {rewritten}"))
         return rewritten
     return url
 

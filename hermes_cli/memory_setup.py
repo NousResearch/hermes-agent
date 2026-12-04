@@ -8,6 +8,7 @@ import shlex
 from pathlib import Path
 
 from hermes_constants import get_hermes_home
+from hermes_cli.config_secret_display import redact_config_value
 from hermes_cli.secret_prompt import masked_secret_prompt
 
 _CANCELLED = -1
@@ -415,7 +416,7 @@ def cmd_status(args) -> None:
                     display_config["status_config_error"] = str(e)
         if display_config:
             print(f"\n  {provider_name} config:")
-            for key, val in display_config.items():
+            for key, val in redact_config_value(display_config).items():
                 print(f"    {key}: {val}")
 
         from plugins.memory import missing_dependencies_notice, parked_provider_notice

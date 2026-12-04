@@ -190,3 +190,29 @@ def test_another_homes_task_is_never_ended(tmp_path, task, monkeypatch, verb):
     monkeypatch.setattr(w, "stop", lambda: pytest.fail("another home's task was ended"))
     with pytest.raises(RuntimeError, match="another Hermes home"):
         gw.gateway_verb(verb)
+
+
+def test_a_gateway_task_whose_enablement_cannot_be_read_is_not_taken_as_enabled(tmp_path, task, monkeypatch):
+    """schtasks /Query failed: a disabled gateway task would pass the plan's disabled-task check, and nothing
+    would start at the next sign-in."""
+    import gateway.status
+    monkeypatch.setattr(gateway.status, "live_gateway_pid_for_home", lambda home: None)
+    monkeypatch.setattr(gw, "task_state", lambda name: None)
+    monkeypatch.setattr(gw, "_launcher_paths", list)
+    task["home"] = tmp_path / "mine"
+    assert gw.gateway_state(tmp_path / "mine")["state_unread"] is True
+    monkeypatch.setattr(gw, "task_state", lambda name: "enabled")
+    assert gw.gateway_state(tmp_path / "mine")["state_unread"] is False
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_move_beside_a_gateway_task_whose_state_cannot_be_read_is_refused(moved_home, capsys, dry_run):
+    home = moved_home
+    host = WindowsHost(home)
+    host.task_writable = True
+    host.gw.update(installed=True, enabled=True, task=True, state_unread=True)
+    before = _files(home)
+    code = engine.cmd_apply(host, _args(dry_run=dry_run))
+    out = " ".join(capsys.readouterr().out.split())
+    assert code == engine.EXIT_BLOCKED and _files(home) == before and host.calls == [], out
+    assert "Whether the gateway's sign-in task Hermes_Gateway is enabled cannot be read" in out

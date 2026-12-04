@@ -76,6 +76,25 @@ test('tall resizes-content phone keyboard collapses composer while keeping draft
     await expect(modelRow).toBeVisible()
     await expect(input).toContainText('keep this draft across keyboard resize')
 
+    // The model menu's search field takes focus and can raise the keyboard itself. The row that
+    // anchors the menu stays on screen while the menu is open.
+    await modelRow.locator('[data-testid="model-pill"]').click()
+    const modelSearch = page.locator('[data-slot="dropdown-menu-search"] input')
+
+    await expect(modelSearch).toBeFocused()
+    await page.setViewportSize({ height: 540, width: 412 })
+    await expect(html).toHaveAttribute('data-virtual-keyboard', 'open')
+    await expect(modelRow).toBeVisible()
+    await expect(modelSearch).toBeInViewport()
+    // A smaller phone's keyboard takes it under 30rem, where the media rule hides the row too.
+    await page.setViewportSize({ height: 400, width: 412 })
+    await expect(html).toHaveAttribute('data-viewport-short', '')
+    await expect(modelRow).toBeVisible()
+    await expect(modelSearch).toBeInViewport()
+    await page.keyboard.press('Escape')
+    await page.setViewportSize({ height: 860, width: 412 })
+    await expect(html).not.toHaveAttribute('data-virtual-keyboard', /.+/)
+
     // Rotating to landscape (844x390) marks short viewport without falsely signalling virtual keyboard.
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
     await page.setViewportSize({ height: 390, width: 844 })

@@ -23,17 +23,26 @@ logger = logging.getLogger("gateway.config")
 T = TypeVar("T")
 
 
-def load_legacy_gateway_json(home: Path) -> Any:
-    """Legacy ``gateway.json`` base layer (config.yaml keys always win). Malformed → ``{}`` + warning."""
+def load_legacy_gateway_json(home: Path, *, strict: bool = False) -> Any:
+    """Legacy base layer. Malformed input warns and falls back by default; strict reads refuse it."""
     path = home / "gateway.json"
     if not path.exists():
         return {}
     try:
         with open(path, "r", encoding="utf-8-sig") as f:
-            data = json.load(f) or {}
+            data = json.load(f)
+        if strict:
+            if not isinstance(data, dict):
+                raise ValueError("gateway.json must be a mapping")
+            platforms = data.get("platforms", {})
+            if not isinstance(platforms, dict) or any(not isinstance(block, dict) for block in platforms.values()):
+                raise ValueError("gateway.json platforms and platform entries must be mappings")
+        data = data or {}
         logger.info("Loaded legacy %s — consider moving settings to config.yaml", path)
         return data
     except Exception as e:
+        if strict:
+            raise
         logger.warning("Failed to load %s: %s", path, e)
         return {}
 
@@ -145,7 +154,9 @@ def bridge_toplevel_keys(yaml_cfg: dict, gateway_section: Any, gw_data: dict) ->
 
 # --- platform sections -----------------------------------------------------------
 
-def merge_platform_sections(yaml_cfg: dict, gateway_cfg: Any, gw_data: dict, *, also: frozenset = frozenset()) -> dict:
+def merge_platform_sections(
+    yaml_cfg: dict, gateway_cfg: Any, gw_data: dict, *, also: frozenset = frozenset(), strict: bool = False,
+) -> dict:
     """Merge every place a platform block may live into ``gw_data["platforms"]`` and return it.
 
     Order (later wins on shared keys, ``extra`` deep-merged so gateway.json defaults survive):
@@ -157,12 +168,20 @@ def merge_platform_sections(yaml_cfg: dict, gateway_cfg: Any, gw_data: dict, *, 
     even while no adapter is registered (a platform that left core, read before its plugin loads).
     """
     platforms_data = _dict_slot(gw_data, "platforms")
+    if strict:
+        for name, block in yaml_cfg.items():
+            if (name in also or _is_platform_name(name)) and not isinstance(block, dict):
+                raise ValueError(f"{name} must be a mapping")
 
     def merge(source_platforms: Any) -> None:
         if not isinstance(source_platforms, dict):
+            if strict:
+                raise ValueError("platforms must be a mapping")
             return
         for plat_name, plat_block in source_platforms.items():
             if not isinstance(plat_block, dict):
+                if strict:
+                    raise ValueError(f"platforms.{plat_name} must be a mapping")
                 continue
             existing = platforms_data.get(plat_name, {})
             existing = existing if isinstance(existing, dict) else {}
@@ -175,10 +194,12 @@ def merge_platform_sections(yaml_cfg: dict, gateway_cfg: Any, gw_data: dict, *, 
             platforms_data[plat_name] = merged
 
     nested_gateway = gateway_cfg if isinstance(gateway_cfg, dict) else {}
-    merge(nested_gateway.get("platforms"))
-    merge(yaml_cfg.get("platforms"))
+    if "platforms" in nested_gateway:
+        merge(nested_gateway["platforms"])
+    if "platforms" in yaml_cfg:
+        merge(yaml_cfg["platforms"])
     merge({k: v for k, v in nested_gateway.items()
-           if k != "platforms" and isinstance(v, dict) and (k in also or _is_platform_name(k))})
+           if k != "platforms" and (isinstance(v, dict) or strict) and (k in also or _is_platform_name(k))})
     return platforms_data
 
 
@@ -546,17 +567,17 @@ def with_yaml_fallback(home: Path, read: Callable[[], T], fallback: Callable[[],
         return fallback()
 
 
-def load_yaml_layer(home: Path, gw_data: dict) -> None:
+def load_yaml_layer(home: Path, gw_data: dict, *, strict: bool = False) -> None:
     """Overlay YAML and retract missing bridge-owned settings only after a successful load."""
     from gateway.platforms._shared import yaml_env_refresh
 
     with yaml_env_refresh():
-        _load_yaml_layer(home, gw_data)
+        _load_yaml_layer(home, gw_data, strict=strict)
 
 
-def _load_yaml_layer(home: Path, gw_data: dict) -> None:
+def _load_yaml_layer(home: Path, gw_data: dict, *, strict: bool = False) -> None:
     """Overlay ``read_yaml_layers`` onto *gw_data* in place. Raises on any failure (caller warns + falls back)."""
-    yaml_cfg = read_yaml_layers(home)
+    yaml_cfg = read_yaml_layers(home, strict_managed=strict)
     if not yaml_cfg:
         return
 
@@ -567,7 +588,7 @@ def _load_yaml_layer(home: Path, gw_data: dict) -> None:
     # ``gateway.<name>`` shorthand counts by name, as in ``platform_blocks``.
     from hermes_cli.left_core_migration import LEFT_CORE
     moved = frozenset(f.platform for f in LEFT_CORE if f.platform)
-    platforms_data = merge_platform_sections(yaml_cfg, gateway_section, gw_data, also=moved)
+    platforms_data = merge_platform_sections(yaml_cfg, gateway_section, gw_data, also=moved, strict=strict)
 
     try:
         from hermes_cli.plugins import discover_plugins

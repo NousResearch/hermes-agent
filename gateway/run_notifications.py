@@ -556,6 +556,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         notification is queued for the same chat.
         """
         delivered: set[tuple[str, str, Optional[str]]] = set()
+        pending_targets: dict[Optional[tuple], set] = {}
         skipped = skip_targets or set()
         message = t("gateway.startup.online")
         targets, primary = list(self._served_home_channel_transports()), self._primary_adapters()
@@ -575,6 +576,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if target in skipped or target in delivered:
                 continue
             chat = online_notice_chat_key(platform, home, online_notice_sender(profile, platform, transport, primary))
+            pending_targets.setdefault(chat, set()).add(target)
             if chat in notified_chats:
                 delivered.add(target)
                 continue
@@ -582,7 +584,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 platform, home, transport, message, "Home-channel startup notification failed for %s:%s: %s",
             ):
                 notified_chats.add(chat)
-                delivered.add(target)
+                delivered.update(pending_targets[chat])  # success settles earlier refused debts on this sender too
                 logger.info("Sent home-channel startup notification to %s:%s", platform.value, home.chat_id)
         return delivered
 

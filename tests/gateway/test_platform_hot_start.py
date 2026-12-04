@@ -220,7 +220,7 @@ class _RunnerState:
     def _delivery_adapter_for(self, source):
         return source.answered_by
 
-    async def _bounded_adapter_teardown(self, adapter, platform, *, profile=None):
+    async def _bounded_adapter_teardown(self, adapter, platform, *, profile=None, pending=None):
         self.torn_down_with = dict(self.turns)
 
     def _update_platform_runtime_status(self, key, **fields):

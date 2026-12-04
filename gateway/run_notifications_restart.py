@@ -96,7 +96,7 @@ class GatewayRestartNoticeMixin:
     async def _deliver_restart_notification(self, data: dict) -> tuple[Optional[tuple[str, str, Optional[str]]], bool]:
         """One send of the requester notice: ``(delivered target or None, keep the marker)``."""
         from gateway.delivery import resolve_delivery_transport
-        from gateway.run import _non_conversational_metadata
+        from gateway.run import _async_profile_runtime_scope, _non_conversational_metadata
         platform_str = data.get("platform")
         chat_id = data.get("chat_id")
         thread_id = data.get("thread_id")
@@ -128,10 +128,12 @@ class GatewayRestartNoticeMixin:
             for field in ("user_id", "scope_id"):
                 if data.get(field):
                     metadata[field] = str(data[field])
-        result = await transport.send(
-            platform, str(chat_id), t("gateway.startup.restarted"),
-            metadata=_non_conversational_metadata(metadata, platform=platform),
-        )
+        owner_home = self._routed_profile_home(profile) if profile else None
+        async with self._async_scope_or_null(_async_profile_runtime_scope, owner_home):
+            result = await transport.send(
+                platform, str(chat_id), t("gateway.startup.restarted"),
+                metadata=_non_conversational_metadata(metadata, platform=platform),
+            )
         # adapter.send() catches provider errors (e.g. "Chat not found") and returns
         # SendResult(success=False) rather than raising, so inspect the result before claiming success.
         if _send_failed(result):

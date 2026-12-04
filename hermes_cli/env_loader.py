@@ -223,42 +223,51 @@ def get_secret_source_values(hermes_home: str | os.PathLike) -> dict[str, str]:
     return dict(_SECRET_SOURCE_VALUES_BY_HOME.get(hermes_home_key(hermes_home), {}))
 
 
-def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, str]:
+def hydrate_profile_secret_sources(hermes_home: str | os.PathLike, *, strict: bool = False) -> dict[str, str]:
     """Resolve one profile's configured sources without mutating ``os.environ``: multiplex gateways route
     turns to profiles that never ran the process-global dotenv path, so resolve against a private mapping
     seeded from that ``.env`` and record the per-home snapshot for ``build_profile_secret_scope()``.
-    Fail-open / once-per-home like ``_apply_external_secret_sources``; never returns plaintext .env entries.
-    The one fail-closed case is D32's: under the remote config backend, a source that supplies a
+    Fail-open / once-per-home by default; strict ownership reads refresh and refuse any failed source.
+    Never returns plaintext .env entries. D32 always fails closed: under the remote config backend, a source that supplies a
     protected name raises :class:`ConfigBackendUnavailable` and records nothing for the home."""
     with _SECRET_SOURCE_CACHE_LOCK:
-        return _hydrate_profile_secret_sources(Path(hermes_home))
+        return _hydrate_profile_secret_sources(Path(hermes_home), strict=strict)
 
 
-def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
+def _hydrate_profile_secret_sources(home: Path, *, strict: bool = False) -> dict[str, str]:
     """Locked implementation for :func:`hydrate_profile_secret_sources`."""
     from agent.safe_worker_policy import worker_config_snapshot
 
     if worker_config_snapshot() is not None:
         return {}
     home_key = hermes_home_key(home)
+    if strict:  # an ownership decision needs a current result, not a cached absence
+        _APPLIED_HOMES.discard(home_key)
     if home_key in _APPLIED_HOMES:
         return get_secret_source_values(home)
 
     # A retry must not keep serving a partial result after the source is removed, disabled, or can no
     # longer be evaluated. Publish only the snapshot established by this attempt.
-    _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
-    _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+    if not strict:  # strict refresh stages its result while concurrent readers retain the last good snapshot
+        _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
+        _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
 
     try:
-        cfg = _load_secrets_config(home)
+        cfg = _load_secrets_config(home, **({"strict": True} if strict else {}))
     except Exception:
+        if strict:
+            raise
         return {}
     if not cfg:  # removed: its earlier values are no longer applied, so stop masking them
         from agent.redact_secret_sources import publish_secret_source_values
 
+        _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
+        _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
         publish_secret_source_values(home, {})
         return {}
     if _home_runs_elsewhere(home):  # that backend's sources: none is resolved on this host
+        if strict:
+            reset_secret_source_cache(home)
         return {}
 
     try:
@@ -279,11 +288,15 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
         env_before = dict(local_env)
         report = apply_all(cfg, home, environ=local_env)
     except Exception:
+        if strict:
+            raise
         return {}
 
     if not report.sources:  # every source disabled: nothing is applied any more, so stop masking it
         from agent.redact_secret_sources import publish_secret_source_values
 
+        if strict:
+            reset_secret_source_cache(home)
         publish_secret_source_values(home, {})
         return {}
     # D32, as on the process-global path: a source must never supply the config backend's own
@@ -294,6 +307,8 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     from hermes_cli.config_backend import get_config_backend
 
     _refuse_protected_env_from_sources(report, get_config_backend(), env_before, env=local_env, routed_home=home)
+    if strict and not all(src.result.ok for src in report.sources):
+        raise ValueError("Configured credential source failed; absence is not established")
 
     # Routed profiles have no runtime reset path. Keep a failed source retryable so correcting its
     # profile-local bootstrap credentials takes effect on the next turn; successful sources from a
@@ -1513,19 +1528,19 @@ def _remediation_hint(source_name: str, error_kind, secrets_cfg: dict, *, scope:
         return ""
 
 
-def _load_secrets_config(home_path: Path) -> dict:
+def _load_secrets_config(home_path: Path, *, strict: bool = False) -> dict:
     """Read just the ``secrets:`` section of config.yaml, isolated so a malformed config can't break dotenv."""
     from hermes_cli.config_backend import config_exists, read_config_doc_readonly
 
     config_path = home_path / "config.yaml"
-    if not config_exists(config_path):
+    if not strict and not config_exists(config_path):
         return {}
     # Prefer the shared raw-config cache: this is the first config.yaml read of a normal startup, so
     # populating it lets main.py's early bridge and hermes_logging reuse one parse instead of 3-4.
     # read_raw_config() reads get_config_path(), which follows a routed task's home override, so it
     # is only this home's config when that path is ours; a routed task asking for the launch home
     # would otherwise get its own profile's secrets: section.
-    if home_path == _process_hermes_home():
+    if not strict and home_path == _process_hermes_home():
         try:
             from hermes_cli.config import get_config_path, read_raw_config
 
@@ -1537,7 +1552,11 @@ def _load_secrets_config(home_path: Path) -> dict:
     # Routed profiles re-enter their scope on every poll/turn; only re-parse after the file changed.
     try:
         data = read_config_doc_readonly(config_path) or {}
+    except FileNotFoundError:
+        return {}
     except Exception:
+        if strict:
+            raise
         return {}
     return data.get("secrets") or {}
 

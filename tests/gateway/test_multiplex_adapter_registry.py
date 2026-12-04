@@ -277,7 +277,7 @@ def _stub_secondary_start(monkeypatch, runner):
     async def connect(adapter, platform):
         return True
 
-    monkeypatch.setattr("hermes_cli.env_loader.hydrate_profile_secret_sources", lambda h: {})
+    monkeypatch.setattr("hermes_cli.env_loader.hydrate_profile_secret_sources", lambda h, **kw: {})
     monkeypatch.setattr(gateway_run, "_load_gateway_config", dict)
     monkeypatch.setattr(runner, "_snapshot_profile_busy_modes", lambda *a, **k: None)
     monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
@@ -304,7 +304,7 @@ class TestSecondaryProfileFatalRecovery:
         stop_ticker = asyncio.Event()
         ticks_during_hydration = 0
 
-        def slow_hydrate(profile_home):
+        def slow_hydrate(profile_home, **kwargs):
             hydration_thread_ids.append(threading.get_ident())
             hydration_started.set()
             time.sleep(0.05)
@@ -360,7 +360,7 @@ class TestSecondaryProfileFatalRecovery:
         _install_secondary_reconnect_context(monkeypatch, runner, adapter)
         synced = []
         runner._sync_voice_mode_state_to_adapter = synced.append
-        monkeypatch.setattr("hermes_cli.env_loader.hydrate_profile_secret_sources", lambda h: {})
+        monkeypatch.setattr("hermes_cli.env_loader.hydrate_profile_secret_sources", lambda h, **kw: {})
         monkeypatch.setattr(gateway_run, "_load_gateway_config", dict)
         monkeypatch.setattr(runner, "_snapshot_profile_busy_modes", lambda *a, **k: None)
         monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
@@ -385,7 +385,7 @@ class TestSecondaryProfileFatalRecovery:
             monkeypatch, runner, replacement, scoped_homes
         )
 
-        async def connect(adapter, platform, *, is_reconnect=False):
+        async def connect(adapter, platform, *, is_reconnect=False, pending=None):
             assert adapter is replacement
             assert platform is Platform.DISCORD
             assert is_reconnect is True
@@ -483,7 +483,7 @@ class TestSecondaryProfileFatalRecovery:
         connect_started = asyncio.Event()
         release_connect = asyncio.Event()
 
-        async def connect(adapter, platform, *, is_reconnect=False):
+        async def connect(adapter, platform, *, is_reconnect=False, pending=None):
             connect_started.set()
             await release_connect.wait()
             return connect_result
@@ -533,7 +533,7 @@ class TestSecondaryStartupFailureRecovery:
             runner, "_connect_initial_adapter_with_timeout", fail_initial_connect
         )
 
-        async def reconnect_ok(adapter, platform, *, is_reconnect=False):
+        async def reconnect_ok(adapter, platform, *, is_reconnect=False, pending=None):
             assert is_reconnect is True
             assert adapter is replacement
             return True
@@ -596,7 +596,7 @@ class TestSecondaryStartupFailureRecovery:
 
         monkeypatch.setattr(runner, "_connect_initial_adapter_with_timeout", explode)
 
-        async def reconnect_ok(adapter, platform, *, is_reconnect=False):
+        async def reconnect_ok(adapter, platform, *, is_reconnect=False, pending=None):
             return True
 
         monkeypatch.setattr(runner, "_connect_adapter_with_timeout", reconnect_ok)

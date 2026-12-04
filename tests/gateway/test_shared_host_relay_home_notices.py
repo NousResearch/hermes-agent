@@ -18,6 +18,7 @@ import pytest
 from gateway.config import Platform, load_gateway_config
 from gateway.run import GatewayRunner
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from tests.waiting import async_wait_until
 
 ROOT_DM, DM, OWNER, TEAM = "D0ROOT0001", "D0SAT0001", "U0SAT0001", "T0SAT0001"
 
@@ -380,6 +381,7 @@ async def test_a_shared_group_receipt_still_covers_every_profile(tmp_path, monke
 
 class _Teardown(_Native):
     disconnected = False
+    token = ""
 
     async def disconnect(self):
         self.disconnected = True
@@ -477,5 +479,171 @@ async def test_an_unsettled_retirement_keeps_the_fence_until_it_settles(tmp_path
 
     release.set()
     await asyncio.wait([task])
-    await asyncio.sleep(0)
+    await async_wait_until(lambda: rescans)
     assert rescans and Platform.TELEGRAM not in runner._profile_bot_platforms["worker"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_refused", [False, True])
+async def test_one_success_settles_earlier_debts_on_the_same_sender(tmp_path, monkeypatch, first_refused):
+    monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
+    runner = _telegram_host(tmp_path, monkeypatch, root_cfg=_with_relay(_tg_home(enabled=True)),
+                            worker_cfg=_tg_home(enabled=True))
+    attempts = []
+
+    class Recorder(_TelegramRelay):
+        async def send_for_platform(self, *args, **kwargs):
+            attempts.append(args[1])
+            if first_refused and len(attempts) == 1:
+                return SimpleNamespace(success=False, error="not ready", message_id=None)
+            return await super().send_for_platform(*args, **kwargs)
+
+    relay = Recorder()
+    runner.adapters, runner._profile_adapters = {Platform.RELAY: relay}, {"worker": {}}
+    marker = _planned_marker(tmp_path)
+    await runner._replay_pending_planned_restart_notification()
+    assert len(relay.sent) == 1 and not marker.exists()
+    await runner._replay_pending_planned_restart_notification()
+    assert len(relay.sent) == 1  # neither a second profile nor replay owes a second physical send
+
+
+async def _queued_reconnect(runner, bot):
+    import asyncio
+
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def reconnect():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()
+
+    task = asyncio.create_task(reconnect())
+    await started.wait()
+    runner._profile_failed_platforms = {"worker": {Platform.TELEGRAM: task}}
+    claims = runner._adapter_claims(Platform.TELEGRAM, bot)
+    assert claims[0] is not None
+    runner._hold_secondary_claims("worker", Platform.TELEGRAM, task, claims)
+    return task, release
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restore", ["same", "replacement", "absent"])
+async def test_reconnect_settlement_uses_current_intent(tmp_path, monkeypatch, restore):
+    import asyncio
+
+    runner, primary, bot, retire = _retire_host(tmp_path, monkeypatch)
+    bot.token = "54321:satellite"
+    runner._profile_adapters["worker"].pop(Platform.TELEGRAM)
+    task, release = await _queued_reconnect(runner, bot)
+    settled = []
+    monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: settled.append(a))
+    monkeypatch.setattr(runner, "_adapter_disconnect_timeout_secs", lambda: 0.01)
+    await retire(_tg_home(enabled=True))
+    marker = _planned_marker(tmp_path)
+    await runner._replay_pending_planned_restart_notification()
+    assert not primary.sent and marker.exists() and runner._held_claim_owners()
+    if restore != "absent":
+        token = "54321:satellite" if restore == "same" else "99999:replacement"
+        await retire(_tg_home(enabled=True, token=token))
+    release.set()
+    await task
+    await async_wait_until(lambda: settled)
+    assert not runner._held_claim_owners()
+    await runner._replay_pending_planned_restart_notification()
+    assert (Platform.TELEGRAM in runner._profile_bot_platforms["worker"], primary.sent, marker.exists()) == (
+        (False, [TG_DM], False) if restore == "absent" else (True, [], True))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["detached-disconnect", "reconnect-first", "restored-during-disconnect"])
+async def test_retirement_keeps_ownership_until_both_lifetimes_end(tmp_path, monkeypatch, order):
+    import asyncio
+
+    runner, primary, bot, retire = _retire_host(tmp_path, monkeypatch)
+    bot.token = "54321:satellite"
+    started, finish, ended, cancelled = (asyncio.Event() for _ in range(4))
+
+    async def disconnect():
+        started.set()
+        try:
+            await finish.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await finish.wait()
+        ended.set()
+
+    monkeypatch.setattr(bot, "disconnect", disconnect)
+    task = release = None
+    settled = []
+    monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: settled.append(a))
+    if order == "reconnect-first":
+        task, release = await _queued_reconnect(runner, bot)
+    monkeypatch.setattr(runner, "_adapter_disconnect_timeout_secs", lambda: 0.01)
+    operation = asyncio.create_task(retire(_tg_home(enabled=True)))
+    await asyncio.wait_for(started.wait(), 5)
+    marker = _planned_marker(tmp_path)
+    try:
+        if task and release:
+            release.set()
+            await task
+            await asyncio.sleep(0)
+        elif order == "detached-disconnect":
+            await operation
+            await cancelled.wait()
+        else:
+            home = tmp_path / "custom" / "profiles" / "worker"
+            (home / "config.yaml").write_text(yaml.safe_dump(_tg_home(enabled=True, token="99999:replacement")))
+            finish.set()
+            await operation
+        await runner._replay_pending_planned_restart_notification()
+        assert Platform.TELEGRAM in runner._profile_bot_platforms["worker"]
+        assert not primary.sent and marker.exists()
+        if not ended.is_set():
+            assert runner._held_claim_owners()
+    finally:
+        finish.set()
+        await asyncio.wait_for(ended.wait(), 5)
+        await operation
+    if order != "restored-during-disconnect":
+        await async_wait_until(lambda: settled)
+    assert not runner._held_claim_owners()
+    await runner._replay_pending_planned_restart_notification()
+    restored = order == "restored-during-disconnect"
+    assert (Platform.TELEGRAM in runner._profile_bot_platforms["worker"], primary.sent, marker.exists()) == (
+        (True, [], True) if restored else (False, [TG_DM], False))
+
+
+@pytest.mark.asyncio
+async def test_old_retirement_cannot_release_a_new_owners_claim(tmp_path, monkeypatch):
+    import asyncio
+
+    runner, _primary, old, retire = _retire_host(tmp_path, monkeypatch)
+    old.token = "54321:satellite"
+    started, finish, ended = (asyncio.Event() for _ in range(3))
+
+    async def disconnect():
+        started.set()
+        try:
+            await finish.wait()
+        except asyncio.CancelledError:
+            await finish.wait()
+        ended.set()
+
+    monkeypatch.setattr(old, "disconnect", disconnect)
+    settled = []
+    monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: settled.append(a))
+    monkeypatch.setattr(runner, "_adapter_disconnect_timeout_secs", lambda: 0.01)
+    operation = asyncio.create_task(retire(_tg_home(enabled=True)))
+    await started.wait()
+    await operation
+    newer = _Teardown()
+    newer.token = "99999:replacement"
+    runner._profile_adapters["worker"][Platform.TELEGRAM] = newer
+    runner._hold_secondary_claims("worker", Platform.TELEGRAM, newer, runner._adapter_claims(Platform.TELEGRAM, newer))
+    finish.set()
+    await ended.wait()
+    await async_wait_until(lambda: settled)
+    assert Platform.TELEGRAM in runner._profile_bot_platforms["worker"]
+    assert runner._secondary_held_claims[("worker", Platform.TELEGRAM)][0] is newer

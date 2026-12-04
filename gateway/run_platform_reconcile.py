@@ -182,9 +182,10 @@ def load_platform_config_strict():
     """The live reconcile's ONE config read: the startup loader's fallback to ``.env`` /
     ``gateway.json`` on a YAML failure would read as "every YAML-only platform is gone"."""
     from gateway.config import load_gateway_config
+    from hermes_cli.config_backend import ConfigBackendUnavailable
     try:
         return load_gateway_config(strict=True)
-    except Exception as exc:  # any read failure keeps the last good config
+    except (Exception, ConfigBackendUnavailable) as exc:  # any read failure keeps the last good config
         raise PlatformConfigUnreadable(f"{type(exc).__name__}: {' '.join(str(exc).split())}") from exc
 
 
@@ -742,9 +743,16 @@ class GatewayPlatformReconcileMixin:
         profile_map = self._profile_adapters.get(profile_name) or {}
         queued = (getattr(self, "_profile_failed_platforms", None) or {}).get(profile_name) or {}
         built = (getattr(self, "_profile_build_prints", None) or {}).setdefault(profile_name, {})
+        owned = (getattr(self, "_profile_bot_platforms", None) or {}).get(profile_name) or set()
+        held = {*((getattr(self, "_secondary_held_claims", None) or {}).keys()),
+                *(key for _owner, key, _claims in (getattr(self, "_teardown_held_claims", None) or {}).values())}
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
             wanted_cfg = {p: c for p, c in current.platforms.items()
                           if c.enabled and _platform_has_bot_credential(p, c)}
+            # A successful current read also recovers fences retained during a previously unreadable config.
+            for platform in owned - wanted_cfg.keys() - profile_map.keys() - queued.keys():
+                if (profile_name, platform) not in held:
+                    self._disown_secondary_platform(profile_name, platform)
             ctx = copy_context()
         wanted = await asyncio.to_thread(
             ctx.run, lambda: {p: self._secondary_build_print(profile_home, p, c) for p, c in wanted_cfg.items()})
@@ -768,46 +776,61 @@ class GatewayPlatformReconcileMixin:
         profile's config, not a rebuild): once the retirement has settled the profile stops owning that
         bot, so cron and home notices see what a fresh boot over the same files would. A disconnect, a
         reconnect, a replacement (``unwanted`` False) and a retirement still settling keep the fence."""
-        from gateway.run import _profile_runtime_scope
+        from gateway.run import _async_profile_runtime_scope, _platform_has_bot_credential, _profile_runtime_scope
+        from hermes_cli.env_loader import hydrate_profile_secret_sources
+        from hermes_cli.config_backend import ConfigBackendUnavailable
         task = queued.pop(platform, None)
-        settling = False
-        if isinstance(task, asyncio.Task) and not task.done():
-            task.cancel()  # awaited: its claim hold must be gone before the rebuild below
-            _done, unsettled = await asyncio.wait([task], timeout=self._adapter_disconnect_timeout_secs())
-            if unsettled:
-                # Still releasing (its hold blocks the rebuild below): rebuild once it settles.
-                logger.info("Platform reconcile: %s reconnect still settling; rebuilding when it does "
-                            "(profile: %s)", platform.value, profile_name)
-                settling = True
+        settling, adapter = [], None
 
-                def _settled(_task):
-                    if unwanted:
-                        self._disown_secondary_platform(profile_name, platform)
-                    self._schedule_platform_reconcile(profile_name, "reconnect-settled")
-                task.add_done_callback(_settled)
-        profile_map = self._profile_adapters.get(profile_name) or {}
-        adapter = profile_map.get(platform)
-        if adapter is None:
-            if unwanted and not settling:
-                self._disown_secondary_platform(profile_name, platform)
-            return
-        await self._await_adapter_turns(platform, adapter)
-        if profile_map.get(platform) is adapter:
-            profile_map.pop(platform, None)
-        claims = self._adapter_claims(platform, adapter)
-        for claim in claims:
-            if claim is not None and claimed.get(claim) == profile_name:
-                del claimed[claim]
-        self._hold_secondary_claims(profile_name, platform, adapter, claims)
-        try:
-            with _profile_runtime_scope(profile_home, hydrate_secrets=False):
-                await self._bounded_adapter_teardown(adapter, platform, profile=profile_name)
-        finally:
+        async def _settled():
             self._release_secondary_claims(profile_name, platform, adapter)
-        if unwanted and not settling:
-            self._disown_secondary_platform(profile_name, platform)
-        self._update_platform_runtime_status(f"{profile_name}:{platform.value}", platform_state="disabled",
-                                             error_code=None, error_message=None)
+            if unwanted:
+                try:
+                    await asyncio.to_thread(hydrate_profile_secret_sources, profile_home, strict=True)
+                    async with _async_profile_runtime_scope(profile_home):
+                        current = (await asyncio.to_thread(load_platform_config_strict)).platforms.get(platform)
+                        wanted = current is not None and current.enabled and _platform_has_bot_credential(platform, current)
+                    # Scope preparation may await; a newer live/queued/held owner wins even then.
+                    newer = ((self._profile_adapters.get(profile_name) or {}).get(platform)
+                             or ((getattr(self, "_profile_failed_platforms", None) or {}).get(profile_name) or {}).get(platform)
+                             or (getattr(self, "_secondary_held_claims", None) or {}).get((profile_name, platform))
+                             or any(key == (profile_name, platform) for _owner, key, _claims in
+                                    (getattr(self, "_teardown_held_claims", None) or {}).values()))
+                    if not wanted and not newer:
+                        self._disown_secondary_platform(profile_name, platform)
+                except (Exception, ConfigBackendUnavailable):
+                    logger.warning("Could not revalidate %s retirement (profile: %s)", platform.value,
+                                   profile_name, exc_info=True)
+            if settling:
+                self._schedule_platform_reconcile(profile_name, "retirement-settled")
+
+        try:
+            if isinstance(task, asyncio.Task) and not task.done():
+                settling.append(task)
+                task.cancel()
+                await asyncio.wait([task], timeout=self._adapter_disconnect_timeout_secs())
+            profile_map = self._profile_adapters.get(profile_name) or {}
+            adapter = profile_map.get(platform)
+            if adapter is not None:
+                await self._await_adapter_turns(platform, adapter)
+                if profile_map.get(platform) is adapter:
+                    profile_map.pop(platform, None)
+                claims = self._adapter_claims(platform, adapter)
+                for claim in claims:
+                    if claim is not None and claimed.get(claim) == profile_name:
+                        del claimed[claim]
+                self._hold_secondary_claims(profile_name, platform, adapter, claims)
+                with _profile_runtime_scope(profile_home, hydrate_secrets=False):
+                    await self._bounded_adapter_teardown(adapter, platform, profile=profile_name, pending=settling)
+                self._update_platform_runtime_status(f"{profile_name}:{platform.value}", platform_state="disabled",
+                                                     error_code=None, error_message=None)
+        finally:
+            if settling:
+                # One completion, including cancellation of this waiter; never detach the claim's lifetime.
+                asyncio.gather(*settling, return_exceptions=True).add_done_callback(
+                    lambda _done: self._retain_background_task(asyncio.create_task(_settled())))
+            else:
+                await _settled()
 
     async def _await_adapter_turns(self, platform, adapter) -> None:
         """Wait until no in-flight turn is answered by ``adapter`` (the bot that received it, whatever

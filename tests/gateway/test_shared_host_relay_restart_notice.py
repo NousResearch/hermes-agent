@@ -272,3 +272,41 @@ async def test_a_borrowed_primary_bot_keeps_the_primarys_config(shared_host, mon
 
     assert await runner._send_restart_notification() is None
     assert primary.sent == [] and (root / ".restart_notify.json").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_requester_notice_is_rendered_and_sent_in_its_owners_scope(shared_host, monkeypatch, standalone):
+    from agent.i18n import reset_language_cache, t
+    from cron.scheduler_provider import _profile_cron_scope
+    from hermes_constants import get_hermes_home
+
+    runner, root = shared_host(profile_cfg={**_OWN_SLACK, "display": {"language": "es"}},
+                               owned={"alice": {Platform.SLACK}})
+    monkeypatch.delenv("GATEWAY_RELAY_URL")
+    _root_slack(runner, root, enabled=False)
+    owner = root / "profiles" / "alice"
+    sent = []
+
+    class Recorder(_NativeSlack):
+        async def send(self, chat_id, content=None, metadata=None, **kw):
+            sent.append((get_hermes_home(), chat_id, content))
+            return await super().send(chat_id, content, metadata=metadata, **kw)
+
+    bot = runner._profile_adapters["alice"][Platform.SLACK] = Recorder()
+    if standalone:
+        runner.config = runner._profile_configs.pop("alice")
+        runner._primary_profile_name, runner.adapters = "alice", {Platform.SLACK: bot}
+        runner._profile_adapters = {}
+        monkeypatch.setattr("gateway.run._hermes_home", owner)
+    proc = owner if standalone else root
+    monkeypatch.setenv("HERMES_HOME", str(proc))
+    reset_language_cache()
+    with _profile_cron_scope(owner):
+        expected = t("gateway.startup.restarted")
+    with _profile_cron_scope(root):
+        assert expected != t("gateway.startup.restarted")
+    _write_marker(proc, relayed=False)
+    with _profile_cron_scope(proc):
+        await runner._send_restart_notification()
+    assert sent == [(owner, DM, expected)] and not (proc / ".restart_notify.json").exists()

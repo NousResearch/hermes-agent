@@ -542,13 +542,19 @@ class GatewaySecondaryReconnectMixin:
                 return None, None
             self._hold_secondary_claims(profile_name, platform, asyncio.current_task(), claims)
             carry_inbound_dedup(predecessor, adapter)
+            connecting = []
             try:
                 self._configure_profile_adapter(adapter, profile_name, platform)
-                success = await self._connect_adapter_with_timeout(adapter, platform, is_reconnect=True)
+                success = await self._connect_adapter_with_timeout(adapter, platform, is_reconnect=True, pending=connecting)
             except BaseException:
                 # Caller never sees this adapter; release its partial resources and return its held inbound.
-                await self._safe_adapter_disconnect(adapter, platform)
-                hand_over_held_inbound(adapter, predecessor)
+                try:
+                    await asyncio.gather(*connecting, return_exceptions=True)
+                finally:
+                    try:
+                        await self._safe_adapter_disconnect(adapter, platform, timeout=0)
+                    finally:
+                        hand_over_held_inbound(adapter, predecessor)
                 raise
             return adapter, success
 
@@ -615,15 +621,20 @@ class GatewaySecondaryReconnectMixin:
                     if adapter is not None:
                         # Not installed (newer reconnect won the slot, shutdown began, or connect failed):
                         # release partial resources and return its held inbound; stop only for a non-retryable fatal.
-                        await self._safe_adapter_disconnect(adapter, platform)
-                        hand_over_held_inbound(adapter, predecessor)
-                        if self._end_secondary_reconnect(profile_name, platform, predecessor, adapter, success):
+                        closing, adapter = adapter, None  # cleanup cancellation must not close it a second time
+                        try:
+                            await self._safe_adapter_disconnect(closing, platform, timeout=0)
+                        finally:
+                            hand_over_held_inbound(closing, predecessor)
+                        if self._end_secondary_reconnect(profile_name, platform, predecessor, closing, success):
                             return
                 except BaseException as exc:
                     if adapter is not None:
-                        await self._safe_adapter_disconnect(adapter, platform)
-                        if self._profile_adapters.get(profile_name, {}).get(platform) is not adapter:
-                            hand_over_held_inbound(adapter, predecessor)  # an installed adapter owns its queue
+                        try:
+                            await self._safe_adapter_disconnect(adapter, platform, timeout=0)
+                        finally:
+                            if self._profile_adapters.get(profile_name, {}).get(platform) is not adapter:
+                                hand_over_held_inbound(adapter, predecessor)  # an installed adapter owns its queue
                     if not isinstance(exc, Exception):
                         raise  # CancelledError (and other BaseExceptions) propagate after release
                     logger.debug(

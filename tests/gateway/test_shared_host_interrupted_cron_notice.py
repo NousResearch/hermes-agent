@@ -173,3 +173,29 @@ async def test_a_bare_job_id_keeps_the_launch_profiles_policy(tmp_path, monkeypa
         _release(root, job_id)
 
     assert (sent, len(root_bot.sent)) == ((1, 1) if notify else (0, 0))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_interrupted_notice_is_rendered_in_the_job_owners_language(tmp_path, monkeypatch, standalone):
+    from agent.i18n import reset_language_cache, t
+
+    runner, root, worker, own, seen = _served_owner(
+        tmp_path, monkeypatch, root_cfg={**_policy(), "display": {"language": "en"}},
+        worker_cfg={**_policy(), "display": {"language": "es"}})
+    if standalone:
+        runner.config = runner._profile_configs.pop("worker")
+        runner._primary_profile_name, runner.adapters = "worker", {Platform.TELEGRAM: own}
+        runner._profile_adapters = {}
+    reset_language_cache()
+    with _profile_cron_scope(worker):
+        expected = t("gateway.shutdown.cron_interrupted", job="summary", action=t("gateway.shutdown.action_restarting"))
+    with _profile_cron_scope(root):
+        assert expected != t("gateway.shutdown.cron_interrupted", job="summary", action=t("gateway.shutdown.action_restarting"))
+    job_id = _start(worker, "summary", "telegram:5550001111")
+    try:
+        with _profile_cron_scope(worker if standalone else root):
+            await runner._notify_interrupted_cron_jobs(scheduler.mark_running_jobs_interrupted("test shutdown"))
+    finally:
+        _release(worker, job_id)
+    assert own.sent == [("5550001111", expected)] and seen == [worker]

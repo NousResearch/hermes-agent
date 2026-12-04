@@ -12,6 +12,7 @@ from gateway.session_policy import route_launch_key
 from gateway.session_worker_construct import route_runtime
 
 MAX_OUTPUT = 64
+HARD_MAX_OUTPUT = 512
 MAX_INPUT = 12000
 
 
@@ -68,7 +69,7 @@ def _qualify(policy, authority):
     return model, provider, base, key, headers
 
 
-def _send(prompt, model, base, key, headers):
+def _send(prompt, model, base, key, headers, max_tokens=MAX_OUTPUT):
     # Same transport factory as the agent and aux clients; no SDK retry or redirect.
     from agent.process_bootstrap import build_keepalive_http_client
     from agent.ssl_verify import platform_ssl_context
@@ -82,13 +83,14 @@ def _send(prompt, model, base, key, headers):
         with OpenAI(api_key=key, base_url=base, default_headers=headers,
                     http_client=transport, max_retries=0, timeout=20.0) as client:
             return client.chat.completions.create(model=model, messages=[{"role": "user", "content": prompt}],
-                                                  max_tokens=MAX_OUTPUT, stream=False)
+                                                  max_tokens=max_tokens, stream=False)
 
 
-def run_direct(authority, policy, prompt):
+def run_direct(authority, policy, prompt, max_tokens=MAX_OUTPUT):
     from hermes_cli.model_selection_guards import selection_warnings
 
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_INPUT:
+    if (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_INPUT
+            or type(max_tokens) is not int or not 1 <= max_tokens <= HARD_MAX_OUTPUT):
         return _receipt("invalid_input")
     started = time.monotonic()
     try:
@@ -100,7 +102,7 @@ def run_direct(authority, policy, prompt):
             if selection_warnings(model, provider=provider, base_url=base, api_key=key):
                 return _receipt("selection_refused", model=model, provider=provider)
             try:
-                response = _send(prompt, model, base, key, headers)
+                response = _send(prompt, model, base, key, headers, max_tokens)
             except Exception:  # an attempted request can have billed; never retry or leak endpoint errors
                 return _receipt("failed", calls=1, model=model, provider=provider, started=started)
     except Exception:

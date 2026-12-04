@@ -57,3 +57,29 @@ def test_receipt_and_unknown_outcome(tmp_path, capsys):
     assert asyncio.run(execute_direct(Lost(), {'session_id': 's'}, opts, 'OK')) == 2
     report = json.loads(path.read_text())
     assert report['failed'] and report['api_calls'] is None
+
+
+@pytest.mark.parametrize('prompt', [
+    'Classify "great service" as one of [positive, negative]. Return only the label.',
+    'Extract the email address from "Contact a@example.com". Return only the value.',
+])
+def test_auto_closed_inline_tasks(prompt):
+    assert select_execution_mode(args('--execution-mode', 'auto', '-z', prompt)) == 'direct'
+    assert select_execution_mode(args('--execution-mode', 'auto', '-z', prompt, '--toolsets', 'file')) == 'agent'
+    assert select_execution_mode(args('--execution-mode', 'auto', '-z', prompt + ' Read a file.')) == 'agent'
+
+
+@pytest.mark.parametrize('mode,limit', [('auto', '128'), ('agent', '128'), ('direct', '0'), ('direct', '513')])
+def test_direct_token_cap_requires_explicit_bounded_mode(mode, limit):
+    with pytest.raises(GatewayClientError):
+        select_execution_mode(args('--execution-mode', mode, '--direct-max-tokens', limit, '-z', 'OK'))
+
+
+def test_direct_limit_is_forwarded():
+    class Client:
+        async def rpc(self, *a, **kw):
+            assert kw['max_tokens'] == 256
+            return {'text': 'OK', 'direct_receipt': {'status': 'completed', 'api_calls': 1}}
+    opts = args('--execution-mode', 'direct', '--direct-max-tokens', '256', '-z', 'OK')
+    assert select_execution_mode(opts) == 'direct'
+    assert asyncio.run(execute_direct(Client(), {'session_id': 's'}, opts, 'OK')) == 0

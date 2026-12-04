@@ -6,9 +6,11 @@ import sys
 
 from hermes_cli.gateway_client import GatewayClientError
 
-# Deliberately recognize only literal, context-free replies. Not "reply only with
-# the result of ...", file instructions, or arbitrary natural-language tasks.
+# Auto recognizes a closed, self-contained grammar; arbitrary instructions still
+# require the normal agent. Quoted text is data, not a request to use tools.
 _LITERAL = re.compile(r'\s*(?:reply|respond|say|output|return)\s+exactly\s+(?:[A-Za-z0-9_]{1,40}|"[^"\r\n]{1,80}")\s*[.!]?\s*', re.IGNORECASE)
+_CLASSIFY = re.compile(r'\s*classify "[^"\r\n]{1,2000}" as one of \[([A-Za-z0-9_-]{1,24}(?:, [A-Za-z0-9_-]{1,24}){1,7})\]\. return only the label\.?\s*', re.IGNORECASE)
+_EXTRACT = re.compile(r'\s*extract the (?:email address|date|phone number|url|number) from "[^"\r\n]{1,2000}"\. return only the value\.?\s*', re.IGNORECASE)
 _CONTEXT = ("resume", "continue_last", "skills", "worktree", "w", "image",
             "toolsets", "reasoning", "safe_mode", "ignore_user_config", "ignore_rules",
             "checkpoints", "accept_hooks", "pass_session_id", "source", "in_dir",
@@ -17,6 +19,9 @@ _CONTEXT = ("resume", "continue_last", "skills", "worktree", "w", "image",
 
 def select_execution_mode(args, *, environment_flags=()):
     requested = getattr(args, "execution_mode", "agent")
+    limit = getattr(args, "direct_max_tokens", None)
+    if limit is not None and (requested != "direct" or type(limit) is not int or not 1 <= limit <= 512):
+        raise GatewayClientError("--direct-max-tokens requires direct mode and a value from 1 to 512")
     if requested == "agent":
         return "agent"
     prompt = getattr(args, "oneshot", None)
@@ -37,7 +42,7 @@ def select_execution_mode(args, *, environment_flags=()):
         if requested == "auto":
             return "agent"
         raise GatewayClientError("Unsupported direct execution with contextual options")
-    if requested == "auto" and not _LITERAL.fullmatch(prompt):
+    if requested == "auto" and not any(pattern.fullmatch(prompt) for pattern in (_LITERAL, _CLASSIFY, _EXTRACT)):
         return "agent"
     return "direct"
 
@@ -48,8 +53,10 @@ async def execute_direct(client, snapshot, args, query):
 
     path = getattr(args, "usage_file", None)
     try:
+        limit = getattr(args, "direct_max_tokens", None)
+        options = {} if limit is None else {"max_tokens": limit}
         result = await client.rpc("llm.oneshot", session_id=snapshot["session_id"],
-                                  input=query, direct=True, _timeout=60)
+                                  input=query, direct=True, _timeout=60, **options)
     except (GatewayClientError, OSError, TimeoutError):
         _write_usage_file(path, {"completed": False, "failed": True, "cost_status": "unknown", "execution_mode": "direct"},
                           failure="direct_outcome_unknown")

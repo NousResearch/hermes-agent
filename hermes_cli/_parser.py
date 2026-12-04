@@ -22,7 +22,7 @@ PRE_ARGPARSE_INHERITED_FLAGS: list[tuple[str, bool]] = [("--profile", True), ("-
 # snapshot lacks AND derivation regresses.
 _VALUE_FLAGS_FALLBACK: frozenset[str] = frozenset({
     "-z", "--oneshot", "-m", "--model", "--provider", "--reasoning", "-t", "--toolsets",
-    "-r", "--resume", "-s", "--skills", "--usage-file", "--in", "--cpu-profile", "--execution-mode",
+    "-r", "--resume", "-s", "--skills", "--usage-file", "--in", "--cpu-profile", "--execution-mode", "--direct-max-tokens",
 })
 _OPTIONAL_VALUE_FLAGS_FALLBACK: frozenset[str] = frozenset({"-c", "--continue"})
 
@@ -154,7 +154,9 @@ def _add_top_level_flags(parser: argparse.ArgumentParser) -> None:
         "AGENTS.md in the CWD are loaded as normal; approvals are "
         "auto-bypassed. Intended for scripts / pipes."))
     add("--execution-mode", choices=("agent", "auto", "direct", "bounded"), default="agent",
-        help="Top-level one-shot: agent (default), auto (literal replies), direct (one stateless model request), or bounded (two tool iterations).")
+        help="Top-level one-shot: agent (default), auto (closed inline tasks), direct (one stateless model request), or bounded (two tool iterations).")
+    add("--direct-max-tokens", type=int, default=None, metavar="N",
+        help="Explicit direct mode only: output token cap (1–512; default 64).")
     add("--usage-file", metavar="PATH", default=None, help=(
         "One-shot mode only: after the run, write a JSON usage report "
         "(estimated cost, token counts, model, api_calls) to PATH. "

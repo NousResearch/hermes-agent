@@ -35,6 +35,13 @@ def test_direct_rpc_and_cli(tmp_path):
             before = len(peer.requests)
             bad = await rpc(ws, 'llm.oneshot', session_id=sid, direct=True, input='x', task='title')
             assert 'error' in bad and len(peer.requests) == before
+            for limit in (0, 513, 1.5, True):
+                bad = await rpc(ws, 'llm.oneshot', session_id=sid, direct=True, input='x', max_tokens=limit)
+                assert 'error' in bad and len(peer.requests) == before
+            larger = await rpc(ws, 'llm.oneshot', session_id=sid, direct=True, input='LONGER', max_tokens=256)
+            assert larger['result']['direct_receipt']['status'] == 'completed', larger
+            assert peer.requests[-1]['max_tokens'] == 256
+            assert len(peer.requests) == before + 1
 
     with _gateway(tmp_path, named=True) as (home, work, peer, desc):
         asyncio.run(probe(home, work, peer, desc))

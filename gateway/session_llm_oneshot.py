@@ -236,8 +236,12 @@ async def oneshot(connection, ref, params):
     if params.get('direct') is not None and type(params['direct']) is not bool:
         raise AuthorityRefusal('invalid_params')
     if params.get('direct'):
-        if not ref.session_id or set(params) - {'session_id', 'profile', 'input', 'direct'}:
+        if not ref.session_id or set(params) - {'session_id', 'profile', 'input', 'direct', 'max_tokens'}:
             raise AuthorityRefusal('invalid_params')
+        from gateway.session_direct_oneshot import HARD_MAX_OUTPUT, MAX_OUTPUT
+        limit = params.get('max_tokens', MAX_OUTPUT)
+        if type(limit) is not int or not 1 <= limit <= HARD_MAX_OUTPUT:
+            raise AuthorityRefusal('invalid_params', field='max_tokens')
         authorize(connection, ref, params, 'session:submit')
         authority._require_admission_open()
         from gateway.session_policy import policy_for_source
@@ -248,7 +252,7 @@ async def oneshot(connection, ref, params):
             from gateway.session_authorities import owner_scope
             from gateway.session_direct_oneshot import run_direct
             with owner_scope(authority):
-                return run_direct(authority, policy, params.get('input'))
+                return run_direct(authority, policy, params.get('input'), limit)
         return DeferredReply(direct_work)
     if ref.session_id:
         authorize(connection, ref, params, 'session:read')

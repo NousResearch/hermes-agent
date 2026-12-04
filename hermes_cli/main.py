@@ -2623,7 +2623,7 @@ def _chat_runs_at_gateway(args) -> bool:
 
 def _prepare_agent_startup(args) -> None:
     """Discover plugins/MCP/hooks for commands that can run an agent turn."""
-    if getattr(args, "execution_mode", "agent") != "agent":
+    if getattr(args, "execution_mode", "agent") != "agent" or getattr(args, "direct_max_tokens", None) is not None:
         from hermes_cli.execution_gate import select_execution_mode
         from hermes_cli.gateway_client import GatewayClientError
         from hermes_cli.gateway_chat import env_launch_flags

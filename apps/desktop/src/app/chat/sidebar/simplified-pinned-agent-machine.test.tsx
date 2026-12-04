@@ -66,6 +66,6 @@ it('names the machine of each pinned chat once the agents span several machines'
   ])
 })
 
-it('shows the agent’s own name, without a machine, on a single machine', () => {
-  expect(pinnedAgentText([agent('laptop', 'Laptop', 'Coder')], [chat('a', 'laptop')])).toEqual(['Coder'])
+it('keeps the plain profile label on a single machine', () => {
+  expect(pinnedAgentText([agent('laptop', 'Laptop', 'Coder')], [chat('a', 'laptop')])).toEqual(['Hermes'])
 })

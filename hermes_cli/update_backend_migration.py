@@ -33,6 +33,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from time import time as _wall_time
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -312,18 +313,36 @@ def _start(home: Path, token: str, budget: Budget) -> tuple[Optional[dict], str]
                      "starting the move")
 
 
-def _follow(home: Path, budget: Budget) -> Optional[dict]:
+def _now() -> float:
+    """Wall clock, the one the engine stamps a run's ``started_at`` with (``host.now()``)."""
+    return _wall_time()
+
+
+def _follow(home: Path, budget: Budget, since: Optional[float] = None) -> Optional[dict]:
     """``--status --json`` until the run finished (any state but ``running``) or the budget ran out; the last
-    payload read, or None when none could be read."""
+    payload read, or None when none could be read.
+
+    Only a result that started at or after *since* (when this update started the move) is this run's: an older
+    one, such as the refusal an earlier detached attempt left, which the status reports until the new run
+    writes its manifest, counts as no result yet."""
     last = None
     while True:
         data, _why = _run_json(home, _STATUS_ARGS, min(_STATUS_TIMEOUT_SECONDS, budget.left()), "the status")
+        if data is not None and since is not None and _started_at(data) < since:
+            data = {"state": "none"}  # an earlier run's result: this one has not reported yet
         last = data or last
         if data is not None and data.get("state") not in ("running", "none"):
             return data
         if budget.left() <= _POLL_SECONDS:
             return last
         time.sleep(_POLL_SECONDS)
+
+
+def _started_at(status: dict) -> float:
+    try:
+        return float(status.get("started_at") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _not_moved(home: Path, notice: str, reason: str, command: Optional[str], outcome: str = "not_moved") -> None:
@@ -384,6 +403,7 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
     print(f"\n{notice}")
     print(f"→ Moving it to the gateway now (gateway.{OPT_OUT_KEY}: false on the default profile keeps "
           f"`hermes update` from doing this)...")
+    since = _now()
     started, why = _start(home, str(data["expect_token"]), budget)
     if started is None and not why.startswith(_NOT_STARTED):
         return _unknown(home, why)  # the start may have handed off to its background run before it was cut
@@ -391,7 +411,7 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
         reason = str((started or {}).get("message") or why or "the move did not start").rstrip(".")
         print(f"  Not moved: {reason}. Nothing changed; the next `hermes update` tries again.")
         return write_record(home, "deferred", reason)
-    status = _follow(home, budget)
+    status = _follow(home, budget, since)
     state = (status or {}).get("state")
     if status is not None and state == "done":
         return _moved(home, status, launch_link_only(plan))

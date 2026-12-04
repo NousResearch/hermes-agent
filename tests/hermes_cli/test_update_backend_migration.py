@@ -55,7 +55,7 @@ class Engine:
         self.applies.append(token)
         return self.started, ""
 
-    def _follow(self, home, budget):
+    def _follow(self, home, budget, since=None):
         if self.final is None:
             return None
         status: dict = self.final if isinstance(self.final, dict) else {
@@ -382,6 +382,57 @@ def test_the_budget_bounds_every_child_and_the_status_wait(tmp_path, monkeypatch
     budget = mig.Budget(0.2)
     assert mig._follow(tmp_path, budget) == {"state": "running"}
     assert budget.left() <= 0.2 and all(t <= 0.2 for t in timeouts) and len(timeouts) >= 2
+
+
+_REAL_FOLLOW = mig._follow
+
+
+class _EngineStatus:
+    """The engine's own ``--status`` reader over a real home, advanced one stage per poll: a refusal an earlier
+    detached attempt left (no manifest), then this run's manifest while it runs, then its finished manifest."""
+
+    def __init__(self, home: Path, stages):
+        from hermes_cli.gateway_migrate_backends_detach import record_refusal
+        self.home, self.stages, self.polls = home, list(stages), 0
+        self.host = SimpleNamespace(home=home, now=lambda: self.clock, same_process=lambda *_a: True)
+        self.clock = 1000.0  # the earlier attempt, long before this update
+        record_refusal(self.host, mode="apply", reason="1 turn(s) are running on the old backend", exit_code=3,
+                       old_address="0.0.0.0:9119", new_address="0.0.0.0:9119")
+        self.clock = 5000.0  # this update's start
+
+    def run_json(self, home, args, timeout, what):
+        from hermes_cli.backend_migration_marker import MANIFEST_NAME
+        from hermes_cli.gateway_migrate_backends_apply import status_payload
+        assert tuple(args) == mig._STATUS_ARGS
+        stage = self.stages[min(self.polls, len(self.stages) - 1)]
+        self.polls += 1
+        if stage != "refusal":  # the new run's manifest, as its worker writes it (started after this update began)
+            (self.home / MANIFEST_NAME).write_text(json.dumps({
+                "state": stage, "step": "verify", "steps": [], "started_at": 5001.0, "old_backend": {},
+                "gateway": {}, "backups": {}, "dial": {},
+                "finished_at": None if stage == "running" else 5002.0, "old_address": "0.0.0.0:9119",
+                "new_address": "0.0.0.0:9119"}), encoding="utf-8")
+        return status_payload(self.host), ""
+
+
+@pytest.mark.parametrize("stages, says, outcome", [
+    (["refusal", "running", "done"], "✓ Moved: 0.0.0.0:9119 now serves the Webapp", "moved"),
+    (["refusal"], "not known yet", "unknown"),
+])
+def test_an_earlier_attempts_refusal_is_not_this_moves_result(tmp_path, monkeypatch, capsys, stages, says, outcome):
+    """The new background run holds its lock before it plans and clears the earlier refusal only when it writes
+    its manifest: a status read in between still answers with the old refusal. Only a result that started after
+    this update started the move counts; an older one is still pending."""
+    Engine(monkeypatch, tmp_path)
+    status = _EngineStatus(tmp_path, stages)
+    monkeypatch.setattr(mig, "_follow", _REAL_FOLLOW)
+    monkeypatch.setattr(mig, "_run_json", status.run_json)
+    monkeypatch.setattr(mig, "_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(mig, "_now", lambda: status.clock)
+    mig.move_one(tmp_path, NOTICE, mig.Budget(0.5))
+    out = capsys.readouterr().out
+    assert says in out and "did not start" not in out and "Not moved" not in out
+    assert _record(tmp_path)["outcome"] == outcome
 
 
 def test_without_an_update_outcome_only_the_notice_is_printed(tmp_path, monkeypatch, capsys):

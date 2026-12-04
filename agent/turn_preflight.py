@@ -20,7 +20,7 @@ from agent.conversation_compression import (
     compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression,
 )
 from agent.conversation_compression_feasibility import ensure_compression_feasibility_checked
-from agent.turn_context import _review_fork_first_request_pending
+from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
 from agent.turn_context_compaction import (
     _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
     _reanchor, _reset_retry_state_after_compaction,
@@ -151,6 +151,10 @@ def run_preflight_compression(
             task_id=effective_task_id, trigger="pre_api",
         )
         if context_compression_timed_out(agent):
+            if timed_out_request_fits_window(agent, request_pressure_tokens):
+                # The request still fits the window: send it uncompressed. The timeout cooldown
+                # (record_timeout_failure) keeps the next call from re-burning the wait.
+                return _done("fallthrough")
             # Progress-aware timeout: never reached the provider — refund the
             # call/budget and stop; an overflow retry would only re-compress.
             v.api_call_count = _refund_api_call(agent, v.api_call_count)

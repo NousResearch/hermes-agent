@@ -1,5 +1,6 @@
 import type { RefObject } from 'react'
 
+import { speakableReplyText } from '@/lib/spoken-block'
 import type { SpeechStreamSession } from '@/lib/voice-playback'
 
 export interface PendingVoiceResponse {
@@ -26,9 +27,12 @@ export function feedVoiceConversationSpeech(
   const response = pendingResponse()
 
   if (response && response.id === responseId) {
-    if (response.text.length > spokenSourceLength.current) {
-      session.append(response.text.slice(spokenSourceLength.current))
-      spokenSourceLength.current = response.text.length
+    // Only the leading spoken block when the reply has one (it only grows).
+    const speakable = speakableReplyText(response.text)
+
+    if (speakable.length > spokenSourceLength.current) {
+      session.append(speakable.slice(spokenSourceLength.current))
+      spokenSourceLength.current = speakable.length
     }
 
     if (!response.pending) {

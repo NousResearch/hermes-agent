@@ -1,0 +1,26 @@
+name: token-plan-image
+title: "Token Plan Image (Wan 2.7)"
+repo: https://github.com/xxairsky/hermes-token-plan-image
+sha: a47dc81855b25a070a0c18c55f2aca7227b44d80
+subdir: ''
+version: "1.0.0"
+description: "Native Aliyun Bailian Token Plan image generation (wan2.7-image / wan2.7-image-pro / qwen-image-3.0-pro) for the image_generate tool: sync DashScope multimodal-generation API (one request returns the image) with an async task fallback, text-to-image and editing (0-9 input images), 1K/2K output (pro up to 4K text-to-image), billed as subscription Credits. Disclosure — sends the prompt and any reference-image URLs, with the account's Token Plan key, to Alibaba Cloud's official China Token Plan host token-plan.cn-beijing.maas.aliyuncs.com (the same aliyuncs.com host Hermes core's own alibaba-token-plan-cn provider uses), falling back only on network/404-class errors to the Qwen platform host token-plan.maas.qianwenaiapi.com (documented at platform.qianwenai.com); both hosts are Alibaba-operated. Downloads the generated image to the local Hermes cache (the delivery URL expires after 24 h); keys are read through Hermes's secret API; no telemetry, no pay-as-you-go fallback, no automatic model substitution."
+maintainer: xxairsky
+tier: community
+category: tools
+platforms: [linux, macos, windows]
+docs_url: https://github.com/xxairsky/hermes-token-plan-image#readme
+readme: true
+requires_hermes: ">=0.23.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - HERMES_CUSTOM_ALIYUN_TOKEN_PLAN_API_KEY
+  - ALIBABA_TOKEN_PLAN_CN_PERSONAL_API_KEY
+  - ALIBABA_TOKEN_PLAN_CN_API_KEY
+  - QWEN_TOKEN_PLAN_API_KEY
+  - BAILIAN_TOKEN_PLAN_API_KEY
+  - ALIBABA_TOKEN_PLAN_API_KEY
+  - TOKEN_PLAN_API_KEY

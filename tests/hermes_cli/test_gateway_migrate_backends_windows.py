@@ -930,8 +930,7 @@ def test_two_enabled_tasks_that_start_the_backend_are_printed_steps(monkeypatch)
     ("bare.cmd", f"hermes {_ARGS}"),  # a bare name PATH does not resolve to this install
 ])
 def test_a_startup_entry_this_installation_cannot_be_shown_to_own_is_printed_steps(tmp_path, monkeypatch, entry):
-    import shutil
-    monkeypatch.setattr(shutil, "which", lambda name: r"C:\B\hermes.exe")
+    monkeypatch.setattr(gw, "_on_path", lambda name: r"C:\B\hermes.exe")
     (tmp_path / entry[0]).write_text(entry[1])
     monkeypatch.setattr(gw, "startup_dirs", lambda: [tmp_path])
     monkeypatch.setattr(gw, "_schedule_service_pid", lambda: None)

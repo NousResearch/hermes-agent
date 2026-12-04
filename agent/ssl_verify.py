@@ -445,6 +445,12 @@ def build_client_ssl_context(
         raise ValueError("Cannot attach client_cert to an already-constructed SSLContext")
 
     ca_bundle = ssl_verify if isinstance(ssl_verify, str) and not _coerce_insecure(ssl_verify) else None
+    if ca_bundle:
+        ca_path = Path(ca_bundle).expanduser()
+        if not ca_path.is_file():
+            raise FileNotFoundError(f"ssl_verify CA bundle path does not exist: {ca_bundle}")
+        ca_bundle = str(ca_path.resolve())
+
     if client_cert is None:
         return resolve_httpx_verify(
             ca_bundle=ca_bundle,
@@ -454,19 +460,17 @@ def build_client_ssl_context(
 
     install_truststore()
     if _coerce_insecure(ssl_verify):
+        logger.warning(
+            "TLS certificate verification DISABLED (ssl_verify: false) for %s — "
+            "this is intended for local development only and is unsafe on any "
+            "network you do not fully control.",
+            base_url or "a custom client endpoint",
+        )
         ctx = _stdlib_ssl_context_class()(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     elif ca_bundle:
-        path = Path(ca_bundle).expanduser()
-        if path.is_file():
-            ctx = _build_fresh_context(str(path.resolve()), union=False)
-        else:
-            logger.warning(
-                "ssl_verify CA bundle path does not exist: %s — using the OS trust store instead",
-                ca_bundle,
-            )
-            ctx = _build_fresh_context(None)
+        ctx = _build_fresh_context(ca_bundle, union=False)
     else:
         ca_env = os.environ.get("SSL_CERT_FILE", "").strip()
         if ca_env and Path(ca_env).is_file():

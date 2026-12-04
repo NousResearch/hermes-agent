@@ -31,6 +31,10 @@
     )
   );
   --portal-composer-prompt-ink: var(--portal-text-tertiary);
+  /* The composer's high-contrast CTA circle: Talk, Stop and the dictation strip's insert. Ink at .9
+     carrying the card's own colour — black-on-white in light, white-on-navy in dark (HADESK-378). */
+  --portal-composer-cta-fill: var(--portal-raw-ink-90);
+  --portal-composer-cta-ink: var(--portal-composer-fill);
   /* Brand selection: selected destinations, segments, scope chips, choice tiles and the DEFAULT /
      RUNNING chips (856:3444, 1036:7318). */
   --portal-surface-brand-selected: var(--portal-raw-brand-25);

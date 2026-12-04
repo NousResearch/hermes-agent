@@ -58,6 +58,8 @@
      floor, and on touch its control rows, whose 44px targets overlap the padding. */
   --portal-space-compact: 0.75rem;
   --portal-space-tight: 0.5rem;
+  /* The simplified composer's resting row (HADESK-378). */
+  --portal-composer-single-row: 3.125rem;
   --portal-composer-row-touch: 1.75rem;
   /* The browser's safe area (notch, home indicator) once the page is laid out under it
      (viewport-fit=cover, app/redesign/browser-chrome.ts); zero on every other host. The app root is

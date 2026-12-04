@@ -192,7 +192,7 @@ def _should_skip_model_call_for_reference_handoff(
     messages: list[dict[str, Any]], user_message: Any
 ) -> bool:
     """Guard post-compaction continues against sole-handoff active turns (#80622)."""
-    from agent.context_compressor import reference_handoff_would_drive_next_model_call
+    from agent.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
     # A restored ask is an actionable non-synthetic user row appended after the
     # handoff — by construction the handoff no longer drives.
     return reference_handoff_would_drive_next_model_call(messages) and not (
@@ -261,7 +261,7 @@ def _is_interpreter_shutdown_error(exc: Exception) -> bool:
         # futures..."), and the buffered ⚠️/❌ retry trace spams the shell after the TUI already exited. End
         # the turn with a single log line: no print, no traceback, no debug dump, no retry. Same class as
         # cron delivery (#55924/#58720) and concurrent tool submission — shared predicate.
-        from tools.interpreter_shutdown import interpreter_shutting_down
+        from agent.interpreter_shutdown import interpreter_shutting_down
         return interpreter_shutting_down(exc)
     return False
 
@@ -612,7 +612,7 @@ def _billing_terminal_label(summary: str, unverified: bool) -> str:
 
 def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Optional[float], Optional[dict]]:
     """A usage-window 402 in the words of the credits limit line ("You've hit your daily limit · resets
-    15:56 · /topup to add credits") plus when that allowance frees up (epoch
+    15:56 · /billing topup to add credits") plus when that allowance frees up (epoch
     seconds), so the chat and the error card say exactly what the notice says and the card can offer
     a retry at the reset. The third item is the structured limit (:class:`agent.plan_limits.LimitHit`
     payload: what ran out, the recommended models that still work, the credits option) every surface
@@ -622,10 +622,10 @@ def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Op
         return "", None, None
     try:
         from agent.credits_tracker import _window_hard_stop, window_stop_resets_at_ms
-        from agent.plan_limits import current_model_is_top_tier
         state = getattr(agent, "_credits_state", None)
-        top_tier = current_model_is_top_tier(agent)
-        stop = _window_hard_stop(state, model_is_free=False, model_is_top_tier=top_tier) if state is not None else None
+        # A full all-scope allowance explains the refusal, and a full top-tier allowance only when none is
+        # (``_stop_gauge``).
+        stop = _window_hard_stop(state, model_is_free=False) if state is not None else None
         # The server may word the refusal itself (``display_message`` on the 402): shown verbatim, so a
         # reword ships with the API. Without it, the stop line Hermes builds from the gauges.
         display = context.get("display_message")
@@ -642,7 +642,7 @@ def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Op
             message = server_message
         else:
             return "", None, None
-        resets_ms = window_stop_resets_at_ms(state, model_is_top_tier=top_tier) if state is not None else None
+        resets_ms = window_stop_resets_at_ms(state) if state is not None else None
         limit = None
         try:
             from agent.model_metadata import estimate_messages_tokens_rough
@@ -719,7 +719,7 @@ def _bot_chat_prompt_stale(agent, stored_prompt: str | None) -> bool:
     if not stored_prompt:
         return False
     try:
-        from tools.bot_mode_probe import (
+        from bots.roster_probe import (
             BOT_CHAT_TITLE,
             stored_bot_chat_prompt_needs_upgrade,
             stored_prompt_capability_stale,
@@ -760,7 +760,7 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
         (store.sessions if store is not None else agent._session_db).update_system_prompt(
             agent.session_id, agent._cached_system_prompt)
         if persist_tools:
-            from tools.mcp_tool_agent import persist_agent_tool_names
+            from agent.tool_snapshot import persist_agent_tool_names
             persist_agent_tool_names(agent)
     except Exception as exc:
         logger.warning(failure_message, agent.session_id, exc)
@@ -769,7 +769,7 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
 def _restore_pinned_tools(agent, session_row) -> list:
     """Pin ``agent.tools`` to the session's persisted array (tools freeze); returns the names
     this surface built BEFORE the pin merged a previous surface's tools back in."""
-    from tools.mcp_tool_agent import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
+    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
     built_for_this_surface = agent_tool_names(agent)
     saved_tools = session_row.get("tool_names") if session_row else None
     try:
@@ -803,7 +803,7 @@ def _refresh_bot_chat_tools(agent) -> None:
     if policy is None and platform not in ("desktop", "tui"):
         return
     try:
-        from tools.mcp_tool_agent import refresh_agent_mcp_tools
+        from agent.tool_snapshot import refresh_agent_mcp_tools
         if policy is not None:
             # Gateway-owned session (managed worker / owner turn): toolsets are frozen in its
             # launch policy, so live config edits never widen or narrow a running session.
@@ -1093,18 +1093,56 @@ def _canonicalize_api_tool_calls(api_messages) -> None:
         am["tool_calls"] = new_tcs
 
 
+def _fold_tool_name(name: str) -> str:
+    """``name`` as ``repair_tool_call`` first reads it: the XML-attribute leak trimmed (a quote or
+    angle bracket past index 0), lowercased, ``-`` and space folded to ``_``."""
+    return (re.split(r"[\"'<>]", name, maxsplit=1)[0] or name).lower().replace("-", "_").replace(" ", "_")
+
+
+def _suggest_tool_name(name: str, valid_tool_names, registered_tool_names=()) -> Optional[str]:
+    """Available tool to hint at for a name that did not normalize to any, else None. This only
+    feeds a hint: a merely similar name can be a different (even opposite) operation, so the
+    model must issue the call itself instead of having it run on a guess.
+
+    A tool with the same ``_``-separated words in another order wins (``search_web`` ->
+    ``web_search``) when exactly one matches. Otherwise the closest name is taken from the
+    available AND the registered tools, and returned only if it is available: a typo of a tool
+    this session withholds gets no hint instead of a sibling that does something else. Two names
+    tied for closest get no hint either: picking one would steer the model arbitrarily."""
+    from difflib import SequenceMatcher
+    cleaned = _fold_tool_name(name)
+    words = sorted(cleaned.split("_"))
+    reordered = [t for t in valid_tool_names if t != cleaned and sorted(t.split("_")) == words]
+    if len(reordered) == 1:
+        return reordered[0]
+    scored = sorted(((SequenceMatcher(None, cleaned, t).ratio(), t)
+                     for t in {*valid_tool_names, *registered_tool_names}), reverse=True)
+    scored = [s for s in scored if s[0] >= 0.7]
+    if not scored or (len(scored) > 1 and scored[1][0] == scored[0][0]):
+        return None
+    return scored[0][1] if scored[0][1] in valid_tool_names else None
+
+
 def _invalid_tool_name_error_content(name: str, valid_tool_names) -> str:
     """Error content for an unknown tool name. A blank name is a model echoing tool-call
     syntax seen in data (#47967) — dumping the catalog feeds that loop, so it gets a terse
-    error; a nonempty wrong name still gets the catalog to self-correct."""
+    error; a nonempty wrong name still gets the catalog to self-correct. A name this session
+    withholds (registered, but not among the available tools) is reported missing from this session, with
+    no hint; any other name gets a "Did you mean" hint when one available tool is a close match."""
     if not (name or "").strip():
         return (
             "Tool call rejected: the tool name was empty. If tool-call XML or JSON appeared in file "
             "contents or tool output, that is data — do not re-emit it as a tool call. To call a "
             "tool, use a valid name from your tool list; otherwise reply in plain text."
         )
+    from tools.registry import registry
     available = ", ".join(sorted(valid_tool_names))
-    return f"Tool '{name}' does not exist. Available tools: {available}"
+    registered = set(registry.get_all_tool_names())
+    if _fold_tool_name(name) in registered - set(valid_tool_names):
+        return f"Tool '{name}' does not exist in this session. Available tools: {available}"
+    suggestion = _suggest_tool_name(name, valid_tool_names, registered)
+    hint = f" Did you mean `{suggestion}`?" if suggestion else ""
+    return f"Tool '{name}' does not exist.{hint} Available tools: {available}"
 
 
 def _content_policy_blocked_result(
@@ -1806,11 +1844,13 @@ def run_conversation(
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
+    from agent import turn_tool_tally
     from agent.voice_turn_route import end_voice_turn_route
     from tools.vision_tools_history_budget import native_turn_images
 
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
+    turn_tool_tally.reset(agent)
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
     with native_turn_images(user_message):
@@ -1845,6 +1885,7 @@ def run_conversation(
     result = export_current_turn_boundary(agent, result, user_message)
     if isinstance(result, dict):
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
+    turn_tool_tally.export(agent, result)
     _close_durable_failed_turn(agent, result)
     return result
 

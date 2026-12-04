@@ -34,9 +34,9 @@ from ._store import stored_reads
 from ._store.compression import _compression_tip_on, reopen_if_explicitly_closed
 from ._store.core import is_kanban_owned_session, retag_kanban_worker_sessions
 from ._store.gateway import list_gateway_sessions
-from ._store.local import POLICY_PREFIX
+from ._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
 from ._store.local_migration import LEGACY_PREFIX
-from ._store.model_config import session_ids_with_model_config_key, update_conversation_model_config_value
+from ._store.model_config import recent_model_config_key_ids, session_ids_with_model_config_key, update_conversation_model_config_value
 from ._store.portability import (
     cron_run_identity, distinct_session_cwds, get_session_rich_row, list_cron_job_runs, list_skill_scaffolded_sessions,
 )
@@ -223,6 +223,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         origin_json=row.get("origin_json"),
         tool_names=row.get("tool_names"),
         prompt_cache_clock=row.get("prompt_cache_clock"),
+        project_id=row.get("project_id"),
     )
 
 
@@ -523,6 +524,20 @@ class SQLiteSessionRepository:
         with refusals(holder, session_id):
             patch_session_model_config(holder, session_id, dict(patch))
 
+    def patch_model_config_at_tip(self, session_id: SessionId, patch: Mapping[str, Any]) -> SessionId:
+        holder = self._store.holder()
+        tip = session_id
+        if not session_id or not patch:
+            return SessionId(tip)
+        with refusals(holder, session_id):
+            for key, value in patch.items():
+                # One transaction per key, each resolving the tip inside it: a rotation published
+                # between keys cannot split the patch across segments.
+                written = update_conversation_model_config_value(holder, session_id, key, lambda _current, v=value: v)
+                if written is not None:
+                    tip = written
+        return SessionId(tip)
+
     def advance_onboarding_run(self, session_id: SessionId, event: Any, *, now: float) -> OnboardingAdvance:
         holder = self._store.holder()
         outcome: dict[str, Any] = {}
@@ -753,6 +768,11 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         with refusals(holder):
             return _ids(session_ids_with_model_config_key(holder, key))
+
+    def recent_model_config_key_ids(self, key: str, limit: int) -> tuple[SessionId, ...]:
+        holder = self._store.holder()
+        with refusals(holder):
+            return _ids(recent_model_config_key_ids(holder, key, limit))
 
     def prompt_refresh_epoch(self, session_id: SessionId) -> int:
         holder = self._store.holder()
@@ -1042,12 +1062,15 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         ids = json.dumps(list(session_ids))
         with refusals(holder), holder._read_ctx() as conn:
+            target_expr = local_policy_target_expr('m.value')
             rows = conn.execute(
                 "SELECT s.id, s.source, s.title, s.started_at, s.ended_at, s.message_count, s.model, s.hidden, "
                 "s.archived, s.runtime_revision, s.runtime_generation, "
-                "(SELECT t.ended_at FROM state_meta m JOIN sessions t ON t.id = CASE WHEN json_valid(m.value) "
-                "THEN json_extract(m.value, '$.entry.session_id') END WHERE m.key = ? || s.id) AS target_ended_at "
-                "FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))", (POLICY_PREFIX, ids)).fetchall()
+                f"(SELECT t.ended_at FROM state_meta m JOIN sessions t ON t.id = {target_expr} "
+                f"WHERE m.key GLOB {LOCAL_POLICY_GLOB_LITERAL} "
+                "AND m.key >= ? || s.id AND m.key <= ? || s.id) AS target_ended_at "
+                "FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))",
+                (POLICY_PREFIX, POLICY_PREFIX, ids)).fetchall()
             pending = conn.execute(
                 "SELECT target_session_id, admission_id, seq, status FROM session_admissions "
                 "WHERE target_session_id IN (SELECT value FROM json_each(?)) "

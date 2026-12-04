@@ -6,22 +6,32 @@ import { type TodoItem, type TodoStatus, todoTree } from '@/lib/todos'
 
 import { $gateway } from './gateway'
 import { $goalsBySession, type GoalStatus } from './goals'
-import { $liveWorkRoster, noteEventFed, rosterLiveIds, rosterSaysIdle } from './live-work-roster'
+import {
+  $liveWorkRoster,
+  $liveWorkRosterRoutes,
+  hasAmbiguousRosterRoute,
+  noteEventFed,
+  rosterLiveIds,
+  rosterSaysIdle,
+  sessionsWithHydratedProjects
+} from './live-work-roster'
 import { dispatchNativeNotification } from './native-notifications'
 import { notifyError } from './notifications'
-import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone, noteRuntimeAlive } from './runtime-gone'
+import { $portalProjectSessions } from './portal-projects'
+import {
+  isSessionGone,
+  isSessionGoneForBackgroundPolling,
+  markSessionGone,
+  noteRuntimeAlive,
+  resetBackgroundPollingGuard as resetRuntimeGoneGuard
+} from './runtime-gone'
 import { $sessions, lineageAliases } from './session'
-import { ambientRequestFor } from './session-gone-latch'
+import { ambientRequestFor, sessionRebindCount } from './session-gone-latch'
 import { $sessionStates, requestForOwnedSession } from './session-states'
 import { $subagentsBySession, type SubagentProgress } from './subagents'
 import { $todosBySession } from './todos'
 
-export {
-  isSessionGone,
-  isSessionGoneForBackgroundPolling,
-  markSessionGone,
-  resetBackgroundPollingGuard
-} from './runtime-gone'
+export { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
 
 /** Composer status stack feed — merged todos, subagents, background per session. */
 export type StatusItemState = 'done' | 'failed' | 'running'
@@ -71,10 +81,18 @@ const backgroundWrittenAt = new WeakMap<readonly ComposerStatusItem[], number>()
 // reference when unchanged so rows reading this don't re-render per token.
 let backgroundRunningIds: readonly string[] = []
 export const $backgroundRunningSessionIds = computed(
-  [$backgroundStatusBySession, $sessionStates, $sessions, $liveWorkRoster],
-  (bg, states, sessions, roster) => {
+  [
+    $backgroundStatusBySession,
+    $sessionStates,
+    $sessions,
+    $portalProjectSessions,
+    $liveWorkRoster,
+    $liveWorkRosterRoutes
+  ],
+  (bg, states, sessions, projectSessions, roster, routes) => {
     const ids = new Set<string>()
     const eventFedAt = new Map<string, number>()
+    const lineageRows = sessionsWithHydratedProjects(sessions, projectSessions)
 
     for (const [runtimeId, items] of Object.entries(bg)) {
       if (items.length === 0) {
@@ -83,11 +101,16 @@ export const $backgroundRunningSessionIds = computed(
 
       // Same fresh-chat fallback as the working/attention projections: before a
       // conversation is persisted its runtime id is the id surfaces key on.
-      const aliases = lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, sessions)
+      const aliases = lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, lineageRows)
+
+      if (hasAmbiguousRosterRoute(aliases, routes)) {
+        continue
+      }
+
       const writtenAt = backgroundWrittenAt.get(items) ?? -Infinity
       noteEventFed(eventFedAt, aliases, writtenAt)
 
-      if (items.some(i => i.state === 'running') && !rosterSaysIdle(roster, 'background', aliases, writtenAt)) {
+      if (items.some(i => i.state === 'running') && !rosterSaysIdle(roster, 'background', aliases, writtenAt, routes)) {
         for (const alias of aliases) {
           ids.add(alias)
         }
@@ -95,7 +118,7 @@ export const $backgroundRunningSessionIds = computed(
     }
 
     // Rows no current event feed speaks for (off screen, every row after a reload).
-    for (const alias of rosterLiveIds(roster, 'background', eventFedAt, sessions)) {
+    for (const alias of rosterLiveIds(roster, 'background', eventFedAt, lineageRows, routes)) {
       ids.add(alias)
     }
 
@@ -308,7 +331,7 @@ const writeBackground = (sid: string, items: ComposerStatusItem[], snapshotAt: n
   $backgroundStatusBySession.set(next)
 }
 
-// `tui_gateway` process.list entry (tools/process_registry.list_sessions + output_tail).
+// `tui_gateway` process.list entry (terminal_backends/process_registry.list_sessions + output_tail).
 interface GatewayProcessEntry {
   command?: string
   exit_code?: number
@@ -428,6 +451,66 @@ export function reconcileBackgroundProcesses(sid: string, procs: GatewayProcessE
   writeBackground(sid, next, Date.now())
 }
 
+// Per-session `process.list` ordering: each call takes the next issued number,
+// and a response applies only if it is newer than the last one applied (or the
+// floor a rewind reset raised). A slow earlier read (e.g. from mount before a
+// background spawn) never overwrites a newer snapshot, while overlapping reads
+// that each outlive the 5s poll still land, and a newer read that fails doesn't
+// discard an older success.
+const refreshIssuedBySession = new Map<string, number>()
+const refreshAppliedBySession = new Map<string, number>()
+
+// Coalesce `agent.terminal.output` discovery probes per (session, process) so a
+// burst of output chunks from a newly spawned process triggers at most one
+// `process.list` per cooldown window while still surfacing unlisted rows fast.
+const OUTPUT_PROBE_COOLDOWN_MS = 5_000
+const outputProbeAtByKey = new Map<string, number>()
+
+export function resetBackgroundPollingGuard(sid?: string): void {
+  resetRuntimeGoneGuard(sid)
+
+  if (sid) {
+    const prefix = `${sid}\0`
+
+    for (const key of outputProbeAtByKey.keys()) {
+      if (key.startsWith(prefix)) {
+        outputProbeAtByKey.delete(key)
+      }
+    }
+
+    return
+  }
+
+  outputProbeAtByKey.clear()
+}
+
+/** Trigger a coalesced `process.list` when live `agent.terminal.output` arrives
+ *  for a background process not yet listed in `$backgroundStatusBySession`. */
+export function ensureBackgroundProcessListed(sid: string, processId: string): void {
+  if (!sid || !processId || isSessionGone(sid)) {
+    return
+  }
+
+  if (($backgroundStatusBySession.get()[sid] ?? []).some(item => item.id === processId)) {
+    return
+  }
+
+  if (dismissedBySession.get(sid)?.has(processId)) {
+    return
+  }
+
+  const key = `${sid}\0${processId}`
+  const now = Date.now()
+  const last = outputProbeAtByKey.get(key)
+
+  if (last !== undefined && now - last < OUTPUT_PROBE_COOLDOWN_MS) {
+    return
+  }
+
+  outputProbeAtByKey.set(key, now)
+  void refreshBackgroundProcesses(sid)
+}
+
 /** Pull the session's live process snapshot from the gateway. */
 export async function refreshBackgroundProcesses(sid: string): Promise<void> {
   const gateway = $gateway.get()
@@ -435,6 +518,10 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
   if (!sid || !gateway || isSessionGone(sid)) {
     return
   }
+
+  const seq = (refreshIssuedBySession.get(sid) ?? 0) + 1
+  refreshIssuedBySession.set(sid, seq)
+  const rebinds = sessionRebindCount(sid)
 
   try {
     const result = await requestForOwnedSession<{ processes?: GatewayProcessEntry[] }>(
@@ -444,6 +531,11 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
       { session_id: sid }
     )
 
+    if (seq <= (refreshAppliedBySession.get(sid) ?? 0)) {
+      return
+    }
+
+    refreshAppliedBySession.set(sid, seq)
     reconcileBackgroundProcesses(sid, result?.processes ?? [])
     // The binding answered, so it is healthy: refund the stored session's
     // recovery budget (a heal that stuck must not count against the next one).
@@ -451,8 +543,15 @@ export async function refreshBackgroundProcesses(sid: string): Promise<void> {
   } catch (error) {
     // A gone session never comes back under this runtime id: stop polling it,
     // or the 5s timer hammers the gateway with 4001s for the window's lifetime.
+    // Unless the verdict is stale: a newer read already landed (or a rewind
+    // raised the floor), or the session rebound since this read went out. An
+    // accepted verdict raises the floor so an older success can't paint rows
+    // that nothing will poll again.
     if (isSessionGoneForBackgroundPolling(error)) {
-      markSessionGone(sid)
+      if (seq > (refreshAppliedBySession.get(sid) ?? 0) && sessionRebindCount(sid) === rebinds) {
+        refreshAppliedBySession.set(sid, seq)
+        markSessionGone(sid)
+      }
 
       return
     }
@@ -525,6 +624,16 @@ export async function stopBackgroundProcess(sid: string, id: string): Promise<vo
 export function resetSessionBackground(sid: string) {
   if (!sid) {
     return
+  }
+
+  // Every read already in flight belongs to the abandoned timeline.
+  refreshAppliedBySession.set(sid, refreshIssuedBySession.get(sid) ?? 0)
+  const prefix = `${sid}\0`
+
+  for (const key of outputProbeAtByKey.keys()) {
+    if (key.startsWith(prefix)) {
+      outputProbeAtByKey.delete(key)
+    }
   }
 
   cancelAllAutoDismiss(sid)

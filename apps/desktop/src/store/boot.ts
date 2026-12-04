@@ -2,6 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import type { DesktopBootProgress, UpdateHoldWire } from '@/global'
 import { translateNow } from '@/i18n'
+import { bootReadyCopy, bootStepCopy } from '@/lib/boot-copy'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 
 export interface DesktopBootState extends DesktopBootProgress {
@@ -11,7 +12,7 @@ export interface DesktopBootState extends DesktopBootProgress {
 const INITIAL_BOOT_STATE: DesktopBootState = {
   error: null,
   fakeMode: false,
-  message: translateNow('boot.steps.startingHermesDesktop'),
+  message: bootStepCopy('startingHermesDesktop'),
   phase: 'renderer.init',
   progress: 2,
   running: true,
@@ -20,6 +21,47 @@ const INITIAL_BOOT_STATE: DesktopBootState = {
 }
 
 export const $desktopBoot = atom<DesktopBootState>(INITIAL_BOOT_STATE)
+
+// Boot stage timings go to the local desktop.log only, so a slow boot shows
+// whether the client or the server owned the gap (#162846).
+let bootLogAttemptStart = Date.now()
+let bootLogPhaseStart = bootLogAttemptStart
+let bootLogSessionsLogged = false
+
+function logBootTiming(label: string) {
+  const now = Date.now()
+
+  // Diagnostics only: a failing log bridge must never change boot.
+  try {
+    window.hermesDesktop?.logLine?.(`[boot] ${label} +${now - bootLogPhaseStart}ms (${now - bootLogAttemptStart}ms)`)
+  } catch {
+    // ignore
+  }
+
+  bootLogPhaseStart = now
+}
+
+$desktopBoot.listen((next, previous) => {
+  if (next.phase === previous.phase) {
+    return
+  }
+
+  // A retry, or a boot that starts again after ready, is a new attempt.
+  if (next.phase === 'renderer.boot.retry' || previous.phase === 'renderer.ready') {
+    bootLogAttemptStart = Date.now()
+    bootLogSessionsLogged = false
+  }
+
+  logBootTiming(next.phase)
+})
+
+/** Log once per boot attempt when the first session list load settles. */
+export function markDesktopBootSessionsLoaded() {
+  if (!bootLogSessionsLogged) {
+    bootLogSessionsLogged = true
+    logBootTiming('sessions.first-load')
+  }
+}
 
 /** A Webapp tab whose sign-in ended: the sign-in view covers it until it signs in again. */
 export const $webappSignedOut = computed($desktopBoot, boot => Boolean(boot.error?.includes(WEBAPP_LAUNCH_REQUIRED)))
@@ -96,7 +138,7 @@ export function resumeDesktopBootForRetry(message: string) {
   })
 }
 
-export function completeDesktopBoot(message = translateNow('boot.ready')) {
+export function completeDesktopBoot(message = bootReadyCopy()) {
   const current = $desktopBoot.get()
   $desktopBoot.set({
     ...current,
@@ -122,4 +164,26 @@ export function failDesktopBoot(message: string) {
     timestamp: Date.now(),
     visible: true
   })
+}
+
+let bootRetryHandler: (() => void) | null = null
+
+export function registerBootRetry(handler: () => void): () => void {
+  bootRetryHandler = handler
+
+  return () => {
+    if (bootRetryHandler === handler) {
+      bootRetryHandler = null
+    }
+  }
+}
+
+export function triggerInPlaceBootRetry(): boolean {
+  if (!bootRetryHandler) {
+    return false
+  }
+
+  bootRetryHandler()
+
+  return true
 }

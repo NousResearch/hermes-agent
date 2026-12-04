@@ -1,4 +1,5 @@
 import type { ProfilesCreateResult } from '@hermes/plugin-sdk'
+import * as sdk from '@hermes/plugin-sdk'
 import {
   Badge,
   Button,
@@ -40,10 +41,11 @@ import {
  */
 import { useEffect, useRef, useState } from 'react'
 
-import { avatarColor, blobatarSvg, botAppearance, BotFace } from './avatar'
+import { avatarColor, blobatarSvg, botAppearance, BotBadge } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
-import { AvatarPicker } from './avatar-picker'
+import { AvatarEditorPreview, AvatarPicker } from './avatar-picker'
 import { $selectedBot } from './bot-state'
+import { $botsPaneHosted } from './bots-pane-host'
 import { createCanonicalChat } from './canonical-chat'
 import { canonicalMemberName } from './canonical-group-activity'
 import {
@@ -61,7 +63,16 @@ import { refreshGatewayGroupRooms, registerCanonicalGroup } from './canonical-gr
 import type { CanonicalGroupOrigin } from './canonical-group-registry'
 import { canonicalGroupCreateError, canonicalGroupCreateNotice, createCanonicalGroup } from './canonical-groups'
 import type { GroupCreationIntent } from './canonical-groups'
-import { $botMeta, $lastRoster, botHandle, botRosterKey, filterBots, ROSTER_KEY, saveBotMeta } from './data'
+import {
+  $botMeta,
+  $lastRoster,
+  botHandle,
+  botRosterKey,
+  filterBots,
+  mirrorOrbAppearanceToPortal,
+  ROSTER_KEY,
+  saveBotMeta
+} from './data'
 import { labeled, ResizableFrame } from './dialog-parts'
 import { GROUP_CHAT_MAX_MEMBERS, uniqueGroupChatName } from './group-chat'
 import { memberMachineOffline, setGroupMembership } from './group-chat-view-members'
@@ -73,19 +84,14 @@ import {
 } from './group-membership'
 import { useBots } from './i18n'
 import { botProfileIdentity, displayName } from './labels'
-import { McpSetupButton } from './mcp-setup'
 import { ModelPicker } from './model-picker'
-import type {
-  CapabilityEntry,
-  McpCatalogResponse,
-  ProfileConfigurePayload,
-  ProfileDescribeResponse
-} from './profile-config'
+import type { CapabilityEntry, ProfileConfigurePayload, ProfileDescribeResponse } from './profile-config'
 import { CapabilitiesView, capabilitiesViewRoutesConnections, CheckList } from './profile-config'
 import { deleteBot } from './profile-ops'
 import { botRosterMeta } from './routing'
 import { composeSoul } from './soul'
 import type { BotMeta, ConnectionRow, RosterRow } from './types'
+
 
 /** Share one in-flight async operation across concurrent callers. Failures
  * clear the slot so a later attempt can retry. */
@@ -246,8 +252,8 @@ function slugTaken(roster: RosterRow[], slug: string, target: string, draft: nul
   )
 }
 
-/** Draft-profile ledger for the New Agent dialog. Opening Capabilities (or MCP
- *  setup) materializes a DRAFT profile so the live config surfaces have a
+/** Draft-profile ledger for the New Agent dialog. Opening Capabilities
+ *  materializes a DRAFT profile so the live config surfaces have a
  *  backend; discarding deletes it on the machine it was CREATED on
  *  (`draftTargetRef`, recorded with it): the "Create on" picker may point
  *  elsewhere by then, and a same-named bot there is not the draft. Each discard,
@@ -310,17 +316,157 @@ function useDraftProfile(
   return { discardDraft, draftGenRef, draftTargetRef, draftReceiptRef }
 }
 
+type CreatedAgentRequest = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+
+interface CreatedAgentAppearance {
+  activeConnectionId: string
+  color: null | string
+  createTarget: string
+  image: null | string
+  portal: boolean
+  remoteTarget: boolean
+  requestForTarget: CreatedAgentRequest
+  shape: string
+  slug: string
+  title: string
+}
+
+/** Persist a newly created bot's look: the remote profile's ui_meta + asset,
+ *  or the local Bot Mode record (which mirrors to Redesign itself). */
+function resolveCreatedShape(portal: boolean, image: null | string, shape: string, slug: string): string {
+  if (!portal || image || (shape !== 'blobatar' && shape !== 'circle')) {
+    return shape
+  }
+
+  const defaultIndex = typeof sdk !== 'undefined' && 'defaultAvatarIndexFor' in sdk ? sdk.defaultAvatarIndexFor : undefined
+  const formatOrb = typeof sdk !== 'undefined' && 'formatOrbShape' in sdk ? sdk.formatOrbShape : undefined
+
+  return formatOrb && defaultIndex ? formatOrb(defaultIndex(slug), false) : shape
+}
+
+function saveCreatedAgentAppearance({
+  activeConnectionId,
+  color,
+  createTarget,
+  image,
+  portal,
+  remoteTarget,
+  requestForTarget,
+  shape,
+  slug,
+  title
+}: CreatedAgentAppearance): void {
+  // Redesign's artwork sheet: materialize the deterministic Figma orb when unpicked.
+  const savedShape = resolveCreatedShape(portal, image, shape, slug)
+
+  if (!remoteTarget) {
+    saveBotMeta(
+      activeConnectionId && activeConnectionId !== 'local' ? { connectionId: activeConnectionId, name: slug } : slug,
+      {
+        shape: savedShape,
+        color: color ?? undefined,
+        image,
+        imageKind: image ? 'photo' : 'shape',
+        title,
+        created: Date.now()
+      }
+    )
+
+    return
+  }
+
+  // The bot lives on ANOTHER machine — local bot-meta is scoped to the active
+  // gateway, so write appearance/title into the remote profile's ui_meta (and
+  // asset store) directly. Best-effort: the profile exists either way.
+  const { image: avatarImage, ...look } = {
+    shape: savedShape,
+    color,
+    image,
+    imageKind: image ? 'photo' : 'shape',
+    title,
+    created: Date.now()
+  }
+
+  mirrorOrbAppearanceToPortal(
+    slug,
+    { color: color ?? undefined, image, shape: savedShape },
+    createTarget || activeConnectionId || undefined
+  )
+
+  try {
+    void requestForTarget('profiles.configure', {
+      name: slug,
+      ui_meta: {
+        'hermes-bots': look
+      }
+    }).catch(() => undefined)
+
+    if (avatarImage) {
+      void requestForTarget('profiles.set_asset', {
+        name: slug,
+        asset: 'avatar',
+        data: avatarImage
+      }).catch(() => undefined)
+    }
+  } catch {
+    /* older remote gateway */
+  }
+}
+
+function useCreateDialogTarget(open: boolean) {
+  const [targetConnection, setTargetConnection] = useState('')
+  const [connections, setConnections] = useState<ConnectionRow[] | null>(null)
+
+  useEffect(() => {
+    if (
+      !open ||
+      connections !== null ||
+      typeof host.connections !== 'function' ||
+      typeof host.requestProfile !== 'function'
+    ) {
+      return
+    }
+
+    host
+      .connections()
+      .then((value: ConnectionRow[] | { connections?: ConnectionRow[] }) =>
+        setConnections(Array.isArray(value) ? value : Array.isArray(value?.connections) ? value.connections : [])
+      )
+      .catch(() => setConnections([]))
+  }, [open, connections])
+
+  const activeConnectionId = String(host.state?.connectionId?.get?.() || '').trim()
+  const remoteTarget = Boolean(targetConnection) && targetConnection !== (activeConnectionId || 'local')
+  const targetLabel = remoteTarget
+    ? (connections || []).find(c => c.id === targetConnection)?.label || targetConnection
+    : ''
+  const createTarget = remoteTarget ? targetConnection : ''
+  const requestForTarget = <T,>(method: string, params: Record<string, unknown> = {}): Promise<T> =>
+    requestOnTarget<T>(createTarget, method, params)
+
+  return {
+    activeConnectionId,
+    connections,
+    createTarget,
+    remoteTarget,
+    requestForTarget,
+    setTargetConnection,
+    targetConnection,
+    targetLabel
+  }
+}
+
 export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: CreateAgentDialogProps) {
   const { t } = useI18n()
   const b = useBots()
+  const portal = (typeof sdk !== 'undefined' && 'usePortalShell' in sdk ? sdk.usePortalShell : undefined)?.() ?? false
   const [name, setName] = useState('')
   // Create mode: the profile is created LAZILY. Capability toggles are staged in
   // component state; the profile is materialized either on Create (submit) or on
-  // the first MCP credential setup (ensureAgentCreated), whichever comes first —
-  // so OAuth / API-key setup works DURING creation, not only after in Edit.
+  // opening the live Capabilities tab (ensureAgentCreated), whichever comes first.
   const createdRef = useRef<null | string>(null)
   // In-flight profiles.create shared across concurrent triggers (Create
-  // button + MCP setup buttons). Distinct from createdRef on purpose:
+  // button + Capabilities tab). Distinct from createdRef on purpose:
   // createdRef must stay a slug string for its sibling consumers.
   const flightRef = useRef<Promise<null | string> | null>(null)
   const { discardDraft, draftGenRef, draftTargetRef, draftReceiptRef } = useDraftProfile(createdRef, flightRef)
@@ -339,50 +485,16 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   const [noSkills, setNoSkills] = useState(false)
   const [shareAuth, setShareAuth] = useState(true)
   const [advTab, setAdvTab] = useState('general')
-  // Where the profile is created: '' = the active gateway (unchanged default),
-  // else a registry connection id — the profiles.create lands on THAT
-  // machine's backend via host.requestProfile, no gateway switch. Only
-  // rendered when the desktop has a multi-connection registry.
-  const [targetConnection, setTargetConnection] = useState('')
-  const [connections, setConnections] = useState<ConnectionRow[] | null>(null)
-  useEffect(() => {
-    if (
-      !open ||
-      connections !== null ||
-      typeof host.connections !== 'function' ||
-      typeof host.requestProfile !== 'function'
-    ) {
-      return
-    }
-
-    host
-      .connections()
-      // host.connections() returns the registry ROWS on current SDKs, but the
-      // envelope object ({version, primary, connections: [...]}) on desktops
-      // that predate the SDK-side unwrap — accept both shapes.
-      .then((value: ConnectionRow[] | { connections?: ConnectionRow[] }) =>
-        setConnections(Array.isArray(value) ? value : Array.isArray(value?.connections) ? value.connections : [])
-      )
-      .catch(() => setConnections([]))
-  }, [open, connections])
-  const activeConnectionId = String(host.state?.connectionId?.get?.() || '').trim()
-  // Remote target = an explicitly picked registry connection that is not the
-  // one this window is already on.
-  const remoteTarget = Boolean(targetConnection) && targetConnection !== (activeConnectionId || 'local')
-
-  const targetLabel = remoteTarget
-    ? (connections || []).find(c => c.id === targetConnection)?.label || targetConnection
-    : ''
-
-  /** Where the profile is created right now: the picked connection id for a
-   *  remote target, '' for the active gateway. */
-  const createTarget = remoteTarget ? targetConnection : ''
-
-  /** Gateway RPC on the create target: the picked connection's default
-   *  backend for remote targets, the active gateway otherwise. */
-  const requestForTarget = <T,>(method: string, params: Record<string, unknown> = {}): Promise<T> =>
-    requestOnTarget<T>(createTarget, method, params)
-
+  const {
+    activeConnectionId,
+    connections,
+    createTarget,
+    remoteTarget,
+    requestForTarget,
+    setTargetConnection,
+    targetConnection,
+    targetLabel
+  } = useCreateDialogTarget(open)
   // Set once ensureAgentCreated() materializes the profile for the live
   // Capabilities tab (CapabilitiesView needs a real backend to point at). State —
   // not just createdRef — because the render must flip when it lands.
@@ -403,7 +515,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   const descriptionText = [botTitle, description].filter(Boolean).join(' — ')
   const valid = slug.length > 0 && PROFILE_ID_ARG_RE.test(slug)
 
-  // Once the draft profile is materialized (Capabilities tab / MCP setup) it
+  // Once the draft profile is materialized (Capabilities tab) it
   // shows up in the roster — its OWN slug must not read as "taken".
   // A remote-target create is gated by the TARGET machine's roster: a local
   // name clash is fine there, and the remote's own duplicate check rejects
@@ -462,34 +574,15 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
       return
     }
 
-    Promise.all([
-      requestForTarget<ProfileDescribeResponse>('profiles.describe', {
-        name: capSource
-      }),
-      requestForTarget<McpCatalogResponse>('mcp.catalog', {}).catch(() => null)
-    ])
-      .then(([res, cat]) => {
-        // Full MCP menu = the profile's configured servers + the bundled
-        // catalog (installable). Configured entries win on name clash.
-        const configured = res.mcp_servers || []
-        const have = new Set(configured.map(m => m.name))
-        const catalog = ((cat && cat.servers) || []).filter(s => !have.has(s.name))
+    requestForTarget<ProfileDescribeResponse>('profiles.describe', {
+      name: capSource
+    })
+      .then(res => {
         setCaps({
           source: capSource,
           skills: res.skills || [],
           toolsets: res.toolsets || [],
-          mcp: [
-            ...configured,
-            ...catalog.map(s => ({
-              name: s.name,
-              enabled: false,
-              fromCatalog: true,
-              installed: s.installed,
-              auth: s.auth,
-              requires: s.requires || [],
-              description: s.description || ''
-            }))
-          ]
+          mcp: res.mcp_servers || []
         })
       })
       .catch(() => setCapsFailed(true))
@@ -518,9 +611,8 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   }
 
   // Materialize the profile exactly once. createdRef stores the finished slug
-  // (its consumers — the taken check, draft discard on cancel, the MCP setup
-  // button's profile param — all read a string); flightRef shares the
-  // in-flight creation promise so simultaneous MCP setup / Create clicks fire
+  // (the taken check and draft discard on cancel read a string); flightRef
+  // shares the in-flight creation promise so simultaneous Capabilities / Create clicks fire
   // ONE profiles.create. A failed flight clears its slot so a retry can run.
   const ensureAgentCreated = (): Promise<null | string> => {
     // Renamed since the draft materialized? The old draft is orphaned —
@@ -604,10 +696,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         const capPayload = capabilityPayload(caps, dirtyCaps)
 
         if (Object.keys(capPayload).length) {
-          await requestForTarget('profiles.configure', {
-            name: slug,
-            ...capPayload
-          })
+          await requestForTarget('profiles.configure', { name: slug, ...capPayload })
         }
       } catch {
         /* capability application is best-effort */
@@ -619,52 +708,20 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         return null
       }
 
-      if (remoteTarget) {
-        // The bot lives on ANOTHER machine — local bot-meta is scoped to the
-        // active gateway, so write appearance/title into the remote
-        // profile's ui_meta (and asset store) directly. Best-effort: the
-        // profile exists either way.
-        const { image: avatarImage, ...look } = {
-          shape,
-          color,
-          image,
-          imageKind: image ? 'photo' : 'shape',
-          title: botTitle,
-          created: Date.now()
-        }
-
-        try {
-          void requestForTarget('profiles.configure', {
-            name: slug,
-            ui_meta: {
-              'hermes-bots': look
-            }
-          }).catch(() => undefined)
-
-          if (avatarImage) {
-            void requestForTarget('profiles.set_asset', {
-              name: slug,
-              asset: 'avatar',
-              data: avatarImage
-            }).catch(() => undefined)
-          }
-        } catch {
-          /* older remote gateway */
-        }
-      } else {
-        saveBotMeta(slug, {
-          shape,
-          color: color ?? undefined,
-          image,
-          imageKind: image ? 'photo' : 'shape',
-          title: botTitle,
-          created: Date.now()
-        })
-      }
-
-      queryClient.invalidateQueries({
-        queryKey: ROSTER_KEY
+      saveCreatedAgentAppearance({
+        activeConnectionId,
+        color,
+        createTarget,
+        image,
+        portal,
+        remoteTarget,
+        requestForTarget,
+        shape,
+        slug,
+        title: botTitle
       })
+
+      queryClient.invalidateQueries({ queryKey: ROSTER_KEY })
 
       return slug
     })
@@ -816,13 +873,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         </DialogHeader>
         <div className="grid gap-3.5">
           <div className="flex justify-center py-1">
-            <BotFace
-              color={avatarColor(color, slug || 'agent')}
-              image={image}
-              name={slug || 'agent'}
-              shape={shape}
-              size={56}
-            />
+            <AvatarEditorPreview color={color} image={image} name={slug || 'agent'} shape={shape} size={56} />
           </div>
           <AvatarPicker
             color={color}
@@ -842,7 +893,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             <Input autoFocus onChange={event => setName(event.target.value)} placeholder="inbox-triage" value={name} />
           )}
           {taken ? (
-            <div className="text-xs text-(--ui-accent)">
+            <div className="text-sm text-(--ui-accent)">
               {remoteTarget ? b.editor.nameTakenOn(slug, targetLabel) : b.editor.nameTaken(slug)}
             </div>
           ) : null}
@@ -884,7 +935,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
               )
             : null}
           {remoteTarget ? (
-            <div className="text-[0.7rem] leading-5 text-(--ui-text-tertiary)">{b.editor.remoteHint(targetLabel)}</div>
+            <div className="text-sm leading-5 text-(--ui-text-tertiary)">{b.editor.remoteHint(targetLabel)}</div>
           ) : null}
           {labeled(
             b.editor.title,
@@ -900,7 +951,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             />
           )}
           <Button
-            className="flex items-center gap-1 text-xs font-medium text-(--ui-text-tertiary) hover:text-(--ui-text-secondary)"
+            className="flex items-center gap-1.5 text-sm font-medium text-(--ui-text-secondary) hover:text-foreground"
             onClick={() => {
               setAdvanced(v => {
                 if (!v) {
@@ -1086,92 +1137,40 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
                     }}
                   >
                     <div className="grid gap-1">
-                      {caps.mcp.map(m => {
-                        const needsSetup =
-                          m.fromCatalog &&
-                          !m.installed &&
-                          ((m.requires || []).length > 0 || (m.auth || '').toLowerCase() === 'oauth')
-
-                        return (
-                          <label className="flex items-start gap-2 text-xs text-(--ui-text-secondary)" key={m.name}>
-                            <Checkbox
-                              checked={!!m.enabled}
-                              disabled={needsSetup}
-                              onCheckedChange={value => toggleCap('mcp', m.name, Boolean(value))}
-                            />
-                            <span className="min-w-0">
-                              <span>{m.name}</span>
-                              {m.fromCatalog && !needsSetup ? (
-                                <span className="ml-1.5 text-[0.65rem] text-(--ui-text-quaternary)">
-                                  {m.installed ? b.editor.catalogInstalled : b.editor.catalog}
-                                </span>
-                              ) : null}
-                              {needsSetup ? (
-                                <McpSetupButton
-                                  ensureProfile={ensureAgentCreated}
-                                  entry={m}
-                                  onDone={() => {
-                                    // Setup done: mark installed so the row's
-                                    // checkbox un-disables, and enable it.
-                                    setCaps(prev =>
-                                      prev
-                                        ? {
-                                            ...prev,
-                                            mcp: prev.mcp.map(x =>
-                                              x.name === m.name
-                                                ? {
-                                                    ...x,
-                                                    installed: true,
-                                                    enabled: true
-                                                  }
-                                                : x
-                                            )
-                                          }
-                                        : prev
-                                    )
-                                    setDirtyCaps(prev => ({
-                                      ...prev,
-                                      mcp: true
-                                    }))
-                                  }}
-                                  profile={createdRef.current}
-                                />
-                              ) : null}
-                              {m.description ? (
-                                <div className="truncate text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
-                                  {m.description}
-                                </div>
-                              ) : null}
-                            </span>
-                          </label>
-                        )
-                      })}
+                      {caps.mcp.map(m => (
+                        <label className="flex items-start gap-2 text-xs text-(--ui-text-secondary)" key={m.name}>
+                          <Checkbox
+                            checked={!!m.enabled}
+                            onCheckedChange={value => toggleCap('mcp', m.name, Boolean(value))}
+                          />
+                          <span className="min-w-0">
+                            <span>{m.name}</span>
+                            {m.description ? (
+                              <div className="truncate text-[0.65rem] leading-4 text-(--ui-text-quaternary)">
+                                {m.description}
+                              </div>
+                            ) : null}
+                          </span>
+                        </label>
+                      ))}
                     </div>
                   </div>
-                  <div className="text-[0.65rem] leading-4 text-(--ui-text-quaternary)">{b.editor.mcpHint}</div>
+                  <div className="text-sm leading-5 text-(--ui-text-tertiary)">{b.editor.mcpHint}</div>
                 </div>
               )}
             </div>
           ) : null}
           {error ? (
-            <div className="rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-xs text-(--ui-accent)">
+            <div className="rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-sm text-(--ui-accent)">
               {error}
             </div>
           ) : null}
         </div>
-        <DialogFooter>
-          <Button
-            disabled={busy}
-            onClick={() => {
-              discardDraft()
-              reset()
-              onClose()
-            }}
-            variant="ghost"
-          >
+        <DialogFooter className="pt-2">
+          <Button className="text-sm" disabled={busy} onClick={() => { discardDraft(); reset(); onClose() }} variant="ghost">
             {t.common.cancel}
           </Button>
-          <Button disabled={busy || !valid || taken} onClick={submit}>
+          <Button className="text-sm" disabled={busy || !valid || taken} onClick={submit}>
             {busy ? b.editor.creating : b.editor.createBot}
           </Button>
         </DialogFooter>
@@ -1362,6 +1361,115 @@ function groupPlanProblem(reason: string | undefined, where: string, local: bool
   return words[reason ?? ''] ?? peerSetupText(reason ?? '', place, b.canonical)
 }
 
+/** The roster rows the picker does not offer (never an outage placeholder), matching `query`. */
+function unseatedGroupBots(roster: RosterRow[], selectable: RosterRow[], allMeta: Record<string, BotMeta>, query: string) {
+  return filterBots(roster.filter(bot => !bot?.ghost && !selectable.includes(bot)), allMeta, query)
+}
+
+/** Bots the group chat cannot seat, each named with the capability reason that keeps it out (not
+ *  seated by this connection's gateway, or a computer that isn't connected). */
+function GroupPickerUnseated({
+  allMeta,
+  bots,
+  connectionId,
+  lead
+}: {
+  allMeta: Record<string, BotMeta>
+  bots: RosterRow[]
+  connectionId: null | string
+  lead: string
+}) {
+  const b = useBots()
+
+  return (
+    <div className="grid gap-1 px-1.5 py-3 text-xs text-(--ui-text-tertiary)" data-testid="group-picker-unseated">
+      <p>{lead}</p>
+      <ul className="grid gap-0.5">
+        {bots.map(bot => (
+          <li key={botRosterKey(bot)}>
+            <span className="text-(--ui-text-secondary)">{displayName(bot, botRosterMeta(bot, allMeta))}</span>
+            {' — '}
+            {botOnConnection(bot, connectionId) ? b.group.unseatableHere : b.crossGateway.peerRouteMissing}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** The picker with nothing to offer: no bots at all, no match for the search, or bots the group
+ *  chat cannot seat. Only the redesign names the unseatable bots (a search's matches included, so a
+ *  search for an agent the sidebar lists never reads as "no match"); classic keeps its one line. */
+function GroupPickerEmpty({
+  allMeta,
+  connectionId,
+  portal,
+  query,
+  roster,
+  selectable
+}: {
+  allMeta: Record<string, BotMeta>
+  connectionId: null | string
+  portal: boolean
+  query: string
+  roster: RosterRow[]
+  selectable: RosterRow[]
+}) {
+  const b = useBots()
+  const unseated = unseatedGroupBots(roster, selectable, allMeta, portal ? query : '')
+
+  if (!portal || !unseated.length) {
+    return (
+      <div className="px-1.5 py-3 text-center text-xs text-(--ui-text-tertiary)">
+        {query ? b.group.noBotsMatch(query) : b.group.createBotFirst}
+      </div>
+    )
+  }
+
+  return <GroupPickerUnseated allMeta={allMeta} bots={unseated} connectionId={connectionId} lead={b.group.noSeatableBots} />
+}
+
+/** The picked bots as removable chips. The redesign keeps the row in place, empty included, so
+ *  the first pick never grows the dialog and moves it under the pointer. */
+function GroupPickedRow({
+  allMeta,
+  onRemove,
+  portal,
+  selected
+}: {
+  allMeta: Record<string, BotMeta>
+  onRemove: (bot: RosterRow) => void
+  portal: boolean
+  selected: RosterRow[]
+}) {
+  const b = useBots()
+
+  if (!selected.length && !portal) {
+    return null
+  }
+
+  return (
+    <div className={cn('flex flex-wrap gap-1', portal && 'min-h-5 items-center')} data-slot="group-picked">
+      {!selected.length && <span className="text-[0.6875rem] text-(--ui-text-quaternary)">{b.group.nonePicked}</span>}
+      {selected.map(bot => (
+        <Badge
+          asChild
+          className="rounded-full bg-(--chrome-action-hover) pl-2 pr-1.5 text-[0.6875rem] text-(--ui-text-secondary) transition-colors hover:text-foreground"
+          key={botRosterKey(bot)}
+          variant="muted"
+        >
+          <Tip label={b.group.removeFromSelection}>
+            <RowButton onClick={() => onRemove(bot)}>
+              {displayName(bot, botRosterMeta(bot, allMeta))}
+              <Codicon className="text-[0.6rem]" name="close" />
+            </RowButton>
+          </Tip>
+        </Badge>
+      ))}
+    </div>
+  )
+}
+
 /** Discord-style group chat creation: pick 2+ routable bots via checkboxes
  *  (with search), name the group, create. Every group chat is created on and run
  *  by this connection's gateway, which keeps it running with Desktop closed; bots
@@ -1373,6 +1481,8 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
   const [peerCheck, setPeerCheck] = useState(0)
   const { capability, connectionId, mode, observedRoute, seatable, source } = useGroupCapability(open, peerCheck)
+  // The redesign (Bots live on its Agents page, no pane) names the agents the picker leaves out.
+  const portal = !useValue($botsPaneHosted)
 
   const intent = useRef<GroupCreationIntent>({})
   const [query, setQuery] = useState('')
@@ -1414,6 +1524,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
 
   const spansConnections = selectableRoster.some(bot => !botOnConnection(bot, connectionId))
   const visible: RosterRow[] = filterBots(selectableRoster, allMeta, query)
+  const unseated = unseatedGroupBots(roster, selectableRoster, allMeta, query)
   const atCap = selected.length >= GROUP_CHAT_MAX_MEMBERS
 
   const placeholder = selected.length
@@ -1522,27 +1633,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
           placeholder={b.group.searchToAddPlaceholder}
           value={query}
         />
-        {selected.length ? (
-          <div className="flex flex-wrap gap-1">
-            {selected.map(bot => (
-              <Badge
-                asChild
-                className="rounded-full bg-(--chrome-action-hover) pl-2 pr-1.5 text-[0.6875rem] text-(--ui-text-secondary) transition-colors hover:text-foreground"
-                key={botRosterKey(bot)}
-                variant="muted"
-              >
-                <Tip label={b.group.removeFromSelection}>
-                  <RowButton
-                    onClick={() => select(bot, false)}
-                  >
-                    {displayName(bot, botRosterMeta(bot, allMeta))}
-                    <Codicon className="text-[0.6rem]" name="close" />
-                  </RowButton>
-                </Tip>
-              </Badge>
-            ))}
-          </div>
-        ) : null}
+        <GroupPickedRow allMeta={allMeta} onRemove={bot => select(bot, false)} portal={portal} selected={selected} />
         <div className="max-h-64 min-h-0 overflow-y-auto overscroll-contain">
           <div className="grid gap-0.5 pr-2">
             {visible.length ? (
@@ -1561,7 +1652,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
                     )}
                     key={botRosterKey(bot)}
                   >
-                    <BotFace
+                    <BotBadge
                       color={avatarColor(color, bot.name)}
                       image={image && !isBackfilledFacePng(image) ? image : null}
                       name={bot.name}
@@ -1590,9 +1681,18 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
                 )
               })
             ) : (
-              <div className="px-1.5 py-3 text-center text-xs text-(--ui-text-tertiary)">
-                {query.trim() ? b.group.noBotsMatch(query.trim()) : b.group.createBotFirst}
-              </div>
+              <GroupPickerEmpty
+                allMeta={allMeta}
+                connectionId={connectionId}
+                portal={portal}
+                query={query.trim()}
+                roster={roster}
+                selectable={selectableRoster}
+              />
+            )}
+            {/* The redesign names the agents it leaves out, so "Pick 2" never hides why only one is offered. */}
+            {portal && visible.length > 0 && unseated.length > 0 && (
+              <GroupPickerUnseated allMeta={allMeta} bots={unseated} connectionId={connectionId} lead={b.group.cannotJoinHere} />
             )}
           </div>
         </div>

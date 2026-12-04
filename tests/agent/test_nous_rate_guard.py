@@ -266,7 +266,7 @@ class TestWelcomeRouteCopy:
         from agent import nous_rate_guard
         from agent.turn_api_call import nous_rate_limit_guard
 
-        monkeypatch.setattr(nous_rate_guard, "nous_rate_limit_remaining", lambda **kw: 600)
+        monkeypatch.setattr(nous_rate_guard, "active_nous_cooldown", lambda **kw: nous_rate_guard.NousCooldown(time.time() + 600))
         buffered = []
         statuses = []
         agent = SimpleNamespace(

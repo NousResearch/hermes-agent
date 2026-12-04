@@ -188,7 +188,7 @@ def _pet_changed_payload() -> dict:
     return {"enabled": False}
 
 
-# path -> (database/WAL mtime, signature, whether that is a fallback rather than a read answer). The
+# path -> ((file identity, database/WAL mtime), signature, whether that is a fallback). The
 # mtime guard keeps the normal 0.5 s watch pass stat-only; the store is read only after another process
 # actually commits (and for ``utils.RACY_MTIME_WINDOW_NS`` after it, see _settled_mtime).
 _sessions_db_sig_cache: dict[str, tuple[object, tuple | None, bool]] = {}
@@ -197,26 +197,40 @@ _sessions_db_sig_cache: dict[str, tuple[object, tuple | None, bool]] = {}
 _MTIME_FALLBACK = "mtime-fallback"
 
 
+def _db_identity(db_path: Path):
+    """The database file's ``(st_dev, st_ino)``, None when it is gone: a store swapped in by rename is a
+    different cache key even when its mtime matches."""
+    try:
+        info = db_path.stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
 def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: None):
-    """``read(db_path, mtime)``, cached behind the DB/WAL mtime so a watch pass stays stat-only until another
-    process commits. ``read`` returns ``(signature, is_fallback)``. A failed read after a good answer keeps it and
-    leaves the cached mtime stale so the next pass re-reads (answer -> fallback -> answer would broadcast twice);
-    otherwise the answer is ``fallback(mtime)``."""
+    """``read(db_path, mtime)``, cached behind the DB's identity and DB/WAL mtime so a watch pass stays stat-only
+    until another process commits or replaces the file. ``read`` returns ``(signature, is_fallback)``. A failed
+    read after a good answer keeps it and leaves the cached stamp stale so the next pass re-reads (answer ->
+    fallback -> answer would broadcast twice); otherwise the answer is ``fallback(mtime)``."""
+    identity = _db_identity(db_path)
     mtime = _newest_mtime_ns((db_path, db_path.with_name(f"{db_path.name}-wal")))
     cache_key = str(db_path)
     cached = cache.get(cache_key)
-    if cached is not None and cached[0] == mtime:
+    if cached is not None and cached[0] == (identity, mtime):
         return cached[1]
-    if not db_path.exists():
-        cache[cache_key] = (mtime, None, True)
+    if identity is None:
+        cache[cache_key] = ((identity, mtime), None, True)
         return None
+    # Judge the tick before reading: a same-tick commit may be absent from the
+    # read's snapshot even if the timestamp has settled by the time it returns.
+    settled = _settled_mtime(mtime)
     try:
         signature, is_fallback = read(db_path, mtime)
     except Exception:  # health: allow BLE001 -- any failed read (busy, locked, foreign schema) falls back like a busy one
         if cached is not None and not cached[2]:
             return cached[1]
         signature, is_fallback = fallback(mtime), True
-    cache[cache_key] = (_settled_mtime(mtime), signature, is_fallback)
+    cache[cache_key] = ((identity, settled), signature, is_fallback)
     return signature
 
 
@@ -224,6 +238,11 @@ def _session_rows_sig(db_path: Path, mtime):
     from persistence_assembly import open_persistence_reader
 
     with open_persistence_reader(db_path) as persistence:
+        revision = persistence.maintenance.session_projection_revision(busy_timeout_s=0.05)
+        if revision is not None:
+            # A revision counts commits, not content: a restored or swapped-in store can tie it, so the
+            # file's identity is part of what it means.
+            return ("revision", _db_identity(db_path), revision), False
         projection = persistence.maintenance.session_projection_digest(busy_timeout_s=0.05)
     if projection is None:
         # A state.db without a readable sessions table (foreign schema, legacy or transient file): keep
@@ -233,7 +252,7 @@ def _session_rows_sig(db_path: Path, mtime):
 
 
 def _session_db_content_sig(db_path: Path):
-    """Digest list/transcript-relevant session rows, excluding unrelated tables.
+    """Identify changes to the session projection, excluding unrelated writes.
 
     ``gateway_heartbeats`` shares state.db and writes every minute. Using the
     database mtime directly therefore emits sessions.changed while no session
@@ -283,11 +302,19 @@ def _projects_sig():
     """Per-file stat signature of projects.db (+ WAL) for the watcher home and every served
     sibling profile. The CLI and other windows write projects.db directly — nothing in
     their process touches this gateway's transports — so the file is the only shared
-    signal, exactly like state.db (#53046, #56757)."""
-    return _files_sig(
-        root / name
-        for root in _watched_homes()
-        for name in ("projects.db", "projects.db-wal"))
+    signal, exactly like state.db (#53046, #56757).
+
+    An empty WAL is skipped: every WAL-mode reader creates one and the last close deletes it, so
+    counting it turned each projects.tree read into a projects.changed that triggered more reads.
+    A commit still moves the signature, as WAL frames and then as the checkpointed DB file."""
+    paths = []
+    for root in _watched_homes():
+        paths.append(root / "projects.db")
+        wal = root / "projects.db-wal"
+        with contextlib.suppress(OSError):
+            if wal.stat().st_size:
+                paths.append(wal)
+    return _files_sig(paths)
 
 
 def _pairing_sig():
@@ -337,7 +364,7 @@ def _bot_relay_outbox_sig():
     """Newest mtime across pending bot-relay outbox envelopes (monotone). Written by the AGENT
     process, so the files are the only shared signal; the Desktop reacts with a debounced drain.
 
-    Envelopes are written by the AGENT process (``message_agent`` → ``tools.bot_relay.enqueue_envelope``) —
+    Envelopes are written by the AGENT process (``message_agent`` → ``bots.relay.enqueue_envelope``) —
     a different process that never touches this gateway's transports — so the files are the only shared
     signal, exactly like the pairing store. See #92760, #93091.
     """
@@ -414,8 +441,10 @@ def _wake_room_drivers() -> None:
     pass, at most one per watch tick); ``wakeup`` only sets an event. Reads the store signatures the
     groups watch already cached: no store access of its own."""
     from tui_gateway.hosted_room_service import live_room_services
-    heads = {store: {room_id: part.next_seq for room_id, part in rows.items()}
-             for store, (_mtime, rows, _fallback) in _room_store_sig_cache.items() if rows}
+    # An empty store is kept as {}: the first room another process creates there is a move, which an
+    # idle driver (backed off toward a minute) must see now. A store first seen is the baseline.
+    heads = {store: {room_id: part.next_seq for room_id, part in (rows or {}).items()}
+             for store, (_mtime, rows, _fallback) in _room_store_sig_cache.items()}
     moved = {store for store, rooms in heads.items() if _groups_woken_heads.get(store, rooms) != rooms}
     _groups_woken_heads.clear()
     _groups_woken_heads.update(heads)
@@ -441,6 +470,13 @@ def _groups_changed_payload(before: dict, after: dict) -> dict:
     return {**scope, "broadcast_id": f"{replay_epoch()}:{next(_groups_broadcast_count)}"}
 
 
+def _platforms_sig():
+    """What the Messaging page lists moved (:func:`hermes_cli.catalog_platform_listing.platform_list_signature`;
+    the dashboard polls the same digest)."""
+    from hermes_cli.catalog_platform_listing import platform_list_signature
+    return platform_list_signature(_watcher_home())
+
+
 def _skills_sig():
     """The skill roots' stat signature for every scope a session resolved commands in (each profile
     home and session repo, not only the launch one: ``agent.skill_commands.published_scopes_signature``):
@@ -462,7 +498,7 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
     # Projects created/switched by CLI or agent tooling write projects.db without any
     # state.db movement, so sessions.changed never fires and the desktop Projects
     # sidebar goes stale until a manual refresh (#56757).
-    "platforms.changed": (2.0, lambda: _home_mtime_ns("gateway_state.json"), dict),
+    "platforms.changed": (2.0, _platforms_sig, dict),
     "projects.changed": (2.0, _projects_sig, dict),
     "pairing.changed": (2.0, _pairing_sig, dict),
     "skills.changed": (2.0, _skills_sig, dict),

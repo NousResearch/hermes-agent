@@ -11,14 +11,49 @@ site in ``gateway/run.py`` via the live registry; never affects plain chat.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Callable, FrozenSet, Iterable, Optional
+
+from gateway.session_identity import receiving_bridge_home
+from gateway.whatsapp_identity import whatsapp_principals
 
 # Read-only floor every allowed user keeps under gating, so a non-admin can still discover what
 # they can do. ``user_allowed_commands`` only adds to this set, never restricts it.
 _ALWAYS_ALLOWED_FOR_USERS: frozenset[str] = frozenset({"help", "whoami"})
 
 _DM_CHAT_TYPES = frozenset({"dm", "direct", "private", ""})
+
+# Forms of an allowed command that also need their own ``user_allowed_commands`` key (each was its
+# own command before it folded in): ``goal-add`` (/goal add|remove|subgoals), ``model-runtime``
+# (/model --runtime), ``status-egress`` (the egress block of /status), ``help-pages`` (/help <page>).
+# A list written before the fold still names the retired command: it grants what replaced it.
+_RETIRED_COMMAND_KEYS = {"subgoal": "goal-add", "codex-runtime": "model-runtime", "egress": "status-egress",
+                         "commands": "help-pages", "topup": "billing"}
+
+
+def display_command(key: str) -> str:
+    """``/name`` for a command, or the invocation a folded permission key admits (never the key)."""
+    from hermes_cli.commands import FOLDED_PERMISSION_FORMS
+    return FOLDED_PERMISSION_FORMS.get(key, f"/{key}")
+
+
+def invocation_keys(canonical: str, args: str) -> tuple[str, ...]:
+    """The permission keys, any one of which admits ``/<canonical> <args>``: a folded form needs its
+    own key and NOT its parent command's (``goal-add`` alone runs /goal add|remove|subgoals but never
+    sets or clears the goal; ``model-runtime`` alone runs /model --runtime but never switches models).
+    /status also admits ``status-egress`` alone, which answers only what /egress showed. /help pages
+    stay on the always-allowed /help: its handler falls back to the one-page help without
+    ``help-pages``."""
+    if canonical == "goal":
+        from hermes_cli.goal_command import is_subgoal_form
+        return ("goal-add",) if is_subgoal_form(args) else (canonical,)
+    if canonical == "model":
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
+        return ("model-runtime",) if runtime_flag_args(args) is not None else (canonical,)
+    if canonical == "status":
+        return ("status", "status-egress")
+    return (canonical,)
 
 # scope -> (admin list key, user command list key)
 _SCOPE_KEYS = {
@@ -34,12 +69,21 @@ class SlashAccessPolicy:
     enabled: bool  # gating active for this scope?
     admin_user_ids: frozenset[str]
     user_allowed_commands: frozenset[str]
+    # (sender id, admin ids) -> same principal under another form of the id, for platforms whose
+    # senders arrive under a different id than operators list (WhatsApp LID vs phone). None: the raw
+    # id must be listed as-is.
+    same_principal: Optional[Callable[[str, frozenset[str]], bool]] = field(
+        default=None, compare=False, repr=False)
 
     def is_admin(self, user_id: Optional[str]) -> bool:
         # Gating disabled -> everyone is admin so callers can use is_admin/can_run uniformly.
         if not self.enabled:
             return True
-        return bool(user_id) and str(user_id) in self.admin_user_ids
+        if not user_id:
+            return False
+        uid = str(user_id)
+        return uid in self.admin_user_ids or (
+            self.same_principal is not None and self.same_principal(uid, self.admin_user_ids))
 
     @property
     def user_runnable_commands(self) -> frozenset[str]:
@@ -87,8 +131,11 @@ def _coerce_id_list(raw: Any) -> frozenset[str]:
 
 def _coerce_command_list(raw: Any) -> frozenset[str]:
     """Command allowlist: strip leading slashes (``/help`` or ``help``) and lowercase to match
-    how ``resolve_command()`` stores names."""
-    return _coerce_list(raw, lambda s: s.lstrip("/").lower())
+    how ``resolve_command()`` stores names; a retired name becomes the key that replaced it."""
+    def _key(s: str) -> str:
+        name = s.lstrip("/").lower()
+        return _RETIRED_COMMAND_KEYS.get(name.replace("_", "-"), name)
+    return _coerce_list(raw, _key)
 
 
 def policy_from_extra(extra: dict, scope: str) -> SlashAccessPolicy:
@@ -124,7 +171,25 @@ def policy_for_source(gateway_config: Any, source: Any) -> SlashAccessPolicy:
     extra = getattr(platform_config, "extra", None)
     if not isinstance(extra, dict):
         extra = platform_config if isinstance(platform_config, dict) else {}
-    return policy_for_chat_type(extra, getattr(source, "chat_type", None))
+    policy = policy_for_chat_type(extra, getattr(source, "chat_type", None))
+    platform = getattr(source, "platform", None)
+    if policy.enabled and str(getattr(platform, "value", platform)) in _WHATSAPP_PLATFORMS:
+        return replace(policy, same_principal=_whatsapp_principal_matcher(receiving_bridge_home(source)))
+    return policy
+
+
+_WHATSAPP_PLATFORMS = frozenset({"whatsapp", "whatsapp_cloud"})
+
+
+def _whatsapp_principal_matcher(bridge_home: Optional[Path]) -> Callable[[str, frozenset[str]], bool]:
+    """WhatsApp hands a group sender over as a LID (``<id>@lid``) and a DM sender as a phone JID,
+    while operators list phone numbers: a LID is that admin only when the bridge that received the
+    message mapped it to the listed phone. Digits alone never cross from LID to phone, since an
+    unmapped LID can spell a listed number."""
+    def matches(user_id: str, admin_ids: frozenset[str]) -> bool:
+        sender = whatsapp_principals(user_id, bridge_home)
+        return bool(sender) and any(sender & whatsapp_principals(a, bridge_home) for a in admin_ids)
+    return matches
 
 
 def policy_for_chat_type(extra: Any, chat_type: Any) -> SlashAccessPolicy:

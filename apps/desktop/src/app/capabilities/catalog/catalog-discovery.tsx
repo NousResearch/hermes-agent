@@ -19,6 +19,30 @@ import { catalogCategories } from './catalog-query'
 /** Fewest cards a category needs for its own shelf; smaller ones share "More to explore". */
 const MIN_SHELF = 3
 
+/** The provider sources with a further page, and the one fetch that loads them. */
+export interface SourceMore {
+  sources: string[]
+  pending: boolean
+  onMore: () => void
+}
+
+/** A provider's "Load more" in the shelf idiom: under the rows it extends, for the sources with a page left
+ *  (`sources` narrows them to one shelf; a list ends with every source it shows). */
+export function ProviderMoreButton({ more, sources, labels }: { more: SourceMore | undefined; sources?: string[]; labels?: Record<string, string> }) {
+  const { t } = useI18n()
+  const pending = (sources ?? more?.sources ?? []).filter(source => more?.sources.includes(source))
+
+  if (!more || pending.length === 0) {
+    return null
+  }
+
+  return (
+    <Button className="mt-4" disabled={more.pending} onClick={more.onMore} size="sm" variant="text">
+      {t.catalog.provider.more(pending.map(source => labels?.[source] ?? source).join(', '))}
+    </Button>
+  )
+}
+
 
 /** A shelf ranks by its most-starred entry, so the strongest categories lead. */
 const topStars = (items: CatalogEntry[]) => items.reduce((top, entry) => Math.max(top, entry.stars ?? -1), -1)
@@ -138,13 +162,15 @@ const discoveryShelves = memoArgs(
   }
 )
 
-export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, card, onCategory, onSource, sources, actions, narrowed, byCategory }: {
+export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, card, onCategory, onSource, sources, sourceMore, actions, narrowed, byCategory }: {
   entries: CatalogEntry[]
   kind: CatalogKind
   card: (entry: CatalogEntry, index: number, variant: CatalogCardVariant, placement?: React.CSSProperties) => ReactNode
   onCategory: (category: string) => void
   onSource?: (source: string) => void
   sources?: Record<string, string>
+  /** Provider sources with a further page: their shelves end with that source's "Load more". */
+  sourceMore?: SourceMore
   actions?: ReactNode
   /** A tier filter is on: the shelves show only those tiers, so no hero pick. */
   narrowed?: boolean
@@ -238,6 +264,7 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
               )}
             </header>
             {renderPacked(packed)}
+            <ProviderMoreButton labels={sources} more={sourceMore} sources={[source]} />
           </section>
         )
       })}

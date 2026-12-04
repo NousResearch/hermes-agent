@@ -291,6 +291,14 @@ it('renders a refused operation without offering another confirmation', async ()
   expect(api.mock.calls.filter(([request]) => request.path.endsWith('/confirm'))).toHaveLength(1)
 })
 
+it('renders the provider load-more under the Team skills shelf, not above the page', async () => {
+  setup()
+  await teamCard()
+  const button = await screen.findByRole('button', { name: 'Load more Team skills' })
+  expect(button.closest('[data-catalog-section]')?.getAttribute('data-catalog-section')).toBe(source.id)
+  expect(screen.getAllByRole('button', { name: 'Load more Team skills' })).toHaveLength(1)
+})
+
 it('browses subsequent provider pages without hiding the later rows', async () => {
   setup()
   await teamCard()

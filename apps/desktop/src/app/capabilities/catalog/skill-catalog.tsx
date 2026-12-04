@@ -308,6 +308,7 @@ function ScopedSkillCatalog({
         return skill ? renderInstalledDetail(skill) : null
       }}
       searchHints={searchHints}
+      sourceMore={providers.sourceMore}
       sources={providerSourceLabels(providerSources)}
     />
     </>

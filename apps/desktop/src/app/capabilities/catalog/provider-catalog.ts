@@ -10,6 +10,7 @@ import { HUB_SOURCES_KEY } from '@/store/hub-actions'
 import type { CatalogSource } from '@/types/skill-catalog'
 
 import { parseCatalog } from './catalog-data'
+import type { SourceMore } from './catalog-discovery'
 
 export const PROVIDER_CATALOG_KEY = 'skill-provider-catalog'
 export const PROVIDER_PREVIEW_KEY = 'skill-provider-preview'
@@ -77,11 +78,7 @@ export function useProviderCatalog(sources: CatalogSource[], profile: ProfileSco
       catch (error) { return { source, results: [], next_cursor: null, provider_errors: [{ source, code: 'provider_unavailable', message: String(error instanceof Error ? error.message : error) }] } }
     })),
     initialPageParam: Object.fromEntries(ready.map(source => [source.id, null])) as Record<string, string | null>,
-    getNextPageParam: (last, pages) => {
-      const next = Object.fromEntries(last.filter(page => page.next_cursor && !pages.slice(0, -1).flat().some(previous => previous.source === page.source && previous.next_cursor === page.next_cursor)).map(page => [page.source, page.next_cursor!]))
-
-      return Object.keys(next).length ? next : undefined
-    },
+    getNextPageParam: nextPageParam,
     enabled: ready.length > 0,
     staleTime: 60_000,
     retry: false
@@ -95,5 +92,19 @@ export function useProviderCatalog(sources: CatalogSource[], profile: ProfileSco
     ...(page.timed_out ?? [])
   ])
 
-  return { ...result, entries, failures }
+  // The sources whose last page left a cursor: each one's shelf ends with the "Load more" that fetches them.
+  const fetched = result.data?.pages
+  const next = fetched?.length ? nextPageParam(fetched[fetched.length - 1], fetched) : undefined
+  const sourceMore: SourceMore | undefined = next
+    ? { sources: Object.keys(next), pending: result.isFetchingNextPage, onMore: () => void result.fetchNextPage() }
+    : undefined
+
+  return { ...result, entries, failures, sourceMore }
+}
+
+/** The sources with a cursor the earlier pages have not already followed; `undefined` ends paging. */
+function nextPageParam(last: ProviderSearchPage[], pages: ProviderSearchPage[][]) {
+  const next = Object.fromEntries(last.filter(page => page.next_cursor && !pages.slice(0, -1).flat().some(previous => previous.source === page.source && previous.next_cursor === page.next_cursor)).map(page => [page.source, page.next_cursor!]))
+
+  return Object.keys(next).length ? next : undefined
 }

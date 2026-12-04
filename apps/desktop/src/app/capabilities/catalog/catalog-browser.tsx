@@ -44,7 +44,7 @@ import { CatalogCard, type CatalogCardVariant } from './catalog-card'
 import { type CatalogEntry, type CatalogKind, useCatalog } from './catalog-data'
 import { CatalogDetail } from './catalog-detail'
 import { CatalogDetailDialog } from './catalog-detail-dialog'
-import { CatalogDiscovery } from './catalog-discovery'
+import { CatalogDiscovery, ProviderMoreButton, type SourceMore } from './catalog-discovery'
 import { CatalogFilterBar } from './catalog-filter-bar'
 import { CatalogListRow } from './catalog-list-row'
 import { CATALOG_POINTER_ENABLED, trackCatalogPointer } from './catalog-pointer'
@@ -87,6 +87,8 @@ interface CatalogBrowserProps {
   selectedEntryId?: string | null
   detailSuppressed?: boolean
   sources?: Record<string, string>
+  /** Provider sources with a further page and the fetch that loads it; rendered under their rows. */
+  sourceMore?: SourceMore
   /** List what is installed and nothing else: no library section, and no library fetch. Installing
    *  happens on the page the banner links to. */
   installedOnly?: boolean
@@ -508,12 +510,16 @@ function CatalogFilteredCards({
   entries,
   card,
   more,
-  onMore
+  onMore,
+  sourceMore,
+  sources
 }: {
   entries: CatalogEntry[]
   card: React.ComponentProps<typeof CatalogDiscovery>['card']
   more: boolean
   onMore: () => void
+  sourceMore?: SourceMore
+  sources?: Record<string, string>
 }) {
   const cards = entries.map((entry, index) => card(entry, index, 'default'))
 
@@ -527,6 +533,7 @@ function CatalogFilteredCards({
         </div>
       )}
       {more && <CatalogMoreButton onMore={onMore} />}
+      <ProviderMoreButton labels={sources} more={sourceMore} />
     </div>
   )
 }
@@ -543,6 +550,7 @@ const CatalogCards = memo(function CatalogCards({
   onMore,
   onSource,
   scrollKey,
+  sourceMore,
   sources
 }: {
   actions?: ReactNode
@@ -556,6 +564,7 @@ const CatalogCards = memo(function CatalogCards({
   onMore: () => void
   onSource: (source: string) => void
   scrollKey: string
+  sourceMore?: SourceMore
   sources?: Record<string, string>
 }) {
   return (
@@ -571,6 +580,7 @@ const CatalogCards = memo(function CatalogCards({
             narrowed={facets.sources.length > 0 || facets.categories.length > 1}
             onCategory={onCategory}
             onSource={onSource}
+            sourceMore={sourceMore}
             sources={sources}
           />
         ) : (
@@ -579,6 +589,8 @@ const CatalogCards = memo(function CatalogCards({
             entries={entries.slice(0, limit)}
             more={entries.length > limit}
             onMore={onMore}
+            sourceMore={visibleSourceMore(facets, sourceMore)}
+            sources={sources}
           />
         )}
       </div>
@@ -589,6 +601,12 @@ const CatalogCards = memo(function CatalogCards({
 /** Related picks are only worth computing while a detail is on screen. */
 const detailRelated = (entries: CatalogEntry[], selected: CatalogEntry | undefined, shown: boolean) =>
   selected && shown ? relatedEntries(entries, selected, RELATED_COUNT) : []
+
+/** A filtered view extends only the provider sources its source facet keeps. */
+const visibleSourceMore = (facets: CatalogFacets, sourceMore?: SourceMore) =>
+  sourceMore && facets.sources.length
+    ? { ...sourceMore, sources: sourceMore.sources.filter(source => facets.sources.includes(source)) }
+    : sourceMore
 
 /** Provider rows lead the feed order; appended, they sit behind every page of the public feed. */
 const leadWithProviders = (entries: CatalogEntry[], sources?: Record<string, string>) =>
@@ -932,6 +950,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   selectedEntryId,
   detailSuppressed,
   sources,
+  sourceMore,
   query,
   onQueryChange,
   searchHints
@@ -1184,6 +1203,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                   onMore={loadMore}
                   onSource={filters.toggleSource}
                   scrollKey={`${filterKey}:${sort}:${deferredQuery}:${facets.installedOnly}:${facets.updatesOnly}`}
+                  sourceMore={sourceMore}
                   sources={sources}
                 />
                 <CatalogDetailDialog
@@ -1219,6 +1239,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                     {filtered.length > limit && (
                       <CatalogMoreButton onMore={() => setLimit(value => value + PAGE_SIZE)} />
                     )}
+                    <ProviderMoreButton labels={sources} more={visibleSourceMore(facets, sourceMore)} />
                   </ListColumn>
                   <DetailColumn footer={detailFooter(selected, c.snapshotHint)}>
                     <div className="sm:hidden">

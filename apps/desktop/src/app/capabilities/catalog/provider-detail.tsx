@@ -29,7 +29,6 @@ export function ProviderNotices({ catalog, sources, onRefresh }: { catalog: Retu
     {sources.length > 0 && catalog.isFetching && <p role="status">{t.catalog.provider.loading}</p>}
     {sources.length > 0 && (catalog.error || catalog.failures.length > 0) && <CatalogAlert onRetry={() => void catalog.refetch()} retryLabel={t.catalog.retry} title={t.catalog.loadFailed}>{catalog.error?.message ?? catalog.failures.join('\n')}</CatalogAlert>}
     {sources.some(source => source.state === 'ready') && catalog.isSuccess && !catalog.failures.length && !catalog.entries.length && <p role="status">{t.catalog.provider.empty}</p>}
-    {catalog.hasNextPage && <Button disabled={catalog.isFetchingNextPage} onClick={() => void catalog.fetchNextPage()} size="sm" variant="text">{t.catalog.provider.more(sources.map(source => source.label).join(', '))}</Button>}
   </>
 }
 

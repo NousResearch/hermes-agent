@@ -347,8 +347,11 @@ export function ChatSidebar({
     // The first `gateway.ready` names the wire. A session authority (a backend
     // that pipes this socket to the gateway) refuses the throwaway session below,
     // and the badge needs only the open socket, so none is created there.
+    // The unsubscribe is kept for cleanup: a connection that fails before its
+    // ready frame must not leave the listener on the reused client.
+    let offReady = (): void => undefined
     const ready = new Promise<boolean>(resolve => {
-      const offReady = gw.on('gateway.ready', ev => {
+      offReady = gw.on('gateway.ready', ev => {
         offReady()
         resolve(sidecarNeedsSession(ev.payload))
       })
@@ -389,6 +392,7 @@ export function ChatSidebar({
       offState()
       offSessionInfo()
       offError()
+      offReady()
       gw.close()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

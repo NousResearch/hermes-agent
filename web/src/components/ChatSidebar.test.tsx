@@ -885,4 +885,17 @@ describe('ChatSidebar sidecar session', () => {
     expect(gatewayMocks.request).not.toHaveBeenCalled()
     expect(container.textContent).not.toContain('invalid_params')
   })
+
+  it('drops its ready listener when the connection fails before a ready frame', async () => {
+    const { ChatSidebar } = await import('./ChatSidebar')
+    gatewayMocks.connect.mockRejectedValueOnce(new Error('dial failed'))
+
+    await render(<ChatSidebar channel="chat-1" />)
+    await vi.waitFor(() => expect(gatewayMocks.connect).toHaveBeenCalled())
+    expect(gatewayMocks.handlers.has('gateway.ready')).toBe(true)
+    await act(async () => root.unmount())
+
+    // The effect's cleanup (also run before each redial on the reused client) removes it.
+    expect(gatewayMocks.handlers.has('gateway.ready')).toBe(false)
+  })
 })

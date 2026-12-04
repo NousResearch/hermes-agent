@@ -280,7 +280,8 @@ describe('useDesktopIntegrations', () => {
 
       expect(navigate).not.toHaveBeenCalled()
 
-      // Even after session.create finishes or re-renders, the cold-start latch stays closed.
+      // Even after session.create finishes, the cold-start latch stays closed. A new list
+      // identity re-runs the effect, as a session refresh would.
       creatingSessionRef.current = false
       result.rerender({
         activeProfile: 'default',
@@ -290,7 +291,7 @@ describe('useDesktopIntegrations', () => {
         resumeExhaustedSessionId: null,
         resumeLastSession: true,
         routedSessionId: null,
-        sessions
+        sessions: [...sessions]
       })
 
       expect(navigate).not.toHaveBeenCalled()

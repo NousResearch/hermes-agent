@@ -129,6 +129,8 @@ export const GROUP_SURFACE_DE = {
     moveTo: "In Abschnitt verschieben",
     newSectionEllipsis: "Neuer Abschnitt…",
     removeFromSection: "Aus Abschnitt entfernen",
+    moveToFolder: name => `Nach „${name}“ verschieben`,
+    movedToFolder: (bot, name) => `${bot} nach „${name}“ verschoben`,
     deleted: (name, count) => count === 0 ? `„${name}“ gelöscht` : `„${name}“ gelöscht — ${count} Bot${count === 1 ? '' : 's'} jetzt nicht zugeordnet`,
     undo: "Rückgängig"
   },

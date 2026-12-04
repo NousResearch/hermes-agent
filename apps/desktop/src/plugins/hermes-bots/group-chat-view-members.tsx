@@ -57,6 +57,7 @@ import { botsText, useBots } from './i18n'
 import { displayName } from './labels'
 import { botRosterMeta } from './routing'
 import type { BotMeta, RosterRow } from './types'
+import { fileJoinedBotsInGroupFolder } from './user-sections'
 
 /** Rewrite the room record for a new seat list. Removed members lose their
  *  per-member room state (sticky hold, stranded marker, thread sessions and
@@ -285,6 +286,9 @@ async function saveGroupChatMembers(group: string, selected: RosterRow[]) {
 
   await writeMembershipChanges(group, writes, previous)
   await commitGroupChatRoster(group, previous, selected)
+
+  const before = new Set(previous.map(botRosterKey))
+  await fileJoinedBotsInGroupFolder(group, selected.filter(bot => !before.has(botRosterKey(bot))), previous)
 }
 
 /** The per-Bot door ("Manage groups"): toggle ONE Bot's seat in a room. Writes
@@ -307,15 +311,17 @@ async function saveGroupMembership(bot: RosterRow, group: string, enabled: boole
 
   await writeMembershipChanges(group, [{ bot, enabled }], previous)
 
-  if (!$groupChats.get()[group]) {
-    // Metadata-only group (never opened as a room): no stored seats to reconcile.
-    return
-  }
-
   const key = botRosterKey(bot)
   const others = previous.filter(member => botRosterKey(member) !== key)
 
-  await commitGroupChatRoster(group, previous, enabled ? [...others, bot] : others)
+  if ($groupChats.get()[group]) {
+    await commitGroupChatRoster(group, previous, enabled ? [...others, bot] : others)
+  }
+  // (A metadata-only group, never opened as a room, has no stored seats to reconcile.)
+
+  if (enabled) {
+    await fileJoinedBotsInGroupFolder(group, [bot], others)
+  }
 }
 
 interface GroupMemberPickerProps {

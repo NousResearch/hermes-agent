@@ -137,6 +137,9 @@ export type BotsMessages = {
     moveTo: string
     newSectionEllipsis: string
     removeFromSection: string
+    /** Manage groups: file the bot into this group's folder. */
+    moveToFolder: (name: string) => string
+    movedToFolder: (bot: string, name: string) => string
     deleted: (name: string, count: number) => string
     undo: string
   }

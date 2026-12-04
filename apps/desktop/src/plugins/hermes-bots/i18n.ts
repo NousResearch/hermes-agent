@@ -177,6 +177,8 @@ const en: BotsMessages = {
     moveTo: 'Move to section',
     newSectionEllipsis: 'New section…',
     removeFromSection: 'Remove from section',
+    moveToFolder: name => `Move to “${name}”`,
+    movedToFolder: (bot, name) => `Moved ${bot} to “${name}”`,
     deleted: (name, count) =>
       count === 0
         ? `Deleted “${name}”`
@@ -600,6 +602,8 @@ const ja: BotsMessages = {
     moveTo: 'セクションへ移動',
     newSectionEllipsis: '新しいセクション…',
     removeFromSection: 'セクションから外す',
+    moveToFolder: name => `「${name}」に移動`,
+    movedToFolder: (bot, name) => `${bot}を「${name}」に移動しました`,
     deleted: (name, count) =>
       count === 0
         ? `「${name}」を削除しました`
@@ -1019,6 +1023,8 @@ const zh: BotsMessages = {
     moveTo: '移动到分区',
     newSectionEllipsis: '新建分区…',
     removeFromSection: '移出分区',
+    moveToFolder: name => `移到“${name}”`,
+    movedToFolder: (bot, name) => `已将 ${bot} 移到“${name}”`,
     deleted: (name, count) => (count === 0 ? `已删除“${name}”` : `已删除“${name}” — ${count} 个机器人已移至未分类`),
     undo: '撤销'
   },
@@ -1428,6 +1434,8 @@ const zhHant: BotsMessages = {
     moveTo: '移動到分區',
     newSectionEllipsis: '新增分區…',
     removeFromSection: '移出分區',
+    moveToFolder: name => `移到「${name}」`,
+    movedToFolder: (bot, name) => `已將 ${bot} 移到「${name}」`,
     deleted: (name, count) => (count === 0 ? `已刪除「${name}」` : `已刪除「${name}」— ${count} 個機器人已移至未分類`),
     undo: '復原'
   },

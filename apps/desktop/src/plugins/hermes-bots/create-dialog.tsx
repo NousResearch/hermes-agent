@@ -74,11 +74,12 @@ import {
   saveBotMeta
 } from './data'
 import { labeled, ResizableFrame } from './dialog-parts'
-import { GROUP_CHAT_MAX_MEMBERS, uniqueGroupChatName } from './group-chat'
+import { $groupChats, GROUP_CHAT_MAX_MEMBERS, uniqueGroupChatName } from './group-chat'
 import { memberMachineOffline, setGroupMembership } from './group-chat-view-members'
 import {
   botGroups,
   durableGroupChatMembers,
+  groupChatMemberBots,
   knownGroups,
   liveGroupChatNames
 } from './group-membership'
@@ -91,6 +92,7 @@ import { deleteBot } from './profile-ops'
 import { botRosterMeta } from './routing'
 import { composeSoul } from './soul'
 import type { BotMeta, ConnectionRow, RosterRow } from './types'
+import { $botSections, botSectionId, groupChatFolder, moveBotsToSection } from './user-sections'
 
 
 /** Share one in-flight async operation across concurrent callers. Failures
@@ -1204,6 +1206,17 @@ export function GroupDialog({ bot, onClose, onCreated }: GroupDialogProps) {
   const row = roster.find(candidate => botRosterKey(candidate) === botRosterKey(bot)) || bot
   const locked = memberMachineOffline(row, connectionId)
   const [creating, setCreating] = useState<null | string>(null)
+  const sections = useValue($botSections)
+  const rooms = useValue($groupChats)
+  const ownSection = botSectionId(bot, meta)
+
+  // The folder a joined group's other members live in, when this bot isn't in it.
+  const folderFor = (group: string) => {
+    const others = groupChatMemberBots(group, roster, meta).filter(member => botRosterKey(member) !== botRosterKey(bot))
+    const folder = groupChatFolder(group, others, sections, meta, rooms)
+
+    return folder && folder.id !== ownSection ? folder : null
+  }
 
   if (creating !== null) {
     return <CreateGroupChatDialog onClose={onClose} onCreated={onCreated} open roster={roster} seed={{ bots: [row], name: creating }} />
@@ -1252,7 +1265,28 @@ export function GroupDialog({ bot, onClose, onCreated }: GroupDialogProps) {
                     disabled={locked}
                     onCheckedChange={checked => void setMembership(group, checked === true)}
                   />
-                  <span>{group}</span>
+                  <span className="min-w-0 flex-1 truncate">{group}</span>
+                  {enabled && folderFor(group) ? (
+                    <Button
+                      className="h-6 shrink-0 px-1.5 text-xs"
+                      data-testid="group-dialog-move-folder"
+                      onClick={event => {
+                        event.preventDefault()
+                        const folder = folderFor(group)
+
+                        if (folder) {
+                          void moveBotsToSection([bot], folder.id)
+                            .then(() => host.notify({ kind: 'info', message: b.sections.movedToFolder(botName, folder.name) }))
+                            .catch(error => host.notifyError?.(error, b.bot.metadataLoadFailed))
+                        }
+                      }}
+                      size="sm"
+                      variant="ghost"
+                    >
+                      <Codicon className="mr-1" name="folder" />
+                      {b.sections.moveToFolder(folderFor(group)!.name)}
+                    </Button>
+                  ) : null}
                 </label>
               )
             })}

@@ -129,6 +129,8 @@ export const GROUP_SURFACE_FR = {
     moveTo: "Déplacer vers une section",
     newSectionEllipsis: "Nouvelle section…",
     removeFromSection: "Retirer de la section",
+    moveToFolder: name => `Déplacer vers « ${name} »`,
+    movedToFolder: (bot, name) => `${bot} déplacé vers « ${name} »`,
     deleted: (name, count) => count === 0 ? `Section « ${name} » supprimée` : `Section « ${name} » supprimée — ${count} bot${count === 1 ? '' : 's'} sans section`,
     undo: "Annuler"
   },

@@ -9,7 +9,7 @@ import { useI18n } from "@/i18n";
  */
 const STORAGE_KEY = "dashboardDeprecatedBannerDismissed";
 export const DASHBOARD_DEPRECATED_TEXT =
-  "The Web Dashboard is deprecated: the gateway's Webapp and Hermes Desktop replace it. `hermes update` moves a running dashboard to the gateway. It will be removed in a later release.";
+  "The Web Dashboard is deprecated: the gateway's Webapp (`hermes webapp`) and Hermes Desktop replace it. See what a move would do with `hermes gateway migrate --backends --apply --dry-run`.";
 
 function readDismissed(): boolean {
   try {

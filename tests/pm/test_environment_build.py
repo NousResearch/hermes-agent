@@ -53,6 +53,74 @@ def test_prune_site_pth_keeps_only_load_bearing_pth(tmp_path):
     assert sorted(p.name for p in posix_site.glob("*.pth")) == ["pywin32.pth"]
 
 
+def test_missing_windows_cleanup_failure_matches_only_the_lost_directory_race():
+    """uv's lost cleanup race is ``failed to remove directory`` plus ``os error 2`` on a failed
+    sync (#130294); the two phrases sit on different lines of the reported output. A file rather
+    than a directory, a directory another process holds open (os error 32), or a successful run
+    must all stay unmatched so none of them earns a rerun."""
+    from pm.environment import _is_missing_windows_cleanup_failure
+
+    def sync_result(code, stderr="", stdout=""):
+        return subprocess.CompletedProcess(["uv", "sync"], code, stdout, stderr)
+
+    reported = ("error: Failed to install: pillow_heif-1.6.0-cp314-cp314-win_amd64.whl\n"
+                "  Caused by: failed to remove directory\n"
+                "C:\\Users\\u\\AppData\\Local\\hermes\\installs\\x\\venv\\Lib\\site-packages\\pillow_heif-1.6.0.data\n"
+                "\n"
+                "The system cannot find the file specified.\n(os error 2)\n")
+    assert _is_missing_windows_cleanup_failure(sync_result(1, stderr=reported)) is True
+    assert _is_missing_windows_cleanup_failure(sync_result(1, stdout=reported)) is True
+    assert _is_missing_windows_cleanup_failure(sync_result(0, stderr=reported)) is False
+    assert _is_missing_windows_cleanup_failure(
+        sync_result(1, stderr="failed to remove file x.data (os error 2)")) is False
+    in_use = reported.replace("(os error 2)", "The process cannot access the file because it is "
+                                                "being used by another process. (os error 32)")
+    assert _is_missing_windows_cleanup_failure(sync_result(1, stderr=in_use)) is False
+
+
+@pytest.mark.platforms("windows")
+def test_sync_retries_windows_missing_data_cleanup_race(tmp_path, monkeypatch):
+    """A Windows sync that lost the ``.data`` cleanup race reruns the same command once (#130294)."""
+    from pm import environment
+
+    calls: list[list[str]] = []
+    outcomes = [
+        subprocess.CompletedProcess(["uv", "sync"], 1, "", "failed to remove directory x.data (os error 2)"),
+        subprocess.CompletedProcess(["uv", "sync"], 0, "", ""),
+    ]
+    env = environment.PythonEnvironment(
+        uv=tmp_path / "uv", python=tmp_path / "python",
+        destination=tmp_path / "venv", cache=tmp_path / "cache", env={},
+    )
+    monkeypatch.setattr(environment.PythonEnvironment, "_run",
+                        lambda _self, args, **kwargs: calls.append(list(args)) or outcomes.pop(0))
+
+    env.sync(tmp_path)
+
+    assert len(calls) == 2 and calls[0] == calls[1] and calls[0][0] == "sync"
+
+
+@pytest.mark.platforms("windows")
+def test_sync_does_not_retry_a_directory_another_process_holds(tmp_path, monkeypatch):
+    """The in-use variant (os error 32) is not the lost-directory race: one run, then the verdict."""
+    from pm import environment
+    from pm.package import InstallError
+
+    calls: list[list[str]] = []
+    env = environment.PythonEnvironment(
+        uv=tmp_path / "uv", python=tmp_path / "python",
+        destination=tmp_path / "venv", cache=tmp_path / "cache", env={},
+    )
+    monkeypatch.setattr(environment.PythonEnvironment, "_run", lambda _self, args, **kwargs: (
+        calls.append(list(args)) or subprocess.CompletedProcess(
+            ["uv", "sync"], 1, "", "failed to remove directory x.data (os error 32)")))
+
+    with pytest.raises(InstallError):
+        env.sync(tmp_path)
+
+    assert len(calls) == 1
+
+
 @pytest.fixture
 def locked_project(tmp_path):
     uv = shutil.which("uv")

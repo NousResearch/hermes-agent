@@ -281,8 +281,16 @@
   }
 }
 
-/* Short (landscape phone, or a software keyboard up: max-height 30rem): one row, the attach menu, the
-   editor and the send controls side by side; the model row steps aside until there is room again. */
+@media (hover: none), (pointer: coarse) {
+  html[data-hermes-desktop-host='browser'][data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+    [data-redesigned-composer] {
+    --portal-composer-row: var(--portal-composer-row-touch);
+  }
+}
+
+/* Short (landscape phone, or a software keyboard up: max-height 30rem or browser-viewport signals):
+   one row, the attach menu, the editor and the send controls side by side; the model row steps
+   aside until there is room again. */
 @media (max-height: 30rem) {
   :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-surface'] {
     --composer-surface-pad-y: var(--portal-space-tight);
@@ -290,7 +298,10 @@
     --composer-input-max-height: var(--composer-input-max-height-tight);
   }
 
-  :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-model-row'] {
+  /* An open menu keeps its row, as in the browser-signal rule below. */
+  :root[data-shell='portal']
+    [data-redesigned-composer]
+    [data-slot='composer-model-row']:not(:has([aria-expanded='true'])) {
     display: none;
   }
 
@@ -308,6 +319,44 @@
   :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-fade'] {
     min-height: 0;
   }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer]
+  [data-slot='composer-surface'] {
+  --composer-surface-pad-y: var(--portal-space-tight);
+  --portal-composer-gap: var(--portal-space-tight);
+  --composer-input-max-height: var(--composer-input-max-height-tight);
+}
+
+/* Not while one of its menus is open: the model menu's search field takes focus and can raise the
+   keyboard itself, and hiding the row would pull the menu's anchor out from under it. The pill's
+   tooltip owns its data-state, so the open menu shows only in aria-expanded. */
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer]
+  [data-slot='composer-model-row']:not(:has([aria-expanded='true'])) {
+  display: none;
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer]
+  .composer-input-row {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto;
+  grid-template-areas: 'menu input controls';
+  align-items: center;
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer]
+  [data-slot='composer-rich-input'] {
+  min-height: 1lh;
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer]
+  [data-slot='composer-fade'] {
+  min-height: 0;
 }
 
 /* The status/queue stack docked above the card shares its fill and corners. */
@@ -597,4 +646,16 @@
   :root[data-shell='portal'] [data-room-composer-grid] {
     row-gap: var(--portal-space-compact);
   }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open']) [data-room-composer] {
+  padding-bottom: var(--portal-space-compact);
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open']) [data-room-composer-surface] {
+  --composer-surface-pad-y: var(--portal-space-compact);
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open']) [data-room-composer-grid] {
+  row-gap: var(--portal-space-compact);
 }

@@ -1,5 +1,7 @@
 """Config migrations that retire or rewrite obsolete keys (v43 / v44 / v51, stamp-independent steps)."""
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import hermes_yaml as yaml
 
 
@@ -312,9 +314,9 @@ class TestNewerStamp:
         """v46 does not run on a newer file, so its `disabled: true` stays on disk; the runtime
         must still read it as off, or this build spawns a server the user turned off."""
         from hermes_cli.config import load_config, migrate_config
-        import tools.mcp.client as core
-        from tools.mcp import discovery
-        from tools.mcp.common import mcp_server_enabled
+        import tools.mcp.connection as core
+        from tools.mcp import manager as discovery
+        from tools.mcp.models import mcp_server_enabled
 
         config_path = self._newer(tmp_path, monkeypatch)
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -330,7 +332,7 @@ class TestNewerStamp:
         monkeypatch.setattr(discovery, "_run_discovery_pass", lambda servers: spawned.extend(sorted(servers)))
         monkeypatch.setattr(discovery, "_acquire_discovery_lock_with_retry", lambda: None)
         monkeypatch.setattr(discovery, "_register_lazy_from_cache", lambda s: (s, 0, 0))
-        monkeypatch.setattr(core, "_servers", {})
+        monkeypatch.setattr(_mcp_store, "servers", {})
         discovery.discover_mcp_tools()
         assert spawned == ["t"]
 

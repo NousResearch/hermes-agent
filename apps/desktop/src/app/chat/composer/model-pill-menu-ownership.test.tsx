@@ -54,11 +54,11 @@ afterEach(() => {
 function stubLayoutHeight() {
   vi.stubGlobal('matchMedia', (query: string) => ({
     get matches() {
-      return query === '(max-height: 520px)' && short
+      return query === '(max-height: 30rem)' && short
     },
     media: query,
     addEventListener: (_type: string, listener: () => void) => {
-      if (query === '(max-height: 520px)') {
+      if (query === '(max-height: 30rem)') {
         listeners.add(listener)
       }
     },

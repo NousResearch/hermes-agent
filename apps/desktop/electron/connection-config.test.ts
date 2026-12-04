@@ -187,7 +187,7 @@ test('profileRemoteOverride returns the per-profile remote with defaulted auth m
 
 test('profileRemoteOverride preserves an explicit oauth auth mode', () => {
   const config = { profiles: { coder: { mode: 'remote', url: 'https://x', authMode: 'oauth' } } }
-  assert.equal(profileRemoteOverride(config, 'coder').authMode, 'oauth')
+  assert.equal(profileRemoteOverride(config, 'coder')?.authMode, 'oauth')
 })
 
 test('profileRemoteOverride preserves normalized remote headers', () => {

@@ -70,11 +70,11 @@ it('keeps the same touch model picker mounted through keyboard resize and allows
   $touchPointer.set(true)
   vi.stubGlobal('matchMedia', (query: string) => ({
     get matches() {
-      return query === '(max-height: 520px)' && short
+      return query === '(max-height: 30rem)' && short
     },
     media: query,
     addEventListener: (_type: string, listener: () => void) => {
-      if (query === '(max-height: 520px)') {
+      if (query === '(max-height: 30rem)') {
         listeners.add(listener)
       }
     },

@@ -1,13 +1,8 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { $browserShortViewport } from './browser-viewport'
 import { useShortViewport } from './short-viewport'
-
-class FakeVisualViewport extends EventTarget {
-  height = 900
-  offsetTop = 0
-  scale = 1
-}
 
 function Shortness() {
   return <span data-testid="short">{String(useShortViewport())}</span>
@@ -15,79 +10,70 @@ function Shortness() {
 
 const short = () => screen.getByTestId('short').textContent
 
-afterEach(() => {
-  cleanup()
-  vi.unstubAllGlobals()
-})
+let mediaShort = false
+const listeners = new Set<() => void>()
 
-/** Layout height and the visible height are separate on purpose: `interactive-widget=resizes-content` shrinks
- *  the layout with the keyboard, but iOS Safari and other hosts only shrink the visual viewport. */
-function stubViewport({
-  height,
-  layout = 900,
-  scale = 1
-}: { height?: number; layout?: number; scale?: number } = {}) {
-  const viewport = new FakeVisualViewport()
-
-  viewport.height = height ?? layout
-  viewport.scale = scale
-  // No layout media query matches: only the visible height can make this short.
+/** The layout query is the host's own (a squeezed window, or a browser that resizes the layout with the
+ *  keyboard); the browser signal is the one `installBrowserViewport` publishes off the visible height. */
+function stubMedia() {
   vi.stubGlobal('matchMedia', (query: string) => ({
-    addEventListener: () => {},
-    matches: false,
+    addEventListener: (_type: string, listener: () => void) => {
+      if (query === '(max-height: 30rem)') {
+        listeners.add(listener)
+      }
+    },
+    get matches() {
+      return query === '(max-height: 30rem)' && mediaShort
+    },
     media: query,
-    removeEventListener: () => {}
+    removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener)
   }))
-  vi.stubGlobal('innerHeight', layout)
-  vi.stubGlobal('visualViewport', viewport)
-
-  return viewport
 }
 
-function resize(viewport: FakeVisualViewport) {
+function setMediaShort(value: boolean) {
   act(() => {
-    viewport.dispatchEvent(new Event('resize'))
+    mediaShort = value
+    listeners.forEach(listener => listener())
   })
 }
 
-it('reports a short viewport when only the visual viewport shrinks, with layout height unchanged', () => {
-  const viewport = stubViewport()
+afterEach(() => {
+  cleanup()
+  $browserShortViewport.set(false)
+  listeners.clear()
+  mediaShort = false
+  vi.unstubAllGlobals()
+})
 
+it('reports short from the layout media query', () => {
+  stubMedia()
   render(<Shortness />)
+
   expect(short()).toBe('false')
 
-  viewport.height = 380  // the keyboard came up; window.innerHeight did not move
-  resize(viewport)
-
+  setMediaShort(true)
   expect(short()).toBe('true')
 
-  viewport.height = 900  // keyboard dismissed
-  resize(viewport)
-
+  setMediaShort(false)
   expect(short()).toBe('false')
 })
 
-it('does not read a pinch as a short viewport', () => {
-  const viewport = stubViewport()
-
+it('reports short from the browser viewport signal where the layout height does not move', () => {
+  stubMedia()
   render(<Shortness />)
-  viewport.height = 300  // zoomed in: 300 x 3 still fills the 900px layout
-  viewport.scale = 3
-  resize(viewport)
 
+  expect(short()).toBe('false')
+
+  act(() => $browserShortViewport.set(true))
+  expect(short()).toBe('true')
+
+  act(() => $browserShortViewport.set(false))
   expect(short()).toBe('false')
 })
 
-it('still reports short from the layout media query alone', () => {
-  stubViewport({ layout: 900 })
-  vi.stubGlobal('matchMedia', (query: string) => ({
-    addEventListener: () => {},
-    matches: query === '(max-height: 520px)',
-    media: query,
-    removeEventListener: () => {}
-  }))
-
+it('stays not-short when neither signal says so', () => {
+  stubMedia()
   render(<Shortness />)
 
-  expect(short()).toBe('true')
+  expect(short()).toBe('false')
 })

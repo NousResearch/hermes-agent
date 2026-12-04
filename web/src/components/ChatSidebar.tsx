@@ -50,6 +50,7 @@ import {
   shouldRetryEventsClose
 } from '@/lib/events-reconnect'
 import { credentialWarning, sidecarErrorMessage } from '@/lib/chat-sidebar-banner'
+import { sidecarNeedsSession } from '@/lib/chat-sidebar-session'
 import { titleFromSessionInfoPayload } from '@/lib/chat-title'
 
 import { cn } from '@/lib/utils'
@@ -336,13 +337,27 @@ export function ChatSidebar({
       }, delayMs);
     });
 
+    // The first `gateway.ready` names the wire. A session authority (a backend
+    // that pipes this socket to the gateway) refuses the throwaway session below,
+    // and the badge needs only the open socket, so none is created there.
+    // The unsubscribe is kept for cleanup: a connection that fails before its
+    // ready frame must not leave the listener on the reused client.
+    let offReady = (): void => undefined
+    const ready = new Promise<boolean>(resolve => {
+      offReady = gw.on('gateway.ready', ev => {
+        offReady()
+        resolve(sidecarNeedsSession(ev.payload))
+      })
+    })
+
     // Create the sidecar session so the gateway surfaces session-scoped
     // signals (connection state, credential warnings). It's independent of the
     // PTY pane's session by design. The model picker no longer rides this
     // session — it writes config.yaml over REST — so we don't track its id.
     gw.connect()
-      .then(() => {
-        if (cancelled) {
+      .then(() => ready)
+      .then(needsSession => {
+        if (cancelled || !needsSession) {
           return
         }
         // close_on_disconnect: the gateway reaps this sidecar session (and its
@@ -370,6 +385,7 @@ export function ChatSidebar({
       offState()
       offSessionInfo()
       offError()
+      offReady()
       gw.close()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

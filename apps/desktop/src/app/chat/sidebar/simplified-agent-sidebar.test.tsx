@@ -903,6 +903,87 @@ describe('Portal sidebar', () => {
     expect(research.getAttribute('aria-expanded')).toBe('true')
   })
 
+  function rowTime(title: string) {
+    return screen.getByText(title).closest('[data-session-key]')?.querySelector('time')?.dateTime
+  }
+
+  it('keeps the reported activity when a matching list row arrives after search', async () => {
+    $profiles.set($profiles.get().filter(profile => profile.name === 'default'))
+    $sessions.set([])
+    const now = Math.floor(Date.now() / 1000)
+    const old = now - 30 * 86_400
+    const recent = now - 5 * 60
+
+    const request = vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
+      results: [
+        { session_id: 'comet', title: 'Comet hit', session_started: old, last_active: recent, snippet: 'comet' }
+      ]
+    })
+
+    mount()
+    searchFor('comet')
+    await screen.findByText('Comet hit')
+    const expected = new Date(recent * 1000).toISOString()
+    expect(rowTime('Comet hit')).toBe(expected)
+
+    const cached = makeSessionInfo({
+      id: 'comet',
+      title: 'Comet list',
+      started_at: old,
+      last_active: old,
+      message_count: 17
+    })
+
+    act(() => $sessions.set([cached]))
+    expect(request.mock.calls.filter(([req]) => req.path.startsWith('/api/sessions/search?'))).toHaveLength(1)
+    expect(rowTime('Comet list')).toBe(expected)
+    fireEvent.click(screen.getByText('Comet list'))
+    expect(resume).toHaveBeenCalledWith('comet', expect.objectContaining({ last_active: recent, message_count: 17 }))
+    expect(cached.last_active).toBe(old)
+
+    act(() => $sessions.set([{ ...cached, pinned: true }]))
+    const pinned = within(screen.getByRole('region', { name: 'Pinned' })).getByText('Comet list')
+    expect(pinned.closest('[data-session-key]')?.querySelector('time')?.dateTime).toBe(expected)
+    expect(request.mock.calls.filter(([req]) => req.path.startsWith('/api/sessions/search?'))).toHaveLength(1)
+  })
+
+  it('advances only the same owner and never promotes the search mapper’s fallback clock', async () => {
+    $apiRequestScope.set({ connectionId: 'alpha', profile: 'default' })
+
+    const cached = (id: string, title: string, profile = 'default', connection_id = 'alpha', last_active = 1000) =>
+      makeSessionInfo({ id, title, profile, connection_id, started_at: 900, last_active })
+
+    $sessions.set([
+      cached('same', 'Comet primary'),
+      cached('same', 'Comet profile', 'research'),
+      cached('same', 'Comet gateway', 'default', 'beta'),
+      cached('bare', 'Comet bare'),
+      cached('start', 'Comet start'),
+      cached('ahead', 'Comet ahead', 'default', 'alpha', 3000)
+    ])
+    const hit = { snippet: 'comet', session_started: null }
+
+    const results = [
+      { ...hit, session_id: 'same', session_started: 2000, last_active: 2000 },
+      { ...hit, session_id: 'bare' },
+      { ...hit, session_id: 'start', session_started: 2000, last_active: null },
+      { ...hit, session_id: 'ahead', last_active: 2000 },
+      { ...hit, session_id: 'marker', title: 'Comet search-only' }
+    ]
+
+    vi.spyOn(apiClient, 'hermesApi').mockImplementation(async req => ({
+      results: req.profile === 'default' && req.connectionId === 'alpha' ? results : []
+    }))
+    mount()
+    searchFor('comet')
+    await screen.findByText('Comet search-only')
+
+    const seconds = (title: string) => Date.parse(rowTime(`Comet ${title}`) ?? '') / 1000
+    expect(['profile', 'gateway', 'bare', 'start', 'ahead', 'primary'].map(seconds)).toEqual([
+      1000, 1000, 1000, 1000, 3000, 2000
+    ])
+  })
+
   it('opens a real cross-gateway search-only result with its immutable tab owner', async () => {
     $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
     $profiles.set([])

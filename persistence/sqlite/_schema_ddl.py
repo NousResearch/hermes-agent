@@ -77,6 +77,42 @@ def _ephemeral_child_sql(alias: str = "s") -> str:
         f" AND NOT ({_COMPRESSION_CHILD_SQL.format(a=alias)}) AND NOT ({_RESET_CHILD_SQL.format(a=alias)}))")
 
 
+# Whether the second ``?`` is the first ``?`` or one of its compression ancestors (the continuation edge
+# every lineage walk shares: the parent ended ``compression`` and no marker of the child names it).
+_SEGMENT_OF_SQL = (
+    "WITH RECURSIVE segment(id) AS (SELECT ? UNION SELECT p.id FROM segment JOIN sessions c ON c.id = segment.id "
+    "JOIN sessions p ON p.id = c.parent_session_id WHERE p.end_reason = 'compression'\n"
+    + _non_continuation_child_sql("c.", "p.id") + ") SELECT 1 FROM segment WHERE id = ?")
+
+
+def _first_segments_not_marked_with_their_parent(cursor: sqlite3.Cursor) -> list[tuple[str, str]]:
+    """``(id, parent_session_id)`` of each worker's FIRST segment whose ``_delegate_from`` names another
+    session: what a continue wrote, since it stamped whichever owner continued the child (its delegator's
+    newer segment once that rotated, or an ancestor further up) over the session that delegated it
+    (#162922). A first segment's marker belongs on its parent; a worker's own compression continuation
+    copies the marker and must keep it, so a row is returned only on a proof no continuation can meet:
+
+    - it and its parent store two different ``_subagent_id``s (the parent is another worker's row); or
+    - its marker names a later compression segment of its parent.
+
+    Everything else keeps its marker, damaged or not: a parent that stores no id may be the same worker's
+    earlier segment (a row from before the id was kept, or one a chat was switched onto), and neither
+    ``source`` nor ``created_source`` says otherwise once the peer stamp has relabelled the row."""
+    marker, own, parent_own = (_sql_json_extract(f"{row}.model_config", f"$.{key}")
+                               for row, key in (("s", "_delegate_from"), ("s", "_subagent_id"), ("p", "_subagent_id")))
+    rows = cursor.execute(
+        f"SELECT s.id, s.parent_session_id, {marker}, {own}, {parent_own} FROM sessions s "
+        "LEFT JOIN sessions p ON p.id = s.parent_session_id "
+        f"WHERE s.parent_session_id IS NOT NULL AND COALESCE({marker}, '') NOT IN ('', s.parent_session_id)").fetchall()
+
+    def first_segment(parent_id, named, subagent, parent_subagent) -> bool:
+        if subagent != parent_subagent and all(isinstance(i, str) and i for i in (subagent, parent_subagent)):
+            return True
+        return cursor.execute(_SEGMENT_OF_SQL, (named, parent_id)).fetchone() is not None
+
+    return [(row[0], row[1]) for row in rows if first_segment(*row[1:])]
+
+
 # v32 (#140315): no data migration. #106742 added runtime_epoch, session_admissions, worker_executions,
 # worker_receipts and three columns to SCHEMA_SQL under v31. Drift is detected by the schema read probe
 # (schema_read_probe_statements), never by this number, and its catch-up is the declarative
@@ -84,7 +120,8 @@ def _ephemeral_child_sql(alias: str = "s") -> str:
 # idempotent). The bump only records that the declared shape changed; a new table or column needs no bump.
 # v33: data-only — re-tag delegate subagent rows that lost ``_delegate_from`` (see _run_data_migrations).
 # v34: data-only — adopt markerless subagent rows a user asked to hand off (same place).
-SCHEMA_VERSION = 34
+# v35: data-only — re-bind a continued subagent's ``_delegate_from`` to the row's own parent (same place).
+SCHEMA_VERSION = 35
 
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the
 # state_meta key ``fts_storage_version``. The main schema version advances

@@ -1,48 +1,39 @@
+import { useStore } from '@nanostores/react'
 import { useSyncExternalStore } from 'react'
 
-import { availableViewportHeight, subscribeAvailableViewportHeight } from './browser-viewport'
+import { $browserShortViewport } from './browser-viewport'
 
-/** A short viewport: a phone with the on-screen keyboard up, or a landscape phone. Keep in step with the
- *  `max-height: 520px` block in styles.css. */
-export const SHORT_VIEWPORT_QUERY = '(max-height: 520px)'
-export const SHORT_VIEWPORT_MAX_HEIGHT = 520
+/** A short viewport: a phone with the on-screen keyboard up, or a landscape phone. Same breakpoint as
+ *  `SHORT_QUERY` in `app/redesign/breakpoints.ts`, which the CSS repeats as `max-height: 30rem`. */
+export const SHORT_VIEWPORT_QUERY = '(max-height: 30rem)'
 
 function layoutIsShort(): boolean {
   return typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(SHORT_VIEWPORT_QUERY).matches
 }
 
-/** The keyboard shrinks the LAYOUT height only where `interactive-widget=resizes-content` works (the Webapp sets
- *  it). Where it does not — iOS Safari without it — only `visualViewport` shrinks, so the same breakpoint is read
- *  off the visible height, pinch zoom masked out. Either signal saying "short" is enough. */
-function isShort(): boolean {
-  if (layoutIsShort()) {
-    return true
-  }
-
-  const height = availableViewportHeight()
-
-  return height > 0 && height <= SHORT_VIEWPORT_MAX_HEIGHT
-}
-
 function subscribe(onChange: () => void): () => void {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || !window.matchMedia) {
     return () => {}
   }
 
-  const cleanups: Array<() => void> = []
+  const query = window.matchMedia(SHORT_VIEWPORT_QUERY)
 
-  if (window.matchMedia) {
-    const query = window.matchMedia(SHORT_VIEWPORT_QUERY)
+  query.addEventListener('change', onChange)
 
-    query.addEventListener('change', onChange)
-    cleanups.push(() => query.removeEventListener('change', onChange))
-  }
-
-  cleanups.push(subscribeAvailableViewportHeight(onChange))
-
-  return () => cleanups.forEach(cleanup => cleanup())
+  return () => query.removeEventListener('change', onChange)
 }
 
+/** Whether this window is short, live. Two signals, because the hosts shrink differently:
+ *
+ *  - the layout media query covers every host whose layout height moves (a squeezed window, and any browser
+ *    honouring `interactive-widget=resizes-content`);
+ *  - `$browserShortViewport` covers the browsers that only shrink `visualViewport` (iOS Safari), measured off the
+ *    pinch-free visible height by `installBrowserViewport`.
+ *
+ *  The JS-side collapse asks this; the CSS rules key on the same breakpoint plus `data-viewport-short`. */
 export function useShortViewport(): boolean {
-  return useSyncExternalStore(subscribe, isShort, () => false)
+  const browserShort = useStore($browserShortViewport)
+  const mediaShort = useSyncExternalStore(subscribe, layoutIsShort, () => false)
+
+  return mediaShort || browserShort
 }

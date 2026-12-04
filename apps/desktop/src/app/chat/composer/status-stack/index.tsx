@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useMemo } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router'
 
 import { blurComposerInput } from '@/app/chat/composer/focus'
@@ -16,7 +16,15 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
+import { useContributions } from '@/contrib'
+import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
+import type { Contribution } from '@/contrib/types'
 import { type Translations, useI18n } from '@/i18n'
+import {
+  COMPOSER_STATUS_AREA,
+  type ComposerStatusContribution,
+  type ComposerStatusProps
+} from '@/lib/composer-status-area'
 import { todoTree } from '@/lib/todos'
 import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
@@ -91,6 +99,78 @@ const groupLabel = (group: StatusGroup, s: Translations['statusStack']) => {
 const hasRunningTodo = (group: StatusGroup) =>
   group.type === 'todo' && group.items.some(item => item.todoStatus === 'in_progress' && item.state === 'running')
 
+// Plugin sections. One hook call regardless of
+// how many plugins contribute: every store is subscribed together and the
+// snapshot is the joined labels, a primitive React can compare cheaply.
+const SEP = '\u0000'
+const statusData = (c: Contribution) => c.data as ComposerStatusContribution | undefined
+
+function safeLabel(c: Contribution, session: ComposerStatusProps): string {
+  try {
+    const v = statusData(c)?.store?.getSnapshot?.(session)
+
+    return typeof v === 'string' ? v.replaceAll(SEP, ' ') : ''
+  } catch {
+    return ''
+  }
+}
+
+function usePluginStatusSections(
+  session: ComposerStatusProps
+): { contribution: Contribution; label: string }[] {
+  const contributions = useContributions(COMPOSER_STATUS_AREA)
+
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const offs = contributions.map(c => {
+        try {
+          return statusData(c)?.store?.subscribe?.(onChange)
+        } catch {
+          return undefined
+        }
+      })
+
+      return () => offs.forEach(off => typeof off === 'function' && off())
+    },
+    [contributions]
+  )
+
+  const { sessionId, storedSessionId } = session
+
+  const getSnapshot = useCallback(
+    () => contributions.map(c => safeLabel(c, { sessionId, storedSessionId })).join(SEP),
+    [contributions, sessionId, storedSessionId]
+  )
+
+  const joined = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+
+  return useMemo(() => {
+    const labels = joined.split(SEP)
+
+    return contributions
+      .map((contribution, i) => ({ contribution, label: labels[i] ?? '' }))
+      .filter(entry => entry.label && typeof statusData(entry.contribution)?.render === 'function')
+  }, [contributions, joined])
+}
+
+function PluginStatusBody({
+  id,
+  render,
+  sessionId,
+  storedSessionId
+}: ComposerStatusProps & { id: string; render: ComposerStatusContribution['render'] }) {
+  const renderRows = useMemo(
+    () => () => render({ sessionId, storedSessionId }),
+    [render, sessionId, storedSessionId]
+  )
+
+  return (
+    <ContribBoundary id={id}>
+      <ContribRender render={renderRows} />
+    </ContribBoundary>
+  )
+}
+
 interface ComposerStatusStackProps {
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   /** The queue, built by the composer (it owns the queue's callbacks). */
@@ -123,6 +203,14 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const busy = useStore(useSessionView().$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)
   const controlEntry = useSessionValue($sessionControlBySession, sessionId)
+
+  // The current surface owns the durable id; never resolve through the focused tile.
+  const pluginSession = useMemo<ComposerStatusProps>(
+    () => ({ sessionId, storedSessionId: storedSessionId ?? sessionId }),
+    [sessionId, storedSessionId]
+  )
+
+  const pluginSections = usePluginStatusSections(pluginSession)
 
   const surfaceId = useComposerSurfaceId()
   const scrollSessionId = sessionId ?? surfaceId
@@ -268,6 +356,25 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
               onStop={sessionId ? id => void stopBackgroundProcess(sessionId, id) : undefined}
             />
           ))}
+        </StatusSection>
+      )
+    })
+  }
+
+  // Plugin work sits after the agent's own
+  // groups (background processes) and before the review-only todo snapshot.
+  for (const { contribution, label } of pluginSections) {
+    const data = statusData(contribution)!
+
+    sections.push({
+      key: `plugin:${contribution.id}`,
+      node: (
+        <StatusSection
+          defaultCollapsed={data.defaultCollapsed ?? true}
+          icon={<Codicon className="text-muted-foreground/70" name={data.icon || 'extensions'} size="0.8rem" />}
+          label={label}
+        >
+          <PluginStatusBody id={contribution.id} render={data.render} {...pluginSession} />
         </StatusSection>
       )
     })

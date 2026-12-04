@@ -46,7 +46,7 @@
     "katex": "0.19.0",
     "mermaid": "11.17.2",
     "image-size": "npm:@nous-research/image-size@2.0.3",
-    "tar": "7.5.22",
+    "tar": "7.5.24",
     "tinypool": "2.2.0",
     "postcss-selector-parser": "7.1.6"
   },

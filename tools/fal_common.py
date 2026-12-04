@@ -222,9 +222,9 @@ class _ManagedFalSyncClient:
         self._sync_client = sync_client_class(key=key)
         self._http_client = _require(getattr(self._sync_client, "_client", None), "fal_client.SyncClient._client")
         self._maybe_retry_request = _require(
-            getattr(client_module, "_maybe_retry_request", None), "fal_client.client._maybe_retry_request")
+            getattr(client_module, "_maybe_retry_request", None), "fal_client.client request helpers")
         self._raise_for_status = _require(
-            getattr(client_module, "_raise_for_status", None), "fal_client.client._raise_for_status")
+            getattr(client_module, "_raise_for_status", None), "fal_client.client request helpers")
         self._request_handle_class = _require(
             getattr(client_module, "SyncRequestHandle", None), "fal_client.client.SyncRequestHandle")
         self._add_hint_header = getattr(client_module, "add_hint_header", None)

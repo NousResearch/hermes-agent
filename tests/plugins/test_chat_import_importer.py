@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import importlib.util
-import sqlite3
 import sys
 from pathlib import Path
 
 import pytest
 
-from hermes_state import SessionDB
+from persistence import StoreContention
+from persistence.housekeeping.maintenance import ImportResult
+from persistence_assembly import open_persistence, profile_scope
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugins" / "chat-import"
 
@@ -40,10 +41,24 @@ def _conversation(conv_id="conv-1", title="Hello", created_at=1710500000000, mes
 
 
 @pytest.fixture
-def db(tmp_path):
-    database = SessionDB(db_path=tmp_path / "state.db")
-    yield database
-    database.close()
+def store(tmp_path):
+    with open_persistence(profile_scope(home=tmp_path)) as handle:
+        yield handle
+
+
+class _Maintenance:
+    def __init__(self, store, import_sessions):
+        self._store, self._import_sessions = store, import_sessions
+
+    def import_sessions(self, sessions):
+        return self._import_sessions(self._store, sessions)
+
+
+class _Store:
+    """A real store whose import refuses or fails for chosen conversations."""
+
+    def __init__(self, store, import_sessions):
+        self.maintenance = _Maintenance(store, import_sessions)
 
 
 @pytest.mark.parametrize(("value", "expected"), [(None, None), (1710500000, 1710500000), (1710500000000, 1710500000)])
@@ -90,49 +105,48 @@ def test_invisible_suffix_matches_hermes_chat_sync():
     assert suffix != importer.invisible_suffix_for("thread-2")
 
 
-def test_imports_then_skips_the_same_conversation(db):
-    first = importer.import_conversations(db, [_conversation()])
-    second = importer.import_conversations(db, [_conversation()])
+def test_imports_then_skips_the_same_conversation(store):
+    first = importer.import_conversations(store, [_conversation()])
+    second = importer.import_conversations(store, [_conversation()])
 
     assert first.imported == ["conv-1"] and not first.failed
     assert second.skipped == ["conv-1"] and not second.failed
-    assert db.get_session("conv-1")["source"] == "chatgpt"
-    assert [m["content"] for m in db.get_messages("conv-1")] == ["Hi", "Hi there"]
+    assert store.sessions.get("conv-1").as_session_row()["source"] == "chatgpt"
+    assert [m.as_wire_row()["content"] for m in store.messages.read_transcript("conv-1")] == ["Hi", "Hi there"]
 
 
-def test_duplicate_titles_get_an_invisible_suffix(db):
-    result = importer.import_conversations(db, [_conversation("conv-1"), _conversation("conv-2")])
+def test_duplicate_titles_get_an_invisible_suffix(store):
+    result = importer.import_conversations(store, [_conversation("conv-1"), _conversation("conv-2")])
 
     assert result.imported == ["conv-1", "conv-2"] and not result.failed
-    assert db.get_session("conv-2")["title"] == "Hello" + importer.invisible_suffix_for("conv-2")
+    assert store.sessions.get("conv-2").as_session_row()["title"] == "Hello" + importer.invisible_suffix_for("conv-2")
 
 
-def test_reports_progress_and_failures(db):
+def test_reports_progress_and_failures(store):
     seen = []
 
-    class RefusingDB:
-        def import_sessions(self, sessions):
-            if sessions[0]["id"] == "conv-bad":
-                return {"ok": False, "imported": 0, "skipped": 0, "errors": [{"error": "refused"}]}
-            return db.import_sessions(sessions)
+    def refuse(real, sessions):
+        if sessions[0]["id"] == "conv-bad":
+            return ImportResult(ok=False, imported=0, skipped=0, detached=0, errors=({"error": "refused"},))
+        return real.maintenance.import_sessions(sessions)
 
     result = importer.import_conversations(
-        RefusingDB(), [_conversation("conv-bad"), _conversation("conv-ok", title="Ok")], on_progress=seen.append)
+        _Store(store, refuse), [_conversation("conv-bad"), _conversation("conv-ok", title="Ok")],
+        on_progress=seen.append)
 
     assert seen == ["conv-ok"]
     assert result.imported == ["conv-ok"]
     assert result.failed == {"conv-bad": "refused"}
 
 
-def test_a_database_error_fails_only_that_conversation(db):
-    class LockedDB:
-        def import_sessions(self, sessions):
-            if sessions[0]["id"] == "conv-locked":
-                raise sqlite3.OperationalError("database is locked")
-            return db.import_sessions(sessions)
+def test_a_database_error_fails_only_that_conversation(store):
+    def lock(real, sessions):
+        if sessions[0]["id"] == "conv-locked":
+            raise StoreContention("database is locked")
+        return real.maintenance.import_sessions(sessions)
 
     result = importer.import_conversations(
-        LockedDB(), [_conversation("conv-locked"), _conversation("conv-ok", title="Ok")])
+        _Store(store, lock), [_conversation("conv-locked"), _conversation("conv-ok", title="Ok")])
 
     assert result.imported == ["conv-ok"]
     assert result.failed == {"conv-locked": "database is locked"}

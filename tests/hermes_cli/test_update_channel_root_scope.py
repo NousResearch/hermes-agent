@@ -576,6 +576,21 @@ def test_doctor_never_calls_root_records_reached_through_a_profile_symlink_ignor
     assert "Ignored profile channel record" not in capsys.readouterr().out
 
 
+def test_doctor_skips_ignored_record_advice_without_local_config_files(official_checkout, monkeypatch, capsys):
+    """Remote Config serves an effective document: a record there may be inherited, and the
+    profile config.yaml the advice names is a file that backend never reads."""
+    from hermes_cli import config_backend, update_channel
+    from hermes_cli.doctor_config import _check_channel_record_hygiene
+
+    env = official_checkout
+    monkeypatch.setattr(update_channel, "install_root", lambda: env.repo)
+    monkeypatch.setattr(config_backend, "supports_file_tooling", lambda: False)
+    _write_yaml(env.worker / "config.yaml", _install_config(env.repo, "main"))
+
+    _check_channel_record_hygiene()
+    assert "Ignored profile channel record" not in capsys.readouterr().out
+
+
 def test_profile_clone_and_clone_all_strip_update_installs(isolated_profile_env, tmp_path, monkeypatch):
     from hermes_cli.profiles import create_profile
     from hermes_cli.update_channel import install_id

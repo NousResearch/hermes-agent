@@ -115,6 +115,59 @@ def test_receipt_still_names_the_final_row_when_the_stored_body_was_scrubbed(tmp
     assert receipt['complete'] is True
 
 
+def test_receipt_still_names_the_final_row_when_the_chat_path_dropped_reasoning_and_whitespace(
+        tmp_path, monkeypatch):
+    """The comparison must accept the visible-text form the chat path stores.
+
+    The two storage boundaries normalise differently: ``build_assistant_message`` stores
+    ``redact_assistant_reply(_strip_think_blocks(content).strip())`` while the codex
+    boundary stores ``redact_assistant_reply(content)`` as written. Comparing raw bytes
+    only matched the codex form, so a reply carrying reasoning — or merely a trailing
+    newline, which is the common case — lost its final-row id and the client repainted it.
+    """
+    import hermes_cli.config as config_module
+    from agent.redact_phone_policy import redact_assistant_reply
+    from agent.persisted_turn_receipt import _visible_text
+    from gateway.run_turn_runner import _persisted_turn
+
+    monkeypatch.setattr(config_module, 'load_config_readonly',
+                        lambda: {'security': {'redact_phone_numbers': True}})
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'test')
+    agent = _flushing_agent(db, 's')
+    think = '<' + 'think' + '>inner</' + 'think' + '>'
+    delivered = think + '\n  ' + 'the key is ' + 'sk-' + 'abcdef123456' + ' done  '
+    stored = redact_assistant_reply(_visible_text(delivered))
+    assert stored != delivered, 'the chat path must differ from the delivered copy here'
+    messages = [{'role': 'user', 'content': 'b'},
+                {'role': 'assistant', 'content': stored}]
+    agent._persist_user_message_idx = 0
+    agent._flush_messages_to_session_db(messages, [])
+    row_ids = [row['_row_id'] for row in conversation(db, 's', ConversationRequest(include_row_ids=True))]
+
+    receipt = _persisted_turn(agent, [], {'final_response': delivered, 'messages': messages}, 0)
+
+    assert receipt['final_assistant_row_id'] == row_ids[-1]
+    assert receipt['complete'] is True
+
+
+def test_receipt_rejects_a_different_body_that_only_normalises_the_same(tmp_path):
+    """The visible-text form must not admit a different reply.
+
+    Only the two forms the pipeline actually produces are accepted; a body that merely
+    normalises to the same shape is a different reply and must not be named as the final
+    row.
+    """
+    from agent.persisted_turn_receipt import _same_stored_body
+    from agent.redact_phone_policy import redact_assistant_reply
+
+    raw = 'the reply as written\n'
+    assert _same_stored_body(redact_assistant_reply(raw), raw) is True
+    assert _same_stored_body(redact_assistant_reply(raw.strip()), raw) is True
+    for other in ('a different reply', 'the reply as written 2', '', 'the reply'):
+        assert _same_stored_body(redact_assistant_reply(other.strip()), raw) is False, other
+
+
 def test_receipt_still_names_the_final_row_with_the_phone_number_opt_in(tmp_path, monkeypatch):
     """The comparison must scrub through the SAME helper the storage boundary uses.
 

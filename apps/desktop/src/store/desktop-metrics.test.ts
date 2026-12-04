@@ -524,19 +524,25 @@ describe('long frames', () => {
 
       const frames = calls.filter(([method]) => method === 'shared_metrics.desktop_long_frames')
 
-      expect(frames.map(([, params]) => params)).toEqual([{
-        day: '2026-09-27', visible_ms: 0, frames: [{ bucket: '100ms_to_250ms', count: 1 }]
-      }])
+      expect(frames.map(([, params]) => params)).toEqual([
+        {
+          day: '2026-09-27',
+          visible_ms: 0,
+          frames: [{ bucket: '100ms_to_250ms', count: 1 }]
+        }
+      ])
       expect(JSON.parse(stored()!).pending).toHaveLength(1)
       acceptDaily = true
       tickDesktopMetrics()
       await flush()
       tickDesktopMetrics()
       await flush()
-      expect(calls.filter(([method]) => method === 'shared_metrics.desktop_daily').map(([, params]) => params)).toEqual([
-        expect.objectContaining({ actions: [{ action: 'composer.send', count: 1, via: 'click' }] }),
-        expect.objectContaining({ actions: [{ action: 'composer.send', count: 1, via: 'click' }] })
-      ])
+      expect(calls.filter(([method]) => method === 'shared_metrics.desktop_daily').map(([, params]) => params)).toEqual(
+        [
+          expect.objectContaining({ actions: [{ action: 'composer.send', count: 1, via: 'click' }] }),
+          expect.objectContaining({ actions: [{ action: 'composer.send', count: 1, via: 'click' }] })
+        ]
+      )
       expect(calls.filter(([method]) => method === 'shared_metrics.desktop_long_frames')).toEqual(frames)
       expect(JSON.parse(stored()!).pending).toEqual([])
     }
@@ -553,7 +559,7 @@ describe('long frames', () => {
       if (method === 'shared_metrics.desktop_daily') {
         started.resolve()
 
-        return await response.promise as never
+        return (await response.promise) as never
       }
 
       return { recorded: true } as never
@@ -880,8 +886,9 @@ describe('buffered writes', () => {
     const setItem = storage.setItem
     const writes: string[] = []
     const dayKeyFor = (day: string) =>
-      Array.from({ length: window.localStorage.length }, (_, index) => window.localStorage.key(index) ?? '')
-        .find(key => key.endsWith(`:frames:day:${day}`))
+      Array.from({ length: window.localStorage.length }, (_, index) => window.localStorage.key(index) ?? '').find(key =>
+        key.endsWith(`:frames:day:${day}`)
+      )
 
     bindDesktopMetrics(null) // No gateway: finished days stay local instead of being reported.
     await setMetricsGate(captureDesktopMetricsGate, 'on')
@@ -931,19 +938,22 @@ describe('buffered writes', () => {
     const legacyDay = `${base}:frames:day:2026-09-27`
 
     window.localStorage.removeItem(legacyDay)
-    window.localStorage.setItem(base, JSON.stringify({
-      areas: ['terminal_pane'],
-      caps: { 'dislike:undo': 3 },
-      onboarding: { open: {}, sent: ['consent:completed'] },
-      pending: [],
-      today: {
-        actions: { 'composer.send|click': 2 },
-        botCount: 1,
-        day: '2026-09-27',
-        modes: { sessions: { activeMs: 60_000, messages: 1 } }
-      },
-      v: 1
-    }))
+    window.localStorage.setItem(
+      base,
+      JSON.stringify({
+        areas: ['terminal_pane'],
+        caps: { 'dislike:undo': 3 },
+        onboarding: { open: {}, sent: ['consent:completed'] },
+        pending: [],
+        today: {
+          actions: { 'composer.send|click': 2 },
+          botCount: 1,
+          day: '2026-09-27',
+          modes: { sessions: { activeMs: 60_000, messages: 1 } }
+        },
+        v: 1
+      })
+    )
 
     vi.setSystemTime(DAY2)
     tickDesktopMetrics()
@@ -991,7 +1001,9 @@ describe('buffered writes', () => {
 
       expect(JSON.parse(stored()!).onboarding.open).toEqual({})
       expect(
-        calls.filter(([method, params]) => method === 'shared_metrics.desktop_onboarding' && params.step === 'first_message')
+        calls.filter(
+          ([method, params]) => method === 'shared_metrics.desktop_onboarding' && params.step === 'first_message'
+        )
       ).toHaveLength(1)
     } finally {
       peer.resetDesktopMetricsForTests()
@@ -1014,7 +1026,6 @@ it('records explicit shell transitions once without an opt-in offer', async () =
   const report = calls.find(([method]) => method === 'shared_metrics.desktop_daily')?.[1]
   expect(report?.actions).toEqual(
     expect.arrayContaining([
-
       { action: 'sidebar.simplified.disable', count: 1, via: 'click' },
       { action: 'sidebar.simplified.enable_settings', count: 1, via: 'click' }
     ])

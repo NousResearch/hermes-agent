@@ -421,7 +421,9 @@ export function ChatRuntimeBoundary({
   const olderAvailable = history.page ? history.page.olderAvailable : windowed || restBackfillAvailable
   const isHistorical = Boolean(history.page)
   const freeLimit = useFreePlanLimitOwner({
-    messages, busy, isHistorical,
+    messages,
+    busy,
+    isHistorical,
     sessionId: runtimeId,
     storedId,
     view,
@@ -513,8 +515,10 @@ const ChatViewContent = memo(function ChatViewContent({
   requestModelOptionsForOwner,
   onToggleSelectedPin,
   onDeleteSelectedSession,
-  onCancel, onChangeCwd,
-  onAddContextRef, onAddUrl,
+  onCancel,
+  onChangeCwd,
+  onAddContextRef,
+  onAddUrl,
   onAttachImageBlob,
   onAttachDroppedItems,
   onAttachPastedText,

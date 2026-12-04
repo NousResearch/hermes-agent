@@ -1,7 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
+import type {
+  DesktopUpdatePrestagePreference,
+  DesktopUpdateStatus,
+  DesktopVersionInfo,
+  HermesConnection
+} from '@/global'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { notifyError } from '@/store/notifications'
@@ -65,7 +70,9 @@ vi.mock('@/store/updates', async (): Promise<Record<string, unknown>> => {
     checkUpdates: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     refreshDesktopVersion: vi.fn<() => Promise<DesktopVersionInfo | null>>().mockResolvedValue(null),
     refreshPrestagePreference: vi.fn<() => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
-    setPrestagePreference: vi.fn<(enabled: boolean) => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
+    setPrestagePreference: vi
+      .fn<(enabled: boolean) => Promise<DesktopUpdatePrestagePreference | null>>()
+      .mockResolvedValue(null),
     setUpdateChannel: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     sourceUpdateChannel: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).sourceUpdateChannel,
     sourceUpdateTrack: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).sourceUpdateTrack,

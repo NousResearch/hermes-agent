@@ -118,10 +118,10 @@ afterEach(() => {
 })
 
 describe('the switch', () => {
-  test('is off unless the launch argv asks for it', () => {
-    expect(sshGatewayAttachEnabled([])).toBe(false)
-    expect(sshGatewayAttachEnabled(['Hermes', '--local'])).toBe(false)
-    expect(sshGatewayAttachEnabled(['Hermes', '--ssh-gateway-attach'])).toBe(true)
+  test('is on unless the launch argv opts out', () => {
+    expect(sshGatewayAttachEnabled([])).toBe(true)
+    expect(sshGatewayAttachEnabled(['Hermes', '--local'])).toBe(true)
+    expect(sshGatewayAttachEnabled(['Hermes', '--no-ssh-gateway-attach'])).toBe(false)
   })
 })
 

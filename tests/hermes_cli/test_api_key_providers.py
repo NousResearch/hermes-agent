@@ -187,6 +187,102 @@ class TestResolveApiKeyProviderCredentials:
 
 
 # =============================================================================
+# ``hermes config set model.api_key`` is a supported writer (it stores the
+# secret in the profile's .env and leaves ``${HERMES_MODEL_API_KEY}`` in
+# config.yaml, which load_config expands). Provider secret resolution must
+# therefore read it, or a kanban worker spawned without ``--api-key`` sends
+# ``Bearer None`` (#55539).
+# =============================================================================
+
+class TestModelLevelApiKeyFallback:
+    """Inline ``model.api_key`` is the LAST resort, gated on the active provider."""
+
+    @staticmethod
+    def _config(provider, **model):
+        return lambda: {"model": {"provider": provider, **model}}
+
+    @staticmethod
+    def _empty_pool(monkeypatch):
+        monkeypatch.setattr("agent.credential_pool.load_pool", lambda _pid: None)
+
+    def test_used_when_model_provider_matches(self, monkeypatch):
+        self._empty_pool(monkeypatch)
+        monkeypatch.setattr("hermes_cli.config.load_config", self._config("stepfun", api_key="cfg-stepfun-key"))
+
+        creds = resolve_api_key_provider_credentials("stepfun")
+
+        assert creds["api_key"] == "cfg-stepfun-key"
+        assert creds["source"] == "config:model.api_key"
+
+    def test_model_api_alias_is_honored(self, monkeypatch):
+        """``model.api`` is the legacy spelling of the same field."""
+        self._empty_pool(monkeypatch)
+        monkeypatch.setattr("hermes_cli.config.load_config", self._config("stepfun", api="cfg-stepfun-alias"))
+
+        assert resolve_api_key_provider_credentials("stepfun")["api_key"] == "cfg-stepfun-alias"
+
+    def test_never_leaks_to_a_different_provider(self, monkeypatch):
+        """Credential isolation: a key configured for another endpoint stays there."""
+        self._empty_pool(monkeypatch)
+        monkeypatch.setattr(
+            "hermes_cli.config.load_config",
+            self._config("openrouter", api_key="sk-or-v1-configured-for-openrouter"),
+        )
+
+        creds = resolve_api_key_provider_credentials("stepfun")
+
+        assert creds["api_key"] == ""
+        assert creds["source"] == "default"
+
+    def test_provider_env_var_beats_the_config_value(self, monkeypatch):
+        self._empty_pool(monkeypatch)
+        monkeypatch.setenv("STEPFUN_API_KEY", "env-stepfun-key")
+        monkeypatch.setattr("hermes_cli.config.load_config", self._config("stepfun", api_key="cfg-stepfun-key"))
+
+        creds = resolve_api_key_provider_credentials("stepfun")
+
+        assert creds["api_key"] == "env-stepfun-key"
+        assert creds["source"] == "STEPFUN_API_KEY"
+
+    def test_credential_pool_beats_the_config_value(self, monkeypatch):
+        """``hermes auth add`` is an explicit login, so it outranks a leftover config field."""
+
+        class _Entry:
+            access_token = "pool-stepfun-key"
+            runtime_api_key = ""
+
+        class _Pool:
+            def has_credentials(self):
+                return True
+
+            def peek(self):
+                return _Entry()
+
+            def entries(self):
+                return [_Entry()]
+
+        monkeypatch.setattr("agent.credential_pool.load_pool", lambda _pid: _Pool())
+        monkeypatch.setattr("hermes_cli.config.load_config", self._config("stepfun", api_key="cfg-stepfun-key"))
+
+        creds = resolve_api_key_provider_credentials("stepfun")
+
+        assert creds["api_key"] == "pool-stepfun-key"
+        assert creds["source"] == "credential_pool:stepfun"
+
+    def test_blank_config_value_is_not_a_credential(self, monkeypatch):
+        self._empty_pool(monkeypatch)
+        monkeypatch.setattr("hermes_cli.config.load_config", self._config("stepfun", api_key="   "))
+
+        assert resolve_api_key_provider_credentials("stepfun")["api_key"] == ""
+
+    def test_missing_model_section_does_not_raise(self, monkeypatch):
+        self._empty_pool(monkeypatch)
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {})
+
+        assert resolve_api_key_provider_credentials("stepfun")["api_key"] == ""
+
+
+# =============================================================================
 # Runtime Provider Resolution tests
 # =============================================================================
 

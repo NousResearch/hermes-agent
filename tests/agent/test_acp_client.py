@@ -290,3 +290,36 @@ def test_run_prompt_override_with_the_older_signature_still_answers(tmp_path):
     reply, calls = _thought_level_turn(tmp_path, "full", client_cls=_FrozenRunPromptClient, model="model-b",
                                        reasoning_effort="low")
     assert (calls, reply) == ([("model", "model-b")], "THOUGHT MEDIUM")
+
+
+def test_external_process_profile_carries_the_configured_effort_to_the_agent(tmp_path):
+    """The whole main-loop path: profile hook, chat-completions transport, then the ACP client."""
+    from agent.transports import get_transport
+    from providers.base import ProviderProfile
+
+    profile = ProviderProfile(name="effort-acp", base_url="acp://effort", auth_type="external_process")
+    kwargs = get_transport("chat_completions").build_kwargs(
+        model="model-b", messages=[{"role": "user", "content": "hi"}], provider_profile=profile,
+        reasoning_config={"enabled": True, "effort": "low"}, timeout=30)
+    kwargs.pop("messages")
+    reply, calls = _thought_level_turn(tmp_path, "full", **kwargs)
+    assert (calls, reply) == ([("model", "model-b"), ("thought_level", "low")], "thought low")
+
+
+@pytest.mark.parametrize(("reasoning_config", "top_level"), [
+    ({"enabled": True, "effort": "high"}, {"reasoning_effort": "high"}),
+    ({"enabled": False}, {"reasoning_effort": "none"}),
+    (None, {}),
+])
+def test_external_process_profile_hook_forwards_the_requested_effort(reasoning_config, top_level):
+    from providers.base import ProviderProfile
+
+    profile = ProviderProfile(name="effort-acp", auth_type="external_process")
+    assert profile.build_api_kwargs_extras(reasoning_config=reasoning_config) == ({}, top_level)
+
+
+def test_http_profile_hook_default_stays_empty():
+    from providers.base import ProviderProfile
+
+    profile = ProviderProfile(name="effort-http", base_url="https://example.invalid/v1")
+    assert profile.build_api_kwargs_extras(reasoning_config={"enabled": True, "effort": "high"}) == ({}, {})

@@ -115,6 +115,43 @@ def test_receipt_still_names_the_final_row_when_the_stored_body_was_scrubbed(tmp
     assert receipt['complete'] is True
 
 
+def test_receipt_still_names_the_final_row_with_the_phone_number_opt_in(tmp_path, monkeypatch):
+    """The comparison must scrub through the SAME helper the storage boundary uses.
+
+    The stored copy went through ``redact_assistant_reply``, which honours the
+    phone-number opt-in (``security.redact_phone_numbers: false``): with the opt-in on, the
+    E.164 phone number stays in the stored copy. A comparison that scrubbed with the
+    default flags masked that number too, so the two sides produced different bytes for the
+    same reply, the receipt dropped its final-row id, and the client re-rendered the reply.
+
+    The reply carries BOTH a masked secret and a phone number, so the two sides can only
+    agree if they scrub with the same flags.
+    """
+    import hermes_cli.config as config_module
+    from agent.redact_phone_policy import redact_assistant_reply
+    from gateway.run_turn_runner import _persisted_turn
+
+    monkeypatch.setattr(config_module, 'load_config_readonly',
+                        lambda: {'security': {'redact_phone_numbers': False}})
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'test')
+    agent = _flushing_agent(db, 's')
+    delivered = 'the key is ' + 'sk-' + 'abcdef123456' + ', call +14155552671 back'
+    stored = redact_assistant_reply(delivered)
+    assert stored != delivered, 'the secret must be masked in the stored copy'
+    assert '+14155552671' in stored, 'the phone number must survive under the opt-in'
+    messages = [{'role': 'user', 'content': 'b'},
+                {'role': 'assistant', 'content': stored}]
+    agent._persist_user_message_idx = 0
+    agent._flush_messages_to_session_db(messages, [])
+    row_ids = [row['_row_id'] for row in conversation(db, 's', ConversationRequest(include_row_ids=True))]
+
+    receipt = _persisted_turn(agent, [], {'final_response': delivered, 'messages': messages}, 0)
+
+    assert receipt['final_assistant_row_id'] == row_ids[-1]
+    assert receipt['complete'] is True
+
+
 def test_receipt_rejects_a_genuinely_different_final_body(tmp_path):
     """A different answer is not the stored row, masked or not: no final-row id."""
     from gateway.run_turn_runner import _persisted_turn

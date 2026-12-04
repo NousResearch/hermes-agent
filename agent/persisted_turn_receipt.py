@@ -24,15 +24,27 @@ def _same_stored_body(stored: Any, raw: Any) -> bool:
     stored copy while the delivered copy keeps the original text, so a masked value must
     still identify the same row: compare the stored text against the scrubbed delivered
     text too. A body that differs for any other reason stays unequal.
+
+    The comparison scrubs through ``redact_assistant_reply`` — the SAME helper the
+    storage boundary uses (``agent/codex_runtime.py`` and
+    ``agent/chat_completion_helpers.py``). Scrubbing with different flags makes the two
+    sides drift: ``redact_assistant_reply`` honours the phone-number opt-in
+    (``security.redact_phone_numbers: false``) while a default ``redact_sensitive_text``
+    call does not, so on such a deployment the two sides produced different bytes for the
+    same reply (a masked E.164 number), the comparison failed, and the receipt dropped its
+    final-row id. Going through the one helper means they cannot drift apart again.
+
+    Fail-closed: a body that differs for any other reason stays unequal, and a failure to
+    scrub is a failure to match.
     """
     if not isinstance(stored, str) or not isinstance(raw, str):
         return stored == raw
     if stored == raw:
         return True
     try:
-        from agent.redact import redact_sensitive_text
+        from agent.redact_phone_policy import redact_assistant_reply
 
-        return stored == redact_sensitive_text(raw)
+        return stored == redact_assistant_reply(raw)
     except Exception:
         return False
 

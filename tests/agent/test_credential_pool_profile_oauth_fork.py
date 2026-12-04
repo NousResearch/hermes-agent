@@ -484,24 +484,42 @@ def test_classic_mode_persist_is_unchanged(fleet):
     assert fleet["rows"](fleet["root"])[0]["refresh_token"] == "sk-ant-ort-RT1"
 
 
-@pytest.mark.parametrize("profile,err", [("forge", errno.EACCES), (None, errno.ENOSPC)])
-def test_refresh_never_spends_a_token_the_owning_store_cannot_save(fleet, monkeypatch, profile, err):
-    """#162931 / #151973: a store that cannot stage the save (root's dir, for a borrowed row) gets no refresh POST."""
+@pytest.mark.parametrize("profile,err,refused", [
+    ("forge", errno.EACCES, "create"), (None, errno.ENOSPC, "create"),
+    ("forge", errno.EACCES, "singleton"), (None, errno.ENOSPC, "fsync")])
+def test_refresh_never_spends_a_token_the_owning_store_cannot_save(fleet, monkeypatch, tmp_path, profile, err, refused):
+    """#162931 / #151973: no refresh POST when a file the rotation saves cannot be staged: root's store (for a
+    borrowed row), the singleton a borrowed hermes_pkce rotation also writes, or a disk that takes the file only."""
     from agent.credential_pool import load_pool
 
-    home = _profile(fleet, profile) if profile else fleet["root"]
-    before, mkstemp = fleet["rows"](fleet["root"]), tempfile.mkstemp
+    home, refused_dir = (_profile(fleet, profile) if profile else fleet["root"]), fleet["root"]
+    if refused == "singleton":  # the pool store stays writable; the singleton's directory does not
+        refused_dir = tmp_path / "singleton"
+        refused_dir.mkdir()
+        store = json.loads((fleet["root"] / "auth.json").read_text())
+        row = store["credential_pool"]["anthropic"][0]
+        row["source"] = "hermes_pkce"
+        (fleet["root"] / "auth.json").write_text(json.dumps(store))
+        (fleet["root"] / ".anthropic_oauth.json").write_text(json.dumps(
+            {"accessToken": row["access_token"], "refreshToken": row["refresh_token"], "expiresAt": row["expires_at_ms"]}))
+        monkeypatch.setattr("agent.anthropic_credentials._root_hermes_oauth_file",
+                            lambda: refused_dir / ".anthropic_oauth.json")
+    before, mkstemp, fsync = fleet["rows"](fleet["root"]), tempfile.mkstemp, os.fsync
 
-    def no_create_in_root(*a, **kw):
-        if os.path.samefile(kw.get("dir") or ".", fleet["root"]):
+    def no_create(*a, **kw):
+        if os.path.samefile(kw.get("dir") or ".", refused_dir):
             raise OSError(err, os.strerror(err))
         return mkstemp(*a, **kw)
 
-    monkeypatch.setattr(tempfile, "mkstemp", no_create_in_root)
+    def disk_full(fd):
+        raise OSError(err, os.strerror(err))
+
+    monkeypatch.setattr(*((os, "fsync", disk_full) if refused == "fsync" else (tempfile, "mkstemp", no_create)))
     fleet["use"](home)
     assert load_pool("anthropic").select() is None
     assert fleet["server"]["log"] == [] and fleet["rows"](fleet["root"]) == before
     monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    monkeypatch.setattr(os, "fsync", fsync)
     fleet["use"](fleet["root"])
     assert load_pool("anthropic").select() is not None  # the kept token still works
     assert [e[0] for e in fleet["server"]["log"]] == ["ROTATE"]

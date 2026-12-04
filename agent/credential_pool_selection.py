@@ -117,26 +117,29 @@ class CredentialPoolSelectionMixin:
         """False when the store this row's rotation is saved to cannot take the save (#162931, #151973).
 
         A single-use refresh POST spends the stored token; if the save then fails, every reader replays the spent one
-        and the provider revokes the login. Probe the store the save targets (root's for a borrowed row) first.
+        and the provider revokes the login. Probe every file the save targets (root's for a borrowed row, plus the
+        ``.anthropic_oauth.json`` a borrowed hermes_pkce rotation also commits) first.
         claude_code commits to the external CLI's file and Nous refreshes through its own store path: not probed.
         """
+        from agent.credential_pool import _singleton_target_for_entry
         from hermes_cli import auth as auth_mod
         from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
         if self.provider == "nous" or entry.source == "claude_code" or not uses_single_use_refresh_grants(self.provider):
             return True
         root = borrowed_pool_root(self.provider)
-        target = root or auth_mod._auth_file_path()
-        try:
-            probe_atomic_write(target, 4096)  # room for the rotated pair, too
-            return True
-        except OSError as exc:
-            login = f"hermes -p {get_hermes_home().name} auth add {self.provider}"
-            hint = f", or give this profile its own login with '{login}'" if root else ""
-            logger.warning(
-                "%s: not refreshing OAuth credential %s: its refresh token is single-use and the rotated one could not "
-                "be saved to %s (%s). Make %s writable%s.",
-                self.provider, entry.label or entry.id[:8], target, exc, target.parent, hint)
-            return False
+        singleton = _singleton_target_for_entry(self, entry)
+        for target in (root or auth_mod._auth_file_path(), *([singleton] if singleton is not None else [])):
+            try:
+                probe_atomic_write(target, 4096)  # room for the rotated pair, too
+            except OSError as exc:
+                login = f"hermes -p {get_hermes_home().name} auth add {self.provider}"
+                hint = f", or give this profile its own login with '{login}'" if root else ""
+                logger.warning(
+                    "%s: not refreshing OAuth credential %s: its refresh token is single-use and the rotated one could "
+                    "not be saved to %s (%s). Make %s writable%s.",
+                    self.provider, entry.label or entry.id[:8], target, exc, target.parent, hint)
+                return False
+        return True
 
     def _enter_store_locks(self, timeout_seconds: float) -> contextlib.ExitStack:
         """The active store's lock, then root's when this profile borrows root's single-use rows."""

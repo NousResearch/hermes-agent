@@ -142,48 +142,75 @@ def test_cli_add_accepts_positional_url_and_dashdash_stdio():
     assert stdio_ns.target == ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
 
 
-def test_mcp_picker_minimal_actions_and_stable_column_alignment():
-    import re
+def test_mcp_picker_minimal_actions_sanitization_and_glob_preservation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from hermes_cli.mcp_picker import (
         PickerServer,
-        PickerState,
         PickerTool,
-        render_frame_lines,
+        build_server_radio_rows,
+        persist_tool_selection,
         run_mcp_picker,
+        sanitize_display_text,
         server_actions,
     )
 
-    ansi_re = re.compile(r"\x1b\[[0-9;]*m")
     auth_srv = PickerServer("cloudflare", "http", "https://mcp.cloudflare.com", "auth_required", plugin="cloudflare", auth_mode="oauth")
-    ready_srv = PickerServer(
-        "linear",
-        "http",
-        "https://mcp.linear.app/mcp",
-        "ready",
-        auth_mode="oauth",
-        tools=(PickerTool("list_issues", "Search issues", True), PickerTool("delete_issue", "Delete", False, destructive=True)),
-    )
+    conn_srv = PickerServer("linear", "http", "https://mcp.linear.app/mcp", "connected", auth_mode="oauth", has_tokens=True, tool_count=2)
+    cfg_http_srv = PickerServer("figma", "http", "https://mcp.figma.com/mcp", "configured", plugin="figma", auth_mode="oauth", has_tokens=False)
     disabled_srv = PickerServer("meshy", "stdio", "uvx meshy-mcp", "disabled", plugin="meshy", enabled=False)
 
     assert [k for k, _ in server_actions(auth_srv)] == ["authenticate", "disable", "back"]
-    assert [k for k, _ in server_actions(ready_srv)] == ["tools", "reconnect", "disable", "deauthenticate", "back"]
+    assert [k for k, _ in server_actions(conn_srv)] == ["tools", "reconnect", "disable", "deauthenticate", "back"]
+    assert [k for k, _ in server_actions(cfg_http_srv)] == ["tools", "reconnect", "disable", "authenticate", "back"]
     assert [k for k, _ in server_actions(disabled_srv)] == ["enable", "back"]
 
-    # Selected vs unselected rows must keep identical visible status column offset (no ANSI width collapse).
-    lines = [ansi_re.sub("", ln) for ln in render_frame_lines(PickerState(servers=(auth_srv, ready_srv), selected_server_idx=1))]
-    row_a = next(ln for ln in lines if "plugin:cloudflare:cloudflare" in ln)
-    row_b = next(ln for ln in lines if "linear" in ln)
-    assert row_a.index("⚠") == row_b.index("●")
+    # Plain-width column padding stays identical across all rows (no ANSI width collapse).
+    rows, _ = build_server_radio_rows((auth_srv, conn_srv, disabled_srv))
+    assert len({row[0][0] and len(row[0][0]) for row in rows}) == 1
 
-    saved_tools: list[tuple[str, list[bool]]] = []
+    # Terminal escape/OSC/bidi sequences from untrusted remote servers are stripped before display.
+    malicious = "list_issues\x1b[1F\x1b[2K\x1b]52;c;evil\x07\u202e"
+    assert sanitize_display_text(malicious) == "list_issues"
+
+    # Tool checklist preserves existing glob exclude patterns instead of flattening them.
+    home = tmp_path / "picker_home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text(
+        "mcp_servers:\n  linear:\n    url: https://mcp.linear.app/mcp\n    tools:\n      exclude:\n        - delete_*\n",
+        encoding="utf-8",
+    )
+    tools = (
+        PickerTool("list_issues", "list_issues", "List", True),
+        PickerTool("create_issue", "create_issue", "Create", True),
+        PickerTool("delete_issue", "delete_issue", "Delete", False, destructive=True),
+    )
+    persist_tool_selection("linear", tools, {0})
+    saved = (home / "config.yaml").read_text(encoding="utf-8")
+    assert "delete_*" in saved
+    assert "create_issue" in saved
+
+    # Picker catches action PermissionError without crashing and completes cleanly.
+    radio_choices = iter([1, 0, 2, -1, -1])
     ran_actions: list[tuple[str, str]] = []
-    keys = iter(["DOWN", "\r", "\r", " ", "ESC", "DOWN", "DOWN", "\r", "ESC", "q"])
+    saved_calls: list[tuple[str, set[int]]] = []
+
+    def _radio(_title, _items, **_kw):
+        return next(radio_choices)
+
+    def _check(_title, _items, _sel, **_kw):
+        return {0}
+
+    def _run_action(name: str, act: str, **_kw):
+        ran_actions.append((name, act))
+        raise PermissionError("managed setting")
+
     assert run_mcp_picker(
-        read_key=lambda: next(keys),
-        load_servers_fn=lambda: (auth_srv, ready_srv),
-        load_tools_fn=lambda _name: (ready_srv.tools, None),
-        save_tools_fn=lambda name, tools, **_kw: (saved_tools.append((name, [t.enabled for t in tools])), "saved")[1],
-        run_action_fn=lambda name, act, **_kw: (ran_actions.append((name, act)), f"{act} {name}")[1],
+        radiolist_fn=_radio,
+        checklist_fn=_check,
+        load_servers_fn=lambda: (auth_srv, conn_srv),
+        load_tools_fn=lambda _name: (tools, None),
+        save_tools_fn=lambda name, _tools, chosen, **_kw: (saved_calls.append((name, chosen)), "saved")[1],
+        run_action_fn=_run_action,
     ) == 0
-    assert saved_tools == [("linear", [False, False])]
+    assert saved_calls == [("linear", {0})]
     assert ran_actions == [("linear", "disable")]

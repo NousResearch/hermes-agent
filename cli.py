@@ -1146,7 +1146,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _cmd_mcp(self) -> None:
         from hermes_cli.mcp_picker import run_mcp_picker
-        run_mcp_picker(live_agent=self.agent)
+        run_mcp_picker(on_reload=self._reload_mcp)
 
     @classmethod
     def _slash_handler(cls, canonical: str) -> tuple[str, bool] | None:

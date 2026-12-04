@@ -1,11 +1,12 @@
+import type { GatewayEndpoint } from './gateway-endpoint'
+
 interface ResolvedPrimaryRemote {
   authMode?: 'native' | 'oauth' | 'token'
   baseUrl: string
   connectionId?: string
   /** An SSH connection attached to the host's own gateway (ssh-gateway-attach.ts): its REST and
-   *  socket grants are minted per request, so the descriptor must keep the endpoint. Carried as
-   *  data: importing its type would pull local-gateway.ts into the renderer's type check. */
-  gatewayEndpoint?: object
+   *  socket grants are minted per request, so the descriptor must keep the endpoint. */
+  gatewayEndpoint?: GatewayEndpoint
   headers?: Record<string, string>
   /** A desktop plugin's launcher on this computer serves this profile's backend. */
   launcher?: { plugin: string }

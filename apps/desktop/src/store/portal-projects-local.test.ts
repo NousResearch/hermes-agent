@@ -17,6 +17,7 @@ import {
   portalProjectSessionsEntry
 } from '@/store/portal-projects-local'
 import { $sessions } from '@/store/session'
+import { $removedSessionIds, tombstoneSessions } from '@/store/session-removal'
 
 const getSession = vi.fn()
 
@@ -43,7 +44,7 @@ beforeEach(() => {
 })
 
 describe('a local-only project after a reload', () => {
-  it('lists a filed chat older than the loaded window', async () => {
+  it('lists a filed chat older than the loaded window, and not once it is deleted', async () => {
     const created = createPortalProject(owner, 'Notes', 'old-1')
     const project = created!.project
     expect(project.backend).toBeFalsy()
@@ -57,21 +58,28 @@ describe('a local-only project after a reload', () => {
 
     const agentProjects = agentPortalProjectsFor($portalAgentProjects.get(), owner)
 
-    const view = mergePortalProjectView({
-      agentProjects,
-      allAgentSessionsById: new Map([[recent.id, recent]]),
-      archivedIds: new Set(),
-      backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
-      backendSupportsProjectId: true,
-      isPinned: () => false,
-      loadedProjectSessions: [],
-      owner,
-      project,
-      removedIds: new Set(),
-      searching: false
-    })
+    const view = () =>
+      mergePortalProjectView({
+        agentProjects,
+        allAgentSessionsById: new Map([[recent.id, recent]]),
+        archivedIds: new Set(),
+        backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
+        backendSupportsProjectId: true,
+        isPinned: () => false,
+        loadedProjectSessions: [],
+        owner,
+        project,
+        removedIds: new Set(),
+        searching: false
+      })
 
-    expect(view.sessions.map(session => session.id)).toEqual(['old-1'])
-    expect(view.count).toBe(1)
+    expect(view().sessions.map(session => session.id)).toEqual(['old-1'])
+    expect(view().count).toBe(1)
+
+    // Deleted, then a tree refresh no longer lists it and prunes the tombstone: it stays gone.
+    tombstoneSessions(['old-1'])
+    $removedSessionIds.set(new Set())
+
+    expect(view().sessions).toEqual([])
   })
 })

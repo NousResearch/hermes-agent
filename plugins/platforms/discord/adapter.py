@@ -1179,13 +1179,15 @@ from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
 from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
+from plugins.platforms.discord.routing import ownership
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 
 
 class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceInfoMixin,
-                     DiscordSlashAuthMixin, DiscordReactionsMixin, DiscordVaultCodeMixin, BasePlatformAdapter):
+                     DiscordSlashAuthMixin, DiscordReactionsMixin, DiscordVaultCodeMixin,
+                     BasePlatformAdapter):
     """Discord bot adapter: guild/DM messages, threads, slash commands, button approvals, reactions."""
 
     MAX_MESSAGE_LENGTH = 2000
@@ -1248,8 +1250,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._voice_mixers: dict[int, Any] = {}  # guild_id -> VoiceMixer
         self._ambient_pcm_cache: Optional[bytes] = None  # decoded ambient bed
         self._voice_fx_cfg: dict[str, Any] = self._load_voice_fx_config()
-        # Threads the bot participated in (no @mention needed there); persisted across restarts.
+        # Threads the bot participated in / created (no @mention needed there); persisted across restarts.
         self._threads = ThreadParticipationTracker("discord")
+        self._owned_threads = ThreadParticipationTracker("discord_owned")
         self._semantic_thread_renames = SemanticThreadRenames()
         # Persistent typing loops per channel (DMs don't reliably show bot typing events).
         self._typing_tasks: dict[str, asyncio.Task] = {}
@@ -2531,15 +2534,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             await self._finish_recovery_scan(scan_id, "failed", counts, error=str(exc))
             logger.warning("[%s] Missed-message backfill failed: %s", self.name, exc, exc_info=True)
 
-    def _in_bot_thread(self, message: Any) -> bool:
-        """Thread the bot already joined skips the mention check — unless
-        thread_require_mention (multi-bot threads) gates threads like channels."""
-        return (
-            isinstance(message.channel, discord.Thread)
-            and str(message.channel.id) in self._threads
-            and not self._discord_thread_require_mention()
-        )
-
     async def _dispatch_recovered_message(self, message: Any) -> bool:
         """Run one recovered message through the live Discord ingress gates."""
         if not isinstance(message.channel, discord.DMChannel):
@@ -3116,6 +3110,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             logger.error("[%s] Failed to create forum thread in %s: %s", self.name, forum_channel.id, e)
             return SendResult(success=False, error=f"Forum thread creation failed: {e}")
         thread_channel, thread_id, _starter_msg, message_id = self._forum_thread_parts(thread)
+        await self._register_created_thread(thread_id, participate=False)
         message_ids = [message_id]
         warnings: list[str] = []
         for chunk in chunks[1:]:
@@ -3160,6 +3155,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             )
             return SendResult(success=False, error=f"Forum thread creation failed: {e}")
         _thread_channel, thread_id, starter_msg, message_id = self._forum_thread_parts(thread)
+        await self._register_created_thread(thread_id, participate=False)
         if file is not None or files:
             attachments = getattr(starter_msg, "attachments", None) or []
             if not attachments:
@@ -4635,11 +4631,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         thread_id = result.get("thread_id")
         thread_name = result.get("thread_name") or name
         link = f"<#{thread_id}>" if thread_id else f"**{thread_name}**"
+        await self._register_created_thread(thread_id)
         if deferred_response:
             await interaction.followup.send(t("platform.discord.command.thread.created", link=link), ephemeral=True)
-        # Track thread participation so follow-ups don't require @mention
-        if thread_id:
-            await self._threads.mark_async(thread_id)
         starter = (message or "").strip()
         if starter and thread_id:
             await self._dispatch_thread_session(interaction, result["thread"], starter)
@@ -4867,27 +4861,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             raw = self._gate_env("DISCORD_FREE_RESPONSE_CHANNELS")
         return self._gate_csv_set(raw)
 
-    def _raw_mentioned_user_ids(self, message: Any) -> set:
-        """Extract user-mention IDs (``<@ID>`` and legacy ``<@!ID>``) from raw content,
-        since ``message.mentions`` isn't always populated (mobile/edited/relayed)."""
-        content = getattr(message, "content", "") or ""
-        return {match.group(1) for match in re.finditer(r"<@!?(\d+)>", content)}
-
-    def _self_is_explicitly_mentioned(self, message: Any) -> bool:
-        """True when the bot is in ``message.mentions`` or raw-mentioned in the content."""
-        if not self._client or not self._client.user:
-            return False
-        if self._client.user in getattr(message, "mentions", []):
-            return True
-        return str(self._client.user.id) in self._raw_mentioned_user_ids(message)
-
-    def _self_is_raw_mentioned(self, message: Any) -> bool:
-        """True only for a literal ``<@bot>`` token: reply-pings add us to ``message.mentions``
-        without one, and the bot admission gate must tell those apart."""
-        if not self._client or not self._client.user:
-            return False
-        return str(self._client.user.id) in self._raw_mentioned_user_ids(message)
-
     def _discord_bots_require_inline_mention(self) -> bool:
         """Whether another bot must type an inline @mention to trigger us.
 
@@ -4937,6 +4910,26 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             keys.add(parent_name)
             keys.add(f"#{parent_name}")
         return keys
+
+    async def _register_created_thread(self, thread_id: Any, *, participate: bool = True) -> None:
+        trackers = (self._threads, self._owned_threads) if participate else (self._owned_threads,)
+        await ownership.register_created_thread(thread_id, trackers, self.name)
+
+    def _in_bot_thread(self, message: Any) -> bool:
+        if not isinstance(message.channel, discord.Thread) or self._discord_thread_require_mention():
+            return False
+        if self._discord_thread_owner_routing():
+            return ownership.owns_thread(message.channel, self._owned_threads, self._client)
+        return str(message.channel.id) in self._threads
+
+    def _self_is_explicitly_mentioned(self, message: Any) -> bool:
+        return ownership.self_is_explicitly_mentioned(self._client, message)
+
+    def _self_is_raw_mentioned(self, message: Any) -> bool:
+        return ownership.self_is_raw_mentioned(self._client, message)
+
+    def _discord_thread_owner_routing(self) -> bool:
+        return self._extra_or_env_flag("thread_owner_routing", "DISCORD_THREAD_OWNER_ROUTING", "false", truthy=True)
 
     def _discord_thread_require_mention(self) -> bool:
         """Whether threads still require @mention after the bot has participated (default False).
@@ -5311,8 +5304,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             return False
 
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
-        """Create a handoff thread under a text channel; thread id or ``None`` (DMs/voice/threads can't host one).
-        Seed-message fallback; text channels ask for public_thread (discord.py makes message-less ones private)."""
+        """Return a forum post or public text thread ID; text can fall back to a seed message."""
         if not self._client or not DISCORD_AVAILABLE:
             return None
         try:
@@ -5328,40 +5320,43 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 "[%s] Handoff thread: cannot resolve parent %s: %s", self.name, parent_chat_id, exc,
             )
             return None
-        # DMs, voice channels, and existing threads can't host child threads.
         if isinstance(parent, getattr(discord, "DMChannel", ())):
-            logger.info(
-                "[%s] Handoff thread: parent %s is a DM; threads not supported here",
-                self.name, parent_chat_id,
-            )
+            logger.info("[%s] Handoff thread: parent %s is a DM; threads not supported", self.name, parent_chat_id)
             return None
         thread_name = (name or "handoff").strip()[:80] or "handoff"
         reason = "Hermes session handoff"
+        seed = t("platform.discord.thread.handoff_seed", name=thread_name)
+        create_thread = getattr(parent, "create_thread", None)
+        forum = self._is_forum_parent(parent)
+        # The fallback is only for a failed or unavailable create, not a local error after success.
+        if create_thread is not None:
+            options = {"content": seed, "allowed_mentions": discord.AllowedMentions.none()} if forum else {
+                "type": discord.ChannelType.public_thread,
+            }
+            try:
+                thread = await create_thread(name=thread_name, auto_archive_duration=1440, reason=reason, **options)
+            except Exception as direct_error:
+                logger.debug("[%s] Handoff thread: direct create failed: %s", self.name, direct_error)
+            else:
+                _, thread_id, _, _ = self._forum_thread_parts(thread)
+                await self._register_created_thread(thread_id, participate=False)
+                return thread_id or None
+        send = None if forum else getattr(parent, "send", None)
+        if send is None:
+            return None
         try:
-            if getattr(parent, "create_thread", None) is not None:
-                public = {} if self._is_forum_parent(parent) else {"type": discord.ChannelType.public_thread}
-                thread = await parent.create_thread(name=thread_name, auto_archive_duration=1440, reason=reason, **public)
-                return str(thread.id)
-        except Exception as direct_error:
-            logger.debug(
-                "[%s] Handoff thread: direct create failed (%s); trying seed-message fallback",
-                self.name, direct_error,
-            )
-        try:
-            send = getattr(parent, "send", None)
-            if send is None:
-                return None
-            seed_msg = await send(t("platform.discord.thread.handoff_seed", name=thread_name))
+            seed_msg = await send(seed)
             thread = await seed_msg.create_thread(
                 name=thread_name, auto_archive_duration=1440, reason=reason,
             )
-            return str(thread.id)
         except Exception as fallback_error:
             logger.warning(
                 "[%s] Handoff thread: both create paths failed for parent %s: %s",
                 self.name, parent_chat_id, fallback_error,
             )
             return None
+        await self._register_created_thread(thread.id, participate=False)
+        return str(thread.id)
 
     def _self_contained_prompt_content(
         self, header: str, body: str, *, code_block: bool = False, tail: str = ""
@@ -5892,6 +5887,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         raw_content = message.content.strip()
         normalized_content = raw_content
         mention_prefix = False
+        in_bot_thread = False
+        owner_only = False
         snapshot_attachments = []
         if hasattr(message, "message_snapshots") and message.message_snapshots:
             snapshot_text_parts = []
@@ -5904,9 +5901,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 normalized_content = raw_content
         if self._self_is_explicitly_mentioned(message):
             mention_prefix = True
-            if self._client.user:
-                normalized_content = normalized_content.replace(f"<@{self._client.user.id}>", "").strip()
-                normalized_content = normalized_content.replace(f"<@!{self._client.user.id}>", "").strip()
+            normalized_content = ownership.strip_self_mentions(self._client, message, normalized_content)
             message.content = normalized_content
         if not isinstance(message.channel, discord.DMChannel):
             channel_ids = {str(message.channel.id)}
@@ -5934,12 +5929,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 or is_voice_linked_channel
             )
             in_bot_thread = self._in_bot_thread(message)
-            if require_mention and not is_free_channel and not in_bot_thread:
-                if (
-                    not self._self_is_explicitly_mentioned(message)
-                    and not mention_prefix
-                    and not self._is_bot_tag_debounce_continuation(message)
-                ):
+            if require_mention and not is_free_channel and not mention_prefix:
+                if in_bot_thread:
+                    owner_only = self._discord_thread_owner_routing()
+                elif not self._is_bot_tag_debounce_continuation(message):
                     return False
         # Auto-thread: isolate each @mention in a text channel into its own thread (Slack-style).
         auto_threaded_channel = None
@@ -5963,7 +5956,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     # echo's _discord_message_admission would otherwise claim the id first.
                     self._dedup.is_duplicate(str(thread.id))
                     auto_threaded_channel = thread
-                    await self._threads.mark_async(thread_id)
+                    await self._register_created_thread(thread_id)
                 else:
                     # Auto-threading is the routing target; do NOT fall back to an inline parent-channel
                     # reply (dumps the task into a shared channel). Surface an error and skip the run.
@@ -6051,15 +6044,17 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     _channel_context = _backfill_text
         # Keep empty user messages out of the session; with channel_context a bare mention = "catch me up".
         if (not event_text or not event_text.strip()) and not _channel_context:
-            # Bare mention-only ping with no media/text/backfill: drop rather than spawn an empty turn.
-            if (mention_prefix and not media_urls and not pending_text_injection):
+            event_text = ownership.empty_turn_text(
+                message, bare_mention=mention_prefix and not media_urls and not pending_text_injection,
+                owner_routing=self._discord_thread_owner_routing(), owned_threads=self._owned_threads, client=self._client,
+            )
+            if event_text is None:
                 logger.info(
                     "[%s] Ignoring mention-only message from %s in %s", self.name,
                     getattr(message.author, "id", "unknown"),
                     getattr(message.channel, "id", "unknown"),
                 )
                 return False
-            event_text = "(The user sent a message with no text content)"
         _chan = message.channel
         _parent_id = str(getattr(_chan, "parent_id", "") or "")
         _chan_id = str(getattr(_chan, "id", ""))
@@ -6081,9 +6076,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         )
         if is_automated_message(message) and self._is_bot_tag_debounce_continuation(message):
             event._bot_tag_debounce = True  # type: ignore[attr-defined]
+            owner_only = False
 
-        # Track participation so follow-ups in this thread don't need @mention.
-        if thread_id:
+        # Ownership-only admission must not seed a bypass in legacy participation mode.
+        if thread_id and not owner_only:
             await self._threads.mark_async(thread_id)
         # Only live plain text is batched: recovery candidates are complete; coalescing would replay IDs.
         if (not recovered and msg_type == MessageType.TEXT and self._text_batch_delay_seconds > 0):
@@ -6893,6 +6889,7 @@ async def _standalone_send(
 _YAML_BOOL_ENV_KEYS = (
     ("require_mention", "DISCORD_REQUIRE_MENTION"),
     ("thread_require_mention", "DISCORD_THREAD_REQUIRE_MENTION"),
+    ("thread_owner_routing", "DISCORD_THREAD_OWNER_ROUTING"),
     ("bots_require_inline_mention", "DISCORD_BOTS_REQUIRE_INLINE_MENTION"),
 )
 # (public websocket_* key, legacy liveness_* alias, env bridge var)

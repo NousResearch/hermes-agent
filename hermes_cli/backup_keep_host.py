@@ -714,10 +714,15 @@ def _publish_jobs(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional
     home never holds a runnable copy, even for a tick from outside the gateway."""
     import shutil
     from cron import jobs as cron_jobs
-    from hermes_cli.backup_restore import _extract_member_atomically
-    from utils import atomic_replace
+    from hermes_cli.backup_restore import (
+        _apply_restored_file_metadata, _extract_member_atomically, _restored_file_metadata,
+    )
+    from utils import atomic_replace, restore_file_mode
     stage = target.parent.parent / f".keep-host-jobs-{secrets.token_hex(4)}"
     staged, names = stage / "cron" / "jobs.json", []
+    # The owner and mode the restore gives this file without the pause (the store's writer re-creates
+    # the staged file 0600 as this process's user).
+    owner, file_mode = _restored_file_metadata(target, mode)
     try:
         staged.parent.mkdir(parents=True)
         _extract_member_atomically(zf, member, staged, mode)
@@ -727,7 +732,8 @@ def _publish_jobs(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional
                     cron_jobs.pause_job(job["id"], reason="Paused by the transfer: resume it to run it here",
                                         skip_missed=True)
                     names.append(str(job.get("name") or job["id"]))
-        atomic_replace(staged, target)
+        restore_file_mode(staged, file_mode)
+        _apply_restored_file_metadata(Path(atomic_replace(staged, target)), owner, file_mode)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     if names:

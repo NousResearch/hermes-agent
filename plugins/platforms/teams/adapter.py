@@ -295,11 +295,12 @@ def _suppress_third_party_dotenv() -> Iterator[None]:
     if original is None:
         yield
         return
-    _dotenv.load_dotenv = lambda *args, **kwargs: False  # type: ignore[assignment]
+    dotenv_mod: Any = _dotenv
+    dotenv_mod.load_dotenv = lambda *args, **kwargs: False
     try:
         yield
     finally:
-        _dotenv.load_dotenv = original  # type: ignore[assignment]
+        dotenv_mod.load_dotenv = original
 
 
 def check_teams_requirements() -> bool:

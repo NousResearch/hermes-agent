@@ -210,4 +210,6 @@ def _swap_provider() -> Callable[[], None]:
     previous = snapshot_registration(NousDashboardAuthProvider.name)
     provider = NousDashboardAuthProvider(**_settings())
     register_global_provider(provider)
-    return lambda: restore_registration(NousDashboardAuthProvider.name, provider, previous)
+    def _teardown() -> None:
+        restore_registration(NousDashboardAuthProvider.name, provider, previous)
+    return _teardown

@@ -773,7 +773,7 @@ def _resolve_hermes_bin_dir() -> str | None:
     the shim."""
     global _HERMES_BIN_DIR, _HERMES_BIN_DIR_IS_PAYLOAD
     if _HERMES_BIN_DIR is not _SENTINEL:
-        return _HERMES_BIN_DIR  # type: ignore[return-value]
+        return _HERMES_BIN_DIR if isinstance(_HERMES_BIN_DIR, str) else None
     from pm.environments import payload_command_dir
 
     # A payload's venv also holds a `hermes`, but on Windows its redirector names the

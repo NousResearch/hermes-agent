@@ -584,6 +584,25 @@ def test_restore_puts_a_disabled_task_back_disabled(home, capsys):
     assert "old_enable" not in host.calls and host.calls[-1] == "old_start"
 
 
+@pytest.mark.parametrize("caller", [{"elevated": True, "session": 1}, {"elevated": False, "session": 0}])
+def test_restore_and_recovery_refuse_the_runs_the_move_refuses(home, capsys, caller):
+    """--restore and the rollback of an unfinished run start the old backend and the gateway again: from an
+    elevated or session-0 run they would run under its token or in its session, as the move would."""
+    host = WindowsHost(home)
+    host.supervisor_name = "manual"
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
+    host.caller = caller
+    host.calls.clear()
+    capsys.readouterr()
+
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_BLOCKED
+    engine.write_manifest(home, {**(engine.read_manifest(home) or {}), "state": "failed"})  # an unfinished run
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_BLOCKED
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_BLOCKED
+
+    assert host.calls == [] and capsys.readouterr().out.count("This command runs") == 3
+
+
 def test_an_elevated_run_keeps_the_printed_steps_and_changes_nothing(home, capsys):
     host = WindowsHost(home)
     host.task_writable = True

@@ -70,6 +70,10 @@ class TestCallSiteWiring:
         )
         plan = _plan([RuntimeRecord(kind="gateway", profile="default")] if had_gateway else [])
         update_receipt.begin_update_receipt()
+        # The old-backend step, last on each path: it is told the update finished only when nothing is owed.
+        hook = []
+        monkeypatch.setattr("hermes_cli.update_backend_notice.print_old_backend_notice",
+                            lambda plan, restart, **kw: hook.append(kw.get("update_complete")))
 
         def verify():
             fleet_verify._verify_fleet_after_update(restart, _pre_update_plan=plan,
@@ -92,6 +96,7 @@ class TestCallSiteWiring:
         # ... and the receipt is a success that names the owed step (was outcome "partial").
         assert receipt["outcome"] == "success"
         assert [f["step"] for f in receipt.get("followups", [])] == (["gateway_restart"] if had_gateway else [])
+        assert hook == ([None] if had_gateway else [True])
 
 
 

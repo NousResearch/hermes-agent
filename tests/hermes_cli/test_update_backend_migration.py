@@ -213,8 +213,6 @@ def test_an_unfinished_update_moves_nothing(tmp_path, monkeypatch, capsys, resta
 
 _FALSE_ALARM = ("gateways may still run pre-update code or were stopped without a successor; recover with "
                 "`hermes gateway restart`")
-_DOWN_DASHBOARD = (_FALSE_ALARM + "; serve/dashboard process(es) 42 were stopped during the update and not brought "
-                   "back; relaunch `hermes serve` / `hermes dashboard`")
 
 
 @pytest.mark.parametrize("receipt_data, complete, moves", [
@@ -231,10 +229,8 @@ _DOWN_DASHBOARD = (_FALSE_ALARM + "; serve/dashboard process(es) 42 were stopped
     (None, None, False),
 ])
 def test_the_update_counts_as_finished_only_with_no_follow_up(tmp_path, monkeypatch, receipt_data, complete, moves):
-    """One rule for both callers: the update's own receipt, finalized before this step; an older tail's
-    two-argument call (``None``) carries no completion flag, so the receipt alone decides. A complete restart
-    with any follow-up (the unsafe SQLite one included) does not move; the false alarm's text alone, with a
-    restart that was not incomplete, is not the false alarm."""
+    """The update's own receipt, finalized before this step, decides; a call with no completion flag (``None``)
+    is judged by the receipt alone. Any follow-up (an owed gateway restart, the unsafe SQLite one) does not move."""
     import hermes_cli.update_receipt as receipt
     engine = Engine(monkeypatch, tmp_path)
     monkeypatch.setattr(receipt, "read_latest_receipt", lambda: receipt_data)
@@ -294,61 +290,6 @@ def test_a_status_that_does_not_say_how_it_ended_is_not_a_failure(tmp_path, monk
     out = capsys.readouterr().out
     assert "rollback did not finish" not in out and "Nothing changed" not in out and "not known yet" in out
     assert _record(tmp_path)["outcome"] == "unknown"
-
-
-def _dashboard_only_restart(**overrides):
-    fields = dict(incomplete=True, restarted_services=["hermes-dashboard"], failed_or_stale_units=[],
-                  stopped_unmapped_pids=set(), unrestarted_units=[], left_running_units=(), pre=[], killed=set())
-    fields.update(overrides)
-    restart = SimpleNamespace(**fields)
-    restart.fleet_probe_signals = lambda: (restart.pre, restart.killed)
-    return restart
-
-
-@pytest.mark.parametrize("overrides, plan_runtimes, moves", [
-    ({}, [RuntimeRecord("dashboard", "default", 7, "systemd")], True),
-    ({"restarted_services": ["hermes-dashboard", "hermes-gateway"]}, [], False),
-    ({"pre": [42]}, [], False),
-    ({"pre": None}, [], False),
-    ({"killed": {9}}, [], False),
-    ({"failed_or_stale_units": ["hermes-dashboard"]}, [], False),
-    ({}, [RuntimeRecord("gateway", "default", 5, "systemd")], False),
-])
-def test_the_fleet_checks_dashboard_only_false_alarm_does_not_hold_the_move(tmp_path, monkeypatch, overrides,
-                                                                           plan_runtimes, moves):
-    """Ran on a guest: a host whose only service is a dashboard unit always ends the update with "Fleet version
-    check returned no rows even though gateway runtimes were expected" (the restarted dashboard unit counts as an
-    expected gateway row), and a gateway_restart follow-up. Only that exact shape is let through."""
-    import hermes_cli.update_receipt as receipt
-    engine = Engine(monkeypatch, tmp_path)
-    monkeypatch.setattr(receipt, "read_latest_receipt", lambda: {
-        "outcome": "success", "followups": [{"step": "gateway_restart", "reason": _FALSE_ALARM}]})
-    mig.move_or_explain(tmp_path, NOTICE, _dashboard_only_restart(**overrides), update_complete=None,
-                        plan=UpdatePlan(runtimes=plan_runtimes))
-    assert bool(engine.applies) is moves
-
-
-@pytest.mark.parametrize("followups", [
-    [{"step": "gateway_restart", "reason": _DOWN_DASHBOARD}],
-    [{"step": "gateway_restart", "reason": _FALSE_ALARM}, {"step": "sqlite_runtime", "reason": "unsafe"}],
-    [{"step": "gateway_restart"}],
-])
-def test_only_the_exact_false_alarm_passes(tmp_path, monkeypatch, followups):
-    """The false alarm's shape alone is not enough: a stopped dashboard that was not brought back has the same
-    restart shape but its own reason text, and any other follow-up beside it holds the move too."""
-    import hermes_cli.update_receipt as receipt
-    engine = Engine(monkeypatch, tmp_path)
-    monkeypatch.setattr(receipt, "read_latest_receipt", lambda: {"outcome": "success", "followups": followups})
-    mig.move_or_explain(tmp_path, NOTICE, _dashboard_only_restart(), update_complete=None,
-                        plan=UpdatePlan(runtimes=[RuntimeRecord("dashboard", "default", 7, "systemd")]))
-    assert engine.applies == []
-
-
-def test_the_false_alarm_text_is_the_one_the_fleet_check_writes():
-    from hermes_cli.update_cmd_fleet_verify import _owed_restart_reason
-    restart = SimpleNamespace(failed_or_stale_units=[])
-    assert _owed_restart_reason(restart, [], gateway_owed=True, stale_serves=set(), down_serves=set()) == \
-        mig._false_alarm_reason() == _FALSE_ALARM
 
 
 def test_a_move_past_the_budget_is_left_running_and_recorded(tmp_path, monkeypatch, capsys):
@@ -486,7 +427,7 @@ def test_the_update_names_sibling_backends_it_saw(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw, notice=notice))
     update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=True)
-    assert seen == {"update_complete": True, "siblings": (("work", work),), "notice": None, "plan": plan}
+    assert seen == {"update_complete": True, "siblings": (("work", work),), "notice": None}
 
 
 @pytest.mark.parametrize("error", [RuntimeError("boom"), SystemExit(3)])
@@ -511,7 +452,7 @@ def test_the_tail_passes_the_update_outcome(monkeypatch):
     monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw, notice=notice))
     plan = UpdatePlan()
     update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=False)
-    assert seen == {"update_complete": False, "siblings": (), "notice": NOTICE, "plan": plan}
+    assert seen == {"update_complete": False, "siblings": (), "notice": NOTICE}
 
 
 def test_the_plan_json_is_found_after_other_output():

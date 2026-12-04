@@ -1066,6 +1066,43 @@ def _configure_auth_gate(
             _log.warning("%s", multi_account_warning(multi_account))
 
 
+_HSTS_HEADER_VALUE = "max-age=86400"
+
+
+class _HSTSASGIMiddleware:
+    """Add HSTS at the ASGI send boundary, including generated 500 responses.
+
+    Starlette's ``ServerErrorMiddleware`` wraps the user middleware stack and
+    creates the final response for an unhandled exception after the inner
+    ``@app.middleware("http")`` functions have unwound. Wrapping the served
+    ASGI application at the outermost boundary lets that response receive the
+    same policy without changing the application's exception behaviour.
+
+    The scheme is read from the already-resolved ASGI scope. In particular, we
+    intentionally do not parse the raw ``X-Forwarded-Proto`` header here.
+    ``_build_uvicorn_server`` enables uvicorn proxy-header resolution only for
+    the authenticated TLS-terminator path.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or scope.get("scheme") != "https":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_hsts(message):
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers") or [])
+                if not any(name.lower() == b"strict-transport-security" for name, _value in headers):
+                    headers.append((b"strict-transport-security", _HSTS_HEADER_VALUE.encode("latin-1")))
+                    message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_hsts)
+
+
 def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, external_supervisor: bool = False):
     """Build the uvicorn ``Config`` + ``Server`` for this bind (reads ``app.state.auth_required``).
 
@@ -1116,6 +1153,8 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         app.state.live_sockets = IdleClientTracker()
         served_app = wrap_asgi_with_ws_tracking(served_app, app.state.live_sockets)
 
+    # Outermost wrapper: HSTS must also reach responses that other wrappers or the server-error handler produce.
+    served_app = _HSTSASGIMiddleware(served_app)
     _uvicorn_console_logging()  # log_config=None: uvicorn's dictConfig would close every live handler
     config = uvicorn.Config(
         served_app, host=host, port=port, log_level="warning", log_config=None,

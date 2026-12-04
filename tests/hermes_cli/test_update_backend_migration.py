@@ -44,6 +44,8 @@ class Engine:
         monkeypatch.setattr(mig, "_follow", self._follow)
         monkeypatch.setattr(mig, "opted_out", lambda _home: False)
         monkeypatch.setattr(mig, "gateway_start_rewrites_config", lambda _home: False)
+        import hermes_cli.update_receipt as receipt
+        monkeypatch.setattr(receipt, "read_latest_receipt", lambda: {"outcome": "success", "followups": []})
 
     def _dry_run(self, home, timeout=None):
         self.dry_runs += 1
@@ -253,13 +255,34 @@ def test_an_unfinished_update_moves_nothing(tmp_path, monkeypatch, capsys, resta
     assert _record(tmp_path)["outcome"] == "deferred"
 
 
-@pytest.mark.parametrize("followups, moves", [([], True), ([{"step": "gateway_restart"}], False),
-                                               ([{"step": "build"}], False), ([{"step": "desktop"}], True)])
-def test_an_older_release_tail_is_judged_by_its_receipt(tmp_path, monkeypatch, followups, moves):
+_FALSE_ALARM = ("gateways may still run pre-update code or were stopped without a successor; recover with "
+                "`hermes gateway restart`")
+_DOWN_DASHBOARD = (_FALSE_ALARM + "; serve/dashboard process(es) 42 were stopped during the update and not brought "
+                   "back; relaunch `hermes serve` / `hermes dashboard`")
+
+
+@pytest.mark.parametrize("receipt_data, complete, moves", [
+    ({"outcome": "success", "followups": []}, None, True),
+    ({"outcome": "success", "followups": []}, True, True),
+    ({"outcome": "success", "followups": [{"step": "gateway_restart", "reason": _FALSE_ALARM}]}, None, False),
+    ({"outcome": "success", "followups": [{"step": "build", "reason": "x"}]}, None, False),
+    ({"outcome": "success", "followups": [{"step": "desktop", "reason": "x"}]}, None, False),
+    ({"outcome": "success", "followups": [{"step": "sqlite_runtime",
+                                           "reason": "the selected Python links an unsafe SQLite runtime"}]},
+     None, False),
+    ({"outcome": "success", "followups": [{"step": "bytecode_sweep", "reason": "x"}]}, True, False),
+    ({"outcome": "partial", "followups": []}, None, False),
+    (None, None, False),
+])
+def test_the_update_counts_as_finished_only_with_no_follow_up(tmp_path, monkeypatch, receipt_data, complete, moves):
+    """One rule for both callers: the update's own receipt, finalized before this step; an older tail's
+    two-argument call (``None``) carries no completion flag, so the receipt alone decides. A complete restart
+    with any follow-up (the unsafe SQLite one included) does not move; the false alarm's text alone, with a
+    restart that was not incomplete, is not the false alarm."""
     import hermes_cli.update_receipt as receipt
-    monkeypatch.setattr(receipt, "read_latest_receipt", lambda: {"followups": followups})
     engine = Engine(monkeypatch, tmp_path)
-    _move(tmp_path, update_complete=None)
+    monkeypatch.setattr(receipt, "read_latest_receipt", lambda: receipt_data)
+    _move(tmp_path, update_complete=complete)
     assert bool(engine.applies) is moves
 
 
@@ -308,11 +331,35 @@ def test_the_fleet_checks_dashboard_only_false_alarm_does_not_hold_the_move(tmp_
     check returned no rows even though gateway runtimes were expected" (the restarted dashboard unit counts as an
     expected gateway row), and a gateway_restart follow-up. Only that exact shape is let through."""
     import hermes_cli.update_receipt as receipt
-    monkeypatch.setattr(receipt, "read_latest_receipt", lambda: {"followups": [{"step": "gateway_restart"}]})
     engine = Engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(receipt, "read_latest_receipt", lambda: {
+        "outcome": "success", "followups": [{"step": "gateway_restart", "reason": _FALSE_ALARM}]})
     mig.move_or_explain(tmp_path, NOTICE, _dashboard_only_restart(**overrides), update_complete=None,
                         plan=UpdatePlan(runtimes=plan_runtimes))
     assert bool(engine.applies) is moves
+
+
+@pytest.mark.parametrize("followups", [
+    [{"step": "gateway_restart", "reason": _DOWN_DASHBOARD}],
+    [{"step": "gateway_restart", "reason": _FALSE_ALARM}, {"step": "sqlite_runtime", "reason": "unsafe"}],
+    [{"step": "gateway_restart"}],
+])
+def test_only_the_exact_false_alarm_passes(tmp_path, monkeypatch, followups):
+    """The false alarm's shape alone is not enough: a stopped dashboard that was not brought back has the same
+    restart shape but its own reason text, and any other follow-up beside it holds the move too."""
+    import hermes_cli.update_receipt as receipt
+    engine = Engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(receipt, "read_latest_receipt", lambda: {"outcome": "success", "followups": followups})
+    mig.move_or_explain(tmp_path, NOTICE, _dashboard_only_restart(), update_complete=None,
+                        plan=UpdatePlan(runtimes=[RuntimeRecord("dashboard", "default", 7, "systemd")]))
+    assert engine.applies == []
+
+
+def test_the_false_alarm_text_is_the_one_the_fleet_check_writes():
+    from hermes_cli.update_cmd_fleet_verify import _owed_restart_reason
+    restart = SimpleNamespace(failed_or_stale_units=[])
+    assert _owed_restart_reason(restart, [], gateway_owed=True, stale_serves=set(), down_serves=set()) == \
+        mig._false_alarm_reason() == _FALSE_ALARM
 
 
 def test_a_move_past_the_budget_is_left_running_and_recorded(tmp_path, monkeypatch, capsys):

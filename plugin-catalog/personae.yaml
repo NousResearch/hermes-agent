@@ -6,18 +6,18 @@
 # the same sha, so they move with it.
 name: personae
 repo: https://github.com/SmoothMarx/personae
-sha: cf51c39d263ee02bfa2f0a69d75e43a4c99a61d9
+sha: c9c9f5b7e1bed0cc5da9031c7cc141bfdf5a16de
 description: "A messenger-style roster for Hermes Desktop and a flat Perso list across every profile (the view a fresh install opens on): one row per profile with its live sessions, per-profile colour, status lights that take the most urgent state of the sessions inside them, folders, search, groups, multi-select and an Apropos beta that starts a new session already knowing the ones you picked. Disclosure — a Desktop pane over all your local profiles: it reads, through the app's own requests, each profile's record (its stored grouping metadata) and its sessions, each profile's cron jobs while the routines tile is open (one cron list call per profile, re-read every 20 s), the live screen of the profile on show, and a profile's newest conversation when the app has not named one; only when you click does it delete or archive sessions (deletes ask first), add, edit or delete cron jobs, or write a profile's grouping metadata; Apropos starts a new session with a hidden pointer message naming the sessions you picked; no network calls or telemetry."
 maintainer: SmoothMarx
 tier: community
 category: desktop
-version: "2.13.8"
+version: "2.13.9"
 # The capture is the app window at 1859x961 (1.93:1) — the window's own aspect
 # ratio, kept uncropped rather than padded to 2:1, and the same file the README
 # embeds, so card, docs page and README cannot drift apart.
-image: https://raw.githubusercontent.com/SmoothMarx/personae/cf51c39d263ee02bfa2f0a69d75e43a4c99a61d9/assets/personae-pane.png
+image: https://raw.githubusercontent.com/SmoothMarx/personae/c9c9f5b7e1bed0cc5da9031c7cc141bfdf5a16de/assets/personae-pane.png
 screenshots:
-  - https://raw.githubusercontent.com/SmoothMarx/personae/cf51c39d263ee02bfa2f0a69d75e43a4c99a61d9/assets/personae-pane.png
+  - https://raw.githubusercontent.com/SmoothMarx/personae/c9c9f5b7e1bed0cc5da9031c7cc141bfdf5a16de/assets/personae-pane.png
 platforms: [linux, macos, windows]
 capabilities:
   provides_tools: []

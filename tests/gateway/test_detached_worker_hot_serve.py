@@ -21,7 +21,7 @@ def hot_serve(tmp_path, monkeypatch):
     )
     authority = SimpleNamespace(
         runner=runner, profile_id=str(home), retiring=False, sessions={},
-        waiters={}, native_waiters=set(), hosted_room_service=None,
+        waiters={}, native_waiters=set(), admission_raw={}, hosted_room_service=None,
     )
 
     async def build(_runner, name, profile_home, *, register):

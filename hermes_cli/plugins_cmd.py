@@ -591,13 +591,36 @@ def _discard_key_and_leaf(names: set, key: str) -> None:
 
 
 def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
-    """Every spelling a config list may hold for *key*: the key, its bare leaf and the manifest name.
-    The loader matches BOTH the canonical key (``web/firecrawl``) and the manifest name
-    (``web-firecrawl``), so a stale entry under any form vetoes an enable ("explicit disable wins").
+    """Collect the key, bare leaf, manifest name, and plugin directory name on disk.
     Pass *entries* to reuse one :func:`_discover_all_plugins` scan across several keys."""
+    from hermes_cli.left_core_migration import legacy_plugin_alias
     from hermes_cli.plugin_identity import plugin_identity
+
     names = {key.split("/")[-1], *plugin_identity(key)}
-    names.update(e[0] for e in (_discover_all_plugins() if entries is None else entries) if e[5] == key)
+    catalog_name = legacy_plugin_alias(key)
+    if catalog_name:
+        names.update(plugin_identity(catalog_name))
+    all_entries = _discover_all_plugins() if entries is None else entries
+    other_owned = {
+        owned
+        for entry in all_entries
+        if entry[5] != key
+        for owned in (entry[5], entry[0])
+        if owned
+    }
+    for entry in all_entries:
+        if entry[5] != key:
+            continue
+        if entry[0]:
+            names.add(entry[0])
+        directory = entry[4]
+        if (
+            entry[3] != "entrypoint"
+            and isinstance(directory, Path)
+            and directory.name
+            and directory.name not in other_owned
+        ):
+            names.add(directory.name)
     return names
 
 
@@ -703,13 +726,14 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
         plugins = config.get("plugins") or {}
         enabled = set(plugins.get("enabled") or ())
         disabled = set(plugins.get("disabled") or ())
-        if unless_disabled and disabled & {*_plugin_aliases(name), *aliases}:
+        all_aliases = {*_plugin_aliases(name), *aliases}
+        if unless_disabled and disabled & all_aliases:
             return False
-        _apply_activation(enabled, disabled, name, aliases, enable=enable)
+        _apply_activation(enabled, disabled, name, all_aliases, enable=enable)
         _admit_and_save_plugin_sets(enabled, disabled, console=console,
                                    action=f"{'Enable' if enable else 'Disable'} '{name}'",
                                    expected_config=expected_config, plugin=name if enable else None,
-                                   settled=(name, *aliases))
+                                   settled=tuple(sorted({name, *all_aliases})))
     return True
 
 

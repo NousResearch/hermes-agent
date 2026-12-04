@@ -175,7 +175,7 @@ def test_oauth_pkce_full_handshake_and_live_refresh_on_expiry(hermes_home) -> No
         assert f"Bearer {oauth_srv.config.access_token}" in mcp_srv.faults.auth_headers_seen
 
         shutdown_mcp_servers()
-        token_file = next((hermes_home.path / "mcp-tokens").glob("*oauth_srv*.json"))
+        token_file = HermesTokenStorage("oauth_srv", hermes_home=hermes_home.path)._tokens_path()
         payload = json.loads(token_file.read_text(encoding="utf-8"))
         payload["expires_at"] = 1.0
         payload["expires_in"] = 1

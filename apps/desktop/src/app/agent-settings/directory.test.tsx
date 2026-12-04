@@ -2,10 +2,18 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, type RenderOptions, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter, useLocation } from 'react-router'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
+import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
+import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
+import { botsText } from '@/plugins/hermes-bots/i18n'
+import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sections'
+import type { RosterRow } from '@/plugins/hermes-bots/types'
+import { $botSections } from '@/plugins/hermes-bots/user-sections'
+import { $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import type * as FleetRosterStore from '@/store/fleet-roster'
@@ -13,15 +21,18 @@ import { refreshFleetRoster } from '@/store/fleet-roster'
 import type * as ProfileStore from '@/store/profile'
 import { $profiles, refreshProfiles } from '@/store/profile'
 
+import type * as SimplifiedAgents from '../chat/sidebar/use-simplified-agents'
 import type { SimplifiedAgent } from '../chat/sidebar/use-simplified-agents'
 
 import { AgentDirectory, AgentNavigation } from './directory'
 import { $lastViewedAgent } from './landing'
 
 let narrow = false
+let botMode = false
 
 vi.mock('@/hooks/use-media-query', () => ({ matchesQuery: () => false, useMediaQuery: () => narrow }))
 vi.mock('../chat/sidebar/use-fleet-roster', () => ({ useFleetRoster: () => {} }))
+vi.mock('../chat/sidebar/simplified-bot-chat-row', () => ({ useBotModeLoaded: () => botMode }))
 const roster: { agents: SimplifiedAgent[]; owner: string | null } = { agents: [], owner: 'alpha' }
 
 const twoAgents: SimplifiedAgent[] = [
@@ -29,7 +40,8 @@ const twoAgents: SimplifiedAgent[] = [
   { id: 'b', label: 'Research', profile: 'research', connectionId: 'beta', gateway: 'Studio' }
 ]
 
-vi.mock('../chat/sidebar/use-simplified-agents', () => ({
+vi.mock('../chat/sidebar/use-simplified-agents', async importOriginal => ({
+  ...(await importOriginal<typeof SimplifiedAgents>()),
   useSimplifiedAgents: () => ({ owner: roster.owner, agents: roster.agents })
 }))
 vi.mock('@/store/profile', async importOriginal => ({
@@ -330,4 +342,124 @@ it('keeps the fallback DEFAULT badge on the primary machine while viewing a seco
   expect(
     within(screen.getByRole('button', { name: 'default · Laptop' })).queryByText(en.profiles.defaultBadge)
   ).toBeNull()
+})
+
+describe('Bot Mode roster sections on the Agents page', () => {
+  const agents: SimplifiedAgent[] = [
+    { id: 'd', label: 'Drafts', profile: 'drafts', connectionId: 'alpha', gateway: 'Laptop' },
+    { id: 'n', label: 'Notes', profile: 'notes', connectionId: 'alpha', gateway: 'Laptop' },
+    { id: 'r', label: 'Literature', profile: 'literature', connectionId: 'alpha', gateway: 'Laptop' }
+  ]
+
+  /** Each section with the agents its grid shows, in render order. */
+  const sectionsShown = () =>
+    [...document.querySelectorAll<HTMLElement>('.agent-directory-group')].map(group => [
+      group.getAttribute('aria-label'),
+      ...[...group.querySelectorAll('.agent-directory-card')].map(card => card.getAttribute('aria-label'))
+    ])
+
+  /** The classic Bots pane's own section blocks for these rows: each block's member names. */
+  const classicSections = (rows: RosterRow[]) => {
+    const { renderUserSections } = rosterSectionRenderers({
+      allMeta: $botMeta.get(),
+      b: botsText(),
+      dragging: null,
+      groupRooms: {},
+      renderBotRow: bot => <i key={bot.name}>{bot.name}</i>,
+      renderGroupRow: () => null,
+      roster: rows,
+      rosterSectionCollapsed: () => false,
+      setSectionDialog: () => {},
+      sortedGroupRows: [],
+      toggleRosterSection: () => {},
+      userSections: $botSections.get()
+    })
+    const view = render(<RootTooltipProvider>{renderUserSections(rows.map(bot => ({ bot })))}</RootTooltipProvider>)
+    const blocks = [...view.container.querySelectorAll('[data-slot="bots-section"]')].map(block =>
+      [...block.querySelectorAll('i')].map(row => row.textContent)
+    )
+    view.unmount()
+
+    return blocks
+  }
+
+  const mountDirectory = () =>
+    render(
+      <MemoryRouter>
+        <AgentDirectory onClose={vi.fn()} />
+      </MemoryRouter>,
+      { wrapper: withQueries }
+    )
+
+  beforeEach(() => {
+    botMode = true
+    roster.agents = agents
+    $botMeta.set({ 'alpha::literature': { sectionId: 'r' }, 'alpha::drafts': { sectionId: 'w' } })
+  })
+
+  afterEach(() => {
+    botMode = false
+    $botSections.set([])
+    $botMeta.set({})
+    $sidebarAgentExpanded.set({})
+  })
+
+  it('lists agents under their sections in stored order, unfiled last, and keeps a fold', () => {
+    $botSections.set([
+      { id: 'r', name: 'Research' },
+      { id: 'w', name: 'Writing' },
+      { id: 'o', name: 'Ops' }
+    ])
+    const view = mountDirectory()
+
+    expect(sectionsShown()).toEqual([
+      ['Research', 'Literature · Laptop'],
+      ['Writing', 'Drafts · Laptop'],
+      // An empty section keeps its heading: it is somewhere the user made.
+      ['Ops'],
+      [expect.stringMatching(/unassigned/i), 'Notes · Laptop']
+    ])
+    // The page's own count is still every agent.
+    expect(document.querySelector('[data-slot="portal-section"] > [data-slot="portal-section-head"]')?.textContent).toBe(
+      'Your agents3'
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: `${en.common.collapse}: Research` }))
+    expect(screen.queryByRole('button', { name: 'Literature · Laptop' })).toBeNull()
+
+    // The fold survives leaving the page and coming back.
+    view.unmount()
+    mountDirectory()
+    expect(screen.getByRole('button', { name: `${en.common.expand}: Research` }).getAttribute('aria-expanded')).toBe(
+      'false'
+    )
+    expect(screen.queryByRole('button', { name: 'Literature · Laptop' })).toBeNull()
+  })
+
+  it('files the window machine’s agents by its own unscoped roster rows when there is no fleet union', () => {
+    // A single named connection: the profile list and the roster rows come from `alpha`, unscoped.
+    $apiRequestScope.set({ connectionId: 'alpha', profile: 'default' })
+    roster.agents = [...agents, { id: 'x', label: 'Drafts', profile: 'drafts', connectionId: 'beta', gateway: 'Studio' }]
+    $lastRoster.set([{ name: 'drafts' }, { name: 'notes' }, { name: 'literature' }])
+    $botMeta.set({ drafts: { sectionId: 'w' } })
+    $botSections.set([{ id: 'w', name: 'Writing' }])
+
+    expect(classicSections($lastRoster.get())).toEqual([['drafts'], ['notes', 'literature']])
+    mountDirectory()
+
+    expect(sectionsShown()).toEqual([
+      ['Writing', 'Drafts · Laptop'],
+      // Another machine's same-named agent never borrows alpha's row.
+      [expect.stringMatching(/unassigned/i), 'Notes · Laptop', 'Literature · Laptop', 'Drafts · Studio']
+    ])
+    $apiRequestScope.set({ connectionId: null, profile: null })
+    $lastRoster.set([])
+  })
+
+  it('renders the one flat grid, as before sections, while no section exists', () => {
+    mountDirectory()
+
+    expect(document.querySelector('.agent-directory-group')).toBeNull()
+    expect(document.querySelectorAll('.agent-directory-card')).toHaveLength(3)
+  })
 })

@@ -77,8 +77,10 @@ def _read_text_with_timeout(
         logger.warning("Context file %s read timed out after %.1fs; skipping", path, timeout)
         return None
     if ok:
-        return value  # type: ignore[return-value]
-    raise value  # type: ignore[misc]
+        return value if isinstance(value, str) else None
+    if isinstance(value, BaseException):
+        raise value
+    return None
 
 
 def _scan_context_content(content: str, filename: str, *, user_authored: bool = False) -> str:

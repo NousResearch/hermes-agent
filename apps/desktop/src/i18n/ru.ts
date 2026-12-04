@@ -2,6 +2,7 @@
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
+import { portalComposerCopy } from './portal-composer-copy'
 import { ruApproval } from './ru_approval'
 import { ruBoot } from './ru_boot'
 import { ruCatalog, ruSkillDeepLink } from './ru_catalog'
@@ -2653,6 +2654,7 @@ export const ruOverrides = {
     markAllRead: 'Отметить все как прочитанные'
   },
   composer: {
+    ...portalComposerCopy.ru,
     message: 'Сообщение',
     switchingProfile: profile => `Переключение на ${profile}…`,
     switchingProfileSlow: 'Подключение ещё идёт. Сообщения, отправленные сейчас, дождутся его и уйдут этому агенту.',
@@ -2701,6 +2703,7 @@ export const ruOverrides = {
     stopDictation: 'Остановить диктовку',
     transcribingDictation: 'Расшифровка диктовки',
     voiceControls: 'Голос',
+    sessionControls: 'Управление сеансом',
     voiceDictation: 'Голосовая диктовка',
     speakReplies: 'Зачитывать ответы вслух',
     stopSpeakingReplies: 'Перестать зачитывать ответы вслух',

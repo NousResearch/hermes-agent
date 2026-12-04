@@ -234,7 +234,7 @@ def _runtime_model_config(agent, existing: dict | None = None) -> dict:
 def _persist_live_session_runtime(session: dict | None) -> None:
     """Persist active session runtime so future resumes restore the same footer."""
     live = _live_session_agent_db(session)
-    if live is None:
+    if live is None or session is None:
         return
     agent, session_key, db = live
     from persistence.conversation.sessions import ReplaceSessionConfig
@@ -427,7 +427,7 @@ def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
         validate_toolset = None
     if explicit and validate_toolset is not None:
         resolved = _resolve_explicit_toolsets(explicit, validate_toolset)
-        if resolved is not False:
+        if not isinstance(resolved, bool):
             # An operator pin replaces the surface fold-in.
             return resolved
         fallback_notice = "[tui] no valid HERMES_TUI_TOOLSETS entries; using configured CLI toolsets"

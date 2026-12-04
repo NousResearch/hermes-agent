@@ -29,6 +29,7 @@ import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
 import { introEs } from './intro-es'
+import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const esOverrides = {
@@ -3836,6 +3837,7 @@ export const esOverrides = {
     markAllRead: 'Marcar todo como leído'
   },
   composer: {
+    ...portalComposerCopy.es,
     message: 'Mensaje',
     switchingProfile: profile => `Cambiando a ${profile}…`,
     switchingProfileSlow: 'Aún conectando. Los mensajes que envíes ahora esperarán y llegarán a este agente.',
@@ -3884,6 +3886,7 @@ export const esOverrides = {
     stopDictation: 'Detener dictado',
     transcribingDictation: 'Transcribiendo dictado',
     voiceControls: 'Voz',
+    sessionControls: 'Controles de sesión',
     voiceEngine: 'Motor del chat de voz',
     voiceEngineChained: 'Voz a texto + voz de Hermes',
     voiceEngineLive: 'GPT-Live (full-duplex, delega en Hermes)',

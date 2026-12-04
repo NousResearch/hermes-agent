@@ -171,6 +171,8 @@ export interface KeybindRuntimeDeps {
 type HandlerMap = Record<string, () => unknown>
 
 const SWITCHER_MODIFIER_KEYS = new Set(['Alt', 'Control', 'Meta', 'Shift'])
+// A dialog that is open, not one animating closed (Radix flips data-state before its exit).
+const OPEN_DIALOG = '[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"]'
 
 function hasWordEraseModifier(event: KeyboardEvent): boolean {
   return IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey
@@ -490,11 +492,13 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   // Deferred one frame and skipped when something else editable has claimed
   // focus, because a palette action can legitimately open a dialog or navigate
   // — the release must never steal focus from the surface it just opened.
+  // Skipped too while focus is still in an open dialog (the compact composer's
+  // controls sheet holds these pills): the composer is behind it.
   useEffect(
     () =>
       onReleaseTypingFocus(() =>
         requestAnimationFrame(() => {
-          if (!isEditableTarget(document.activeElement)) {
+          if (!isEditableTarget(document.activeElement) && !isFocusWithin(OPEN_DIALOG)) {
             requestComposerFocus('active')
           }
         })
@@ -670,12 +674,11 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
           return
         }
 
-        event.preventDefault()
-
         if (handler() === false && keybindAction(actionId)?.passthrough) {
           continue
         }
 
+        event.preventDefault()
         markKeybindHandled(event)
         recordAction(actionId, 'shortcut')
 

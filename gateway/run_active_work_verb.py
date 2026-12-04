@@ -32,7 +32,7 @@ def _profile_units(runner, profile: str, units: list[dict[str, Any]]) -> list[di
             + [{"kind": "side_agent", "pid": pid}] * sides)
 
 
-def active_work_verb(runner, loop) -> Callable[[], dict[str, Any]]:
+def active_work_verb(runner, loop) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """Handler for the control socket: runs on its executor thread, reads the runner on the loop."""
 
     def _handler(params: dict[str, Any]) -> dict[str, Any]:

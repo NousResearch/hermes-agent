@@ -659,6 +659,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}
       onViewChange={setProviderView}
+      showViewSwitcher={simplified}
       view={providerView}
     />
   ) : activeView === 'keys' ? (

@@ -97,6 +97,7 @@ describe('ComposerWorkspaceControls', () => {
 
     const trigger = screen.getByTestId('composer-approval-pill')
     expect(trigger.textContent).toContain('Manual')
+    expect(trigger.querySelector('[data-pixel-icon="shield"], .tabler-icon-shield')).not.toBeNull()
 
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Smart/i }))

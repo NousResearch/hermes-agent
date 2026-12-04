@@ -396,7 +396,8 @@ jobs:
           printf '%s' "$NEEDS" | python3 scripts/ci/required_results.py "${args[@]}"
 
       # ───────────────────────────────────────────────────────────────────
-      # CI timing report: collect per-job/step durations from the GitHub API,
+      # CI timing report: collect per-job/step durations from the GitHub API
+      # (each job's runner-queue time recorded apart from its execution time),
       # cache them on main (as a baseline), and on PRs generate an HTML diff
       # report with a gantt chart + per-step breakdown. The report is uploaded
       # as an artifact and a markdown summary is written to $GITHUB_STEP_SUMMARY.

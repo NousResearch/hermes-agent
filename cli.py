@@ -1616,7 +1616,7 @@ def _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url
                     cli._auto_load_skills_result = build_auto_load_prompt(task_id=cli.session_id, user_config=CLI_CONFIG)
                 if parsed_skills:
                     cli._preload_skills_result = build_preloaded_skills_prompt(
-                        parsed_skills, task_id=cli.session_id, excluded_loaded_names=set(cli._auto_load_skills_result[1]))
+                        parsed_skills, task_id=cli.session_id, excluded_loaded_names=set(cli._auto_load_skills_result[1]) if cli._auto_load_skills_result else set())
             except Exception as exc:  # surfaced by finalize
                 cli._preload_skills_error = exc
 

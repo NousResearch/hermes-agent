@@ -18,6 +18,7 @@ import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from '../redesign/page-header'
+import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
 import { ImageGrid, ItemTable, Pager } from './library-collections'
@@ -70,14 +71,14 @@ function LibrarySkeleton({ label }: { label: string }) {
           <Skeleton className="library-skeleton-card" key={index} />
         ))}
       </div>
-      <div className="library-table-card">
+      <PageCard className="library-table-card">
         {Array.from({ length: ALL_ROWS }, (_, index) => (
           <div className="library-skeleton-row" key={index}>
             <Skeleton className="h-3 w-1/3" />
             <Skeleton className="ml-auto h-3 w-24" />
           </div>
         ))}
-      </div>
+      </PageCard>
     </div>
   )
 }
@@ -86,15 +87,19 @@ function SectionHead({ count, label, onViewAll }: { count: number; label: string
   const copy = useLibraryCopy()
 
   return (
-    <div className="library-section-head">
-      <h2>
-        {label} <span>{count}</span>
-      </h2>
-      <Button aria-label={`${copy.viewAll}: ${label}`} onClick={onViewAll} size="sm" variant="secondary">
-        {copy.viewAll}
-        <PixelIcon name="chevron-right" />
-      </Button>
-    </div>
+    <PageSectionHeader
+      action={
+        <Button aria-label={`${copy.viewAll}: ${label}`} onClick={onViewAll} size="sm" variant="secondary">
+          {copy.viewAll}
+          <PixelIcon name="chevron-right" />
+        </Button>
+      }
+      title={
+        <>
+          {label} <span className="library-section-count">{count}</span>
+        </>
+      }
+    />
   )
 }
 
@@ -134,20 +139,20 @@ function LibraryBody({
     return (
       <>
         {images.length > 0 && (
-          <section className="library-section">
+          <PageSection className="library-section">
             <SectionHead count={images.length} label={copy.tabs.image} onViewAll={() => onTab('image')} />
             <ImageGrid chats={chats} items={images.slice(0, ALL_IMAGES)} onOpen={onOpenImage} />
-          </section>
+          </PageSection>
         )}
         {TABLE_KINDS.map(kind => {
           const kept = rows.filter(item => item.kind === kind)
 
           return (
             kept.length > 0 && (
-              <section className="library-section" key={kind}>
+              <PageSection className="library-section" key={kind}>
                 <SectionHead count={kept.length} label={copy.tabs[kind]} onViewAll={() => onTab(kind)} />
                 {table(kept.slice(0, ALL_ROWS), kind)}
-              </section>
+              </PageSection>
             )
           )
         })}
@@ -160,10 +165,10 @@ function LibraryBody({
   const shown = list.slice((page - 1) * size, page * size)
 
   return (
-    <section className="library-section">
+    <PageSection className="library-section">
       <Pager filter={tab} onPage={onPage} page={page} pageSize={size} total={list.length} />
       {tab === 'image' ? <ImageGrid chats={chats} items={shown} onOpen={onOpenImage} /> : table(shown)}
-    </section>
+    </PageSection>
   )
 }
 
@@ -309,7 +314,10 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const download = useCallback((item: ArtifactRecord) => void downloadItem(item, chatOfItem(chats, item)), [chats])
 
-  const openFileExternal = useCallback((item: ArtifactRecord) => void openFileItem(item, chatOfItem(chats, item)), [chats])
+  const openFileExternal = useCallback(
+    (item: ArtifactRecord) => void openFileItem(item, chatOfItem(chats, item)),
+    [chats]
+  )
   const openItem = useCallback(
     (item: ArtifactRecord) => {
       if (isMarkdownItem(item)) {

@@ -7,6 +7,7 @@ from typing import Iterator
 from tools.mcp.auth.coordinator import reset_manager_for_tests
 from tools.mcp.models import get_runtime_store
 from tools.mcp.runtime import shutdown_mcp_servers
+from tools.mcp.transport import reset_osv_cache_for_tests
 from tools.registry import registry
 
 
@@ -27,6 +28,10 @@ def _clear_all() -> None:
         pass
     try:
         reset_manager_for_tests()
+    except Exception:
+        pass
+    try:
+        reset_osv_cache_for_tests()
     except Exception:
         pass
     store = get_runtime_store()

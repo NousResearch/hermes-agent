@@ -58,6 +58,8 @@
      floor, and on touch its control rows, whose 44px targets overlap the padding. */
   --portal-space-compact: 0.75rem;
   --portal-space-tight: 0.5rem;
+  /* The simplified composer's resting row (HADESK-378). */
+  --portal-composer-single-row: 3.125rem;
   --portal-composer-row-touch: 1.75rem;
   /* The browser's safe area (notch, home indicator) once the page is laid out under it
      (viewport-fit=cover, app/redesign/browser-chrome.ts); zero on every other host. The app root is
@@ -152,16 +154,18 @@
   --portal-panel-title-inset: 1.875rem;
   --portal-panel-title-line: 2.25rem;
   --portal-panel-first-row: 7.625rem;
-  /* Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447): a 640px
-     column centred in the stage, its header 104px under the stage's top; the header, section heads
-     and card rows share a 32px text inset; cards pad 16px over and under their rows, rows 12px. */
+  /* Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447) and shared
+     page cards (HADESK-379): a 640px column centred in the stage, its header 104px under the stage's
+     top; every card bleeds 24px (16px under 640px) past the text edge with 8px block padding, and
+     rows pad 12px top and bottom with no side padding so every page shares one text edge. */
   --portal-settings-column: 40rem;
   --portal-settings-top: 6.5rem;
   /* A page whose header opens with an eyebrow line (the agent page, 18563:12658) starts that line one
      eyebrow (a 16px line and its 4px gap) above the Settings top, so its H1 lands where a Settings
      page's does; below wide it is the page top, as Settings' is. */
   --portal-page-eyebrow-top: max(var(--portal-page-top), calc(var(--portal-settings-top) - 1.25rem));
-  --portal-settings-inset: 2rem;
+  --portal-settings-inset: 1.5rem;
+  --portal-card-pad-block: 0.5rem;
   --portal-settings-card-pad: 1rem;
   --portal-settings-row-pad: 0.75rem;
   /* The column's panel (Panel 16292:16359): the title on a 30px inset, 30px down, 20px over 40px rows

@@ -961,6 +961,16 @@ export async function ensureGatewayAgent(
       return
     }
 
+    // This tab's own gateway, picked as an agent: bring its served set up to date first, as the
+    // profile path does, so an agent created a moment ago is not refused on the set from before.
+    if (connection === LOCAL_CONNECTION_ID) {
+      await window.hermesDesktop?.refreshServedProfile?.(target).catch(() => undefined)
+
+      if (signal?.aborted) {
+        return
+      }
+    }
+
     if (beforeActivate && !beforeActivate()) {
       return
     }

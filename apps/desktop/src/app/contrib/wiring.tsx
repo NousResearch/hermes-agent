@@ -976,7 +976,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // the record is still loading holds the restore latch open; a failed fetch
   // falls back to the historical behavior (resume).
   const configRecord = useHermesConfigRecord()
-
   const resumeLastSession = configRecord.isPending
     ? undefined
     : (configRecord.data?.display as { resume_last_session?: unknown } | undefined)?.resume_last_session !== false
@@ -984,6 +983,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   useDesktopIntegrations({
     activeProfile: normalizeProfileKey(activeGatewayProfile),
     chatOpen,
+    creatingSessionRef,
     hasPreview: Boolean(previewTarget),
     locationPathname: location.pathname,
     navigate,

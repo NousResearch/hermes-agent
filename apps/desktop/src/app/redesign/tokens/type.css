@@ -47,6 +47,11 @@
   --portal-type-meta-size: 0.75rem;
   /* Nav counts, tags, keycaps, the "You" label (1036:7434). */
   --portal-type-micro-size: 0.75rem;
+  /* The simplified composer's own two steps (HADESK-378, Yuna's prototype): the editor is 15/22, the
+     queued line and the sub-row's pills ride the prototype's 13. */
+  --portal-type-composer-size: 0.9375rem;
+  --portal-type-composer-line: 1.375rem;
+  --portal-type-compact-size: 0.8125rem;
   /* UPPERCASE group labels, table headers, stat labels, menu labels (1036:7408). */
   --portal-type-caption-size: 0.75rem;
   /* UPPERCASE DEFAULT / RUNNING / EMPTY chips (1036:7318). */

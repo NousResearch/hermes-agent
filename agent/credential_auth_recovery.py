@@ -113,7 +113,8 @@ def _episode(agent: Any, provider: str, entry_id: Optional[str]) -> dict[str, An
     now = time.monotonic()
     episode = agent._auth_pool_refresh_counts.get((provider, entry_id))
     if episode is None or now - episode["last"] > _EPISODE_IDLE_S:
-        episode = agent._auth_pool_refresh_counts[(provider, entry_id)] = {"refreshes": 0, "waits": 0}
+        episode: dict[str, Any] = {"refreshes": 0, "waits": 0}
+        agent._auth_pool_refresh_counts[(provider, entry_id)] = episode
     episode["last"] = now
     return episode
 

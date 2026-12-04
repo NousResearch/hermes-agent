@@ -256,50 +256,134 @@ def _normalize_job(raw: dict) -> dict:
             "completed_at": step.get("completed_at"),
             "duration_s": dur_s(step.get("started_at"), step.get("completed_at")),
         })
+    # The jobs API creates a job (status ``queued``) once its ``needs:`` are
+    # done; ``started_at`` is when a runner picked it up. Queue time is that
+    # gap, execution time (``duration_s``) is started → completed.
+    created, started, completed = raw.get("created_at"), raw.get("started_at"), raw.get("completed_at")
+    queue_s = dur_s(created, started)
+    if queue_s is not None and queue_s < 0:
+        # A job carried over into a re-run attempt keeps its original start
+        # but is re-created at the re-run: its queue time is unknown.
+        created, queue_s = started, None
+    elif raw.get("conclusion") == "cancelled" and not raw.get("runner_name") and not steps:
+        # Cancelled while still queued: the API stamps started_at at creation,
+        # but no runner ever took it, so its whole lifetime was queue.
+        started, queue_s = completed, dur_s(created, completed)
     return {
         "name": raw.get("name", "unknown"),
         "workflow_name": raw.get("_workflow_name", ""),
         "job_id": raw.get("id"),
         "status": raw.get("status", ""),
         "conclusion": raw.get("conclusion", ""),
-        "started_at": raw.get("started_at"),
-        "completed_at": raw.get("completed_at"),
-        "duration_s": dur_s(raw.get("started_at"), raw.get("completed_at")),
+        "created_at": created,
+        "started_at": started,
+        "completed_at": completed,
+        "queue_s": queue_s,
+        "duration_s": dur_s(started, completed),
         "html_url": raw.get("html_url", ""),
         "steps": steps,
     }
 
 
-def _annotate_wait_times(jobs: list[dict]) -> None:
-    """Annotate each job with ``wait_s`` — how long it sat idle before starting.
+_Window = tuple[datetime, datetime, datetime]  # (created, started, completed)
 
-    Wait time = ``started_at - max(completed_at of all jobs that finished
-    before this job started)``. Jobs with no predecessor (e.g. ``detect``)
-    get ``wait_s = 0``. Skipped jobs get ``wait_s = None``.
 
-    This is a timestamp heuristic, not a workflow-YAML dependency parse: it
-    infers dependencies from temporal ordering rather than ``needs:``
-    declarations. It's accurate for pipeline-shaped CI where the critical
-    path is linear at each stage (detect → parallel lanes → gate → report).
+# GitHub creates a job a second or two after the last of its ``needs:``
+# finishes; any job completing this close before the latest one may be that
+# last need instead.
+_DISPATCH_WINDOW_S = 5.0
+
+
+def _triggers(job: _Window, ran: list[_Window]) -> list[_Window]:
+    """The jobs whose completion may have created ``job``, latest completion first.
+
+    Timestamps alone don't say which of the jobs that completed just before
+    ``job`` was created is its last need: an unrelated job can finish in the
+    dispatch gap. Strictly earlier completion keeps chains finite when
+    zero-length jobs share one timestamp.
     """
-    for j in jobs:
-        if is_skipped(j):
-            j["wait_s"] = None
-            continue
-        started = parse_ts(j.get("started_at"))
-        if started is None:
-            j["wait_s"] = None
-            continue
-        latest_dep_end: datetime | None = None
-        for other in jobs:
-            if other is j or is_skipped(other):
-                continue
-            other_end = parse_ts(other.get("completed_at"))
-            if other_end is None or other_end > started:
-                continue
-            if latest_dep_end is None or other_end > latest_dep_end:
-                latest_dep_end = other_end
-        j["wait_s"] = (started - latest_dep_end).total_seconds() if latest_dep_end else 0.0
+    created, _, completed = job
+    preds = sorted((w for w in ran if w[2] <= created and w[2] < completed), key=lambda w: w[2], reverse=True)
+    return [w for w in preds if (preds[0][2] - w[2]).total_seconds() <= _DISPATCH_WINDOW_S]
+
+
+def _critical_path(ran: list[_Window]) -> tuple[float, float]:
+    """(execution, queue) seconds along the chain that ends with the last job to finish.
+
+    Each step goes to the latest-completing of the job's possible triggers
+    (``_triggers``): what the report shows, not a verdict input.
+    """
+    execution = queue = 0.0
+    job: _Window | None = max(ran, key=lambda w: w[2])
+    while job is not None:
+        created, started, completed = job
+        execution += (completed - started).total_seconds()
+        queue += max((started - created).total_seconds(), 0.0)
+        job = next(iter(_triggers(job, ran)), None)
+    return execution, queue
+
+
+def _wall_without_queue(ran: list[_Window]) -> float:
+    """An estimate of the wall time had every job started the moment it was created.
+
+    Replays the run with queue removed: each job begins after one of its
+    possible triggers (``_triggers``) finishes in the replay, plus the
+    dispatch gap it really had, taking whichever trigger lets it begin
+    earliest. Timestamps don't give a job's real ``needs:``: queueing
+    reorders completions, so chaining a job behind everything that finished
+    before it would link unrelated branches. Following one trigger ignores
+    the job's other needs, so this undercounts; every job counts as an end
+    point, so a slower lane hidden behind another lane's queue still shows.
+    With no queue it equals the wall time.
+    """
+    t0 = min(w[0] for w in ran)
+    replayed: dict[_Window, float] = {}
+    for job in sorted(ran, key=lambda w: w[2]):  # a trigger completes before its job
+        created, started, completed = job
+        ready = min((replayed[t] + (created - t[2]).total_seconds() for t in _triggers(job, ran)),
+                    default=(created - t0).total_seconds())
+        replayed[job] = ready + (completed - started).total_seconds()
+    return max(replayed.values())
+
+
+def wall_breakdown(jobs: list[dict]) -> dict:
+    """The run's wall time, split into execution, queue and between-jobs time.
+
+    ``wall`` runs from the first job's creation to the last job's completion.
+    The split follows the critical path (``_critical_path``): ``execution``
+    is its jobs' started → completed, ``queue`` their created → started
+    (waiting for a runner), and ``between`` the rest: dispatch gaps and any
+    time before the chain's first job was created. Together they add up to
+    ``wall``. ``without_queue`` is ``_wall_without_queue``.
+    ``since_first_start`` is the wall time timings before this split
+    measured (first start → last completion), for comparing with them.
+
+    Timings recorded before jobs carried ``created_at`` (older baselines)
+    get only ``since_first_start``.
+    """
+    split = {"wall": None, "execution": None, "queue": None, "between": None,
+             "without_queue": None, "since_first_start": None}
+    windows = [(parse_ts(j.get("created_at")), parse_ts(j.get("started_at")), parse_ts(j.get("completed_at")))
+               for j in jobs if not is_skipped(j)]
+    windows = [(c, s, e) for c, s, e in windows if s and e]
+    if not windows:
+        return split
+    end = max(e for _, _, e in windows)
+    split["since_first_start"] = (end - min(s for _, s, _ in windows)).total_seconds()
+    ran = [(c, s, e) for c, s, e in windows if c]
+    if len(ran) < len(windows):
+        return split
+
+    wall = (end - min(c for c, _, _ in ran)).total_seconds()
+    execution, queue = _critical_path(ran)
+    return {**split, "wall": wall, "execution": execution, "queue": queue,
+            "between": max(wall - execution - queue, 0.0), "without_queue": _wall_without_queue(ran)}
+
+
+def _sum_or_none(jobs: list[dict], key: str) -> float | None:
+    """Sum of the known ``key`` values; None when no job has one (older timings)."""
+    known = [v for v in (j.get(key) for j in jobs) if v is not None]
+    return sum(known) if known else None
 
 
 def close_running_job(raw: dict, last_step: str = "") -> dict | None:
@@ -386,7 +470,6 @@ def collect_timings(token: str, repo: str, run_id: str, head_sha: str,
     all_jobs = [_normalize_job(j) for j in direct + sub_jobs_raw]
     all_jobs = [j for j in all_jobs if j["status"] not in ("in_progress", "queued")]
     all_jobs.sort(key=lambda j: j.get("started_at") or "")
-    _annotate_wait_times(all_jobs)
 
     return {
         "run_id": run_id,
@@ -470,21 +553,18 @@ def compute_stats(timings: dict, baseline: dict | None = None) -> dict:
     bl_jobs = [j for j in bl_jobs_all if not is_skipped(j)]
     bl_map = {j["name"]: j for j in bl_jobs}
 
-    # Wall time (skipped jobs have no real timestamps)
-    starts = [s for s in (parse_ts(j.get("started_at")) for j in jobs) if s is not None]
-    ends = [e for e in (parse_ts(j.get("completed_at")) for j in jobs) if e is not None]
-    wall = (max(ends) - min(starts)).total_seconds() if starts and ends else 0
+    # Wall time and its critical-path split (skipped jobs have no real timestamps)
+    wall = wall_breakdown(jobs)
+    bl_wall = wall_breakdown(bl_jobs)
+    if wall["wall"] is None or (baseline and bl_wall["wall"] is None):
+        # Timings from before the split measured wall time from the first
+        # start: measure both runs that way, or the first job's queue would
+        # read as a regression. That wall time leaves out queue the split
+        # counts, so the split is dropped too; per-job queue times stay.
+        wall = {key: None for key in wall} | {"wall": wall["since_first_start"]}
+        bl_wall = {key: None for key in bl_wall} | {"wall": bl_wall["since_first_start"]}
     compute = sum(j.get("duration_s") or 0 for j in jobs)
-
-    # Baseline wall/compute
-    bl_wall = None
-    bl_compute = None
-    if baseline:
-        bl_starts = [s for s in (parse_ts(j.get("started_at")) for j in bl_jobs) if s is not None]
-        bl_ends = [e for e in (parse_ts(j.get("completed_at")) for j in bl_jobs) if e is not None]
-        if bl_starts and bl_ends:
-            bl_wall = (max(bl_ends) - min(bl_starts)).total_seconds()
-        bl_compute = sum(j.get("duration_s") or 0 for j in bl_jobs)
+    bl_compute = sum(j.get("duration_s") or 0 for j in bl_jobs) if baseline else None
 
     # Per-job deltas (skipped excluded)
     faster = 0
@@ -507,13 +587,19 @@ def compute_stats(timings: dict, baseline: dict | None = None) -> dict:
 
     skipped = sum(1 for j in jobs_all if is_skipped(j))
     bl_skipped = sum(1 for j in bl_jobs_all if is_skipped(j))
-    total_wait = sum(j.get("wait_s") or 0 for j in jobs)
-    bl_total_wait = sum(j.get("wait_s") or 0 for j in bl_jobs)
 
     return {
-        "wall": wall,
+        "wall": wall["wall"] or 0.0,
+        "wall_execution": wall["execution"],
+        "wall_queue": wall["queue"],
+        "wall_between": wall["between"],
+        "wall_without_queue": wall["without_queue"],
         "compute": compute,
-        "bl_wall": bl_wall,
+        "bl_wall": bl_wall["wall"],
+        "bl_wall_execution": bl_wall["execution"],
+        "bl_wall_queue": bl_wall["queue"],
+        "bl_wall_between": bl_wall["between"],
+        "bl_wall_without_queue": bl_wall["without_queue"],
         "bl_compute": bl_compute,
         "faster": faster,
         "slower": slower,
@@ -521,8 +607,9 @@ def compute_stats(timings: dict, baseline: dict | None = None) -> dict:
         "no_baseline": no_baseline,
         "skipped": skipped,
         "bl_skipped": bl_skipped,
-        "total_wait": total_wait,
-        "bl_total_wait": bl_total_wait,
+        # Runner-queue time summed over every job, parallel lanes included.
+        "total_queue": _sum_or_none(jobs, "queue_s"),
+        "bl_total_queue": _sum_or_none(bl_jobs, "queue_s"),
         "total_jobs": len(jobs_all),
     }
 
@@ -571,7 +658,7 @@ h2 { font-size: 18px; margin: 32px 0 12px; }
 }
 .gantt-bar:hover { color: #fff; z-index: 10; }
 .gantt-bar.current { background: #1f6feb; top: 5px; z-index: 2; }
-.gantt-bar.wait {
+.gantt-bar.queue {
   background: repeating-linear-gradient(
     45deg, #30363d, #30363d 3px, transparent 3px, transparent 6px
   );
@@ -616,16 +703,18 @@ details td, details th { font-size: 12px; }
 def _gantt_bars(timings: dict, baseline: dict | None) -> str:
     """Render the gantt chart HTML.
 
-    Both current and baseline timelines are normalized to start at t=0
-    (relative to each run's earliest job start). The axis scale spans
-    0..max_end across both runs so bars are directly comparable.
+    The current timeline starts at t=0, the earliest job creation (queue
+    bars start there). Each baseline bar is drawn from its current job's
+    start, so durations compare directly; the axis spans both.
     """
     jobs = [j for j in timings.get("jobs", [])
             if j.get("started_at") and j.get("completed_at") and not is_skipped(j)]
     bl_map = {j["name"]: j for j in (baseline or {}).get("jobs", [])}
 
-    # Current run: relative offsets from earliest start
-    cur_starts = [s for s in (parse_ts(j.get("started_at")) for j in jobs) if s is not None]
+    # Current run: relative offsets from the earliest job creation (queue
+    # bars start there), falling back to starts for timings without it
+    cur_starts = [s for s in (parse_ts(j.get("created_at") or j.get("started_at")) for j in jobs)
+                  if s is not None]
     cur_ends = [e for e in (parse_ts(j.get("completed_at")) for j in jobs) if e is not None]
     if not cur_starts or not cur_ends:
         return '<p style="color:#8b949e">No timing data available.</p>'
@@ -665,7 +754,7 @@ def _gantt_bars(timings: dict, baseline: dict | None) -> str:
             if bl_s is not None and bl_e is not None:
                 # Align baseline bar to the current job's start so the
                 # two durations are directly comparable — the baseline's
-                # own wait/position is irrelevant for a duration diff.
+                # own queue/position is irrelevant for a duration diff.
                 bl_left = left
                 bl_width = max((bl_e - bl_s).total_seconds() / total_s * 100, 0.5)
                 bl_dur = bl.get("duration_s") or 0
@@ -684,17 +773,17 @@ def _gantt_bars(timings: dict, baseline: dict | None) -> str:
             d_text, _d_cls = fmt_delta(dur, bl.get("duration_s"))
             delta_info = f' — {d_text}'
 
-        # Wait bar: shows idle time before the job started running
-        wait_bar = ""
-        wait_s = j.get("wait_s")
-        if wait_s and wait_s >= 1.0:
-            wait_left = (s - cur_t0).total_seconds() - wait_s
-            wait_left_pct = max(wait_left / total_s * 100, 0)
-            wait_width_pct = max(wait_s / total_s * 100, 0.3)
-            wait_bar = (
-                f'<div class="gantt-bar wait" '
-                f'style="left:{wait_left_pct:.2f}%;width:{wait_width_pct:.2f}%" '
-                f'title="{escape(j["name"])} — waited: {fmt_dur(wait_s)}"></div>'
+        # Queue bar: time the job waited for a runner (created → started)
+        queue_bar = ""
+        queue_s = j.get("queue_s")
+        if queue_s and queue_s >= 1.0:
+            queue_left = (s - cur_t0).total_seconds() - queue_s
+            queue_left_pct = max(queue_left / total_s * 100, 0)
+            queue_width_pct = max(queue_s / total_s * 100, 0.3)
+            queue_bar = (
+                f'<div class="gantt-bar queue" '
+                f'style="left:{queue_left_pct:.2f}%;width:{queue_width_pct:.2f}%" '
+                f'title="{escape(j["name"])} — queued: {fmt_dur(queue_s)}"></div>'
             )
 
         rows.append(
@@ -702,7 +791,7 @@ def _gantt_bars(timings: dict, baseline: dict | None) -> str:
             f'<div class="gantt-label" title="{escape(j["name"])}">{name_display}</div>'
             f'<div class="gantt-track">'
             f'{bl_bar}'
-            f'{wait_bar}'
+            f'{queue_bar}'
             f'<div class="gantt-bar current" '
             f'style="left:{left:.2f}%;width:{width:.2f}%" '
             f'title="{escape(j["name"])}: {fmt_dur(dur)}{delta_info}"></div>'
@@ -719,8 +808,8 @@ def _gantt_bars(timings: dict, baseline: dict | None) -> str:
 
     legend = (
         '<div class="legend">'
-        '<span><span class="legend-swatch" style="background:#1f6feb"></span>Current</span>'
-        '<span><span class="legend-swatch" style="background:repeating-linear-gradient(45deg,#30363d,#30363d 3px,transparent 3px,transparent 6px);opacity:0.6"></span>Wait</span>'
+        '<span><span class="legend-swatch" style="background:#1f6feb"></span>Running</span>'
+        '<span><span class="legend-swatch" style="background:repeating-linear-gradient(45deg,#30363d,#30363d 3px,transparent 3px,transparent 6px);opacity:0.6"></span>Queued (waiting for a runner)</span>'
     )
     if baseline:
         legend += '<span><span class="legend-swatch" style="border:1px dashed #8b949e"></span>Baseline (main)</span>'
@@ -729,24 +818,24 @@ def _gantt_bars(timings: dict, baseline: dict | None) -> str:
     return f'<div class="gantt-wrap"><div class="gantt">{"".join(rows)}{axis}</div></div>{legend}'
 
 
+def _duration_card(label: str, value: float | None, baseline: float | None) -> str:
+    delta = ""
+    if value is not None and baseline is not None:
+        d, cls = fmt_delta(value, baseline)
+        delta = f'<span class="stat-delta {cls}">{d}</span>'
+    return (f'<div class="stat-card"><span class="stat-label">{escape(label)}</span>'
+            f'<div class="stat-value">{fmt_dur(value)}</div>{delta}</div>')
+
+
 def _stats_cards(stats: dict) -> str:
-    wall_text = fmt_dur(stats["wall"])
-    wall_delta = ""
-    if stats["bl_wall"] is not None:
-        d, cls = fmt_delta(stats["wall"], stats["bl_wall"])
-        wall_delta = f'<span class="stat-delta {cls}">{d}</span>'
-
-    compute_text = fmt_dur(stats["compute"])
-    compute_delta = ""
-    if stats["bl_compute"] is not None:
-        d, cls = fmt_delta(stats["compute"], stats["bl_compute"])
-        compute_delta = f'<span class="stat-delta {cls}">{d}</span>'
-
     cards = [
-        f'<div class="stat-card"><span class="stat-label">Wall Time</span>'
-        f'<div class="stat-value">{wall_text}</div>{wall_delta}</div>',
-        f'<div class="stat-card"><span class="stat-label">Total Compute</span>'
-        f'<div class="stat-value">{compute_text}</div>{compute_delta}</div>',
+        _duration_card("Wall Time", stats["wall"], stats["bl_wall"]),
+        _duration_card("Wall: Execution", stats["wall_execution"], stats["bl_wall_execution"]),
+        _duration_card("Wall: Queue", stats["wall_queue"], stats["bl_wall_queue"]),
+        _duration_card("Wall: Between Jobs", stats["wall_between"], stats["bl_wall_between"]),
+        _duration_card("Wall Without Queue (est.)", stats["wall_without_queue"], stats["bl_wall_without_queue"]),
+        _duration_card("Total Compute", stats["compute"], stats["bl_compute"]),
+        _duration_card("Total Queue", stats["total_queue"], stats["bl_total_queue"]),
         f'<div class="stat-card"><span class="stat-label">Jobs Faster</span>'
         f'<div class="stat-value faster">{stats["faster"]}</div></div>',
         f'<div class="stat-card"><span class="stat-label">Jobs Slower</span>'
@@ -777,41 +866,40 @@ def _job_table(timings: dict, baseline: dict | None) -> str:
             rows.append(
                 f'<tr>'
                 f'<td class="job-name">{name}</td>'
-                f'<td class="num neutral">skipped</td>'
-                f'<td class="num neutral">—</td>'
-                f'<td class="num neutral">—</td>'
-                f'<td class="num neutral">—</td>'
-                f'<td class="num neutral">—</td>'
+                + '<td class="num neutral">—</td>' * 3 +
+                '<td class="num neutral">skipped</td>'
+                + '<td class="num neutral">—</td>' * 2 +
                 f'<td class="{concl_cls}" style="text-align:center">{concl_icon}</td>'
                 f'</tr>'
             )
             continue
 
         dur = j.get("duration_s")
-        wait = j.get("wait_s")
+        queue = j.get("queue_s")
         bl = bl_map.get(j["name"])
         bl_dur = bl.get("duration_s") if bl and not is_skipped(bl) else None
-        bl_wait = bl.get("wait_s") if bl and not is_skipped(bl) else None
+        bl_queue = bl.get("queue_s") if bl and not is_skipped(bl) else None
         delta_text, delta_cls = fmt_delta(dur, bl_dur)
-        wait_delta_text, wait_delta_cls = fmt_delta(wait, bl_wait)
+        queue_delta_text, queue_delta_cls = fmt_delta(queue, bl_queue)
 
         rows.append(
             f'<tr>'
             f'<td class="job-name">{name}</td>'
+            f'<td class="num">{fmt_dur(queue)}</td>'
+            f'<td class="num">{fmt_dur(bl_queue)}</td>'
+            f'<td class="num {queue_delta_cls}">{queue_delta_text}</td>'
             f'<td class="num">{fmt_dur(dur)}</td>'
-            f'<td class="num">{fmt_dur(wait)}</td>'
             f'<td class="num">{fmt_dur(bl_dur)}</td>'
             f'<td class="num {delta_cls}">{delta_text}</td>'
-            f'<td class="num {wait_delta_cls}">{wait_delta_text}</td>'
             f'<td class="{concl_cls}" style="text-align:center">{concl_icon}</td>'
             f'</tr>'
         )
 
     return (
         '<table><thead><tr>'
-        '<th>Job</th><th class="num">Run</th><th class="num">Wait</th>'
-        '<th class="num">Baseline</th><th class="num">Δ Run</th>'
-        '<th class="num">Δ Wait</th><th>Status</th>'
+        '<th>Job</th><th class="num">Queue</th><th class="num">Baseline Queue</th>'
+        '<th class="num">Δ Queue</th><th class="num">Execution</th>'
+        '<th class="num">Baseline Execution</th><th class="num">Δ Execution</th><th>Status</th>'
         '</tr></thead><tbody>' + "".join(rows) + '</tbody></table>'
     )
 
@@ -828,13 +916,13 @@ def _step_details(timings: dict, baseline: dict | None) -> str:
         bl_steps = {s["name"]: s for s in bl.get("steps", [])}
 
         dur = j.get("duration_s") or 0
-        wait = j.get("wait_s")
+        queue = j.get("queue_s")
         bl_dur = bl.get("duration_s") if bl and not is_skipped(bl) else None
         delta_text, delta_cls = fmt_delta(dur, bl_dur)
 
         summary_text = f'{escape(j["name"])} — {fmt_dur(dur)}'
-        if wait is not None and wait >= 1.0:
-            summary_text += f' <span class="neutral">(wait {fmt_dur(wait)})</span>'
+        if queue is not None and queue >= 1.0:
+            summary_text += f' <span class="neutral">(queued {fmt_dur(queue)})</span>'
         if bl_dur is not None:
             summary_text += f' <span class="{delta_cls}">({delta_text})</span>'
 
@@ -977,23 +1065,19 @@ def generate_summary(timings: dict, baseline: dict | None = None) -> str:
     lines.append("| Metric | Current | Baseline | Delta |")
     lines.append("|--------|---------|----------|-------|")
 
-    wall_d = ""
-    if stats["bl_wall"] is not None:
-        d, _ = fmt_delta(stats["wall"], stats["bl_wall"])
-        wall_d = d
-    lines.append(f"| Wall time | {fmt_dur(stats['wall'])} | {fmt_dur(stats['bl_wall'])} | {wall_d} |")
-
-    compute_d = ""
-    if stats["bl_compute"] is not None:
-        d, _ = fmt_delta(stats["compute"], stats["bl_compute"])
-        compute_d = d
-    lines.append(f"| Total compute | {fmt_dur(stats['compute'])} | {fmt_dur(stats['bl_compute'])} | {compute_d} |")
-
-    wait_d = ""
-    if stats["bl_total_wait"] is not None:
-        d, _ = fmt_delta(stats["total_wait"], stats["bl_total_wait"])
-        wait_d = d
-    lines.append(f"| Total wait | {fmt_dur(stats['total_wait'])} | {fmt_dur(stats['bl_total_wait'])} | {wait_d} |")
+    rows = [
+        ("Wall time", "wall", "bl_wall"),
+        ("↳ execution (critical path)", "wall_execution", "bl_wall_execution"),
+        ("↳ queue (critical path)", "wall_queue", "bl_wall_queue"),
+        ("↳ between jobs", "wall_between", "bl_wall_between"),
+        ("Wall time without queue (estimate)", "wall_without_queue", "bl_wall_without_queue"),
+        ("Total compute", "compute", "bl_compute"),
+        ("Total queue (all jobs)", "total_queue", "bl_total_queue"),
+    ]
+    for label, key, bl_key in rows:
+        cur, bl = stats[key], stats[bl_key]
+        delta = fmt_delta(cur, bl)[0] if cur is not None and bl is not None else ""
+        lines.append(f"| {label} | {fmt_dur(cur)} | {fmt_dur(bl)} | {delta} |")
 
     lines.append(f"| Jobs faster | {stats['faster']} | — | — |")
     lines.append(f"| Jobs slower | {stats['slower']} | — | — |")
@@ -1013,6 +1097,39 @@ def generate_summary(timings: dict, baseline: dict | None = None) -> str:
 _TIMINGS_WARN_PCT = 0.25
 
 
+def _wall_split_text(stats: dict) -> str:
+    """``execution X, queue Y`` for the current run's wall time, empty without the split."""
+    if stats["wall_execution"] is None:
+        return ""
+    return f"execution {fmt_dur(stats['wall_execution'])}, queue {fmt_dur(stats['wall_queue'])}"
+
+
+def _wall_verdict(stats: dict) -> tuple[str, str]:
+    """(severity, sentence) comparing this run's wall time with the baseline's.
+
+    Wall time warns past ``_TIMINGS_WARN_PCT``, as before queue was split
+    out, unless the estimated wall time without queue grew less: then the
+    slowdown is runner queue, which mostly measures runner capacity, not the
+    PR. The estimate is never the only reason to warn, so it can only
+    silence a wall-time warning, never add one. A PR that itself adds queue
+    (more matrix jobs, a scarcer runner label) shows in the queue figures.
+    """
+    wall, bl_wall = stats["wall"], stats["bl_wall"] or 0
+    split = _wall_split_text(stats)
+    if bl_wall <= 0:
+        return "debug", f"Wall time {fmt_dur(wall)}" + (f": {split}." if split else ".")
+    grew = (wall - bl_wall) / bl_wall
+    text = f"Wall time {fmt_dur(wall)} vs {fmt_dur(bl_wall)} ({grew * 100:+.1f}%)"
+    no_queue, bl_no_queue = stats["wall_without_queue"], stats["bl_wall_without_queue"]
+    if no_queue is None or not bl_no_queue:
+        return ("warning" if grew > _TIMINGS_WARN_PCT else "debug"), text + (f": {split}." if split else ".")
+    estimate_grew = (no_queue - bl_no_queue) / bl_no_queue
+    text += (f": execution {fmt_dur(stats['wall_execution'])} vs {fmt_dur(stats['bl_wall_execution'])},"
+             f" queue {fmt_dur(stats['wall_queue'])} vs {fmt_dur(stats['bl_wall_queue'])}."
+             f" Without queue ≈{fmt_dur(no_queue)} vs ≈{fmt_dur(bl_no_queue)} ({estimate_grew * 100:+.1f}%, estimated).")
+    return ("warning" if min(grew, estimate_grew) > _TIMINGS_WARN_PCT else "debug"), text
+
+
 def generate_review_status(
     timings: dict, baseline: dict | None, report_url: str | None = None
 ) -> list[dict]:
@@ -1028,21 +1145,10 @@ def generate_review_status(
 
     if baseline is None:
         severity = "debug"
-        summary = f"Wall time {fmt_dur(stats['wall'])} (no baseline yet)."
+        split = _wall_split_text(stats)
+        summary = f"Wall time {fmt_dur(stats['wall'])} ({split + '; ' if split else ''}no baseline yet)."
     else:
-        wall = stats["wall"]
-        bl_wall = stats["bl_wall"] or 0
-        if bl_wall > 0:
-            pct = (wall - bl_wall) / bl_wall * 100
-            wall_str = f"Wall time {fmt_dur(wall)} vs {fmt_dur(bl_wall)} ({pct:+.1f}%)."
-            if pct > _TIMINGS_WARN_PCT * 100:
-                severity = "warning"
-            else:
-                severity = "debug"
-        else:
-            wall_str = f"Wall time {fmt_dur(wall)}."
-            severity = "debug"
-
+        severity, wall_str = _wall_verdict(stats)
         if stats["slower"]:
             wall_str += f" {stats['slower']} job(s) slower,"
         if stats["faster"]:

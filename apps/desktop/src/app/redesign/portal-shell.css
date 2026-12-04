@@ -404,7 +404,12 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   color: var(--portal-nav-ink-active);
 }
 
-:root[data-shell='portal'] .portal-nav-row:is([aria-current='page'], [aria-expanded='true'][data-slot='global-nav-settings']) {
+:root[data-shell='portal']
+  .portal-nav-row:is(
+    [aria-current='page'],
+    [aria-expanded='true'][data-slot='global-nav-settings'],
+    [aria-expanded='true'][data-nav-spot='notifications']
+  ) {
   background-color: var(--portal-nav-fill-selected);
   color: var(--portal-nav-ink-active);
   font-weight: var(--portal-weight-semibold);
@@ -709,8 +714,11 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   scrollbar-width: none;
 }
 
-/* Quiet horizontal hairline separating built-in destinations from plugin pages. */
+/* Quiet horizontal hairline separating built-in destinations from plugin pages. The rail stretches
+   its children, so the collapsed 24px line centres itself on the icon axis instead of starting at
+   the rail's padding edge (HADESK-377). */
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-divider {
+  align-self: center;
   inline-size: 1.5rem;
   block-size: 1px;
   flex-shrink: 0;
@@ -791,6 +799,26 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     gap: var(--portal-space-tight);
     overflow: visible;
   }
+}
+
+:root[data-shell='portal'][data-viewport-short] .portal-rail {
+  justify-content: flex-start;
+  gap: var(--portal-space-tight);
+  padding-block: var(--portal-space-compact);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+:root[data-shell='portal'][data-viewport-short] [data-slot='global-nav'].portal-rail {
+  gap: var(--portal-space-tight);
+  padding-block: var(--portal-rail-top) var(--portal-space-compact);
+}
+
+:root[data-shell='portal'][data-viewport-short] .portal-rail-group,
+:root[data-shell='portal'][data-viewport-short] [data-slot='global-nav'] .portal-rail-plugins {
+  flex: none;
+  gap: var(--portal-space-tight);
+  overflow: visible;
 }
 
 /* ── Panel reveal (Simple mode, 1061:7816) ─────────────────────────────────────────────────────
@@ -1632,6 +1660,16 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
     env(safe-area-inset-left, 0px);
   contain: layout;
+}
+
+/* Under resizes-content browsers with an open software keyboard, #root stays without
+   [data-browser-viewport]; it ends at the keyboard, with no home-indicator gap above it. The root's
+   100% height (styles.css) would otherwise win over its bottom inset and run it past the keyboard by
+   the top inset, so only this state sizes it from its insets. */
+html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-area][data-virtual-keyboard='open']
+  #root:not([data-browser-viewport]) {
+  height: auto;
+  inset-block-end: 0;
 }
 
 /* ── Bot Screen viewer & live thumbnail (HADESK-196) ───────────────────────────────────────────

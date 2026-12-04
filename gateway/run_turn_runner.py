@@ -1054,7 +1054,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 "history contains pending tool outputs from an interrupted turn. "
                 "IGNORE those pending results. Address the user's NEW message "
                 "below FIRST. Do NOT re-execute old tool calls from the history.]\n\n"
-                + ctx.message
+                + (ctx.message or "")
             )
         self._prepend_pending_note("_pending_skills_reload_notes")
         if api_text is not None:
@@ -1256,7 +1256,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         "compression finished",
                         ctx.session_key or "?", ctx.session_id, entry_session_id,
                     )
-                else:
+                elif agent_session_id is not None:
                     entry.session_id = agent_session_id
                     runner.session_store._save()
                     runner.session_store._record_gateway_session_peer(agent_session_id, ctx.session_key, ctx.source)

@@ -225,6 +225,62 @@ const PxMessagePlus: ComponentType<SVGProps<SVGSVGElement>> = props =>
     })
   )
 
+/** A solid bookmark: the set ships only the outline `bookmark`, so a saved item draws its own
+ *  filled twin. The path repeats the outline's exact silhouette on the same 24×24 2px grid
+ *  (Tabler `BookmarkFilled`), including the stepped top and the bottom notch. */
+const PxBookmarkFilled: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M6 2h12v2H6zM4 4h16v14H4zM4 18h6v2H4zM14 18h6v2H14zM4 20h4v2H4zM16 20h4v2H16z'
+    })
+  )
+
+/** A solid lightning bolt: the set ships only the outline `zap`, so the active glyph draws its own
+ *  filled twin. The steps trace the outline's exact silhouette on the set's 24×24 2px grid
+ *  (Tabler `ZapFilled`). */
+const PxZapFilled: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M12 1h2v2h-2zM10 3h4v2h-4zM8 5h6v2h-6zM6 7h8v2h-8zM4 9h18v2H4zM2 11h20v2H2zM2 13h18v2H2zM10 15h8v2h-8zM10 17h6v2h-6zM10 19h4v2h-4zM10 21h2v2h-2z'
+    })
+  )
+
+/** A solid star: the set ships only the outline `star`, so an active favorite draws its own filled
+ *  twin on the same 24×24 2px grid (Tabler/codicon `star-full`, e.g. the model picker's favorite). */
+const PxStarFilled: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M10 0h4v2h-4Zm-2 2h8v2h-8Zm-2 2h12v2H6Zm-2 2h16v2H4ZM0 8h24v4H0Zm2 4h20v2H2Zm2 2h16v4H4Zm0 4h6v2H4Zm10 0h6v2h-6Zm-12 2h4v2H2Zm16 0h4v2h-4ZM0 22h4v2H0Zm20 0h4v2h-4Z'
+    })
+  )
+
 export const PIXEL_ICONS = {
   'a-arrow-up': PxAArrowUp,
   algorithm: PxAlgorithm,
@@ -251,6 +307,7 @@ export const PIXEL_ICONS = {
   blocks: PxBlocks,
   'book-open': PxBookOpen,
   bookmark: PxBookmark,
+  'bookmark-filled': PxBookmarkFilled,
   box: PxBox,
   braces: PxBraces,
   bug: PxBug,
@@ -393,6 +450,7 @@ export const PIXEL_ICONS = {
   'square-alert': PxSquareAlert,
   'square-cursor': PxSquareCursor,
   star: PxStar,
+  'star-filled': PxStarFilled,
   stop: PxStop,
   'stop-solid': PxStopSolid,
   sun: PxSun,
@@ -414,6 +472,7 @@ export const PIXEL_ICONS = {
   'warning-diamond': PxWarningDiamond,
   'window-frame': PxWindowFrame,
   zap: PxZap,
+  'zap-filled': PxZapFilled,
   'zoom-in': PxZoomIn,
   'zoom-out': PxZoomOut
 }

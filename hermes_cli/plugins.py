@@ -48,7 +48,8 @@ from hermes_cli.plugins_discovery import (
     resolve_manifest_winners, scan_directory,
 )
 from hermes_cli.plugins_loader import (
-    PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
+    PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT,
+    _clear_plugin_submodules, _evict_modules,
     _plugin_home_scope, _serialized_replacement, in_plugin_load_worker,
 )
 from hermes_cli.plugins_dispatch import (
@@ -61,6 +62,7 @@ from hermes_cli.plugins_dispatch import (
     is_valid_system_prompt_section_id, resolve_plugin_command_result,
 )
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
+from hermes_cli.plugins_footer import get_plugin_footer_items
 from hermes_cli.plugins_ledger import PluginLedgerMixin, PluginRegistration
 from hermes_cli.plugins_registrars import _SCOPED_PROVIDER_REGISTRARS, make_scoped_provider_registrar
 from hermes_cli.plugins_state import (
@@ -319,6 +321,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._plugin_platform_names: set[str] = set()
         self._cli_commands: dict[str, dict] = {}
         self._plugin_commands: dict[str, dict] = {}
+        self._footer_items: dict[str, dict] = {}  # "<plugin_id>:<name>" -> classic CLI footer item
         self._system_prompt_sections: dict[str, PluginSystemPromptSection] = {}
         self._plugin_skills: dict[str, dict[str, Any]] = {}
         self._plugin_rpc_methods: dict[str, Callable] = {}  # "plugin.<plugin_id>.<name>" -> handler
@@ -834,22 +837,6 @@ def _plugin_home_key() -> str:
     reused for another profile reaches that profile's plugins only after a restart. A relative home is
     made absolute first, so a later lookup from another working directory finds the directory it names there."""
     return hermes_home_key(get_hermes_home().absolute())
-
-
-def _clear_plugin_submodules(manager: Optional[PluginManager]) -> None:
-    """Purge ``sys.modules`` entries for this manager's directory plugins (package AND submodules —
-    otherwise a same-slug plugin in another profile reuses the previous profile's submodule state).
-    """
-    if manager is None:
-        return
-    for loaded in getattr(manager, "_plugins", {}).values():  # tolerates test-double managers
-        module_name = getattr(getattr(loaded, "module", None), "__name__", None)
-        if not module_name or not module_name.startswith(f"{_NS_PARENT}."):
-            continue
-        _evict_modules(module_name)
-        with _MODULE_NAMESPACE_LOCK:
-            if _BARE_MODULE_SCOPE.get(module_name) == manager.scope_key:
-                _BARE_MODULE_SCOPE.pop(module_name, None)
 
 
 def _known_plugin_managers() -> list[PluginManager]:

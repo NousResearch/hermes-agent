@@ -188,7 +188,10 @@ describe('a machine row status', () => {
       primary: 'local',
       version: 1
     } as never)
-    $fleetRoster.set({ agents: [], sources: [{ connectionId: 'lab', kind: 'remote', label: 'Lab box', reachable: false }] })
+    $fleetRoster.set({
+      agents: [],
+      sources: [{ connectionId: 'lab', kind: 'remote', label: 'Lab box', reachable: false }]
+    })
     mount({ connectionId: 'lab', label: 'Lab box', selected: false })
     fireEvent.click(statusButton('Lab box', copy.offline))
     expect(screen.getByRole('button', { name: copy.checkAgain })).toBeTruthy()

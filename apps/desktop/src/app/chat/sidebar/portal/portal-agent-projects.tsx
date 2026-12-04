@@ -201,7 +201,10 @@ function PortalProjectMenu({
           {p.menuRename}
         </DropdownMenuItem>
         {project.backend ? (
-          <DropdownMenuItem disabled={activeProjectId === project.id} onSelect={() => void setActiveProject(project.id)}>
+          <DropdownMenuItem
+            disabled={activeProjectId === project.id}
+            onSelect={() => void setActiveProject(project.id)}
+          >
             <Codicon aria-hidden name="target" size="0.875rem" />
             {p.menuSetActive}
           </DropdownMenuItem>
@@ -738,12 +741,7 @@ export function PortalAgentProjects({
             >
               {isImporting ? copy.importSyncing : copy.importSync}
             </Button>
-            <Button
-              disabled={isImporting}
-              onClick={() => dismissPortalProjectImport(owner)}
-              size="xs"
-              variant="ghost"
-            >
+            <Button disabled={isImporting} onClick={() => dismissPortalProjectImport(owner)} size="xs" variant="ghost">
               {copy.importDismiss}
             </Button>
           </div>

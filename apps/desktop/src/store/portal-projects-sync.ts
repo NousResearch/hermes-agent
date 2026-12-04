@@ -126,9 +126,7 @@ export function sessionRowMatchesPortalOwner(
   const ownerConn = owner.connectionId ?? null
 
   return (
-    rowConn === ownerConn ||
-    (ownerConn === 'local' && rowConn === null) ||
-    (ownerConn === null && rowConn === 'local')
+    rowConn === ownerConn || (ownerConn === 'local' && rowConn === null) || (ownerConn === null && rowConn === 'local')
   )
 }
 
@@ -467,13 +465,15 @@ async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: string,
   )
 
   $sessions.set(
-    $sessions.get().map(row =>
-      sessionMatchesStoredId(row, sessionId) &&
-      (row.connection_id ?? null) === (owner.connectionId ?? null) &&
-      (row.profile || 'default').toLowerCase() === (owner.profile || 'default').toLowerCase()
-        ? { ...row, cwd }
-        : row
-    )
+    $sessions
+      .get()
+      .map(row =>
+        sessionMatchesStoredId(row, sessionId) &&
+        (row.connection_id ?? null) === (owner.connectionId ?? null) &&
+        (row.profile || 'default').toLowerCase() === (owner.profile || 'default').toLowerCase()
+          ? { ...row, cwd }
+          : row
+      )
   )
   refreshActiveProjectStores(owner)
 }

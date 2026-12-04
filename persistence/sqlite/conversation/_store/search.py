@@ -5,6 +5,7 @@ import logging
 import re
 import sqlite3
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Collection, Mapping, Optional, TypedDict
 from persistence.sqlite._state.common import fts_rebuild_admission
@@ -683,8 +684,11 @@ def search_messages(
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
     started = time.time()
     rows = None
+    # Admission rations pooled readers; a handle that never borrows one (read-only, non-WAL) reads on its own
+    # connection and must not wait behind other holders' searches on the same file.
+    pooled = holder._wal_active and not holder.read_only
     try:
-        with holder._read_budget.search_permits:
+        with holder._read_budget.search_permits if pooled else nullcontext():
             rows = _search_messages_impl(holder,
                 query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
                 limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,

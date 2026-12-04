@@ -140,9 +140,7 @@ def test_stale_review_reports_refresh_and_keep_local_preserves_latest_edits(
     assert do_resolve("example", refresh=True, accept="local") is True
     assert local.read_bytes() == latest
     assert not pending.exists()
-    archived = list(pending.parent.glob("superseded-*"))
-    assert len(archived) == 1
-    assert (archived[0] / "merged" / "SKILL.md").read_bytes() == draft
+    assert list(pending.parent.iterdir()) == [pending.parent / "base.json"]
     for _ in range(2):
         ss.sync_skills(quiet=True)
         assert ss._read_manifest()["example"] == ss.dir_hash(source)

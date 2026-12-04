@@ -22,7 +22,7 @@ parent's update output stream.
 A skill update that stopped on a conflict stays pending when its review prompt cannot be
 answered: the review prompt takes the same non-interactive path and leaves the update
 unaccepted. If local content or its baseline changed during review, run
-`hermes skills resolve NAME --refresh` to archive the old review (including edited
+`hermes skills resolve NAME --refresh` to discard the stale review (including edited
 drafts) and reconcile current content before reviewing again.
 
 ## New-code owner

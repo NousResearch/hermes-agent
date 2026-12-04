@@ -31,7 +31,7 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     skills_resolve.add_argument("--accept", choices=["merged", "local", "upstream"],
         help="Explicitly accept a reviewed tree; without this, show review paths or prompt")
     _flag(skills_resolve, "--refresh",
-        help="Archive the old review and recompute against current local/upstream edits")
+        help="Discard the stale review and recompute against current local/upstream edits")
 
     skills_trust = skills_subparsers.add_parser("trust",
         help="Trust a project so its repo-local skills (./.hermes/skills, ./.agents/skills) load")

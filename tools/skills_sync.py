@@ -30,7 +30,9 @@ from tools.skills_sync_optional import (
     _backfill_optional_provenance, _ignore_runtime_cache, _is_runtime_cache, _read_hub_install_paths,
 )
 from utils import atomic_write_text
-from tools.skills_sync_merge import load_base, read_tree, safe_destination, save_base, state_dir, try_merge
+from tools.skills_sync_merge import (
+    load_base, prune_orphan_states, read_tree, safe_destination, save_base, state_dir, try_merge,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -411,6 +413,28 @@ def _seed_category_descriptions(bundled_dir: Path, only_dirs: Optional[set[Path]
             logger.debug("Could not copy %s: %s", desc_md, e)
 
 
+def _reconcile_skill_states(
+    st: _SyncState, bundled_dir: Path, bundled_skills: list[tuple[str, Path]], essential_only: bool,
+) -> list[str]:
+    """Drop manifest entries for skills removed upstream and prune orphan skill-updates/."""
+    if essential_only:
+        return []
+    archive = _skills_dir() / ".archive"
+    archived = {p.name for p in archive.iterdir() if p.is_dir()} if archive.is_dir() else set()
+    removed = sorted(set(st.manifest) - {name for name, _ in bundled_skills})
+    present = archived | ({read_skill_name(md, md.parent.name) for md in _iter_active_skill_mds()} if removed else set())
+    cleaned = [name for name in removed if name not in present]
+    for name in cleaned:
+        del st.manifest[name]
+    live = set(removed) - set(cleaned)
+    for name, src in bundled_skills:
+        dest = _compute_relative_dest(src, bundled_dir)
+        if dest.exists() or name in archived or not safe_destination(_skills_dir(), dest):
+            live.add(name)
+    prune_orphan_states(_hermes_home(), live)
+    return cleaned
+
+
 def sync_skills(quiet: bool = False) -> dict:
     """Sync bundled skills into ~/.hermes/skills/ using the manifest; returns the per-category
     result dict. Opted-out profiles seed ONLY ESSENTIAL_SKILLS (the system prompt always
@@ -457,15 +481,7 @@ def sync_skills(quiet: bool = False) -> dict:
     # on disk (active or archived) keeps its entry: it is the only provenance record, and without it the
     # copy reads as agent-authored ("Learned", editable) (#95415). Skipped when opted out: bundled_skills
     # is only the essential set there, so cleaning would drop tracking for everything else.
-    removed = [] if essential_only else sorted(set(st.manifest) - {name for name, _ in bundled_skills})
-    present = set()
-    if removed:  # curator archive is flat: directory name == skill name
-        archive = _skills_dir() / ".archive"
-        present = {read_skill_name(md, md.parent.name) for md in _iter_active_skill_mds()} | (
-            {p.name for p in archive.iterdir() if p.is_dir()} if archive.is_dir() else set())
-    cleaned = [name for name in removed if name not in present]
-    for name in cleaned:
-        del st.manifest[name]
+    cleaned = _reconcile_skill_states(st, bundled_dir, bundled_skills, essential_only)
     _seed_category_descriptions(
         bundled_dir,
         {_compute_relative_dest(src, bundled_dir).parent for _, src in bundled_skills} if essential_only else None)

@@ -1,6 +1,7 @@
 """Bundled updates reconcile a real temporary profile, never the live home."""
 import json
 from pathlib import Path
+import shutil
 
 import pytest
 
@@ -18,6 +19,7 @@ def test_conflict_is_pending_outside_active_content_and_resolution_is_guarded(pr
     result = ss.sync_skills(quiet=True)
     assert result["user_modified"] == ["example"]
     pending = merge.state_dir(home, "example") / "pending"
+    assert pending.parent.name.startswith("example-")
     assert (pending / "local" / "SKILL.md").read_bytes() == ours
     assert (pending / "upstream" / "SKILL.md").read_bytes() == upstream
     assert (local / "SKILL.md").read_bytes() == ours
@@ -34,8 +36,7 @@ def test_conflict_is_pending_outside_active_content_and_resolution_is_guarded(pr
     merge.resolve_skill("example", "merged")
     assert (local / "SKILL.md").read_bytes() == accepted
     assert not pending.exists()
-    assert any((p / "local" / "SKILL.md").read_bytes() == ours
-               for p in pending.parent.glob("accepted-*"))
+    assert list(pending.parent.iterdir()) == [pending.parent / "base.json"]
     assert merge.resolve_skill("example", "merged") is False
     assert ss.sync_skills(quiet=True)["updated"] == ["example"]
     assert (local / "SKILL.md").read_bytes() == accepted + b"later\n"
@@ -134,7 +135,7 @@ def test_local_chmod_counts_as_an_edit_on_upstream_update(profile):
     assert (local / helper.name).stat().st_mode & 0o111 == 0o100
 
 
-def test_restore_archives_pending_review_and_allows_next_update(profile):
+def test_restore_clears_pending_review_and_allows_next_update(profile):
     from tools.skills_sync_bundled_ops import reset_bundled_skill
 
     home, source, local = profile
@@ -147,8 +148,7 @@ def test_restore_archives_pending_review_and_allows_next_update(profile):
 
     assert reset_bundled_skill("example", restore=True)["ok"]
     assert not pending.exists()
-    (archived,) = pending.parent.glob("superseded-*")
-    assert (archived / "local" / "SKILL.md").read_bytes() == ours
+    assert list(pending.parent.iterdir()) == [pending.parent / "base.json"]
     next_bundle = BASE.replace(b"first", b"latest")
     (source / "SKILL.md").write_bytes(next_bundle)
     assert ss.sync_skills(quiet=True)["updated"] == ["example"]
@@ -181,8 +181,8 @@ def test_invalid_baseline_only_blocks_its_own_skill(profile, caplog, bad_base):
     pending = base.parent / "pending" / "pending.json"
     assert json.loads(pending.read_text())["conflicts"] == ["unknown-base"]
     assert merge.resolve_skill("example", "local")
-    (archived,) = base.parent.glob("invalid-base-*.json")
-    assert archived.read_text(encoding="utf-8") == bad_base
+    assert list(base.parent.iterdir()) == [base]
+    assert merge.load_base(home, "example", ss.dir_hash(source)) is not None
 
 
 def test_file_additions_deletions_and_one_sided_binary_updates(profile):
@@ -268,7 +268,7 @@ def test_profiles_have_separate_snapshot_bases(profile, tmp_path, monkeypatch):
     assert ss.sync_skills(quiet=True)["updated"] == ["example"]
 
 
-def test_explicit_refresh_keeps_old_evidence_and_reconciles_new_local_edits(profile):
+def test_explicit_refresh_discards_stale_review_and_reconciles_new_local_edits(profile):
     home, source, local = profile
     (local / "SKILL.md").write_bytes(BASE.replace(b"first", b"mine"))
     (source / "SKILL.md").write_bytes(BASE.replace(b"first", b"theirs"))
@@ -278,9 +278,10 @@ def test_explicit_refresh_keeps_old_evidence_and_reconciles_new_local_edits(prof
     merge.refresh_pending("example")
     pending = merge.state_dir(home, "example") / "pending"
     assert (pending / "local" / "SKILL.md").read_bytes() == newer
-    assert list(pending.parent.glob("superseded-*"))
+    assert {p.name for p in pending.parent.iterdir()} == {"base.json", "pending"}
     assert merge.resolve_skill("example", "local")
     assert (local / "SKILL.md").read_bytes() == newer
+    assert list(pending.parent.iterdir()) == [pending.parent / "base.json"]
 
 
 @pytest.mark.platforms("windows")
@@ -365,12 +366,12 @@ def test_failed_manifest_write_explains_refresh_recovery_and_preserves_evidence(
     assert (local / "SKILL.md").read_bytes() == theirs
     assert ss._read_manifest()["example"] == origin
     merge.refresh_pending("example")
-    assert any((p / "local" / "SKILL.md").read_bytes() == ours
-               for p in pending.parent.glob("superseded-*"))
+    assert {p.name for p in pending.parent.iterdir()} == {"base.json", "pending"}
     assert merge.resolve_skill("example", "upstream")
     assert (local / "SKILL.md").read_bytes() == theirs
     assert ss._read_manifest()["example"] == ss.dir_hash(source)
     assert not pending.exists()
+    assert list(pending.parent.iterdir()) == [pending.parent / "base.json"]
 
 
 def test_exact_legacy_upstream_can_recover_base_for_next_merge(profile):
@@ -381,3 +382,32 @@ def test_exact_legacy_upstream_can_recover_base_for_next_merge(profile):
     (source / "SKILL.md").write_bytes(BASE.replace(b"fifth", b"new fifth"))
     assert ss.sync_skills(quiet=True)["updated"] == ["example"]
     assert (local / "SKILL.md").read_bytes() == BASE.replace(b"first", b"mine").replace(b"fifth", b"new fifth")
+
+
+def test_deleted_or_removed_skills_prune_state_and_slugs_are_safe(profile):
+    from tools.skills_sync_bundled_ops import remove_pristine_bundled_skills
+
+    home, source, local = profile
+    assert merge.state_dir(home, "Google Workspace").name.startswith("google-workspace-")
+    assert merge.state_dir(home, "CON").name.startswith("con-")
+    assert merge.state_dir(home, "Foo").name.lower() != merge.state_dir(home, "foo").name.lower()
+    assert (home / "skill-updates").resolve() in merge.state_dir(home, "../../etc/passwd").resolve().parents
+
+    (local / "SKILL.md").write_bytes(BASE.replace(b"first", b"mine"))
+    (source / "SKILL.md").write_bytes(BASE.replace(b"first", b"theirs"))
+    ss.sync_skills(quiet=True)
+    assert (merge.state_dir(home, "example") / "pending").exists()
+
+    shutil.rmtree(local)
+    ss.sync_skills(quiet=True)
+    assert not merge.state_dir(home, "example").exists()
+    assert not (home / "skill-updates").exists()
+
+    other = source.with_name("other")
+    other.mkdir()
+    (other / "SKILL.md").write_bytes(BASE.replace(b"name: example", b"name: other"))
+    ss.sync_skills(quiet=True)
+    assert merge.state_dir(home, "other").exists()
+    assert remove_pristine_bundled_skills()["removed"] == ["other"]
+    assert not merge.state_dir(home, "other").exists()
+    assert not (home / "skill-updates").exists()

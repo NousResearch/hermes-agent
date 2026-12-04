@@ -6,21 +6,25 @@ never the merged user copy, so subsequent upstream changes remain mergeable.
 from __future__ import annotations
 
 import base64
+from contextlib import suppress
 from dataclasses import dataclass
 import hashlib
 import json
 import logging
 import os
 from pathlib import Path
+import re
+import shutil
+import stat
 import subprocess
 import tempfile
-import uuid
 
 from pm.filesystem import is_junction
 from tools.skills_sync_optional import _is_runtime_cache, _ss
 from utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
 @dataclass(frozen=True)
@@ -30,7 +34,10 @@ class SkillFile:
 
 
 def state_dir(home: Path, name: str) -> Path:
-    directory = home / "skill-updates" / hashlib.sha256(name.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+    slug = _SLUG_RE.sub("-", name.lower()).strip("-")[:48].rstrip("-")
+    label = f"{slug}-{digest}" if slug else digest
+    directory = home / "skill-updates" / label
     if home.resolve() not in directory.resolve().parents:
         raise ValueError("Skill update state escapes the profile")
     return directory
@@ -103,8 +110,6 @@ def save_base(home: Path, name: str, source: Path, origin: str) -> None:
     payload = json.dumps({
         "origin": origin, "files": _encode(read_tree(source)),
     }, sort_keys=True) + "\n"
-    if stored is None and path.exists():
-        path.rename(path.with_name("invalid-base-" + uuid.uuid4().hex + ".json"))
     atomic_write_text(path, payload)
 
 
@@ -248,7 +253,7 @@ def resolve_skill(name: str, accept: str) -> bool:
     if read_tree(dest) != local or manifest.get(name, "") != data["origin"]:
         raise ValueError(
             f"Local skill or baseline changed; run `hermes skills resolve {name} --refresh` "
-            "to archive this review and reconcile current edits, then review again"
+            "to discard this review and reconcile current edits, then review again"
         )
     tree = local if accept == "local" else read_tree(pending / accept)
     if "SKILL.md" not in tree:
@@ -269,27 +274,68 @@ def resolve_skill(name: str, accept: str) -> bool:
             "pending evidence is retained. After fixing the write failure, run "
             f"`hermes skills resolve {name} --refresh` to reconcile current content, then review again."
         )
-    pending.rename(pending.with_name("accepted-" + uuid.uuid4().hex))
+    clear_pending(home, name)
     return True
 
 
-def archive_pending(home: Path, name: str) -> None:
-    pending = state_dir(home, name) / "pending"
-    if pending.exists():
-        pending.rename(pending.with_name("superseded-" + uuid.uuid4().hex))
+def _remove_tree(home: Path, target: Path) -> None:
+    updates = (home / "skill-updates").resolve()
+    parent = target.parent.resolve()
+    if parent != updates and updates not in parent.parents:
+        raise ValueError("Skill update state escapes skill-updates")
+    if is_junction(target):
+        os.rmdir(target)
+        return
+    if target.is_symlink() or target.is_file():
+        target.unlink()
+        return
+    if not target.exists():
+        return
+    if updates not in target.resolve().parents:
+        raise ValueError("Skill update state escapes skill-updates")
+
+    def _on_error(func, fpath, _exc):
+        for p in (os.path.dirname(fpath), fpath):
+            with suppress(OSError):
+                os.chmod(p, stat.S_IRWXU)
+        func(fpath)
+
+    shutil.rmtree(target, onerror=_on_error)
+
+
+def clear_pending(home: Path, name: str) -> None:
+    _remove_tree(home, state_dir(home, name) / "pending")
+
+
+def prune_skill_state(home: Path, name: str) -> None:
+    _remove_tree(home, state_dir(home, name))
+    with suppress(OSError):
+        (home / "skill-updates").rmdir()
+
+
+def prune_orphan_states(home: Path, keep_names: set[str]) -> None:
+    updates = home / "skill-updates"
+    if not updates.is_dir() or updates.is_symlink() or is_junction(updates):
+        return
+    keep = {state_dir(home, name).name for name in keep_names}
+    for entry in list(updates.iterdir()):
+        if entry.name not in keep:
+            _remove_tree(home, entry)
+    with suppress(OSError):
+        updates.rmdir()
 
 
 def refresh_pending(name: str) -> None:
-    """Explicitly archive stale review evidence before recomputing from current edits."""
+    """Discard stale review state after verifying the skill can be recomputed."""
     ss = _ss()
-    archive_pending(ss._hermes_home(), name)
     bundled = ss._get_bundled_dir()
     source = dict(ss._discover_bundled_skills(bundled)).get(name)
     if source is None:
-        raise ValueError(f"No bundled source for {name}; archived review is preserved")
+        raise ValueError(f"No bundled source for {name}; pending review is preserved")
     dest = ss._compute_relative_dest(source, bundled)
     if not safe_destination(ss._skills_dir(), dest) or not dest.exists():
-        raise ValueError("Local skill is missing or linked; archived review is preserved")
+        raise ValueError("Local skill is missing or linked; pending review is preserved")
+    clear_pending(ss._hermes_home(), name)
     state = ss._SyncState(ss._read_manifest(), quiet=True)
     ss._update_existing_skill(state, name, source, dest, ss.dir_hash(source))
     ss._write_manifest(state.manifest)

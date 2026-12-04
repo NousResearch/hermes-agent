@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from tools.skills_sync_merge import archive_pending, safe_destination
+from tools.skills_sync_merge import clear_pending, prune_skill_state, safe_destination
 from tools.skills_sync_optional import _ignore_runtime_cache, _skill_file_list, _ss
 
 
@@ -65,9 +65,9 @@ def reset_bundled_skill(name: str, restore: bool = False) -> dict:
                 or ss.dir_hash(dest) != bundled_hash):
             return _fail("not_reset", f"Could not verify stock restore for '{name}'; pending review preserved.")
         try:
-            archive_pending(ss._hermes_home(), name)
+            clear_pending(ss._hermes_home(), name)
         except (OSError, ValueError) as exc:
-            return _fail("not_reset", f"Restored '{name}', but could not archive the pending review: {exc}")
+            return _fail("not_reset", f"Restored '{name}', but could not clear the pending review: {exc}")
         action = "restored"
         message = (f"Restored '{name}' from bundled source." if deleted_user_copy
                    else f"Restored '{name}' (no prior user copy, re-copied from bundled).")
@@ -255,6 +255,7 @@ def remove_pristine_bundled_skills(dry_run: bool = False) -> dict:
         if not dest.exists():
             if not dry_run:  # already gone from disk; forget the stale manifest entry
                 manifest.pop(name, None)
+                prune_skill_state(ss._hermes_home(), name)
             continue
         if not ss._matches_origin_hash(dest, origin_hash):
             skipped.append({"name": name, "reason": "user-modified (kept)"})
@@ -266,6 +267,7 @@ def remove_pristine_bundled_skills(dry_run: bool = False) -> dict:
                 skipped.append({"name": name, "reason": f"delete failed: {e}"})
                 continue
             manifest.pop(name, None)
+            prune_skill_state(ss._hermes_home(), name)
         removed.append(name)
     if not dry_run and removed:
         ss._write_manifest(manifest)

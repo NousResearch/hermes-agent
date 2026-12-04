@@ -1103,13 +1103,13 @@ Acceptance requires the active files and manifest still to match the pending rev
 hermes skills resolve google-workspace --refresh
 ```
 
-Refreshing archives the previous review as `superseded-*`. Acceptance archives the originals and reviewed artifacts as `accepted-*`. Both stay under `skill-updates/`. Repeating an already completed resolution is harmless. A newer upstream revision received while a conflict was pending is handled by the next sync, using the accepted revision as its base.
+Refreshing or accepting removes `pending/`, leaving only the upstream baseline under `skill-updates/<skill>-<hash>/`. Deleting a skill prunes its `skill-updates/` entry on the next sync. Repeating an already completed resolution is harmless. A newer upstream revision received while a conflict was pending is handled by the next sync, using the accepted revision as its base.
 
 ### Older installations
 
 A hash alone cannot reconstruct missing historical files. If the currently bundled package exactly matches a recorded origin hash, Hermes can recover that upstream base safely, even if your local copy is customized. An exact pristine local copy can also update directly. Otherwise an old manifest (including name-only entries) requires explicit reconciliation through `resolve`; Hermes never guesses that customized local content is an upstream base. With an unknown base, compare `local/` and `upstream/` and build `merged/` yourself, or explicitly choose either side.
 
-`hermes skills list-modified` and `hermes skills diff <name>` still inspect customizations. `hermes skills reset <name>` clears tracking without deleting your active files, but is not a substitute for resolving a pending review. `reset <name> --restore --yes` replaces local content with bundled content and archives any pending review after the restore; back up customizations before using it.
+`hermes skills list-modified` and `hermes skills diff <name>` still inspect customizations. `hermes skills reset <name>` clears tracking without deleting your active files, but is not a substitute for resolving a pending review. `reset <name> --restore --yes` replaces local content with bundled content and clears any pending review after the restore; back up customizations before using it.
 
 :::note Profiles
 Each profile owns its manifest, snapshots, and pending reviews. Use `hermes -p coder skills resolve <name>` to review that profile only. Resolution is a terminal CLI command, not a chat slash command.

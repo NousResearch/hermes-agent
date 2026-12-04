@@ -708,9 +708,12 @@ _CONFIG_DRIFT_STEPS = (
 def _warn_ignored_profile_channel_records(f: Finding | None) -> None:
     """Warn (read-only) when a named profile's config.yaml contains ignored ``update.installs``."""
     from hermes_cli.config import require_readable_config_before_write
+    from hermes_cli.config_backend import supports_file_tooling
     from hermes_cli.update_channel import _install_records, channel_config_path, install_id
     from hermes_constants import get_hermes_home
 
+    if not supports_file_tooling():
+        return  # an effective remote document can't say which records the profile itself holds
     active_home = get_hermes_home()
     root_cfg_path = channel_config_path(active_home)
     profile_cfg_path = active_home / "config.yaml"

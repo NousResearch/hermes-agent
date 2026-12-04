@@ -19,7 +19,7 @@ class TestConnectionsToolsetMigration:
 
     @staticmethod
     def _run_ladder(tmp_path, current_ver=44):
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
 
         results = {"env_added": [], "config_added": [], "warnings": []}
         with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):

@@ -1,0 +1,26 @@
+name: video_workflow
+title: Video Workflow
+repo: https://github.com/yanqingwang/video-workflow-plugin
+sha: 5d4a60686877a20362ceb854bb5626d3dbf8588a
+subdir: dist/hermes-video-workflow
+description: >-
+  Travel-video production workflow for photo folders and travel notes: fact-checked inventory,
+  outline confirmation, 1080x1920 editing with captions/BGM/cover, visitor-perspective review with
+  two iteration rounds, platform publishing rules, and a local or Feishu ledger. Includes a portable
+  config UI, a config validator and a ledger helper. Personal paths stay in a per-machine config.
+maintainer: yanqingwang
+tier: community
+category: automation
+docs_url: https://github.com/yanqingwang/video-workflow-plugin#readme
+version: "0.1.0"
+platforms:
+  - linux
+  - macos
+capabilities:
+  provides_tools:
+    - video_workflow_guide
+    - video_workflow_config
+    - video_workflow_ledger
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

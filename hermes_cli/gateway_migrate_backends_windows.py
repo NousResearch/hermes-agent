@@ -260,21 +260,65 @@ def _profile_of(args: list[str]) -> Optional[str]:
 #: parsers: ``hermes_cli/subcommands/dashboard.py``). A command line with one starts no server.
 _EXITS_WITHOUT_SERVING = ("--status", "--stop", "--help", "-h")
 _ACTIONS_WITHOUT_SERVING = ("register", "password")
+#: Their options that take the next word as a value (and the profile flag, which ``hermes`` reads wherever
+#: it sits): that word is never an option or a sub-action.
+_OPTIONS_WITH_VALUE = ("--port", "--host", "--open-profile", "--ssh-session-token-file", "--ssh-owner-nonce",
+                       "--profile", "-p")
+_SHELL_OPERATOR = re.compile(r"([&|;<>]+)")
+
+
+def _shell_commands(words: list[str]) -> list[list[str]]:
+    """*words* (a line of a script, a task's arguments) as the commands a shell runs from it, each with its
+    own arguments only: ``&``, ``&&``, ``|``, ``||`` and ``;`` start the next command (attached too:
+    ``--no-open&rem``), a redirection (``--status>>log``, ``2>nul``) ends a command's arguments, a word
+    that starts with ``#`` ends the line (a PowerShell comment)."""
+    commands, current, redirected = [], [], False
+    for word in words:
+        if word.startswith("#"):
+            break
+        for part in filter(None, _SHELL_OPERATOR.split(word)):
+            if part[0] in "&|;":
+                commands.append(current)
+                current, redirected = [], False
+            elif part[0] in "<>":
+                redirected = True
+            elif not redirected:
+                current.append(part)
+    return [*commands, current]
+
+
+def _abbreviates(option: str, known: tuple) -> bool:
+    """*option* is one of *known* or an abbreviation argparse reads as one (or refuses as ambiguous)."""
+    return option in known or (len(option) > 2 and option.startswith("--") and any(k.startswith(option) for k in known))
+
+
+def _serves(args: list[str]) -> Optional[bool]:
+    """Whether one ``hermes`` command's own *args* start a ``dashboard`` / ``serve`` server: False when an
+    option or sub-action above makes it print or act and exit, None when they name neither subcommand.
+    The value of an option that takes one is skipped."""
+    own, skip = [], False
+    for word in args:
+        option = word.partition("=")[0]
+        if skip and not word.startswith("-"):
+            skip = False
+            continue
+        if _abbreviates(option, _EXITS_WITHOUT_SERVING):
+            return False
+        skip = "=" not in word and _abbreviates(option, _OPTIONS_WITH_VALUE)
+        own.append(word)
+    at = next((i for i, word in enumerate(own) if word in ("dashboard", "serve")), None)
+    if at is None:
+        return None
+    return not any(word in _ACTIONS_WITHOUT_SERVING for word in own[at + 1:])
 
 
 def _exits_without_serving(args: list[str]) -> bool:
-    """*args* (what follows the ``hermes`` entry) make ``dashboard`` / ``serve`` exit without starting a
-    server: one of the options above (or an abbreviation of it, which argparse reads as that option or
-    refuses as ambiguous), or a sub-action after the subcommand."""
-    words = [a.strip("\"'") for a in args]
-    for word in words:
-        option = word.partition("=")[0]
-        if option in _EXITS_WITHOUT_SERVING:
-            return True
-        if len(option) > 2 and option.startswith("--") and any(e.startswith(option) for e in _EXITS_WITHOUT_SERVING):
-            return True
-    at = next((i for i, word in enumerate(words) if word in ("dashboard", "serve")), len(words))
-    return any(word in _ACTIONS_WITHOUT_SERVING for word in words[at + 1:])
+    """*args* (what follows the ``hermes`` entry on a command line) make that ``hermes`` command exit
+    without starting a server, and no later command on the line is a ``hermes dashboard`` / ``serve`` that
+    starts one (``hermes dashboard --stop & hermes dashboard``). Only each command's own arguments are
+    judged: not a comment, a redirection or another program's words."""
+    first, *later = _shell_commands([a.strip("\"'") for a in args])
+    return _serves(first) is False and not any(_runs_hermes(c) and _serves(_hermes_args(c)) for c in later)
 
 
 def _starts_backend(command: list[str], argv: list[str]) -> bool:

@@ -46,6 +46,19 @@ describe('buildGatewaySessionGroups', () => {
     expect(legacy.label).toBe(legacy.profile)
     expect(registry.connections.some(connection => legacy.label.includes(connection.label))).toBe(false)
   })
+
+  it('keeps a page served by another gateway in that gateway group when the scope moved mid-request', () => {
+    // `listSidebarSessions` stamps every row with the connection that SERVED the
+    // page, so a pick that lands while the page is in flight cannot collapse a
+    // foreign source's rows into a bare, local-looking `default` group.
+    const served = [makeSessionInfo({ connection_id: 'remote-1', id: 'served', profile: 'default' })]
+
+    const groups = buildGatewaySessionGroups(served, registry, {})
+
+    expect(members(groups)).toEqual({ [JSON.stringify(['remote-1', 'default'])]: ['served'] })
+    expect(groups.some(group => group.connectionId === null)).toBe(false)
+    expect(groups[0]?.label).toBe('Homelab · default')
+  })
 })
 
 describe('scopeGatewaySessionGroups', () => {

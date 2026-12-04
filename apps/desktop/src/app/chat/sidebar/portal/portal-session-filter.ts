@@ -1,21 +1,24 @@
 import type { SessionInfo } from '@/hermes'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import type { SidebarOrdering } from '@/store/layout'
-import { type SessionDotState, sessionStatusBucket, type SessionStatusBucket, sessionStatusRank } from '@/store/session-dot-state'
+import {
+  type SessionDotState,
+  sessionStatusBucket,
+  type SessionStatusBucket,
+  sessionStatusRank
+} from '@/store/session-dot-state'
 import { sessionCostUsd } from '@/store/sidebar-archive'
 
 import { orderAgentChats } from './agent-chat-order'
 
 const activityOf = (row: SessionInfo): number => row.last_active ?? row.started_at ?? 0
+
 /** Classic's `manual` ordering tracks Classic's flat-list drag ids; Redesign treats it as `updated`. */
 export function effectivePortalOrdering(ordering: SidebarOrdering): SidebarOrdering {
   return ordering === 'manual' ? 'updated' : ordering
 }
 
-export function hasPortalSessionFilter(
-  statusFilter: readonly SessionStatusBucket[],
-  showArchived: boolean
-): boolean {
+export function hasPortalSessionFilter(statusFilter: readonly SessionStatusBucket[], showArchived: boolean): boolean {
   return statusFilter.length > 0 || showArchived
 }
 
@@ -26,6 +29,7 @@ export function isPortalFilterViewCustomized(
 ): boolean {
   return hasPortalSessionFilter(statusFilter, showArchived) || effectivePortalOrdering(ordering) !== 'updated'
 }
+
 /** Narrow sessions to those matching any selected status bucket (no-op when empty). */
 export function filterPortalSessions(
   rows: readonly SessionInfo[],

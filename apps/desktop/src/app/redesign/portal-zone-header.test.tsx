@@ -28,7 +28,13 @@ const panes = () => {
       data: { placement: 'main', newTab: () => {} },
       render: () => null
     }),
-    registry.register({ area: 'panes', id: 'test-tool', title: 'Tool', data: { placement: 'main' }, render: () => null })
+    registry.register({
+      area: 'panes',
+      id: 'test-tool',
+      title: 'Tool',
+      data: { placement: 'main' },
+      render: () => null
+    })
   ]
 
   return () => act(() => disposers.forEach(dispose => dispose()))
@@ -165,6 +171,7 @@ it('switches between Simple and Engineer bar controls without remounting the zon
 it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and restores the 48px chat bar in Engineer mode', () => {
   const groupPaneId = 'plugin-workspace:hermes-bots:group:design-team'
   const dispose = panes()
+
   const disposeGroup = registry.register({
     area: 'panes',
     data: { placement: 'main' },
@@ -172,6 +179,7 @@ it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and re
     render: () => <div data-testid="group-room" />,
     title: 'Design Team'
   })
+
   $shellChoice.set(true)
 
   try {
@@ -184,7 +192,11 @@ it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and re
     act(() => setInterfaceMode('advanced'))
     rerender(
       <MemoryRouter>
-        <TreeGroup node={group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' })} parentAxis="column" topEdge />
+        <TreeGroup
+          node={group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' })}
+          parentAxis="column"
+          topEdge
+        />
       </MemoryRouter>
     )
     expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)

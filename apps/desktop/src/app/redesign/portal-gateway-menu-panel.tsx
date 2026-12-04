@@ -497,11 +497,7 @@ function StatusRow({ label, good, waiting, value }: { label: string; good: boole
         )}
       >
         <StatusDot
-          className={
-            good || waiting
-              ? undefined
-              : 'bg-transparent ring-1 ring-(--portal-stroke-strong) ring-inset'
-          }
+          className={good || waiting ? undefined : 'bg-transparent ring-1 ring-(--portal-stroke-strong) ring-inset'}
           tone={good ? 'good' : waiting ? 'warn' : 'muted'}
         />
         {value}
@@ -552,6 +548,7 @@ const GATEWAY_PRIMARY =
 
 const GATEWAY_CARD =
   'rounded-[var(--portal-radius-surface)] border border-(--portal-stroke-hairline) bg-(--portal-surface-control) px-2.5 py-2'
+
 function SectionLabel({ children }: { children: string }) {
   return (
     <div className="text-[length:var(--portal-type-caption-size)] font-medium uppercase tracking-[var(--portal-tracking-caption)] text-(--portal-text-brand)">

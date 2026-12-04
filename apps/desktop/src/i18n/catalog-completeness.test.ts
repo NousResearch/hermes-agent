@@ -59,6 +59,7 @@ it.each(BUNDLED_LOCALES)('%s shows a reset time only when one is known', locale 
     expect(format(null)).not.toContain(time)
     expect(format(null).trim()).not.toBe('')
   }
+
   expect(copy.sendsAt(time)).toContain(time)
 })
 

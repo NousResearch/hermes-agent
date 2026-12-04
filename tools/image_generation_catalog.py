@@ -70,29 +70,35 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
         },
         max_reference_images=9,
     ),
-    # FLUX 3 Image (Oct 2026) is BFL's flagship, under the `blackforestlabs/` namespace like
-    # its video siblings. Native aspect_ratio enum; `resolution` is a tier (512sq…4k) and 1k
-    # is the cheapest non-square tier. No seed in the vendor schema (filtered by `supports`).
-    # Edits omit aspect_ratio so "auto" follows the first reference image; expansion stays
-    # off so the prompt is sent verbatim.
-    "blackforestlabs/flux-3/text-to-image": _model(
-        "FLUX 3 Image", "~10s", "Black Forest Labs flagship, natural-language prompts, up to 10 reference images", "$0.048/image (1K)",
-        style="aspect_ratio",
-        defaults={
-            "resolution": "1k", "output_format": "png", "safety_tolerance": 4,
-            "enable_prompt_expansion": False,
-        },
-        supports={
-            "prompt", "aspect_ratio", "resolution", "output_format", "safety_tolerance",
-            "enable_prompt_expansion", "sync_mode",
-        },
-        edit_endpoint="blackforestlabs/flux-3/edit-image",
-        edit_supports={
-            "prompt", "image_urls", "resolution", "output_format", "safety_tolerance",
-            "enable_prompt_expansion", "sync_mode",
-        },
-        max_reference_images=10,
-    ),
+    # FLUX 3.1 Image (Dec 2026, supersedes FLUX 3: cheaper, same schema minus the 768sq/1.5k
+    # tiers) is BFL's flagship, under the `blackforestlabs/` namespace like its video siblings.
+    # Native aspect_ratio enum; `resolution` tier 1k/2k/4k. No seed in the vendor schema
+    # (filtered by `supports`). Edits omit aspect_ratio so "auto" follows the first reference
+    # image; expansion stays off so the prompt is sent verbatim. Fast shares the schema.
+    **{
+        f"blackforestlabs/flux-3.1/{tier}text-to-image": _model(
+            name, speed, strengths, price,
+            style="aspect_ratio",
+            defaults={
+                "resolution": "1k", "output_format": "png", "safety_tolerance": 4,
+                "enable_prompt_expansion": False,
+            },
+            supports={
+                "prompt", "aspect_ratio", "resolution", "output_format", "safety_tolerance",
+                "enable_prompt_expansion", "sync_mode",
+            },
+            edit_endpoint=f"blackforestlabs/flux-3.1/{tier}edit-image",
+            edit_supports={
+                "prompt", "image_urls", "resolution", "output_format", "safety_tolerance",
+                "enable_prompt_expansion", "sync_mode",
+            },
+            max_reference_images=10,
+        )
+        for tier, name, speed, strengths, price in (
+            ("", "FLUX 3.1 Image", "~7s", "Black Forest Labs flagship, natural-language prompts, up to 10 reference images", "$0.03/image (1K)"),
+            ("fast/", "FLUX 3.1 Image Fast", "~7s", "Cheaper FLUX 3.1 tier, same prompts and 10-reference edits", "$0.015/image (1K)"),
+        )
+    },
     "fal-ai/z-image/turbo": _model(
         "Z-Image Turbo", "~2s", "Bilingual EN/CN, 6B", "$0.005/MP",
         defaults={  # prompt expansion off: avoids the extra per-request charge

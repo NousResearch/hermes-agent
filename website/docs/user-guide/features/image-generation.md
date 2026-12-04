@@ -15,7 +15,8 @@ Hermes Agent generates images from text prompts via FAL.ai. Eleven models are su
 |---|---|---|---|
 | `fal-ai/flux-2/klein/9b` *(default)* | `<1s` | Fast, crisp text | $0.006/MP |
 | `fal-ai/flux-2-pro` | ~6s | Studio photorealism | $0.03/MP |
-| `blackforestlabs/flux-3/text-to-image` | ~10s | Black Forest Labs flagship, natural-language prompts, edits with up to 10 references | $0.048/image (1K) |
+| `blackforestlabs/flux-3.1/text-to-image` | ~7s | Black Forest Labs flagship, natural-language prompts, edits with up to 10 references | $0.03/image (1K) |
+| `blackforestlabs/flux-3.1/fast/text-to-image` | ~7s | Cheaper FLUX 3.1 tier, same prompts and edits | $0.015/image (1K) |
 | `fal-ai/z-image/turbo` | ~2s | Bilingual EN/CN, 6B params | $0.005/MP |
 | `fal-ai/nano-banana-pro` | ~8s | Gemini 3 Pro, reasoning depth, text rendering | $0.15/image (1K) |
 | `fal-ai/gpt-image-1.5` | ~15s | Prompt adherence | $0.034/image |

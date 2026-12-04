@@ -395,7 +395,7 @@ def tick(start: Callable[..., Optional[str]], *, capacity: int, now: Optional[fl
     if not enabled():  # nothing starts; a child the stop promised a resume still gets its one report
         _settle_disabled(now or time.time())
         return []
-    # A full pool, a spawn pause or a host kernel fault holds only new starts (no claim, no stand-in parent
+    # A full pool, a spawn pause or a held host fault holds only new starts (no claim, no stand-in parent
     # built): give-ups, notes and supersessions still settle, so a deadline reports on time.
     starts = 0 if new_start_refusal() else max(capacity, 0)
     now = now or time.time()

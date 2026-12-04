@@ -7,7 +7,7 @@ import time
 
 from cron import store_health
 from cron.constants import is_recurring
-from cron.scheduler_gateway_gate import hold_agent_jobs_on_kernel_fault
+from cron.scheduler_gateway_gate import hold_agent_jobs_on_host_fault
 
 logger = logging.getLogger("cron.scheduler")
 
@@ -143,7 +143,7 @@ def _tick_admitted(
         if headless:
             from cron.scheduler_gateway_gate import refuse_agent_jobs_without_gateway
             due_jobs = refuse_agent_jobs_without_gateway(due_jobs)
-        due_jobs = hold_agent_jobs_on_kernel_fault(due_jobs)
+        due_jobs = hold_agent_jobs_on_host_fault(due_jobs)
 
         if not due_jobs:
             # Idle tick: skip config load + pool setup, but still reap crashed jobs' MCP orphans.

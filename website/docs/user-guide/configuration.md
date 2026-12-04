@@ -275,7 +275,7 @@ terminal:
   env_passthrough: []  # Env var names to forward to sandboxed execution (terminal + execute_code)
   client_env_passthrough: []  # Extra non-secret toolchain names (e.g. GEM_HOME) a local CLI/TUI session's tools take from its launching shell
   sync_back_max_bytes: 2147483648  # Remote backends: refuse to extract a state archive larger than this (bytes)
-  kernel_fault_guard: warn  # Linux, after a kernel oops since boot: warn (tell the agent) | hold (also start no new agent work) | off
+  host_fault_guard: warn  # Linux: kernel oops since boot, or an fstab filesystem in your home not mounted: warn (tell the agent) | hold (also start no new agent work) | off
   modal_image: "nousresearch/hermes-sandbox:desktop"                 # Container image for Modal backend
   daytona_image: "nousresearch/hermes-sandbox:desktop"               # Container image for Daytona backend
 ```
@@ -398,18 +398,30 @@ never matched and no PID file has to survive the crash. Treat it as a best-effor
 rather than a guarantee: an unreachable systemd manager or an unnameable unit means no stop
 at all, and the reaper enqueues the stop instead of waiting for it.
 
-#### `terminal.kernel_fault_guard`
+#### `terminal.host_fault_guard`
 
-A Linux kernel that hits a fatal error (an oops or a `BUG`) usually keeps running, but on
-damaged state: commands that touch it can hang in the kernel where nothing can kill them, and
-every retry or new agent leaves another hung process behind until the machine freezes. The
-kernel records the fault in its taint mask (`/proc/sys/kernel/tainted`, bit `D`) and keeps it
-until reboot. While it is set, Hermes reacts as `terminal.kernel_fault_guard` says:
+On Linux, Hermes reads two conditions of the machine it runs on. Both are exact (no thresholds,
+no guessing), and without this guard nothing tells the agent about either:
+
+- **The kernel has faulted since boot.** A kernel that hits a fatal error (an oops or a `BUG`)
+  usually keeps running, but on damaged state: commands that touch it can hang in the kernel
+  where nothing can kill them, and every retry or new agent leaves another hung process behind
+  until the machine freezes. The kernel records the fault in its taint mask
+  (`/proc/sys/kernel/tainted`, bit `D`) and keeps it until reboot.
+- **A filesystem declared for a folder in your home is not mounted.** `/etc/fstab` says a
+  filesystem is mounted at boot on a folder at or inside your home directory (a data disk for
+  `~/.hermes/cache`, a bind mount for worktrees), and `/proc/self/mountinfo` shows nothing
+  mounted there, typically because a `nofail` disk failed at boot. The mount point is then an
+  ordinary empty folder: everything written under it lands on the disk underneath and is hidden
+  as soon as the filesystem mounts. Entries with `noauto` are skipped, and an
+  `x-systemd.automount` entry counts as mounted.
+
+While either one holds, Hermes reacts as `terminal.host_fault_guard` says:
 
 | Value | What Hermes does |
 |---|---|
-| `warn` (default) | Adds a `host_warning` to every terminal result on the local backend, telling the agent to stop heavy or parallel work, not to retry hung commands, to commit and push work in progress, and to tell you the machine needs a reboot. Nothing is refused or held. |
-| `hold` | The warning, and no new agent work until the machine is rebooted (see below). |
+| `warn` (default) | Adds a `host_warning` to every terminal result on the local backend. For a kernel fault it tells the agent to stop heavy or parallel work, not to retry hung commands, to commit and push work in progress, and to tell you the machine needs a reboot. For a missing filesystem it names the folders, says that files written there land on the underlying disk and will be hidden, and tells the agent not to start heavy work there and to tell you. Nothing is refused or held. |
+| `hold` | The warning, and no new agent work until the condition is gone (see below). |
 | `off` | Nothing. |
 
 With `hold`, Hermes also:
@@ -420,18 +432,26 @@ With `hold`, Hermes also:
 - launches no cron agent jobs: they stay due, no run is recorded, and `hermes cron list`
   shows why. Script-only jobs still run.
 
-A reboot clears the fault, and held work starts again by itself.
+A reboot clears a kernel fault, mounting the filesystem clears the other condition, and held
+work starts again by itself.
 
 ```yaml
 terminal:
-  kernel_fault_guard: hold
+  host_fault_guard: hold
 ```
 
-Holding is opt-in because not every oops damages the machine: a driver oops on a server that
-keeps running fine leaves the same mark for the whole boot, and there `hold` would start no
-subagents, kanban workers or scheduled agent jobs until a reboot. The warning costs nothing,
-so it is the default. `true` is read as `hold` and `false` as `off`; any other value logs a
-warning and falls back to `warn`.
+Holding is opt-in because neither condition always means trouble: a driver oops on a server
+that keeps running fine leaves the same mark for the whole boot, and a disk can be unplugged on
+purpose. There `hold` would start no subagents, kanban workers or scheduled agent jobs. The
+warning costs nothing, so it is the default. `true` is read as `hold` and `false` as `off`; any
+other value logs a warning and falls back to `warn`.
+
+To silence the warning for a filesystem that is absent on purpose, add `noauto` to its line in
+`/etc/fstab` (Hermes then no longer expects it to be mounted):
+
+```
+/dev/disk/by-label/scratch  /home/you/scratch  ext4  noauto,nofail  0  2
+```
 
 `journalctl -k -g 'BUG:|Oops'` shows the fault. Other taint bits are not faults and never
 trigger the guard: out-of-tree or unsigned modules, kernel warnings, and soft lockups (a

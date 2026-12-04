@@ -1,5 +1,5 @@
 """Once the host kernel has faulted, every local terminal result warns the agent. With
-``terminal.kernel_fault_guard: hold`` Hermes also stops piling work onto the machine: nothing new is
+``terminal.host_fault_guard: hold`` Hermes also stops piling work onto the machine: nothing new is
 started (subagents, continues, auto-resumes, kanban workers, cron agent jobs). The host fact (the
 kernel taint mask) is the only thing faked."""
 
@@ -41,10 +41,10 @@ def faulted_home(tmp_path, monkeypatch):
 
 
 def _hold() -> None:
-    """Set ``terminal.kernel_fault_guard: hold`` in this test's config.yaml, keeping what it holds."""
+    """Set ``terminal.host_fault_guard: hold`` in this test's config.yaml, keeping what it holds."""
     path = get_hermes_home() / "config.yaml"
     config = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
-    path.write_text(yaml.safe_dump({**config, "terminal": {"kernel_fault_guard": "hold"}}), encoding="utf-8")
+    path.write_text(yaml.safe_dump({**config, "terminal": {"host_fault_guard": "hold"}}), encoding="utf-8")
 
 
 @pytest.fixture
@@ -83,6 +83,27 @@ def test_local_terminal_results_warn_while_the_kernel_is_faulted(holding_home):
     assert foreground["host_warning"] == background["host_warning"] == guard.HOST_WARNING
 
 
+@pytest.mark.platforms("linux")
+def test_a_declared_filesystem_that_is_not_mounted_warns_by_default_and_refuses_spawns_on_hold(tmp_path, monkeypatch):
+    """The kernel is healthy; /etc/fstab declares a filesystem in the user's home and none is mounted."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(guard, "_logged_once", set())
+    _fault(monkeypatch, False)
+    monkeypatch.setattr(guard, "unmounted_declared_mounts", lambda scope: ("/home/u/data",), raising=False)
+    foreground, background = _run_foreground_and_background("unmounted")
+    model = _ScriptedModel()
+    with patch("run_agent.AIAgent", side_effect=model):
+        spawned = json.loads(delegate_task(tasks=[{"goal": "inspect the repo"}], background=True,
+                                           parent_agent=_parent()))
+        assert spawned.get("status") == "dispatched", spawned
+        _completion(spawned["delegation_id"])
+    assert foreground["host_warning"] == background["host_warning"]
+    assert "/home/u/data" in foreground["host_warning"] and "underlying disk" in foreground["host_warning"]
+    _hold()
+    refused = json.loads(delegate_task(goal="inspect the repo", parent_agent=_Parent()))["error"]
+    assert refused.startswith("Refused:") and "/home/u/data is not mounted" in refused
+
+
 def test_delegate_task_starts_no_subagent_while_the_kernel_is_faulted(holding_home):
     refused = json.loads(delegate_task(goal="inspect the repo", parent_agent=_Parent()))
     assert refused == {"error": guard.SPAWN_REFUSAL}
@@ -91,9 +112,9 @@ def test_delegate_task_starts_no_subagent_while_the_kernel_is_faulted(holding_ho
 
 
 @pytest.mark.platforms("linux")
-def test_kernel_fault_guard_off_turns_the_reaction_off(faulted_home):
+def test_host_fault_guard_off_turns_the_reaction_off(faulted_home):
     # Bare, as a user writes it: YAML hands the reader a boolean false for it.
-    (faulted_home / "config.yaml").write_text("terminal:\n  kernel_fault_guard: off\n", encoding="utf-8")
+    (faulted_home / "config.yaml").write_text("terminal:\n  host_fault_guard: off\n", encoding="utf-8")
     foreground, background = _run_foreground_and_background("kfault-off")
     assert "host_warning" not in foreground and "host_warning" not in background
     assert guard.spawn_refusal() is None and not guard.holds_new_work("cron agent jobs")

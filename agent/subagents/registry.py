@@ -55,7 +55,7 @@ def new_start_refusal() -> Optional[str]:
     if is_spawn_paused():  # operator kill switch (TUI / delegation.pause RPC)
         return ("Delegation spawning is paused. Clear the pause via the TUI "
                 "(`p` in /agents) or the `delegation.pause` RPC before retrying.")
-    # A faulted kernel hangs processes unkillably; each started child adds more (guard on hold only).
+    # Host fault (kernel oops, declared filesystem not mounted): a started child adds to it (guard on hold only).
     return spawn_refusal()
 
 def _register_subagent(record: dict[str, Any]) -> None:

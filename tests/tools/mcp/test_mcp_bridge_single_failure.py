@@ -18,7 +18,7 @@ import pytest
 
 import tools.mcp.client as mcp_mod
 from tools.mcp import discovery as _mcp_discovery
-from tools.mcp import lifecycle as _mcp_lifecycle
+from tools.mcp import runtime as _mcp_lifecycle
 
 
 @pytest.fixture(autouse=True)
@@ -128,7 +128,7 @@ class TestShutdownClearsCooldownState:
         assert mcp_mod._server_connect_retry_after
         assert not mcp_mod._servers  # precondition: fast path taken
 
-        with patch("tools.mcp.loop._stop_mcp_loop"):
+        with patch("tools.mcp.runtime._stop_mcp_loop"):
             _mcp_lifecycle.shutdown_mcp_servers()
 
         assert mcp_mod._server_connect_retry_after == {}
@@ -146,7 +146,7 @@ class TestShutdownClearsCooldownState:
         mcp_mod._servers["dead"] = _DeadServer()  # type: ignore[assignment]
         # _mcp_loop is None in this test process, so the async _shutdown
         # coroutine is never scheduled; only the final sweep can clear.
-        with patch("tools.mcp.loop._stop_mcp_loop"):
+        with patch("tools.mcp.runtime._stop_mcp_loop"):
             _mcp_lifecycle.shutdown_mcp_servers()
 
         assert mcp_mod._server_connect_retry_after == {}

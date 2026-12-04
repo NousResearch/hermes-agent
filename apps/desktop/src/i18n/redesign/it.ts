@@ -60,7 +60,6 @@ export const itRedesign: RedesignOverlay = {
     dialog: {
       disconnectBody: 'Questo disconnette l’account per tutti gli agenti che usano lo stesso account Nous, non solo questo agente. Puoi riconnetterti quando vuoi.',
       appSwitch: (name) => `L’agente può usare ${name}`,
-      bothOn: (name) => `Entrambi sono attivati, quindi l’agente vede ogni strumento di ${name} due volte.`,
       nousLine: 'Le app di Nous seguono il tuo account, non l’agente.',
       rulesSignIn: 'Accedi per cambiare ciò che l’agente può fare qui.',
     },
@@ -303,6 +302,8 @@ export const itRedesign: RedesignOverlay = {
           restarting: 'Riavvio di Hermes per servire la web app.',
         },
         restartGateway: 'Riavvia Hermes',
+        multiAccount: (providers) =>
+          `L’accesso tramite ${providers} può far entrare più di un account. Chiunque acceda agisce come te, con le stesse chat, la stessa memoria, gli stessi agenti e lo stesso terminale. Dai a ogni persona un proprio agente o una propria installazione di Hermes.`,
       },
       title: 'Connessione della macchina',
       intro: 'Locale per impostazione predefinita. Usa remoto quando questa app deve eseguire Hermes altrove. Connetti una macchina per scoprire i suoi agenti.',

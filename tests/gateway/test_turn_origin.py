@@ -91,6 +91,7 @@ def test_a_row_restores_the_origin_its_identity_names():
     for kind in ('completion', 'watch_match', 'watch_disabled'):
         assert read({'identity': f'["{kind}","proc_1",1.0]'}) == 'process_notification', kind
     assert read({'identity': '["heartbeat","proc_1","e1"]', 'tick': {'output': '', 'omitted': 0}}) == 'process_notification'
+    assert read({'identity': '["kanban-wake","agent:main:telegram:dm:1","u1"]'}) == 'kanban_wake'
     for other in ({}, {'identity': '["heartbeat","s1",1.0,2]', 'heartbeat': 's1'}, {'identity': '["heartbeat","s","e"]'},
                   {'identity': '["cron","job",1]'}, {'identity': '["loop-tick","k","u"]'},
                   {'identity': '["plugin","p","k","u"]'}, {'identity': 'bot:' + 'a' * 32}, {'identity': 'notice'},

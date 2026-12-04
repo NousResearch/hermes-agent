@@ -66,7 +66,7 @@ class TestFilterMCPChildren:
     def test_filters_gateway_children_by_argv_marker(self, monkeypatch):
         """Non-MCP children start with an interpreter/binary, not the marker."""
 
-        from tools.mcp import lifecycle as _mcp_lifecycle
+        from tools.mcp import runtime as _mcp_lifecycle
 
         cmdlines = {
             101: [
@@ -353,7 +353,7 @@ class TestMCPStatus:
 
     def test_scoped_shutdown_clears_only_its_connection_status(self, monkeypatch):
         from tools.mcp import client as mcp_tool
-        from tools.mcp import lifecycle as mcp_tool_lifecycle, loop as mcp_tool_loop
+        from tools.mcp import runtime as mcp_tool_lifecycle, runtime as mcp_tool_loop
 
         monkeypatch.setattr(mcp_tool_loop, "_stop_mcp_loop", lambda **_kwargs: None)
         with mcp_tool._lock:
@@ -424,7 +424,7 @@ class TestMCPStatus:
 
 class TestLifecycleConfig:
     def test_get_lifecycle_seconds_accepts_top_level_and_nested_values(self):
-        from tools.mcp.common import _get_lifecycle_seconds
+        from tools.mcp.state import _get_lifecycle_seconds
 
         assert (
             _get_lifecycle_seconds(
@@ -439,7 +439,7 @@ class TestLifecycleConfig:
         ) == 42.0
 
     def test_get_lifecycle_seconds_ignores_invalid_values(self):
-        from tools.mcp.common import _get_lifecycle_seconds
+        from tools.mcp.state import _get_lifecycle_seconds
 
         assert (
             _get_lifecycle_seconds(
@@ -803,8 +803,8 @@ class TestToolHandler:
             coro = coro_or_factory() if callable(coro_or_factory) else coro_or_factory
             return asyncio.run(coro)
         if coro_side_effect:
-            return patch("tools.mcp.loop._run_on_mcp_loop", side_effect=coro_side_effect)
-        return patch("tools.mcp.loop._run_on_mcp_loop", side_effect=fake_run)
+            return patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=coro_side_effect)
+        return patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=fake_run)
 
     def test_successful_call(self):
         from tools.mcp.handlers import _make_tool_handler
@@ -1342,7 +1342,7 @@ class TestShutdown:
         """
         import tools.mcp.client as mcp_mod
         from tools.mcp.client import MCPServerTask
-        from tools.mcp.lifecycle import shutdown_mcp_servers
+        from tools.mcp.runtime import shutdown_mcp_servers
 
         shutdown_started = threading.Event()
         parked_task_done = threading.Event()
@@ -1417,7 +1417,7 @@ class TestShutdown:
         """shutdown_mcp_servers removes MCP tools and their raw alias."""
         import tools.mcp.client as mcp_mod
         from tools.mcp.client import MCPServerTask, _servers
-        from tools.mcp.lifecycle import shutdown_mcp_servers
+        from tools.mcp.runtime import shutdown_mcp_servers
         from tools.registry import registry
         from tools.toolsets import resolve_toolset, validate_toolset
 
@@ -1547,7 +1547,7 @@ class TestSanitizeError:
     """Tests for _sanitize_error() credential stripping."""
 
     def test_strips_credentials(self):
-        from tools.mcp.common import _sanitize_error
+        from tools.mcp.state import _sanitize_error
 
         for text, expected in (
             ("Error with ghp_abc123def456", "Error with [REDACTED]"),
@@ -1565,7 +1565,7 @@ class TestSanitizeError:
         assert multi.count("[REDACTED]") == 3
 
     def test_no_credentials_unchanged(self):
-        from tools.mcp.common import _sanitize_error
+        from tools.mcp.state import _sanitize_error
         result = _sanitize_error("normal error message")
         assert result == "normal error message"
 
@@ -1818,7 +1818,7 @@ class TestUtilityHandlers:
         def fake_run(coro_or_factory, timeout=30):
             coro = coro_or_factory() if callable(coro_or_factory) else coro_or_factory
             return asyncio.run(coro)
-        return patch("tools.mcp.loop._run_on_mcp_loop", side_effect=fake_run)
+        return patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=fake_run)
 
     # -- list_resources --
 
@@ -1970,10 +1970,10 @@ except ImportError:
     ToolUseContent = _CompatType
 
 from tools.mcp.client import CreateMessageResultWithTools, SamplingHandler, ToolUseContent
-from tools.mcp.common import _safe_numeric
+from tools.mcp.state import _safe_numeric
 from tools.mcp import config as _mcp_config
 from tools.mcp import discovery as _mcp_discovery
-from tools.mcp import loop as _mcp_loop
+from tools.mcp import runtime as _mcp_loop
 
 
 # ---------------------------------------------------------------------------
@@ -2514,7 +2514,7 @@ class TestDiscoveryConnectConcurrency:
 
         from tools.mcp import discovery as _discovery
         from tools.mcp.client import _servers
-        from tools.mcp.loop import _ensure_mcp_loop
+        from tools.mcp.runtime import _ensure_mcp_loop
 
         in_flight = 0
         max_in_flight = 0
@@ -2829,7 +2829,7 @@ class TestRegisterMcpServers:
     def test_connects_new_servers(self):
         from tools.mcp.discovery import register_mcp_servers
         from tools.mcp.client import _servers
-        from tools.mcp.loop import _ensure_mcp_loop
+        from tools.mcp.runtime import _ensure_mcp_loop
 
         fake_config = {"my_server": {"command": "npx", "args": ["test"]}}
 
@@ -2852,7 +2852,7 @@ class TestRegisterMcpServers:
         """Servers in _server_connecting must not be spawned again (#58862)."""
         from tools.mcp.discovery import register_mcp_servers
         from tools.mcp.client import _servers, _server_connecting
-        from tools.mcp.loop import _ensure_mcp_loop
+        from tools.mcp.runtime import _ensure_mcp_loop
 
         fake_config = {"my_srv": {"command": "npx", "args": ["test"]}}
 
@@ -2889,7 +2889,7 @@ class TestRegisterMcpServers:
         """Stale entries in _server_connecting are cleaned up after timeout (#58862)."""
         from tools.mcp.discovery import register_mcp_servers
         from tools.mcp.client import _servers, _server_connecting
-        from tools.mcp.loop import _ensure_mcp_loop
+        from tools.mcp.runtime import _ensure_mcp_loop
 
         fake_config = {
             "srv_a": {"command": "npx", "args": ["a"]},
@@ -2900,7 +2900,7 @@ class TestRegisterMcpServers:
         _server_connecting.add("srv_a")
 
         with patch("tools.mcp.client._MCP_AVAILABLE", True), \
-             patch("tools.mcp.loop._run_on_mcp_loop", side_effect=TimeoutError("timed out")), \
+             patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=TimeoutError("timed out")), \
              patch("tools.mcp.registration._existing_tool_names", return_value=[]), \
              patch("tools.mcp.discovery._connect_cooldown_active", return_value=False):
             _ensure_mcp_loop()
@@ -2949,8 +2949,8 @@ class TestMcpParallelToolCalls:
             },
         }
         with patch("tools.mcp.client._MCP_AVAILABLE", True), \
-             patch("tools.mcp.loop._ensure_mcp_loop"), \
-             patch("tools.mcp.loop._run_on_mcp_loop"), \
+             patch("tools.mcp.runtime._ensure_mcp_loop"), \
+             patch("tools.mcp.runtime._run_on_mcp_loop"), \
              patch("tools.mcp.registration._existing_tool_names", return_value=[]):
             register_mcp_servers(fake_config)
 
@@ -2983,7 +2983,7 @@ class TestMCPDiscoveryCrossProcessLock:
 
     def test_lock_acquired_path(self, tmp_path):
         """Lock acquired -> discovery runs normally, lock released at end."""
-        from tools.mcp.loop import _LockCookie
+        from tools.mcp.runtime import _LockCookie
         from tools.mcp.discovery import discover_mcp_tools
 
         lock_file = tmp_path / ".mcp-discovery.lock"
@@ -2995,7 +2995,7 @@ class TestMCPDiscoveryCrossProcessLock:
 
         mock_config = {"test_srv": {"command": "echo", "enabled": True}}
         with patch.object(cookie, "release", wraps=cookie.release) as release_spy:
-            with patch("tools.mcp.loop._try_acquire_mcp_discovery_lock", mock_acquire), \
+            with patch("tools.mcp.runtime._try_acquire_mcp_discovery_lock", mock_acquire), \
                  patch("tools.mcp.client._MCP_AVAILABLE", True), \
                  patch("tools.mcp.config._load_mcp_config", return_value=mock_config), \
                  patch("tools.mcp.discovery.register_mcp_servers", return_value=["mcp__test_srv__ping"]):
@@ -3009,7 +3009,7 @@ class TestMCPDiscoveryCrossProcessLock:
 
         mock_config = {"test_srv": {"command": "echo", "enabled": True}}
         # Every attempt returns None (lock held)
-        with patch("tools.mcp.loop._try_acquire_mcp_discovery_lock", return_value=None), \
+        with patch("tools.mcp.runtime._try_acquire_mcp_discovery_lock", return_value=None), \
              patch("tools.mcp.client._MCP_AVAILABLE", True), \
              patch("tools.mcp.config._load_mcp_config", return_value=mock_config), \
              patch("tools.mcp.discovery.register_mcp_servers") as reg_spy, \

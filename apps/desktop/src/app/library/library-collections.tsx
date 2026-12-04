@@ -175,6 +175,7 @@ const ItemTableRow = memo(function ItemTableRow({ chat, copyPathLabel, item, onO
           <CopyButton
             appearance="icon"
             buttonSize="icon-xs"
+            className="shrink-0"
             label={link ? 'Copy URL' : copyPathLabel}
             text={item.value}
             title={link ? 'Copy URL' : copyPathLabel}

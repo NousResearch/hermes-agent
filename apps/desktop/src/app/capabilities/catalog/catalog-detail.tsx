@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { catalogIcon, CatalogImage } from './catalog-card'
-import { type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-data'
+import { catalogAuthor, type CatalogEntry, type CatalogKind } from './catalog-data'
 import { CatalogDates, CatalogHeaderMeta, CatalogMetadata } from './catalog-metadata'
 
 interface CatalogDetailProps {
@@ -46,7 +46,7 @@ function CatalogDetailHeader({ entry, action, dialog }: { entry: CatalogEntry; a
                 {action && <span className="shrink-0">{action}</span>}
               </div>
               <div className="mt-1 flex min-w-0 items-center gap-2 text-xs text-(--ui-text-tertiary)">
-                <span className="min-w-0 truncate">{entry.author || catalogLabel(entry.source)}</span>
+                <span className="min-w-0 truncate">{catalogAuthor(entry)}</span>
                 <CatalogHeaderMeta entry={entry} />
               </div>
             </div>

@@ -55,12 +55,10 @@ describe('profile creation warnings', () => {
     await renderDialog(false)
     fireEvent.click(screen.getByRole('button', { name: 'Skills' }))
     fireEvent.click(await screen.findByRole('checkbox', { name: 'arxiv' }))
-    fireEvent.click(screen.getByRole('button', { name: 'MCP' }))
-    fireEvent.click(await screen.findByRole('button', { name: /Set up/ }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
     await waitFor(() => expect(finishConfigure).toBeTypeOf('function'))
-    fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
-    await waitFor(() => expect(mocks.createCanonicalChat).toHaveBeenCalled())
     await act(async () => finishConfigure())
+    await waitFor(() => expect(mocks.createCanonicalChat).toHaveBeenCalled())
     expect(mocks.notify.mock.calls.filter(([notice]) => notice.message === warnings.join('\n'))).toEqual([
       [expect.objectContaining({ title: 'inbox-triage — local', persistent: true })]
     ])
@@ -382,7 +380,7 @@ describe('profile creation warnings', () => {
     expect(mocks.notify.mock.calls.filter(([notice]) => notice.kind === 'warning')).toHaveLength(0)
   })
 
-  it.each(['cancel', 'unmount'])('suppresses warnings when abandoned during configure (%s)', async abandon => {
+  it('suppresses warnings when abandoned (unmount) during configure', async () => {
     const base = mocks.request.getMockImplementation()!
     let finishConfigure!: () => void
     mocks.request.mockImplementation((method: string, params?: unknown) => {
@@ -404,16 +402,11 @@ describe('profile creation warnings', () => {
     await showNotifications()
     fireEvent.click(screen.getByRole('button', { name: 'Skills' }))
     fireEvent.click(await screen.findByRole('checkbox', { name: 'arxiv' }))
-    fireEvent.click(screen.getByRole('button', { name: 'MCP' }))
-    fireEvent.click(await screen.findByRole('button', { name: /Set up/ }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
     await waitFor(() => expect(mocks.request).toHaveBeenCalledWith('profiles.configure', expect.anything()))
     expect(screen.queryByText(text => text.includes(warnings[0]))).toBeNull()
 
-    if (abandon === 'cancel') {
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    } else {
-      dialog.unmount()
-    }
+    dialog.unmount()
 
     await act(async () => { finishConfigure() })
     expect(mocks.saveBotMeta).not.toHaveBeenCalled()

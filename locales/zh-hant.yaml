@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ 本工作階段 YOLO 模式 **已關閉** — 危險指令將需要批准。"
     enabled: "⚡ 本工作階段 YOLO 模式 **已開啟** — 所有指令自動批准。請謹慎使用。"
+    admin_only: "只有閘道管理員可以開啟 YOLO 模式。"
+    shared_refused: "無法在共享聊天或討論串中開啟 YOLO 模式——其他成員也會繼承它。請使用私訊。"
   shared:
     fallback_model_suffix: " — 備援，原為 `{primary}`"
     session_db_unavailable: "工作階段資料庫無法使用。"
@@ -3735,9 +3737,9 @@ tips:
   t181: "Camofox（反偵測 Firefox）現已改為外掛：hermes plugins install camofox。"
   t182: "browser_exec 在一次 Python 呼叫中執行多個瀏覽器步驟——導覽、擷取與點擊一次完成。"
   t183: "browser.dialog_policy 決定如何處理頁面的原生對話框：must_respond（代理以 browser_dialog 回應）、auto_dismiss 或 auto_accept。"
-  t184: "hermes mcp 會開啟互動式選擇器，列出 Nous 核准的 MCP，按一個鍵即可安裝。"
-  t185: "hermes mcp catalog 會列出隨儲存庫附帶、經 Nous 核准的 MCP 伺服器。"
-  t186: "hermes mcp install <name> 會安裝目錄中的項目、提示你輸入憑證，並讓你選擇要啟用哪些工具。"
+  t184: "hermes mcp add <name> --url <url> --auth oauth 會連接遠端 MCP 伺服器，並以 OAuth 登入。"
+  t185: "hermes mcp configure <name> 會開啟勾選清單，讓你選擇代理能看到伺服器的哪些工具。"
+  t186: "hermes mcp test <name> 會連接已設定的 MCP 伺服器並列出其工具，新增後可快速確認。"
   t187: "MCP 伺服器在 config.yaml 中設定 — 同時支援 stdio 與 HTTP 傳輸。"
   t188: "每個伺服器可各自過濾工具：tools.include 列出允許的工具，tools.exclude 列出排除的工具。"
   t189: "MCP 伺服器會在執行時自動產生工具集 — 可用 hermes tools 依平台個別切換。"
@@ -3958,6 +3960,9 @@ plan_usage:
   then_wait: "在此之前僅可使用免費模型"
   then_wait_large: "在此之前大型模型已暫停"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "設定檔 '{profile}' 尚未設定模型提供方。提供方需依設定檔分別選擇：執行 `hermes -p {profile} model`，或在 {config_path} 中設定 model.provider。"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 已復原回合中變更的檔案：{files}。執行 /rollback 列出檢查點並還原其中一個。"

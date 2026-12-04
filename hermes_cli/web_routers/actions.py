@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Request
 
 from hermes_cli.config import format_docker_update_message, recommended_update_command_for_method
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.update_contract import COMMIT_BUILD_UPDATE_MESSAGE, is_commit_build
 from hermes_cli.version_info import get_version_info
 from hermes_cli.web_deps import LateState, late
@@ -342,7 +343,7 @@ async def check_hermes_update(force: bool = False, profile: Optional[str] = None
         with _config_profile_scope(profile):
             status = await asyncio.to_thread(check_for_updates, force=force)
         behind = status.get("behind")
-    except Exception:
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- a failed check answers behind: null (the outage is a SystemExit)
         _log.exception("Update check failed")
         behind = None
 

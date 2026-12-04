@@ -186,4 +186,39 @@ describe('OverviewPane', () => {
     expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
     expect(document.activeElement).toBe(allow)
   })
+
+  it('filters multi-kind items inline inside Overview without opening a separate Items tab', async () => {
+    setSessions([row('multi', 'Research notes')])
+    setSelectedStoredSessionId('multi')
+    api.getSessionMessages.mockResolvedValue({
+      messages: [
+        {
+          content: 'Check https://nousresearch.com/docs for details.',
+          role: 'assistant'
+        }
+      ],
+      session_id: 'multi'
+    })
+    upsertArtifact('multi', { kind: 'code', language: 'ts', title: 'Helper.ts' }, 'export const x = 1')
+
+    const { container } = renderPane()
+
+    const items = await waitFor(() => {
+      const section = container.querySelector<HTMLElement>('[data-section="items"]')
+      expect(section?.querySelector('.portal-overview-count')?.textContent).toBe('2')
+
+      return section!
+    })
+
+    expect(within(items).getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('true')
+    expect(within(items).getByRole('button', { name: /Helper\.ts/ })).toBeTruthy()
+    expect(within(items).getByRole('button', { name: /docs/ })).toBeTruthy()
+
+    fireEvent.click(within(items).getByRole('button', { name: /Web/ }))
+    expect(within(items).queryByRole('button', { name: /Helper\.ts/ })).toBeNull()
+    expect(within(items).getByRole('button', { name: /docs/ })).toBeTruthy()
+
+    fireEvent.click(within(items).getByRole('button', { name: 'All' }))
+    expect(within(items).getByRole('button', { name: /Helper\.ts/ })).toBeTruthy()
+  })
 })

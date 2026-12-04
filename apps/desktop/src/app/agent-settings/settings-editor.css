@@ -83,7 +83,7 @@
 .agent-settings-body > header h2 {
   font-family: var(--portal-font-display);
   font-size: var(--portal-type-display-lg-size);
-  font-weight: var(--portal-weight-light);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-display);
   line-height: 1.1;
 }
@@ -204,6 +204,7 @@
   color: var(--ui-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;

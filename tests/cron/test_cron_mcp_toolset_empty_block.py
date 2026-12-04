@@ -131,7 +131,7 @@ def _park_notion(home, *, ever_connected: bool, park_reason=None):
     The connection is keyed the way the owner bridge resolves it: cron turns run inside
     ``_profile_runtime_scope(home)``, so the served profile's overlay owns the key."""
     import tools.mcp.client as core
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.state import _resolve_server_key
     from tools.registry import registry
     from gateway.run import _profile_runtime_scope
 

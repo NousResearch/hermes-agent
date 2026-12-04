@@ -7,8 +7,6 @@ import { NEEDS_AUTH_RE } from '@/lib/mcp-probe-cache'
 import { type McpServerEntry, serverEnabled } from '@/lib/mcp-servers'
 import { countEnabledTools } from '@/lib/mcp-tool-filter'
 
-export const MCP_CATALOG_KEY = ['mcp-catalog'] as const
-
 export type Probe = McpTestResult | 'probing'
 
 export type ServerStatus = 'error' | 'needs-auth' | 'off' | 'ok' | 'probing' | 'unknown'
@@ -81,13 +79,24 @@ export const STATUS_DOT = {
   unknown: 'bg-foreground/20'
 } satisfies Record<ServerStatus, string>
 
+export function canReauthenticate(server: McpServerEntry | undefined): boolean {
+  if (!server) {
+    return false
+  }
+
+  const hasHeaderAuth = server.headers instanceof Object
+
+  return (
+    typeof server.url === 'string' && (server.auth === 'oauth' || (!server.auth && !hasHeaderAuth))
+  )
+}
+
 export function canAuthenticate(server: McpServerEntry, status: ServerStatus): boolean {
   // Static headers are the auth only when the entry doesn't ask for OAuth: a gateway
   // can take an OAuth sign-in plus a provider key header on the same entry.
   const hasHeaderAuth = server.headers instanceof Object
 
   return (
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: `server` is a hand-editable mcp.json entry; this is where its `url` becomes a string.
     typeof server.url === 'string' &&
     (server.auth === 'oauth'
       ? status === 'needs-auth' || status === 'error'

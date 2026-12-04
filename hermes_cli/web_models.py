@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, SecretStr, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator
 
 
 class ConfigUpdate(BaseModel):
@@ -283,6 +283,12 @@ class SessionImport(BaseModel):
     sessions: list[dict[str, Any]]
     profile: Optional[str] = None
 
+class ProjectMembershipEdit(BaseModel):
+    """Explicit tri-state project membership update on ``PATCH /api/sessions/{id}``."""
+    model_config = ConfigDict(extra="forbid")
+    state: Literal["assigned", "detached", "auto"]
+    project_id: Optional[str] = None
+
 class SessionRename(BaseModel):
     request_id: Optional[str] = None
     expected_revision: Optional[StrictInt] = Field(None, ge=0)
@@ -293,6 +299,7 @@ class SessionRename(BaseModel):
     pinned: Optional[StrictBool] = None  # durable "keep" (Desktop pins); exempt from auto_archive
     # Read-state watermark (sessions.last_read_at): True = unread, False = read now, None = leave.
     unread: Optional[StrictBool] = None
+    project_membership: Optional[ProjectMembershipEdit] = None
     profile: Optional[str] = None  # session owned by another profile (opens its state.db)
 
 class SessionOwnerBackfill(BaseModel):
@@ -384,10 +391,9 @@ class MCPEnabledToggle(BaseModel):
     enabled: bool
     profile: Optional[str] = None
 
-class MCPCatalogInstall(BaseModel):
-    name: str
-    env: dict[str, str] = {}  # KEY=VALUE for entries declaring required env vars
-    enable: bool = True
+class MCPServerToolsUpdate(BaseModel):
+    include: Optional[list[str]] = None
+    exclude: Optional[list[str]] = None
     profile: Optional[str] = None
 
 class PairingApprove(BaseModel):

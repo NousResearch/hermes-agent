@@ -373,7 +373,7 @@ export const itSettings = {
         description: 'Workspace con luminosità ridotta'
       },
       system: {
-        label: 'Sistema',
+        label: 'Automatico',
         description: 'Segui l’aspetto del SO'
       }
     },
@@ -1314,6 +1314,9 @@ export const itSettings = {
       modeLanDetail: (url) => `I dispositivi sul tuo Wi-Fi aprono ${url}. Usalo solo su una rete di cui ti fidi.`,
       modePublic: 'Il mio URL',
       modePublicDetail: (port) => `Un indirizzo HTTPS che già gestisci, come Tailscale Serve o un tunnel, che inoltra a http://127.0.0.1:${port}.`,
+      multiAccount: (providers) =>
+        `L’accesso tramite ${providers} può far entrare più di un account. Chiunque acceda agisce come te, con le stesse chat, la stessa memoria, lo stesso agente e lo stesso terminale. Dai a ogni persona un proprio profilo o una propria istanza di Hermes.`,
+      multiAccountDocs: 'Un solo proprietario per Hermes',
       needsNous: 'Accedi prima al tuo account Nous sotto Provider.',
       noLan: 'Questo computer non ha un indirizzo di rete raggiungibile da altri dispositivi.',
       notRunningDetail: 'Avvialo per aprire Hermes da un altro dispositivo.',

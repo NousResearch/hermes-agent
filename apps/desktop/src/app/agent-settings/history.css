@@ -314,6 +314,7 @@
   min-width: 0;
   overflow: hidden;
   font-family: var(--portal-font-mono);
+  font-weight: var(--portal-weight-display);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -457,6 +458,7 @@
   color: var(--ui-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-caption);
   text-transform: uppercase;
 }

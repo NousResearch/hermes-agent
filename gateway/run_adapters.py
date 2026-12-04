@@ -189,11 +189,16 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         ``initial`` selects the capped cold-start budget for platforms whose full connect budget is too long
         to spend before the gateway reaches ``running`` (#85993 — Telegram's 180s).
         """
+        # A connecting Telegram adapter polls before it is published; restart_when_idle waits for it.
+        connecting = self.__dict__.setdefault("_adapters_connecting", set())
+        connecting.add(adapter)
         try:
             ok = await self._connect_adapter_bounded(adapter, platform, is_reconnect=is_reconnect, initial=initial)
         except Exception as exc:
             record_platform_connect(adapter, platform, is_reconnect=is_reconnect, ok=False, exc=exc)
             raise
+        finally:
+            connecting.discard(adapter)
         record_platform_connect(adapter, platform, is_reconnect=is_reconnect, ok=bool(ok))
         return ok
 
@@ -939,7 +944,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # here would undo the adapter's accurate status.
         _degraded = adapter.send_path_degraded
         self._update_platform_runtime_status(
-            platform.value, platform_state="retrying" if _degraded else "connected", error_code=None,
+            platform.value, platform_state="retrying" if _degraded else "connected",
+            error_code=adapter.DEGRADED_STATUS_CODE if _degraded else None,
             error_message=adapter.DEGRADED_STATUS_MESSAGE if _degraded else None,
             needs_attention=False, retrying_since=None,
         )

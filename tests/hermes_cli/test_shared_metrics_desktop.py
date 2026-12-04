@@ -167,7 +167,6 @@ def test_a_day_and_an_area_count_once_across_windows_and_backend_restarts_in_the
            "actions": [{"action": "composer.send", "count": 4, "via": "shortcut"}]}
     for _ in range(2):  # two windows / a restarted backend: nothing of the first process survives
         monkeypatch.setattr(desktop, "_daily", {})
-        monkeypatch.setattr(desktop, "_reported_days", set(), raising=False)
         assert _rpc("shared_metrics.desktop_daily", **day)["result"] == {"recorded": True}
         _rpc("shared_metrics.desktop_feature_use", area="terminal_pane")
 

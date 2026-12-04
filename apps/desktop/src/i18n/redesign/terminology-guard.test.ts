@@ -7,7 +7,7 @@ import { useHistoryCopy } from '@/app/agent-settings/history-copy'
 import { useOverviewActionsCopy } from '@/app/agent-settings/overview-actions-copy'
 import { useAgentSettingsEditorCopy } from '@/app/agent-settings/settings-copy'
 import { useAgentSettingsLayoutCopy } from '@/app/agent-settings/settings-layout-copy'
-import { useCapabilitiesPageDescription } from '@/app/capabilities/page-copy'
+import { useCapabilitiesPageCopy } from '@/app/capabilities/page-copy'
 import { agentCapabilityCopy } from '@/app/capabilities/ui/agent-capability-copy'
 import { chatItemsCopy } from '@/app/chat/items/chat-items-copy'
 import { useHiddenAgentCopy } from '@/app/chat/sidebar/hidden-agent-copy'
@@ -189,7 +189,7 @@ function redesignCopyModules(): Record<string, unknown> {
     agentCapability: agentCapabilityCopy('en'),
     appearanceAdvanced: appearanceAdvancedCopy('en'),
     appearanceOverview: appearanceOverviewCopy('en'),
-    capabilitiesPage: hook(useCapabilitiesPageDescription),
+    capabilitiesPage: hook(useCapabilitiesPageCopy),
     chatItems: chatItemsCopy('en'),
     designSystem: designSystemCopy('en'),
     discovery: discoveryCopy('en'),

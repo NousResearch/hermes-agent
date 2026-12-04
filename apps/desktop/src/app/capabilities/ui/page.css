@@ -335,8 +335,8 @@
 }
 
 /* ── Capabilities inventory header (919:9095) ──
-   The owner sits in the header's trailing slot, where Figma draws its one quiet link: a borderless
-   scope select and an underlined 13px Medium "Agent settings →" at .7 ink. Redesign-only classes. */
+   The owner select sits in the tab's tools row (HADESK-336); the agent-settings hand-off is now an
+   inline link in the page description. Redesign-only classes. */
 .capability-header-scope {
   display: flex;
   min-width: 0;
@@ -364,17 +364,15 @@
   color: var(--ui-text-primary);
 }
 
-.capability-header-link {
-  gap: 4px;
+.page-description-link {
   color: var(--portal-text-secondary);
-  font-size: var(--portal-type-ui-size);
   font-weight: var(--portal-weight-medium);
   text-decoration: underline;
   text-underline-offset: 3px;
   white-space: nowrap;
 }
 
-.capability-header-link:hover {
+.page-description-link:hover {
   color: var(--ui-text-primary);
 }
 

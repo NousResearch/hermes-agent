@@ -28,7 +28,44 @@ REPO = Path(__file__).resolve().parents[2]
 _BAD_INDEX = {"i/crlf", "i/mixed"}
 
 
-def offenders(root: Path) -> list[str]:
+def _changed_paths(root: Path, base: str) -> set[str] | None:
+    """Added/modified/renamed/type-changed paths since *base*, or None to fail open."""
+    proc = subprocess.run(
+        ["git", "diff", "--name-status", "-z", base, "HEAD"],
+        cwd=root, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    parts = [p.decode("utf-8", errors="surrogateescape") for p in proc.stdout.split(b"\0")]
+    changed: set[str] = set()
+    i = 0
+    while i < len(parts) and parts[i]:
+        code = parts[i][0]
+        if code in ("R", "C"):
+            if i + 2 >= len(parts):
+                return None
+            old_path, new_path = parts[i + 1], parts[i + 2]
+            if any(
+                Path(p).name == ".gitattributes" or p == "scripts/ci/check_line_endings.py"
+                for p in (old_path, new_path)
+            ):
+                return None
+            changed.add(new_path)
+            i += 3
+            continue
+        if i + 1 >= len(parts):
+            return None
+        path = parts[i + 1]
+        if Path(path).name == ".gitattributes" or path == "scripts/ci/check_line_endings.py":
+            return None
+        if code in ("A", "M", "T"):
+            changed.add(path)
+        i += 2
+    return changed
+
+
+def offenders(root: Path, base: str | None = None) -> list[str]:
+    changed = _changed_paths(root, base) if base else None
     proc = subprocess.run(["git", "ls-files", "--eol", "-z"], cwd=root, capture_output=True,
                           stdin=subprocess.DEVNULL, timeout=120, check=False)
     if proc.returncode != 0:
@@ -38,6 +75,8 @@ def offenders(root: Path) -> list[str]:
         if not record:
             continue
         info, _, path = record.decode("utf-8", errors="surrogateescape").partition("\t")
+        if changed is not None and path not in changed:
+            continue
         index_eol, _worktree_eol, attr = (info.split() + ["", "", ""])[:3]
         if index_eol in _BAD_INDEX and "-text" not in attr and "eol=crlf" not in attr:
             found.append(path)
@@ -55,10 +94,11 @@ def fix(root: Path, paths: list[str]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fail when a tracked text file is stored with CRLF.")
     parser.add_argument("--fix", action="store_true", help="rewrite offenders with LF and stage them")
+    parser.add_argument("--base", help="only check paths added/modified since this git revision (fails open on .gitattributes or guard edits)")
     parser.add_argument("--root", type=Path, default=REPO, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
-        found = offenders(args.root)
+        found = offenders(args.root, base=args.base)
     except (RuntimeError, OSError) as exc:
         print(f"::error::git ls-files --eol failed: {exc}")
         return 2

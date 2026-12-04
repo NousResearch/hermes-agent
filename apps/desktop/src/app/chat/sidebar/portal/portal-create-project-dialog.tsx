@@ -12,12 +12,17 @@ import { notify } from '@/store/notifications'
 import {
   $portalAgentProjects,
   $portalCreateProjectDialog,
+  $portalProjectBackendSupport,
+  $portalProjectSessions,
   agentPortalProjectsFor,
   closePortalCreateProjectDialog,
+  ownerSupportsProjectMembership,
   PORTAL_PROJECT_NAME_MAX
 } from '@/store/portal-projects'
-import { createPortalProjectSynced, deletePortalProjectSynced } from '@/store/portal-projects-sync'
+import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
+import { createPortalProjectSynced, deletePortalProjectSynced, portalSessionRowFor } from '@/store/portal-projects-sync'
 import { pickProjectFolder } from '@/store/projects'
+import { $sessions } from '@/store/session'
 
 import { usePortalProjectsCopy } from './portal-projects-copy'
 /**
@@ -97,6 +102,17 @@ export function PortalCreateProjectDialog() {
     const previousProject = sessionId
       ? currentEntry.projects.find(project => project.id === currentEntry.sessionProject[sessionId])
       : undefined
+    const priorSession = sessionId
+      ? portalSessionRowFor($sessions.get(), $portalProjectSessions.get(), owner, sessionId, {
+          carried: visiblePortalCarriedRows($portalCarriedSessions.get()),
+          unrouted: activeRequest.unrouted
+        })
+      : undefined
+    const backendSupported = ownerSupportsProjectMembership(
+      owner,
+      priorSession ? [priorSession] : undefined,
+      $portalProjectBackendSupport.get()
+    )
     const created = await createPortalProjectSynced(owner, trimmed, {
       folder,
       moveSessionId: sessionId
@@ -117,13 +133,16 @@ export function PortalCreateProjectDialog() {
       action: {
         label: copy.undo,
         onClick: () => {
+          // A refused assignment never moved the chat, so Undo leaves its membership alone.
           deletePortalProjectSynced(
             owner,
             created.project,
-            sessionId
+            sessionId && !created.moveRefused
               ? {
+                  backendSupported,
                   previousProjectId: created.previousProjectId,
                   previousProjectPath: previousProject?.path ?? null,
+                  previousStoredProjectId: priorSession?.project_id,
                   sessionId
                 }
               : undefined

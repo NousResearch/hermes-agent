@@ -346,7 +346,8 @@ def _project_tree_row(entry) -> dict:
         "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,
         "input_tokens": s.input_tokens or 0, "output_tokens": s.output_tokens or 0,
         "actual_cost_usd": s.actual_cost_usd, "estimated_cost_usd": s.estimated_cost_usd, "model": s.model,
-        "is_active": False, "cwd": s.cwd, "git_branch": s.git_branch, "git_repo_root": s.git_repo_root}
+        "is_active": False, "cwd": s.cwd, "git_branch": s.git_branch, "git_repo_root": s.git_repo_root,
+        "project_id": s.project_id}
 
 
 def _project_tree_inputs(

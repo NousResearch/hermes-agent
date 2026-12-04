@@ -36,7 +36,7 @@ def test_mcp_progress_notifications_reach_tool_progress_callback(monkeypatch, tm
 
     from tools.context import bound_tool_progress
     from tools.mcp import discovery as disc
-    from tools.mcp import loop as _loop
+    from tools.mcp import runtime as _loop
     from tools.registry import registry
 
     events = []
@@ -46,7 +46,7 @@ def test_mcp_progress_notifications_reach_tool_progress_callback(monkeypatch, tm
             result = registry.dispatch("mcp__prog__slow", {})
         assert "done" in result
     finally:
-        from tools.mcp.lifecycle import shutdown_mcp_servers
+        from tools.mcp.runtime import shutdown_mcp_servers
         shutdown_mcp_servers()
         _loop._stop_mcp_loop()
 

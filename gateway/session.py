@@ -720,6 +720,32 @@ def _canonical_participant(source: SessionSource) -> Optional[str]:
     return participant_id
 
 
+# Sources keyed "dm" whose chat is not one person's: an ntfy topic, a Raft channel, an A2A context
+# anyone holding the peer token can join.
+_BROADCAST_DM_PLATFORMS = frozenset({"ntfy", "raft", "a2a"})
+# Automation routes (generic and Microsoft Graph webhooks): one fixed sender id for every caller.
+_NON_PERSONAL_CHAT_TYPES = frozenset({"webhook"})
+
+
+def is_single_principal_session(
+    source: SessionSource, *, group_sessions_per_user: bool = True,
+    thread_sessions_per_user: bool = False,
+) -> bool:
+    """Whether *source*'s session belongs to its sender alone, so session-scoped security state
+    (the ``/yolo`` bypass) cannot reach anyone else in the chat. Mirrors :func:`build_session_key`'s
+    isolation rules, plus the chats whose key is per-chat but whose chat is not one person's."""
+    if getattr(source, "shared_session", False) or source.chat_type in _NON_PERSONAL_CHAT_TYPES:
+        return False  # a Slack group DM keys "dm" but is shared; Telegram observed groups/channels
+    participant = _canonical_participant(source)
+    if source.chat_type == "dm":
+        # No chat id and no sender: build_session_key's bare per-platform sink, one for everyone.
+        return source.platform.value not in _BROADCAST_DM_PLATFORMS and bool(source.chat_id or participant)
+    if not participant:
+        return False  # a participant-less group key is the whole chat's
+    thread_id = source.thread_id or source.prospective_thread_id
+    return group_sessions_per_user and (thread_sessions_per_user or not thread_id)
+
+
 def build_session_key(
     source: SessionSource, group_sessions_per_user: bool = True,
     thread_sessions_per_user: bool = False, profile: Optional[str] = None,

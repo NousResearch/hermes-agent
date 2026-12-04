@@ -7,12 +7,20 @@ ONE forced refresh. Any later 401 in the same turn (or a refresh that handed bac
 that just failed) waits out ``TRANSIENT_AUTH_BACKOFF_S`` and retries with the store's current
 key, adopting a peer's rotation but never POSTing again. A dead grant (refresh rejected)
 still fails fast through rotation, and so does an entitlement 403.
+
+:func:`refresh_after_401` is the one-shot per-provider refresh of the credential in hand after a 401,
+shared by the turn loop and the prompt-cache keep-alive: it decides and refreshes, and hands the
+user-facing lines back instead of printing them, because the keep-alive runs on a timer thread
+between turns where nothing may print into the chat.
 """
 
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from typing import Any, Optional
+
+from agent.error_classifier import FailoverReason
 
 # Waits before each retry of an unexpired Nous key that keeps answering 401 (~50 s in total).
 TRANSIENT_AUTH_BACKOFF_S = (5.0, 15.0, 30.0)
@@ -22,6 +30,75 @@ _ACTIVITY_TOUCH_S = 30.0
 # A 401 this long after the episode's last one starts a new episode (one more refresh allowed):
 # hour-long turns must still recover from a key revoked later in the same turn.
 _EPISODE_IDLE_S = 120.0
+
+
+@dataclass(frozen=True)
+class AuthRefresh:
+    """What :func:`refresh_after_401` did. ``refreshed``: a new credential is live, retry the request.
+    ``notes``: what the turn loop tells the user, in order, as ``(kind, text)``; kinds are ``status``
+    (buffered retry status), ``print``, ``nous_401`` and ``anthropic_401`` (the provider's diagnostics)."""
+
+    refreshed: bool
+    notes: tuple[tuple[str, str], ...] = ()
+
+
+def key_was_judged(classified: Any) -> bool:
+    """Whether a rejected request's classified error judged the credential at all: a 401 relaying a
+    connect failure is classified ``timeout`` (the proxy never reached its upstream, #154682), so no
+    refresh is due for it."""
+    return classified.reason is not FailoverReason.timeout
+
+
+def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
+    """Per-provider one-shot credential refresh on a 401 (codex/xai, vertex, nous, a profile's
+    ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403. ``retry`` is the attempt's
+    ``TurnRetryState``: each provider's guard fires once per attempt. Runs under the agent's
+    credential-refresh lock."""
+    from agent.client_lifecycle import credential_refresh_lock
+    from agent.turn_recovery_codex import _is_xai_bad_credentials_403
+
+    if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
+        return AuthRefresh(False)
+    with credential_refresh_lock(agent):
+        return _refresh_after_401(agent, retry, status_code)
+
+
+def _refresh_after_401(agent: Any, retry: Any, status_code: Optional[int]) -> AuthRefresh:
+    from agent.conversation_loop import _credential_refresh_profile
+
+    notes: list[tuple[str, str]] = []
+    if (agent.api_mode == "codex_responses" and agent.provider in {"openai-codex", "xai-oauth"}
+            and not retry.codex_auth_retry_attempted):
+        retry.codex_auth_retry_attempted = True
+        if agent._try_refresh_codex_client_credentials(force=True):
+            label = "xAI OAuth" if agent.provider == "xai-oauth" else "Codex"
+            return AuthRefresh(True, (("status", f"🔐 {label} auth refreshed after {status_code}. Retrying request..."),))
+    if agent.api_mode == "chat_completions" and agent.provider == "vertex" and not retry.vertex_auth_retry_attempted:
+        retry.vertex_auth_retry_attempted = True
+        if agent._try_refresh_vertex_client_credentials():
+            return AuthRefresh(True, (("status", "🔐 Vertex AI token refreshed after 401. Retrying request..."),))
+    if (agent.api_mode in ("chat_completions", "anthropic_messages") and agent.provider == "nous"
+            and not retry.nous_auth_retry_attempted):
+        retry.nous_auth_retry_attempted = True
+        # The pool already spent this episode's one forced refresh (and its backoff retries):
+        # a second force here would redeem the rotating grant again for a server-side 401.
+        if not nous_pool_refreshed_this_turn(agent) and agent._try_refresh_nous_client_credentials(force=True):
+            return AuthRefresh(True, (("status", "🔐 Nous agent key refreshed after 401. Retrying request..."),))
+        notes.append(("nous_401", ""))
+    if not retry.provider_auth_refresh_attempted and (profile := _credential_refresh_profile(agent)) is not None:
+        retry.provider_auth_refresh_attempted = True
+        if agent._try_refresh_provider_runtime_credentials(reason="unauthorized"):
+            from agent.provider_route_hooks import ask_on_error_path
+            notice = ask_on_error_path(profile, "credential_refresh_notice", "", reason="unauthorized") or (
+                f"{profile.display_name or profile.name} credentials refreshed after 401. Retrying request...")
+            return AuthRefresh(True, (*notes, ("status", "🔐 " + notice)))
+    if (agent.api_mode == "anthropic_messages" and hasattr(agent, "_anthropic_api_key")
+            and not retry.anthropic_auth_retry_attempted):
+        retry.anthropic_auth_retry_attempted = True
+        if agent._try_refresh_anthropic_client_credentials() or agent._refresh_anthropic_after_401():
+            return AuthRefresh(True, (*notes, ("print", "🔐 Anthropic credentials refreshed after 401. Retrying request...")))
+        notes.append(("anthropic_401", ""))
+    return AuthRefresh(False, tuple(notes))
 
 
 def _ra():

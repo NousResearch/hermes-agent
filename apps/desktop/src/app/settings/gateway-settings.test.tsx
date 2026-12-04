@@ -288,7 +288,7 @@ describe('GatewaySettings', () => {
       agents: [{ id: 'moved', name: 'Moved agent', dashboardUrl: saved.url }],
       org: { id: 'new-team' }
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Select', exact: true }))
+    fireEvent.click(screen.getByRole('button', { name: /^Select$/ }))
     await screen.findByRole('button', { name: en.settings.gateway.cloudUseSaved })
     expect(save).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
@@ -371,7 +371,7 @@ describe('GatewaySettings', () => {
       }
     })
     render(<GatewaySettings embedded />)
-    const buttons = await screen.findAllByRole('button', { name: 'Connect', exact: true })
+    const buttons = await screen.findAllByRole('button', { name: /^Connect$/ })
     expect(agentSignIn).not.toHaveBeenCalled()
     expect(applyConnectionConfig).not.toHaveBeenCalled()
     fireEvent.click(buttons[0])

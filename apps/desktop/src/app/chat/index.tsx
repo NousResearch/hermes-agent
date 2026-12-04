@@ -428,13 +428,14 @@ export function ChatRuntimeBoundary({
     reload: onReload
   })
   const newerAvailable = history.page?.newerAvailable ?? false
-  const { revealRow, returnToLatest } = history
+  const { revealNewer, revealRow, returnToLatest } = history
   const historicalMessages = history.page?.messages
 
   const transcriptWindow = useMemo(
     () => ({
       olderAvailable,
       expandWindow,
+      expandNewerWindow: revealNewer,
       revealRow,
       returnToLatest,
       // Live navigation reads the session store. Broadcasting the changing
@@ -443,7 +444,16 @@ export function ChatRuntimeBoundary({
       isHistorical,
       newerAvailable
     }),
-    [expandWindow, olderAvailable, revealRow, returnToLatest, historicalMessages, isHistorical, newerAvailable]
+    [
+      expandWindow,
+      olderAvailable,
+      revealNewer,
+      revealRow,
+      returnToLatest,
+      historicalMessages,
+      isHistorical,
+      newerAvailable
+    ]
   )
 
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({

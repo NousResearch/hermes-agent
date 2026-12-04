@@ -1233,3 +1233,38 @@ describe('PluginsTab catalog UX', () => {
     expect(requestGateway).not.toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'remove' }))
   })
 })
+
+describe('PluginsTab on the redesigned page', () => {
+  it('renders cards with no view toggle even when the saved preference is list', async () => {
+    $shellChoice.set(true)
+    $catalogCardView.set(false)
+    seedCatalog([weatherEntry])
+
+    await act(async () => {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <PageSearchShell
+            onSearchChange={() => undefined}
+            pageTitle="Plugins & skills"
+            searchHidden
+            searchValue=""
+            secondaryAction={<span />}
+          >
+            <PluginsTab onQueryChange={() => undefined} profile={null} query="" />
+          </PageSearchShell>
+        </QueryClientProvider>
+      )
+    })
+
+    expect(screen.getAllByRole('article').length).toBeGreaterThan(0)
+    expect(document.querySelector('[data-catalog-list]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'List view' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Card view' })).toBeNull()
+
+    // Row 1 carries the tabs only; its controls slot stays empty.
+    const stickyRow = document.querySelector<HTMLElement>('[data-slot="page-sticky-row"]')!
+    expect(stickyRow.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
+    // The stored classic preference is untouched.
+    expect($catalogCardView.get()).toBe(false)
+  })
+})

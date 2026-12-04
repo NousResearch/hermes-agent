@@ -35,7 +35,7 @@ beforeEach(() => {
   $activeGatewayProfile.set('default')
   $profileSwitchFailure.set(null)
   $profileSwitchPending.set(null)
-  ;(globalThis as { window?: unknown }).window = {}
+  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
 })
 
 describe('rail switch failure', () => {

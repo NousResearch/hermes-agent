@@ -4,7 +4,6 @@ import { allPaneIds, type LayoutNode } from '@/components/pane-shell/tree/model'
 import { $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes, setPaneRouteCollapsed } from '@/components/pane-shell/tree/store-route-collapse'
 import { persistentAtom } from '@/lib/persisted'
-import { $chatItemsOpen } from '@/store/chat-items'
 import { $fileBrowserOpen } from '@/store/layout'
 import { $overviewOpen } from '@/store/overview-pane'
 import { currentSessionId } from '@/store/preview-ownership'
@@ -31,8 +30,7 @@ const TOOL_STORES = {
   overview: $overviewOpen,
   files: $fileBrowserOpen,
   review: $reviewOpen,
-  terminal: $terminalTakeover,
-  items: $chatItemsOpen
+  terminal: $terminalTakeover
 } satisfies Record<string, WritableAtom<boolean>>
 
 export type ChatTool = keyof typeof TOOL_STORES

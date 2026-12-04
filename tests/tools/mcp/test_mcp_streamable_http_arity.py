@@ -170,12 +170,44 @@ def test_the_seeded_header_is_the_handshake_version_on_the_wire():
                     return_value=_transport_yielding(MagicMock(), MagicMock())), \
              _patch("tools.mcp.client.ClientSession", _DummySession), \
              _patch.object(MCPServerTask, "_discover_tools", _discover_tools):
-            await server._run_http({"url": "https://example.com/mcp"})
+            await server._run_http({"url": "https://example.com/mcp", "protocol": "legacy"})
 
     asyncio.run(_drive())
 
     headers = {k.lower(): v for k, v in (seen.get("headers") or {}).items()}
     assert headers.get("mcp-protocol-version") == LATEST_HANDSHAKE_VERSION
+
+
+def test_auto_mode_does_not_pin_legacy_protocol_header():
+    from unittest.mock import patch as _patch
+
+    from tools.mcp.client import MCPServerTask
+
+    server = MCPServerTask("remote")
+    seen: dict = {}
+
+    class _CapturingAsyncClient(_DummyAsyncClient):
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+            super().__init__(**kwargs)
+
+    async def _discover_tools(self):
+        self._shutdown_event.set()
+
+    async def _drive():
+        with _patch("tools.mcp.client._MCP_HTTP_AVAILABLE", True), \
+             _patch("tools.mcp.client._MCP_NEW_HTTP", True), \
+             _patch_sdk_async_client(_CapturingAsyncClient), \
+             _patch("tools.mcp.client.streamable_http_client",
+                    return_value=_transport_yielding(MagicMock(), MagicMock())), \
+             _patch("tools.mcp.client.ClientSession", _DummySession), \
+             _patch.object(MCPServerTask, "_discover_tools", _discover_tools):
+            await server._run_http({"url": "https://example.com/mcp"})
+
+    asyncio.run(_drive())
+
+    headers = {k.lower(): v for k, v in (seen.get("headers") or {}).items()}
+    assert "mcp-protocol-version" not in headers
 
 
 def test_an_explicit_protocol_header_still_wins():

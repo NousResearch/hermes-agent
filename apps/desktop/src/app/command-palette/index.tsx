@@ -441,6 +441,9 @@ const toSessionEntry = (session: SessionRow): SessionEntry => ({
 const sessionKeywords = (session: SessionEntry, ...tags: string[]): string[] =>
   [...tags, 'chat', 'session', session.preview, session.git_branch].filter((word): word is string => !!word)
 
+/** The redesign's rail name for the destination classic calls "Capabilities". */
+const REDESIGN_CAPABILITIES_LABEL = 'Hermes Market'
+
 interface ConnectionsSearchTermsOptions {
   /** The Capabilities heading the row sits under. */
   capLabel: string
@@ -453,9 +456,10 @@ interface ConnectionsSearchTermsOptions {
 
 /**
  * The rows that talk about connections in the root palette. The redesign has two destinations:
- * Connections owns the word (apps, MCP, messaging) and Capabilities owns skills and plugins; classic
+ * Connections owns the word (apps, MCP, messaging) and Hermes Market owns skills and plugins; classic
  * keeps its single Capabilities row, whose Connectors tab is what "connections" has always found.
- * `title` names the destination's own row, `label` the deep-link row under the Capabilities heading.
+ * `title` names the destination's own row; `label` names the redesign's plain Connections page and
+ * classic's deep-link row under the Capabilities heading.
  */
 export function connectionsSearchTerms({
   capLabel,
@@ -479,7 +483,7 @@ export function connectionsSearchTerms({
         'messaging',
         'model context protocol'
       ],
-      label: `${capLabel}: ${portal ? redesignTitle : classicTitle}`,
+      label: portal ? redesignTitle : `${capLabel}: ${classicTitle}`,
       title: portal ? redesignTitle : classicTitle
     },
     gateways: [
@@ -589,7 +593,7 @@ export function CommandPalette() {
 function useConnectionsPaletteTerms(portal: boolean) {
   const { t } = useI18n()
   const connCopy = useConnectionsCopy()
-  const capLabel = t.commandCenter.nav.capabilities.title
+  const capLabel = portal ? REDESIGN_CAPABILITIES_LABEL : t.commandCenter.nav.capabilities.title
   const classicTitle = t.connectorsPage.title
   const redesignTitle = connCopy.page.title
 
@@ -908,8 +912,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                   action: 'nav.capabilities' as const,
                   icon: Wrench,
                   id: 'nav-capabilities',
-                  keywords: ['skills', 'plugins', 'tools', 'capabilities'],
-                  label: cc.nav.capabilities.title,
+                  keywords: ['skills', 'plugins', 'tools', 'capabilities', 'hermes market', 'market'],
+                  label: REDESIGN_CAPABILITIES_LABEL,
                   run: go(CAPABILITIES_ROUTE)
                 }
               ]
@@ -1190,7 +1194,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     // Deep-link straight to a Capabilities sub-tab. The root "Go to" entry only
     // lands on the top-level Skills view; typing "mcp"/"tools"/"skills" should
     // jump to the exact tab (matches the "not just the top lvl" ask).
-    const capLabel = t.commandCenter.nav.capabilities.title
+    const capLabel = portal ? REDESIGN_CAPABILITIES_LABEL : t.commandCenter.nav.capabilities.title
 
     result.push({
       heading: capLabel,
@@ -1206,7 +1210,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           icon: SlidersHorizontal,
           id: 'cap-toolsets',
           keywords: ['tools', 'toolsets', 'capabilities'],
-          label: `${capLabel}: ${t.skills.tabToolsets}`,
+          label: portal
+            ? `${t.simplifiedAgents.settings}: ${t.skills.tabToolsets}`
+            : `${capLabel}: ${t.skills.tabToolsets}`,
           run: go(toolsRoute(portal, $activeGatewayProfile.get()))
         },
         {

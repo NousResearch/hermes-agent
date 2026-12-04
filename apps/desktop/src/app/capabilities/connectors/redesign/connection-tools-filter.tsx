@@ -227,31 +227,43 @@ function ToolFilterPopover({ copy, filter, filteredCount, onFilterChange, tools 
             </Button>
           </div>
 
-          <section className="conn-filter-section">
-            <span className="conn-filter-label">{copy.tools.whatItDoes}</span>
-            <p className="conn-filter-hint">{copy.tools.whatItDoesHint}</p>
-            <div aria-label={copy.tools.whatItDoes} className="conn-filter-grid" role="group">
-              <FacetOption
-                checked={filter.facets.length === 0}
-                count={facetCounts.all}
-                label={copy.toolFilters.all}
-                onToggle={() => onFilterChange({ facets: [] })}
-              />
-              {CONNECTION_TOOL_FACETS.map(facet => (
-                <FacetOption
-                  checked={filter.facets.includes(facet)}
-                  count={facetCounts[facet]}
-                  key={facet}
-                  label={copy.badges[facet]}
-                  onToggle={() =>
-                    onFilterChange({
-                      facets: toggleToolFacetFilter(filter.facets, facet, CONNECTION_TOOL_FACETS)
-                    })
-                  }
-                />
-              ))}
-            </div>
-          </section>
+          {(() => {
+            const visibleFacets = CONNECTION_TOOL_FACETS.filter(
+              facet => facetCounts[facet] > 0 || filter.facets.includes(facet)
+            )
+
+            if (visibleFacets.length === 0) {
+              return null
+            }
+
+            return (
+              <section className="conn-filter-section">
+                <span className="conn-filter-label">{copy.tools.whatItDoes}</span>
+                <p className="conn-filter-hint">{copy.tools.whatItDoesHint}</p>
+                <div aria-label={copy.tools.whatItDoes} className="conn-filter-grid" role="group">
+                  <FacetOption
+                    checked={filter.facets.length === 0}
+                    count={facetCounts.all}
+                    label={copy.toolFilters.all}
+                    onToggle={() => onFilterChange({ facets: [] })}
+                  />
+                  {visibleFacets.map(facet => (
+                    <FacetOption
+                      checked={filter.facets.includes(facet)}
+                      count={facetCounts[facet]}
+                      key={facet}
+                      label={copy.badges[facet]}
+                      onToggle={() =>
+                        onFilterChange({
+                          facets: toggleToolFacetFilter(filter.facets, facet, CONNECTION_TOOL_FACETS)
+                        })
+                      }
+                    />
+                  ))}
+                </div>
+              </section>
+            )
+          })()}
 
           <section className="conn-filter-section">
             <span className="conn-filter-label">{copy.toolFilters.status}</span>

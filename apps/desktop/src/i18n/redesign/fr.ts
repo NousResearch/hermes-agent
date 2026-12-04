@@ -39,7 +39,6 @@ export const frRedesign: RedesignOverlay = {
       disconnectBody:
         'Ce compte sera déconnecté pour tous les agents utilisant le même compte Nous, pas seulement pour cet agent. Vous pourrez le reconnecter à tout moment.',
       appSwitch: (name: string) => `L’agent peut utiliser ${name}`,
-      bothOn: (name: string) => `Les deux sont activés : l’agent voit donc chaque outil ${name} en double.`,
       nousLine: 'Les applications Nous suivent votre compte, pas l’agent.',
       rulesSignIn: 'Connectez-vous pour modifier ce que l’agent peut faire ici.'
     },

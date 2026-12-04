@@ -32,7 +32,10 @@ export function DisclosureRow({
   trailing?: ReactNode
 }) {
   return (
-    <div className="group/disclosure-row relative flex w-full max-w-full min-w-0 text-(--ui-text-tertiary)">
+    <div
+      className="group/disclosure-row relative flex w-full max-w-full min-w-0 text-(--ui-text-tertiary)"
+      data-slot="disclosure-row"
+    >
       <button
         aria-expanded={onToggle ? open : undefined}
         className={cn(

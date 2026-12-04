@@ -30,11 +30,12 @@ it('clips the stage-wide artwork bleed at the splash layer instead of scrolling 
 })
 
 it('centres the 640 column and keeps the mode-dependent artwork row out of its width', () => {
-  const stage = rule(":root[data-shell='portal'] .discovery-welcome-stage")
+  const splash = rule(":root[data-shell='portal'] .discovery-splash")
   const welcome = rule(":root[data-shell='portal'] .discovery-welcome")
 
-  expect(stage).toContain('flex: 1')
-  expect(stage).toContain('min-inline-size: 0')
+  expect(splash).toContain('display: flex')
+  expect(splash).toContain('flex: 1')
+  expect(splash).toContain('min-width: 0')
   expect(welcome).toContain('inline-size: min(var(--portal-column-landing), 100%)')
   expect(welcome).toContain('min-inline-size: 0')
   expect(welcome).toContain('margin-inline: auto')

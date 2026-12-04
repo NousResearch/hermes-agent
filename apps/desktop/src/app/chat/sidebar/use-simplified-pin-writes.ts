@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { mutateSessionHttp } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
@@ -30,6 +30,9 @@ function pinRowWasRemoved(pin: CachedPin) {
     sessionRemovalIntersected(pin.removal, pin.row.id) || sessionRemovalIntersected(pin.removal, sessionPinId(pin.row))
   )
 }
+
+/** The durable identity a pin write is kept under. */
+const pinRowKey = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
 
 /** Keep acknowledged pins visible while older list requests finish. */
 export function useSimplifiedPinWrites(owner: string | null, refresh: () => void | Promise<void>) {
@@ -70,8 +73,6 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
       }),
     []
   )
-
-  const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
 
   useEffect(() => {
     const next = new Map(retained)
@@ -129,7 +130,7 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
   }, [writes])
 
   async function setPinned(row: SessionInfo, value: boolean) {
-    const key = keyFor(row)
+    const key = pinRowKey(row)
 
     if (inflight.current.has(key)) {
       return
@@ -202,10 +203,9 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
     await refresh()
   }
 
-  return {
-    rows,
-    setPinned,
-    value: (row: SessionInfo) => writes.get(keyFor(row))?.value,
-    pending: (row: SessionInfo) => writes.get(keyFor(row))?.expiresAt === null
-  }
+  // Stable identities: the sidebar's derived pin list memo keys on these instead of missing every render.
+  const value = useCallback((row: SessionInfo) => writes.get(pinRowKey(row))?.value, [writes])
+  const pending = useCallback((row: SessionInfo) => writes.get(pinRowKey(row))?.expiresAt === null, [writes])
+
+  return { rows, setPinned, value, pending }
 }

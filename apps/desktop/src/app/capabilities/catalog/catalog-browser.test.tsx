@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { queryClient } from '@/lib/query-client'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { PageSearchShell } from '../../page-search-shell'
 
@@ -13,16 +14,18 @@ import { type CatalogKind, parseCatalog } from './catalog-data'
 import { $catalogCardView } from './store'
 
 beforeEach(() => {
+  $shellChoice.set(false)
   $catalogCardView.set(true)
 })
 
 afterEach(() => {
   cleanup()
   queryClient.clear()
+  $shellChoice.set(null)
   $catalogCardView.set(true)
 })
 
-function setup(kind: CatalogKind, agentLayout = false) {
+function setup(kind: CatalogKind, agentLayout = false, portal = false) {
   const entries = parseCatalog(
     kind,
     ['alpha', 'beta'].map(name => ({
@@ -48,7 +51,14 @@ function setup(kind: CatalogKind, agentLayout = false) {
 
     return (
       <QueryClientProvider client={queryClient}>
-        <PageSearchShell onSearchChange={setQuery} searchPlaceholder="Search catalog" searchValue={query}>
+        <PageSearchShell
+          onSearchChange={portal ? undefined : setQuery}
+          pageTitle={portal ? 'Plugins & skills' : undefined}
+          searchHidden={portal}
+          searchPlaceholder={portal ? undefined : 'Search catalog'}
+          searchValue={portal ? undefined : query}
+          secondaryAction={portal ? <span /> : undefined}
+        >
           <CatalogBrowser
             agentLayout={agentLayout}
             isInstalled={entry => entry.name === 'beta'}
@@ -135,6 +145,34 @@ describe.each(['skills', 'plugins'] as const)('%s catalog layouts', kind => {
     expect(screen.getAllByRole('article')).toHaveLength(1)
     expect(screen.getByRole('button', { name: /^Memory/, pressed: true })).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe.each(['skills', 'plugins'] as const)('%s catalog on the redesigned page', kind => {
+  it('stays on cards with no view toggle when the saved preference is list', () => {
+    $shellChoice.set(true)
+    $catalogCardView.set(false)
+
+    const { container } = setup(kind, false, true)
+
+    expect(screen.getAllByRole('article')).toHaveLength(2)
+    expect(container.querySelector(`[data-catalog-list="${kind}"]`)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'List view' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Card view' })).toBeNull()
+    // The stored classic choice is left for the classic shell, not rewritten by the redesign.
+    expect($catalogCardView.get()).toBe(false)
+  })
+
+  it('keeps row 1 empty and puts the tab tools in the second row', () => {
+    $shellChoice.set(true)
+
+    setup(kind, false, true)
+
+    const row = document.querySelector<HTMLElement>('[data-slot="page-sticky-row"]')!
+    const tools = document.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary"]')!
+    expect(row.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
+    expect(within(tools).getByRole('textbox', { name: /^Search / })).toBeTruthy()
+    expect(within(row).queryByRole('button', { name: /view$/ })).toBeNull()
   })
 })
 

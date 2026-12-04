@@ -94,9 +94,15 @@ function leave(event: Event) {
   }
 }
 
-/** Installs the shared arc once per document; the returned cleanup drops this caller's hold. */
-export function syncCatalogArcs() {
+/** Installs the shared arc once per document; the returned cleanup drops this caller's hold.
+ *  The redesign's cards paint no arc (catalog.css), so its callers pass `false` and the page
+ *  adds no document listeners or animation work at all. */
+export function syncCatalogArcs(enabled: boolean) {
   let released = false
+
+  if (!enabled) {
+    return () => {}
+  }
 
   if (installs++ === 0) {
     document.addEventListener('pointerover', enter)

@@ -41,6 +41,10 @@ const CHAT_STATUS_IDS: readonly string[] = [
   'approval-mode'
 ]
 
+/** The update pills close the bar, after plugin chips, as on the classic bar: a waiting update has
+ *  to be in sight, not two clicks into the Settings menu. */
+const TRAILING_STATUS_IDS: readonly string[] = ['version-client', 'version-backend']
+
 /** Items the redesign's own chrome already carries: the popover's header opens the Command Center,
  *  the tool rail the terminal, and the popover's first card is the gateway's health. */
 const CARRIED_BY_CHROME = new Set(['command-center', 'gateway-health', 'terminal'])
@@ -97,7 +101,7 @@ function useCollapsedApprovalModeSync(portal: boolean, barOpen: boolean): void {
 }
 
 const onBar = (item: StatusbarItem, contributed: ReadonlySet<string>) =>
-  CHAT_STATUS_IDS.includes(item.id) || contributed.has(item.id)
+  CHAT_STATUS_IDS.includes(item.id) || TRAILING_STATUS_IDS.includes(item.id) || contributed.has(item.id)
 
 /** The classic bar's hide rule: a readout the user switched off stays off. An item without a
  *  toggle is never listed there and always shows; locked ones (the update pills) cannot be hidden. */
@@ -115,7 +119,8 @@ export function statusBarItems(
 
   return [
     ...CHAT_STATUS_IDS.flatMap(id => shown.filter(item => item.id === id)),
-    ...shown.filter(item => contributed.has(item.id) && !CHAT_STATUS_IDS.includes(item.id))
+    ...shown.filter(item => contributed.has(item.id) && !CHAT_STATUS_IDS.includes(item.id)),
+    ...TRAILING_STATUS_IDS.flatMap(id => shown.filter(item => item.id === id))
   ]
 }
 
@@ -199,9 +204,7 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
   // `statusBarItems` has already dropped hidden readouts, so the menu lists the raw candidates
   // instead: a hidden one has to be there to be switched back on. Waiting readouts stay listed
   // too — their toggle does not depend on a value having arrived.
-  const toggleItems = props.items.filter(
-    item => !item.hidden && item.toggleLabel && onBar(item, props.contributed)
-  )
+  const toggleItems = props.items.filter(item => !item.hidden && item.toggleLabel && onBar(item, props.contributed))
 
   const menu = (
     <ContextMenuContent className="w-52">

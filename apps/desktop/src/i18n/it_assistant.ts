@@ -277,6 +277,7 @@ export const itAssistant = {
     thread: {
       loadingSession: 'Caricamento sessione',
       showEarlier: 'Mostra messaggi precedenti',
+      showNewer: 'Mostra messaggi più recenti',
       loadingResponse: 'Hermes sta caricando una risposta',
       loadingLocalModel: (model: string) => `Caricamento di ${model} in memoria`,
       processingPrompt: 'Elaborazione del prompt',

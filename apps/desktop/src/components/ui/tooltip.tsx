@@ -247,6 +247,13 @@ interface TipProps extends Omit<TooltipContentProps, 'content'> {
   label: React.ReactNode
   children: React.ReactNode
   delayDuration?: number
+  /** Keep the trigger mounted but never open, so a width-driven reveal can suppress the tip
+   *  without remounting (and losing focus on) the row underneath it. */
+  disabled?: boolean
+  /** Controlled open state. Triggers that need the tip gone the moment a pointer leaves (drag
+   *  handles, splitters) own the open state so no Radix hover/focus transition can outlive it. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }
 
 // Drop-in replacement for native `title=`: wrap any single element. Instant,
@@ -268,7 +275,15 @@ interface TipProps extends Omit<TooltipContentProps, 'content'> {
 // tried and reverted. `asChild` puts `data-slot="tooltip-trigger"` on the
 // child element itself, so arming REPLACES that node — which broke 18 tests
 // encoding that contract, and risks focus/ref identity at every call site.
-function Tip({ label, children, delayDuration = TIP_DELAY_MS, ...props }: TipProps) {
+function Tip({
+  disabled,
+  label,
+  children,
+  delayDuration = TIP_DELAY_MS,
+  open,
+  onOpenChange,
+  ...props
+}: TipProps) {
   // A component rendered in isolation (every unit test, and any surface
   // mounted outside the app root) has no provider above it, and Radix throws
   // "`Tooltip` must be used within `TooltipProvider`". Fall back to a local
@@ -281,7 +296,12 @@ function Tip({ label, children, delayDuration = TIP_DELAY_MS, ...props }: TipPro
   }
 
   const tip = (
-    <Tooltip delayDuration={delayDuration} disableHoverableContent>
+    <Tooltip
+      delayDuration={delayDuration}
+      disableHoverableContent
+      onOpenChange={onOpenChange}
+      open={disabled ? false : open}
+    >
       <TooltipTrigger asChild>{children}</TooltipTrigger>
       <TooltipContent {...props}>{label}</TooltipContent>
     </Tooltip>

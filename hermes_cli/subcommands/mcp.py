@@ -9,62 +9,55 @@ from typing import Callable
 def build_mcp_parser(subparsers, *, cmd_mcp: Callable) -> None:
     """Attach the ``mcp`` subcommand to ``subparsers``."""
     mcp_parser = subparsers.add_parser(
-        "mcp", help="Manage MCP server connections",
-        description="Manage MCP server connections.\n\n"
-            "MCP servers provide additional tools via the Model Context Protocol.\n"
-            "Use 'hermes mcp add' to connect to a new server. Running Hermes itself as an\n"
-            "MCP server is the mcp-serve plugin: `hermes plugins install mcp-serve`.")
+        "mcp",
+        help="Manage MCP server connections",
+        description=(
+            "Manage MCP server connections.\n\n"
+            "Use 'hermes mcp add <name> <url>' or 'hermes mcp add <name> -- <cmd...>' to connect a server."
+        ),
+    )
     mcp_sub = mcp_parser.add_subparsers(dest="mcp_action")
 
-    mcp_add_p = mcp_sub.add_parser("add", help="Add an MCP server (discovery-first install)")
+    mcp_add_p = mcp_sub.add_parser("add", help="Add an MCP server")
     mcp_add_p.add_argument("name", help="Server name (used as config key)")
+    mcp_add_p.add_argument("target", nargs="*", default=[], help="Endpoint URL or `-- <cmd> [args...]`")
     mcp_add_p.add_argument("--url", help="HTTP/SSE endpoint URL")
-    # dest="mcp_command": the default dest="command" would clobber the top-level
-    # subcommand name the dispatcher routes on (None when omitted → falls into chat).
+    # dest="mcp_command" avoids colliding with the top-level subcommand dest.
     mcp_add_p.add_argument("--command", dest="mcp_command", help="Stdio command (e.g. npx)")
-    mcp_add_p.add_argument(
-        "--args", nargs=argparse.REMAINDER, default=[],
-        help="Arguments for stdio command; must be the last option")
+    mcp_add_p.add_argument("--args", nargs=argparse.REMAINDER, default=[], help="Arguments for stdio command")
     mcp_add_p.add_argument("--auth", choices=["oauth", "header"], help="Auth method")
     mcp_add_p.add_argument("--preset", help="Known MCP preset name")
-    mcp_add_p.add_argument(
-        "--connect-timeout", type=float,
-        help="Timeout in seconds for initial connection and tool discovery")
-    mcp_add_p.add_argument(
-        "--env", nargs="*", default=[], help="Environment variables for stdio servers (KEY=VALUE)")
+    mcp_add_p.add_argument("--env", nargs="*", default=[], help="Environment variables for stdio servers (KEY=VALUE)")
 
     mcp_rm_p = mcp_sub.add_parser("remove", aliases=["rm"], help="Remove an MCP server")
     mcp_rm_p.add_argument("name", help="Server name to remove")
 
-    mcp_sub.add_parser("list", aliases=["ls"], help="List configured MCP servers")
+    mcp_ls_p = mcp_sub.add_parser("list", aliases=["ls"], help="List configured MCP servers")
+    mcp_ls_p.add_argument("--json", dest="as_json", action="store_true", help="Output machine-readable JSON")
 
-    mcp_test_p = mcp_sub.add_parser("test", help="Test MCP server connection")
+    mcp_get_p = mcp_sub.add_parser("get", help="Show details for an MCP server")
+    mcp_get_p.add_argument("name", help="Server name to inspect")
+    mcp_get_p.add_argument("--json", dest="as_json", action="store_true", help="Output machine-readable JSON")
+    mcp_get_p.add_argument("--probe", action="store_true", help="Connect live and list tools")
+
+    mcp_test_p = mcp_sub.add_parser("test", help="Probe an MCP server connection (alias for `get --probe`)")
     mcp_test_p.add_argument("name", help="Server name to test")
 
     mcp_cfg_p = mcp_sub.add_parser("configure", aliases=["config"], help="Toggle tool selection")
     mcp_cfg_p.add_argument("name", help="Server name to configure")
 
-    mcp_login_p = mcp_sub.add_parser(
-        "login", help="Force re-authentication for an OAuth-based MCP server")
-    mcp_login_p.add_argument("name", help="Server name to re-authenticate")
+    mcp_login_p = mcp_sub.add_parser("login", aliases=["reauth"], help="Authenticate an OAuth MCP server")
+    mcp_login_p.add_argument("name", nargs="?", help="Server name to authenticate (omit with --all)")
+    mcp_login_p.add_argument("--all", action="store_true", help="Authenticate every OAuth server in config")
     mcp_login_p.add_argument(
-        "--flow", choices=["browser", "device"], default=None,
-        help="OAuth flow (overrides oauth.flow): browser PKCE or RFC 8628 device code")
+        "--flow",
+        choices=["browser", "device"],
+        default=None,
+        help="OAuth flow: browser PKCE or RFC 8628 device code",
+    )
 
-    mcp_reauth_p = mcp_sub.add_parser(
-        "reauth", help="Re-authenticate one OAuth MCP server, or all of them (--all)")
-    mcp_reauth_p.add_argument(
-        "name", nargs="?", help="Server name to re-authenticate (omit with --all)")
-    mcp_reauth_p.add_argument(
-        "--all", action="store_true",
-        help="Re-authenticate every OAuth server in config, one at a time")
-
-    # Catalog (Nous-approved MCPs shipped with the repo)
-    mcp_sub.add_parser(
-        "picker", help="Interactive catalog picker (also the default for `hermes mcp`)")
-    mcp_sub.add_parser("catalog", help="List Nous-approved MCPs available for one-click install")
-    mcp_install_p = mcp_sub.add_parser(
-        "install", help="Install a catalog MCP by name (e.g. `hermes mcp install deepwiki`)")
-    mcp_install_p.add_argument("identifier", help="Catalog entry name (or `official/<name>`)")
+    mcp_logout_p = mcp_sub.add_parser("logout", help="Clear stored OAuth tokens without removing config")
+    mcp_logout_p.add_argument("name", nargs="?", help="Server name to sign out (omit with --all)")
+    mcp_logout_p.add_argument("--all", action="store_true", help="Clear stored tokens for every server")
 
     mcp_parser.set_defaults(func=cmd_mcp)

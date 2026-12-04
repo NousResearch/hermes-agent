@@ -53,8 +53,9 @@
   --portal-sidebar-label-size: var(--portal-type-ui-size);
   --portal-sidebar-label-line: 1rem;
   --portal-sidebar-label-glyph: 1rem;
-  /* Row titles: Nous/Compact SemiBold at 20px line (16292:15538). */
-  --portal-sidebar-row-weight: 600;
+  /* Row titles: Nous/Compact at 20px line (16292:15538) — Medium 500 at rest, SemiBold 600 when
+     open (HADESK-332). */
+  --portal-sidebar-row-weight: 500;
   --portal-sidebar-row-line: 1.25rem;
   --portal-sidebar-hover: var(--portal-raw-ink-4);
   --portal-sidebar-press: color-mix(in srgb, var(--ui-base) 7%, transparent);

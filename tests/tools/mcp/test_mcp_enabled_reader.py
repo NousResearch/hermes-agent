@@ -1,6 +1,6 @@
 """Every reader of ``mcp_servers.<name>.enabled`` gives one answer per value.
 
-The MCP client, the toolset resolver, the profile editor, the catalog and the list/status
+The MCP client, the toolset resolver, the profile editor and the list/status
 surfaces used to parse the key four different ways, so ``enabled: 0`` was off for the resolver
 and on for the client, and ``enabled: "false"`` was on in the server list. The case table is
 shared with the desktop (``apps/desktop/src/lib/mcp-enabled-cases.json``).
@@ -18,9 +18,8 @@ CASES = json.loads(
 
 
 def _readers():
-    from hermes_cli.mcp_catalog import server_enabled
     from tools.toolsets import enabled_mcp_server_names
-    from tools.mcp.common import mcp_server_enabled
+    from tools.mcp.state import mcp_server_enabled
     from tui_gateway.mcp_rpc_helpers import summarize_server
     from tui_gateway.methods_profiles import _mcp_entry_enabled
 
@@ -28,7 +27,6 @@ def _readers():
         "mcp client": mcp_server_enabled,
         "toolset resolver": lambda cfg: "s" in enabled_mcp_server_names({"mcp_servers": {"s": cfg}}),
         "profile editor": _mcp_entry_enabled,
-        "catalog": server_enabled,
         "server list": lambda cfg: summarize_server("s", cfg)["enabled"],
     }
 
@@ -57,12 +55,6 @@ def _spawned(monkeypatch) -> list:
     return spawned
 
 
-def _picker(name):
-    from hermes_cli.mcp_picker import _enable_disable
-
-    _enable_disable(name, enable=True)
-
-
 def _route(name):
     import asyncio
 
@@ -73,9 +65,9 @@ def _route(name):
 
 
 def _connector(name):
-    from tools.connectors.mcp import _CatalogBackend
+    from tools.connectors.mcp import _McpBackend
 
-    _CatalogBackend().enable(name)
+    _McpBackend().enable(name)
 
 
 def _config_set(name):
@@ -84,14 +76,14 @@ def _config_set(name):
     set_config_value(f"mcp_servers.{name}.enabled", "true")
 
 
-@pytest.mark.parametrize("enable", [_picker, _route, _connector, _config_set],
-                         ids=["picker", "PUT route", "connector", "config set"])
+@pytest.mark.parametrize("enable", [_route, _connector, _config_set],
+                         ids=["PUT route", "connector", "config set"])
 def test_enable_clears_a_legacy_disabled_so_the_server_spawns(enable, tmp_path, monkeypatch):
     """The reader lets a legacy `disabled: true` win over `enabled`, so an enable that only set
     `enabled` reported success and left the server off. Every enable writer drops the key."""
     import hermes_yaml as yaml
     from hermes_cli.config import DEFAULT_CONFIG, load_config
-    from tools.mcp.common import mcp_server_enabled
+    from tools.mcp.state import mcp_server_enabled
 
     config_path = tmp_path / "config.yaml"
     config_path.write_text(yaml.safe_dump({
@@ -134,7 +126,7 @@ def test_config_set_enable_clears_disabled_on_a_dotted_server_name(key, tmp_path
     same entry, or the server stays off after a printed success."""
     import hermes_yaml as yaml
     from hermes_cli.config import DEFAULT_CONFIG, load_config, set_config_value
-    from tools.mcp.common import mcp_server_enabled
+    from tools.mcp.state import mcp_server_enabled
 
     config_path = tmp_path / "config.yaml"
     config_path.write_text(yaml.safe_dump({

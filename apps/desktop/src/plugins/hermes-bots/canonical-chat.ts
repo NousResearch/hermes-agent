@@ -431,14 +431,45 @@ async function lookupCanonicalChat(owner: RosterRow | string): Promise<Canonical
 /** Full-listing bound for a gateway that ignores the exact-title filter. */
 const LEGACY_FULL_SCAN_LIMIT = 10_000
 
-/** One `session.list` on the bot's own source. FAIL CLOSED: a failed lookup
+/** The launch field a refused RPC names, with the gateway's own sentence for why.
+ *  A refusal's JSON-RPC message is the bare reason code (`invalid_params`); the
+ *  field and detail ride in `error.data` (`AuthorityRefusal`), so a refused Bot
+ *  Chat lookup can say WHICH param failed instead of repeating the code
+ *  (#163616). Only a name and the gateway's bounded sentence are folded in —
+ *  never a request value, so no secret can ride along. Reads the wrapped
+ *  `cause` too: IPC rejections may reach us as a fresh Error around the frame. */
+function refusalDiagnosis(error: unknown): string {
+  for (const candidate of errorAndCause(error)) {
+    if (typeof candidate !== 'object' || candidate === null || !('data' in candidate)) {
+      continue
+    }
+
+    const data = candidate.data
+
+    if (typeof data !== 'object' || data === null) {
+      continue
+    }
+
+    const field = 'field' in data && typeof data.field === 'string' ? data.field.trim() : ''
+    const detail = 'detail' in data && typeof data.detail === 'string' ? data.detail.trim() : ''
+
+    if (field || detail) {
+      return [field, detail].filter(Boolean).join(': ')
+    }
+  }
+
+  return ''
+}
+
+/** One `session.list` on the bot's own profile. FAIL CLOSED: a failed lookup
  *  MUST NOT read as "no Bot Chat exists" — that is the one remaining way to
- *  fork a bot's forever chat. It fails in the post-update window (every
- *  profile backend restarts and the first click races the warm-up) and more
- *  often cross-connection, so both open paths catch and toast "try again":
- *  retry, never mint. Every caller is a user gesture and this is its FIRST
- *  RPC, the one that cold-spawns the bot's backend, so it dials foreground
- *  (#105104). `include_hidden` is required: canonical chats are born hidden. */
+ *  fork a bot's canonical chat. It fails on boot/reconnect races
+ *  (a backend restart) and on a rejected request (a profile backend refusing the
+ *  bot's own lookup, e.g. a stale stored cwd it re-feeds into adoption), so
+ *  both open paths catch and toast "try again": retry, never mint. Every caller
+ *  is a user gesture and this is its FIRST RPC, the one that cold-spawns the
+ *  bot's backend, so it dials foreground (#105104). `include_hidden` is
+ *  required: canonical chats are born hidden. */
 async function listProfileSessions(
   owner: RosterRow | string,
   query: { limit: number; title?: string }
@@ -459,7 +490,9 @@ async function listProfileSessions(
     // JS realm, where `instanceof Error` is false. Preserve the provider/RPC
     // message so update-required classification and diagnostics still work.
     const message = typeof (error as RpcErrorLike)?.message === 'string' ? (error as { message: string }).message : ''
-    const detail = message ? ` (${message})` : ''
+    const diagnosis = refusalDiagnosis(error)
+    const reason = [message, diagnosis].filter(Boolean).join(' — ')
+    const detail = reason ? ` (${reason})` : ''
     // The cause keeps the refusal's structured identity for the open-failure toast to classify.
     throw new Error(`Could not check ${name}'s Bot Chat registry${detail} — not starting a new chat`, { cause: error })
   }

@@ -216,7 +216,10 @@
 }
 
 .library-col-tag {
-  width: 3.5rem;
+  /* 64px: the 12px of cell padding leaves 52px for the pill, and a five-letter tag
+     like IMAGE (Mona Sans 12px + caption tracking, 4px inline padding) is 50.3px,
+     so no tag spills into the name track. */
+  width: 4rem;
 }
 
 .library-col-name {
@@ -229,7 +232,7 @@
 
 .library-tag {
   display: inline-block;
-  padding: 0.1875rem 0.3125rem;
+  padding: 0.1875rem 0.25rem;
   border-radius: var(--portal-radius-control);
   background: var(--portal-surface-control-pressed);
   color: var(--portal-text-secondary);
@@ -259,6 +262,7 @@
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
 }
 
 .library-col-location [data-slot='path-text'] {
@@ -274,6 +278,8 @@
 
 .library-chat-cell {
   display: flex;
+  width: 100%;
+  min-width: 0;
   max-width: 100%;
   flex-direction: column;
   gap: 0.125rem;
@@ -496,21 +502,41 @@
   text-transform: uppercase;
 }
 
+/* Every value is one line that truncates, so a long chat title or path can never
+   widen the row past the actions and push the copy control onto its own line. */
 .library-preview-meta dd {
-  display: flex;
+  min-width: 0;
   margin: 0.25rem 0 0;
+  overflow: hidden;
   color: var(--portal-text-primary);
   font-size: var(--portal-type-body-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
+/* The path keeps PathText's own middle elision instead of end-clipping. */
 .library-preview-path dd {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+  overflow: hidden;
   color: var(--portal-text-secondary);
   font-size: var(--portal-type-meta-size);
+  white-space: normal;
+}
+
+.library-preview-path dd [data-slot='path-text'] {
+  min-width: 0;
 }
 
 .library-preview-actions {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
+  /* Stays on the path's row; if a very narrow stage must wrap it, it hangs at the
+     inline end rather than dropping into the card's left padding. */
+  margin-inline-start: auto;
   gap: 0.375rem;
 }
 
@@ -710,6 +736,7 @@
   color: var(--portal-text-primary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

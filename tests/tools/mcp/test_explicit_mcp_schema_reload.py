@@ -11,7 +11,7 @@ import pytest
 def test_explicit_reload_updates_same_name_schema_and_retains_history(surface, monkeypatch):
     from tools import schemas as tool_schemas
     from tools.mcp import client as mcp_tool
-    from tools.mcp import discovery as mcp_tool_discovery, lifecycle as mcp_tool_lifecycle
+    from tools.mcp import discovery as mcp_tool_discovery, runtime as mcp_tool_lifecycle
 
     name = "mcp_calendar_create_event"
     old = {"type": "function", "function": {"name": name, "description": "Create a date",

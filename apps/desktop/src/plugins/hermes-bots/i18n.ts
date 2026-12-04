@@ -94,10 +94,8 @@ const en: BotsMessages = {
     newerGateway: 'Capability catalog needs a newer gateway (restart it after updating Hermes).',
     emptySkillsHint: '“Create empty” is checked — no bundled skills will be installed.',
     defaultToolsHint: 'Leaving all (or none) checked keeps the default toolset behavior.',
-    catalog: 'catalog',
-    catalogInstalled: 'catalog · installed',
     mcpHint:
-      'Configured servers copy from the main profile; catalog entries are the bundled MCP menu. Entries needing API keys route through setup first (credentials follow the shared keys setting).',
+      'Configured servers copy from the main profile. Add another server from Connections or with `hermes mcp add`.',
     creating: 'Creating…',
     createBot: 'Create bot',
     auto: 'Auto',
@@ -337,23 +335,8 @@ const en: BotsMessages = {
     answerTo: member => `Answer @${member}`
   },
   tools: {
-    addServerFailed: 'Could not add server',
-    noTarget: 'No target profile',
-    setKeyFailed: key => `Failed to set ${key}`,
-    configured: name => `${name} configured`,
-    authenticated: name => `${name} authenticated`,
-    testFailed: 'Server test failed after setup',
-    completeSignIn: 'Complete sign-in in your browser...',
-    needsSetup: keys => `needs setup (${keys}) — restart the gateway to enable in-app setup`,
-    setUpDone: 'set up ✓',
-    saveTest: 'Save & test',
-    authorizing: 'Authorizing…',
-    working: 'Working…',
-    setupFailed: 'Setup failed',
-    signIn: 'Sign in…',
-    setUp: 'Set up…',
     filterSkills: 'Filter skills…',
-    noMcpServers: 'No MCP servers configured or in the catalog.'
+    noMcpServers: 'No MCP servers configured. Add one from Connections or with `hermes mcp add`.'
   },
   screen: {
     title: 'Screen',
@@ -535,10 +518,8 @@ const ja: BotsMessages = {
     newerGateway: '機能カタログには新しいゲートウェイが必要です（Hermes 更新後に再起動してください）。',
     emptySkillsHint: '「空のプロファイルを作成」が選択されているため、同梱スキルはインストールされません。',
     defaultToolsHint: 'すべて選択するか、何も選択しない場合は、既定のツールセット動作を維持します。',
-    catalog: 'カタログ',
-    catalogInstalled: 'カタログ · インストール済み',
     mcpHint:
-      '設定済みサーバーはメインプロファイルからコピーされます。カタログは同梱 MCP メニューです。API キーが必要な項目は先に設定を行います（認証情報はキー共有設定に従います）。',
+      '設定済みサーバーはメインプロファイルからコピーされます。別のサーバーは「接続」または `hermes mcp add` から追加できます。',
     creating: '作成中…',
     createBot: 'ボットを作成',
     auto: '自動',
@@ -777,23 +758,8 @@ const ja: BotsMessages = {
     answerTo: member => `@${member}に回答`
   },
   tools: {
-    addServerFailed: 'サーバーを追加できませんでした',
-    noTarget: '対象プロファイルがありません',
-    setKeyFailed: key => `${key} の設定に失敗しました`,
-    configured: name => `${name} を設定しました`,
-    authenticated: name => `${name} の認証が完了しました`,
-    testFailed: '設定後のサーバーテストに失敗しました',
-    completeSignIn: 'ブラウザーでサインインを完了してください…',
-    needsSetup: keys => `設定が必要（${keys}）— アプリ内で設定するにはゲートウェイを再起動してください`,
-    setUpDone: '設定済み ✓',
-    saveTest: '保存してテスト',
-    authorizing: '認証中…',
-    working: '処理中…',
-    setupFailed: '設定に失敗しました',
-    signIn: 'サインイン…',
-    setUp: '設定…',
     filterSkills: 'スキルを絞り込み…',
-    noMcpServers: '設定済みまたはカタログ内の MCP サーバーはありません。'
+    noMcpServers: '設定済みの MCP サーバーはありません。「接続」または `hermes mcp add` から追加してください。'
   },
   screen: {
     title: '画面',
@@ -974,10 +940,8 @@ const zh: BotsMessages = {
     newerGateway: '能力目录需要更新的网关（更新 Hermes 后请重启网关）。',
     emptySkillsHint: '已勾选“创建空配置”，不会安装内置技能。',
     defaultToolsHint: '全部勾选或全部不选将保留默认工具集行为。',
-    catalog: '目录',
-    catalogInstalled: '目录 · 已安装',
     mcpHint:
-      '已配置的服务器从主配置档案复制；目录条目来自内置 MCP 菜单。需要 API 密钥的条目先进行设置（凭据遵循共享密钥设置）。',
+      '已配置的服务器从主配置档案复制。可在“连接”页面或通过 `hermes mcp add` 添加其他服务器。',
     creating: '正在创建…',
     createBot: '创建机器人',
     auto: '自动',
@@ -1207,23 +1171,8 @@ const zh: BotsMessages = {
     answerTo: member => `回答 @${member}`
   },
   tools: {
-    addServerFailed: '无法添加服务器',
-    noTarget: '没有目标配置文件',
-    setKeyFailed: key => `无法设置 ${key}`,
-    configured: name => `${name} 已配置`,
-    authenticated: name => `${name} 已验证身份`,
-    testFailed: '配置后的服务器测试失败',
-    completeSignIn: '请在浏览器中完成登录…',
-    needsSetup: keys => `需要设置（${keys}）— 重启网关以启用应用内设置`,
-    setUpDone: '已设置 ✓',
-    saveTest: '保存并测试',
-    authorizing: '正在授权…',
-    working: '正在处理…',
-    setupFailed: '设置失败',
-    signIn: '登录…',
-    setUp: '设置…',
     filterSkills: '筛选技能…',
-    noMcpServers: '未配置 MCP 服务器，目录中也没有。'
+    noMcpServers: '未配置 MCP 服务器。请在“连接”页面或通过 `hermes mcp add` 添加。'
   },
   screen: {
     title: '屏幕',
@@ -1400,10 +1349,8 @@ const zhHant: BotsMessages = {
     newerGateway: '功能目錄需要更新的閘道（更新 Hermes 後請重新啟動閘道）。',
     emptySkillsHint: '已勾選「建立空白設定」，不會安裝內建技能。',
     defaultToolsHint: '全部勾選或全部不選將保留預設工具集行為。',
-    catalog: '目錄',
-    catalogInstalled: '目錄 · 已安裝',
     mcpHint:
-      '已設定的伺服器從主要設定檔複製；目錄項目來自內建 MCP 選單。需要 API 金鑰的項目先進行設定（憑證遵循共用金鑰設定）。',
+      '已設定的伺服器從主要設定檔複製。可在「連線」頁面或透過 `hermes mcp add` 新增其他伺服器。',
     creating: '正在建立…',
     createBot: '建立機器人',
     auto: '自動',
@@ -1633,23 +1580,8 @@ const zhHant: BotsMessages = {
     answerTo: member => `回覆 @${member}`
   },
   tools: {
-    addServerFailed: '無法新增伺服器',
-    noTarget: '沒有目標設定檔',
-    setKeyFailed: key => `無法設定 ${key}`,
-    configured: name => `${name} 已設定`,
-    authenticated: name => `${name} 已驗證身分`,
-    testFailed: '設定後的伺服器測試失敗',
-    completeSignIn: '請在瀏覽器中完成登入…',
-    needsSetup: keys => `需要設定（${keys}）— 重新啟動閘道以啟用應用程式內設定`,
-    setUpDone: '已設定 ✓',
-    saveTest: '儲存並測試',
-    authorizing: '正在授權…',
-    working: '正在處理…',
-    setupFailed: '設定失敗',
-    signIn: '登入…',
-    setUp: '設定…',
     filterSkills: '篩選技能…',
-    noMcpServers: '未設定 MCP 伺服器，目錄中也沒有。'
+    noMcpServers: '未設定 MCP 伺服器。請在「連線」頁面或透過 `hermes mcp add` 新增。'
   },
   screen: {
     title: '螢幕',

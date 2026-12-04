@@ -1,29 +1,58 @@
-"""MCP client: connects the configured MCP servers and registers their tools.
+"""MCP client package.
 
-This file imports nothing: callers import the module they need, so loading one module does not
-load the rest. Modules:
+Lazy PEP 562 facade: importing ``tools.mcp`` loads nothing eagerly so the ``mcp`` SDK stays off CLI startup.
 
-- ``client``: the origin module (shared connection state, ``MCPServerTask``, SDK loading); the
-  others read it back at call time through ``common._OriginProxy``.
-- ``config``: server config loading, ``${VAR}`` interpolation, the stdio launch environment.
-- ``discovery``: connect and discover (``register_mcp_servers``, ``discover_mcp_tools``), lazy start.
-- ``registration``: a server's tools into the tool registry, with trust metadata.
-- ``handlers``: the registry-facing call handlers and the per-call recovery ladder.
-- ``schema`` / ``schema_cache``: schema normalisation and tool naming; the per-server schema cache.
-- ``content``: result content blocks rendered as model-facing text.
-- ``transport``: stdio spawn (after ``osv_check``), Streamable HTTP and SSE bring-up.
-- ``server_run``: the long-lived ``MCPServerTask.run`` state machine.
-- ``health`` / ``liveness``: keepalive, ``list_changed`` refresh; liveness parsing and descriptions.
-- ``lifecycle`` / ``loop``: stdio child tracking and shutdown; the background event loop.
-- ``errors``: connection and transport error classification, URL validation.
-- ``sampling`` / ``elicitation_form``: server-initiated sampling and elicitation requests.
-- ``events``: the MCP Events client and webhook delivery.
-- ``costs``: declared per-tool costs and the per-chat spend tally.
-- ``scope``: connection-ledger keys under a profile multiplexer.
-- ``node_abi``: stdio servers whose native addon was built for another Node.js.
-- ``oauth`` / ``oauth_manager`` / ``oauth_provider`` / ``oauth_device`` / ``dashboard_oauth``: the
-  OAuth 2.1 client, per-server OAuth state, SDK provider customisations, device login, and the
-  dashboard callback bridge.
-- ``osv_check``: the OSV malware check on a package before a stdio spawn.
-- ``common``: small helpers shared by the modules above.
+Modules:
+- ``state``: shared pure helpers, profile-scope keys, admission guards.
+- ``runtime``: background event loop, process-tree orphan reaping, shutdown, and differential reconciliation.
+- ``auth/``: OAuth 2.1 token storage, callback server, provider customizations, coordinator, device flow, and dashboard flow.
+- ``client`` / ``connection`` / ``transport``: server task lifecycle, SDK loading, stdio/HTTP transports.
+- ``config`` / ``discovery`` / ``registration`` / ``handlers``: config loading, discovery, tool registration, call execution.
+- ``schema`` / ``content`` / ``errors`` / ``costs`` / ``liveness`` / ``events`` / ``sampling`` / ``elicitation_form`` / ``node_abi`` / ``osv_check``.
 """
+
+from __future__ import annotations
+
+import importlib
+
+_EXPORTS: dict[str, str] = {
+    "current_registry_scope": "tools.mcp.state",
+    "drop_legacy_disabled_for_key": "tools.mcp.state",
+    "exact_mcp_identifier": "tools.mcp.state",
+    "mcp_field": "tools.mcp.state",
+    "mcp_server_enabled": "tools.mcp.state",
+    "rekey_unscoped_connections": "tools.mcp.state",
+    "write_mcp_server_enabled": "tools.mcp.state",
+    "capture_connected_servers": "tools.mcp.runtime",
+    "connected_mcp_server_names": "tools.mcp.runtime",
+    "discovery_pass_lease_seconds": "tools.mcp.runtime",
+    "filter_mcp_tools_for_servers": "tools.mcp.runtime",
+    "live_mcp_server_names_in_scope": "tools.mcp.runtime",
+    "get_live_mcp_server_if_idle": "tools.mcp.runtime",
+    "reconcile_mcp_servers_with_config": "tools.mcp.runtime",
+    "reconnect_mcp_server": "tools.mcp.runtime",
+    "refresh_live_mcp_server_tools": "tools.mcp.runtime",
+    "shutdown_mcp_servers": "tools.mcp.runtime",
+    "visible_mcp_server_names": "tools.mcp.runtime",
+    "discover_mcp_tools": "tools.mcp.discovery",
+    "get_mcp_status": "tools.mcp.discovery",
+    "get_registered_mcp_server_names": "tools.mcp.discovery",
+    "has_registered_mcp_tools": "tools.mcp.discovery",
+    "is_mcp_tool_parallel_safe": "tools.mcp.discovery",
+    "mcp_server_reconnecting": "tools.mcp.discovery",
+    "mcp_servers_awaiting_connect": "tools.mcp.discovery",
+    "mcp_servers_not_connected": "tools.mcp.discovery",
+    "probe_mcp_server_tools": "tools.mcp.discovery",
+    "register_mcp_servers": "tools.mcp.discovery",
+    "retry_mcp_connections_now": "tools.mcp.discovery",
+}
+
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str):
+    target = _EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod = importlib.import_module(target)
+    return getattr(mod, name)

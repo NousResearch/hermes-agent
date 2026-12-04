@@ -2,6 +2,18 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { SessionInfo } from '@/hermes'
+import { notify } from '@/store/notifications'
+import {
+  $portalAgentProjects,
+  $portalProjectBackendSupport,
+  $portalProjectSessions,
+  mergeBackendPortalProjects,
+  portalProjectCacheKey,
+  recordPortalBackendProjectSupport
+} from '@/store/portal-projects'
+import type * as PortalProjectsSync from '@/store/portal-projects-sync'
+import { restorePortalSessionMembershipSynced } from '@/store/portal-projects-sync'
 import { refreshProjectTree } from '@/store/projects'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -10,6 +22,9 @@ import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 afterEach(() => {
   cleanup()
   $shellChoice.set(null)
+  $portalAgentProjects.set({})
+  $portalProjectBackendSupport.set({})
+  $portalProjectSessions.set({})
 })
 
 // Exercises the real SessionActionsMenu end-to-end (no DropdownMenu mock) so
@@ -82,6 +97,11 @@ vi.mock('@/lib/profile-color', () => ({ PROFILE_SWATCHES: [] }))
 vi.mock('@/lib/session-export', () => ({ exportSession: vi.fn() }))
 vi.mock('@/store/gateway', () => ({ activeGateway: vi.fn(() => null) }))
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
+vi.mock('@/store/portal-projects-sync', async importOriginal => ({
+  ...(await importOriginal<typeof PortalProjectsSync>()),
+  moveSessionToPortalProjectSynced: vi.fn(() => Promise.resolve(true)),
+  restorePortalSessionMembershipSynced: vi.fn(() => Promise.resolve(true))
+}))
 vi.mock('@/store/projects', () => ({
   $projectTree: atom<unknown[]>([]),
   moveSessionToProject: vi.fn(),
@@ -491,4 +511,45 @@ it.each([false, true])('offers Move to project on another owner’s row (redesig
   const move = await screen.findByRole('menuitem', { name: 'Move to project' })
 
   expect(move.getAttribute('aria-disabled')).toBeNull()
+})
+
+// A chat older than the `$sessions` window is listed only by its expanded project's
+// `projects.project_sessions` rows; the menu must read its filing from there.
+it('reads an older project chat’s filing from its hydrated project rows, so Undo restores that project', async () => {
+  $shellChoice.set(true)
+  const owner = { connectionId: 'remote-b', profile: 'research' }
+  recordPortalBackendProjectSupport(owner, true)
+  mergeBackendPortalProjects(owner, [
+    { id: 'p_alpha', name: 'Alpha' },
+    { id: 'p_beta', name: 'Beta' }
+  ])
+  const oldChat = { connection_id: 'remote-b', id: 'old-chat', profile: 'research', project_id: 'p_alpha', started_at: 1 }
+  $portalProjectSessions.set({
+    [portalProjectCacheKey(owner, 'p_alpha')]: {
+      failed: false,
+      loading: false,
+      sessionCount: 1,
+      sessionIds: ['old-chat'],
+      sessions: [oldChat as SessionInfo]
+    }
+  })
+  render(
+    <SessionActionsMenu ownerRoute={owner} profile="research" sessionId="old-chat" title="Old chat">
+      <button>Actions</button>
+    </SessionActionsMenu>
+  )
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Actions' }), { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to project' }))
+
+  expect(await screen.findByRole('menuitem', { name: 'Remove from project' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Beta' }))
+  await waitFor(() => expect(notify).toHaveBeenCalled())
+  const toast = vi.mocked(notify).mock.calls.at(-1)?.[0] as { action: { onClick: () => void } }
+  toast.action.onClick()
+
+  expect(restorePortalSessionMembershipSynced).toHaveBeenCalledWith(
+    owner,
+    'old-chat',
+    expect.objectContaining({ backendSupported: true, storedProjectId: 'p_alpha' })
+  )
 })

@@ -5,8 +5,8 @@ import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
-import { revealChatItems } from '@/app/chat/items/chat-items-pane-id'
 import { useChatItems } from '@/app/chat/items/use-chat-items'
+import { OverviewAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
 import { useChatOwner } from '@/app/chat/use-chat-owner'
 import { mutateAndRefreshCronJobs } from '@/app/cron/cron-actions'
 import { CRON_ROUTE } from '@/app/routes'
@@ -21,6 +21,7 @@ import { Switch } from '@/components/ui/switch'
 import type { DesktopAgentRoster } from '@/global'
 import { type CronJob, pauseCronJob, resumeCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { openExternalLink } from '@/lib/external-link'
 import { localPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -173,25 +174,32 @@ function useAgentStatus(
   const gatewayOpen = useStoreSelector($gatewayState, state => state === 'open')
   const reachable = useStoreSelector($fleetRoster, roster => reachesAgent(roster, connectionId))
   const stateNeedsInput = useStoreSelector($sessionStates, states => Boolean(resolveSessionState(states, runtimeId, focusedId)?.needsInput))
+
   const stateBusy = useStoreSelector($sessionStates, states => {
     const state = resolveSessionState(states, runtimeId, focusedId)
 
     return Boolean(state && (state.busy || state.awaitingResponse || state.turnLive) && !state.needsInput)
   })
+
   const stateSawPayload = useStoreSelector($sessionStates, states =>
     Boolean(resolveSessionState(states, runtimeId, focusedId)?.sawAssistantPayload)
   )
+
   const dot = useStoreSelector(
     $sessionDotStateById,
     dots => (focusedId && dots[focusedId]) || (runtimeId && dots[runtimeId]) || undefined
   )
+
   const toolOwner = runtimeId ?? focusedId
+
   const hasTool = useStoreSelector($toolProgress, progress =>
     Boolean(toolOwner && Object.keys(progress).some(key => key.startsWith(`${toolOwner}\u0000`)))
   )
+
   const background = useStoreSelector($delegatingSessionIds, delegating =>
     hasBackgroundWork(dot, delegating, [focusedId, runtimeId])
   )
+
   const stalled = dot === 'stalled'
   const needs = needsInput || dot === 'needs-input' || stateNeedsInput
   const acting = stateBusy && (stateSawPayload || hasTool)
@@ -217,6 +225,7 @@ function focusReviewTarget() {
   }
 
   target.scrollIntoView?.({ block: 'nearest' })
+
   const focusable =
     target.matches('a, button, input, select, textarea, [tabindex]')
       ? target
@@ -297,6 +306,7 @@ function OverviewPaneContent() {
   const { pending, toggle } = useRoutineToggle(owner.connectionId, owner.profile)
   const profile = owner.profile ?? ambientProfile
   const name = !profile || profile === 'default' ? 'Hermes' : agentLabel(profile)
+  const [itemFilter, setItemFilter] = useState<'all' | 'artifacts' | 'files' | 'links'>('all')
 
   const openRoutine = (job: (typeof routines)[number]) => {
     selectRoutine(refOf({ ...job, profile: job.profile ?? profile ?? 'default' }))
@@ -315,6 +325,7 @@ function OverviewPaneContent() {
     ...items.artifacts.map(artifact => ({
       icon: ARTIFACT_ICONS[artifact.kind],
       key: `artifact:${artifact.id}`,
+      kind: 'artifacts' as const,
       meta: `${artifact.kind} · v${artifact.versions.length}`,
       onOpen: () => openPreview(artifactPreviewTarget(artifact)),
       title: artifact.title
@@ -322,6 +333,7 @@ function OverviewPaneContent() {
     ...items.files.map(item => ({
       icon: (item.kind === 'image' ? 'image' : 'file') as PixelIconName,
       key: `item:${item.id}`,
+      kind: 'files' as const,
       meta: itemType(item),
       onOpen: () => openItem(item),
       title: item.label
@@ -329,11 +341,21 @@ function OverviewPaneContent() {
     ...items.links.map(item => ({
       icon: 'globe' as PixelIconName,
       key: `item:${item.id}`,
+      kind: 'links' as const,
       meta: itemType(item),
-      onOpen: () => openItem(item),
+      onOpen: () => openExternalLink(item.href),
       title: item.label
     }))
   ]
+
+  const itemKinds = [
+    items.artifacts.length > 0 && { count: items.artifacts.length, id: 'artifacts' as const, label: copy.tabs.artifacts },
+    items.files.length > 0 && { count: items.files.length, id: 'files' as const, label: copy.tabs.files },
+    items.links.length > 0 && { count: items.links.length, id: 'links' as const, label: copy.tabs.web }
+  ].filter((entry): entry is { count: number; id: 'artifacts' | 'files' | 'links'; label: string } => Boolean(entry))
+
+  const activeFilter = itemFilter !== 'all' && itemKinds.some(kind => kind.id === itemFilter) ? itemFilter : 'all'
+  const visibleItems = activeFilter === 'all' ? itemRows : itemRows.filter(row => row.kind === activeFilter)
 
   return (
     <section aria-label="Overview" className="portal-overview">
@@ -372,6 +394,8 @@ function OverviewPaneContent() {
             </div>
           </section>
         )}
+
+        <OverviewAgentScreen connectionId={owner.connectionId ?? null} profile={profile ?? 'default'} />
 
         <section className="portal-overview-section" data-section="routines">
           <h3 className="portal-overview-section-label">
@@ -413,28 +437,37 @@ function OverviewPaneContent() {
 
         <section className="portal-overview-section" data-section="items">
           <h3 className="portal-overview-section-label">
-            {itemRows.length > 0 ? (
+            <span className="portal-overview-section-title">{copy.pane}</span>
+            {itemRows.length > 0 && <span className="portal-overview-count">{itemRows.length}</span>}
+          </h3>
+          {itemKinds.length > 1 && (
+            <div aria-label={copy.tabsLabel} className="portal-overview-item-filters" role="group">
               <button
-                aria-label={`${copy.pane}, ${itemRows.length}`}
-                className="portal-overview-heading-link"
-                onClick={revealChatItems}
+                aria-pressed={activeFilter === 'all'}
+                className="portal-overview-filter-chip"
+                onClick={() => setItemFilter('all')}
                 type="button"
               >
-                {copy.pane}
-                <span className="portal-overview-count">{itemRows.length}</span>
-                <span aria-hidden className="portal-overview-chevron">
-                  ›
-                </span>
+                {copy.tabs.all}
               </button>
-            ) : (
-              <span className="portal-overview-section-title">{copy.pane}</span>
-            )}
-          </h3>
+              {itemKinds.map(kind => (
+                <button
+                  aria-pressed={activeFilter === kind.id}
+                  className="portal-overview-filter-chip"
+                  key={kind.id}
+                  onClick={() => setItemFilter(kind.id)}
+                  type="button"
+                >
+                  {kind.label} <span>{kind.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <div className="portal-overview-card">
-            {itemRows.length === 0 ? (
+            {visibleItems.length === 0 ? (
               <p className="portal-overview-empty">Files from this chat show up here</p>
             ) : (
-              itemRows.map(row => (
+              visibleItems.map(row => (
                 <button className="portal-overview-row" key={row.key} onClick={row.onOpen} type="button">
                   <PixelIcon className="portal-overview-row-icon" name={row.icon} />
                   <span className="portal-overview-row-title">{row.title}</span>

@@ -29,9 +29,6 @@ export const itSettingsModels = {
       serverJson: 'JSON del server',
       remove: 'Rimuovi',
       test: 'Prova connessione',
-      catalogLoading: 'Caricamento del catalogo MCP...',
-      catalogInstallFailed: name => `Impossibile installare ${name}`,
-      catalogEnvRequired: 'Compila i valori obbligatori prima di installare.',
       capabilitySummary: (tools, prompts, resources) =>
         `Abilitato: ${[`${tools} strumenti`, ...(prompts ? [`${prompts} prompts`] : []), ...(resources ? [`${resources} risorse`] : [])].join(', ')}`,
       costTokens: tokens => `~${tokens} tok/chiamata`,

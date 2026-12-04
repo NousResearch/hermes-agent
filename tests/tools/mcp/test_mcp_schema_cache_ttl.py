@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from tools.mcp import schema_cache as sc
+from tools.mcp import schema as sc
 
 
 @pytest.fixture(autouse=True)

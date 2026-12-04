@@ -150,6 +150,7 @@ function answer({ path, method = 'GET' }: Request): unknown {
       runtime_revision: 1,
       runtime_generation: 1
     },
+    '/api/actions/gateway-restart/status': { exit_code: 0, lines: [], name: 'gateway-restart', pid: null, running: false },
     '/api/gateway/restart': { name: 'gateway-restart', ok: true },
     '/api/status': {}
   }
@@ -338,6 +339,9 @@ it('toggles a channel on the viewed agent and restarts its gateway, not the wind
   expect(toggle.body).toEqual({ enabled: true })
   fireEvent.click(await screen.findByRole('button', { name: en.messaging.restartNow }))
   await write('POST', '/api/gateway/restart')
+  await waitFor(() =>
+    expect(restCalls().some(request => request.path.startsWith('/api/actions/gateway-restart/status'))).toBe(true)
+  )
   expectOwnerOnly()
 })
 

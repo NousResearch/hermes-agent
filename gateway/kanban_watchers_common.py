@@ -107,7 +107,17 @@ def _kanban_dispatch_allowed() -> bool:
         from agent.estop import check_paused
     except ImportError:
         return True
-    return not check_paused("kanban", logger)
+    if check_paused("kanban", logger):
+        return False
+    # A worker spawned mid-update runs against a half-rewritten checkout/venv.
+    try:
+        from hermes_cli.update_lock import update_in_progress
+        if update_in_progress():
+            logger.info("kanban dispatcher: hermes update in progress; not spawning this tick")
+            return False
+    except Exception:  # fail open, like the estop import above
+        logger.debug("kanban dispatcher: update probe failed", exc_info=True)
+    return True
 
 
 def _acquire_singleton_lock(lock_path) -> tuple[Optional[object], str]:

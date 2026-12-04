@@ -20,6 +20,23 @@ async function pickAppWindow(app, log) {
   }
 }
 
+async function waitForSettingsOpen(page, aboutMenuItem, timeoutMs) {
+  // Classic navigates straight to #/settings; Portal opens PortalSettingsMenu
+  // whose About & Updates entry is a role="menuitem" that navigates on click.
+  const urlReady = page.waitForURL(/[#/]settings(?:[/?]|$)/, { timeout: timeoutMs })
+  const menuReady = typeof aboutMenuItem.waitFor === 'function'
+    ? aboutMenuItem.waitFor({ state: 'visible', timeout: timeoutMs })
+    : (async () => {
+        const deadline = Date.now() + timeoutMs
+        while (Date.now() < deadline) {
+          if (await aboutMenuItem.isVisible().catch(() => false)) return
+          await page.waitForTimeout(100)
+        }
+        throw new Error(`Timeout ${timeoutMs}ms waiting for Portal settings menu`)
+      })()
+  await Promise.any([urlReady, menuReady])
+}
+
 async function openAbout(page, { prepare, log, shot, confirmSettings = false, hitDump }) {
   const later = [
     page.getByRole('button', { name: /choose a provider later|skip/i }),
@@ -31,6 +48,7 @@ async function openAbout(page, { prepare, log, shot, confirmSettings = false, hi
     page.getByLabel('Open settings'), page.locator('[aria-label="Open settings"]'),
     page.locator('[title="Open settings"]'),
   ]
+  const aboutMenuItem = page.getByRole('menuitem', { name: /about/i })
   const deadline = Date.now() + 180_000
   let opened = false
   for (let attempt = 1; !opened; attempt++) {
@@ -44,11 +62,15 @@ async function openAbout(page, { prepare, log, shot, confirmSettings = false, hi
         break
       } catch { /* the overlay may still be mounting */ }
     }
+    if (await aboutMenuItem.first().isVisible().catch(() => false)) {
+      opened = true
+      break
+    }
     for (const locator of settings) {
       try {
         await locator.first().click({ timeout: 2_500 })
         // Source shells can remount during hydration and lose a landed click.
-        if (confirmSettings) await page.waitForURL(/[#/]settings(?:[/?]|$)/, { timeout: 4_000 })
+        if (confirmSettings) await waitForSettingsOpen(page, aboutMenuItem.first(), 4_000)
         opened = true
         break
       } catch (error) { log(`[overlay] settings click failed: ${String(error).split('\n')[0]}`) }
@@ -61,13 +83,21 @@ async function openAbout(page, { prepare, log, shot, confirmSettings = false, hi
   }
   await page.waitForTimeout(1_500)
   await shot(page, '02-settings-open')
-  const about = [page.getByRole('tab', { name: /about/i }), page.getByRole('button', { name: /about/i }), page.getByText('About', { exact: true })]
+  const about = [
+    aboutMenuItem,
+    page.getByRole('tab', { name: /about/i }),
+    page.getByRole('button', { name: /about/i }),
+    page.getByText('About', { exact: true }),
+  ]
   const aboutDeadline = Date.now() + 30_000
   for (;;) {
     for (const locator of about) {
       try {
         if (!await locator.first().isVisible()) continue
         await locator.first().click({ timeout: 2_500 })
+        if (confirmSettings && locator === aboutMenuItem && typeof page.waitForURL === 'function') {
+          await page.waitForURL(/[#/]settings(?:[/?]|$)/, { timeout: 10_000 })
+        }
         await page.waitForTimeout(1_500)
         await shot(page, '03-about-panel')
         return

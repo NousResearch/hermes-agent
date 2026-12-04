@@ -600,7 +600,7 @@ How you get in afterwards depends on the address (details in
   through a one-use link.
 
 The dry run's last lines and the **Move** card with its confirmation say this before anything changes.
-When `hermes update` moves a backend by itself, or prints why it did not, it says the same (see
+When `hermes update` carries out the move by itself, or prints why it did not, it says the same (see
 [Moving it during `hermes update`](#moving-it-during-hermes-update)).
 
 An agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) is never moved: the dry run, `--apply` (also with `--force-interrupt`) and the **Move** card answer "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here." and change nothing (exit 6); `--restore` and `--status` work as usual.

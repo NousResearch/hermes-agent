@@ -198,3 +198,36 @@ def test_plugin_remote_http_oauth_skips_config_write_while_stdio_rejected(tmp_pa
     _portable_mcp_servers(merged)
     assert merged["remote"].get("auth") == "oauth"
     assert "remote" not in (_read_yaml(home / "config.yaml").get("mcp_servers") or {})
+
+
+def test_plugin_mcp_server_enable_disable_persists_alongside_tool_filter(tmp_path, monkeypatch):
+    from tools.mcp.config import _portable_mcp_servers
+    from hermes_cli.mcp_config import mcp_command
+    from hermes_cli.subcommands.mcp import build_mcp_parser
+    import argparse
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _install_plugin(home, "meshy", {"meshy": {"type": "stdio", "command": "echo"}})
+
+    assert _client().put("/api/mcp/servers/meshy/tools", json={"exclude": ["delete_model"]}).status_code == 200
+    assert _client().put("/api/mcp/servers/meshy/enabled", json={"enabled": False}).status_code == 200
+    cfg = _read_yaml(home / "config.yaml")
+    assert cfg["plugins"]["mcp_tools"]["meshy"] == {"exclude": ["delete_model"], "enabled": False}
+    assert "meshy" not in (cfg.get("mcp_servers") or {})
+
+    merged: dict[str, dict] = {}
+    _portable_mcp_servers(merged)
+    assert merged["meshy"]["enabled"] is False
+    assert merged["meshy"]["tools"] == {"exclude": ["delete_model"]}
+
+    parser = argparse.ArgumentParser()
+    build_mcp_parser(parser.add_subparsers(dest="cmd"), cmd_mcp=mcp_command)
+    assert mcp_command(parser.parse_args(["mcp", "enable", "meshy"])) == 0
+    cfg_after = _read_yaml(home / "config.yaml")
+    assert cfg_after["plugins"]["mcp_tools"]["meshy"] == {"exclude": ["delete_model"]}
+
+    assert mcp_command(parser.parse_args(["mcp", "disable", "meshy"])) == 0
+    assert _client().put("/api/mcp/servers/meshy/tools", json={}).status_code == 200
+    assert _read_yaml(home / "config.yaml")["plugins"]["mcp_tools"]["meshy"] == {"enabled": False}

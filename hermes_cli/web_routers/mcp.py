@@ -337,27 +337,20 @@ async def mcp_oauth_callback(
 
 @router.put("/api/mcp/servers/{name}/enabled")
 async def set_mcp_server_enabled(name: str, body: MCPEnabledToggle, profile: Optional[str] = None):
-    """Toggle ``enabled`` (takes effect on next session/gateway); disabled
-    servers stay in config so they can be re-enabled without re-entry."""
+    """Toggle ``enabled`` for config or plugin MCP servers."""
+    from hermes_cli.mcp_config import save_mcp_server_enabled
+
     def _run():
         with config_write_scope(body.profile or profile):
-            cfg = load_config()
-            from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
-
-            _servers, plugins = server_configs_with_sources(cfg.get("mcp_servers") or {})
-            if plugin := plugins.get(name):
-                raise HTTPException(
-                    status_code=409, detail=f"Server '{name}' is provided by plugin '{plugin}' and cannot be modified",
-                )
-            servers = cfg.get("mcp_servers")
-            if not isinstance(servers, dict) or name not in servers:
-                raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
-            if not isinstance(servers[name], dict):
-                raise HTTPException(status_code=400, detail="Malformed server config")
-            from tools.mcp.state import write_mcp_server_enabled
-            write_mcp_server_enabled(servers[name], body.enabled)
-            save_config(cfg)
-        return {"ok": True, "name": name, "enabled": bool(body.enabled)}
+            try:
+                enabled = save_mcp_server_enabled(name, body.enabled)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "name": name, "enabled": enabled}
 
     return await asyncio.to_thread(_run)
 

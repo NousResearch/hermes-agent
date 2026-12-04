@@ -103,26 +103,18 @@ class GatewayRestartNoticeMixin:
         if not platform_str or not chat_id:
             return None, False
         platform = Platform(platform_str)
-        platform_cfg = self.config.platforms.get(platform)
+        profile = self._marker_profile(data)
+        # The REQUESTER's policy: a served profile's own config, else the launch profile's.
+        caller_cfg = (getattr(self, "_profile_configs", None) or {}).get(profile) if profile else None
+        platform_cfg = (caller_cfg or self.config).platforms.get(platform)
         if platform_cfg is not None and not platform_cfg.gateway_restart_notification:
             logger.info("Restart notification suppressed: %s has gateway_restart_notification=false", platform_str)
             return None, False
         # Relay-aware transport over the REQUESTER'S profile adapter map; ``self.adapters`` is the
         # default profile's, so a secondary's "restarted" notice would leave through the wrong bot.
-        profile = self._marker_profile(data)
         adapters = self._adapters_for_profile(profile)
-        relay = (self._primary_adapters().get(Platform.RELAY)
-                 if data.get("delivered_via_upstream_relay") is True else None)
-        caller_cfg = (getattr(self, "_profile_configs", None) or {}).get(profile) if profile else None
-        caller_relay = caller_cfg.platforms.get(Platform.RELAY) if caller_cfg is not None else None
-        own = (getattr(self, "_profile_adapters", None) or {}).get(profile) or {} if profile else {}
-        owned = {*own, *((getattr(self, "_profile_bot_platforms", None) or {}).get(profile) or ())}
-        if relay is not None and caller_relay is not None and caller_relay.enabled and platform not in owned:
-            # The /restart arrived over the process Relay, which only the primary's map holds on a
-            # shared host: answer through that socket, as the live reply did. Only for a served
-            # profile whose OWN config keeps the Relay enabled, and never in place of a bot it owns
-            # on this platform (connected or not).
-            adapters = {Platform.RELAY: relay, **adapters}
+        if caller_cfg is not None:
+            adapters = self._served_requester_adapters(profile, platform, caller_cfg, adapters, data)
         transport = resolve_delivery_transport(platform, self.config, adapters)
         if transport is None:
             logger.info("Restart notification pending: no live transport for %s yet", platform_str)
@@ -151,6 +143,22 @@ class GatewayRestartNoticeMixin:
             return None, keep
         logger.info("Sent restart notification to %s:%s", platform_str, chat_id)
         return (str(platform_str), str(chat_id), str(thread_id) if thread_id else None), False
+
+    def _served_requester_adapters(self, profile, platform, caller_cfg, adapters, data) -> dict:
+        """A served requester's candidates: its map minus any Relay it does not own (the layered
+        shared-bot map already lends the primary's), plus the process Relay only for a /restart that
+        arrived over it, on a platform the profile owns no bot on (connected or not), while its OWN
+        config keeps the Relay on (no ``platforms.relay`` block inherits the host's; only an explicit
+        ``enabled: false`` opts out). Only the primary's map holds the Relay on a shared host."""
+        own = (getattr(self, "_profile_adapters", None) or {}).get(profile) or {}
+        owned = {*own, *((getattr(self, "_profile_bot_platforms", None) or {}).get(profile) or ())}
+        candidates = {p: a for p, a in adapters.items() if p is not Platform.RELAY or a is own.get(p)}
+        caller_relay = caller_cfg.platforms.get(Platform.RELAY)
+        relay = self._primary_adapters().get(Platform.RELAY)
+        if (relay is not None and data.get("delivered_via_upstream_relay") is True and platform not in owned
+                and Platform.RELAY not in candidates and (caller_relay is None or caller_relay.enabled)):
+            candidates[Platform.RELAY] = relay
+        return candidates
 
     async def _replay_restart_notices(self) -> None:
         await self._send_restart_notification(replay=True)

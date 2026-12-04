@@ -129,3 +129,72 @@ async def test_a_slack_bot_the_profile_owns_is_never_replaced_by_the_relay(share
 
     assert await runner._send_restart_notification() is None
     assert runner.adapters[Platform.RELAY].sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_caller_that_muted_restart_notices_gets_none_over_the_relay(shared_host):
+    """``gateway_restart_notification: false`` in the requester's own config holds on the Relay too."""
+    runner, root = shared_host(profile_cfg={"platforms": {"slack": {"gateway_restart_notification": False}}})
+    _write_marker(root, relayed=True)
+
+    assert await runner._send_restart_notification() is None
+    assert runner.adapters[Platform.RELAY].sent == []
+    assert not (root / ".restart_notify.json").exists()  # suppressed: consumed, never retried
+
+
+def _locally_routed(runner, root):
+    """The operator also mapped the DM to alice at the root: her adapter map is the layered shared-bot
+    map, which already holds the primary's Relay."""
+    (root / "config.yaml").write_text(yaml.safe_dump({"gateway": {"multiplex_profiles": True, "profile_routes": [
+        {"name": "owned-dm", "platform": "slack", "chat_id": DM, "profile": "alice"}]}}), encoding="utf-8")
+    token = set_hermes_home_override(str(root))
+    try:
+        runner.config = load_gateway_config()
+    finally:
+        reset_hermes_home_override(token)
+    runner.config._runtime_profile_homes = [("default", root), ("alice", root / "profiles" / "alice")]
+    assert Platform.RELAY in runner._adapters_for_profile("alice")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("relayed", "caller_relay", "sent"), [
+    pytest.param(True, True, True, id="relayed-caller-on"),
+    pytest.param(True, False, False, id="relayed-caller-off"),
+    pytest.param(False, True, False, id="native-origin"),
+])
+async def test_a_layered_map_holding_the_relay_still_obeys_the_caller(shared_host, relayed, caller_relay, sent):
+    """Eligibility is the requester's, not the map's: a Relay the layered map already lent goes only
+    to a Relay-origin marker of a caller whose own config keeps the Relay on."""
+    runner, root = shared_host(profile_cfg={"platforms": {"relay": {"enabled": caller_relay}}})
+    _locally_routed(runner, root)
+    _write_marker(root, relayed=relayed)
+
+    result = await runner._send_restart_notification()
+
+    assert (result == ("slack", DM, None)) is sent and bool(runner.adapters[Platform.RELAY].sent) is sent
+
+
+@pytest.mark.asyncio
+async def test_a_caller_with_no_relay_block_inherits_the_hosts_relay(shared_host, monkeypatch):
+    """Only an explicit ``enabled: false`` opts out: a requester whose config has no Relay block at
+    all (the host's Relay is configured in the root YAML, not the env) is answered over it."""
+    runner, root = shared_host()
+    monkeypatch.delenv("GATEWAY_RELAY_URL")
+    (root / "config.yaml").write_text(yaml.safe_dump({"gateway": {"multiplex_profiles": True}, "platforms": {
+        "relay": {"enabled": True, "extra": {"relay_url": "wss://connector.example/relay"}}}}), encoding="utf-8")
+    for name, at in (("default", root), ("alice", root / "profiles" / "alice")):
+        token = set_hermes_home_override(str(at))
+        try:
+            loaded = load_gateway_config()
+        finally:
+            reset_hermes_home_override(token)
+        if name == "default":
+            runner.config = loaded
+        else:
+            runner._profile_configs = {"alice": loaded}
+    assert runner.config.platforms[Platform.RELAY].enabled
+    assert Platform.RELAY not in runner._profile_configs["alice"].platforms
+    _write_marker(root, relayed=True)
+
+    assert await runner._send_restart_notification() == ("slack", DM, None)
+    assert runner.adapters[Platform.RELAY].sent == [(Platform.SLACK, DM, OWNER)]

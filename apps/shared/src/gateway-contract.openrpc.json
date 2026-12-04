@@ -1844,7 +1844,7 @@
     },
     {
       "name": "mcp.catalog",
-      "summary": "Curated MCP presets with per-profile installed/enabled state and the env keys each needs.",
+      "summary": "Deprecated: always ``{servers: []}`` (the bundled MCP catalog is gone); removed next release.",
       "params": [
         {
           "name": "params",
@@ -1862,7 +1862,7 @@
     },
     {
       "name": "mcp.servers.add",
-      "summary": "Add a server to the profile's config from a catalog preset and/or an explicit config.",
+      "summary": "Add a server to the profile's config from a CLI preset and/or an explicit config.",
       "params": [
         {
           "name": "params",
@@ -2024,12 +2024,12 @@
     },
     {
       "name": "mcp.servers.test",
-      "summary": "Connect, list tools, disconnect \u2014 an OAuth server with no token on disk is reported as not ok.",
+      "summary": "Return live server tools when connected (unless refresh=true), else probe; OAuth without token is not ok.",
       "params": [
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/McpServerNameParams"
+            "$ref": "#/components/schemas/McpServersTestParams"
           }
         }
       ],
@@ -8995,6 +8995,18 @@
             "default": null,
             "title": "Row Cwd"
           },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
+          },
           "model": {
             "anyOf": [
               {
@@ -12041,6 +12053,11 @@
           "unattended": {
             "default": false,
             "title": "Unattended",
+            "type": "boolean"
+          },
+          "hermes_launched": {
+            "default": false,
+            "title": "Hermes Launched",
             "type": "boolean"
           },
           "surface": {
@@ -24389,6 +24406,29 @@
           "description": {
             "title": "Description",
             "type": "string"
+          },
+          "schema_chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schema Chars"
+          },
+          "annotations": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpToolAnnotations"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -24678,6 +24718,18 @@
             ],
             "default": null,
             "title": "Plugin"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
           }
         },
         "required": [
@@ -24693,7 +24745,7 @@
       },
       "McpServersAddParams": {
         "additionalProperties": false,
-        "description": "``preset`` (catalog id) and/or ``config`` (url/command/args/env/headers/auth/tools); a\n``bearer_token`` is written to the profile's .env, only the header template persists.",
+        "description": "``preset`` (a CLI preset name) and/or ``config`` (url/command/args/env/headers/auth/tools); a\n``bearer_token`` is written to the profile's .env, only the header template persists.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -24907,6 +24959,37 @@
         "title": "McpServersStatusResult",
         "type": "object"
       },
+      "McpServersTestParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "refresh": {
+            "default": false,
+            "title": "Refresh",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "McpServersTestParams",
+        "type": "object"
+      },
       "McpServersTestResult": {
         "additionalProperties": false,
         "description": "``ok: false`` carries ``error``; ``prompts`` / ``resources`` are only counted on success.",
@@ -24981,6 +25064,61 @@
           "oauth_needed"
         ],
         "title": "McpServersTestResult",
+        "type": "object"
+      },
+      "McpToolAnnotations": {
+        "additionalProperties": false,
+        "properties": {
+          "readOnlyHint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Readonlyhint"
+          },
+          "destructiveHint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Destructivehint"
+          },
+          "idempotentHint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Idempotenthint"
+          },
+          "openWorldHint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Openworldhint"
+          }
+        },
+        "title": "McpToolAnnotations",
         "type": "object"
       },
       "MessageCompletePayload": {
@@ -33662,6 +33800,18 @@
             ],
             "default": null,
             "title": "Git Repo Root"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
           },
           "parent_session_id": {
             "anyOf": [
@@ -45973,6 +46123,13 @@
             "default": 0,
             "title": "Background",
             "type": "integer"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/SubagentRosterTask"
+            },
+            "title": "Tasks",
+            "type": "array"
           }
         },
         "required": [
@@ -45993,6 +46150,35 @@
           }
         },
         "title": "SubagentRosterResult",
+        "type": "object"
+      },
+      "SubagentRosterTask": {
+        "additionalProperties": false,
+        "description": "One live top-level child on ``subagent.roster`` (sidebar hover/focus popover).",
+        "properties": {
+          "subagent_id": {
+            "title": "Subagent Id",
+            "type": "string"
+          },
+          "goal": {
+            "title": "Goal",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SubagentStatus"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "subagent_id",
+          "goal",
+          "status",
+          "started_at"
+        ],
+        "title": "SubagentRosterTask",
         "type": "object"
       },
       "SubagentSnapshot": {

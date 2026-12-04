@@ -1706,6 +1706,19 @@ _RESET_FIELDS = ("resets_in_seconds", "resets_at", "reset_at", "retry_after")
 _RESET_HEADERS = ("retry-after", "Retry-After", "x-ratelimit-reset", "X-RateLimit-Reset")
 
 
+def names_quota_exhaustion(text: str) -> bool:
+    """Whether provider error text says an allowance (usage, credits, quota, spend) is spent, as
+    opposed to a momentary throttle: the credential pool sizes a reset-less 429's bench from this
+    (an hour for a spent allowance, a short backoff for a throttle, #18697). An overload or an
+    explicit rate-limit phrase ("Rate limit exceeded" contains "limit exceeded") is a throttle."""
+    msg = (text or "").lower()
+    if not msg or any(p in msg for p in _OVERLOADED_PATTERNS):
+        return False
+    if "usage_limit_reached" in msg or any(p in msg for p in _ACCOUNT_WALL_PATTERNS):
+        return True
+    return any(p in msg for p in _USAGE_LIMIT_PATTERNS) and not any(p in msg for p in _RATE_LIMIT_PATTERNS)
+
+
 def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_headers) -> bool:
     """Whether a usage-limit response identifies a reset window (message, body fields, or headers)."""
     if any(pattern in error_msg for pattern in _USAGE_LIMIT_TRANSIENT_SIGNALS):

@@ -496,7 +496,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
     },
     {
       id: 'capabilities',
-      label: 'Plugins & skills',
+      label: 'Hermes Market',
       icon: 'plug',
       area: 'capabilities',
       route: CAPABILITIES_ROUTE,
@@ -638,7 +638,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
                 type="button"
                 variant="ghost"
               >
-                <Search className="size-3.5" />
+                <Search className="size-4" />
               </Button>
             </Tip>
           </>

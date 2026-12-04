@@ -167,7 +167,7 @@ def _published_store_entries(directory: Path) -> frozenset[str]:
     return frozenset(name for name in names if (directory / name).is_dir())
 
 
-_ROOT_DATA_DIRS = frozenset({"locales", "skills", "optional-skills", "plugin-catalog", "optional-mcps"})
+_ROOT_DATA_DIRS = frozenset({"locales", "skills", "optional-skills", "plugin-catalog"})
 
 
 def _copy_core_inputs(source: Path, destination: Path) -> None:
@@ -205,9 +205,9 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
                 or name in published or name.endswith(".egg-info") or (Path(directory) / name).is_symlink()]
 
     # Runtime data dirs ride the same one-pass directory sweep: they are read beside the
-    # project root (agent/i18n.py, tools/skills_sync.py, hermes_cli/plugin_catalog.py,
-    # hermes_cli/mcp_catalog.py), not as package data, and are deliberately not setuptools
-    # packages. Naming them here keeps a single copy even when the include patterns (or their
+    # project root (agent/i18n.py, tools/skills_sync.py, hermes_cli/plugin_catalog.py),
+    # not as package data, and are deliberately not setuptools packages. Naming them here
+    # keeps a single copy even when the include patterns (or their
     # ["*"] default) already match — a second pass would collide with the copied directory.
     for entry in source.iterdir():
         if (entry.is_dir() and not entry.is_symlink() and entry.name not in excluded

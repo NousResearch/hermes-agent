@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { useCallback, useMemo } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
 import type { DesktopConnectionKind } from '@/global'
@@ -101,26 +102,30 @@ function useMachineLabel(owner: string | null) {
   const registry = useStore($connectionsRegistry)
   const localTitle = t.settings.gateway.webappHostTitle
 
-  return (connectionId: string | null, rosterLabel?: string) => {
-    const registered = registry?.connections.find(connection => connection.id === connectionId)
+  // A stable identity so the agent roster's memo key below only changes when a label could.
+  return useCallback(
+    (connectionId: string | null, rosterLabel?: string) => {
+      const registered = registry?.connections.find(connection => connection.id === connectionId)
 
-    if (registered?.label) {
-      return registered.label
-    }
+      if (registered?.label) {
+        return registered.label
+      }
 
-    const label = rosterLabel ?? roster?.sources.find(source => source.connectionId === connectionId)?.label
+      const label = rosterLabel ?? roster?.sources.find(source => source.connectionId === connectionId)?.label
 
-    if (!label) {
-      return gatewayLabel(connectionId ?? 'local', registry, localTitle)
-    }
+      if (!label) {
+        return gatewayLabel(connectionId ?? 'local', registry, localTitle)
+      }
 
-    const address =
-      registered?.url && URL.canParse(registered.url)
-        ? new URL(registered.url).host
-        : registered?.host || (connectionId === owner && isBrowserHostedDesktop() ? window.location.host : '')
+      const address =
+        registered?.url && URL.canParse(registered.url)
+          ? new URL(registered.url).host
+          : registered?.host || (connectionId === owner && isBrowserHostedDesktop() ? window.location.host : '')
 
-    return label === address ? localTitle : label
-  }
+      return label === address ? localTitle : label
+    },
+    [localTitle, owner, registry, roster]
+  )
 }
 
 export function useSimplifiedAgents(sessions: SessionInfo[]) {
@@ -133,79 +138,93 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
   const owner = useSimplifiedOwner()
   const machineLabel = useMachineLabel(owner)
 
-  const agents = new Map<string, SimplifiedAgent>()
+  // Rebuilt only when an input that can change the roster, its chats or its order moves: typing in
+  // search re-renders the sidebar without re-bucketing every session into every agent.
+  return useMemo(() => {
+    const agents = new Map<string, SimplifiedAgent>()
 
-  for (const agent of roster?.agents ?? []) {
-    const id = JSON.stringify([agent.connectionId, agent.profile])
-    agents.set(id, {
-      id,
-      profile: agent.profile,
-      label: agentLabel(metaAll, agent.connectionId, agent.profile, {
-        displayName: agent.profileMetadata?.display_name,
-        title: agent.profileMetadata?.title
-      }),
-      connectionId: agent.connectionId,
-      gateway: machineLabel(agent.connectionId, agent.connectionLabel),
-      connectionKind: agent.connectionKind,
-      targetProfile: agent.targetProfile
-    })
-  }
-
-  for (const profile of profiles) {
-    const id = JSON.stringify([owner, profile.name])
-    agents.set(id, {
-      id,
-      profile: profile.name,
-      label: agentLabel(metaAll, owner, profile.name, {
-        displayName: profile.display_name,
-        title: profile.bot_title
-      }),
-      connectionKind:
-        agents.get(id)?.connectionKind ??
-        roster?.sources.find(source => source.connectionId === owner)?.kind ??
-        registry?.connections.find(connection => connection.id === owner)?.kind,
-      targetProfile: agents.get(id)?.targetProfile,
-      connectionId: owner,
-      gateway: machineLabel(owner)
-    })
-  }
-
-  // Keyed by `agentKey`: read with `sessionsByAgent.get(agentKey(agent))`.
-  const sessionsByAgent = new Map<string, SessionInfo[]>()
-  const known = new Set([...agents.values()].map(agentKey))
-
-  for (const session of sessions) {
-    const key = sessionAgentKey(session, owner)
-    const rows = sessionsByAgent.get(key) ?? []
-    rows.push(session)
-    sessionsByAgent.set(key, rows)
-
-    // Keep chats reachable while the profile roster is loading or incomplete.
-    if (!known.has(key)) {
-      const connectionId = session.connection_id || owner
-      const profile = session.profile || 'default'
-      const id = JSON.stringify([connectionId, profile])
-      known.add(key)
+    for (const agent of roster?.agents ?? []) {
+      const id = JSON.stringify([agent.connectionId, agent.profile])
       agents.set(id, {
         id,
-        profile,
-        label: agentLabel(metaAll, connectionId, profile),
-        connectionId,
-        gateway: machineLabel(connectionId)
+        profile: agent.profile,
+        label: agentLabel(metaAll, agent.connectionId, agent.profile, {
+          displayName: agent.profileMetadata?.display_name,
+          title: agent.profileMetadata?.title
+        }),
+        connectionId: agent.connectionId,
+        gateway: machineLabel(agent.connectionId, agent.connectionLabel),
+        connectionKind: agent.connectionKind,
+        targetProfile: agent.targetProfile
       })
     }
-  }
 
-  const sorted = [...agents.values()].sort((a, b) => {
-    const aMachine = machineOrderKey(a.connectionId)
-    const bMachine = machineOrderKey(b.connectionId)
+    for (const profile of profiles) {
+      const id = JSON.stringify([owner, profile.name])
+      agents.set(id, {
+        id,
+        profile: profile.name,
+        label: agentLabel(metaAll, owner, profile.name, {
+          displayName: profile.display_name,
+          title: profile.bot_title
+        }),
+        connectionKind:
+          agents.get(id)?.connectionKind ??
+          roster?.sources.find(source => source.connectionId === owner)?.kind ??
+          registry?.connections.find(connection => connection.id === owner)?.kind,
+        targetProfile: agents.get(id)?.targetProfile,
+        connectionId: owner,
+        gateway: machineLabel(owner)
+      })
+    }
 
-    return (
-      compareMachineOrder(machineOrder, aMachine, bMachine, a.gateway, b.gateway) ||
-      compareAgentOrder(agentOrderByMachine[aMachine], agentKey(a), agentKey(b), a.label, b.label) ||
-      a.id.localeCompare(b.id)
-    )
-  })
+    // Keyed by `agentKey`: read with `sessionsByAgent.get(agentKey(agent))`.
+    const sessionsByAgent = new Map<string, SessionInfo[]>()
+    const known = new Set([...agents.values()].map(agentKey))
 
-  return { agents: sorted, owner, sessionsByAgent }
+    for (const session of sessions) {
+      const key = sessionAgentKey(session, owner)
+      const rows = sessionsByAgent.get(key) ?? []
+      rows.push(session)
+      sessionsByAgent.set(key, rows)
+
+      // Keep chats reachable while the profile roster is loading or incomplete.
+      if (!known.has(key)) {
+        const connectionId = session.connection_id || owner
+        const profile = session.profile || 'default'
+        const id = JSON.stringify([connectionId, profile])
+        known.add(key)
+        agents.set(id, {
+          id,
+          profile,
+          label: agentLabel(metaAll, connectionId, profile),
+          connectionId,
+          gateway: machineLabel(connectionId)
+        })
+      }
+    }
+
+    const sorted = [...agents.values()].sort((a, b) => {
+      const aMachine = machineOrderKey(a.connectionId)
+      const bMachine = machineOrderKey(b.connectionId)
+
+      return (
+        compareMachineOrder(machineOrder, aMachine, bMachine, a.gateway, b.gateway) ||
+        compareAgentOrder(agentOrderByMachine[aMachine], agentKey(a), agentKey(b), a.label, b.label) ||
+        a.id.localeCompare(b.id)
+      )
+    })
+
+    return { agents: sorted, owner, sessionsByAgent }
+  }, [
+    agentOrderByMachine,
+    machineLabel,
+    machineOrder,
+    metaAll,
+    owner,
+    profiles,
+    registry,
+    roster,
+    sessions
+  ])
 }

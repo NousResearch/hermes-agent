@@ -1,6 +1,6 @@
 """Shared ``OAuthClientProvider`` customizations for Hermes MCP OAuth.
 
-``tools.mcp.oauth_manager.MCPOAuthManager`` builds the SDK provider; this module holds its
+``tools.mcp.auth.coordinator.MCPOAuthManager`` builds the SDK provider; this module holds its
 real-world fixes and config → constructor-kwargs plumbing, and the manager keeps its own
 subclass (logger name, disk-watch hooks) on top of it.
 """
@@ -369,7 +369,7 @@ class HermesProviderMixin:
     def _prepare_token_request(self, request):
         """Stamp a token/refresh request's User-Agent: the configured ``oauth.user_agent`` when set,
         else the shared ``Hermes-Agent/<version>`` default. These requests are built by hand — the
-        SDK's ``_exchange_token_authorization_code``/``_refresh_token`` and ``tools.mcp.oauth_device``
+        SDK's ``_exchange_token_authorization_code``/``_refresh_token`` and ``tools.mcp.auth.device``
         — and travel through ``client.send()``, which never merges the client's default headers, so
         without a stamp the POST leaves with NO ``User-Agent`` at all and a WAF-fronted authorization
         server answers 403 (#115329)."""

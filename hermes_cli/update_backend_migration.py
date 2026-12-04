@@ -204,15 +204,33 @@ def update_finished(restart, update_complete: Optional[bool], plan=None) -> bool
     return not any(isinstance(f, dict) and f.get("step") in unfinished for f in receipt.get("followups") or [])
 
 
+def _target(home: Path) -> tuple[str, tuple[str, ...]]:
+    """``(HERMES_HOME, profile args)`` that make a child act on *home* and nothing else, the way the plan's
+    printed steps do (``gateway_migrate_backends_plan.hermes_command``): a profile is named with ``-p NAME``
+    under its own root, since ``HERMES_HOME`` set to the root alone follows a sticky ``hermes profile use``
+    choice; a home that is no profile is pinned by ``HERMES_HOME`` alone."""
+    from hermes_cli.gateway_migrate_backends_plan import _profile_root
+    from hermes_constants import profile_name_for_home
+    name = profile_name_for_home(str(home))
+    root = _profile_root(str(home), name) if name else None
+    if not name or root is None:
+        return str(home), ()
+    return str(root), ("-p", name)
+
+
 def _command(home: Path, args) -> list[str]:
     from hermes_cli._launchers import runtime_command
     from hermes_cli.config import get_project_root
-    return runtime_command(get_project_root(), list(args), home=home)
+    root, profile = _target(home)
+    args = list(args)
+    if args[:1] in (["-p"], ["--profile"]):  # the caller named the profile already
+        profile = ()
+    return runtime_command(get_project_root(), [*profile, *args], home=root)
 
 
 def _child_env(home: Path) -> dict:
     env = dict(os.environ)  # health: allow PS-P05 -- the engine runs for this same home, as `hermes -p` would
-    env["HERMES_HOME"] = str(home)
+    env["HERMES_HOME"] = _target(home)[0]
     return env
 
 

@@ -450,6 +450,63 @@ def test_the_real_dry_run_on_a_home_without_a_backend_has_nothing_to_move(tmp_pa
     assert not (home / "backend_migration.json").exists()
 
 
+def _status_child(tmp_path, sticky: str, target: str) -> dict:
+    """The real ``--status --json`` child the hook runs for *target* (``default`` or a profile name) in a root whose
+    sticky active profile is *sticky*; each profile's manifest names its own profile."""
+    from tests.gateway.fixtures.local_recovery_probe import child_env
+    user, root = tmp_path / "user", tmp_path / "user" / ".hermes"
+    root.mkdir(parents=True)
+    homes = {"default": root}
+    for name in {sticky, target} - {"default"}:
+        homes[name] = root / "profiles" / name
+        homes[name].mkdir(parents=True)
+        (homes[name] / "config.yaml").write_text("{}\n", encoding="utf-8")
+    (root / "config.yaml").write_text("gateway:\n  multiplex_profiles: true\n", encoding="utf-8")
+    (root / "active_profile").write_text(f"{sticky}\n", encoding="utf-8")
+    for name, home in homes.items():
+        if name != target:
+            (home / "backend_migration.json").write_text(json.dumps({
+                "state": "restored", "message": f"manifest of {name}", "steps": [], "old_backend": {}, "gateway": {},
+                "backups": {}, "dial": {}}), encoding="utf-8")
+    env = child_env()
+    for key in ("HERMES_SUPERVISED_CHILD", "HERMES_S6_SUPERVISED_CHILD", "HERMES_GATEWAY_EXTERNAL_SUPERVISOR",
+                "HERMES_GATEWAY_PROFILE_PIN", "INVOCATION_ID"):
+        env.pop(key, None)
+    env.update(HOME=str(user), HERMES_HOME=str(root), XDG_CONFIG_HOME=str(user / "cfg"),
+               XDG_STATE_HOME=str(user / "state"), PYTHONPATH=str(Path(__file__).resolve().parents[2]))
+    code = ("import json, sys; from pathlib import Path; from hermes_cli import update_backend_migration as m; "
+            "print('RESULT ' + json.dumps(m._run_json(Path(sys.argv[1]), m._STATUS_ARGS, 120, 'the status')))")
+    res = subprocess.run([sys.executable, "-c", code, str(homes[target])], env=env, capture_output=True, text=True,
+                         timeout=180, check=False)
+    line = next((ln for ln in res.stdout.splitlines() if ln.startswith("RESULT ")), None)
+    assert line is not None, res.stderr[-2000:]
+    data, why = json.loads(line[len("RESULT "):])
+    assert why == "", why
+    return data
+
+
+@pytest.mark.parametrize("sticky, target", [("work", "default"), ("other", "work")])
+def test_every_child_acts_on_its_own_profile_whatever_profile_is_sticky(tmp_path, sticky, target):
+    """Only the target has no manifest: a child that followed the sticky profile would read that one's."""
+    assert _status_child(tmp_path, sticky, target)["state"] == "none"
+
+
+def test_children_name_the_profile_the_way_the_printed_steps_do(tmp_path, monkeypatch):
+    import hermes_constants
+    root = tmp_path / "root"
+    (root / "profiles" / "work").mkdir(parents=True)
+    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: root)
+    assert mig._target(root) == (str(root), ("-p", "default"))
+    assert mig._target(root / "profiles" / "work") == (str(root), ("-p", "work"))
+    loose = tmp_path / "loose"
+    assert mig._target(loose) == (str(loose), ())
+    assert mig._child_env(root / "profiles" / "work")["HERMES_HOME"] == str(root)
+    cmd = mig._command(root, mig._STATUS_ARGS)
+    assert cmd[-len(mig._STATUS_ARGS) - 2:] == ["-p", "default", *mig._STATUS_ARGS]
+    named = mig._command(root, ("-p", "work", *mig._STATUS_ARGS))
+    assert named.count("-p") == 1
+
+
 _STARTING = ("The old backend runs but does not return a usable GET /api/health response on 127.0.0.1:9230, so its "
              "working state cannot be recorded before a move.")
 

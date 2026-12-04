@@ -371,6 +371,34 @@ def startup_entries_running(argv: list[str], dirs: Optional[list[Path]] = None, 
     return hits
 
 
+def startup_entries_left(argv: list[str], home, dirs: Optional[list[Path]] = None) -> list[Path]:
+    """Startup-folder entries that start *argv*'s backend command and may run *home*, although this
+    installation cannot show it owns them (so the move never parks them): one that sets HERMES_HOME to
+    *home* (or a home this cannot read), or sets none and does not clearly run another installation's
+    ``hermes``. An entry clearly for another home or another installation is not listed."""
+    from hermes_cli.gateway_service_owner import _resolve, service_definition_homes
+    others: list[Path] = []
+    startup_entries_running(argv, dirs, other_installs=others)
+    want, install, mine = _hermes_args(argv), _install(argv), _resolve(home)
+    left = []
+    for entry in others:
+        with contextlib.suppress(OSError):
+            raw = entry.read_bytes()[:65536]
+            text = raw.decode("utf-8", "replace")
+            if homes := service_definition_homes(text):
+                if mine is None or any(_resolve(h.strip().strip('"')) == mine for h in homes):
+                    left.append(entry)
+                continue
+            if b"hermes_home" in raw.lower():  # it sets a home this cannot read
+                left.append(entry)
+                continue
+            commands = [lnk_command(raw)] if entry.suffix.lower() == ".lnk" else _script_commands(text)
+            same = [c for c in commands if c and _runs_hermes(c) and _hermes_args(c) == want]
+            if any(_entry_install(c) in (None, install) for c in same):
+                left.append(entry)
+    return left
+
+
 def supervisor(pid: int, argv: list[str]) -> tuple[str, Optional[str], Optional[str]]:
     """``(supervisor, unit, unit_path)`` of a running backend: ``scheduled-task`` when the Task Scheduler
     service is its ancestor (unit = the task path, None when no single task names its arguments),
@@ -492,6 +520,12 @@ def drive_kind(item, host) -> tuple[str, Optional[str]]:
         return "windows", (f"The task {item.unit} and the Startup-folder entry {item.unit_path} both start "
                            f"this command, and the move retires only one of them: the other would start the old "
                            f"backend beside the gateway at the next sign-in.")
+    if sup == "scheduled-task" and item.argv and (left := startup_entries_left(item.argv, host.home)):
+        return "windows", (f"The task {item.unit} starts this backend, and the Startup-folder entry {left[0]} may "
+                           f"start it for this home too, but this installation cannot show it owns that entry, so "
+                           f"the move would leave it and it would start the old backend beside the gateway at the "
+                           f"next sign-in. Remove or move that entry out of the Startup folder by hand "
+                           f"(shell:startup), then follow the steps below for the task.")
     if sup == "startup-folder" and not item.unit_path:
         return "windows", ("More than one Startup-folder entry starts exactly this command, so the move cannot "
                            "tell which one starts this backend.")

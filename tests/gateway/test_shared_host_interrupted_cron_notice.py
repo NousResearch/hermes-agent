@@ -77,13 +77,14 @@ async def test_a_served_profiles_interrupted_job_notifies_through_its_own_bot(tm
 
 @pytest.mark.asyncio
 async def test_identical_job_ids_in_two_homes_each_notify_their_owner(tmp_path, monkeypatch):
-    """Each home's job is read from its own store and leaves through its own profile's bot."""
+    """Each home's job is read from its own store and leaves through its own profile's bot, even when
+    both name the same chat: they are two jobs, so neither notice suppresses the other."""
     runner, root, worker = _homes(tmp_path, monkeypatch, launch="default")
     root_bot, worker_bot = _Bot(), _Bot()
     runner._primary_profile_name, runner.adapters = "default", {Platform.TELEGRAM: root_bot}
     runner._profile_adapters = {"worker": {Platform.TELEGRAM: worker_bot}}
     monkeypatch.setattr(jobs.uuid, "uuid4", lambda: SimpleNamespace(hex="feedfacecafe0000"))
-    root_id = _start(root, "root-job", "telegram:5550002222")
+    root_id = _start(root, "root-job", "telegram:5550001111")
     worker_id = _start(worker, "worker-job", "telegram:5550001111")
     assert root_id == worker_id
     try:
@@ -95,6 +96,6 @@ async def test_identical_job_ids_in_two_homes_each_notify_their_owner(tmp_path, 
         _release(worker, worker_id)
 
     assert sent == 2
-    assert [chat for chat, _ in root_bot.sent] == ["5550002222"]
+    assert [chat for chat, _ in root_bot.sent] == ["5550001111"]
     assert [chat for chat, _ in worker_bot.sent] == ["5550001111"]
     assert "root-job" in root_bot.sent[0][1] and "worker-job" in worker_bot.sent[0][1]

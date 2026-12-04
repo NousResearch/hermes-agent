@@ -708,6 +708,10 @@ def _kill_stale_dashboard_processes(
             if job := _launchd_owner(pid, _dash._dashboard_cmdline_for_pid(pid)):
                 pid_launchd[pid] = job
     elif restart_managed:
+        # hermes.exe runs the backend as a child with the same hermes argv: stop and relaunch the child
+        # only, or the pair reads as one backend brought back and one left down.
+        from hermes_cli import gateway_migrate_backends_windows as _win
+        pids = [pid for pid, _ in _win.drop_launchers([(pid, "") for pid in pids], ppid_of=_win._ppid)]
         _snapshot_windows_respawn(pids, pid_cmdline, pid_home)
     print(f"\n⟲ Stopping {len(pids)} dashboard process(es) ({reason})")
     killed: list[int] = []

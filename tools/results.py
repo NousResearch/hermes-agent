@@ -1153,6 +1153,18 @@ def is_guardrail_refusal(result: Any) -> bool:
     return isinstance(data, dict) and data.get(GUARDRAIL_REFUSAL_KEY) is True
 
 
+def classify_memory_result(data: Any) -> str | None:
+    """``"settled"`` (``done=True``: success or the terminal consolidation give-up, never a failure), ``"full"`` or
+    ``None`` (no memory verdict). ``done`` is checked first: the Nth at-capacity refusal comes back as the give-up."""
+    if not isinstance(data, dict):
+        return None
+    if data.get("done") is True:
+        return "settled"
+    if data.get("success") is False and "exceed the limit" in data.get("error", ""):
+        return "full"
+    return None
+
+
 # A quoted "error"/"failed" in a result's head marks it failed UNLESS it is a key whose value is
 # empty: success payloads routinely carry ``"error": null`` per item (web_extract) or a
 # ``"failed": 0`` count, and a bare substring test flagged every one of them.

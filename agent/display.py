@@ -19,7 +19,7 @@ from utils import safe_json_loads
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
 from tools.results import (
-    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal)
+    classify_memory_result, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal)
 
 logger = logging.getLogger(__name__)
 
@@ -1057,10 +1057,9 @@ def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
         return True, f" [{_trim_error(str(err_msg))}]" if err_msg else t("display.failure.exit_code", code=exit_code)
 
     if isinstance(data, dict):
+        if tool_name == "memory" and (verdict := classify_memory_result(data)):
+            return (False, "") if verdict == "settled" else (True, t("display.failure.memory_full"))
         failed = data.get("success") is False
-        # Memory: distinguish "store full" from real errors.
-        if tool_name == "memory" and failed and "exceed the limit" in data.get("error", ""):
-            return True, t("display.failure.memory_full")
         err = data.get("error") or data.get("message")
         if err and (failed or "error" in data):
             return True, f" [{_trim_error(str(err))}]"

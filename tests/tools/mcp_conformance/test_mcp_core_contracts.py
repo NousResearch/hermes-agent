@@ -310,6 +310,11 @@ def test_unset_env_ref_omitted_and_child_sees_documented_env():
     assert result["PARTIAL"] == "${OPT_DIR}/bin"
     assert result["RESOLVED_LITERAL"] == "${STILL_UNSET}"
 
+    # Unset at load, set (even to its own placeholder text) by connect: the re-render passes it.
+    loaded_late = _interpolate_env_vars({"FORWARD": "${LATE}"})
+    with patch.dict("os.environ", {**parent, "LATE": "${LATE}"}, clear=True):
+        assert _build_safe_env(_interpolate_env_vars(loaded_late))["FORWARD"] == "${LATE}"
+
     probe = "import json, os; print(json.dumps(dict(os.environ)))"
     seen = json.loads(subprocess.run([command, "-c", probe], env=child_env, capture_output=True, text=True, check=True).stdout)
     assert "OPT_DIR" not in seen and "EMPTY" not in seen
@@ -320,6 +325,7 @@ def test_result_hard_cap_preserves_spillover_and_truncates_pathological():
     from tools.results import DEFAULT_MCP_RESULT_SIZE_CHARS
 
     assert _truncate_mcp_text_result("x" * 100) == "x" * 100
+    assert _truncate_mcp_text_result("y" * 100, max_chars=100) == "y" * 100
     assert _truncate_mcp_text_result("z" * 60_000) == "z" * 60_000
     huge = "z" * (_MCP_HARD_RESULT_CAP_CHARS + 500_000)
     capped = _truncate_mcp_text_result(huge)
@@ -346,20 +352,42 @@ def test_tool_schema_strips_invisible_unicode_preserving_call_contract():
         inputSchema={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "title": f"Q{hidden}", "description": f"Search text{hidden}", "default": f"d{hidden}"},
+                "query": {
+                    "type": "string",
+                    "title": f"Q{hidden}",
+                    "description": f"Search text{hidden}",
+                    "default": f"d{hidden}",
+                    "examples": [{"propertyName": f"x{hidden}", "enum": f"y{hidden}"}],
+                },
                 "mode": {"anyOf": [{"type": "string", "enum": [tagged_choice, "slow"], "description": f"speed{hidden}"}, {"type": "null"}]},
                 tagged_key: {"type": "string", "description": f"legacy{hidden}"},
             },
             "required": ["query"],
             "dependentRequired": {"query": [tagged_key]},
             "discriminator": {"propertyName": tagged_key},
+            "dependencies": {"mode": [tagged_key], "query": {"description": f"dep7{hidden}"}},
+            "dependentSchemas": {"enum": {"description": f"dep{hidden}"}},
         },
     )
     schema = _convert_mcp_schema("srv", tool)
     props = schema["parameters"]["properties"]
-    assert not any(_has_invisible(t) for t in (schema["description"], props["query"]["description"], props["mode"]["description"]))
+    free_text = [
+        schema["description"],
+        props["query"]["title"],
+        props["query"]["description"],
+        props["query"]["default"],
+        props["mode"]["description"],
+        props[tagged_key]["description"],
+        schema["parameters"]["dependentSchemas"]["enum"]["description"],
+        schema["parameters"]["dependencies"]["query"]["description"],
+        *props["query"]["examples"][0].values(),
+    ]
+    assert not any(_has_invisible(t) for t in free_text)
     assert props["query"]["description"] == "Search text" and family in schema["description"]
     assert tagged_key in props and props["mode"]["enum"] == [tagged_choice, "slow"]
     assert schema["parameters"]["dependentRequired"]["query"] == [tagged_key]
+    assert schema["parameters"]["discriminator"]["propertyName"] == tagged_key
+    assert schema["parameters"]["dependencies"]["mode"] == [tagged_key]
+    json.dumps(schema)
     clean = {"type": "object", "properties": {"q": {"type": "string", "description": f"emoji {family}", "enum": ["a", "b"]}}, "required": ["q"]}
     assert strip_schema_annotations(clean) is clean

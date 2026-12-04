@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useEffect } from 'react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -1083,19 +1084,29 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
 
   afterEach(() => act(() => $shellChoice.set(null)))
 
+  // Records every navigation, so a test can count them.
+  const visited: string[] = []
+
   function renderMoa() {
     function Location() {
-      return <output data-testid="route">{`${useLocation().pathname}${useLocation().search}`}</output>
+      const location = useLocation()
+      useEffect(() => void visited.push(location.key), [location.key])
+
+      return <output data-testid="route">{`${location.pathname}${location.search}`}</output>
     }
 
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    visited.length = 0
     render(
       <MemoryRouter initialEntries={['/settings?tab=config:model&page=moa']}>
-        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <QueryClientProvider client={client}>
           <ModelSettings subpage="moa" />
           <Location />
         </QueryClientProvider>
       </MemoryRouter>
     )
+
+    return client
   }
 
   const row = (title: string) => within(screen.getByText(title).closest<HTMLElement>('[data-slot="settings-row"]')!)
@@ -1230,7 +1241,20 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
 
     expect(screen.queryByText(en.moaNotConnected)).toBeNull()
     await act(async () => settle({ providers: [openrouter] }))
-    expect(screen.getAllByText(en.moaNotConnected).length).toBeGreaterThan(0)
+    expect((await screen.findAllByText(en.moaNotConnected)).length).toBeGreaterThan(0)
+  })
+
+  it('re-reads the status when a provider is connected from the setup overlay', async () => {
+    act(() => $shellChoice.set(true))
+    const client = renderMoa()
+    await screen.findAllByText(en.moaNotConnected)
+
+    // The overlay's completion invalidates the model-options family (wiring.tsx onCompleted).
+    answer([nous, { ...nous, slug: 'openrouter', name: 'OpenRouter' }])
+    await act(async () => client.invalidateQueries({ queryKey: ['model-options'] }))
+
+    await waitFor(() => expect(screen.queryByText(en.moaNotConnected)).toBeNull())
+    expect(getUnconfiguredModelOptions).toHaveBeenCalledTimes(2)
   })
 
   it('saves a just-made edit when the link is followed before the autosave delay', async () => {

@@ -182,8 +182,11 @@ def test_handed_off_completion_turn_runs_as_the_parent(tmp_path):
     async def probe(desc):
         grant = control(home, 'session-ticket', {'profile_id': str(secondary), 'instance_id': desc['instance_id'],
                                                  'purpose': 'interactive'})
+        # Unbounded queue: rpc() reads only replies, and past max_queue (16) unread event frames the
+        # client stops reading, misses the server's close frame and the exit waits its 10 s close_timeout.
         async with connect(desc['api_origin'].replace('http:', 'ws:') + '/api/ws',
-                           subprotocols=['hermes-gateway-v1', 'hermes-gateway-ticket.' + grant['ticket']]) as ws:
+                           subprotocols=['hermes-gateway-v1', 'hermes-gateway-ticket.' + grant['ticket']],
+                           max_queue=None) as ws:
             created = await rpc(ws, 'session.create', request_id='handoff-parent', source='cli',
                                 toolsets=['terminal', 'delegation'], cwd=str(work))
             out['sid'] = sid = created['result']['session_id']

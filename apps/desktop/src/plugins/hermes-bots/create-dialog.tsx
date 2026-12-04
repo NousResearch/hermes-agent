@@ -1498,7 +1498,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   }
 
   // Reset per open so a cancelled draft doesn't leak into the next one.
-  // eslint-disable-next-line no-restricted-syntax -- Clears a dialog-owned request intent; no reactive state is copied.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- Clears a dialog-owned request intent; no reactive state is copied.
   useEffect(() => {
     if (open) {
       intent.current = {}

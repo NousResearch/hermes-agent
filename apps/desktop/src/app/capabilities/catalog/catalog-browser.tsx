@@ -912,6 +912,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 }: CatalogBrowserProps) {
   const { t } = useI18n()
   const c = t.catalog
+  const redesign = usePortalShell()
   // The redesigned page gives this tab its own tools row under the tab row (HADESK-336); classic,
   // embedded and headerless surfaces keep the one-row header they have always had.
   const twoRow = usePageStickySecondary()
@@ -961,7 +962,10 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   }, [selectedEntryId])
 
   const root = useRef<HTMLDivElement>(null)
-  useEffect(() => (CATALOG_POINTER_ENABLED && root.current ? trackCatalogPointer(root.current) : undefined), [])
+  useEffect(
+    () => (CATALOG_POINTER_ENABLED && !redesign && root.current ? trackCatalogPointer(root.current) : undefined),
+    [redesign]
+  )
 
   const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded)
 

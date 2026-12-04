@@ -3,6 +3,7 @@ import { MemoryRouter, Route } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { $widthClass } from '@/app/redesign/breakpoints'
 import { $cronJobs } from '@/store/cron'
 import { bindDesktopMetrics, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
 import { $firstTimeSplash } from '@/store/first-time-splash'
@@ -302,5 +303,18 @@ describe('the notifications tray', () => {
     fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
 
     expect(screen.getByText(copy.tray.empty)).toBeTruthy()
+  })
+})
+
+describe('the rail bell in the compact width class', () => {
+  it('keeps its icon-only tooltip now the rail is collapsed for it too', async () => {
+    $widthClass.set('compact')
+    renderShell()
+    const bell = screen.getByRole('button', { name: copy.tray.title })
+
+    fireEvent.pointerMove(bell, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toContain(copy.tray.title)
+
+    $widthClass.set('wide')
   })
 })

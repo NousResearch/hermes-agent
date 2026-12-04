@@ -79,17 +79,19 @@ def is_lock_contention(exc_or_str) -> bool:
 # "Filesystem cannot accept another write" substrings (OSError, sqlite3, wrapped RPC strings).
 _DISK_FULL_MARKERS = (
     "no space left on device", "not enough space", "database or disk is full",  # SQLITE_FULL
-    "disk full", "full disk", "enospc",
+    "disk full", "full disk", "enospc", "disk quota exceeded",  # EDQUOT: the user's share is full
 )
+# EDQUOT: a quota is a full disk for this user (absent on Windows).
+_DISK_FULL_ERRNOS = frozenset({errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)})
 
 
 def is_disk_full_error(exc: BaseException | str | None) -> bool:
-    """Disk-full / ENOSPC: the contract's DiskFull, OSError(ENOSPC), SQLITE_FULL, or matching strings."""
+    """Disk-full / ENOSPC / EDQUOT: the contract's DiskFull, OSError(ENOSPC/EDQUOT), SQLITE_FULL, or matching strings."""
     if exc is None:
         return False
     if isinstance(exc, DiskFull):
         return True
-    if isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ENOSPC:
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) in _DISK_FULL_ERRNOS:
         return True
     lowered = (exc if isinstance(exc, str) else str(exc)).lower()
     return any(marker in lowered for marker in _DISK_FULL_MARKERS)

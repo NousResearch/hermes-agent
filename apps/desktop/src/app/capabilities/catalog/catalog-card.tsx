@@ -3,10 +3,9 @@ import './catalog.css'
 import { type CSSProperties, memo, type ReactNode, useState } from 'react'
 
 import { RowButton } from '@/components/ui/row-button'
-import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 
-import { type CatalogEntry, type CatalogKind, catalogLabel, catalogSourceLabel } from './catalog-data'
+import { catalogAuthor, type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-data'
 import { CatalogDates, CatalogHeaderMeta, CatalogMetadata, CatalogRating } from './catalog-metadata'
 
 export function catalogIcon(category: string) {
@@ -94,8 +93,6 @@ function CatalogCardFooter({ entry, action, hero }: { entry: CatalogEntry; actio
 }
 
 export const CatalogCard = memo(function CatalogCard({ entry, kind, action, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
-  const { t } = useI18n()
-
   return (
     <article
       className={cn(
@@ -110,7 +107,7 @@ export const CatalogCard = memo(function CatalogCard({ entry, kind, action, acce
     >
       {showsCardImage(entry) && <CatalogImage className="catalog-card-image aspect-[2/1]" key={entry.imageUrl!} src={entry.imageUrl!} />}
       {variant !== 'default' && <div className="catalog-card-topline">
-        <span className="min-w-0 truncate" title={entry.author || catalogSourceLabel(entry.source, t)}>{entry.author || catalogSourceLabel(entry.source, t)}</span>
+        <span className="min-w-0 truncate" title={catalogAuthor(entry) || undefined}>{catalogAuthor(entry)}</span>
         {/* z-10: this slot precedes the title button, whose card-wide ::after
             would otherwise paint over it and swallow the click. */}
         {variant !== 'hero' && <span className="relative z-10 shrink-0">{action}</span>}
@@ -136,7 +133,7 @@ export const CatalogCard = memo(function CatalogCard({ entry, kind, action, acce
         {/* In a fixed-height grid cell the description is what gives way. */}
         <div className="flex min-h-0 min-w-0 flex-col gap-2">
           {variant === 'default' && <span className="flex w-full items-center gap-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-            <span className="min-w-0 flex-1 truncate">{entry.author || catalogSourceLabel(entry.source, t)}</span>
+            <span className="min-w-0 flex-1 truncate">{catalogAuthor(entry)}</span>
             <CatalogHeaderMeta entry={entry} />
             <CatalogRating entry={entry} />
           </span>}

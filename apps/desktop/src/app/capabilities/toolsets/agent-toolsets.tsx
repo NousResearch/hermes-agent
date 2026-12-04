@@ -162,7 +162,13 @@ function AgentToolsetRow({ profile, toolset, busy, onToggle, onConfiguredChange 
               ))}
             </ul>
             <p className="agent-capability-meta">{t.skills.toolSecretsHint}</p>
-            <ToolsetDetail onConfiguredChange={onConfiguredChange} profile={profile} toolCalls={{}} toolset={toolset} />
+            <ToolsetDetail
+              embedded
+              onConfiguredChange={onConfiguredChange}
+              profile={profile}
+              toolCalls={{}}
+              toolset={toolset}
+            />
           </div>
         )
       }

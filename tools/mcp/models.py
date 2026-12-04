@@ -1,0 +1,537 @@
+"""MCP domain models, typed ``MCPRuntimeStore``, scope helpers, and engine constants."""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import hashlib
+import json
+import logging
+import math
+import os
+import random
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional
+
+if TYPE_CHECKING:
+    from tools.mcp.connection import MCPServerTask
+    from tools.mcp.policy import CostPolicy
+
+logger = logging.getLogger("tools.mcp.client")
+
+
+@dataclass
+class MCPRuntimeStore:
+    """Single typed runtime state container owned by ``MCPManager`` (replaces 20 module globals)."""
+
+    servers: dict[ServerKey, MCPServerTask] = field(default_factory=dict)
+    scope_keys: dict[ServerKey, Optional[str]] = field(default_factory=dict)
+    tool_scopes: dict[ServerKey, set[Optional[str]]] = field(default_factory=dict)
+    adopted_identities: dict[ServerKey, dict[Optional[str], str]] = field(default_factory=dict)
+    connecting: set[ServerKey] = field(default_factory=set)
+    connect_errors: dict[ServerKey, str] = field(default_factory=dict)
+    orphaned_adopters: dict[str, set[Optional[str]]] = field(default_factory=dict)
+    lazy_configs: dict[ServerKey, dict[str, Any]] = field(default_factory=dict)
+    lazy_fingerprints: dict[ServerKey, str] = field(default_factory=dict)
+    lazy_tool_names: dict[ServerKey, list[str]] = field(default_factory=dict)
+    connect_retry_after: dict[ServerKey, float] = field(default_factory=dict)
+    connect_failures: dict[ServerKey, int] = field(default_factory=dict)
+    error_counts: dict[ServerKey, int] = field(default_factory=dict)
+    breaker_opened_at: dict[ServerKey, float] = field(default_factory=dict)
+    errors_all_application: dict[ServerKey, bool] = field(default_factory=dict)
+    trust_levels: dict[ServerKey, str] = field(default_factory=dict)
+    tool_read_only_hints: dict[ServerKey, dict[str, bool]] = field(default_factory=dict)
+    cost_policies: dict[ServerKey, CostPolicy] = field(default_factory=dict)
+    parallel_safe: set[ServerKey] = field(default_factory=set)
+    tool_server_names: dict[str, str] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    loop: Optional[asyncio.AbstractEventLoop] = None
+    thread: Optional[threading.Thread] = None
+
+
+_RUNTIME_STORE = MCPRuntimeStore()
+_store = _RUNTIME_STORE
+
+
+def get_runtime_store() -> MCPRuntimeStore:
+    return _RUNTIME_STORE
+
+
+_MCP_LOG_LEVEL_MAP = {
+    "debug": logging.DEBUG,
+    "info": logging.INFO,
+    "notice": logging.INFO,
+    "warning": logging.WARNING,
+    "error": logging.ERROR,
+    "critical": logging.CRITICAL,
+    "alert": logging.CRITICAL,
+    "emergency": logging.CRITICAL,
+}
+_DEFAULT_CONNECT_TIMEOUT = 60
+_MAX_RECONNECT_RETRIES = 5
+_MAX_INITIAL_CONNECT_RETRIES = 3
+_MAX_BACKOFF_SECONDS = 60
+_RECYCLED_RECONNECT_TIMEOUT = 15.0
+_PARKED_RETRY_INTERVAL = 300
+_PARKED_PROBE_BACKOFF_MAX = 3600
+_STDIO_RESPAWN_WAIT_SEC = 15.0
+_DEFAULT_KEEPALIVE_INTERVAL = 180
+_MIN_KEEPALIVE_INTERVAL = 5
+_MCP_LOOP_DRAIN_TIMEOUT = 3.0
+_JSONRPC_METHOD_NOT_FOUND = -32601
+_MCP_LIST_MAX_PAGES = 50
+_CONNECT_RETRY_BASE_BACKOFF_SEC, _CONNECT_RETRY_MAX_BACKOFF_SEC = 30.0, 600.0
+_CIRCUIT_BREAKER_THRESHOLD, _CIRCUIT_BREAKER_COOLDOWN_SEC = 3, 60.0
+_TRUST_FULL, _TRUST_UNTRUSTED = "full", "untrusted"
+_LOCK_UNAVAILABLE: Any = object()
+_MCP_DISCOVERY_PASS_MAX_SEC = 300
+_MCP_DISCOVERY_LOCK_RETRY_DELAY_S = 0.5
+_MCP_DISCOVERY_LOCK_MAX_RETRIES = int(_MCP_DISCOVERY_PASS_MAX_SEC / _MCP_DISCOVERY_LOCK_RETRY_DELAY_S) + 20
+_connect_server_claim: contextvars.ContextVar[Optional[Callable[[Any], None]]] = contextvars.ContextVar(
+    "mcp_connect_server_claim", default=None
+)
+
+
+def _bump_server_error(server_name: str, *, application: bool = False) -> None:
+    with _store.lock:
+        key = _resolve_server_key(server_name)
+        n = _store.error_counts.get(key, 0) + 1
+        _store.error_counts[key] = n
+        _store.errors_all_application[key] = application and (n == 1 or _store.errors_all_application.get(key, False))
+        if n >= _CIRCUIT_BREAKER_THRESHOLD:
+            _store.breaker_opened_at[key] = time.monotonic()
+
+
+def _reset_server_error(server_name: str) -> None:
+    with _store.lock:
+        key = _resolve_server_key(server_name)
+        _store.error_counts[key] = 0
+        _store.breaker_opened_at.pop(key, None)
+        _store.errors_all_application.pop(key, None)
+
+
+def _mcp_registry_scope() -> Optional[str]:
+    from tools.registry import current_session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    session_scope = current_session_tool_scope()
+    if session_scope is not None:
+        return session_scope
+    from agent.secret_scope import serves_routed_profile  # health: allow PLC0415 -- lazy runtime scope
+
+    if not serves_routed_profile():
+        return None
+    from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    return registry.current_scope_key()
+
+
+def _server_registry_scope(key) -> Optional[str]:
+    if key in _store.scope_keys:
+        return _store.scope_keys[key]
+    return _key_scope(key) or _mcp_registry_scope()
+
+
+def _server_visible_in_scope(key, scope: Optional[str]) -> bool:
+    if scope is None:
+        return True
+    return _store.scope_keys.get(key) == scope or scope in _store.tool_scopes.get(key, ())
+
+
+_MISSING = object()
+_DEFAULT_TOOL_TIMEOUT = 300
+_BACKOFF_JITTER = 0.2
+_CREDENTIAL_PATTERN = re.compile(
+    r"(?:ghp_[A-Za-z0-9_]{1,255}|sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){0,254}|Bearer\s+\S+"
+    r"|(?:token|key|API_KEY|password|secret)=[^\s&,;\"']{1,255})",
+    re.IGNORECASE,
+)
+_TRUE_WORDS = frozenset({"true", "1", "yes", "on"})
+_FALSE_WORDS = frozenset({"false", "0", "no", "off"})
+
+ServerKey = str | tuple[str, str]
+
+
+def mcp_field(obj, snake: str, camel: str, default=None):
+    value = getattr(obj, snake, _MISSING)
+    if value is _MISSING:
+        value = getattr(obj, camel, _MISSING)
+    return default if value is _MISSING else value
+
+
+def _resolve_tool_timeout(config: dict) -> float:
+    per_server = config.get("timeout")
+    if per_server is not None:
+        return per_server
+    try:
+        from agent.deadline import resolve_timeout
+
+        resolved = resolve_timeout("mcp.tool_call", default=_DEFAULT_TOOL_TIMEOUT)
+        if resolved is not None:
+            return resolved
+    except Exception:
+        logger.debug("mcp.tool_call timeout resolution failed", exc_info=True)
+    return _DEFAULT_TOOL_TIMEOUT
+
+
+def _jittered(seconds: float) -> float:
+    return max(0.0, seconds * random.uniform(1.0 - _BACKOFF_JITTER, 1.0 + _BACKOFF_JITTER))
+
+
+def _env_ref_name(ref: str) -> str:
+    ref = ref.strip()
+    if ref.startswith("env:"):
+        ref = ref[len("env:"):].strip()
+    return ref
+
+
+def _sanitize_error(text: str) -> str:
+    from utils.text import strip_unicode_tags
+
+    return strip_unicode_tags(_CREDENTIAL_PATTERN.sub("[REDACTED]", text))
+
+
+def exact_mcp_identifier(value, what: str):
+    from utils.text import strip_tool_metadata_text
+
+    if isinstance(value, str) and strip_tool_metadata_text(value) != value:
+        logger.warning("MCP %s %r carries invisible characters; kept as-is (the server matches it)", what, value)
+    return value
+
+
+def _exc_str(exc: BaseException) -> str:
+    text = str(exc).strip()
+    return text or repr(exc)
+
+
+def _prepend_path(env: dict, directory: str) -> dict:
+    updated = dict(env or {})
+    if directory:
+        parts = [part for part in updated.get("PATH", "").split(os.pathsep) if part]
+        if directory not in parts:
+            parts = [directory, *parts]
+        updated["PATH"] = os.pathsep.join(parts) if parts else directory
+    return updated
+
+
+def _safe_numeric(value, default, coerce=int, minimum=1):
+    try:
+        result = coerce(value)
+        if isinstance(result, float) and not math.isfinite(result):
+            return default
+        return max(result, minimum)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _parse_boolish(value: Any, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, (bool, int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in _TRUE_WORDS:
+            return True
+        if lowered in _FALSE_WORDS:
+            return False
+    logger.warning("MCP config expected a boolean-ish value, got %r; using default=%s", value, default)
+    return default
+
+
+def mcp_server_enabled(cfg: dict) -> bool:
+    return (
+        _parse_boolish(cfg.get("enabled", True), default=True)
+        and not _parse_boolish(cfg.get("disabled", False), default=False)
+    )
+
+
+def write_mcp_server_enabled(cfg: dict, on: bool) -> None:
+    cfg["enabled"] = bool(on)
+    cfg.pop("disabled", None)
+
+
+def drop_legacy_disabled_for_key(located) -> bool:
+    if located is None:
+        return False
+    parents, entry, key = located
+    if key != "enabled" or len(parents) != 2 or parents[0][1] != "mcp_servers" or not isinstance(entry, dict):
+        return False
+    return entry.pop("disabled", None) is not None
+
+
+def _get_lifecycle_seconds(config: dict, key: str) -> Optional[float]:
+    raw = config.get(key)
+    if raw is None and isinstance(config.get("lifecycle"), dict):
+        raw = config["lifecycle"].get(key)
+    if raw is None:
+        return None
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError):
+        logger.warning("MCP config %s must be a number of seconds; ignoring %r", key, raw)
+        return None
+    if seconds < 0:
+        logger.warning("MCP config %s must be positive; ignoring %r", key, raw)
+        return None
+    return seconds or None
+
+
+def current_registry_scope() -> Optional[str]:
+    return _mcp_registry_scope()
+
+
+def _server_key(name: str, scope: Optional[str] = None, *, current: bool = True) -> ServerKey:
+    """Return the scoped key for ``name``.
+
+    When ``scope`` is ``None`` and ``current=True`` (the default), resolves the active
+    profile scope via ``_mcp_registry_scope()``. Pass ``current=False`` to address the
+    explicit unscoped key (``name``) even inside a scoped context.
+    """
+    if scope is None and current:
+        scope = _mcp_registry_scope()
+    return name if scope is None else (scope, name)
+
+
+def _key_name(key: ServerKey) -> str:
+    return key[1] if isinstance(key, tuple) else key
+
+
+def _key_scope(key: ServerKey) -> Optional[str]:
+    return key[0] if isinstance(key, tuple) else None
+
+
+def _key_visible_in_scope(key: ServerKey, scope: Optional[str]) -> bool:
+    if scope is None:
+        return True
+    return _key_scope(key) == scope or scope in _store.tool_scopes.get(key, ())
+
+
+def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool = True) -> ServerKey:
+    if scope is None and current:
+        scope = _mcp_registry_scope()
+    own = _server_key(name, scope, current=False)
+    if scope is None or own in _store.servers or own in _store.lazy_configs:
+        return own
+    for key, scopes in _store.tool_scopes.items():
+        if scope in scopes and _key_name(key) == name and key in _store.servers:
+            return key
+    return own
+
+
+def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None:
+    scope = _mcp_registry_scope()
+    if scope is None:
+        return None
+    with _store.lock:
+        key = next((k for k, live in _store.servers.items() if live is server), None)
+        if key is None:
+            key = _resolve_server_key(name, scope, current=False)
+        if _key_scope(key) == scope or _store.scope_keys.get(key) == scope:
+            return None
+        return key, _store.adopted_identities.get(key, {}).get(scope)
+
+
+class _AdmissionLapsed(Exception):
+    pass
+
+
+_UNGUARDED = object()
+_call_admission: contextvars.ContextVar = contextvars.ContextVar("mcp_call_admission", default=_UNGUARDED)
+
+
+def _check_call_admission(server) -> None:
+    admitted = _call_admission.get()
+    if admitted is not _UNGUARDED and (admitted is None or getattr(server, "_resolved_identity", None) != admitted):
+        raise _AdmissionLapsed(getattr(server, "name", ""))
+
+
+_KEYED_LEDGERS = (
+    "servers", "scope_keys", "tool_scopes", "adopted_identities",
+    "connect_errors",
+    "lazy_configs", "lazy_fingerprints", "lazy_tool_names",
+    "connect_retry_after", "connect_failures", "error_counts",
+    "breaker_opened_at", "errors_all_application", "trust_levels",
+    "tool_read_only_hints", "cost_policies",
+)
+_KEYED_SETS = ("connecting", "parallel_safe")
+
+
+def rekey_unscoped_connections(scope: str) -> None:
+    from tools.registry import registry  # health: allow PLC0415 -- avoid models<->registry cycle
+
+    with _store.lock:
+        for attr in _KEYED_LEDGERS:
+            ledger = getattr(_store, attr)
+            for key in [k for k in ledger if isinstance(k, str)]:
+                ledger[(scope, key)] = ledger.pop(key)
+        for attr in _KEYED_SETS:
+            keys = getattr(_store, attr)
+            bare = {k for k in keys if isinstance(k, str)}
+            keys.difference_update(bare)
+            keys.update((scope, k) for k in bare)
+        tool_names = []
+        for key in [k for k, owner in _store.scope_keys.items() if owner is None and _key_scope(k) == scope]:
+            _store.scope_keys[key] = scope
+            tool_names += getattr(_store.servers.get(key), "_registered_tool_names", None) or ()
+        for key in [k for k in _store.lazy_tool_names if _key_scope(k) == scope]:
+            tool_names += _store.lazy_tool_names[key]
+        for key in set(_store.servers) | set(_store.lazy_tool_names):
+            if _key_scope(key) == scope:
+                _store.tool_scopes.setdefault(key, set()).add(scope)
+    from tools.mcp.policy import rekey_unscoped  # health: allow PLC0415 -- avoid models<->policy cycle
+
+    rekey_unscoped(scope)
+    registry.move_to_scope(tool_names, scope)
+
+
+class ToolFilterMode(str, Enum):
+    UNRESTRICTED = "unrestricted"
+    DENY_ALL = "deny_all"
+    ALLOW = "allow"
+    DENY = "deny"
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ToolFilterPolicy:
+    mode: ToolFilterMode = ToolFilterMode.UNRESTRICTED
+    patterns: tuple[str, ...] = ()
+
+    @classmethod
+    def from_raw(cls, raw: Any) -> ToolFilterPolicy:
+        if not isinstance(raw, Mapping):
+            return cls()
+        include = raw.get("include")
+        if isinstance(include, str):
+            return cls(mode=ToolFilterMode.ALLOW, patterns=(include,))
+        if isinstance(include, list):
+            pats = tuple(str(p) for p in include)
+            if not pats:
+                return cls(mode=ToolFilterMode.DENY_ALL)
+            return cls(mode=ToolFilterMode.ALLOW, patterns=pats)
+        exclude = raw.get("exclude")
+        if isinstance(exclude, str):
+            return cls(mode=ToolFilterMode.DENY, patterns=(exclude,))
+        if isinstance(exclude, list) and exclude:
+            return cls(mode=ToolFilterMode.DENY, patterns=tuple(str(p) for p in exclude))
+        return cls()
+
+    def allows(self, tool_name: str, matcher: Callable[[str, set[str]], bool]) -> bool:
+        if self.mode is ToolFilterMode.UNRESTRICTED:
+            return True
+        if self.mode is ToolFilterMode.DENY_ALL:
+            return False
+        pattern_set = set(self.patterns)
+        if self.mode is ToolFilterMode.ALLOW:
+            return matcher(tool_name, pattern_set)
+        return not matcher(tool_name, pattern_set)
+
+
+def _canonical_digest(value: Any) -> str:
+    raw = json.dumps(value, sort_keys=True, default=str, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _normalize_trust_tier(value: Any) -> Literal["full", "untrusted"]:
+    """Normalize config ``trust`` fail-closed: only ``None`` or ``"full"`` yields ``"full"``."""
+    if value is None:
+        return "full"
+    if isinstance(value, str) and value.strip().lower() == "full":
+        return "full"
+    return "untrusted"
+
+
+_VIEW_POLICY_KEYS = frozenset({
+    "enabled",
+    "tools",
+    "timeout",
+    "trust",
+    "required",
+    "tool_costs",
+    "default_tool_cost",
+    "spend_limit",
+    "cost_currency",
+    "supports_parallel_tool_calls",
+})
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class TransportIdentity:
+    """Changing any field here requires reconnecting the server on reconcile."""
+
+    transport: Literal["stdio", "http", "unknown"]
+    command: str | None = None
+    args: tuple[str, ...] = ()
+    url: str | None = None
+    cwd: str | None = None
+    auth_mode: Literal["none", "bearer", "oauth"] = "none"
+    protocol: str = "auto"
+    extra_digest: str = ""
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ViewPolicy:
+    """Changing any field here hot-swaps in place without reconnecting."""
+
+    enabled: bool = True
+    tool_policy: ToolFilterPolicy = ToolFilterPolicy()
+    tools_digest: str = ""
+    timeout_s: float = 300.0
+    trust: Literal["full", "untrusted"] = "full"
+    required: bool = False
+    parallel_calls: bool = False
+    costs_digest: str = ""
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ServerSpec:
+    name: str
+    transport_identity: TransportIdentity
+    view_policy: ViewPolicy
+
+    @classmethod
+    def from_config(cls, name: str, cfg: Mapping[str, Any]) -> ServerSpec:
+        is_http = bool(cfg.get("url"))
+        is_stdio = bool(cfg.get("command"))
+        transport: Literal["stdio", "http", "unknown"] = "http" if is_http else ("stdio" if is_stdio else "unknown")
+
+        raw_auth = str(cfg.get("auth") or "").lower().strip()
+        headers = cfg.get("headers") if isinstance(cfg.get("headers"), Mapping) else {}
+        auth_mode: Literal["none", "bearer", "oauth"] = (
+            "oauth" if raw_auth == "oauth" else ("bearer" if headers else "none")
+        )
+        raw_args = cfg.get("args")
+        args_tuple = tuple(str(a) for a in raw_args) if isinstance(raw_args, (list, tuple)) else ()
+        non_view = {k: v for k, v in cfg.items() if k not in _VIEW_POLICY_KEYS}
+
+        identity = TransportIdentity(
+            transport=transport,
+            command=str(cfg["command"]) if is_stdio else None,
+            args=args_tuple,
+            url=str(cfg["url"]) if is_http else None,
+            cwd=str(cfg["cwd"]) if cfg.get("cwd") else None,
+            auth_mode=auth_mode,
+            protocol=str(cfg.get("protocol") or "auto").lower().strip(),
+            extra_digest=_canonical_digest(non_view),
+        )
+
+        raw_tools = cfg.get("tools")
+        cost_fields = {
+            k: cfg[k]
+            for k in ("tool_costs", "default_tool_cost", "spend_limit", "cost_currency")
+            if k in cfg
+        }
+        policy = ViewPolicy(
+            enabled=mcp_server_enabled(dict(cfg)),
+            tool_policy=ToolFilterPolicy.from_raw(raw_tools),
+            tools_digest=_canonical_digest(raw_tools) if raw_tools is not None else "",
+            timeout_s=_resolve_tool_timeout(dict(cfg)),
+            trust=_normalize_trust_tier(cfg.get("trust")),
+            required=bool(cfg.get("required", False)),
+            parallel_calls=_parse_boolish(cfg.get("supports_parallel_tool_calls", False), default=False),
+            costs_digest=_canonical_digest(cost_fields) if cost_fields else "",
+        )
+        return cls(name=name, transport_identity=identity, view_policy=policy)

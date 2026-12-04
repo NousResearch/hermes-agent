@@ -32,7 +32,6 @@ export function readDesktopBootPreference(file: string): DesktopBootPreference |
 
 // Only this disk-JSON boundary inspects primitive representations. Callers get
 // a complete preference contract, including preserved fields owned by others.
-/* oxlint-disable anti-slop/no-runtime-typeof */
 function parseDesktopBootPreference(text: string): DesktopBootPreference {
   const parsed: unknown = JSON.parse(text)
 
@@ -58,7 +57,6 @@ function parseDesktopBootPreference(text: string): DesktopBootPreference {
 
   return preference
 }
-/* oxlint-enable anti-slop/no-runtime-typeof */
 
 function updatePreference(
   file: string,

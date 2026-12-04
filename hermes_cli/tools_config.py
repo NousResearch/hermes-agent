@@ -759,7 +759,10 @@ def tools_command(args=None, first_install: bool = False, config: dict | None = 
     global_idx = _add_row("Configure all platforms (global)", len(platform_keys) > 1)
     reconfig_idx = _add_row("Reconfigure an existing tool's provider or API key")
     metrics_idx = _add_row(_shared_metrics_menu_label(config))
-    mcp_idx = _add_row("Configure MCP server tools", bool(config.get("mcp_servers")))
+    from hermes_cli.mcp_config import server_configs_with_sources
+
+    has_mcp_servers = bool(server_configs_with_sources(config.get("mcp_servers") or {})[0])
+    mcp_idx = _add_row("Configure MCP server tools", has_mcp_servers)
     done_idx = _add_row("Done")
 
     while True:

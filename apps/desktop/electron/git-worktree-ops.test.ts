@@ -11,7 +11,9 @@ import {
   ensureGitRepo,
   listBaseBranches,
   listBranches,
+  listWorktrees,
   parseWorktrees,
+  removeWorktree,
   sanitizeBranch,
   switchBranch
 } from './git-worktree-ops'
@@ -107,12 +109,12 @@ test('listBranches: lists locals and flags the checked-out branch', async () => 
 
     assert.deepEqual(names, [current, 'feature'].sort())
     // The repo's own checkout is flagged; the unused branch is convertible.
-    assert.equal(branches.find(b => b.name === current).checkedOut, true)
-    assert.equal(branches.find(b => b.name === current).isDefault, true)
-    assert.equal(fs.realpathSync(branches.find(b => b.name === current).worktreePath), fs.realpathSync(dir))
-    assert.equal(branches.find(b => b.name === 'feature').checkedOut, false)
-    assert.equal(branches.find(b => b.name === 'feature').isDefault, false)
-    assert.equal(branches.find(b => b.name === 'feature').worktreePath, null)
+    assert.equal(branches.find(b => b.name === current)!.checkedOut, true)
+    assert.equal(branches.find(b => b.name === current)!.isDefault, true)
+    assert.equal(fs.realpathSync(branches.find(b => b.name === current)!.worktreePath!), fs.realpathSync(dir))
+    assert.equal(branches.find(b => b.name === 'feature')!.checkedOut, false)
+    assert.equal(branches.find(b => b.name === 'feature')!.isDefault, false)
+    assert.equal(branches.find(b => b.name === 'feature')!.worktreePath, null)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -128,7 +130,7 @@ test('listBranches: flags a free default branch as default, not checked out', as
     execFileSync('git', ['switch', '-c', 'rawr'], { cwd: dir })
 
     const branches = await listBranches(dir, 'git')
-    const defaultBranch = branches.find(b => b.name === trunk)
+    const defaultBranch = branches.find(b => b.name === trunk)!
 
     assert.equal(defaultBranch.checkedOut, false)
     assert.equal(defaultBranch.isDefault, true)
@@ -152,7 +154,7 @@ test('listBranches: a branch claimed by a worktree is flagged checked out', asyn
 
     const branches = await listBranches(dir, 'git')
 
-    assert.equal(branches.find(b => b.name === 'feature').checkedOut, true)
+    assert.equal(branches.find(b => b.name === 'feature')!.checkedOut, true)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -232,8 +234,8 @@ test('listBaseBranches: lists local branches and flags the default', async () =>
       true
     )
     // The trunk is flagged as the default.
-    assert.equal(branches.find(b => b.name === trunk).isDefault, true)
-    assert.equal(branches.find(b => b.name === 'feature').isDefault, false)
+    assert.equal(branches.find(b => b.name === trunk)!.isDefault, true)
+    assert.equal(branches.find(b => b.name === 'feature')!.isDefault, false)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -525,7 +527,7 @@ test('listBranches: offers remote branches that have no local counterpart', asyn
 
     // `main` is checked out locally, so it shows once as a local branch.
     // "origin/main" is a duplicate of a branch that is already in the list.
-    assert.equal(byName.get('main').isRemote, false)
+    assert.equal(byName.get('main')!.isRemote, false)
     assert.equal(byName.has('origin/main'), false)
 
     // "origin/HEAD" is an alias for the default branch of the remote. It is not
@@ -625,6 +627,26 @@ test('switchBranch: repo dir still validates the branch name and switches', asyn
     // And switching to a real branch still works.
     const result = await switchBranch(dir, 'main', 'git')
     assert.deepEqual(result, { branch: 'main' })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('gitBin=null degrades worktree reads and refuses mutations without spawning git', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-null-'))
+
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: dir })
+    execFileSync('git', ['config', 'user.email', 't@example.com'], { cwd: dir })
+    execFileSync('git', ['config', 'user.name', 'test'], { cwd: dir })
+    execFileSync('git', ['commit', '--allow-empty', '-m', 'root'], { cwd: dir })
+
+    assert.deepEqual(await listWorktrees(dir, null), [])
+    assert.deepEqual(await listBranches(dir, null), [])
+    assert.deepEqual(await listBaseBranches(dir, null), [])
+    assert.deepEqual(await switchBranch(dir, 'main', null), { branch: null })
+    await assert.rejects(() => addWorktree(dir, { name: 'wt' }, null), /git is not available/)
+    await assert.rejects(() => removeWorktree(dir, dir, {}, null), /git is not available/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import hashlib
 import json
 import logging
@@ -16,7 +17,6 @@ import socket
 import threading
 import time
 import urllib.parse
-import urllib.request
 from collections import OrderedDict, deque
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FuturesTimeout
@@ -297,9 +297,13 @@ class A2AAdapter(BasePlatformAdapter):
         # do_GET/do_POST run on ThreadingHTTPServer's per-connection OS threads, which never inherit
         # the profile scope contextvar (same class as A2A_PORT above).
         self._public_url = _get_scoped_secret("A2A_PUBLIC_URL", "").strip()
+        # Push callbacks are checked and sent from those threads too; run them in this scope so the
+        # shared SSRF guard reads this profile's allow_private_urls / fake_ip_ranges.
+        self._scope_ctx = contextvars.copy_context()
         self._agents = self._load_served_agents(extra)
         self._httpd: Optional[ThreadingHTTPServer] = None
-        self._server_thread = self._watchdog_thread = None  # type: Optional[threading.Thread]
+        self._server_thread: Optional[threading.Thread] = None
+        self._watchdog_thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._watchdog_stop = threading.Event()
         # Per-adapter protocol state (not module-global).
@@ -346,6 +350,10 @@ class A2AAdapter(BasePlatformAdapter):
         logger.info("A2A: serving Agent Card + JSON-RPC on http://%s:%s (%s) as %r; %d routed agent(s)", self.host, self.port,
                     "localhost-only" if self._security_context.localhost_only() else "REMOTE (bearer auth)", self.agent_name, len(self._agents))
         sec = self._security_context
+        if sec.unusable_peer_tokens:
+            logger.error("A2A: A2A_PEER_TOKENS is set but has no name:token pair (expected \"alice:tok1,bob:tok2\"); %s",
+                         "only the shared A2A_BEARER_TOKEN is accepted." if sec.bearer_token
+                         else "every request is refused (401) until it is fixed.")
         if sec.dispatch_fails_closed():
             logger.error("A2A: exposed on non-loopback bind %s with no A2A_TRUSTED_PEERS; every dispatch will be refused (403). "
                          "Set A2A_TRUSTED_PEERS, or A2A_ALLOW_ALL_USERS=true for a trusted network.", self.host)
@@ -531,7 +539,7 @@ class A2AAdapter(BasePlatformAdapter):
             order = self._pending_order.get(entry[0]) if entry else None
             if order and task_id in order:
                 order.remove(task_id)
-            if order is not None and not order:
+            if entry is not None and order is not None and not order:
                 self._pending_order.pop(entry[0], None)
 
     def _resolve_locked(self, task_id: str, state: str, text: str) -> bool:
@@ -550,7 +558,8 @@ class A2AAdapter(BasePlatformAdapter):
             return any(self._resolve_locked(tid, state, text) for tid in self._pending_order.get(context_id, ()))
 
     def _scope_for_agent(self, agent: Optional[dict]) -> tuple[str, str]:
-        return tuple(str((agent or self._agents[""]).get(k) or "") for k in ("slug", "tenant"))
+        row = agent or self._agents[""]
+        return (str(row.get("slug") or ""), str(row.get("tenant") or ""))
 
     def _end_task(self, rec: dict, state: str, text: str, stored_reply: str = "") -> tuple[dict, None]:
         """Complete a task immediately (rejected / not ready) and build its terminal Task."""
@@ -701,6 +710,8 @@ class A2AAdapter(BasePlatformAdapter):
     def _rpc_message_send(self, req_id: Any, params: dict, peer: str, agent: Optional[dict] = None, v1_response: bool = False) -> dict:
         task, pending = self._prepare_task(params, peer, agent=agent)
         if task is None:
+            if pending is None:
+                return _err(req_id, -32603, "failed to prepare task")
             state, reply = self._finalize_task(pending, *self._await_reply(pending))
             task = protocol.build_task(pending["task_id"], pending["context_id"], state, reply, created_at=pending["created_iso"])
         return _ok(req_id, protocol.send_message_response(task) if v1_response else task)
@@ -742,6 +753,8 @@ class A2AAdapter(BasePlatformAdapter):
             if terminal is not None:
                 return self._emit_terminal(handler, terminal["id"], terminal["contextId"], terminal["status"]["state"],
                                            protocol.extract_text(terminal.get("status", {}).get("message", {}) or {}), req_id=req_id)
+            if pending is None:
+                return
             task_id, context_id = pending["task_id"], pending["context_id"]
             submitted = protocol.build_task(task_id, context_id, protocol.STATE_SUBMITTED, created_at=pending["created_iso"])
             self._sse_write(handler, protocol.sse_data(protocol.stream_task(submitted), req_id))
@@ -757,8 +770,8 @@ class A2AAdapter(BasePlatformAdapter):
     def _rpc_tasks_subscribe(self, handler, req_id: Any, params: dict, agent: Optional[dict] = None) -> None:
         """Reconnect to an existing task's stream (v1.0 SubscribeToTask)."""
         task_id, rec, error = self._find_task(req_id, params, agent)
-        if error:
-            return handler._json(200, error)
+        if error or rec is None:
+            return handler._json(200, error or _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}"))
         self._sse_headers(handler)
         try:
             if (fut := self.tasks.watch(task_id, *self._scope_for_agent(agent))) is None:
@@ -793,8 +806,8 @@ class A2AAdapter(BasePlatformAdapter):
 
     def _rpc_tasks_cancel(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
         task_id, rec, error = self._find_task(req_id, params, agent)
-        if error:
-            return error
+        if error or rec is None:
+            return error or _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}")
         if rec["state"] in protocol.TERMINAL_STATES:
             return _err(req_id, protocol.ERR_TASK_NOT_CANCELABLE, f"task {task_id} already {rec['state']}")
         self.tasks.complete(task_id, protocol.STATE_CANCELED, "")
@@ -846,16 +859,16 @@ class A2AAdapter(BasePlatformAdapter):
         callback_url = self.tasks.pop_push_url(task_id)
         if not callback_url:
             return
-        if not security.is_safe_callback_url(callback_url, localhost_mode=self._security_context.localhost_only()):
+        scope, localhost_mode = self._scope_ctx.copy(), self._security_context.localhost_only()
+        if not scope.run(security.is_safe_callback_url, callback_url, localhost_mode=localhost_mode):
             return fail("blocked — unsafe callback URL: %s", callback_url)
         payload = protocol.status_update(task_id, context_id, state, (reply or "")[:2000])
         headers = {"Content-Type": "application/json"}
         if signature := self._security_context.sign_push_payload(payload):
             headers["X-A2A-Signature"] = signature
         try:
-            req = urllib.request.Request(callback_url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                status = resp.status
+            status = scope.run(security.post_callback, callback_url, json.dumps(payload).encode("utf-8"), headers,
+                               localhost_mode=localhost_mode)
         except Exception as e:
             return fail("failed: %s", e)
         if not 200 <= status < 300:

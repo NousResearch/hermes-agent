@@ -12,11 +12,12 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import migrate as lcm_migrate
 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch, tmp_path):
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     monkeypatch.delenv("TERMINAL_ENV", raising=False)
     managed = tmp_path / "managed"
     managed.mkdir()
@@ -126,7 +127,7 @@ def test_the_backend_name_is_free_for_the_plugin(monkeypatch):
 
 def test_without_the_plugin_the_backend_error_names_the_install_command(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(_home(tmp_path)))
-    from tools import terminal_tool_backends as backends
+    from terminal_backends import backends
     assert backends._check_plugin_requirements({"env_type": "singularity"}) is False
     reason = backends.terminal_backend_unavailable_reason()
     assert "moved out of core into the 'singularity' plugin" in reason

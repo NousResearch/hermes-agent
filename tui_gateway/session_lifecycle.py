@@ -139,11 +139,7 @@ def _ensure_active_session_slot(sid: str, session: dict) -> str | None:
     return limit_message
 
 
-_CANONICAL_PENDING_SQL = """SELECT status FROM session_admissions WHERE target_session_id=? AND status!='terminal'
-    UNION ALL SELECT status FROM worker_executions WHERE session_id=? AND status!='terminal' LIMIT 1"""
-
-
-def _end_unless_ledger_busy(db, session_id: str, session_key, end_reason: str) -> bool:
+def _end_unless_ledger_busy(persistence, session_id: str, session_key, end_reason: str) -> bool:
     """End *session_id*'s row unless the gateway's durable ledger still holds work for it; True when
     the row may end (ended now, or already ended). The check and the stamp share one write txn.
 
@@ -152,26 +148,7 @@ def _end_unless_ledger_busy(db, session_id: str, session_key, end_reason: str) -
     route as stale (#54878) and replace the conversation (#140642). The ledger names a local session
     by its logical id (the row's ``chat_id``), so the physical id, the key and that id are checked: a
     ``local-`` id, or the lineage owner its receipt names (an adopted conversation keeps its legacy id)."""
-    execute_write = getattr(db, "_execute_write", None)
-    if execute_write is None:
-        db.end_session(session_id, end_reason)
-        return True
-
-    def write(conn):
-        row = conn.execute("SELECT chat_id FROM sessions WHERE id=?", (session_id,)).fetchone()
-        ids = {session_id, str(session_key or "")}
-        if row is not None and str(row[0] or "").startswith("local-"):
-            ids.add(str(row[0]))
-        from hermes_state_local import local_lineage_owner
-        ids.add(local_lineage_owner(conn, session_id))
-        for sid in filter(None, ids):
-            if conn.execute(_CANONICAL_PENDING_SQL, (sid, sid)).fetchone() is not None:
-                return False
-        db._end_and_bump(conn, "UPDATE sessions SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL",
-                         (time.time(), end_reason, session_id), session_id, end_reason)
-        return True
-
-    if execute_write(write):
+    if persistence.runtime.end_unless_ledger_busy(session_id, session_key=session_key, end_reason=end_reason):
         return True
     logger.info("Preserving session %s during %s: the gateway's ledger still holds its turn", session_id, end_reason)
     return False
@@ -185,38 +162,115 @@ def _canonical_ledger_refusal(session: dict):
     resolves it), queued input or a running worker; a legacy turn would run past that barrier
     and write the transcript beside the canonical FIFO. Checked on every turn, not only at the
     first claim, because a gateway may admit work while this backend still holds its lease."""
-    import sqlite3
     from hermes_cli.active_sessions import (
         ActiveSessionRefusal, SESSION_COORDINATION_UNAVAILABLE, SESSION_NOT_OWNED)
+    from persistence.core.errors import STORE_FAILURES
     key = str(session.get("session_key") or "")
     if not key:
         return None
     try:
-        with _session_db(session) as db:
-            read_ctx = getattr(db, "_read_ctx", None)
-            if read_ctx is None:
+        with _session_db(session) as db, _persistence_for(db) as persistence:
+            if persistence is None:
                 return None
-            with read_ctx() as conn:
-                row = next(iter(conn.execute(_CANONICAL_PENDING_SQL, (key, key))), None)
-    except sqlite3.Error:
+            status = persistence.runtime.pending_ledger_status(key)
+    except STORE_FAILURES:
         logger.warning("canonical ledger read failed for %s", key, exc_info=True)
         return ActiveSessionRefusal(_SESSION_OWNERSHIP_UNAVAILABLE, SESSION_COORDINATION_UNAVAILABLE)
-    if row is None:
+    if status is None:
         return None
-    logger.info("Refusing legacy turn for %s: canonical ledger holds %s work", key, row[0])
+    logger.info("Refusing legacy turn for %s: canonical ledger holds %s work", key, status)
     refusal = ActiveSessionRefusal(
-        f"Session {key} has {'outcome-unknown' if row[0] == 'unknown' else 'pending'} work in the gateway's "
+        f"Session {key} has {'outcome-unknown' if status == 'unknown' else 'pending'} work in the gateway's "
         "durable queue. Resume it through the gateway (hermes chat --resume, Desktop or the TUI) to "
         "resolve it; nothing was run here.", SESSION_NOT_OWNED)
     # prompt.submit forwards a typed prompt to the owner's FIFO for work that ends on its own
     # (tui_gateway/owner_forward.py); an ``unknown`` admission is never forwarded past.
-    refusal.ledger_status = row[0]
+    refusal.ledger_status = status
     return refusal
 
 
 def _attach_lease(session: dict, lease) -> None:
     session["active_session_lease"] = lease
     session.pop("_lease_taken_over", None)  # owning again: its finalize ends the row like any owner
+    session.pop("_lease_idle_released", None)
+
+
+def _reclaim_idle_released_lease(session: dict):
+    """Re-claim a lease the idle reaper released; None when this record owns the chat again, else the refusal.
+
+    Caller holds ``history_lock``, which the reaper's release also takes, so a rewind cannot interleave with a
+    release. Claim-only: a detached-runtime takeover takes the resume lock, which nests outside history_lock."""
+    if not (sid := session.get("_lease_idle_released")) or session.get("active_session_lease") is not None:
+        return None
+    if (refusal := _canonical_ledger_refusal(session)) is not None:
+        return refusal
+    lease, refusal = _claim_active_session_slot(
+        str(session.get("session_key") or ""), live_session_id=sid, surface=_session_source(session),
+        profile_home=session.get("profile_home"))
+    if refusal is None:
+        _attach_lease(session, lease)
+    return refusal
+
+
+class SessionNotOwned(RuntimeError):
+    """An off-turn transcript writer found its idle-released lease taken: nothing was written.
+    Handlers let it through their catch-alls; dispatch answers it ``4090`` like a refused submit."""
+
+    def __init__(self, refusal):
+        super().__init__(str(refusal))
+        self.refusal = refusal
+        self.reason = getattr(refusal, "reason", None) or "SESSION_NOT_OWNED"
+
+
+def _require_transcript_owner(session: dict) -> None:
+    """Gate for every off-turn writer of this record's transcript (rewind, model-switch marker, manual compress),
+    under ``history_lock``: re-claim an idle-released lease or raise ``SessionNotOwned``. A write counts as activity,
+    so the idle reaper cannot release the lease again before the writer finishes."""
+    if (refusal := _reclaim_idle_released_lease(session)) is not None:
+        raise SessionNotOwned(refusal)
+    session["last_active"] = time.time()
+
+
+# Upper bound on one held claim: the compute-host supervisor drops an unanswered late-ack handler after its
+# _LATE_CONTROL_TTL_SECS (1800s), so a claim whose release can never fire stops pinning the lease then.
+_TRANSCRIPT_CLAIM_MAX_S = 1800.0
+
+
+def _hold_transcript_claim(session: dict):
+    """``_require_transcript_owner`` plus a busy claim the idle reaper honours until the returned (idempotent)
+    release runs. For off-turn writers that leave ``running`` False while they work — a model switch, a
+    compute-host ``/compress`` or ``/model`` whose host may outlast the idle window — so the reaper cannot free
+    the lease between the ownership check and the write."""
+    token = object()
+    with session.get("history_lock") or contextlib.nullcontext():
+        _require_transcript_owner(session)
+        claims = session.setdefault("_transcript_claims", {})
+        now = time.time()
+        for stale in [t for t, deadline in claims.items() if deadline <= now]:
+            claims.pop(stale, None)
+        claims[token] = now + _TRANSCRIPT_CLAIM_MAX_S
+
+    def release() -> None:
+        with session.get("history_lock") or contextlib.nullcontext():
+            session.get("_transcript_claims", {}).pop(token, None)
+    return release
+
+
+@contextlib.contextmanager
+def _transcript_claim(session: dict):
+    release = _hold_transcript_claim(session)
+    try:
+        yield
+    finally:
+        release()
+
+
+def _session_holds_transcript_claim(session: dict, now: float) -> bool:
+    return any(deadline > now for deadline in list((session.get("_transcript_claims") or {}).values()))
+
+
+def _session_not_owned_err(rid, exc: SessionNotOwned) -> dict:
+    return _err(rid, 4090, str(exc), {"reason": exc.reason})
 
 
 def _detached_lease_holder(session: dict, key: str) -> tuple[str, dict] | None:
@@ -458,6 +512,8 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
     # chokepoint is an unscoped reaper/Timer/atexit/pool thread, so bind the SESSION's profile here — unscoped
     # they fail closed under multiplex (tail never committed) or, on the Desktop backend serving a named
     # profile, commit a secondary's transcript to the launch profile's memory tenant (same class as #110622).
+    session_key = session.get("session_key")
+    session_id = getattr(agent, "session_id", None) or session_key
     with _session_profile_runtime_scope(session):
         if agent is not None:
             with contextlib.suppress(Exception):
@@ -469,11 +525,9 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
         if agent is not None and history and hasattr(agent, "commit_memory_session"):
             with contextlib.suppress(Exception):
                 agent.commit_memory_session(history)
-
-    session_key = session.get("session_key")
-    session_id = getattr(agent, "session_id", None) or session_key
-    # Returned to the client by ``session.close`` (the TUI shows them after its /new reset); reaper paths have no client.
-    session["_end_msgs"] = _notify_session_boundary("on_session_finalize", session_id, _session_source(session)) or []
+        # Returned to the client by ``session.close`` (the TUI shows them after its /new reset); reaper paths have
+        # no client. Inside the scope: finalize plugins read the session's secrets, which fail closed unscoped.
+        session["_end_msgs"] = _notify_session_boundary("on_session_finalize", session_id, _session_source(session)) or []
     # End the state.db row so it doesn't linger as a ghost in /resume. Use session_id (agent.session_id), not
     # session_key: after compression the key may be the stale ended parent while session_id is the live continuation.
     # Fix for #20001.
@@ -489,18 +543,18 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
             logger.info("Preserving session %s during %s: another backend owns an active lease", session_id, end_reason)
         if session_id:
             # The *session's* profile state.db (app-global remote mode), not the launch profile's.
-            with contextlib.suppress(Exception), _session_db(session) as db:
-                if db is not None:
+            with contextlib.suppress(Exception), _session_db(session) as db, _persistence_for(db) as persistence:
+                if persistence is not None:
                     # Never end gateway-originated sessions: Groundhog Day loop (gateway self-heals to the parent,
                     # compression splits back to the reaped child, forever).
-                    if _is_gateway_owned_source((db.get_session(session_id) or {}).get("source", "")):
+                    if _is_gateway_owned_source(getattr(persistence.sessions.get(session_id), "source", "")):
                         _tui_owns_lifecycle = False
                     elif _tui_owns_lifecycle and not _desktop_automatic_cleanup:
                         # Automatic Desktop cleanup (ws_orphan_reap, idle_timeout, etc.) reclaims
                         # runtime but must not end the durable row — the conversation stays open
                         # and resumable until the user explicitly closes or archives it.  #105588
                         # A turn the gateway's ledger still holds keeps the row open too (#140642).
-                        if not _end_unless_ledger_busy(db, session_id, session_key, end_reason):
+                        if not _end_unless_ledger_busy(persistence, session_id, session_key, end_reason):
                             _tui_owns_lifecycle = False
     # ``_teardown_session`` follows with ``agent.close()``, whose ``_finalize_owned_session_row`` ends the row as
     # ``agent_close`` through the agent's own handle — every spare decision above would be undone one call later.
@@ -509,7 +563,7 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
     # In-flight async delegations end WITH the session (no return address left). Always interrupt by THIS live UI
     # sid; by durable session_key only when the TUI owns the lifecycle — a viewer tab must not kill gateway work.
     with contextlib.suppress(Exception):
-        from tools.async_delegation import interrupt_for_session
+        from agent.subagents.background import interrupt_for_session
         interrupt_for_session(
             session_key=str(session_key or "") if _tui_owns_lifecycle else "",
             origin_ui_session_id=_lifecycle_own_sid(session), reason=end_reason)
@@ -519,7 +573,7 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
     # gateway-owned session must not kill the gateway's kernels.
     if _tui_owns_lifecycle and session_key:
         with contextlib.suppress(Exception):
-            from tools.approval import clear_session
+            from approval.gate import clear_session
             clear_session(str(session_key))
     # A session's in-flight background memory/skill review ends WITH the session too (#102895): the
     # review fork is a SEPARATE AIAgent instance tracked only on the parent's
@@ -572,7 +626,7 @@ def _announce_cancelled_gateway_approvals(session: dict, reason: str, *, session
     if not session_key:
         return
     try:
-        from tools.approval import list_gateway_approvals
+        from approval.gate import list_gateway_approvals
         pending = list_gateway_approvals(session_key)
     except Exception:
         logger.debug("list_gateway_approvals failed", exc_info=True)
@@ -604,7 +658,7 @@ def _teardown_session(session: dict | None, *, end_reason: str = "tui_close") ->
         # popped by unregister must not just vanish from every surface without a notice.
         _announce_cancelled_gateway_approvals(session, end_reason)
     with contextlib.suppress(Exception):
-        from tools.approval import unregister_gateway_notify
+        from approval.gate import unregister_gateway_notify
         # One approval callback per key: after a takeover it is the new runtime's registration.
         if (key := session.get("session_key")) and not session.get("_lease_taken_over"):
             unregister_gateway_notify(key)
@@ -840,7 +894,7 @@ def _interrupt_session_turn(
         # Announce BEFORE the queue is drained, or there is nothing left to name.
         reason = "ws_orphan_reap" if orphan else "interrupt"
         _announce_cancelled_gateway_approvals(session, reason, session_id=sid)
-        from tools.approval import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval
         resolve_gateway_approval(session["session_key"], "deny", resolve_all=True)
     return use_compute_host
 
@@ -864,13 +918,14 @@ def _session_has_active_delegations(sid: str, session: dict | None = None) -> bo
         # viewer there). Unknown DB state -> assume ownership.
         # The row lives in the session's OWN store (a named-profile session's row is invisible to
         # the launch handle, which would leave this guard permanently dead).
-        with contextlib.suppress(Exception), _session_db(session) as db:
-            if db is not None and _is_gateway_owned_source((db.get_session(session_id) or {}).get("source", "")):
+        with contextlib.suppress(Exception), _session_db(session) as db, _persistence_for(db) as persistence:
+            if persistence is not None and _is_gateway_owned_source(
+                    getattr(persistence.sessions.get(session_id), "source", "")):
                 owned_session_key = ""
     if not own_sid and not owned_session_key:
         return False
     try:
-        from tools.async_delegation import has_live_for_session
+        from agent.subagents.background import has_live_for_session
         return has_live_for_session(session_key=owned_session_key, origin_ui_session_id=own_sid)
     except Exception:
         logger.debug("Failed to query active delegations for UI session %s", sid, exc_info=True)
@@ -906,7 +961,7 @@ def _reattach_refusal(rid, sid: str, session: dict) -> dict | None:
 def _rebind_live_transport(sid: str, session: dict, transport: Transport) -> None:
     """Attach a live peer without displacing existing subscribers (caller holds ``history_lock``).
     Subagent control authority needs no bookkeeping here: it resolves against ``session["transport"]``
-    at RPC time (``tools.delegate_tool_registry._subagent_transport_matches``)."""
+    at RPC time (``agent.subagents.registry._subagent_transport_matches``)."""
     if transport is not _detached_ws_transport and _transport_is_dead(transport):
         # The rebinding socket already closed: its disconnect cleanup ran before this late RPC (a
         # resume-then-drop burst), so nothing will detach it again. The client is NOT back — re-arm the

@@ -32,7 +32,10 @@ export function DisclosureRow({
   trailing?: ReactNode
 }) {
   return (
-    <div className="group/disclosure-row relative flex w-full max-w-full min-w-0 text-(--ui-text-tertiary)">
+    <div
+      className="group/disclosure-row relative flex w-full max-w-full min-w-0 text-(--ui-text-tertiary)"
+      data-slot="disclosure-row"
+    >
       <button
         aria-expanded={onToggle ? open : undefined}
         className={cn(
@@ -41,6 +44,7 @@ export function DisclosureRow({
           'flex min-w-0 max-w-fit items-start gap-1.5 text-left transition-colors',
           onToggle ? 'hover:text-foreground focus-visible:text-foreground' : 'cursor-default'
         )}
+        data-slot="disclosure-row-toggle"
         disabled={!onToggle}
         onClick={onToggle}
         type="button"

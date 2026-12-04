@@ -76,8 +76,8 @@ must never skip one a change could break:
   alone. ``pyproject.toml`` and ``uv.lock`` are flake inputs too, but the
   packaging tests read them, so they keep every Python lane.
 * ``website/static/oauth/`` is python-relevant too: it publishes the OAuth
-  Client ID Metadata Document that ``tests/tools/test_mcp_cimd.py`` checks
-  against the pinned callback ports in ``tools/mcp_oauth.py``.
+  Client ID Metadata Document that ``tests/tools/mcp/test_mcp_cimd.py`` checks
+  against the pinned callback ports in ``tools/mcp/oauth.py``.
 * ``website/docs/`` and ``website/scripts/`` are python-relevant for the same
   reason: the docs tree generates ``llms.txt``, and
   ``tests/website/test_generate_llms_txt.py`` asserts every page reaches it.
@@ -100,13 +100,23 @@ from hermes_agent.compat.paths import current_path, original_path
 _FRONTEND = ("ui-tui/", "web/", "apps/")  # TS typecheck-matrix packages
 # Shipped page outside those packages, exercised by the desktop Electron suite. The desktop cache
 # key owner is checked by tests-js/desktop-build-cache-inputs.test.mjs against the Node graph.
-_FRONTEND_FILES = {"scripts/desktop-update/ui.html", "scripts/ci/desktop_build_cache.py"}
+_FRONTEND_FILES = {
+    "scripts/desktop-update/ui.html",
+    "scripts/ci/desktop_build_cache.py",
+    "scripts/ci/oxlint-check.mjs",
+}
 # The WhatsApp bridge's ``node --test`` suites run in the JS & TS job, so a
 # change to the bridge or to the Python adapter that speaks its protocol
 # selects ``frontend``.
 _WHATSAPP_BRIDGE = ("scripts/whatsapp-bridge/", "plugins/platforms/whatsapp/")
-# Shift every package's tree (pnpm-workspace.yaml carries the overrides).
-_ROOT_NPM = {"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"}
+# Shift every package's tree (pnpm-workspace.yaml carries the overrides;
+# oxlint.config.shared.mts is imported by every workspace's oxlint config).
+_ROOT_NPM = {
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "oxlint.config.shared.mts",
+}
 _DOCKER_META = ("docker/", ".hadolint.yaml", "Dockerfile", ".dockerignore") # docker setup
 # The docker_meta lint step runs it; it is not an image input, so it builds no image.
 _DOCKER_LINT = "scripts/ci/lint_docker.sh"
@@ -120,7 +130,7 @@ _CI_CONFIG_FILES = {"justfile", "scripts/hermes-python"}
 _PY_SKIP = ("docs/", "website/") + _FRONTEND
 # Published artifacts that live under website/ but that Python asserts about.
 # The OAuth Client ID Metadata Document is cross-checked against the pinned
-# callback ports in tools/mcp_oauth.py, so editing it alone must still run the
+# callback ports in tools/mcp/oauth.py, so editing it alone must still run the
 # Python lane — otherwise dropping a redirect URI goes green here and breaks
 # every CIMD login on main.
 # website/docs/ and website/scripts/ are asserted about the same way. The docs
@@ -232,11 +242,32 @@ _RUST_FILENAMES = {"Cargo.toml", "Cargo.lock"}
 _REMOTE_BACKEND_PATHS = (
     "tools/environments/",
     "tools/terminal_tool",
-    "tests/tools/test_ssh_environment.py",
+    "tests/terminal_backends/test_ssh_environment.py",
     "tests/tools/test_docker_backend_real.py",
     "scripts/ci/start_test_sshd.sh",
     "scripts/ci/test_sshd_container_setup.sh",
     "scripts/run_tests.sh",
+)
+
+# Windows ARM64 tests run on PRs only when ARM64-relevant packaging, platform,
+# installer, desktop/SSH runtime, or build-dep paths change; push, dispatch, and
+# release fail open.
+_WINDOWS_ARM64_PATHS = (
+    "pm/",
+    "hermes_platform/",
+    "pyproject.toml",
+    "uv.lock",
+    "setup-hermes.ps1",
+    # install.ps1 selects native ARM64 Python; its suites check that branch on
+    # the ARM64 runner, and the upgrade E2E lane does not run on plain PRs.
+    "scripts/install.ps1",
+    "scripts/tests/test-install-ps1-",
+    "tests/scripts/install/test_install_ps1_",
+    "hermes_cli/main_desktop.py",
+    "hermes_cli/windows_ssh_runtime.py",
+    "scripts/desktop-update/",
+    "scripts/windows-build-deps.ps1",
+    "scripts/build/windows-deps.ps1",
 )
 
 # The slow lanes and the paths that start each one on a pull request. A path
@@ -256,6 +287,8 @@ _PY_TEST_HARNESS = (
     "scripts/run_tests_parallel.py",
     "scripts/run_tests_launch.py",
     "scripts/run_tests_fork_child.py",
+    "scripts/run_tests/",
+    "scripts/run_tests_pooled.py",
 )
 # Both Desktop suites package the app and share this harness (the update
 # suite imports the core suite's harness and provider).
@@ -321,6 +354,7 @@ _UPDATE_PIPELINE = (
     "gateway/shutdown_forensics.py",
     "gateway/restart.py",
     "gateway/host_topology.py",  # update --force: the served homes of a host multiplexer
+    "gateway/systemd_scope.py",  # update --force: stops the scopes of a killed gateway's children
     "tools/process_registry.py",  # update --force: sweeps a killed gateway's background processes
     "scripts/desktop-update/",  # the hand-off scripts run `hermes update`
 )
@@ -371,7 +405,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/desktop_build_reuse.py",  # source_build keeps the packaged app when no input changed
     "hermes_cli/desktop_release_holders.py",  # main_desktop names/closes a holder of release/ on a failed swap
     "hermes_cli/memory_provider_migration.py",
-    "hermes_cli/left_core_migration.py",  # source_build migrates plugins that left core
+    "hermes_cli/left_core_migration/",  # source_build migrates plugins that left core
     "hermes_cli/default_plugins.py",  # the update tail and boot bootstrap install catalog defaults
     "hermes_cli/config_version_stamp.py",  # post_update converts legacy AGENT_BROWSER_* before stamping
     "hermes_cli/web_build_limits.py",  # source_build caps the dashboard Node build
@@ -385,6 +419,9 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/backup.py",  # pre-update backup
     "hermes_cli/backup_cron_prompts.py",  # restore_cron_prompt_fields_if_degraded (update_cmd_config)
     "hermes_cli/backup_restore.py",
+    "hermes_cli/backup_atomic.py",  # the post-update guard fsyncs the copy of the state.db it replaces
+    "gateway/runtime_ownership.py",  # the guard holds the maintenance reservation across copy + restore
+    original_path("sqlite_support.py"),  # the guard opens the restored state.db read-only to check its tables
     "hermes_cli/config_backend.py",  # update_channel writes the channel key through the seam
     "hermes_cli/env_loader.py",  # update_proxy_env keeps proxy keys a .env load wrote
     "agent/proxy_bypass.py",  # update_proxy_env reads NO_PROXY entries with it
@@ -678,7 +715,8 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
     frontend = any(
         f.startswith(_FRONTEND) or f in _ROOT_NPM or f in _FRONTEND_FILES
         or f.startswith(("tests-js/",) + _WHATSAPP_BRIDGE)
-        or (f.startswith("scripts/build/") and f.endswith((".mjs", ".js", ".ts")))
+        # Data the build modules import (transient-failures.json) is judged by their JS tests.
+        or (f.startswith("scripts/build/") and f.endswith((".mjs", ".js", ".ts", ".json")))
         for f in files
     )
     deps = any(f == "pyproject.toml" for f in files)
@@ -699,6 +737,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
             f.startswith(_BOOTSTRAP_PATHS) or f in _BOOTSTRAP_FILES for f in files
         ),
         "desktop_updater": any(_is_desktop_updater(f) for f in files),
+        "windows_arm64": any(f.startswith(_WINDOWS_ARM64_PATHS) for f in files),
         "rust": any(_is_rust(f) for f in files),
         "remote_backends": any(f.startswith(_REMOTE_BACKEND_PATHS) for f in files),
         "catalog": catalog,
@@ -721,6 +760,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         ret["npm_lock"] = True
         ret["bootstrap"] = True
         ret["desktop_updater"] = True
+        ret["windows_arm64"] = True
         ret["rust"] = True
         ret["remote_backends"] = True
         ret["catalog"] = True

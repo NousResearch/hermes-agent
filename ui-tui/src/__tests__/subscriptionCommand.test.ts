@@ -90,7 +90,9 @@ describe('/subscription slash command', () => {
     expect(getOverlayState().subscription).toBeNull()
   })
 
-  it('/upgrade alias resolves to the same command', () => {
-    expect(findSlashCommand('upgrade')).toBe(subscriptionCommand)
+  it('its retired names are in no slash table: /billing upgrade is the only way in', () => {
+    expect(findSlashCommand('upgrade')).toBeUndefined()
+    expect(findSlashCommand('subscription')).toBeUndefined()
+    expect(findSlashCommand('billing')).toBeDefined()
   })
 })

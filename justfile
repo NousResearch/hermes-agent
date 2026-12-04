@@ -39,6 +39,13 @@ electron-runtime:
 check *args:
     scripts/hermes-python scripts/check "$@"
 
+# Desktop redesign design tokens: list findings, or regenerate DESIGN.md tables / the ratchet
+# (`just design-tokens --write-docs`, `just design-tokens --list`)
+[group('check')]
+[positional-arguments]
+design-tokens *args:
+    scripts/hermes-python scripts/check_desktop_design_tokens.py "$@"
+
 # Apply ruff and JS workspace autofixes to the tree
 [group('check')]
 fix:
@@ -50,10 +57,11 @@ fix:
 check-js:
     pnpm -r check
 
-# Run every JS workspace check in parallel, as CI does (.github/scripts/run-workspace-checks.mjs)
+# Run every JS workspace check in parallel, as CI does (`--shard 1/2`: CI's first shard; `--list`)
 [group('check')]
-check-js-ci:
-    node .github/scripts/run-workspace-checks.mjs
+[positional-arguments]
+check-js-ci *args:
+    node .github/scripts/run-workspace-checks.mjs "$@"
 
 # Fail when the committed icons differ from the generator's output (scripts/ci/check_icons.sh)
 [group('check')]
@@ -196,12 +204,12 @@ lock:
 ruff +files:
     scripts/hermes-python -m scripts.code_health.ruff_runner check "$@"
 
-# Pre-commit: eslint on the given files, from the calling workspace
+# Pre-commit: oxlint on the given files, from the calling workspace
 [group('hooks')]
 [no-cd]
 [positional-arguments]
-eslint +files:
-    pnpm exec eslint "$@"
+oxlint +files:
+    pnpm exec oxlint "$@"
 
 # Rewrite imports and string targets for a move commit (libcst comes from a side environment)
 [group('move')]

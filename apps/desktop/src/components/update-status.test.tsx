@@ -208,6 +208,31 @@ describe('deriveUpdateStatus', () => {
     expect(view.line).toBe(en.updates.latestBody)
   })
 
+  it('pre-staged client update sets readyToRestart and swaps copy; background staging reports preparing copy', () => {
+    const staging = derive({
+      supported: true,
+      updateAvailable: true,
+      prestageStatus: 'staging',
+      prestageSupported: true
+    })
+
+    expect(staging.prestaging).toBe(true)
+    expect(staging.readyToRestart).toBe(false)
+    expect(staging.line).toBe(en.updates.updatePreparingBackground)
+
+    const ready = derive({
+      supported: true,
+      updateAvailable: true,
+      preparedVersion: '0.24.0',
+      prestageStatus: 'ready',
+      prestageSupported: true
+    })
+
+    expect(ready.readyToRestart).toBe(true)
+    expect(ready.prestaging).toBe(false)
+    expect(ready.line).toBe(en.updates.updateStagedReady)
+  })
+
   it('hides the client status card while a bundle restart is pending', () => {
     $updateApply.set(IDLE_APPLY)
     $updateStatus.set({ supported: true, error: 'check-failed', message: 'ECONNREFUSED' })

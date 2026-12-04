@@ -534,11 +534,12 @@ def _admit_and_save_plugin_sets(
         raise
     except AdmissionRefused as exc:
         if console is not None:
+            from pm.nix_admission import nix_package
+
             console.print(f"[red]✗[/red] {action} refused: {exc}")
-            console.print(
-                "[dim]config.yaml and the active environment are unchanged. "
-                "Run `hermes pm install` to resolve dependencies, then retry.[/dim]"
-            )
+            # A Nix refusal names its own remedy; `hermes pm install` cannot add to the package.
+            retry = "" if nix_package() is not None else " Run `hermes pm install` to resolve dependencies, then retry."
+            console.print(f"[dim]config.yaml and the active environment are unchanged.{retry}[/dim]")
         raise
 
 
@@ -573,8 +574,8 @@ def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
     The loader matches BOTH the canonical key (``web/firecrawl``) and the manifest name
     (``web-firecrawl``), so a stale entry under any form vetoes an enable ("explicit disable wins").
     Pass *entries* to reuse one :func:`_discover_all_plugins` scan across several keys."""
-    from hermes_cli.left_core_migration import legacy_plugin_keys
-    names = {key, key.split("/")[-1], *legacy_plugin_keys(key)}
+    from hermes_cli.plugin_identity import plugin_identity
+    names = {key.split("/")[-1], *plugin_identity(key)}
     names.update(e[0] for e in (_discover_all_plugins() if entries is None else entries) if e[5] == key)
     return names
 
@@ -604,12 +605,13 @@ def _disabled_by_update(key: str, aliases) -> bool:
     return isinstance(record, dict) and bool({key, *aliases} & set(record))
 
 
-def _forget_plugin_config(aliases: set) -> dict[str, Any]:
+def _forget_plugin_config(aliases: set, mcp_servers: set[str] | tuple[str, ...] = ()) -> dict[str, Any]:
     """Drop every trace of a removed plugin (its :func:`_plugin_aliases`, taken BEFORE the tree went)
-    from config.yaml: allow/deny-list entries, ``plugins.entries.<id>`` grants and a ``memory.provider``
-    selection naming it. A later reinstall under the same name must start from the "Enable now?"
-    decision, not inherit a stale enable or grant (#54336); a dangling ``memory.provider`` would make
-    the next agent init re-clone the plugin from the catalog, silently undoing the uninstall.
+    from config.yaml: allow/deny-list entries, ``plugins.entries.<id>`` grants, ``plugins.mcp_tools``
+    entries owned by the plugin, and a ``memory.provider`` selection naming it. A later reinstall under
+    the same name must start from the "Enable now?" decision, not inherit a stale enable or grant
+    (#54336); a dangling ``memory.provider`` would make the next agent init re-clone the plugin from
+    the catalog, silently undoing the uninstall.
     Returns ``{"cleared_memory_provider": True}`` when the selection was reset."""
     from hermes_cli.config import load_config, save_config
     config = load_config()
@@ -626,6 +628,12 @@ def _forget_plugin_config(aliases: set) -> dict[str, Any]:
         if isinstance(entries, dict) and aliases & set(entries):
             for alias in aliases & set(entries):
                 del entries[alias]
+            changed = True
+        mcp_tools = plugins_cfg.get("mcp_tools")
+        owned_servers = set(mcp_servers)
+        if isinstance(mcp_tools, dict) and owned_servers & set(mcp_tools):
+            for server_name in owned_servers & set(mcp_tools):
+                del mcp_tools[server_name]
             changed = True
     memory_cfg = config.get("memory")
     if isinstance(memory_cfg, dict) and str(memory_cfg.get("provider") or "").strip() in aliases:
@@ -648,9 +656,12 @@ def _selection_lock() -> threading.Lock:
         return _SELECTION_LOCKS.setdefault(hermes_home_key(), threading.Lock())
 
 
-def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None) -> None:
+def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False) -> bool:
     """Submit the command's delta with the version of the selection it read. Enabling a non-bundled plugin
-    on the kill list raises :class:`PluginOperationError`; the `hermes plugins` picker checks it itself."""
+    on the kill list raises :class:`PluginOperationError`; the `hermes plugins` picker checks it itself.
+    *unless_disabled* (an unattended install) writes nothing and returns False when ``plugins.disabled``
+    names *name* in the selection this write is versioned against: a disable another writer lands after
+    that read races the write, so the retry reads it. True once written."""
     from pm.plugins_state import read_home_selection
 
     if enable:
@@ -661,11 +672,14 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None) ->
         plugins = config.get("plugins") or {}
         enabled = set(plugins.get("enabled") or ())
         disabled = set(plugins.get("disabled") or ())
+        if unless_disabled and disabled & {*_plugin_aliases(name), *aliases}:
+            return False
         _apply_activation(enabled, disabled, name, aliases, enable=enable)
         _admit_and_save_plugin_sets(enabled, disabled, console=console,
                                    action=f"{'Enable' if enable else 'Disable'} '{name}'",
                                    expected_config=expected_config, plugin=name if enable else None,
                                    settled=(name, *aliases))
+    return True
 
 
 def _refuse_recalled_entry(entry: Optional[tuple]) -> None:
@@ -938,10 +952,11 @@ def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, sou
     disable wins, then the allow-list, then the activations that need no list entry — bundled
     backends/platforms and model providers from any source (*source* + *dir_path*) and category-selected providers
     (*active*, see :func:`_category_active_names`)."""
-    names = {name, key}
-    if names & disabled:
+    from hermes_cli.plugin_identity import plugin_identity, plugin_listed
+    names = plugin_identity(key or name, name)  # the loader's rule (``gate_manifest``)
+    if plugin_listed(names, disabled):
         return "disabled"
-    if names & enabled or names & active:
+    if plugin_listed(names, enabled) or names & active:
         return "enabled"
     if dir_path is not None and _default_on(dir_path, source):
         return "enabled"
@@ -1089,7 +1104,7 @@ def cmd_plugin_doctor(target: str = ".", *, ci: bool = False) -> None:
     """Validate one plugin through runtime discovery and registration."""
     from hermes_cli.plugin_dev import doctor_plugin
     report = doctor_plugin(target)
-    _console().print(report.format_text())
+    _console().print(report.format_text(), markup=False)  # a requirement's ``[extra]`` is not a Rich tag
     if ci and not report.ok:
         raise SystemExit(1)
 

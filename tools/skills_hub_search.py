@@ -180,7 +180,7 @@ def _fan_out(
 ) -> None:
     """Query ``active`` in parallel until ``deadline`` (monotonic), merging into the accumulators."""
     from concurrent.futures import as_completed
-    from tools.daemon_pool import DaemonThreadPoolExecutor
+    from agent.daemon_pool import DaemonThreadPoolExecutor
 
     remaining = deadline - time.monotonic()
     if remaining <= 0:

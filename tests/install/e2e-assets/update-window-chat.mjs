@@ -49,7 +49,11 @@ export async function runUpdateWindowChat(app, page, options) {
     }));
     const { userData } = running;
     assertUpdateWindowProcess(running, options);
-    await waitForChatReady(page);
+    let discoverySplashDismissed = null;
+    await waitForChatReady(page, undefined, {
+      discoverySplash: 'dismiss',
+      onDiscoverySplashDismissed: (kind) => { discoverySplashDismissed = kind; },
+    });
     const identity = await readChatIdentity(page);
     const connection = await page.evaluate(() => window.hermesDesktop.getConnection());
     const base = new URL(connection.baseUrl);
@@ -61,7 +65,9 @@ export async function runUpdateWindowChat(app, page, options) {
     const provenanceCommit = readInstallationCommit(options.root, options.origin);
     assertUpdateWindowBackendOrigin(backend, identity, options.root, options.origin, provenanceCommit);
     if (provenanceCommit !== options.expectCommit) throw new Error('Installed OLD commit differs from the expected commit');
-    const chat = await runDesktopChatSmoke(page, { ...options, phase: 'old', provenanceCommit });
+    const chat = await runDesktopChatSmoke(page, {
+      ...options, phase: 'old', provenanceCommit, discoverySplash: 'forbid', discoverySplashDismissed,
+    });
     const result = { ...chat, origin: options.origin, root: options.root,
       executable: options.executable, appPid: running.pid,
       backend: { pid: backend.pid, parentPid: backend.parentPid, executable: backend.executable },

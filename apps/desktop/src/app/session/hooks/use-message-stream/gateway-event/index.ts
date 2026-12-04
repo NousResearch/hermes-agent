@@ -2,7 +2,7 @@ import { type GatewayEvent, registryBackendScopeKey } from '@hermes/shared'
 import { useCallback, useEffect, useRef } from 'react'
 
 import type { GatewayEventPayload } from '@/lib/chat-messages'
-import { acceptExecutionEvent } from '@/lib/execution-authority'
+import { acceptExecutionEvent, executionAdmission } from '@/lib/execution-authority'
 import {
   approvalReplaySessionId,
   resolveGatewayEventSessionId,
@@ -21,11 +21,13 @@ import { handleDeferredPickEvent } from './deferred-pick'
 import { handleDesktopBridgeEvent } from './desktop-bridge'
 import { handleFreeTierEvent } from './free-tier'
 import { handleInputRequestEvent } from './input-requests'
+import { recordStreamedItems } from './library-items'
 import { handleLifecycleEvent } from './lifecycle'
 import { handleMessageStreamEvent } from './message-stream'
 import { handleOnboardingEvent } from './onboarding'
+import { handlePluginCardEvent } from './plugin-card'
 import { handleControlEvent } from './session-control'
-import { handleSessionInfoEvent } from './session-info'
+import { handleSessionInfoEvent, handleSessionUpdatedEvent } from './session-info'
 import { handleStatusEvent } from './status'
 import { handleToolEvent, handleToolProgressEvent, retireTurnToolProgress } from './tools'
 import type { GatewayEventContext, GatewayEventDeps, GatewayEventHandler } from './types'
@@ -89,12 +91,14 @@ const HANDLERS: GatewayEventHandler[] = [
   handleOnboardingEvent,
   handleSessionInfoEvent,
   handleDeferredPickEvent,
+  handleSessionUpdatedEvent,
   handleControlEvent,
   handleMessageStreamEvent,
   handleToolProgressEvent,
   handleToolEvent,
   handleInputRequestEvent,
   handleDesktopBridgeEvent,
+  handlePluginCardEvent,
   handleStatusEvent
 ]
 
@@ -138,7 +142,20 @@ function admitExecutionEvent(
     deps.updateSessionState(sessionId, state => (state.interrupted ? { ...state, interrupted: false } : state))
   }
 
+  noteExecutionAdmission(event, sessionId, deps)
+
   return true
+}
+
+/** Record which owner admission the session's live turn runs. The in-flight journal is keyed on it: the turn's
+ *  prompt bubble can name an earlier admission (a regenerate keeps its bubble) or none (a queue drain adds none). */
+function noteExecutionAdmission(event: GatewayEvent, sessionId: null | string, deps: GatewayEventDeps): void {
+  const admissionId = executionAdmission(event)
+  const state = sessionId ? deps.sessionStateByRuntimeIdRef.current.get(sessionId) : undefined
+
+  if (sessionId && admissionId && state && state.turnAdmissionId !== admissionId) {
+    deps.updateSessionState(sessionId, current => ({ ...current, turnAdmissionId: admissionId }))
+  }
 }
 
 /** The gateway-event dispatcher, extracted from useMessageStream. */
@@ -300,6 +317,7 @@ export function useGatewayEventHandler(deps: GatewayEventDeps) {
         if (sessionId) {
           noteSessionEvent(sessionId)
           retireTurnToolProgress(event.type, sessionId)
+          recordStreamedItems(ctx)
         }
       }
     },

@@ -22,7 +22,7 @@ import { useI18n } from '@/i18n'
 import type { WebAccessTranslations } from '@/i18n/types_gateway_host'
 import { ExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
-import { Globe, Loader2, Network } from '@/lib/icons'
+import { AlertTriangle, Globe, Loader2, Network } from '@/lib/icons'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 
@@ -37,6 +37,8 @@ const RESTART_TIMEOUT_MS = 90_000
 const STATUS_POLL_MS = 10_000
 // While a Start builds and registers, the status names its step: read it often enough to follow.
 const START_PROGRESS_POLL_MS = 1000
+// Hermes has one owner: why a sign-in that admits several accounts warrants a warning, and what to do instead.
+const ONE_OWNER_DOCS_URL = 'https://hermes-agent.nousresearch.com/docs/user-guide/features/web-dashboard#one-owner-per-hermes'
 
 /**
  * The config says what the gateway serves from its next start; the gateway says what it serves now.
@@ -56,7 +58,7 @@ interface Running {
 
 /** What a Start in flight is doing: the backend's step, `preparing` until it names one (or on a
  *  backend too old to), `restarting` once the pane waits for the restarted gateway. */
-type StartStage = 'preparing' | WebAccessStartProgress['step']
+type StartStage = WebAccessStartProgress['step']
 
 /** The gateway serves the configured web app: it applied this config, not an earlier one's port. */
 function servesConfig(status: WebAccessStatus): boolean {
@@ -139,7 +141,7 @@ export function WebAccessSettings(): ReactElement | null {
   // backend nor shows anything.
   const available = useWebAccessAvailable()
 
-  const { data: status, error, refetch } = useQuery({
+  const { data: status, dataUpdatedAt, error, refetch } = useQuery({
     enabled: available,
     queryFn: getWebAccessStatus,
     queryKey: key,
@@ -171,10 +173,11 @@ export function WebAccessSettings(): ReactElement | null {
     return error ? <SettingsContent>{w.failed}</SettingsContent> : <SettingsSkeleton sections={[{ rows: 2 }]} />
   }
 
-  return <WebAccessForm queryKey={key} status={status} w={w} />
+  return <WebAccessForm queryKey={key} readAt={dataUpdatedAt} status={status} w={w} />
 }
 
-type FormProps = { queryKey: readonly unknown[]; status: WebAccessStatus; w: WebAccessTranslations }
+/** `readAt`: when the backend last answered `status` (ms). */
+type FormProps = { queryKey: readonly unknown[]; readAt: number; status: WebAccessStatus; w: WebAccessTranslations }
 
 /** Where a start would serve the web app, as the saved config says: LAN unless it names a public URL. */
 function draftModeOf(status: WebAccessStatus): WebAccessMode {
@@ -219,13 +222,33 @@ function notifyRestartHeld(result: WebAccessChange, w: WebAccessTranslations): v
   notify({ kind: 'warning', message: result.restart_busy ? w.restartBusy : w.restartFailed, title: w.restartNeeded })
 }
 
+/** Whether `ms` have passed since `since` (epoch ms); re-renders once when they do. */
+function usePassed(since: number, ms: number): boolean {
+  const [passedSince, setPassedSince] = useState<null | number>(null)
+
+  useEffect(() => {
+    const timer = setTimeout(() => setPassedSince(since), since + ms - Date.now())
+
+    return () => clearTimeout(timer)
+  }, [since, ms])
+
+  return passedSince === since
+}
+
 /** The Start in flight: this pane's, or one the backend reports and this pane did not send
  *  (another window's, or this pane's from before it was reopened), which holds the controls as this
  *  pane's own would. Until the request returns the status names its step, so the hook re-reads it;
- *  the restart wait polls on its own, and a backend older than that report sends no `start_progress`. */
-function useStartInFlight(status: WebAccessStatus, running: null | Running, queryKey: readonly unknown[]) {
+ *  the restart wait polls on its own, and a backend older than that report sends no `start_progress`.
+ *  A report the backend has not repeated for as long as a restart wait (its reads fail: it is the
+ *  gateway being restarted, and no replacement answers) no longer holds the controls. */
+function useStartInFlight(
+  status: WebAccessStatus,
+  running: null | Running,
+  queryKey: readonly unknown[],
+  readAt: number
+) {
   const queryClient = useQueryClient()
-  const reported = status.start_progress ?? null
+  const reported = usePassed(readAt, RESTART_TIMEOUT_MS) ? null : (status.start_progress ?? null)
   const busy: Busy = running?.kind ?? (reported ? 'start' : null)
   const stage: null | StartStage = busy === 'start' ? startStage(running, reported) : null
   const elapsed = useElapsedSeconds(stage !== null, undefined, running?.since ?? startedAtMs(reported))
@@ -240,10 +263,10 @@ function useStartInFlight(status: WebAccessStatus, running: null | Running, quer
   return { busy, elapsed, stage }
 }
 
-function WebAccessForm({ queryKey, status, w }: FormProps): ReactElement {
+function WebAccessForm({ queryKey, readAt, status, w }: FormProps): ReactElement {
   const queryClient = useQueryClient()
   const [running, setRunning] = useState<null | Running>(null)
-  const { busy, elapsed, stage } = useStartInFlight(status, running, queryKey)
+  const { busy, elapsed, stage } = useStartInFlight(status, running, queryKey, readAt)
   const [mode, setMode] = useState<WebAccessMode>(draftModeOf(status))
   const [publicUrl, setPublicUrl] = useState(status.public_url)
   // The choice follows the saved config when it changes underneath the pane (a CLI edit picked up
@@ -328,8 +351,40 @@ function WebAccessForm({ queryKey, status, w }: FormProps): ReactElement {
           description={stage ? <StartProgress elapsed={elapsed} stage={stage} w={w} /> : describe(phase, status, w)}
           title={phase === 'serving' ? <ExternalLink href={url} native showExternalIcon>{url}</ExternalLink> : url || w.title}
         />
+        <MultiAccountNotice status={status} w={w} />
       </SettingsSection>
     </SettingsContent>
+  )
+}
+
+type MultiAccountProps = { status: WebAccessStatus; w: WebAccessTranslations }
+
+/** The served sign-in can let in more than one account, and every one of them acts as the owner. It
+ *  follows what the gateway serves now, so a saved Stop a running chat held off keeps the warning. */
+function MultiAccountNotice({ status, w }: MultiAccountProps): ReactElement | null {
+  const providers = status.gateway.multi_account_sign_in ?? []
+
+  if (status.gateway.state !== 'serving' || providers.length === 0) {
+    return null
+  }
+
+  return (
+    <ListRow
+      description={
+        <>
+          {w.multiAccount(providers.join(', '))}{' '}
+          <ExternalLink href={ONE_OWNER_DOCS_URL} showExternalIcon>
+            {w.multiAccountDocs}
+          </ExternalLink>
+        </>
+      }
+      title={
+        <Pill tone="warn">
+          <AlertTriangle />
+          {w.multiAccountDocs}
+        </Pill>
+      }
+    />
   )
 }
 

@@ -370,6 +370,13 @@ export const tr: Translations = {
     authRequired: "Kimlik doğrulama gerekli",
     authRequiredHint: "Kimlik doğrulamak için bu komutu çalıştırın:",
     updateGit: "Git pull",
+    updateAll: "Tümünü güncelle",
+    updatingAll: "Eklentiler güncelleniyor…",
+    updateAllDone: (updated: number, needsReview: number, failed: number) =>
+      `Güncellendi ${updated}, inceleme gerekli ${needsReview}, başarısız ${failed}`,
+    autoUpdate: "Otomatik güncelleme",
+    autoUpdateDesc: (hours: number) =>
+      `Ağ geçidi denetlediğinde (her ${hours} saatte) eklenti güncellemelerini otomatik uygula. Güncellenen kod yeni oturumlarda yüklenir.`,
     versionBadge: "Sürüm",
     showInSidebar: "Kenar çubuğunda göster",
     hideFromSidebar: "Kenar çubuğundan gizle",
@@ -791,5 +798,18 @@ export const tr: Translations = {
       "workspace yolu (isteğe bağlı, boşsa atanan kişiden türetilir)",
     logTruncated: "(son 100 KB gösteriliyor — tam günlük şurada: ",
     logAt: ")",
+  },
+  channelsCatalog: {
+    title: "Kurulabilir",
+    hint: "Hermes eklenti kataloğundaki mesajlaşma platformları. Birini kurmak eklentisini ekler ve etkinleştirir, ardından kurulumunu açar.",
+    badgeOfficial: "Resmî",
+    badgeVerified: "Doğrulanmış",
+    disclosure: "Açıklama:",
+    lazyInstallsOff: "Otomatik eklenti kurulumu kapalı (security.allow_lazy_installs).",
+    run: "Çalıştırın:",
+    install: "Kur",
+    installing: "Kuruluyor…",
+    installed: (title: string) => `${title} kuruldu. Bağlamak için kimlik bilgilerini girin.`,
+    installFailed: (title: string) => `${title} kurulamadı`,
   },
 };

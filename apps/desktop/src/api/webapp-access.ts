@@ -9,7 +9,14 @@ export interface WebAccessStatus {
   /** `webapp.enabled` in the serving gateway's config: what it serves from its next start. */
   enabled: boolean
   /** What the gateway serves now; `stopped` when none answers. */
-  gateway: { reason: null | string; state: 'off' | 'serving' | 'starting' | 'stopped' | 'unavailable'; url: null | string }
+  /** `multi_account_sign_in`: while serving behind the sign-in gate, the sign-in providers that can
+   *  admit more than one account (each acts as the owner); absent when none can, or from an older gateway. */
+  gateway: {
+    multi_account_sign_in?: string[]
+    reason: null | string
+    state: 'off' | 'serving' | 'starting' | 'stopped' | 'unavailable'
+    url: null | string
+  }
   lan_address: null | string
   /** Who the configured web app serves; `local` is a loopback bind, reachable from this computer only. */
   mode: 'local' | null | WebAccessMode
@@ -24,11 +31,12 @@ export interface WebAccessStatus {
   start_progress?: null | WebAccessStartProgress
 }
 
-/** A Start in flight: the step it is on, and when it began (epoch seconds). Building the bundle can
- *  take minutes. */
+/** A Start in flight: the step it is on, and when it was asked for (epoch seconds). `preparing`
+ *  while another Web Access change goes first; `restarting` until the restarted gateway serves the
+ *  config, also after the Start's request has answered. Building the bundle can take minutes. */
 export interface WebAccessStartProgress {
   started_at: number
-  step: 'building' | 'registering' | 'restarting'
+  step: 'building' | 'preparing' | 'registering' | 'restarting'
 }
 
 /** Start/stop save the config and restart the gateway; a refused restart keeps the config.

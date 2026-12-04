@@ -1,4 +1,4 @@
-import { cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,6 +9,7 @@ import { ContextMenu, ContextMenuTrigger, HERMES_CONTEXT_MENU_TRIGGER_ATTR } fro
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { $previewTabs, closeRightRail } from '@/store/preview'
 import { $connection } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { AppContextMenu } from './app-context-menu'
 import {
@@ -50,6 +51,7 @@ function attach(html: string): HTMLElement {
 afterEach(() => {
   $contextMenu.set(null)
   $connection.set(null)
+  $shellChoice.set(null)
   closeRightRail()
   cleanup()
   vi.restoreAllMocks()
@@ -319,6 +321,25 @@ describe('AppContextMenu', () => {
     expect(electronEvent.defaultPrevented).toBe(false)
   })
 
+  // The profile rail is the classic sidebar's: the redesign lists agents in its sidebar and has none to toggle.
+  it('offers the agent rail toggle on bare chrome in classic only', async () => {
+    installBridge()
+    $shellChoice.set(false)
+    mountMenu()
+    const host = attach('<p>plain chrome</p>')
+
+    fireEvent.contextMenu(host.querySelector('p')!)
+    expect(await screen.findByText('Toggle profile rail')).toBeTruthy()
+
+    act(() => {
+      $contextMenu.set(null)
+      $shellChoice.set(true)
+    })
+    fireEvent.contextMenu(host.querySelector('p')!)
+    expect(await screen.findByText('Settings')).toBeTruthy()
+    expect(screen.queryByText(/rail/i)).toBeNull()
+  })
+
   it('opens the link menu on a chat link right-click', async () => {
     installBridge()
     mountMenu()
@@ -410,6 +431,29 @@ describe('AppContextMenu', () => {
     expect(await screen.findByText('Copy image')).toBeTruthy()
     expect(screen.getByText('Copy image address')).toBeTruthy()
     expect(screen.getByText('Save image as…')).toBeTruthy()
+  })
+
+  it('copies images via native bridge in Electron and via browser clipboard in Webapp', async () => {
+    const contextMenuCopyImage = vi.fn().mockResolvedValue(undefined)
+    installBridge({ contextMenuCopyImage: contextMenuCopyImage as unknown as Window['hermesDesktop']['contextMenuCopyImage'] })
+    mountMenu()
+    const host = attach('<img src="https://example.com/pic.png" alt="pic">')
+
+    fireEvent.contextMenu(host.querySelector('img')!)
+    fireEvent.click(await screen.findByText('Copy image'))
+
+    expect(contextMenuCopyImage).toHaveBeenCalledTimes(1)
+
+    // Webapp: no contextMenuCopyImage on bridge, falls back to copyImageFromUrl.
+    const browserImageCopy = await import('@/lib/browser-image-copy')
+    const copySpy = vi.spyOn(browserImageCopy, 'copyImageFromUrl').mockResolvedValue(true)
+    installBridge({ contextMenuCopyImage: undefined })
+
+    fireEvent.contextMenu(host.querySelector('img')!)
+    fireEvent.click(await screen.findByText('Copy image'))
+
+    await waitFor(() => expect(copySpy).toHaveBeenCalledWith('https://example.com/pic.png'))
+    copySpy.mockRestore()
   })
 
   it('opens the edit menu in an editable and augments it with spellcheck', async () => {

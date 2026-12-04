@@ -234,6 +234,7 @@
 }
 
 :root[data-shell='portal'] [data-slot='sheet-content'][data-sheet-motion='right'] .sheet-close-button:focus-visible {
+  box-shadow: none;
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-offset);
 }

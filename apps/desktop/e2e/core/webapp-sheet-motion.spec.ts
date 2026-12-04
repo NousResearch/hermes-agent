@@ -328,6 +328,34 @@ async function assertSheetEnterAndCloseFlows(
   await waitSheetClosed(page)
 }
 
+async function assertSingleFocusRingOnCloseButton(page: Page) {
+  for (let i = 0; i < 20; i += 1) {
+    await page.keyboard.press('Shift+Tab')
+    const focusedClose = await page.evaluate(
+      () => document.activeElement?.matches('[data-slot="sheet-close-button"]') ?? false
+    )
+
+    if (focusedClose) {
+      break
+    }
+  }
+
+  const focusStyle = await page.evaluate(() => {
+    const closeBtn = document.querySelector<HTMLElement>('[data-slot="sheet-close-button"]')
+    const cs = closeBtn ? getComputedStyle(closeBtn) : null
+
+    return {
+      boxShadow: cs?.boxShadow ?? null,
+      focusVisible: closeBtn?.matches(':focus-visible') ?? false,
+      outlineStyle: cs?.outlineStyle ?? null
+    }
+  })
+
+  expect(focusStyle.focusVisible, 'close × button receives keyboard :focus-visible').toBe(true)
+  expect(focusStyle.outlineStyle, 'close × button renders the Portal focus outline').toBe('solid')
+  expect(focusStyle.boxShadow, 'close × button retires Tailwind focus-visible ring box-shadow').toBe('none')
+}
+
 test('HADESK-408: Routine and Connections sheets slide+fade, reveal line by line, sweep, draw/erase ×, interrupt smoothly, and respect reduced motion', async () => {
   test.setTimeout(180_000)
 
@@ -399,6 +427,7 @@ test('HADESK-408: Routine and Connections sheets slide+fade, reveal line by line
       }
     })
     expect(settledState.transform, 'settled RoutineSheet leaves no residual transform').toBe('none')
+    await assertSingleFocusRingOnCloseButton(page)
 
     const freqTrigger = page.locator('#routine-frequency button[role="combobox"]').first()
     await freqTrigger.click()

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as groupChat from './group-chat'
 import type * as groupRounds from './group-rounds'
-import { createGroupGateway, deferTimers, drain, runTimersInline, scriptedStorage } from './group-test-utils'
+import { createGroupGateway, deferTimers, drain, runTimersInline, scriptedStorage, stubTimerHandle } from './group-test-utils'
 import type { GatewayOptions, ScriptedGateway } from './group-test-utils'
 import type { GroupChat, GroupMessage } from './types'
 
@@ -472,7 +472,7 @@ describe('durable projection', () => {
     const room = await loadRoom()
     const { disbandGroupChat } = await import('./group-chat-view')
     // Keep the secondary gateway's earlier changed-room job pending across disband.
-    vi.stubGlobal('setTimeout', () => 0)
+    vi.stubGlobal('setTimeout', () => stubTimerHandle(0))
 
     try {
       let active = 'gw-b'

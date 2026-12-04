@@ -14,13 +14,16 @@ const WINDOW_RESET_KEYS = [
   'Blob',
   'BroadcastChannel',
   'CSS',
+  'ClipboardItem',
   'EventSource',
   'FileReader',
+  'Image',
   'IntersectionObserver',
   'MediaRecorder',
   'MessageChannel',
   'MutationObserver',
   'Notification',
+  'RTCPeerConnection',
   'ResizeObserver',
   'URL',
   'WebSocket',
@@ -39,14 +42,19 @@ const WINDOW_RESET_KEYS = [
   'indexedDB',
   'innerHeight',
   'innerWidth',
+  'isSecureContext',
   'localStorage',
   'matchMedia',
   'open',
+  'outerHeight',
+  'outerWidth',
   'performance',
   'prompt',
   'queueMicrotask',
   'requestAnimationFrame',
   'requestIdleCallback',
+  'screenX',
+  'screenY',
   'scrollTo',
   'sessionStorage',
   'setInterval',
@@ -54,7 +62,7 @@ const WINDOW_RESET_KEYS = [
   'visualViewport'
 ] as const
 
-const DOCUMENT_RESET_KEYS = ['activeElement', 'hasFocus', 'hidden', 'visibilityState'] as const
+const DOCUMENT_RESET_KEYS = ['activeElement', 'execCommand', 'fonts', 'hasFocus', 'hidden', 'visibilityState'] as const
 
 const NAVIGATOR_RESET_KEYS = [
   'clipboard',
@@ -67,7 +75,8 @@ const NAVIGATOR_RESET_KEYS = [
   'platform',
   'serviceWorker',
   'storage',
-  'userAgent'
+  'userAgent',
+  'vibrate'
 ] as const
 
 const ELEMENT_PROTO_KEYS = [
@@ -85,9 +94,11 @@ const ELEMENT_PROTO_KEYS = [
 ] as const
 
 const HTML_ELEMENT_PROTO_KEYS = [
+  'animate',
   'blur',
   'clientHeight',
   'clientWidth',
+  'currentCSSZoom',
   'focus',
   'isContentEditable',
   'offsetHeight',
@@ -97,6 +108,9 @@ const HTML_ELEMENT_PROTO_KEYS = [
   'scrollTo',
   'scrollWidth'
 ] as const
+
+const URL_STATIC_KEYS = ['createObjectURL', 'revokeObjectURL'] as const
+const CRYPTO_RESET_KEYS = ['subtle'] as const
 
 // Stored on a non-`hermes.` symbol so `vi.resetModules()` never discards the pristine
 // per-worker jsdom baseline or stacks duplicate wrappers across files.
@@ -119,6 +133,7 @@ interface WorkerBaselineState {
   activeIntervals: Set<number>
   activeTimeouts: Set<number>
   captured: boolean
+  cryptoDescriptors: Map<string, SavedDescriptor>
   documentDescriptors: Map<string, SavedDescriptor>
   elementProtoDescriptors: Map<string, SavedDescriptor>
   globalDescriptors: Map<string, SavedDescriptor>
@@ -129,6 +144,7 @@ interface WorkerBaselineState {
   nativeClearTimeout: ((id?: number) => void) | null
   navigatorDescriptors: Map<string, SavedDescriptor>
   trackedListeners: TrackedListener[]
+  urlStaticDescriptors: Map<string, SavedDescriptor>
   windowDescriptors: Map<string, SavedDescriptor>
   windowRef: Window & typeof globalThis
 }
@@ -142,6 +158,7 @@ function getWorkerBaseline(): WorkerBaselineState {
       activeIntervals: new Set(),
       activeTimeouts: new Set(),
       captured: false,
+      cryptoDescriptors: new Map(),
       documentDescriptors: new Map(),
       elementProtoDescriptors: new Map(),
       globalDescriptors: new Map(),
@@ -152,6 +169,7 @@ function getWorkerBaseline(): WorkerBaselineState {
       nativeClearTimeout: null,
       navigatorDescriptors: new Map(),
       trackedListeners: [],
+      urlStaticDescriptors: new Map(),
       windowDescriptors: new Map(),
       windowRef: globalThis as Window & typeof globalThis
     }
@@ -371,11 +389,17 @@ export function captureBaselineDomState(): void {
 
     const flushRafFrame = (): void => {
       rafTimer = null
-      const frame = [...pendingRafs.entries()]
-      pendingRafs.clear()
+      const frameIds = [...pendingRafs.keys()]
       const now = performance.now()
 
-      for (const [, callback] of frame) {
+      for (const id of frameIds) {
+        const callback = pendingRafs.get(id)
+
+        if (!callback) {
+          continue
+        }
+
+        pendingRafs.delete(id)
         callback(now)
       }
     }
@@ -405,12 +429,24 @@ export function captureBaselineDomState(): void {
     window.cancelAnimationFrame = safeCancelAnimationFrame
     installTimerTracking(baseline, window)
 
+    // Eagerly construct Vitest's per-worker FakeTimers instance while globalThis.setTimeout
+    // still returns a Node Timeout object (with .unref()). Otherwise, if the worker's first
+    // file stubs setTimeout to return a number before afterEach calls vi.isFakeTimers(),
+    // @sinonjs/fake-timers latches addTimerReturnsObject=false for the worker's lifetime and
+    // Node's undici fastNowTimeout?.unref() throws in later fake-timer files.
+    void vi.isFakeTimers()
+
     baseline.listenerTrackingInstalled = true
   }
 
   baseline.windowRef = window
   baseline.windowDescriptors = captureDescriptors(window, WINDOW_RESET_KEYS)
   baseline.globalDescriptors = captureDescriptors(globalThis, WINDOW_RESET_KEYS)
+  baseline.urlStaticDescriptors = captureDescriptors(window.URL, URL_STATIC_KEYS)
+  baseline.cryptoDescriptors =
+    typeof globalThis.crypto === 'object' && globalThis.crypto
+      ? captureDescriptors(globalThis.crypto, CRYPTO_RESET_KEYS)
+      : new Map()
   baseline.documentDescriptors = captureDescriptors(document, DOCUMENT_RESET_KEYS)
   baseline.navigatorDescriptors = captureDescriptors(navigator, NAVIGATOR_RESET_KEYS)
   baseline.elementProtoDescriptors = captureDescriptors(Element.prototype, ELEMENT_PROTO_KEYS)
@@ -461,6 +497,7 @@ function resetDomTree(baseline: WorkerBaselineState, fullReset: boolean): void {
   }
 
   document.documentElement.className = ''
+  Reflect.deleteProperty(document.body, 'scrollTop')
   Reflect.deleteProperty(document.documentElement, 'clientWidth')
   Reflect.deleteProperty(document.documentElement, 'clientHeight')
 
@@ -550,6 +587,12 @@ export function resetDesktopSharedGlobals(): void {
 
     if (globalThis !== (baseline.windowRef as unknown)) {
       restoreDescriptors(globalThis, baseline.globalDescriptors)
+    }
+
+    restoreDescriptors(baseline.windowRef.URL, baseline.urlStaticDescriptors)
+
+    if (typeof globalThis.crypto === 'object' && globalThis.crypto && baseline.cryptoDescriptors.size > 0) {
+      restoreDescriptors(globalThis.crypto, baseline.cryptoDescriptors)
     }
 
     restoreDescriptors(document, baseline.documentDescriptors)

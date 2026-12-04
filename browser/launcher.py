@@ -779,7 +779,7 @@ def _forget(key: str, browser: LaunchedBrowser, *, drop_record: bool = True) -> 
 
 
 def _terminate(pid: Optional[int], start_time: Optional[int], proc: Optional[subprocess.Popen]) -> None:
-    """Parent-first teardown (tools/AGENTS.md): SIGTERM the browser alone, then its snapshot survivors."""
+    """Parent-first teardown (tests/browser/test_browser_launcher.py): SIGTERM the browser alone, then its snapshot survivors."""
     if not pid:
         return
     from terminal_backends.process_registry import ProcessRegistry

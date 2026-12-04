@@ -368,8 +368,7 @@ class GatewayAuthorizationMixin:
                 or self._restored_transport_trusted(source, identity))
 
     def _is_shared_bot_satellite(self, profile_name: str, platform: Optional[Platform] = None) -> bool:
-        """A served profile that a ``profile_routes`` entry targets through the default profile's bot
-        (gateway/AGENTS.md). With no *platform*, it must own no bot at all: such a profile drains
+        """A served profile that a ``profile_routes`` entry targets through the default profile's bot. With no *platform*, it must own no bot at all: such a profile drains
         through the primary's adapters (its ``_profile_adapters`` entry is the ``{}`` startup
         placeholder). With *platform*, only a bot it owns on THAT platform makes it a credential
         boundary there — the per-destination borrow in ``_routed_primary_adapter``. Restored/cached
@@ -438,8 +437,8 @@ class GatewayAuthorizationMixin:
         profile, a shared-bot satellite drains through the primary, and a disconnected secondary
         fails closed to ``{}`` rather than borrowing the default bot. When that profile has no native
         adapter for the platform, the Relay that fronts it delivers (:meth:`_fronting_relay`).
-        Restored sessions, cron, kanban and completion notices all rely on this row. Matrix:
-        gateway/AGENTS.md § Profile scope.
+        Restored sessions, cron, kanban and completion notices all rely on this row; see
+        tests/gateway/test_multiplex_transport_matrix.py.
         """
         if source is None:
             return None

@@ -42,8 +42,7 @@ TYPESCRIPT_SDK_PKG = "typescript@6.0.3"
 
 # Every installer spec is an exact version: auto-install fetches from the
 # registry on first use, so a bare name or a range takes whatever upstream
-# published last.  Bump by hand to a release at least 14 days old (the JS
-# minimum-release-age rule in pm/AGENTS.md).  Transitive deps still float
+# published last.  Bump by hand to a release at least 14 days old.  Transitive deps still float
 # (there is no lockfile under ``<HERMES_HOME>/lsp``).
 # Recipe key → {strategy, pkg, bin[, extra_pkgs]}.  After install we look for
 # ``bin`` in ``<HERMES_HOME>/lsp/bin/`` first, then on PATH.  ``extra_pkgs``

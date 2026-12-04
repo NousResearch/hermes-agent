@@ -4,7 +4,7 @@
  *
  * Background. Electron's `webContents.findInPage` searches the renderer's
  * entire DOM. The desktop chat shell mounts every ever-active chat surface
- * simultaneously (see apps/desktop/AGENTS.md and the keep-alive comment in
+ * simultaneously (see the keep-alive comment in
  * apps/desktop/src/app/chat/index.tsx), so a global search matches across
  * every conversation, every background tile, and every other pane that
  * happens to render a transcript. That is not what the user expects when

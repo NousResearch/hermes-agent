@@ -1,7 +1,7 @@
 # GitHub Actions workflows
 
-This directory has 47 workflow files. Most of them are **reusable workflows**
-(`on: workflow_call`). They never start on their own; an entry-point workflow
+This directory has 48 workflow files. Most of them are **reusable workflows**
+(`on: workflow_call`). Reusable-only workflows never start on their own; an entry-point workflow
 calls them. This README covers what starts each workflow, which jobs it skips
 and why, how to run it by hand, and how a regular CI run differs from a
 release run.
@@ -125,7 +125,7 @@ did not select it. In release mode a skipped required job **fails** the gate
   it is empty (a job-level `if:` cannot read `secrets`). This applies to
   `archive-inputs`, the `canary-release` R2 prune, and
   `termux-verify` → `r2-provisioned`. An unprovisioned fork or environment
-  stays green and does not go red.
+  stays green unless Termux verification runs with `release: true`, which fails without R2.
 - `ci-review-comment.yml` skips PRs from forks (it needs a write token).
 
 ### Events created by `GITHUB_TOKEN` do not start workflows
@@ -143,7 +143,7 @@ starts no `workflow_run` workflow when it completes. This is why:
   Those triggers fire only when a human or an App token creates the tag or
   release.
 - `js-autofix.yml` pushes with an App token, so its pushes **do** start CI.
-  Its concurrency group prevents a loop.
+  Its clean-tree check prevents another autofix push when no fixes remain.
 
 ### Runners
 
@@ -388,10 +388,10 @@ There are three release paths, and none of them starts from a tag push:
 
 | | Canary | Stable | One-off / channel build |
 |---|---|---|---|
-| Entry | `canary-release.yml` (daily cron or dispatch) → dispatches `stable-release.yml` | `python scripts/release.py release …` → dispatches `stable-release.yml` | `python scripts/release.py --build-commit REV [--channel NAME] --publish` → dispatches `desktop-bundled-release.yml` |
+| Entry | `canary-release.yml` (daily cron or dispatch) → dispatches `stable-release.yml` | `python scripts/release.py release …` → dispatches `stable-release.yml` | `python scripts/release.py --build-commit REV [--channel NAME] --publish` → dispatches `stable-release.yml` for commit claims or `desktop-bundled-release.yml` for channel builds and tagless fallback |
 | Identity | `canary.<UTC>-v<stable>` claim tag, separate `hermes-canary` app | `rc.<N>-vX.Y.Z` attempt ref, then a `vX.Y.Z` receipt at publish | commit: `hermes-<sha7>` app; channel: `Hermes NAME` or stable branding |
 | Tests | full Stable Release lanes except signed-package `upgrade` (plus diagnostic Linux); scheduled runs report red suites without blocking publication, tracked by `stable-release.yml` (`track-canary-red`) | full CI (strict) + Docker + Nix + PM bundle + install/update E2E + signed upgrade acceptance, per the claim's lanes | native smokes |
-| Publishes | canary feeds, canary Docker aliases (`:canary`, `:canary-desktop`), canary GitHub prerelease | Docker versioned tag → `stable`/`latest`, R2 stable feeds, App Installer, Store, APT, GitHub release | commit/channel pages under R2; never a feed or Store |
+| Publishes | canary feeds, canary Docker aliases (`:canary`, `:canary-desktop`), canary GitHub prerelease | Docker versioned tag → `stable`/`latest`, R2 stable feeds, App Installer, Store, APT, GitHub release | commit/channel pages under R2; channel builds also write immutable feeds; no Store |
 
 Long-form reference: `website/docs/developer-guide/stable-releases.md`.
 
@@ -471,13 +471,12 @@ Long-form reference: `website/docs/developer-guide/stable-releases.md`.
   | `upgrade` (on) | `transitions-*` and `windows-packaged` / `macos-packaged-*` (signed OLD→NEW). Also skipped when no published baseline exists. |
   | `bootstrap-version` (on) | `bootstrap-version` |
 
-- **Order:** every gate and candidate starts right after `admit`. CI does not
-  block the signed builds. `acceptance` is the single join that blocks
-  publication. Then `publish-docker` and `publish-bundles` (desktop workflow,
+- **Order:** initial gates and candidates start after `admit`; later candidate and transition jobs depend on earlier candidates. CI does not
+  block the signed builds. `acceptance` gates stable bundle publication, while `publish-docker` depends on the Docker build and canary publication follows its claim policy. Publication jobs include `publish-docker` and `publish-bundles` (desktop workflow,
   `release-phase: publish`), `publication`, and finally `complete`
   ("Stable release is green").
 - **Concurrency:** group `stable-release`, queued, shared with publication.
-- **Secrets:** called workflows get `secrets: inherit`, **except `ci.yaml`**.
+- **Secrets:** privileged called workflows get `secrets: inherit`; CI, Nix, PM bundle, Windows live and install E2E calls do not.
 
 `stable-release-publication.yml`, **Stable Release Publication**
 
@@ -505,7 +504,7 @@ the diagnostic smoke and `publish-canary` succeeded; its failure blocks nothing.
 
 | Mode | How it starts | Key inputs | Publishes |
 |---|---|---|---|
-| Canary tag | dispatched by `release.py --canary` from `canary-release.yml` | `tag=v…+canary.…`, `upload_release=true` | canary Windows/macOS feeds, Termux .deb, builds table, canary release |
+| Canary tag | `release.py --canary` dispatches `stable-release.yml`, which calls this workflow for candidates | `tag=canary.<UTC>-v<stable>`, `release-phase=candidate` | stages candidates; Stable Release publishes the canary feeds, Termux .deb and prerelease |
 | Stable candidate | `workflow_call` from `stable-release.yml` | `release-phase=candidate`, `jobs=<one group>`, `skip-tests` / `skip-signed` / `skip-store` / `windows-smokes-with-bundle` from lanes | stages to `releases/tag/<attempt>/` only, plus receipts |
 | Stable publish | `workflow_call` (`publish-bundles`) | `release-phase=publish`, `manifest-sha256` | verifies candidate files; `stable-store` submits the Store bundle |
 | Commit build | `release.py --build-commit SHA --publish` (default branch, maintainer) | `build_commit=<40-hex>`, `bundle_env` | `releases/commit/<sha>/` page; no feeds |
@@ -587,6 +586,8 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `bootstrap-installer.yml` | Bootstrap installer | R | ci |
 | `canary-e2e.yml` | Canary E2E | dispatch | none |
 | `canary-release.yml` | Canary Release | cron daily 06:41, dispatch | none |
+| `catalog-core-imports.yml` | Catalog core imports index | cron daily 05:41, dispatch | none |
+| `catalog-dead-repos.yml` | Catalog dead repos | cron Mondays 06:17, dispatch | none |
 | `catalog-tests.yml` | Catalog tests | R | ci |
 | `ci-review-comment.yml` | CI review comment | workflow_run(CI in_progress) | none |
 | `ci.yaml` | CI | PR, main, dispatch, call | stable, canary-e2e |

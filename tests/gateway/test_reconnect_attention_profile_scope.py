@@ -2,7 +2,7 @@
 
 Regression for #115635: the threshold was a module constant frozen from ``os.environ`` at import,
 so a multiplexed secondary escalated at the LAUNCH profile's value and a live config edit needed a
-gateway restart. Two homes, A -> B -> A, per AGENTS.md § "One process may serve many profiles".
+gateway restart. One process serves two homes, A -> B -> A.
 """
 import asyncio
 import time

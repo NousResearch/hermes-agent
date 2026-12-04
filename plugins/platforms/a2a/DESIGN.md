@@ -57,7 +57,8 @@ Peers resolved from `config.yaml` → `a2a_agents`, or a direct URL.
 - **Task store:** every task (including terminal ones, bounded to the last
   500) stays queryable via `tasks/get` / `tasks/list`, and `tasks/subscribe`
   reattaches to a running task's stream via store watchers. A watchdog fails
-  orphaned tasks after 5 minutes (idempotent transitions — no double
+  orphaned tasks after the configured reply timeout, clamped between 5 minutes
+  and 24 hours, excluding active requests (idempotent transitions — no double
   counting in metrics).
 - **input-required:** the platform hint tells the agent to start a reply with
   `[INPUT_REQUIRED]` when it needs clarification; the adapter maps that to
@@ -87,7 +88,7 @@ Peers resolved from `config.yaml` → `a2a_agents`, or a direct URL.
   members); stream closure signals the terminal state — no final field.
 - contextId lives inside the Message (legacy top-level accepted inbound).
 - Timestamps are ISO 8601 with millisecond precision; Tasks carry
-  createdAt / lastModified.
+  `status.timestamp`, not `createdAt` / `lastModified`.
 - Error codes: A2A-reserved codes are used only with their spec semantics
   (`-32001` TaskNotFound, `-32002` TaskNotCancelable); custom errors sit at
   `-32050..-32052` (unauthorized / rate-limited / untrusted).
@@ -145,7 +146,7 @@ them (#11025 requirement). The `a2a_history` tool recalls them by context id.
 ## Deliberately out of scope (future, not this pass)
 - **a2a-sdk / gRPC + HTTP+JSON bindings.** Only the JSONRPC binding is
   served; the card advertises exactly that.
-- **`tenant` field, extended Agent Card, `stateTransitionHistory`.**
+- **Extended Agent Card, `stateTransitionHistory`.**
 - **True task abort:** `tasks/cancel` marks the task canceled and drops the
   reply, but cannot abort the live session's in-flight turn.
 - **DID / Ed25519 identity, OAuth2 scopes, x402 micropayments** (#14559

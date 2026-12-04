@@ -3,12 +3,13 @@ import fs from 'node:fs'
 
 /**
  * The Hermes runtime executable, matched as a whole argv TOKEN's basename — never an
- * argv substring (root AGENTS.md HX003 forbids argv-substring process identity). A
+ * argv substring. A
  * substring check over the full command line matched any process whose path merely
  * contained "hermes" (`vim ~/hermes-notes.txt`, a `/opt/hermesbrew/...` tool), so a
  * recycled PID could be mistaken for a live gateway. Mirrors the whole-token basename
  * policy in `isSharedRuntime` (package-process-reap.ts) and the Python canonical
- * matchers named in AGENTS.md HX003.
+ * matchers in `gateway.status.looks_like_gateway_command_line` and
+ * `hermes_cli.update_cmd._hermes_holder_subcommand`.
  */
 const HERMES_RUNTIME_BASENAME = /^hermes(?:-agent|-acp)?(?:\.exe|\.cmd)?$/i
 
@@ -48,7 +49,7 @@ function tokensNameGatewaySubcommand(tokens: string[]): boolean {
 }
 
 /** True when `raw` is a Hermes runtime command line, identified by a whole argv TOKEN
- *  (never an argv substring — root AGENTS.md HX003). Two shapes, mirroring the canonical
+ *  (never an argv substring). Two shapes, mirroring the canonical
  *  Python matcher `gateway.status.looks_like_gateway_command_line`:
  *    1. a token whose basename is the Hermes executable (`hermes`, launched directly or by
  *       an interpreter such as `python …/hermes gateway run`); or

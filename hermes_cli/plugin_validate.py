@@ -527,8 +527,7 @@ def _builtin_tool_names() -> list[str]:
     """Return the built-in tool registry names (discovery-timing safe).
 
     ``tools.registry`` starts empty — built-in tool modules self-register on
-    import, so we must run ``discover_builtin_tools()`` first (idempotent;
-    see the AGENTS.md discover_plugins timing pitfall).
+    import, so we must run ``discover_builtin_tools()`` first (idempotent).
     """
     try:
         from tools.registry import discover_builtin_tools, registry

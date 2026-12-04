@@ -342,18 +342,22 @@ hermes-agent/
 │   ├── browser_use_cli.py        # browser_exec (Python over CDP); sessions in browser/session*.py, launcher in browser/launcher.py
 │   ├── session_search_tool.py    # Search past conversations with FTS5 + anchored windows
 │   ├── cronjob_tools.py          # Scheduled task management
-│   ├── skill_tools.py            # Skill search, load, manage
-│   └── environments/             # Terminal execution backends
-│       ├── base.py                   # BaseEnvironment ABC
-│       ├── local.py, docker.py, ssh.py, modal.py, daytona.py
+│   ├── skills_tool.py            # Skill search and load
+│   └── skill_manager_tool.py     # Skill management
+│
+├── terminal_backends/        # Terminal execution backends
+│   ├── environment.py            # BaseEnvironment ABC
+│   ├── local.py, docker.py, ssh.py, modal.py, daytona.py
 │
 ├── gateway/                  # Messaging gateway
 │   ├── run.py                    # GatewayRunner facade (~5.5k LOC); phases in run_*.py (startup, inbound, turn, busy, ...)
 │   ├── slash_commands_*.py       # Gateway slash command handler mixins
 │   ├── config.py                 # Platform configuration resolution
 │   ├── session.py                # Session store, context prompts, explicit resets (+ session_*.py siblings)
-│   └── platforms/                # Platform adapters
-│       ├── telegram.py, discord_adapter.py, slack.py, whatsapp.py
+│   └── platforms/                # Shared adapter infrastructure, API server, webhooks
+│
+├── plugins/platforms/        # Messaging platform adapters
+│   ├── telegram/adapter.py, discord/adapter.py, slack/adapter.py, whatsapp/adapter.py
 │
 ├── scripts/                  # Installer and bridge scripts
 │   ├── install.sh                # Linux/macOS installer
@@ -390,7 +394,7 @@ hermes-agent/
 ### Core Loop
 
 ```
-User message → AIAgent._run_agent_loop()
+User message → AIAgent.run_conversation() (agent/conversation_loop.py)
   ├── Build system prompt (prompt_builder.py)
   ├── Build API kwargs (model, messages, tools, reasoning config)
   ├── Call LLM (OpenAI-compatible API)
@@ -409,7 +413,7 @@ User message → AIAgent._run_agent_loop()
 - **Self-registering tools**: Each tool file calls `registry.register()` at import time. `tools/schemas.py` triggers discovery by importing all tool modules.
 - **Toolset grouping**: Tools are grouped into toolsets (`web`, `terminal`, `file`, `browser`, etc.) that can be enabled/disabled per platform.
 - **Session persistence**: All conversations are stored in SQLite through the storage interface (`persistence/`, opened with `persistence_assembly.open_persistence`) with full-text search and unique session titles. Automatic per-session JSON snapshots have been removed. Existing files are left untouched; use `/save json` or `hermes sessions export` for an explicit export.
-- **Ephemeral injection**: System prompts and prefill messages are injected at API call time, never persisted to the database or logs.
+- **Ephemeral injection**: System prompts and prefill messages are injected at API call time; request debug dumps can include them after secret redaction.
 - **Provider abstraction**: The agent works with any OpenAI-compatible API. Provider resolution happens at init time (Nous Portal OAuth, OpenRouter API key, or custom endpoint).
 - **Provider routing**: When using OpenRouter, `provider_routing` in config.yaml controls provider selection (sort by throughput/latency/price, allow/ignore specific providers, data retention policies). These are injected as `extra_body.provider` in API requests.
 
@@ -418,12 +422,11 @@ User message → AIAgent._run_agent_loop()
 ## Code Style
 
 - **PEP 8** with practical exceptions (we don't enforce strict line length)
-- **Shape**: folders, facades, family packages and the Python idioms new code follows are in the root `AGENTS.md` § Packages and Python shape; the code-health fix text points there too
 - **Comments**: Only when explaining non-obvious intent, trade-offs, or API quirks. Don't narrate what the code does — `# increment counter` adds nothing
 - **Error handling**: Catch specific exceptions. Log with `logger.warning()`/`logger.error()` — use `exc_info=True` for unexpected errors so stack traces appear in logs
 - **Error messages**: every user-facing error message names the actual cause and the remediation step — never the proximate symptom. A missing API key is "no OpenRouter API key configured — set `OPENROUTER_API_KEY`", never "payment/credit error"; a failed request logs the exception class and message (secret-redacted) rather than an empty reason; a timed-out long job reports the timeout and where the job went, not a fallback-routing noise string. If you know the cause, say it; if you don't, say what you do know plus what to check — never a placeholder that points somewhere else.
 - **Cross-platform**: Never assume Unix. See [Cross-Platform Compatibility](#cross-platform-compatibility)
-- **Code health ratchet**: `python scripts/check` runs every blocking lint check CI runs, with the same pinned tools. To run it automatically, `python scripts/check --install-hook pre-push` judges the tip of each branch you push, as CI judges the PR as a whole, not each intermediate commit (`--install-hook` alone runs it on every commit instead, judging what you staged; `--uninstall-hook` removes either; `--no-verify` skips once). The hook covers every worktree of your clone, judges each pushed tip with that tip's own checker, prefers the repo's `.venv`/`venv` Python (3.11+), and needs ruff 0.15.10 or `uv` on `PATH`; re-run `--install-hook` after pulling to refresh the hook script. Its code-health part gives every function and file its own cap: new functions stay at cyclomatic complexity ≤ 20, ≤ 300 lines and nesting ≤ 6, files at ≤ 2,000 lines, and code already over a target may only get smaller (a file already past 2,000 lines may not grow: offset the growth by turning `<stem>.py` into a `<stem>/` folder and moving an existing function into a topic module there, never a new flat `<stem>_<topic>.py` unless the area `AGENTS.md` prescribes one; a model tool in a folder registers from `tools/<stem>/tool.py`, the only file tool discovery imports there; new tests go in `tests/<area>/<stem>/test_<topic>.py`). Pattern rules (blind `except Exception`, missing timeouts, an import inside a function under `tools/`, profile-scope hazards such as a hardcoded `~/.hermes` or a new `HERMES_*` env var) track each existing violation where it sits, so existing debt never blocks you, but a new instance does, even one that replaces an identical violation you removed. Moving code keeps its history: a function or module-level statement moved to another file keeps the cap and the existing violations it had, and so does a moved function you lightly edit, unless a function of that name already exists in the destination (the edited one is then judged against that function's cap). A function you both rename and edit is new code, and so is a copy that leaves the original in place. A file the checker cannot parse or measure fails. TypeScript complexity follows ESLint's `complexity` rule except where `scripts/code_health/ts_units.mjs` says otherwise. Each finding prints its fix; a genuine exception takes a `# health: allow <RULE> -- <why>` comment on the line (or on a comment-only line directly above it), which reviewers read; ruff's `# noqa` does not waive a ratchet finding, and a broad catch that logs must keep the traceback (`logger.exception` or `exc_info=True`). Heuristic rules print as warnings until a frozen replay of merged PRs shows they are precise enough to block. Rules and targets: `scripts/code_health/config.py`. Maintainers switch the whole ratchet with `ENFORCEMENT` there (`blocking`, `advisory` or `off`): it is always read from main (CI: the merge commit's first parent; local runs: `origin/main`), never from the branch under test, so a one-line commit to main reaches every open PR on its next CI run (a re-run reuses the old merge commit) and every local hook after a fetch, and a PR cannot relax its own check; one rule can be demoted with `blocking=False`.
+- **Code health ratchet**: `python scripts/check` runs every blocking lint check CI runs, with the same pinned tools. To run it automatically, `python scripts/check --install-hook pre-push` judges the tip of each branch you push, as CI judges the PR as a whole, not each intermediate commit (`--install-hook` alone runs it on every commit instead, judging what you staged; `--uninstall-hook` removes either; `--no-verify` skips once). The hook covers every worktree of your clone, judges each pushed tip with that tip's own checker, prefers the repo's `.venv`/`venv` Python (3.11+), and needs ruff 0.15.10 or `uv` on `PATH`; re-run `--install-hook` after pulling to refresh the hook script. Its code-health part gives every function and file its own cap: new functions stay at cyclomatic complexity ≤ 20, ≤ 300 lines and nesting ≤ 6, files at ≤ 2,000 lines, and code already over a target may only get smaller (a file already past 2,000 lines may not grow: offset the growth by turning `<stem>.py` into a `<stem>/` folder and moving an existing function into a topic module there, rather than adding another flat sibling; a model tool in a folder registers from `tools/<stem>/tool.py`, the only file tool discovery imports there; new tests go in `tests/<area>/<stem>/test_<topic>.py`). Pattern rules (blind `except Exception`, missing timeouts, an import inside a function under `tools/`, profile-scope hazards such as a hardcoded `~/.hermes` or a new `HERMES_*` env var) track each existing violation where it sits, so existing debt never blocks you, but a new instance does, even one that replaces an identical violation you removed. Moving code keeps its history: a function or module-level statement moved to another file keeps the cap and the existing violations it had, and so does a moved function you lightly edit, unless a function of that name already exists in the destination (the edited one is then judged against that function's cap). A function you both rename and edit is new code, and so is a copy that leaves the original in place. A file the checker cannot parse or measure fails. TypeScript complexity follows ESLint's `complexity` rule except where `scripts/code_health/ts_units.mjs` says otherwise. Each finding prints its fix; a genuine exception takes a `# health: allow <RULE> -- <why>` comment on the line (or on a comment-only line directly above it), which reviewers read; ruff's `# noqa` does not waive a ratchet finding, and a broad catch that logs must keep the traceback (`logger.exception` or `exc_info=True`). Heuristic rules print as warnings until a frozen replay of merged PRs shows they are precise enough to block. Rules and targets: `scripts/code_health/config.py`. Maintainers switch the whole ratchet with `ENFORCEMENT` there (`blocking`, `advisory` or `off`): it is always read from main (CI: the merge commit's first parent; local runs: `origin/main`), never from the branch under test, so a one-line commit to main reaches every open PR on its next CI run (a re-run reuses the old merge commit) and every local hook after a fetch, and a PR cannot relax its own check; one rule can be demoted with `blocking=False`.
 
 ### Fail loud at integration boundaries
 
@@ -491,9 +494,6 @@ You must still add the tool name to the appropriate list in `tools/toolsets.py`
 registers but is never exposed to the agent. If you introduce a new toolset,
 add it in `tools/toolsets.py` and wire it into the relevant platform presets.
 
-See `AGENTS.md` (section **Adding New Tools**) for profile-aware paths and
-plugin vs core guidance.
-
 ---
 
 ## Adding a Skill
@@ -524,9 +524,9 @@ description: Brief description (shown in skill search results)
 version: 1.0.0
 author: Your Name
 license: MIT
-platforms: [macos, linux]          # Optional — restrict to specific OS platforms
+platforms: [macos, linux]          # Required for new contributions — restrict to specific OS platforms
                                    #   Valid: macos, linux, windows
-                                   #   Omit to load on all platforms (default)
+                                   #   Use [] to load on all platforms
 required_environment_variables:    # Optional — secure setup-on-load metadata
   - name: MY_API_KEY
     prompt: API key
@@ -870,19 +870,18 @@ that touches the OS, assume *any* platform can hit your code path.
    not inside Python logic.
 
 7. **Symlinks need elevated privileges on Windows** (unless Developer Mode is
-   on). Tests that create symlinks need `@pytest.mark.skipif(sys.platform ==
-   "win32", reason="Symlinks require elevated privileges on Windows")`.
+   on). Tests that create symlinks without Windows privilege setup need
+   `@pytest.mark.platforms("linux", "macos")`.
 
 8. **POSIX file modes (0o600, 0o644, etc.) are NOT enforced on NTFS** by
    default. Tests that assert on `stat().st_mode & 0o777` must skip on
    Windows — the concept doesn't translate. Use ACLs (`icacls`, `pywin32`)
    for Windows secret-file protection if needed.
 
-9. **Detached background daemons on Windows need `pythonw.exe`, NOT
-    `python.exe`.** `python.exe` always allocates or attaches to a console,
-    which makes it vulnerable to `CTRL_C_EVENT` broadcasts from any sibling
-    process. `pythonw.exe` is the no-console variant. Combine with
-    `CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP |
+9. **Detached background daemons on Windows use `python.exe` with a hidden
+    console.** Descendant console processes inherit that console without
+    flashing windows. Combine with
+    `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP |
     CREATE_BREAKAWAY_FROM_JOB` in `subprocess.Popen(creationflags=...)`.
     See `hermes_cli/gateway_windows.py::_spawn_detached` for the reference
     implementation.
@@ -918,13 +917,10 @@ that touches the OS, assume *any* platform can hit your code path.
     newline="\r\n")` — or `open(path, "wb")` + explicit bytes — when
     generating scripts Windows will execute.
 
-15. **Two different quoting schemes in one command line.** `subprocess.run
-    (["schtasks", "/TR", some_cmd])` → schtasks itself parses `/TR`, AND
-    the `some_cmd` string is re-parsed by `cmd.exe` when the task fires.
-    Different parsers, different escape rules. Use two separate quoting
-    helpers and never cross them. See `hermes_cli/gateway_windows.py::
-    _quote_cmd_script_arg` and `_quote_schtasks_arg` for the reference
-    pair.
+15. **Keep quoting separate for each parser.** The gateway registers tasks
+    through `schtasks /Create /XML` to avoid `/TR` quoting.
+    See `hermes_cli/gateway_windows.py::_quote_cmd_script_arg` for `.cmd`
+    arguments and `_quote_vbs_string` for VBScript literals.
 
 ### Testing cross-platform
 
@@ -940,7 +936,6 @@ def test_native_windows_arm64_behavior():
 For several supported hosts, use one marker with multiple arguments, such as
 `@pytest.mark.platforms("linux", "macos")`. Do not stack host markers.
 Tests of pure functions that accept a platform as data need no host marker.
-See [AGENTS.md](AGENTS.md#dont-fake-the-host-os) for the complete contract.
 
 ---
 
@@ -976,37 +971,31 @@ After the [litellm supply chain compromise](https://github.com/BerriAI/litellm/i
 
 | Source type | Required treatment | Rationale |
 |---|---|---|
-| **PyPI package** | `>=floor,<next_major` | PyPI versions are immutable once published, but new versions can be pushed into your range. A `<next_major` ceiling stops a 1.x install from upgrading to a malicious 2.0.0. |
+| **PyPI package** | `==X.Y.Z`; ranges need written justification | Exact pins require an intentional update before a new version reaches users. |
 | **Git URL** (atroposlib, tinker, yc-bench, Baileys) | Full commit SHA | Branches and tags are mutable refs; SHA is content-addressed. |
 | **GitHub Actions** | Full commit SHA + version comment | Action tags are mutable refs (e.g. tj-actions/changed-files March 2025). Pin as `uses: owner/action@<sha>  # vX.Y.Z` |
 | **CI-only pip installs** | `==exact` | Hermetic CI builds; churn is acceptable. |
 
-**Every new PyPI dependency in a PR must have a `<next_major` upper bound.** PRs adding unbounded `>=X.Y.Z` specs will be rejected by reviewers. The supply-chain steps of the `repo-guards.yml` CI workflow also flag dependency manifest changes for manual review.
+**Pin new PyPI dependencies exactly; justify any range in writing.** Run `hermes pm lock` after a pin change. The supply-chain steps of the `repo-guards.yml` CI workflow also flag dependency manifest changes for manual review.
 
-**How to determine the ceiling:**
-- If the package is at version `1.x.y`, use `<2`.
-- If the package is at version `0.x.y` (pre-1.0), use `<0.(current_minor + 2)` — e.g. if current is `0.29.x`, use `<0.32`. This gives ~2 minor versions of headroom while keeping the window small enough that a hostile takeover version is unlikely to land inside it.
+**How to choose the requirement:**
+- Use an exact `==X.Y.Z` pin unless a range has a written justification.
+- For justified pre-1.0 ranges, choose an explicit upper bound rather than a fixed minor-version arithmetic rule.
 - Exception: packages with very stable APIs (e.g. `aiohttp-socks`) can use `<1` at reviewer discretion.
 
 **Examples:**
 ```toml
-# ✅ Correct — post-1.0
-"openai>=2.21.0,<3"
-"pydantic>=2.12.5,<3"
-
-# ✅ Correct — pre-1.0 (tight minor window)
-"asyncpg>=0.29,<0.32"
-"aiosqlite>=0.20,<0.23"
-"hindsight-client>=0.4.22,<0.5"
+# ✅ Correct — exact pins
+"openai==2.54.0"
+"pydantic==2.14.1"
+"asyncpg==0.32.0"
+"aiosqlite==0.22.1"
 
 # ❌ Rejected — no upper bound
 "some-package>=1.2.3"
 
-# ❌ Rejected — too tight (blocks legitimate patches)
-"some-package==1.2.3"
-
-# ❌ Rejected — too loose for pre-1.0 (allows 80 minor versions)
-"some-package>=0.20,<1"
+# ❌ Rejected — range without written justification
+"some-package>=1.2.3,<2"
 ```
 
 **Reference PRs:** #2796 (litellm removal), #2810 (upper bounds pass), #9801 (SHA pinning + supply-chain audit CI, now steps of `repo-guards.yml`).

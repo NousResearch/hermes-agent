@@ -115,7 +115,7 @@ function heldOpen({ anchorEl }: SubagentPopoverTarget): boolean {
 /** Handle unmodified PageUp/PageDown for the open, focused, overflowing popover list.
  *  Called once from `use-keybinds.ts` so paging is independent of window capture-listener order and
  *  `conversation.scrollPageUp/Down` yields while the focused row's popover is scrollable
- *  (desktop AGENTS.md: keyboard ownership follows focus). */
+ *  because keyboard ownership follows focus. */
 export function handleSubagentPopoverScrollKey(event: KeyboardEvent): boolean {
   if (
     event.defaultPrevented ||
@@ -252,7 +252,7 @@ export function PortalSubagentPopoverHost() {
     }
   }, [eligible, target])
 
-  // Escape belongs to the open popover (desktop AGENTS.md: one cancel gesture does one thing). It claims
+  // Escape belongs to the open popover: one cancel gesture does one thing. It claims
   // the key on the window's capture phase, ahead of the composer's own Esc (stop the turn) and every
   // window-level cancel, and registers its layer so the global dispatcher yields too. A dialog or menu
   // holding focus keeps its own Escape, and a drag in flight still outranks the popover. So does an open

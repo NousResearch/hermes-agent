@@ -20,7 +20,7 @@ export const $localReactions = atom<Record<string, MessageReaction[]>>({})
  * Agent reactions announced live (`message.reaction` events), keyed by the
  * DURABLE row id — never the renderer message id, which the end-of-turn
  * resume regenerates (an overlay keyed on the old id would orphan the instant
- * the transcript rebuilds; "identity is not incidental", AGENTS.md). The
+ * the transcript rebuilds). The
  * resume also rebuilds from the gateway's in-memory history, which doesn't
  * carry a reaction written to the DB mid-turn — this overlay outlives that
  * clobber and a real reload hydrates the same reaction from disk.

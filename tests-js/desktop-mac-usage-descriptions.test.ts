@@ -20,8 +20,8 @@
  * Why this test lives in tests-js/, not tests/*.py
  * -------------------------------------------------
  *
- * `AGENTS.md` requires assertions about JS-side packaging
- * artifacts to live in the JS/Vitest suite: the CI change classifier can
+ * Assertions about JS-side packaging artifacts belong in the JS/Vitest suite:
+ * the CI change classifier can
  * skip Python coverage on a JS-only PR (the classifier's `python` lane is
  * skipped when all paths match `_FRONTEND` or `_PY_SKIP`, both of which
  * cover `apps/desktop/package.json`). A regression would then go green on

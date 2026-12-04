@@ -709,8 +709,7 @@ class TestRoutedProfileEnv:
 
 # ── bare script paths on native Windows ─────────────────────────────────
 # Real subprocesses, no mocked spawn: the failure being guarded is CreateProcess rejecting a text
-# file, which only exists on the host it happens on. Marked per the root AGENTS.md rule against
-# faking ``sys.platform``.
+# file, which only exists on the host it happens on. The test runs on Windows without faking ``sys.platform``.
 
 
 @pytest.mark.platforms("windows")

@@ -1,4 +1,4 @@
-"""The intake / delivery transport matrix (#88715 phase 4; gateway/AGENTS.md § Profile scope).
+"""The intake / delivery transport matrix (#88715 phase 4; profile scope).
 
 Real ``GatewayRunner`` resolvers against a temp ``HERMES_HOME`` with three served profiles:
 ``default`` (shared bot), ``ops`` (satellite routed through the shared bot) and ``team_b`` (its own

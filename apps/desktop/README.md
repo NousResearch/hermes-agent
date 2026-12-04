@@ -154,8 +154,6 @@ adapters in `src/lib`.
 
 Before changing the app, read:
 
-- [`AGENTS.md`](./AGENTS.md): architecture, state ownership, resolver/fallback,
-  transport, performance, and testing rules.
 - [`DESIGN.md`](./DESIGN.md): visual system, information architecture, motion,
   direct manipulation, and keyboard behavior.
 

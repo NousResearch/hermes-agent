@@ -1,6 +1,5 @@
 """``browser.*`` reads go through the effective user config: the managed overlay wins over the profile's
-file and ``${VAR}`` references expand, as for every other runtime reader (hermes_cli/AGENTS.md, Three
-loaders). A raw read would launch Chromium on a literal ``${HOME}/...`` dir under HERMES_HOME, or ignore
+file and ``${VAR}`` references expand, as for every other runtime reader (the effective config loader). A raw read would launch Chromium on a literal ``${HOME}/...`` dir under HERMES_HOME, or ignore
 an administrator's pinned profile and flags."""
 
 import textwrap

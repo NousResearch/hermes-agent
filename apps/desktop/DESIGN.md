@@ -7,8 +7,7 @@ a one-off shadow, a bespoke button, or a hardcoded `px-*` on a control — stop,
 there's already a primitive for it.
 
 This file owns the visual and interaction contract. Read
-[`AGENTS.md`](./AGENTS.md) for architecture, state, resolver, transport, and
-testing rules.
+[`ENGINEERING.md`](./ENGINEERING.md) for desktop engineering guidance.
 
 This doc contains two kinds of content, maintained differently:
 
@@ -588,7 +587,7 @@ tie `styles.css`'s own `:root.dark` rules on specificity and must come later).
 
 1. **Navy, flat, layered.** One navy family: canvas → translucent panels → stage
    → cards. Depth comes from 2–5% ink layers and hairlines, not shadows; only
-   floating things (menus, popovers, dialogs, toasts, the composer) cast one.
+   floating things (menus, popovers, dialogs, toasts) and the workspace frame cast one.
 2. **One brand gesture.** `#0000F2` fills primary actions, toggles, checked
    states and the active tab underline; everything else is neutral ink. Thin
    blue (rings, links, counts) uses the lighter brand ink on dark.
@@ -644,11 +643,11 @@ with a comment naming the class. Classic's sidebar dock point is the medium brea
 
 ### Artwork
 
-The redesign paints one artwork per app launch behind the whole window (Figma "Prod - Desktop" ›
+When artwork is enabled, the redesign paints one artwork per app launch behind the whole window (Figma "Prod - Desktop" ›
 Brand, frame `16292:10764`: one row per artwork; the onboarding's picker, 18695:18059, adds five).
 Dark rotates, in the picker's order, Ascend, Cathedral, Forest, Angel, Sword, Throne and Lattice, then
 Wing (the RGB wing), Karborn and Vanilla (the engraved wing as a trace); light rotates its own Ascend
-and Vanilla, the only two the Brand page draws in light. `app/redesign/artwork.ts` picks the next one
+and Vanilla, the only two the Brand page draws in light. When rotation is enabled, `app/redesign/artwork.ts` picks the next one
 in that order on every launch (per device, in
 localStorage), so two launches in a row never repeat; every window of one launch shares the pick
 through the main process's launch id (`hermesDesktop.launchId`), and in a browser each page load
@@ -676,8 +675,8 @@ each DOM change. Figma's
 "01 · Artwork" screens are the canvas layer on its own, not an app state. The one place to choose
 the art is the first-time splash's "Make it yours" (Onboarding 18695:18059): it offers the artworks
 the current mode draws, and a choice (`$artworkChoice`, a machine-level appearance preference like
-the accent) is painted on every later launch instead of the rotation; someone who never chooses keeps
-rotating. There is no setting to turn the art off.
+the accent) is painted on every later launch instead of the rotation. Fresh installs default to no
+artwork; the Appearance setting can enable rotating artwork or turn it off.
 
 ### Tokens
 
@@ -1259,9 +1258,9 @@ H1 row (H1, actions at its end), the description 6 under it spanning the column,
 tile (the agent avatar) beside both; with tabs the title block always reserves 68 (877:4166), so the
 tab bar is at one y whether a page has a description or not, then 24 to the tabs, 32h tabs and 24 to
 the content; without tabs the content follows after the page rhythm, 32. `PageTabs` is a WAI-ARIA
-tab list (arrows, Home, End; roving focus) whose tabs all take the widest tab's width, and a count
+tab list (arrows, Home, End; roving focus) whose underline tabs use natural widths and move into a More menu when space is limited, and a count
 reserves three digits while it loads, so switching tabs or a count arriving never moves a neighbour.
-On compact the actions take their own row and the tabs keep their own widths in one row that scrolls sideways when it must (44px on touch).
+On compact the actions take their own row; tabs retain a 44px touch target.
 Two optional slots extend the title block: `eyebrow` (a caption line over the H1, the agent's home
 path) and `badge` (a chip beside the H1 that stays out of the heading's accessible name, the agent's
 machine). `PageTabs variant="segmented"` (the agent page, 18563:12870) draws the same tab list as one
@@ -1481,8 +1480,7 @@ The chat sidebar (`app/chat/sidebar/portal/**`) is matched to "Prod - Desktop" (
 Where it draws a state differently from the page language (row hover ink 4, the open chat marked by ink
 alone, mono sentence-case captions, the r10 brand count pill, rimless mono keycaps, agent cards, its
 inset focus rings), the sidebar keeps those values as its own named roles in `tokens/sidebar.css`
-(`--portal-sidebar-*`) instead of the page roles. That is deliberate, not drift: change the sidebar there, and never point
-page components at `--portal-sidebar-*`.
+(`--portal-sidebar-*`) instead of the page roles. That is deliberate, not drift: change the sidebar there; page sidebar sheets also use `--portal-sidebar-background`.
 
 ### Still to unify
 
@@ -1521,7 +1519,7 @@ states (U18). What remains, one reviewable change per row:
 - Redesign-only TSX uses token-backed classes (the `ds-` utilities: `text-ds-caption`,
   `rounded-ds-card`, `bg-ds-card`, `text-ds-text-3`, from `tokens/tailwind.css`), not arbitrary
   visual values such as a literal rem size, a px radius or an inline colour mix: the
-  `hermes-desktop/no-portal-arbitrary` lint warns on them.
+  `hermes-desktop/no-portal-arbitrary` lint rejects them.
 
 ### How to change a token
 
@@ -1565,7 +1563,7 @@ What is true today; extend this as the guards grow.
 5. **Not yet guarded, so on you:** spacing (padding, margin, gap), font weight, disabled opacity,
    and older `--ui-*` names in redesign-only CSS. Use the page and row tokens in `space.css` where
    one fits.
-6. **Lint.** `hermes-desktop/no-portal-arbitrary` warns on arbitrary visual Tailwind values in
+6. **Lint.** `hermes-desktop/no-portal-arbitrary` rejects arbitrary visual Tailwind values in
    redesign-only TSX; a new redesign-only folder joins its `files` list in `eslint.config.mjs`.
 
 ## Surfaces & elevation
@@ -1620,7 +1618,7 @@ Reduced motion settles immediately without retaining empty clearance.
 
 Settings → Appearance → Window layout offers **Minimize to tray**, off by default and
 local to this desktop installation. When enabled, minimizing ordinary windows
-hides them without stopping their work. Close, Alt+F4, and Cmd+Q keep their
+hides them without stopping their work. Closing the primary window also hides it; Cmd+Q keeps its
 normal behavior. The tray's **Show Hermes** restores hidden windows;
 **Quit Hermes** keeps the ordinary active-work confirmation and teardown.
 On macOS the tray lives in the menu bar; the Dock icon hides only when no normal
@@ -1717,8 +1715,8 @@ context-dependent (e.g. "Show" / "Hide"). Never hardcode combos; always use
 
 Notes:
 
-- Text buttons are square (no radius) and sized by padding + line-height (no
-  fixed heights). Only icon buttons carry the shared 4px radius.
+- Text buttons use a 2.5px radius and are sized by padding + line-height (no
+  fixed heights). Icon buttons carry the shared 4px radius.
 - SVGs inherit `size-3.5` (`size-3` at `xs`). Don't re-set icon size.
 - Polymorph with `asChild` when the button must render as a link/Slot.
 
@@ -1740,16 +1738,14 @@ and profile drag gestures temporarily remove the mask so the dragged square stay
 Sudo password dialogs keep the backdrop unblurred (`DialogContent`'s
 `blurBackdrop={false}`) and show the complete, selectable command before the
 password field. Long commands wrap and scroll; missing backend context is
-explicit, never inferred from another tool row. Other dialogs retain the shared
-blurred backdrop.
+explicit, never inferred from another tool row. Other dialogs use the shared blurred backdrop unless they explicitly disable it.
 
 ## Form controls
 
 - **`controlVariants`** (`src/components/ui/control.ts`) is the shared shape for
   `Input` / `Textarea` / `SelectTrigger`. New text-entry controls compose it.
-- **`SearchField`** — borderless, underline-on-focus, auto-width. The only
-  search input. Don't build boxed search bars; don't wrap it in a bordered tile.
-  Empty lists hide their search field.
+- **`SearchField`** — use its underline or boxed variant. The only
+  search input. Don't wrap it in a bordered tile. Empty lists hide their search field.
 - **`SegmentedControl`** — the choice control for small mutually-exclusive sets
   (color mode, tool-call display, usage period). Replaces radio piles and
   pill rows.
@@ -1850,7 +1846,7 @@ so glass and message-bubble transparency do not reveal scrolling text.
   master/detail empties with an icon and action. Don't hand-roll a third
   centered empty.
 - **Confirmation:** `ConfirmDialog` is the only way we ask "are you sure". It
-  opens focused on Confirm, so `Enter` confirms and `Esc` cancels, and it owns
+  opens focused on Cancel for destructive redesign confirmations and Confirm otherwise; `Esc` cancels, and it owns
   the pending → done → close beat and the inline error — a call site passes an
   async `onConfirm` and nothing else. A third way out (e.g. "Remove from
   sidebar" beside "Delete worktree") goes in the one `secondaryAction` slot.
@@ -2091,9 +2087,8 @@ long transcript or a busy terminal.
 - **Update all locales together** — every catalog registered in
   `src/i18n/catalog.ts`. A string change in `en.ts` that skips the others is a
   regression (drifted punctuation, stale labels). Keep trailing-punctuation and
-  tone consistent across all of them. `fr`, `de`, and `es` are complete
-  `Translations` objects, so a key missing there fails the type check; the
-  `defineLocale()` overlays fall back to English instead.
+  tone consistent across all of them. `fr`, `de`, and `es` are `defineLocale()` overlays that fall back to English;
+  their missing translations are tracked by a ratchet test.
 - **Sparse locales** (`ar`, `ru`) override the English base through
   `defineLocale()`. Large catalogs are split by topic: the Arabic source lives
   in `src/i18n/ar_<topic>.ts`, recomposed by `src/i18n/ar.ts`.
@@ -2104,8 +2099,7 @@ long transcript or a busy terminal.
 
 ## State (TypeScript)
 
-The detailed state contract lives in the scoped
-[`AGENTS.md`](./AGENTS.md). Visual code follows these essentials:
+Visual code follows these state essentials:
 
 - Shared/cross-component state → small **nanostores**, not prop-drilling.
   Each feature owns its atoms; shared atoms live in `src/store`.

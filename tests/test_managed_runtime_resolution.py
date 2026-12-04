@@ -15,7 +15,7 @@ The fix per call site is one of ``find_node_executable()``,
 ``iter_hermes_node_dirs()``, ``resolve_uv()``, or ``ensure_uv()``. This test is
 the ratchet that stops a new bare lookup from being added back.
 
-Reading source is normally banned (see AGENTS.md). It is the right tool here and
+Reading source is normally avoided in behavior tests. It is the right tool here and
 only here: the property under test is "no call site anywhere in the tree spells
 it this way", which is a statement about the whole codebase rather than about
 one function's behavior, and there is no runtime seam that can observe a lookup

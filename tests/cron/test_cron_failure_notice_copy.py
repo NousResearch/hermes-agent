@@ -1,5 +1,5 @@
 """User-facing cron failure notices: plain words, the real output path, and the exact `hermes cron`
-command to act on. Contract tests, not snapshots (root AGENTS.md).
+command to act on. Contract tests, not snapshots.
 
 The classifier is `agent.error_classifier.classify_api_error`; these tests pin what the copy table
 does with its verdict, not the verdict itself.

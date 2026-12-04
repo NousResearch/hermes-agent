@@ -112,7 +112,7 @@ function snooze(key: string): void {
 
 // Last-known status per (source, server) — the transition memory. Keyed by
 // connection + profile so one backend's broken server can't mute or trigger
-// another's (AGENTS.md scope-in-key).
+// another's.
 const lastStatus = new Map<string, McpHealthStatus>()
 
 let started = false

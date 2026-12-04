@@ -937,8 +937,7 @@ between them; a waiting row claimed first leaves the new completion to queue alo
 Cron execution has its own session. Eligible continuable deliveries may mirror or seed the
 reply-facing conversation: origin, origin-less home fallback, user-written bare-platform home,
 or opted-in explicit targets. `all` expansions do not gain home mirror eligibility. Mirrored
-briefs are labelled user turns appended at a turn boundary, preserving role alternation
-(`cron/AGENTS.md`).
+briefs are labelled user turns appended at a turn boundary, preserving role alternation.
 
 ## `/login` (off-turn, paired DM only)
 

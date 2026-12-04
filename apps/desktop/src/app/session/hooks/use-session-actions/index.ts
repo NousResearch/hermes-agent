@@ -1016,7 +1016,7 @@ export function useSessionActions({
         // side chat the user asked for by hand — "New chat with this bot" and
         // the Bot Mode tab-strip "+" / ⌘T — so it is an ordinary conversation
         // in the bot's profile and stays listed, exactly as
-        // `apps/desktop/src/AGENTS.md` and the hide sweep's title allow-list
+        // the hide sweep's title allow-list
         // (`hermes-bots/session-sweep.ts`) already promise. Blanket-hiding the
         // mode stranded them: unlisted in the Sessions sidebar, skipped by
         // `/resume`, and reachable only while their tab stayed open, since the

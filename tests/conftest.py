@@ -1,6 +1,6 @@
 """Shared fixtures for the hermes-agent test suite.
 
-Hermetic-test invariants enforced here (see AGENTS.md for rationale):
+Hermetic-test invariants enforced here:
 
 1. **No credential env vars.** All provider/credential-shaped env vars
    (ending in _API_KEY, _TOKEN, _SECRET, _PASSWORD, _CREDENTIALS, etc.)
@@ -1666,7 +1666,7 @@ def _moa_caches_isolated():
 # ── Real-home tripwire (universal read/write guard) ──────────────────────────
 # The hermetic sandbox redirects get_hermes_home(), but TWO escape classes
 # remain: (a) code hardcoding Path.home()/".hermes" (the exact restatement
-# class AGENTS.md bans — the Path.home()/.hermes/profiles bug the 2026-09-03
+# class this fixture prevents — the Path.home()/.hermes/profiles bug the 2026-09-03
 # deployment review caught in pm/plugins_state.py), and (b) imports freezing
 # real-home paths before fixtures run. The kanban guard (#69283) covers one
 # subsystem; this covers EVERY file operation: any open()/mkdir/stat-family

@@ -19,7 +19,7 @@ def _default_skill_desc_limit() -> int:
 
 get_skill_desc_limit = getattr(_skill_utils, "get_skill_desc_limit", _default_skill_desc_limit)
 
-# House-style rules from AGENTS.md "Skill authoring standards (HARDLINE)".
+# Skill-authoring rules enforced by tests/skills/test_authoring_standards.py.
 _AUTHORING_STANDARDS = """\
 Follow the Hermes skill-authoring standards exactly. These are the same
 HARDLINE rules a maintainer enforces in review:

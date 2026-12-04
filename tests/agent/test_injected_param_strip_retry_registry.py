@@ -20,7 +20,7 @@ the HTTP boundary faked (a client that 400s once, then succeeds):
 
 Guard: a 400 naming a param NOT in the registry must still fail — we never
 blindly strip arbitrary params, because that would convert our own request
-bug into a friendly lie (error-classifier policy, AGENTS.md).
+bug into a friendly lie (error-classifier policy).
 """
 
 import copy

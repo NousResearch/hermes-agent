@@ -838,7 +838,7 @@ def test_set_reaction_never_touches_the_transcript(backend, scope_a):
     # The reactions must actually land (a stubbed writer would make the invariance below vacuous).
     assert _emojis(repo.set_reaction(SESSION, ids[0], "👍", author="agent")) == [("agent", "👍")]
     assert _emojis(repo.set_reaction(SESSION, ids[3], "🎉", author="user")) == [("user", "🎉")]
-    # CONTRACT (agent/AGENTS.md cache invariant): reacting adds no row, edits no content, role, timestamp, or visibility, and moves no counter; the stored row read differs only by the reactions its display metadata carries.
+    # CONTRACT (cache invariant): reacting adds no row, edits no content, role, timestamp, or visibility, and moves no counter; the stored row read differs only by the reactions its display metadata carries.
     after = repo.read_transcript(SESSION, TranscriptRead(view=TranscriptView.ALL))
     assert [replace(r, display_metadata=None) for r in after] == [replace(r, display_metadata=None) for r in before]
     assert [[(x["author"], x["emoji"]) for x in (r.display_metadata or {}).get("reactions", [])] for r in after] == [

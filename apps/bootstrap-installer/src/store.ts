@@ -7,9 +7,7 @@ import { settleLaunch } from './lib/launch'
 /*
  * Bootstrap state store — single source of truth for installer screens.
  *
- * Lives in nanostores per the project's TypeScript guidelines (apps/desktop
- * AGENTS.md): "Prefer small nanostores over component state when state is
- * shared, reused, or read by distant UI."
+ * Lives in nanostores because the state is shared across installer screens.
  *
  * One channel from Rust ('bootstrap' event), discriminated by payload.type.
  * We translate those events into typed atom updates here so the rest of

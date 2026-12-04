@@ -38,7 +38,7 @@ export interface ProfileRoute {
 /**
  * A bot's one canonical forever-chat: the profile's session titled exactly
  * "Bot Chat". Resolved server-side by title and reported on every roster row —
- * there is deliberately no stored session-id pointer (see AGENTS.md).
+ * there is deliberately no stored session-id pointer.
  */
 export interface CanonicalSession {
   /** Durable id, stable across reloads. */

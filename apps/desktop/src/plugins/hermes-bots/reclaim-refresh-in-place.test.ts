@@ -6,8 +6,7 @@
  * re-resolves the canonical chat so the user's next send doesn't eat the
  * stale-id error. That re-resume used to be a full navigating open: with the
  * user reading the Kanban board (or any other route), the route flipped to
- * the Bot Chat, hijacking the foreground. "Offer; don't hijack"
- * (apps/desktop/AGENTS.md): a background event must never navigate.
+ * the Bot Chat, hijacking the foreground. A background event must never navigate.
  *
  * This pins the listener's contract through the real `plugin.register()`:
  *   - a reclaim for the open claim re-resolves with `background: true` (the

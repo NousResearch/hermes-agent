@@ -4,8 +4,7 @@ Regression for #151126: ``tick_once_for_board`` runs the tick through
 ``_to_thread_process_service`` in a fresh Context, so ``get_secret`` fails
 closed inside an ``on_kanban_dispatch_tick`` subscriber unless the tick
 installs the launch profile's scope — the same contract
-``auto_decompose_tick`` already implements, and the one ``gateway/AGENTS.md``
-states for every off-turn path.
+``auto_decompose_tick`` already implements, and the contract for every off-turn path.
 """
 
 from __future__ import annotations

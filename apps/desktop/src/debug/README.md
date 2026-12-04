@@ -31,8 +31,7 @@ The `wasted` column in each is the fix list:
   removes it.
 - **atom `wasted`** — published a value deep-equal to the previous one.
   `@nanostores/react` bails out on *reference* equality only, so this
-  re-renders every subscriber for nothing. This is the
-  "preserve reference identity on no-ops" rule in `apps/desktop/AGENTS.md`.
+  re-renders every subscriber for nothing. Preserve reference identity on no-ops to avoid those renders.
 
 Or as a gated measurement, driving 5 concurrent streaming tabs synthetically
 (no backend, no credits):

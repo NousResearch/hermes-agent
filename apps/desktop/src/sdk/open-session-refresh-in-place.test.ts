@@ -6,8 +6,7 @@
  * Chat so the user's next send doesn't eat a stale runtime id. It used to go
  * through the full navigating open: `intent: 'in-place'` → the route flipped
  * to the chat, replacing whatever the user was reading (the Kanban board).
- * Background events must never navigate — "offer; don't hijack"
- * (apps/desktop/AGENTS.md).
+ * Background events must never navigate.
  *
  * The refresh-only open may dial the owner backend and re-resume, but it must
  * not: call the core open (navigation / tile minting), publish the bots

@@ -1,4 +1,4 @@
-"""CI enforcement of the skill authoring standards (AGENTS.md hardline).
+"""CI enforcement of the skill authoring standards.
 
 Every bundled (skills/) and optional (optional-skills/) SKILL.md must satisfy
 the programmatically-checkable subset of the authoring standards. Judgment

@@ -54,6 +54,11 @@ class ProfilesHost(FakeHost):
     def gateway_serves_profile(self, name):
         return self.gw["active"] and name in self.serves
 
+    gateway_env: dict = {"PATH": "/usr/bin"}  # the environment the gateway service runs with
+
+    def gateway_environment(self):
+        return dict(self.gateway_env), None
+
     def _by_pid(self, pid):
         return next((o for o in self.others.values() if o["pid"] == pid), None)
 
@@ -482,3 +487,53 @@ def test_rule8_while_the_owners_webapp_is_off_the_refusal_names_the_owners_comma
     assert code == engine.EXIT_BLOCKED
     assert any("served by another home's gateway" in b and "hermes -p default gateway migrate --backends --apply" in b
                for b in out["plan"]["blockers"])
+
+
+# --------------------------------------------------------------------------- review follow-ups
+
+
+def test_b1_a_template_password_that_resolves_differently_blocks(home, capsys):
+    """``.env`` says PASSWORD=${CRED}; each launch environment sets another CRED: the values differ."""
+    host = _b1(home, env={**_SAME_ENV, "CRED": "value-b"})
+    (home / ".env").write_text("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=${CRED}\n", encoding="utf-8")
+    primary_env = {**_SAME_ENV, "CRED": "value-a"}
+    real = host.process_env
+    host.process_env = lambda pid: dict(primary_env) if pid == _BACKEND_PID else real(pid)
+    host.gateway_env = dict(primary_env)
+
+    code, out = _plan(host, capsys)
+    assert code == engine.EXIT_BLOCKED and out["plan"]["secondaries"][0]["retire"] is False
+    assert "value-a" not in json.dumps(out) and "value-b" not in json.dumps(out)
+    assert _apply(host, capsys)[0] == engine.EXIT_BLOCKED and host.calls == []
+
+
+def test_b1_a_template_that_reads_a_variable_the_gateway_lacks_is_not_equal(home, capsys):
+    host = _b1(home, env={**_SAME_ENV, "CRED": "same"})
+    (home / ".env").write_text("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=${CRED}\n", encoding="utf-8")
+    real = host.process_env
+    host.process_env = lambda pid: {**_SAME_ENV, "CRED": "same"} if pid == _BACKEND_PID else real(pid)
+
+    _code, out = _plan(host, capsys)  # the gateway's environment has no CRED: what it resolves to is unknown
+
+    assert out["plan"]["secondaries"][0]["retire"] is False
+
+
+def test_b2_an_unreadable_profile_config_leaves_its_dashboard_and_the_primary_plans(home, capsys):
+    host = _b2(home)
+    (home / "profiles" / "work" / "config.yaml").write_text("dashboard: [\n", encoding="utf-8")
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_OK and out["plan"]["steps"]
+    assert any("Leaves profile work" in n and "cannot be read" in n for n in out["plan"]["notices"])
+
+
+def test_the_token_covers_each_profile_dashboards_profile(home, capsys):
+    host = _b1(home)
+    before = _plan(host, capsys)[1]["expect_token"]
+    work = host.others["hermes-dashboard-work.service"]
+    work["argv"][work["argv"].index("--open-profile") + 1] = "other"
+    host.serves.add("other")
+
+    assert _plan(host, capsys)[1]["expect_token"] != before
+    assert engine.cmd_apply(host, _args(expect=before)) == engine.EXIT_PLAN_CHANGED

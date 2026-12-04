@@ -112,18 +112,44 @@ def _dashboard_section(cfg: dict) -> dict:
     return out
 
 
-def signin_signature(home_host, launcher_env: Optional[dict], status: Optional[dict]) -> Optional[str]:
-    """A digest of the sign-in a backend of *home_host*'s home offers (never its values): the sign-in keys as
-    its process sees them (launcher environment, then the home's ``.env`` over it, then the managed one), the
-    home's ``dashboard:`` settings, and what its ``/api/health`` says (sign-in required, provider names).
-    None when the launcher environment or the health answer cannot be read."""
+def _effective_keys(home_host, env: dict, carry: Optional[dict] = None) -> Optional[dict]:
+    """The sign-in keys a process of *home_host*'s home ends up with when it starts with *env*: *env*'s own,
+    then *carry* (keys a move writes into the ``.env``), then the home's ``.env`` loaded over them with each
+    ``${VAR}`` resolved in *env* (``env_loader._resolve_dotenv_assignments``, as the process loads it), then
+    the managed ``.env``. None when the ``.env`` cannot be read or a compared key's template reads a variable
+    *env* does not set: what it resolves to cannot be told."""
+    from hermes_cli.env_loader import _parse_dotenv_file, _resolve_dotenv_assignments
+    from hermes_cli.gateway_migrate_backends_plan import _outside_reads
+    path = Path(home_host.home) / ".env"
+    assignments = _parse_dotenv_file(path) if path.exists() else []
+    reads = _outside_reads(assignments)
+    if any(name in _COMPARED_KEYS and any(v not in env for v in reads.get(name, ())) for name, _v in assignments):
+        return None
+    keys = {k: v for k, v in env.items() if k in _COMPARED_KEYS}
+    keys.update({k: v for k, v in (carry or {}).items() if k in _COMPARED_KEYS})
+    resolved = _resolve_dotenv_assignments(assignments, env, override=True)
+    keys.update({k: v for k, v in resolved.items() if k in _COMPARED_KEYS and v is not None})
+    keys.update({k: v for k, v in (home_host.managed_env() or {}).items() if k in _COMPARED_KEYS})
+    return {k: v for k, v in keys.items() if v}
+
+
+def signin_signature(home_host, launcher_env: Optional[dict], status: Optional[dict], *,
+                     carry: Optional[dict] = None) -> Optional[str]:
+    """A digest of the sign-in a backend of *home_host*'s home offers (never its values): the sign-in values
+    its process ends up with (:func:`_effective_keys`), the home's ``dashboard:`` settings, and what its
+    ``/api/health`` says (sign-in required, provider names). None when anything of it cannot be read."""
     if launcher_env is None or status is None or status.get("health") == "missing":
         return None
-    keys: dict[str, str] = {}
-    for source in (launcher_env, home_host.dotenv(), home_host.managed_env()):
-        keys.update({k: v for k, v in (source or {}).items() if k in _COMPARED_KEYS})
+    try:
+        keys = _effective_keys(home_host, launcher_env, carry)
+        section = _dashboard_section(home_host.effective_config())
+    except Exception:  # an unreadable .env or config.yaml: the sign-in is unknown
+        logger.debug("sign-in settings of %s could not be read", home_host.home, exc_info=True)
+        return None
+    if keys is None:
+        return None
     providers = status.get("auth_providers")
-    blob = {"keys": {k: v for k, v in keys.items() if v}, "dashboard": _dashboard_section(home_host.effective_config()),
+    blob = {"keys": keys, "dashboard": section,
             "auth_required": bool(status.get("auth_required")),
             "providers": provider_names(providers) if isinstance(providers, list) else None}
     return hashlib.sha256(json.dumps(blob, sort_keys=True, default=str).encode("utf-8")).hexdigest()
@@ -138,7 +164,8 @@ def _signin_problem(primary_signature: Optional[str], sec_host, env, status, add
         return None
     mine = signin_signature(sec_host, env, status)
     if mine is None:
-        return "its launch environment cannot be read, so its sign-in settings cannot be compared"
+        return ("its sign-in settings cannot be read or resolved (launch environment, .env or config.yaml), so they "
+                "cannot be compared with the Webapp's")
     if primary_signature is None or mine != primary_signature:
         return ("its sign-in settings differ from the ones the Webapp will use (provider or credential), so its "
                 "users could not sign in the way they do now")
@@ -153,21 +180,27 @@ def _home_host(host, home: Optional[str]):
 
 
 def _evaluate(plan, host, item, *, profile: str, home: Optional[str], primary_signature, force_interrupt) -> dict:
-    """One secondary: what the plan shows about it and whether it is retired (``retire``/``reason``)."""
+    """One secondary: what the plan shows about it and whether it is retired (``retire``/``reason``). Nothing
+    about a secondary breaks the primary's plan: what cannot be read is a reason it is not retired."""
     from hermes_cli.profiles import profile_is_standalone
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
     sec_host = _home_host(host, home)
     address = _address_of(item, sec_host)
     kind = _supervisor_kind(item, sec_host)
-    rec, env = _record(item, sec_host) if kind not in _UNSUPPORTED else ({}, None)
     entry = {"profile": profile, "home": home or plan.home, "shape": "own-home" if home else "same-home",
              "address": format_address(*address) if address else None, "supervisor": kind, "unit": item.unit,
-             "pid": item.pid, "retire": False, "reason": "", "rec": rec,
-             "dial": {"host": probe_host(address[0]), "port": address[1]} if address else None}
-    entry["_argv"], entry["_env"] = _argv_of(item, sec_host), env  # in memory only (may hold credentials)
-    entry["reason"] = _problem(plan, sec_host, item, kind, rec, env, address, home, primary_signature,
-                               force_interrupt, standalone=bool(home) and profile_is_standalone(Path(home)),
-                               elsewhere=bool(home) and run_elsewhere_for_home(home) is not None) or ""
+             "pid": item.pid, "retire": False, "reason": "", "rec": {},
+             "dial": {"host": probe_host(address[0]), "port": address[1]} if address else None,
+             "_argv": _argv_of(item, sec_host), "_env": None}  # the _ keys stay in memory (may hold credentials)
+    try:
+        rec, env = _record(item, sec_host) if kind not in _UNSUPPORTED else ({}, None)
+        entry["rec"], entry["_env"] = rec, env
+        entry["reason"] = _problem(plan, sec_host, item, kind, rec, env, address, home, primary_signature,
+                                   force_interrupt, standalone=bool(home) and profile_is_standalone(Path(home)),
+                                   elsewhere=bool(home) and run_elsewhere_for_home(home) is not None) or ""
+    except Exception as exc:  # e.g. an unreadable config.yaml or .env in the profile's home
+        logger.debug("profile %s's dashboard could not be checked", profile, exc_info=True)
+        entry["reason"] = f"its settings cannot be read ({type(exc).__name__}), so its sign-in is unknown"
     entry["retire"] = not entry["reason"]
     return entry
 
@@ -205,14 +238,19 @@ def attach(plan, host, items: list, same_home: list, *, force_interrupt: bool) -
     of this home that :func:`pick_primary` left (B1); *items* every backend found (for B2)."""
     if not plan.rec or plan.unsupported or plan.new_host is None:
         return
+    own_home = [(i, owner) for i in items
+                if i.supervisor not in _NEVER_TOUCHED and (owner := _own_profile(i, host)) is not None]
+    if not same_home and not own_home:
+        return  # a home with one old backend: nothing more is read (its plan is exactly as before)
     status = host.http_status(plan.old_probe_host, plan.old_port) if plan.rec.get("was_active") else None
-    primary = signin_signature(host, _primary_env(plan, host), status)
+    gateway_env, unknown = host.gateway_environment()
+    # The Webapp's sign-in: the moved home's .env (with the keys the move writes into it) resolved in the
+    # environment the gateway will really run with.
+    primary = None if unknown is not None else signin_signature(host, gateway_env, status, carry=plan.carry)
     found = [_evaluate(plan, host, i, profile=launch_profile(_argv_of(i, host)) or "default", home=None,
                        primary_signature=primary, force_interrupt=force_interrupt) for i in same_home]
-    for item in items:
-        if item.supervisor not in _NEVER_TOUCHED and (owner := _own_profile(item, host)) is not None:
-            found.append(_evaluate(plan, host, item, profile=owner[0], home=owner[1], primary_signature=primary,
-                                   force_interrupt=force_interrupt))
+    found += [_evaluate(plan, host, item, profile=owner[0], home=owner[1], primary_signature=primary,
+                        force_interrupt=force_interrupt) for item, owner in own_home]
     plan.secondaries = found
     new = format_address(plan.new_host, plan.new_port)
     held = [e for e in found if e["shape"] == "same-home" and not e["retire"]]
@@ -230,10 +268,6 @@ def attach(plan, host, items: list, same_home: list, *, force_interrupt: bool) -
                                    f"profile {e['profile']} then opens on {new} with the profile switcher.")
         elif e["shape"] == "own-home":
             plan.notices.append(f"Leaves {what} running: {e['reason']}.")
-
-
-def _primary_env(plan, host) -> Optional[dict]:
-    return _record(plan.item, host)[1] if plan.item is not None else None
 
 
 def _who(e: dict) -> str:
@@ -255,7 +289,7 @@ def planned_unit(plan, item) -> bool:
 
 
 def token_part(plan) -> list:
-    return sorted([e["address"] or "", e["supervisor"], e["unit"] or "", e["retire"]]
+    return sorted([e["profile"], e["home"], e["address"] or "", e["supervisor"], e["unit"] or "", e["retire"]]
                   for e in getattr(plan, "secondaries", []))
 
 

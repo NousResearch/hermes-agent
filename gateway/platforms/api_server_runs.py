@@ -210,10 +210,21 @@ def _redacted_tool_args(value: Any, redact_sensitive_text: Callable[..., str]) -
     if isinstance(value, str):
         return redact_sensitive_text(value, force=True)
     if isinstance(value, dict):
-        return {str(k): _redacted_tool_args(v, redact_sensitive_text) for k, v in value.items()}
+        # Keys can hold secrets too; suffix keys that redact to the same text so no entry is dropped.
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            key = base = redact_sensitive_text(str(k), force=True)
+            n = 1
+            while key in out:
+                n += 1
+                key = f"{base}#{n}"
+            out[key] = _redacted_tool_args(v, redact_sensitive_text)
+        return out
     if isinstance(value, (list, tuple)):
         return [_redacted_tool_args(v, redact_sensitive_text) for v in value]
-    return value if value is None or isinstance(value, (bool, int, float)) else str(value)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return redact_sensitive_text(str(value), force=True)
 
 
 _RUN_STREAM_SUBSCRIBER_OVERFLOW = object()

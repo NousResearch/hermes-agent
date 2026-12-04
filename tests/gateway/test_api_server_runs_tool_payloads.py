@@ -63,6 +63,38 @@ async def test_tool_completed_result_stays_valid_json_when_secret_ends_a_string(
     assert parsed["output"].startswith("API_KEY=") and SECRET not in parsed["output"]
 
 
+CANARY = f"sk-proj-{SECRET}"
+CANARY_2 = f"sk-proj-{SECRET[::-1]}"
+
+
+class _Opaque:
+    def __str__(self):
+        return f"token {CANARY}"
+
+
+@pytest.mark.asyncio
+async def test_tool_started_args_redact_dict_keys_and_opaque_leaves(adapter):
+    args = {CANARY: "created", "nested": {CANARY_2: 1}, "obj": _Opaque()}
+    event = await _emit(adapter, "tool.started", "t", "p", args)
+
+    wire = json.dumps(event["args"])
+    assert SECRET not in wire and SECRET[::-1] not in wire
+    assert event["args"]["obj"].startswith("token ")
+    assert "created" in event["args"].values()
+
+
+@pytest.mark.asyncio
+async def test_tool_completed_result_redacts_dict_keys_and_opaque_leaves(adapter):
+    result = {CANARY: "created 2024", CANARY_2: "created 2025", "obj": _Opaque()}
+    event = await _emit(adapter, "tool.completed", "t", None, None, is_error=False, result=result)
+    parsed = json.loads(event["result"])
+
+    assert SECRET not in event["result"] and SECRET[::-1] not in event["result"]
+    # Keys that redact to the same text must not silently drop an entry.
+    assert sorted(v for k, v in parsed.items() if k != "obj") == ["created 2024", "created 2025"]
+    assert parsed["obj"].startswith("token ")
+
+
 @pytest.mark.asyncio
 async def test_admitted_run_tool_completed_carries_result(api, owner):
     admitted = admit_api_turn(api, session_id="payloads", user_message="hello", conversation_history=[])

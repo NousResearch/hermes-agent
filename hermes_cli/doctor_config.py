@@ -713,9 +713,9 @@ def _warn_ignored_profile_channel_records(f: Finding | None) -> None:
 
     active_home = get_hermes_home()
     root_cfg_path = channel_config_path(active_home)
-    if active_home.resolve() == root_cfg_path.parent.resolve():
-        return
     profile_cfg_path = active_home / "config.yaml"
+    if profile_cfg_path.resolve() == root_cfg_path.resolve():
+        return  # the root itself, or a profile config linked to the root's: its records are the root's
     try:
         profile_cfg = require_readable_config_before_write(profile_cfg_path)
     except (OSError, RuntimeError, ValueError):

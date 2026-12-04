@@ -512,6 +512,8 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
     # chokepoint is an unscoped reaper/Timer/atexit/pool thread, so bind the SESSION's profile here — unscoped
     # they fail closed under multiplex (tail never committed) or, on the Desktop backend serving a named
     # profile, commit a secondary's transcript to the launch profile's memory tenant (same class as #110622).
+    session_key = session.get("session_key")
+    session_id = getattr(agent, "session_id", None) or session_key
     with _session_profile_runtime_scope(session):
         if agent is not None:
             with contextlib.suppress(Exception):
@@ -523,11 +525,9 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
         if agent is not None and history and hasattr(agent, "commit_memory_session"):
             with contextlib.suppress(Exception):
                 agent.commit_memory_session(history)
-
-    session_key = session.get("session_key")
-    session_id = getattr(agent, "session_id", None) or session_key
-    # Returned to the client by ``session.close`` (the TUI shows them after its /new reset); reaper paths have no client.
-    session["_end_msgs"] = _notify_session_boundary("on_session_finalize", session_id, _session_source(session)) or []
+        # Returned to the client by ``session.close`` (the TUI shows them after its /new reset); reaper paths have
+        # no client. Inside the scope: finalize plugins read the session's secrets, which fail closed unscoped.
+        session["_end_msgs"] = _notify_session_boundary("on_session_finalize", session_id, _session_source(session)) or []
     # End the state.db row so it doesn't linger as a ghost in /resume. Use session_id (agent.session_id), not
     # session_key: after compression the key may be the stale ended parent while session_id is the live continuation.
     # Fix for #20001.

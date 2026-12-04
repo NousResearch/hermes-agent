@@ -185,6 +185,34 @@ def test_served_profile_projects_db_move_broadcasts_projects_changed(watcher_hom
     assert ("projects.changed", {}) in events
 
 
+def test_reader_empty_projects_wal_does_not_broadcast_projects_changed(watcher_home):
+    """A WAL-mode reader creates an empty projects.db-wal and deletes it on close. That carries no
+    commit, but counting it fired projects.changed; every client then re-read projects.tree, which
+    opened projects.db again, so the long-RPC pool never drained."""
+    home, events = watcher_home
+    (home / "projects.db").write_text("x", encoding="utf-8")
+    server._broadcast_watched_changes(now=0.0)
+
+    (home / "projects.db-wal").write_bytes(b"")
+    server._broadcast_watched_changes(now=10.0)
+    (home / "projects.db-wal").unlink()
+    server._broadcast_watched_changes(now=20.0)
+
+    assert ("projects.changed", {}) not in events
+
+
+def test_committed_projects_wal_frames_broadcast_projects_changed(watcher_home):
+    """A writer's commit lands as WAL frames before any checkpoint, so a non-empty WAL still moves."""
+    home, events = watcher_home
+    (home / "projects.db").write_text("x", encoding="utf-8")
+    server._broadcast_watched_changes(now=0.0)
+
+    (home / "projects.db-wal").write_bytes(b"frame")
+    server._broadcast_watched_changes(now=10.0)
+
+    assert ("projects.changed", {}) in events
+
+
 def test_projects_sig_does_not_track_state_db_writes(watcher_home):
     """A state.db move must not fire projects.changed — the two stores are
     independent and their consumers refetch different surfaces."""

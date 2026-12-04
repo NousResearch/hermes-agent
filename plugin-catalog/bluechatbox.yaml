@@ -1,0 +1,21 @@
+name: bluechatbox
+repo: https://github.com/bluechatbox/hermes-bluechatbox
+sha: d841143bfc10a8c8da1815a40e237b3a6891c9aa
+title: BlueChatBox
+description: "Chat with your Hermes agent from the BlueChatBox app on iPhone, Android, Mac and the web. `hermes bluechatbox connect` gives the agent its own BlueChatBox account (an AI-labeled \"Assistant\" agent); you approve it from a notification on your phone and it becomes your 1-1 contact, with text, photos, files and voice notes both ways, emoji reactions both ways (the agent reacts with the bluechatbox_react tool; your reactions reach it as reply-optional feedback), streamed replies (when streaming is on), tap-to-answer buttons for clarify questions, approvals and confirmations (each button sends the same /approve, /deny or answer text you would type), typing indicators that show what the agent is doing (supports_status_text; per-tool progress messages off by default for this platform), reply context, long replies split at paragraph breaks, cron delivery to your chat, and a bluechatbox_report_issue tool to send a bug report or suggestion to the BlueChatBox team. Disclosure — network calls go only to https://bluechatbox.com (its MCP endpoint /mcp, sign-up /agent/identity and token refresh /agent/token) and to BlueChatBox file storage (*.supabase.co/storage/v1/) to download attachments you send, with no redirects followed; the plugin stores its own agent account's tokens (created by `connect`, never the user's BlueChatBox login) in its plugin data folder (`plugin-data/bluechatbox/state.json`, mode 600) and refreshes them against /agent/token under a file lock in that folder so the gateway, cron and CLI never renew at once; `connect` writes BLUECHATBOX_ALLOWED_USERS (your BlueChatBox user id) and BLUECHATBOX_HOME_CHANNEL to the profile's .env through hermes_cli.config; the gateway adapter long-polls BlueChatBox while running; inbound messages are accepted only from the account that approved the agent; files the agent sends are read from paths Hermes hands it (up to 10 MB), never from the plugin's data folder; the bluechatbox_report_issue tool lets the agent send a bug report or suggestion it writes (title and details) to the BlueChatBox team, up to 5 an hour; no telemetry."
+maintainer: bluechatbox
+tier: community
+category: platform
+requires_hermes: ">=0.19.0"
+docs_url: https://github.com/bluechatbox/hermes-bluechatbox#readme
+version: "0.4.3"
+platforms: []
+known_issues:
+  - Needs a free BlueChatBox account (https://bluechatbox.com) to approve the agent.
+capabilities:
+  provides_tools:
+    - bluechatbox_react
+    - bluechatbox_report_issue
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

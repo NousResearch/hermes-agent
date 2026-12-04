@@ -23,7 +23,6 @@ export const deRedesign: RedesignOverlay = {
         'Das Konto wird für alle Agenten getrennt, die dasselbe Nous-Konto verwenden, nicht nur für diesen Agenten. Sie können es jederzeit wieder verbinden.',
       nousLine: 'Nous-Apps folgen Ihrem Konto, nicht dem Agenten.',
       appSwitch: (name: string) => `Der Agent darf ${name} verwenden`,
-      bothOn: (name: string) => `Beide sind an, daher sieht der Agent jedes ${name}-Tool doppelt.`,
       rulesSignIn: 'Melden Sie sich an, um festzulegen, was der Agent hier darf.'
     },
     accounts: {
@@ -753,7 +752,8 @@ export const deRedesign: RedesignOverlay = {
     attachUrlDesc: 'Der Agent ruft die Seite ab und fügt sie als Kontext für diesen Turn hinzu.',
     queueDroppedBody:
       'Dieser Hintergrund-Eintrag wurde verworfen, da sein Chat nach wiederholten Versuchen nicht fortgesetzt werden konnte. Die übrige Warteschlange ist unverändert.',
-    browseAllSessions: 'Alle Chats durchsuchen…'
+    browseAllSessions: 'Alle Chats durchsuchen…',
+    sessionControls: 'Chat-Steuerung'
   },
   updates: {
     bundleOutOfSyncDesc:

@@ -11,11 +11,13 @@ import { triggerHaptic } from '@/lib/haptics'
 import { $chatTextScale, setChatTextScale } from '@/store/chat-text-scale'
 import { $spentTipCount, $tipsEnabled, resetTips, setTipsEnabled } from '@/store/tips'
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
+import { useTheme } from '@/themes/context'
 
 import { MakeItYours } from '../discovery/make-it-yours'
 import { $artworkChoice, NO_ARTWORK, setArtworkShown } from '../redesign/artwork'
 
 import { appearanceOverviewCopy } from './appearance-overview-copy'
+import { RedesignedInterfaceToggle } from './interface-mode-settings'
 import { ListRow, RowFootnoteAction, SettingsContent, ToggleRow } from './primitives'
 import { SettingsCard, SettingsDisclosure } from './settings-card'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
@@ -32,6 +34,8 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
   const { t, locale, isSavingLocale } = useI18n()
   const copy = appearanceOverviewCopy(locale)
   const pages = useSettingsPagesCopy()
+  const { defaultThemeName, themeName } = useTheme()
+  const ownsArtwork = themeName === defaultThemeName
   const chatTextScale = useStore($chatTextScale)
   const tipsEnabled = useStore($tipsEnabled)
   const toursEnabled = useStore($toursEnabled)
@@ -39,12 +43,12 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
   const artworkChoice = useStore($artworkChoice)
   const advancedRef = useRef<HTMLDetailsElement>(null)
   const pendingSetting = useSettingDeepLink('config:appearance')
-
   // Saved general-setting links must reveal their target before highlighting it.
   useEffect(() => {
     if (
       pendingSetting &&
       pendingSetting !== ids.theme &&
+      pendingSetting !== ids.simplifiedAgents &&
       pendingSetting !== ids.language &&
       pendingSetting !== ids.tips &&
       pendingSetting !== ids.tours &&
@@ -55,6 +59,7 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
       advancedRef.current.open = true
     }
   }, [pendingSetting])
+
   return (
     <SettingsContent>
       <p className="appearance-overview-intro" data-slot="page-description">
@@ -75,6 +80,7 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
             <span>{forHost(pages.savedHere)}</span>
           </div>
           <SettingsCard>
+            <RedesignedInterfaceToggle />
             <ListRow
               action={
                 <SegmentedControl
@@ -121,13 +127,15 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
                 }}
               />
             </div>
-            <ToggleRow
-              checked={artworkChoice !== NO_ARTWORK}
-              description={copy.artworkDescription}
-              id={settingElementId(ids.artwork)}
-              label={copy.artwork}
-              onChange={setArtworkShown}
-            />
+            {ownsArtwork && (
+              <ToggleRow
+                checked={artworkChoice !== NO_ARTWORK}
+                description={copy.artworkDescription}
+                id={settingElementId(ids.artwork)}
+                label={copy.artwork}
+                onChange={setArtworkShown}
+              />
+            )}
           </SettingsCard>
         </section>
 

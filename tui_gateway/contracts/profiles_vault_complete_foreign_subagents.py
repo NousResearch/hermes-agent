@@ -716,10 +716,20 @@ method("subagent.list", params=SessionParams, result=SubagentListResult,
        doc="Live children owned by this session (other sessions' children never leak).")
 
 
+class SubagentRosterTask(Result):
+    """One live top-level child on ``subagent.roster`` (sidebar hover/focus popover)."""
+
+    subagent_id: str
+    goal: str
+    status: SubagentStatus
+    started_at: float
+
+
 class SubagentRosterEntry(Result):
     session_id: str
     subagents: int = 0
     background: int = 0
+    tasks: list[SubagentRosterTask] = Field(default_factory=list)
 
 
 class SubagentRosterResult(Result):

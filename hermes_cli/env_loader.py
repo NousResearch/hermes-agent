@@ -496,7 +496,7 @@ def _resolve_dotenv_assignments(
             continue
         if live_env is not None:
             live[name] = expand(value, {**live_env, **live})
-        if live_env is not None and live_names(name):
+        if live_env is not None and live_names is not None and live_names(name):
             resolved[name] = live[name]
         else:
             resolved[name] = expand(value, {**lookup_env, **resolved} if override else {**resolved, **lookup_env})
@@ -1522,12 +1522,16 @@ def _load_secrets_config(home_path: Path) -> dict:
         return {}
     # Prefer the shared raw-config cache: this is the first config.yaml read of a normal startup, so
     # populating it lets main.py's early bridge and hermes_logging reuse one parse instead of 3-4.
+    # read_raw_config() reads get_config_path(), which follows a routed task's home override, so it
+    # is only this home's config when that path is ours; a routed task asking for the launch home
+    # would otherwise get its own profile's secrets: section.
     if home_path == _process_hermes_home():
         try:
-            from hermes_cli.config import read_raw_config
+            from hermes_cli.config import get_config_path, read_raw_config
 
-            data = read_raw_config() or {}
-            return data.get("secrets") or {}
+            if get_config_path() == config_path:
+                data = read_raw_config() or {}
+                return data.get("secrets") or {}
         except Exception:
             pass
     # Routed profiles re-enter their scope on every poll/turn; only re-parse after the file changed.

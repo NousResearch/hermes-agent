@@ -24,7 +24,7 @@ afterEach(() => {
 it.each([
   [en.simplifiedAgents.chats, '/', '/artifacts'],
   [en.profiles.title, '/profiles', '/'],
-  [en.sidebar.nav.capabilities, '/capabilities', '/'],
+  ['Hermes Market', '/capabilities', '/'],
   [en.simplifiedAgents.library, '/artifacts', '/'],
   [en.cron.title, '/cron', '/']
 ])('navigates from the core %s destination to %s without plugin pages', (label, route, from) => {
@@ -71,7 +71,7 @@ it('keeps plugin pages reachable and respects visibility, preferences, and unloa
         </RootTooltipProvider>
       </MemoryRouter>
     )
-    const capabilities = screen.getByRole('button', { name: 'Capabilities' })
+    const capabilities = screen.getByRole('button', { name: 'Hermes Market' })
     expect(capabilities.hasAttribute('aria-current')).toBe(false)
     expect(screen.queryByRole('button', { name: 'Advanced page' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Hidden page' })).toBeNull()
@@ -161,8 +161,7 @@ it('does not offer a broken settings shortcut for a plugin without a settings pa
 })
 
 const railLabels = () =>
-  within(screen.getByRole('navigation'))
-    .getAllByRole('button')
+  [...screen.getByRole('navigation').querySelectorAll('[data-slot="rail-core"] button, [data-slot="rail-plugins"] button, .portal-rail-foot button')]
     .map(button => button.getAttribute('aria-label'))
 
 it('applies nav preferences to the rail’s core destinations as classic does to its nav rows', () => {
@@ -191,10 +190,9 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       en.profiles.title,
       'Board',
       en.simplifiedAgents.library,
-      // Connections and Capabilities both host setup surfaces; Capabilities (the Plugins off switch)
-      // is never hidden.
+      // Connections and Hermes Market both host setup surfaces; Hermes Market is never hidden.
       'Connections',
-      en.sidebar.nav.capabilities,
+      'Hermes Market',
       en.commandCenter.settings
     ])
     act(dispose)
@@ -202,7 +200,7 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       en.simplifiedAgents.chats,
       en.profiles.title,
       'Connections',
-      en.sidebar.nav.capabilities,
+      'Hermes Market',
       en.simplifiedAgents.library,
       en.cron.title,
       en.commandCenter.settings
@@ -237,6 +235,47 @@ it('marks a plugin destination open on its nested routes, not on a sibling prefi
       cleanup()
     }
   } finally {
+    dispose()
+  }
+})
+
+it('separates plugin destinations behind a horizontal divider and scrollable plugin group', () => {
+  const mountNav = () =>
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <RootTooltipProvider>
+          <SimplifiedGlobalNav onNavigate={vi.fn()} />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    )
+
+  // Without plugins: no plugin divider and no plugin scroll container.
+  const initial = mountNav()
+  expect(initial.container.querySelector("[data-slot='rail-divider']")).toBeNull()
+  expect(initial.container.querySelector("[data-slot='rail-plugins']")).toBeNull()
+  cleanup()
+
+  const dispose = registry.registerMany([
+    { area: SIDEBAR_NAV_AREA, id: 'p:board', source: 'plugin:p', data: { codicon: 'project', label: 'Board', path: '/board' } },
+    { area: SIDEBAR_NAV_AREA, id: 'p:notes', source: 'plugin:p', data: { codicon: 'note', label: 'Notes', path: '/notes' } }
+  ])
+
+  try {
+    const { container } = mountNav()
+    const divider = container.querySelector<HTMLElement>("[data-slot='rail-divider']")!
+    const core = container.querySelector<HTMLElement>("[data-slot='rail-core']")
+    const plugins = container.querySelector<HTMLElement>("[data-slot='rail-plugins']")
+
+    expect(core).toBeTruthy()
+    expect(plugins).toBeTruthy()
+    expect(plugins?.className).toContain('portal-rail-plugins')
+    expect(plugins?.className).toContain('scroll-fade-y')
+    expect(within(core!).queryByRole('button', { name: 'Board' })).toBeNull()
+    expect(within(plugins!).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['Board', 'Notes'])
+    expect(core!.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(divider.compareDocumentPosition(plugins!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  } finally {
+    cleanup()
     dispose()
   }
 })

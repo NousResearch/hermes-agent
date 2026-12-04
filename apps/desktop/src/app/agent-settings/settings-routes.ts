@@ -1,4 +1,4 @@
-import { CAPABILITIES_ROUTE } from '../routes'
+import { CAPABILITIES_ROUTE, SETTINGS_ROUTE } from '../routes'
 import { CONFIG_SUBPAGES } from '../settings/config-subpages'
 
 export const AGENT_SETTINGS_GROUPS = [
@@ -139,4 +139,17 @@ export function agentSettingsSearch(search: string, section: AgentSettingsSectio
   params.set('tab', AGENT_SETTINGS_PAGES[section].configLink ? `config:${section}` : `agent:${section}`)
 
   return `?${params}`
+}
+
+/** One section of an agent's Settings tab, for links that start outside the agent page (the global
+ *  Settings menu). The agent page's own sub-nav uses `agentSettingsSearch` against the live URL. */
+export function agentSettingsHref(agent: AgentLinkOwner, section: AgentSettingsSection) {
+  const params = new URLSearchParams(agentSettingsSearch('', section).slice(1))
+  params.set('agentProfile', agent.profile)
+
+  if (agent.connectionId) {
+    params.set('connection', agent.connectionId)
+  }
+
+  return `${SETTINGS_ROUTE}?${params}`
 }

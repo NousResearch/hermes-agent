@@ -20,7 +20,8 @@ const nested = vi.hoisted(() => ({
   agentSettings: vi.fn(async () => undefined),
   agentOverview: vi.fn(async () => undefined),
   capabilities: vi.fn(async () => undefined),
-  artifacts: vi.fn(async () => undefined)
+  artifacts: vi.fn(async () => undefined),
+  routineDeletes: vi.fn(async () => undefined)
 }))
 
 const page = (name: string) => () => <h1>{name}</h1>
@@ -31,6 +32,7 @@ vi.mock('./capabilities', () => ({
 }))
 vi.mock('./artifacts', () => ({ ArtifactsView: page('Library') }))
 vi.mock('./cron', () => ({ CronView: page('Schedules') }))
+vi.mock('./messaging', () => ({ MessagingView: page('Messaging') }))
 vi.mock('./profiles', () => ({ ProfilesView: page('Agents'), preloadAgentDirectory: nested.directory }))
 vi.mock('./agent-settings/entry', () => ({
   SettingsView: page('Settings'),
@@ -39,6 +41,7 @@ vi.mock('./agent-settings/entry', () => ({
 
 vi.mock('./agent-settings/overview-queries', () => ({ prefetchLandingAgentOverview: nested.agentOverview }))
 vi.mock('./capabilities/prefetch', () => ({ prefetchCapabilitiesInventory: nested.capabilities }))
+vi.mock('./routines/routine-held-delete', () => ({ commitAbandonedRoutineDeletes: nested.routineDeletes }))
 vi.mock('@/store/item-index', () => ({ refreshItemIndex: nested.artifacts }))
 
 const idle = new Map<number, () => void>()
@@ -58,11 +61,29 @@ afterEach(() => {
 })
 
 async function drainIdle() {
-  for (let entry = idle.entries().next(); !entry.done; entry = idle.entries().next()) {
-    const [id, task] = entry.value
-    idle.delete(id)
-    await act(async () => task())
+  for (let pass = 0; pass < 40; pass += 1) {
+    if (idle.size === 0) {
+      await act(async () => {
+        await vi.dynamicImportSettled()
+      })
+
+      if (idle.size === 0) {
+        return
+      }
+    }
+
+    const batch = [...idle.entries()]
+    idle.clear()
+
+    for (const [, task] of batch) {
+      await act(async () => {
+        task()
+        await vi.dynamicImportSettled()
+      })
+    }
   }
+
+  throw new Error('drainIdle did not settle within 40 passes')
 }
 
 describe('rail page preloading', () => {

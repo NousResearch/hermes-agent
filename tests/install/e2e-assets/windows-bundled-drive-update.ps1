@@ -120,6 +120,7 @@ while ((Get-Date) -lt $deadline -and -not $clicked) {
     $win = Find-AppWindow -Pids $pids
     if ($win) {
         $hit = Find-InvokableButton -Root $win -Patterns @(
+            '^Restart to update',     # en: pre-staged packaged update ready for instant restart
             '^Update now',            # en: the packaged overlay's primary action
             'Update Hermes',          # en settings: About surface
             '^Update$'
@@ -130,7 +131,7 @@ while ((Get-Date) -lt $deadline -and -not $clicked) {
             if (Invoke-Button $hit.Element) { $clicked = $hit } else { Write-Host "  [uia] invoke pattern unavailable; retrying" }
         } else {
             # Use the visible settings flow; never call the updater bridge.
-            $navigation = Find-InvokableButton -Root $win -Patterns @('^Check now$', '^Open settings$', '^About$', 'choose a provider later')
+            $navigation = Find-InvokableButton -Root $win -Patterns (Get-UpdateNavigationPatterns)
             if ($navigation) {
                 if ($navigation.Name -cne $lastNavigation) { Write-Host "  [uia] navigating: '$($navigation.Name)'" }
                 $lastNavigation = $navigation.Name

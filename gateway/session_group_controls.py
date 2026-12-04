@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 from pathlib import Path
+from typing import Any
 import uuid
 import weakref
 
@@ -184,7 +185,8 @@ def _group(authority, actor, method, params, *, host_scope=False):
                 'seatable_profiles': sorted(name for name in homes if name not in refused)}
 
     def listing():
-        limit, offset = params.get('limit', rooms.MAX_ROOM_LIST_LIMIT), params.get('offset', 0)
+        limit_val, offset_val = params.get('limit', rooms.MAX_ROOM_LIST_LIMIT), params.get('offset', 0)
+        limit, offset = int(limit_val), int(offset_val)
         if getattr(authority, 'hosted_room_service', None) is None:
             result = rooms.list_rooms(store, placement='profile', **params)
             return {'rooms': result, 'next_offset': offset + limit if len(result) == limit else None}
@@ -206,7 +208,8 @@ def _group(authority, actor, method, params, *, host_scope=False):
         # that underlying continuation cursor, as returned in ``next_offset``.
         found, cursor, next_offset = [], offset, None
         while next_offset is None:
-            batch = rooms.list_rooms(store, placement='profile', **{**params, 'offset': cursor})
+            list_kwargs: dict[str, Any] = {**params, 'offset': cursor}
+            batch = rooms.list_rooms(store, placement='profile', **list_kwargs)
             for room in batch:
                 if visible(room):
                     if len(found) == limit:

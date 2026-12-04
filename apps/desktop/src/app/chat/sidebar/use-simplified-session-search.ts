@@ -8,6 +8,7 @@ import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
 
 import { searchResultToSession } from './search-result-to-session'
+import { sessionRowKey } from './simplified-session-identity'
 import { useSimplifiedOwner } from './use-simplified-agents'
 
 /** Only v2 searches the union of agents; classic keeps its existing search contract. */
@@ -15,7 +16,13 @@ export function useSimplifiedSessionSearch(query: string) {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
   const owner = useSimplifiedOwner()
-  const [state, setState] = useState({ rows: [] as SessionInfo[], pending: false, failed: false })
+  const [state, setState] = useState({
+    rows: [] as SessionInfo[],
+    // Activity each hit explicitly reported, by row key; excludes the mapper's start-time/clock fallback.
+    reportedActivity: new Map<string, number>(),
+    pending: false,
+    failed: false
+  })
   const scopes = new Map<string, { connectionId?: string; profile: string }>()
   const connectionId = owner ?? undefined
 
@@ -32,7 +39,7 @@ export function useSimplifiedSessionSearch(query: string) {
   const scopeKey = JSON.stringify([...scopes.values()])
   useEffect(() => {
     let cancelled = false
-    setState({ rows: [], pending: Boolean(query), failed: false })
+    setState({ rows: [], reportedActivity: new Map(), pending: Boolean(query), failed: false })
 
     if (!query) {
       return
@@ -52,16 +59,25 @@ export function useSimplifiedSessionSearch(query: string) {
           return response.results
             .filter(hit => hit.title !== CANONICAL_CHAT_TITLE)
             .map(hit => ({
-              ...searchResultToSession(hit),
-              profile: scope.profile,
-              connection_id: scope.connectionId
+              row: { ...searchResultToSession(hit), profile: scope.profile, connection_id: scope.connectionId },
+              reported: hit.last_active
             }))
         })
       )
 
       if (!cancelled) {
+        const hits = results.flatMap(result => (result.status === 'fulfilled' ? result.value : []))
+        const reportedActivity = new Map<string, number>()
+
+        for (const { row, reported } of hits) {
+          if (typeof reported === 'number' && Number.isFinite(reported)) {
+            reportedActivity.set(sessionRowKey(row), reported)
+          }
+        }
+
         setState({
-          rows: results.flatMap(result => (result.status === 'fulfilled' ? result.value : [])),
+          rows: hits.map(hit => hit.row),
+          reportedActivity,
           pending: false,
           failed: results.some(result => result.status === 'rejected')
         })

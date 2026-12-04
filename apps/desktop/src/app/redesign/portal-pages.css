@@ -135,10 +135,9 @@
    The H1 is the route frame's PageHeader; a settings page renders its own description line under it,
    so the header gives up its rhythm to the description's 6px and the line carries the rhythm on. */
 
-/* Every page title is the display face at its ExtraLight weight and display tracking (LB-08): 40px
-   Oswald 200, -3px. */
+/* Every page title uses Oswald Regular (400) with -1px tracking for legibility (HADESK-332). */
 :root[data-shell='portal'] [data-page-surface] :is(.portal-page-header-title, .portal-page-header-name) > h1 {
-  font-weight: var(--portal-weight-extralight);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-title);
 }
 
@@ -153,16 +152,18 @@
   margin-bottom: var(--portal-page-rhythm);
   color: var(--ui-text-tertiary);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-meta-size);
-  line-height: 1.4;
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: var(--portal-settings-section-line);
 }
 
-/* The header's own description is the same 12px secondary line (LB-08); the header owns its margins. */
+/* Page header description: 14 / 20px Medium (500) on every page header (HADESK-332). */
 :root[data-shell='portal'] [data-page-surface] .portal-page-header-description {
   color: var(--ui-text-tertiary);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-meta-size);
-  line-height: 1.4;
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: var(--portal-settings-section-line);
 }
 
 /* ── Page sidebar panel (856:2740 Settings, 895:8991 Agents) ──
@@ -259,6 +260,16 @@
   }
 }
 
+:where(:root[data-shell='portal'][data-viewport-short]) .page-sidebar-panel {
+  --portal-panel-title-top: var(--portal-space-compact);
+  --portal-panel-first-row: calc(
+    var(--portal-panel-title-top) + var(--portal-panel-title-line) + var(--portal-space-tight) +
+      var(--portal-space-compact) * 2
+  );
+
+  padding-block-end: var(--portal-space-compact);
+}
+
 /* The start row (New agent, New routine): New chat's slab (16292:15511), 40px, radius 3, no rim,
    12px sides, 10px gap, a 16px glyph, Medium label. A secondary button reads its fill and rim from
    the control tokens (portal-controls.css), so the row restyles it through them. */
@@ -305,7 +316,7 @@
   color: var(--ui-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
-  font-weight: var(--portal-weight-regular);
+  font-weight: var(--portal-weight-display);
   text-transform: uppercase;
 }
 

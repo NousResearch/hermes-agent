@@ -476,14 +476,19 @@ def test_staged_cache_skips_build_inputs_before_copying(tmp_path, monkeypatch, p
     assert all((cache / relative).read_bytes() == data for relative, data in {**waste, **kept}.items())
 
 
-def test_macos_bundles_leave_chromium_to_the_first_use_install():
-    """The browser tool installs PM's pinned Chromium on first use. Shipping it pushed the macOS update
-    ZIP past 1 GiB, which Squirrel.Mac before Electron 44.7 crashes on while downloading."""
-    mac = native._bundle_package_names("darwin-arm64")
-    assert "chromium" not in mac
-    assert {"python", "uv"} <= set(mac)
-    for target in ("win32-x64", "win32-arm64", "linux-x64"):
-        assert "chromium" in native._bundle_package_names(target)
+@pytest.mark.parametrize("target", [
+    "darwin-arm64",
+    "darwin-x64",
+    "win32-x64",
+    "win32-arm64",
+    "linux-x64",
+    "linux-arm64",
+])
+def test_desktop_bundles_leave_chromium_to_the_first_use_install(target):
+    """Every desktop bundle leaves Chromium to browser.launcher's first-use install into the writable store."""
+    bundled = native._bundle_package_names(target)
+    assert "chromium" not in bundled
+    assert {"python", "uv"} <= set(bundled)
 
 
 @pytest.mark.platforms("posix")
@@ -1016,6 +1021,7 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
         f"{mingw}/share/doc/xz/COPYING",
         f"{mingw}/share/doc/xz/COPYING.GPLv2",
         "usr/share/vim/vim92/LICENSE",
+        f"{mingw}/lib/tcl8.6/license.terms",
         f"{mingw}/share/zoneinfo/UTC",
         # Non-license siblings of the trimmed trees bound the allowlist.
         "usr/share/perl5/core_perl/strict.pm",
@@ -1026,6 +1032,10 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
         "usr/share/vim/vim92/syntax/python.vim",
         f"{mingw}/share/doc/git-doc/git-commit.adoc",
         f"{mingw}/share/doc/git-doc/RelNotes/2.56.0.adoc",
+        f"{mingw}/lib/tcl8.6/init.tcl",
+        f"{mingw}/lib/tk8.6/tk.tcl",
+        f"{mingw}/share/git-gui/lib/about.tcl",
+        f"{mingw}/share/gitk/lib/msgs/de.msg",
     ]
     for rel in keep_files + drop_files:
         p = git_dir / rel
@@ -1081,3 +1091,165 @@ def test_trim_portable_git_leaves_a_symlinked_trim_root_and_its_target_alone(tmp
     assert native.trim_portable_git(git_dir) == 0
     assert (outside / "vim92" / "defaults.vim").is_file()
     assert (git_dir / "usr/share/vim").is_symlink()
+
+
+def test_pack_uv_cache_archive_aligns_buckets_on_64k_boundaries_for_msix_deltas(tmp_path):
+    """Each archive-v0/<bucket> and the non-archive tail start on a 64 KiB MSIX block boundary
+    with LFH-only padding so changing an early wheel never cascades block-hash changes across
+    unchanged subsequent buckets."""
+    import hashlib
+    import zipfile
+
+    block = 65_536
+
+    def _populate_cache(root: Path, bucket_a_payload: bytes, extra_early_bucket: bool = False) -> None:
+        if extra_early_bucket:
+            b0 = root / "archive-v0" / "0000early"
+            b0.mkdir(parents=True)
+            (b0 / "a.bin").write_bytes(b"E" * 50_000)
+            (b0 / "b.txt").write_text("early\n", encoding="utf-8")
+        ba = root / "archive-v0" / "bucket-a"
+        ba.mkdir(parents=True)
+        (ba / "mod.bin").write_bytes(bucket_a_payload)
+        (ba / "meta.txt").write_text("a\n", encoding="utf-8")
+        for idx in range(1, 6):
+            bk = root / "archive-v0" / f"bucket-{idx}"
+            bk.mkdir(parents=True)
+            # Distinct deterministic bytes spanning >1 MSIX 64 KiB block per bucket.
+            payload = bytes(((idx * 31 + i) & 0xFF) for i in range(90_000))
+            (bk / "wheel.bin").write_bytes(payload)
+            (bk / "RECORD").write_text(f"bucket-{idx}\n", encoding="utf-8")
+        tail = root / "wheels-v6" / "pypi" / "pkg"
+        tail.mkdir(parents=True)
+        (tail / "index.msgpack").write_bytes(b"T" * 1024)
+
+    def _block_hashes(archive: Path) -> set[str]:
+        raw = archive.read_bytes()
+        return {hashlib.sha256(raw[i:i + block]).hexdigest() for i in range(0, len(raw), block)}
+
+    src1 = tmp_path / "cache1"
+    src2 = tmp_path / "cache2"
+    _populate_cache(src1, b"A" * 70_000, extra_early_bucket=False)
+    _populate_cache(src2, b"A" * 70_017, extra_early_bucket=True)  # size shift + inserted early bucket
+
+    hpkg1 = tmp_path / "v1.hpkg"
+    hpkg2 = tmp_path / "v2.hpkg"
+    native.pack_uv_cache_archive(src1, hpkg1)
+    native.pack_uv_cache_archive(src2, hpkg2)
+
+    for hpkg in (hpkg1, hpkg2):
+        with zipfile.ZipFile(hpkg) as zf:
+            assert zf.testzip() is None
+            seen_sections: set[tuple[int, str]] = set()
+            for info in zf.infolist():
+                # Central Directory stays free of LFH-only alignment padding.
+                assert info.extra == b""
+                sec = (0, info.filename.split("/", 2)[1]) if info.filename.startswith("archive-v0/") else (1, "")
+                if sec not in seen_sections:
+                    seen_sections.add(sec)
+                    assert info.header_offset % block == 0, f"{info.filename} started at unaligned {info.header_offset}"
+
+    # Every unchanged bucket-1..5 must keep 100% of its 64 KiB block hashes across the update.
+    raw1, raw2 = hpkg1.read_bytes(), hpkg2.read_bytes()
+    h1 = _block_hashes(hpkg1)
+    with zipfile.ZipFile(hpkg2) as zf:
+        infos = zf.infolist()
+        for idx in range(1, 6):
+            prefix = f"archive-v0/bucket-{idx}/"
+            sec_infos = [i for i in infos if i.filename.startswith(prefix)]
+            start = sec_infos[0].header_offset
+            next_idx = infos.index(sec_infos[-1]) + 1
+            end = infos[next_idx].header_offset
+            assert start % block == 0 and end % block == 0
+            for off in range(start, end, block):
+                assert hashlib.sha256(raw2[off:off + block]).hexdigest() in h1
+    assert raw1 != raw2
+
+
+def _next_bucket_offset_after_sized_member(tmp_path: Path, monkeypatch, *, band: str, end_mod: int) -> int:
+    """Pack bucket a (1.bin of 10 bytes, then 2.bin) and bucket b; return b's first header offset.
+
+    2.bin is sized so bucket a ends *end_mod* bytes past a 64 KiB block before padding. ZIP64_LIMIT
+    shrinks to 200,000 bytes the way CPython's own ZIP64 tests shrink it: a ``past_limit`` 2.bin is
+    over it, a ``near_limit`` one is within the 5% below it, where zipfile writes a ZIP64 record too,
+    and a ``small`` one gets no record.
+    """
+    import zipfile
+
+    limit = 200_000
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", limit)
+    floor = {"past_limit": limit + 1, "near_limit": int(limit / 1.05) + 1, "small": 1_000}[band]
+    record = 0 if band == "small" else 20
+    # Unpadded, bucket a is two 30-byte headers, two 18-byte names, 1.bin, 2.bin's ZIP64 record and 2.bin.
+    fixed = 2 * 30 + 2 * len("archive-v0/a/1.bin") + 10 + record
+    size = floor + (end_mod - fixed - floor) % 65_536
+    assert (size * 1.05 > limit) == bool(record) and (band == "past_limit" or size <= limit)
+
+    cache = tmp_path / "cache"
+    (cache / "archive-v0" / "a").mkdir(parents=True)
+    (cache / "archive-v0" / "a" / "1.bin").write_bytes(b"x" * 10)
+    (cache / "archive-v0" / "a" / "2.bin").write_bytes(b"y" * size)
+    (cache / "archive-v0" / "b").mkdir()
+    (cache / "archive-v0" / "b" / "1.bin").write_bytes(b"z" * 10)
+    hpkg = tmp_path / "uv-cache.hpkg"
+    native.pack_uv_cache_archive(cache, hpkg)
+    with zipfile.ZipFile(hpkg) as zf:
+        assert zf.testzip() is None
+        assert zf.read("archive-v0/a/2.bin") == b"y" * size
+        return zf.getinfo("archive-v0/b/1.bin").header_offset
+
+
+@pytest.mark.parametrize("end_mod", [1_000, 25], ids=["record-uncounted", "pad-and-record-overflow-the-extra-field"])
+def test_pack_uv_cache_archive_counts_the_zip64_record_zipfile_adds_below_the_limit(tmp_path, monkeypatch, end_mod):
+    """Sized without that record, the padding left the next bucket 20 bytes off its block, or with
+    the record overflowed the header's 65,535-byte extra field and the pack failed."""
+    offset = _next_bucket_offset_after_sized_member(tmp_path, monkeypatch, band="near_limit", end_mod=end_mod)
+
+    assert offset % 65_536 == 0
+
+
+@pytest.mark.parametrize("band, end_mod", [
+    ("past_limit", 5),
+    ("past_limit", 65_534),
+    ("near_limit", 65_534),
+    ("small", 65_534),
+], ids=["zip64-remainder-past-its-room", "zip64-after-a-1-to-3-byte-remainder",
+        "near-limit-after-a-1-to-3-byte-remainder", "no-zip64-after-a-1-to-3-byte-remainder"])
+def test_pack_uv_cache_archive_splits_padding_the_last_header_cannot_hold(tmp_path, monkeypatch, band, end_mod):
+    """A ZIP64 header has 65,515 bytes of extra field left, and padding is 0 or 4+ bytes. A remainder
+    over 65,515 bytes, or of 1-3 bytes (taken as one more block), is split with the member before."""
+    offset = _next_bucket_offset_after_sized_member(tmp_path, monkeypatch, band=band, end_mod=end_mod)
+
+    assert offset % 65_536 == 0
+
+
+def test_staged_uv_cache_prune_drops_an_editable_bucket_only_its_pointer_names(tmp_path):
+    """The bundle stages the uv cache, then prunes it. An editable wheel without a PEP 660
+    ``__editable__*.pth`` is found only through its ``sdists-v*/editable`` pointer (on Windows an
+    ``archive-v0/<id>`` text file), so staging keeps the pointer for the prune to read."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "editable-app"\nversion = "0.1.0"\n'
+        '\n[[package]]\nname = "pkg"\nversion = "1.0"\n',
+        encoding="utf-8",
+    )
+    src = tmp_path / "src-cache"
+    editable = src / "archive-v0" / "EDITBUCKET123456"
+    (editable / "editable_app-0.1.0.dist-info").mkdir(parents=True)
+    (editable / "editable_app.pth").write_text("C:/runner/tmp/project\n", encoding="utf-8")
+    revision = src / "sdists-v10" / "editable" / "41249dcef36e59ed" / "rev1"
+    revision.mkdir(parents=True)
+    (revision.parent / "revision.rev").write_bytes(b"rev")
+    (revision / "editable_app-0.1.0-py3-none-any").write_text("archive-v0/EDITBUCKET123456", encoding="utf-8")
+    built = Path("sdists-v10", "pypi", "pkg", "1.0", "abc", "pkg-1.0.whl")
+    (src / built).parent.mkdir(parents=True)
+    (src / built).write_bytes(b"w")
+
+    shipped = tmp_path / "shipped-cache"
+    native.stage_uv_cache(src, shipped)
+    native.prune_uv_cache_to_lock(shipped, repo)
+
+    assert not (shipped / "archive-v0" / "EDITBUCKET123456").exists()
+    assert not (shipped / "sdists-v10" / "editable").exists()
+    assert (shipped / built).is_file()

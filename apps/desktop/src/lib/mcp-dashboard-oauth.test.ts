@@ -241,4 +241,23 @@ describe('Desktop MCP client callback lifecycle', () => {
       )
     }
   )
+
+  it('HADESK-136: reports browser-accurate copy in Webapp mode and keeps Desktop copy natively when mcpOauth is absent', async () => {
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: {} })
+    setApiRequestConnection('remote-gateway')
+
+    await expect(completeMcpDesktopOAuth({ serverName: 'reports', sleep: async () => {} })).rejects.toThrow(
+      'Update Hermes Desktop to support MCP OAuth callbacks.'
+    )
+
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      await expect(completeMcpDesktopOAuth({ serverName: 'reports', sleep: async () => {} })).rejects.toThrow(
+        'MCP sign-in from a browser on another device is not supported yet.'
+      )
+    } finally {
+      delete document.documentElement.dataset.hermesDesktopHost
+    }
+  })
 })

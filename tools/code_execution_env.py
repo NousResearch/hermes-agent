@@ -12,6 +12,8 @@ import subprocess
 import sys
 from typing import Dict
 
+from agent.turn_lineage import mark_turn_child_env
+
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
 
@@ -127,6 +129,8 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     # A local session's client toolchain replaces the daemon's PATH / venv, then the whole scrub (secret
     # names, delegated-child restrictions) runs over the merged environment.
     child_env = _scrub_child_env(toolchain_environ(), toolchain=frozenset(tool_env()))
+    # Its subprocesses are this turn's, like a terminal command's (agent.turn_lineage).
+    mark_turn_child_env(child_env)
     child_env["HERMES_RPC_SOCKET"] = rpc_endpoint
     child_env["HERMES_RPC_TOKEN"] = rpc_token
     child_env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -219,7 +223,7 @@ def _probe_python(python_path: str, code: str, *, text: bool = False):
         from agent.delegation_context import delegated_child_subprocess_env
         return subprocess.run(
             [python_path, "-c", code], timeout=5, capture_output=True, text=text,
-            creationflags=subprocess.CREATE_NO_WINDOW if _IS_WINDOWS else 0,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             stdin=subprocess.DEVNULL, env=delegated_child_subprocess_env(),
             check=False,
         )

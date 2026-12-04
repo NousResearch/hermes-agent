@@ -19,6 +19,7 @@ import uuid
 from contextlib import suppress
 
 from agent.notice_clear import deliver_notice_clear
+from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
 
@@ -707,6 +708,8 @@ class GatewayAgent:
             params["display_kind"] = staged["display_kind"]
         if getattr(self, "_finite", False):
             params["finite"] = True
+            if launched_by_hermes_turn():  # a Hermes turn ran this `chat -q`: not a person's own request
+                params["hermes_launched"] = True
         if self.clarify_callback is not None:
             # Main's batch panel answers the clarify tool's whole question set (one ``clarify`` request).
             params["clarify_batch"] = True
@@ -1346,6 +1349,9 @@ class GatewayAgent:
         if not suffix and out.get("final_response") and not out.get("failed"):
             out["messages"].append({"role": "assistant", "content": out["final_response"]})
         out["session_id"] = self.session_id
+        if (complete or {}).get("failure_reason") == "disk_full" and (complete or {}).get("warning"):
+            # The reply ended unsaved (a full disk): the turn's own copy, printed after its panel.
+            out["storage_warning"] = complete["warning"]
         if not self._owns(turn):  # taken over during that read: the newer turn's state stays untouched
             return out
         self._session_messages = out["messages"]
@@ -1369,7 +1375,9 @@ class GatewayAgent:
         reused = out.get("response_previewed") or out.get("response_reused") or complete.get("response_reused")
         out["response_previewed"] = bool(reused) and reply.strip() in turn.seen | {turn.shown.strip(), turn.spoken.strip()}
         for consumer, got in ((self.stream_delta_callback, turn.shown), (stream_callback, turn.spoken)):
-            owed = owed_reply(got, reply) if consumer is not None and not out["response_previewed"] else ""
+            if consumer is None or out["response_previewed"]:
+                continue
+            owed = owed_reply(got, reply)
             if owed:  # each consumer completes what it got itself, never twice
                 consumer(owed)
 

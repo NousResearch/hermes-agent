@@ -161,8 +161,9 @@ def _user_image_display_text(content: Any) -> str | None:
         if not caption or caption == "What do you see in this image?":
             return None
         hints, placeholders = _strip_trailing_screenshot_placeholders(hints)
-        matches = [_IMAGE_HINT_RE.fullmatch(line) for line in ("[Image attached at: " + hints).split("\n")]
-        if not all(matches):
+        raw_matches = [_IMAGE_HINT_RE.fullmatch(line) for line in ("[Image attached at: " + hints).split("\n")]
+        matches = [m for m in raw_matches if m is not None]
+        if len(matches) != len(raw_matches):
             return None
         paths = [match[1] for match in matches]
         if placeholders not in (0, len(paths)):
@@ -172,8 +173,9 @@ def _user_image_display_text(content: Any) -> str | None:
         body, placeholders = _strip_trailing_screenshot_placeholders(text)
         lines = body.splitlines()
         ref_lines = [line for line in lines if line.startswith("@image:")]
-        matches = [_IMAGE_REF_RE.fullmatch(line) for line in ref_lines]
-        if not matches or not all(matches) or lines[-len(matches):] != ref_lines:
+        raw_matches = [_IMAGE_REF_RE.fullmatch(line) for line in ref_lines]
+        matches = [m for m in raw_matches if m is not None]
+        if not matches or len(matches) != len(raw_matches) or lines[-len(matches):] != ref_lines:
             return None
         paths = [match[1][1:-1] if match[1][0] in ('`', '"', "'") else match[1] for match in matches]
         if any(format_reference_value(p) != match[1] for p, match in zip(paths, matches)):

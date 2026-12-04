@@ -145,6 +145,8 @@ def _checked_entry(authority, receipt, source, route):
     # Older local receipts omitted the served profile from the origin. The receipt's
     # route already matched this authority; fill only that absent field,
     # never accept an explicitly different profile or change the durable route.
+    if entry.origin is None:
+        raise ValueError('entry mismatch')
     if 'profile' not in receipt['entry']['origin']:
         entry.origin.profile = source.profile
     if (entry.session_key != route

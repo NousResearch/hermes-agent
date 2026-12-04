@@ -80,6 +80,7 @@ import {
   IconMaximize,
   IconMessage,
   IconMessage2,
+  IconMessage2Plus,
   IconMessageCircle,
   IconMessageCode,
   IconMessageQuestion,
@@ -219,6 +220,7 @@ export const Message = shellIcon(IconMessage, 'Message')
 export const MessageCircle = shellIcon(IconMessageCircle, 'MessageCircle')
 export const MessageCode = shellIcon(IconMessageCode, 'MessageCode')
 export const MessageQuestion = shellIcon(IconMessageQuestion, 'MessageQuestion')
+export const MessageSquarePlus = shellIcon(IconMessage2Plus, 'MessageSquarePlus')
 export const MessageSquareText = shellIcon(IconMessage2, 'MessageSquareText')
 export const Mic = shellIcon(IconMicrophone, 'Mic')
 export const MicOff = shellIcon(IconMicrophoneOff, 'MicOff')

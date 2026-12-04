@@ -303,6 +303,42 @@ describe('Undo of a project move', () => {
     expect(writesSent).toBe(2)
     expect(shownProject('s-1')).toBe(localProject.id)
   })
+
+  it('restores a move whose older overlapping write is still in flight', async () => {
+    const { backendProject, localProject } = seedProjects()
+    $sessions.set([{ id: 's-1', profile: 'default', project_id: 'p_old', started_at: 1 } as SessionInfo])
+
+    let landOlder: (value: unknown) => void = () => {}
+    setSessionProjectMembershipRemote.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          landOlder = resolve
+        })
+    )
+    const older = moveSessionToPortalProjectSynced(owner, 's-1', localProject)
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: 'p_backend', revision: 3 })
+    await moveSessionToPortalProjectSynced(owner, 's-1', backendProject)
+    getSessionMutationSnapshot.mockResolvedValue({
+      exists: true,
+      project_id: 'p_backend',
+      runtime_generation: 1,
+      runtime_revision: 3,
+      session_id: 's-1'
+    })
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: 'p_old', revision: 4 })
+
+    const restored = await restorePortalSessionMembershipSynced(owner, 's-1', {
+      backendSupported: true,
+      fallbackProject: null,
+      movedTo: { storedProjectId: 'p_backend' },
+      storedProjectId: 'p_old'
+    })
+    landOlder({ ok: true, project_id: null, revision: 2 })
+    await older
+
+    expect(restored).toBe(true)
+    expect($sessions.get()[0].project_id).toBe('p_old')
+  })
 })
 
 describe('overlapping membership writes for one chat', () => {

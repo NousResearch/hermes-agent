@@ -604,13 +604,15 @@ export function useComposerSubmit({
     const text = readDraftText()
     const payloadPresent = text.trim().length > 0 || attachments.length > 0
 
-    if (refusedDuringSetup(text) || staysInComposer(text, payloadPresent)) {
+    // An attached `/queue` goes before the hold: it queues while the reply is paused, like the
+    // plain words it carries (the guard above lets a disabled composer through only then).
+    if (refusedDuringSetup(text) || staysInComposer(text, payloadPresent) || queuedTypedPrompt(text, editorHadFocus)) {
       return
     }
 
     const hold = holdsForContinuation(text, payloadPresent)
 
-    if ((disabled && !hold) || queuedTypedPrompt(text, editorHadFocus)) {
+    if (disabled && !hold) {
       return
     }
 

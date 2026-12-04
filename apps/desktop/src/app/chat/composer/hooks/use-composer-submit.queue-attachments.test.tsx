@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
 import type { ComposerAttachment } from '@/store/composer'
-import { $queuedPromptsBySession } from '@/store/composer-queue'
+import { $queuedPromptsBySession, getQueuedPrompts } from '@/store/composer-queue'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { endReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { $connection } from '@/store/session'
 
 import type { QueueEditState } from '../composer-utils'
@@ -22,7 +23,7 @@ import { useComposerSubmit } from './use-composer-submit'
 const SESSION_KEY = 'stored-session-queue-attachments'
 const image: ComposerAttachment = { id: 'shot', kind: 'image', label: 'shot.png', path: '/tmp/shot.png' }
 
-function renderComposer(text: string) {
+function renderComposer(text: string, { busy = true, disabled = false } = {}) {
   const draftRef = { current: text }
   const editor = window.document.createElement('div')
   editor.textContent = text
@@ -41,7 +42,7 @@ function renderComposer(text: string) {
   const shared = {
     activeQueueSessionKey: SESSION_KEY,
     attachments: [image],
-    busy: true,
+    busy,
     clearDraft,
     draftRef,
     focusInput: () => undefined,
@@ -61,7 +62,7 @@ function renderComposer(text: string) {
         ...shared,
         activeQueueSessionKeyRef: { current: SESSION_KEY },
         busyInputMode: 'interrupt',
-        disabled: false,
+        disabled,
         draftScopeRef: { current: SESSION_KEY },
         drainNextQueued: async () => false,
         editorRef: { current: editor },
@@ -106,6 +107,23 @@ describe('a typed /queue or /steer with an attachment while a turn runs', () => 
     )
     expect(onSteer).not.toHaveBeenCalled()
     expect($notifications.get()).toEqual([])
+  })
+
+  // The input is off while the reply waits for its continuation; the words queue behind it.
+  it('queues the words after /queue with the image behind a paused reply', async () => {
+    markReplyPaused(SESSION_KEY)
+    const { hook, onSubmit } = renderComposer('/queue hi', { busy: false, disabled: true })
+
+    try {
+      await act(async () => hook.result.current.submitDraft())
+
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(getQueuedPrompts(SESSION_KEY).map(({ attachments, text }) => ({ attachments, text }))).toEqual([
+        { attachments: [image], text: 'hi' }
+      ])
+    } finally {
+      endReplyPause(SESSION_KEY)
+    }
   })
 
   it('refuses /steer with an image, saying a steer cannot carry it', async () => {

@@ -442,6 +442,13 @@ describe('useGatewayBoot Webapp ticket-mint retries', () => {
   })
 
   it('does not retry UnservedProfileError or arbitrary programming TypeError during Webapp mint', async () => {
+    // The mint itself is mocked below, but boot still reads the saved-connections registry over
+    // fetch; unstubbed, that is a real request to the jsdom origin (localhost:3000).
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }))
+    )
+
     for (const error of [
       new UnservedProfileError('solo'),
       new TypeError("Cannot read properties of undefined (reading 'ticket')")

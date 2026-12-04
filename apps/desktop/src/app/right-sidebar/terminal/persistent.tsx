@@ -176,6 +176,11 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
       }
 
       if (frame !== 0) {
+        // A zoom that lands behind a queued frame keeps its settle pass below.
+        if (reason === 'zoom') {
+          pendingReason = reason
+        }
+
         return
       }
 

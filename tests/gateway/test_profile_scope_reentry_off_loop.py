@@ -187,10 +187,10 @@ async def test_fresh_prefetch_observes_external_env_edit_off_loop(profile_home):
 
     async with prefetched_profile_scopes([profile_home]):
         (profile_home / ".env").write_text("PROBE_TOKEN=externally-revoked\n", encoding="utf-8")
+        _WATCH.update(thread=threading.get_ident(), opens=[])  # the re-read itself, too, stays off the loop
         async with prefetched_profile_scopes([profile_home], fresh=True):
-            _WATCH.update(thread=threading.get_ident(), opens=[])
             value = _reenter(profile_home)
-            opens, _WATCH["thread"] = list(_WATCH["opens"]), None
+        opens, _WATCH["thread"] = list(_WATCH["opens"]), None
 
     assert value == "externally-revoked"
     assert opens == [], f"the event loop read profile files during fresh prefetch reentry: {opens}"

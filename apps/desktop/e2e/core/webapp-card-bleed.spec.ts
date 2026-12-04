@@ -233,6 +233,140 @@ async function measureSurface(
   )
 }
 
+/** Every page on the shared page column has one text edge, whether its stage scrolls itself
+ *  (Routines, Library), hands its paddings to a scroller that reserves both scrollbar gutters
+ *  (Agents, the agent page) or reaches the column through --page-content-max-width (Market,
+ *  Connections). */
+function expectSharedTextEdge(results: SurfaceMeasurement[]) {
+  const sharedColumn = ['agents', 'agent-overview', 'connections-apps', 'connections-messaging', 'library', 'market']
+  const anchors = results.filter(m => m.page === 'routines')
+  let compared = 0
+
+  for (const anchor of anchors) {
+    const peers = results.filter(
+      r => sharedColumn.includes(r.page) && r.mode === anchor.mode && r.width === anchor.width
+    )
+
+    for (const m of peers) {
+      const at = `${m.page} ${m.mode}@${m.width} text edge ${JSON.stringify(m.textEdge)} vs routines ${JSON.stringify(anchor.textEdge)}`
+
+      expect(Math.abs((m.textEdge?.left ?? -999) - (anchor.textEdge?.left ?? 999)), at).toBeLessThanOrEqual(1)
+      expect(Math.abs((m.textEdge?.right ?? -999) - (anchor.textEdge?.right ?? 999)), at).toBeLessThanOrEqual(1)
+      compared += 1
+    }
+  }
+
+  expect(compared, 'every shared-column page was compared at every width').toBe(anchors.length * sharedColumn.length)
+}
+
+/** Every kind of full-width row in a bleeding card paints its hover across the whole card, and the
+ *  band it paints is part of the row's click target, as the full-width row was. */
+async function expectRowHoversBleed(page: Page) {
+  await page.setViewportSize({ height: 900, width: 1440 })
+
+  const hoverRows = [
+    ['#/cron', '.routines-row'],
+    ['#/settings?agentProfile=default', 'button.agent-overview-row'],
+    ['#/settings?agentProfile=default', '.agent-instructions-preview'],
+    ['#/settings?agentProfile=default&panel=settings&tab=agent:schedules', '.global-settings-link-row'],
+    ['#/settings?agentProfile=default&panel=settings&tab=config:model', '.global-settings-add-row']
+  ] as const
+
+  for (const [hash, selector] of hoverRows) {
+    await page.evaluate(h => {
+      window.location.hash = h
+    }, hash)
+
+    const row = page.locator(selector).first()
+
+    await row.waitFor({ state: 'visible', timeout: 15_000 })
+    await row.hover()
+
+    const bleed = await row.evaluate(el => {
+      const before = getComputedStyle(el, '::before')
+      const r = el.getBoundingClientRect()
+      const y = r.top + r.height / 2
+
+      const bandHits = [r.left - 12, r.right + 12].map(x => {
+        const hit = document.elementFromPoint(x, y)
+
+        return Boolean(hit && (hit === el || el.contains(hit)))
+      })
+
+      return { background: before.backgroundColor, bandHits, left: before.left, right: before.right }
+    })
+
+    expect(bleed.background, `${selector} hover paints its bleed`).not.toBe('rgba(0, 0, 0, 0)')
+    expect([bleed.left, bleed.right], `${selector} hover bleeds to both card edges`).toEqual(['-24px', '-24px'])
+    expect(bleed.bandHits, `${selector} side bands are part of its click target`).toEqual([true, true])
+  }
+}
+
+/** A card inside an open Advanced disclosure (Settings › Notifications) yields its fill to the
+ *  disclosure: one fill, not two. */
+async function expectOneFillInOpenDisclosure(page: Page) {
+  await page.evaluate(() => {
+    window.location.hash = '#/settings?tab=notifications'
+  })
+
+  const disclosure = page.locator('.global-settings-disclosure').first()
+
+  await disclosure.waitFor({ state: 'visible', timeout: 15_000 })
+
+  if (!(await disclosure.evaluate(el => (el as HTMLDetailsElement).open))) {
+    await disclosure.locator('summary').first().click()
+  }
+
+  await disclosure.locator('.global-settings-disclosure-body [data-slot="portal-card"]').first().waitFor()
+
+  const fills = await disclosure.evaluate(el => {
+    const nested = el.querySelector('.global-settings-disclosure-body [data-slot="portal-card"]')
+
+    return {
+      nested: nested ? getComputedStyle(nested).backgroundColor : 'missing',
+      outer: getComputedStyle(el).backgroundColor
+    }
+  })
+
+  expect(fills.outer, 'the open disclosure keeps its card fill').not.toBe('rgba(0, 0, 0, 0)')
+  expect(fills.nested, 'a card inside the open disclosure adds no second fill').toBe('rgba(0, 0, 0, 0)')
+}
+
+/** A table wider than its card in a medium window (the 36rem Library table at 660px) scrolls inside
+ *  the card instead of being cut off at the card's rounded edge. */
+async function expectWideTableScrolls(page: Page) {
+  await page.setViewportSize({ height: 900, width: 660 })
+  await page.evaluate(() => {
+    window.location.hash = '#/artifacts'
+  })
+  await page.locator('.library-table-card th').first().waitFor({ state: 'visible', timeout: 15_000 })
+
+  const libraryTable = await page.evaluate(() => {
+    const card = document.querySelector<HTMLElement>('.library-table-card')
+    const columns = [...(card?.querySelectorAll('th') ?? [])].filter(th => getComputedStyle(th).display !== 'none')
+    const lastColumn = columns.pop()
+
+    if (!card || !lastColumn) {
+      return { cardRight: Number.NaN, lastColumnRight: Number.NaN, overflowing: false }
+    }
+
+    const overflowing = card.scrollWidth > card.clientWidth
+    card.scrollLeft = card.scrollWidth
+
+    return {
+      cardRight: card.getBoundingClientRect().right,
+      lastColumnRight: lastColumn.getBoundingClientRect().right,
+      overflowing
+    }
+  })
+
+  expect(libraryTable.overflowing, 'library table is wider than its card at 660px').toBe(true)
+  expect(
+    libraryTable.lastColumnRight,
+    `library table scrolls its last column into the card (column right=${libraryTable.lastColumnRight}, card right=${libraryTable.cardRight})`
+  ).toBeLessThanOrEqual(libraryTable.cardRight + 1)
+}
+
 test('HADESK-379: shared bleeding borderless cards and one text edge across widths and modes', async () => {
   test.setTimeout(180_000)
   const shotDir = process.env.HADESK_379_SHOTS || ''
@@ -449,135 +583,10 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
       }
     }
 
-    // Every page on the shared page column has one text edge, whether its stage scrolls itself
-    // (Routines, Library), hands its paddings to a scroller that reserves both scrollbar gutters
-    // (Agents, the agent page) or reaches the column through --page-content-max-width (Market,
-    // Connections).
-    const sharedColumn = ['agents', 'agent-overview', 'connections-apps', 'connections-messaging', 'library', 'market']
-    const anchors = results.filter(m => m.page === 'routines')
-    let compared = 0
-
-    for (const anchor of anchors) {
-      const peers = results.filter(
-        r => sharedColumn.includes(r.page) && r.mode === anchor.mode && r.width === anchor.width
-      )
-
-      for (const m of peers) {
-        const at = `${m.page} ${m.mode}@${m.width} text edge ${JSON.stringify(m.textEdge)} vs routines ${JSON.stringify(anchor.textEdge)}`
-
-        expect(Math.abs((m.textEdge?.left ?? -999) - (anchor.textEdge?.left ?? 999)), at).toBeLessThanOrEqual(1)
-        expect(Math.abs((m.textEdge?.right ?? -999) - (anchor.textEdge?.right ?? 999)), at).toBeLessThanOrEqual(1)
-        compared += 1
-      }
-    }
-
-    expect(compared, 'every shared-column page was compared at every width').toBe(anchors.length * sharedColumn.length)
-
-    // Every kind of full-width row in a bleeding card paints its hover across the whole card.
-    await page.setViewportSize({ height: 900, width: 1440 })
-
-    const hoverRows = [
-      ['#/cron', '.routines-row'],
-      ['#/settings?agentProfile=default', 'button.agent-overview-row'],
-      ['#/settings?agentProfile=default', '.agent-instructions-preview'],
-      ['#/settings?agentProfile=default&panel=settings&tab=agent:schedules', '.global-settings-link-row'],
-      ['#/settings?agentProfile=default&panel=settings&tab=config:model', '.global-settings-add-row']
-    ] as const
-
-    for (const [hash, selector] of hoverRows) {
-      await page.evaluate(h => {
-        window.location.hash = h
-      }, hash)
-
-      const row = page.locator(selector).first()
-
-      await row.waitFor({ state: 'visible', timeout: 15_000 })
-      await row.hover()
-
-      const bleed = await row.evaluate(el => {
-        const before = getComputedStyle(el, '::before')
-
-        return { background: before.backgroundColor, left: before.left, right: before.right }
-      })
-
-      expect(bleed.background, `${selector} hover paints its bleed`).not.toBe('rgba(0, 0, 0, 0)')
-      expect([bleed.left, bleed.right], `${selector} hover bleeds to both card edges`).toEqual(['-24px', '-24px'])
-
-      // The band the hover paints is part of the row's click target, as the full-width row was.
-      const bandHits = await row.evaluate(el => {
-        const r = el.getBoundingClientRect()
-        const y = r.top + r.height / 2
-
-        return [r.left - 12, r.right + 12].map(x => {
-          const hit = document.elementFromPoint(x, y)
-
-          return Boolean(hit && (hit === el || el.contains(hit)))
-        })
-      })
-
-      expect(bandHits, `${selector} side bands are part of its click target`).toEqual([true, true])
-    }
-
-    // A card inside an open Advanced disclosure (Settings › Notifications) yields its fill to the
-    // disclosure: one fill, not two.
-    await page.evaluate(() => {
-      window.location.hash = '#/settings?tab=notifications'
-    })
-
-    const disclosure = page.locator('.global-settings-disclosure').first()
-
-    await disclosure.waitFor({ state: 'visible', timeout: 15_000 })
-
-    if (!(await disclosure.evaluate(el => (el as HTMLDetailsElement).open))) {
-      await disclosure.locator('summary').first().click()
-    }
-
-    await disclosure.locator('.global-settings-disclosure-body [data-slot="portal-card"]').first().waitFor()
-
-    const fills = await disclosure.evaluate(el => {
-      const nested = el.querySelector('.global-settings-disclosure-body [data-slot="portal-card"]')
-
-      return {
-        nested: nested ? getComputedStyle(nested).backgroundColor : 'missing',
-        outer: getComputedStyle(el).backgroundColor
-      }
-    })
-
-    expect(fills.outer, 'the open disclosure keeps its card fill').not.toBe('rgba(0, 0, 0, 0)')
-    expect(fills.nested, 'a card inside the open disclosure adds no second fill').toBe('rgba(0, 0, 0, 0)')
-
-    // A table wider than its card in a medium window (the 36rem Library table at 660px) scrolls
-    // inside the card instead of being cut off at the card's rounded edge.
-    await page.setViewportSize({ height: 900, width: 660 })
-    await page.evaluate(() => {
-      window.location.hash = '#/artifacts'
-    })
-    await page.locator('.library-table-card th').first().waitFor({ state: 'visible', timeout: 15_000 })
-
-    const libraryTable = await page.evaluate(() => {
-      const card = document.querySelector<HTMLElement>('.library-table-card')
-      const columns = [...(card?.querySelectorAll('th') ?? [])].filter(th => getComputedStyle(th).display !== 'none')
-      const lastColumn = columns.pop()
-
-      if (!card || !lastColumn) {
-        return { cardRight: Number.NaN, lastColumnRight: Number.NaN, overflowing: false }
-      }
-
-      const overflowing = card.scrollWidth > card.clientWidth
-      card.scrollLeft = card.scrollWidth
-
-      return {
-        cardRight: card.getBoundingClientRect().right,
-        lastColumnRight: lastColumn.getBoundingClientRect().right,
-        overflowing
-      }
-    })
-
-    expect(libraryTable.overflowing, 'library table is wider than its card at 660px').toBe(true)
-    expect(
-      libraryTable.lastColumnRight,
-      `library table scrolls its last column into the card (column right=${libraryTable.lastColumnRight}, card right=${libraryTable.cardRight})`
-    ).toBeLessThanOrEqual(libraryTable.cardRight + 1)
+    expectSharedTextEdge(results)
+    await expectRowHoversBleed(page)
+    await expectOneFillInOpenDisclosure(page)
+    await expectWideTableScrolls(page)
 
     if (shotDir) {
       writeFileSync(join(shotDir, 'measurements.json'), JSON.stringify(results, null, 2))

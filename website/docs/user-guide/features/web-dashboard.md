@@ -677,12 +677,17 @@ never `--force-interrupt`) and prints the result: the address now served by the 
 sign in (a local-only address with no sign-in opens through `hermes webapp`, a one-use link; a signed-in address
 prompts each browser to sign in again), and the `--restore` command that undoes it. The move runs in the background, outside
 the updater's process group and service unit, so an update started by Hermes Desktop or the gateway's `/update`
-moves it too. An update started with the dashboard's **Update now** button runs inside the dashboard's own
-service, and the update's restart of that service can end it before this step; the next `hermes update` from a
-terminal, or `hermes gateway migrate --backends --apply`, then carries out the move. The whole step waits at
-most 6 minutes; a move still running then keeps running, the update says so and `--status` follows it. If the
-background run's process is gone before the move finished, the update says so at once and prints the command
-that rolls it back.
+moves it too. On Linux, when the dashboard runs as a systemd service, an update started with its **Update now**
+button runs inside that service, and the update's restart of the service can end it before this step; a later
+`hermes update` from a terminal that reaches this step, or `hermes gateway migrate --backends --apply`, then
+carries out the move. The whole step waits at most 6 minutes; a move still running then keeps running, the
+update says so and `--status` follows it. When a status read shows that this move's background process is gone
+before the move finished, the update stops waiting, says so and prints the `--apply` command, which rolls the
+interrupted move back (it does not finish it).
+
+The update tells which profile a backend belongs to from the home recorded for its process, not from the
+profile a dashboard was opened with. When it cannot tell (the process is gone and no single restarted process
+has taken its address and port), a profile the backend was only labeled with is planned and named, but not moved.
 
 Otherwise it prints its notice, the reason, and the command to run:
 
@@ -692,9 +697,11 @@ Otherwise it prints its notice, the reason, and the command to run:
   without a user service manager);
 - an earlier move of this profile was rolled back, failed, or was undone with `--restore`, or its
   `backend_migration.json` cannot be read: the update does not try again by itself;
-- the update did not finish (a gateway restart or another follow-up is owed), or the dry run or the start did
-  not finish in time: the printed command moves it now, and a later update that reaches this step tries again
-  (one that has no new code and skips its restart ends before it);
+- the update did not finish (a gateway restart or another follow-up is owed), the dry run did not finish in
+  time, or the move could not be started: the printed `--apply` command moves it now, and a later update that
+  reaches this step tries again (one that has no new code and skips its restart ends before it);
+- the start was launched but did not answer in time, or nothing confirmed how the move ended: the outcome is
+  not known yet, and the update prints the `--status` command instead;
 - `gateway.auto_old_backend_migration` is `false` in the default profile's config (`hermes -p default config set
   gateway.auto_old_backend_migration false`). Only the automatic path reads it; `--apply` proceeds.
 

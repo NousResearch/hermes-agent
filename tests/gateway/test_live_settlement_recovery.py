@@ -310,3 +310,26 @@ async def test_a_receipt_read_racing_the_late_settlement_reads_the_turn_its_view
         assert receipt['result']['final_response'] == 'head done'
         await asyncio.wait_for(drain, 5)
     assert [c['text'] for c in completions()] == ['head done']
+
+
+@pytest.mark.asyncio
+async def test_a_contended_write_after_the_full_disk_frame_never_revokes_the_shown_end(tmp_path, monkeypatch):
+    """Once viewers were shown the turn's end, the settlement retry rides out any storage error (a
+    held writer here, after the full disk): the turn never turns ``unknown``, its receipt stays
+    terminal and no second ``message.complete`` is published when the exact settlement lands."""
+    from gateway.session_controls import AuthorityConnection
+    from persistence.core.errors import DiskFull, StoreContention
+    db, authority, _disk, completions = _full_disk_owner(
+        tmp_path, monkeypatch, [DiskFull('database or disk is full')] * 3 + [StoreContention('database is locked')])
+    with db:
+        head = await authority.submit(ACTOR, Submission('head', REF, {'text': 'head'}, 'queue'))
+        await asyncio.wait_for(authority._drain(REF), 5)
+        late = AuthorityConnection(authority, object(), {'user_id': 'human'})
+        try:
+            receipt = await late.receipt(REF, {'admission_id': head.admission_id, 'include_result': True})
+        finally:
+            await late.close()
+        row = authority.persistence.admissions.get(admission_id=head.admission_id)
+    assert (row.status, row.outcome) == ('terminal', 'completed')
+    assert (receipt['status'], receipt['outcome']) == ('terminal', 'completed'), receipt
+    assert [(c['admission_id'], c['failure_reason']) for c in completions()] == [(head.admission_id, 'disk_full')]

@@ -34,8 +34,8 @@ export function resolveChatFontFamily(value: unknown, themeFontSans: string): st
   return chosen ? `${chosen}, ${themeFontSans}` : themeFontSans
 }
 
-/** The person's own choice as a CSS family list, or null while they use the theme's face. For a
- *  shell that names its own faces ahead of the theme's (the redesign): the choice leads those too. */
+/** The person's own choice as a CSS family list, or null while they use the theme's face. The
+ *  redesign's `--portal-font-*` tokens read `--dt-font-sans`, so the choice leads the whole shell. */
 export function chosenChatFontFamily(value: unknown): null | string {
   const configured = normalizeChatFontFamily(value)
 

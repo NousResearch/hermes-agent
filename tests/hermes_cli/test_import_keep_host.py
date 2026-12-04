@@ -462,6 +462,48 @@ def test_a_transfer_brings_the_routines_paused_and_a_plain_keep_host_import_does
     assert _import_report(log, 4242).get("routines_paused") == (2 if transfer else None)
 
 
+@pytest.mark.parametrize("live_mode", [0o640, None])
+def test_the_paused_routine_list_gets_the_owner_and_mode_a_plain_restore_gives_it(homes, monkeypatch, live_mode):
+    """Pausing rewrites the job list in a staging store, but the published file still takes the
+    live file's owner and mode (or the new-file mode, and no chown, when there was none)."""
+    import shutil
+    import stat
+
+    from cron import jobs as cron_jobs
+    src, dst, tmp = homes
+    (src / "cron/jobs.json").unlink()
+    with cron_jobs.use_cron_store(src):
+        cron_jobs.create_job("Summarize the notes.", "every 1d", name="Weekly report")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    if live_mode is not None:
+        _write(dst, "cron/jobs.json", json.dumps({"jobs": []}))
+        os.chmod(dst / "cron/jobs.json", live_mode)
+    plain = tmp / "plain"
+    shutil.copytree(dst, plain)
+    chowns = []
+    real_chown = os.chown
+
+    def chown(path, uid, gid, *args, **kwargs):
+        chowns.append((Path(path), uid, gid))
+        return real_chown(path, uid, gid, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chown", chown)
+    _import(monkeypatch, plain, archive, keep_host=True)
+    _import(monkeypatch, dst, archive, keep_host=True, messaging_off=True, routines_paused=True)
+
+    def mode(home: Path) -> int:
+        return stat.S_IMODE((home / "cron/jobs.json").stat().st_mode)
+
+    def owner_calls(home: Path) -> list:
+        target = (home / "cron/jobs.json").resolve()
+        return [(uid, gid) for path, uid, gid in chowns if path.resolve() == target]
+
+    assert _jobs(dst)["Weekly report"]["state"] == "paused"
+    assert mode(dst) == mode(plain) == (live_mode or mode(plain))
+    live = (os.getuid(), os.getgid())
+    assert owner_calls(dst) == owner_calls(plain) == ([live] if live_mode is not None else [])
+
+
 def _due_watch(monkeypatch, home: Path, witness: Path) -> None:
     """A script-only job, already due, that appends to ``witness`` each time it runs."""
     from datetime import UTC, datetime, timedelta

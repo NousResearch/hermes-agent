@@ -104,7 +104,10 @@ function ClassicOverlayTitlebar({
   titlebarActions?: ReactNode
 }) {
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[calc(var(--titlebar-height)+0.1875rem)] [-webkit-app-region:drag]">
+    <div
+      className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[calc(var(--titlebar-height)+0.1875rem)] [-webkit-app-region:drag]"
+      data-window-drag=""
+    >
       {headerContent && (
         <div className="pointer-events-auto absolute left-1/2 top-[calc(0.5rem+var(--titlebar-height)/2)] -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]">
           {headerContent}
@@ -327,7 +330,10 @@ export function OverlayView({
             (rounded corners), and the badge deliberately straddles the top
             border — half above, half below. */}
         {!page && !inTile && edgeBadge && (
-          <div className="absolute left-1/2 top-0 z-20 -translate-x-1/2 -translate-y-1/2">{edgeBadge}</div>
+          // Straddles the card's top border, so it overlaps the drag band above.
+          <div className="absolute left-1/2 top-0 z-20 -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]">
+            {edgeBadge}
+          </div>
         )}
 
         {/* The redesign page has no band: its own header scrolls with the content. A quiet close

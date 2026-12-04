@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, expect, it } from 'vitest'
 
+import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $workspaceIsPage } from '@/app/routes'
 import { $openSheet, closeOpenSheet } from '@/app/shell/shell-sheet'
 import { PORTAL_CHAT_BAR_HEIGHT } from '@/app/shell/titlebar'
@@ -283,11 +284,13 @@ it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leadin
     fireEvent.click(toggle!)
     expect($openSheet.get()).toBe('nav')
 
-    // A page with PageStickyBar already owns its compact nav button: never render a second one.
+    // A workspace page with PageStickyBar already owns its compact nav button: never render a second one.
     rerender(
       <MemoryRouter initialEntries={['/capabilities']}>
         <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="column" topEdge />
-        <PageStickyBar title="Capabilities" />
+        <WorkspacePageHeaderHostContext.Provider value={true}>
+          <PageStickyBar title="Capabilities" />
+        </WorkspacePageHeaderHostContext.Provider>
       </MemoryRouter>
     )
     expect(container.querySelector('[data-slot="portal-workspace-page-nav-toggle"]')).toBeNull()
@@ -306,6 +309,53 @@ it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leadin
     expect(container.querySelector('[data-slot="portal-workspace-page-nav-toggle"]')).toBeNull()
   } finally {
     act(() => disposeKanban())
+  }
+})
+
+it('a route tile kept mounted behind the workspace does not take the compact page Menu toggle away (HADESK-367)', () => {
+  const disposers = [
+    registry.register({
+      area: 'panes',
+      data: { headerVeto: true, placement: 'main' },
+      id: 'workspace',
+      render: () => <div data-testid="kanban-body" />,
+      title: 'Kanban'
+    }),
+    // Route tiles render their page outside WorkspacePageHeaderHostContext (route-tile.tsx).
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main' },
+      id: 'route-tile:/capabilities',
+      render: () => <PageStickyBar title="Capabilities" />,
+      title: 'Capabilities'
+    })
+  ]
+
+  $shellChoice.set(true)
+  $widthClass.set('compact')
+  $narrowViewport.set(true)
+  $workspaceIsPage.set(true)
+
+  const zone = (active: string) => (
+    <MemoryRouter initialEntries={['/kanban']}>
+      <TreeGroup
+        node={group(['workspace', 'route-tile:/capabilities'], { active, id: 'main' })}
+        parentAxis="column"
+        topEdge
+      />
+    </MemoryRouter>
+  )
+
+  try {
+    // Visiting the tile once keeps it mounted (hidden) in the zone after the workspace is active again.
+    const { container, rerender } = render(zone('route-tile:/capabilities'))
+
+    rerender(zone('workspace'))
+
+    expect(container.querySelector('[data-slot="page-sticky-bar"]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-workspace-page-nav-toggle"]')).not.toBeNull()
+  } finally {
+    act(() => disposers.forEach(dispose => dispose()))
   }
 })
 

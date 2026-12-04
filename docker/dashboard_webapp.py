@@ -28,6 +28,7 @@ runs ``forget`` first, so a gateway only the slot started does not boot once ``H
 """
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import os
@@ -63,7 +64,48 @@ def _dashboard(reason: str) -> dict:
 
 
 def plan(overlay: Path, env=os.environ) -> dict:
-    """Where the gateway's Webapp serves the dashboard's address, or why it cannot (as ``hermes``)."""
+    """Where the gateway's Webapp serves the dashboard's address, or why it cannot (as ``hermes``).
+    The launch settings (the dashboard's host and port, the home, the managed directory, the public
+    URL and session token variables) are read from *env* as container start gives it, before any
+    ``.env`` value: the slot's run script and the old dashboard read the address from there only."""
+    launch = dict(env)
+    with _config_references_resolved(Path(launch.get("HERMES_HOME") or _HOME)):
+        return _plan(overlay, launch)
+
+
+@contextlib.contextmanager
+def _config_references_resolved(home: Path):
+    """For the time of the plan, the variables ``config.yaml`` references as ``${VAR}`` hold the value
+    the home's ``.env`` or the managed ``.env`` gives them, in this process's environment: the gateway
+    (and the old dashboard) loads those files before it reads ``config.yaml``, over the container's
+    environment, so a reference set only there resolves as it will for the gateway. Nothing else of the
+    ``.env`` is taken, and no launch-only key (the gateway's loader ignores those in ``.env``).
+    Read-only (``env_loader.resolve_home_dotenv``): nothing is written or printed, the environment is
+    put back, and external secret sources are not asked (``secret_source_blocker`` stops the plan for
+    those)."""
+    from hermes_cli.config import _env_ref_snapshot, read_user_config_raw
+    from hermes_cli.env_loader import resolve_home_dotenv
+    from hermes_constants import is_launch_only_env_key
+    from ruamel.yaml.error import YAMLError
+    try:
+        referenced = set(_env_ref_snapshot(read_user_config_raw(home / "config.yaml") or {}))
+    except (OSError, ValueError, YAMLError):
+        referenced = set()  # the plan reports an unreadable config.yaml itself
+    loaded = {name: value for name, value in (resolve_home_dotenv(home) if referenced else {}).items()
+              if name in referenced and not is_launch_only_env_key(name)}
+    before = {name: os.environ.get(name) for name in loaded}
+    os.environ.update(loaded)
+    try:
+        yield
+    finally:
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def _plan(overlay: Path, env) -> dict:
     from gateway.webapp_listener import configured_port
     from hermes_cli.gateway_migrate_backends_host import SystemHost
     from hermes_cli.gateway_migrate_backends_plan import (

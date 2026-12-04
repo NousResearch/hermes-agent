@@ -63,6 +63,68 @@ def test_dashboard_public_url_in_config_is_copied(helper, home, tmp_path):
     assert _plan(helper, home, tmp_path)["public_url"] == "https://cfg.example.com"
 
 
+def test_dashboard_public_url_resolves_a_variable_from_the_homes_dotenv(helper, home, tmp_path, monkeypatch):
+    """`dashboard.public_url: ${VAR}` with VAR only in the home's `.env`: the old dashboard and the
+    gateway load that file before they read config.yaml, so the plan must judge the config with it
+    too, or the overlay drops the public address a proxied loopback bind needs."""
+    import os
+    monkeypatch.delenv("DASHBOARD_URL", raising=False)
+    (home / "config.yaml").write_text("dashboard:\n  public_url: ${DASHBOARD_URL}\n")
+    (home / ".env").write_text("DASHBOARD_URL=https://proxy.example.com\nOTHER_SECRET=s3cret\n")
+    got = _plan(helper, home, tmp_path, HERMES_DASHBOARD_HOST="127.0.0.1")
+    assert got == {"serve": "webapp", "host": "127.0.0.1", "port": 9119, "public_url": "https://proxy.example.com"}
+    assert "s3cret" not in json.dumps(got)
+    assert "DASHBOARD_URL" not in os.environ and "OTHER_SECRET" not in os.environ  # the caller's is as it was
+
+
+def test_the_homes_dotenv_wins_over_the_container_environment_in_config(helper, home, tmp_path, monkeypatch):
+    """The `.env` load overrides the launch environment, and the caller's value comes back after."""
+    import os
+    monkeypatch.setenv("DASHBOARD_URL", "https://launch.example.com")
+    (home / "config.yaml").write_text("dashboard:\n  public_url: ${DASHBOARD_URL}\n")
+    assert _plan(helper, home, tmp_path)["public_url"] == "https://launch.example.com"
+    (home / ".env").write_text("DASHBOARD_URL=https://dotenv.example.com\n")
+    assert _plan(helper, home, tmp_path)["public_url"] == "https://dotenv.example.com"
+    assert os.environ["DASHBOARD_URL"] == "https://launch.example.com"
+
+
+def _container_env(monkeypatch, home, overlay):
+    """The planner's own process environment, as container start gives it (the plan's default)."""
+    for name in ("HERMES_DASHBOARD_HOST", "HERMES_DASHBOARD_PORT", "HERMES_DASHBOARD_PUBLIC_URL",
+                 "HERMES_DASHBOARD_SESSION_TOKEN", "DASHBOARD_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(overlay.parent))
+
+
+def test_launch_settings_come_from_the_container_environment_not_the_dotenv(helper, home, tmp_path, monkeypatch):
+    """The slot's run script and the old dashboard take the host and port from the container's
+    environment only. A `.env` that also names them must not move the Webapp (to loopback, here,
+    behind a published port); the `.env` is read only to resolve `${VAR}` in config.yaml."""
+    overlay = tmp_path / "etc-hermes" / "config.yaml"
+    _container_env(monkeypatch, home, overlay)
+    (home / "config.yaml").write_text("dashboard:\n  public_url: ${DASHBOARD_URL}\n")
+    (home / ".env").write_text("HERMES_DASHBOARD_HOST=127.0.0.1\nHERMES_DASHBOARD_PORT=9200\n"
+                               "DASHBOARD_URL=https://proxy.example.com\n")
+    got = helper.plan(overlay)
+    assert got == {"serve": "webapp", "host": "0.0.0.0", "port": 9119, "public_url": "https://proxy.example.com"}
+    helper.apply(overlay, tmp_path / "serve", json.dumps(got))
+    assert '  host: "0.0.0.0"\n  port: 9119\n' in overlay.read_text()
+
+
+def test_a_managed_directory_named_in_the_dotenv_does_not_change_the_plan(helper, home, tmp_path, monkeypatch):
+    """HERMES_MANAGED_DIR is a launch-only key: the gateway ignores it in `.env`, so must the plan."""
+    import os
+    overlay = tmp_path / "etc-hermes" / "config.yaml"
+    _container_env(monkeypatch, home, overlay)
+    elsewhere = tmp_path / "policy"
+    elsewhere.mkdir()
+    (home / "config.yaml").write_text("dashboard:\n  public_url: ${HERMES_MANAGED_DIR}\n")  # even when referenced
+    (home / ".env").write_text(f"HERMES_MANAGED_DIR={elsewhere}\n")
+    assert helper.plan(overlay)["serve"] == "webapp"
+    assert os.environ["HERMES_MANAGED_DIR"] == str(overlay.parent) and list(elsewhere.iterdir()) == []
+
+
 @pytest.mark.parametrize(("env", "config", "says"), [
     ({"HERMES_DASHBOARD_HOST": "dash.example.com"}, "", "HERMES_DASHBOARD_HOST=dash.example.com"),
     ({"HERMES_DASHBOARD_PORT": "http"}, "", "HERMES_DASHBOARD_PORT"),

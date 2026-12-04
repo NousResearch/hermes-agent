@@ -28,13 +28,13 @@ afterEach(async () => {
 });
 
 describe("DashboardDeprecatedBanner", () => {
-  it("says the dashboard is deprecated, what replaces it and that hermes update moves it", async () => {
+  it("says the dashboard is deprecated, what replaces it and how to see what a move would do", async () => {
     await render();
     const text = banner()?.textContent ?? "";
     expect(text).toContain("deprecated");
-    expect(text).toContain("Webapp and Hermes Desktop");
-    expect(text).toContain("`hermes update` moves a running dashboard to the gateway");
-    expect(text).toContain("removed in a later release");
+    expect(text).toContain("the gateway's Webapp (`hermes webapp`) and Hermes Desktop replace it");
+    expect(text).toContain("`hermes gateway migrate --backends --apply --dry-run`");
+    expect(text).not.toContain("hermes update");
   });
 
   it("keeps the English string and the fallback in step", () => {

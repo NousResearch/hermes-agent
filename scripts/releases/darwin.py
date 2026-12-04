@@ -10,6 +10,10 @@ from hermes_cli.update_channel import canary_timestamp, is_canary_tag, published
 
 ARCHES = ("arm64",)  # Apple Silicon only: no Intel macOS build ships
 _HASH_PATTERN = re.compile(r"^[A-Za-z0-9+/]{86}==$")
+_TAG_PATTERN = re.compile(
+    r"^(?:v|rc\.[1-9]\d*-v|canary\.20\d{6}T\d{6}Z-v)[0-9A-Za-z.+-]+$"
+)
+_MAX_PREVIOUS_TAGS = 20
 
 
 def _darwin_feed(channel: str, light: bool = False) -> dict[str, Any]:
@@ -53,6 +57,16 @@ def parse_mac_feed(text: str) -> dict[str, Any]:
         for f in feed["files"]
     ):
         raise ValueError("Legacy feed path/hash disagrees with files")
+    if "previousTags" in feed:
+        prev = feed["previousTags"]
+        if not isinstance(prev, dict) or not all(
+            isinstance(ver, str)
+            and is_release_version(ver)
+            and isinstance(tag, str)
+            and bool(_TAG_PATTERN.match(tag))
+            for ver, tag in prev.items()
+        ):
+            raise ValueError("Invalid macOS feed previousTags")
     return feed
 
 
@@ -136,6 +150,25 @@ def merge_mac_feeds(legs: dict[str, str], tag: str, light: bool = False,
 # Publication (transport-verified)
 # ---------------------------------------------------------------------------
 
+def _carry_previous_tags(
+    old_feed: dict[str, Any], old_tag: str, next_version: str
+) -> dict[str, str]:
+    """Record prior version -> archive tag mappings so clients without a local blockmap
+    cache can locate older rc.N-vX.Y.Z / canary blockmaps across tag directories."""
+    previous: dict[str, str] = {}
+    old_version = str(old_feed["version"])
+    if old_version != next_version and _TAG_PATTERN.match(old_tag):
+        previous[old_version] = old_tag
+    existing = old_feed.get("previousTags")
+    if isinstance(existing, dict):
+        for ver, tag in existing.items():
+            if len(previous) >= _MAX_PREVIOUS_TAGS:
+                break
+            if ver != next_version and ver not in previous:
+                previous[ver] = tag
+    return previous
+
+
 def publish_mac_feed(
     plan: dict[str, Any],
     transport: dict[str, Callable[..., Any]],
@@ -146,6 +179,7 @@ def publish_mac_feed(
     verify = transport["verify"]
     write = transport["write"]
     live = read(plan["key"])
+    publish_text = plan["text"]
     if live:
         old_feed = parse_mac_feed(live["text"])
         next_feed = parse_mac_feed(plan["text"])
@@ -161,14 +195,25 @@ def publish_mac_feed(
         if order < 0:
             raise ValueError("Refusing to move the macOS feed backward")
         if order == 0:
-            if old_feed != next_feed:
+            old_core = {k: v for k, v in old_feed.items() if k != "previousTags"}
+            next_core = {k: v for k, v in next_feed.items() if k != "previousTags"}
+            if old_core != next_core:
                 raise ValueError("Refusing to replace published version with different artifacts")
             return
+        previous_tags = _carry_previous_tags(old_feed, old_tag, str(plan["version"]))
+        if previous_tags:
+            import hermes_yaml as yaml  # lazy
+
+            enriched = {**next_feed, "previousTags": previous_tags}
+            publish_text = yaml.safe_dump(
+                enriched, width=100000, default_flow_style=False, sort_keys=False
+            )
+            mac_feed_references(publish_text)
     for file_entry in plan["files"]:
         verify(file_entry["url"][1:], file_entry)
-    write(plan["key"], plan["text"], live["etag"] if live else None)
+    write(plan["key"], publish_text, live["etag"] if live else None)
     published = read(plan["key"])
-    if not published or published["text"] != plan["text"]:
+    if not published or published["text"] != publish_text:
         raise ValueError("macOS feed readback differs from publication")
 
 

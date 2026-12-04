@@ -390,12 +390,23 @@ class SessionRelay:
     async def _pipe(self, ws: Any, gateway: Any) -> None:
         from websockets.exceptions import ConnectionClosed
 
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        prompts = OldPromptWire()  # an older client's approval / clarify prompts, both ways
+
         async def client_to_gateway() -> tuple[str, int, str]:
             while True:
                 msg = await ws.receive()
                 if msg["type"] == "websocket.disconnect":
                     return "client", int(msg.get("code") or 1000), str(msg.get("reason") or "")
-                data = fix_up_old_shape(msg["text"]) if msg.get("text") is not None else msg.get("bytes")
+                data = msg.get("bytes")
+                if (text := msg.get("text")) is not None:
+                    if (data := fix_up_old_shape(text)) is not text:
+                        prompts.mark_old()  # this client speaks the old wire: its prompts are translated
+                    data, reply = prompts.to_gateway(data)
+                    if reply is not None:
+                        await ws.send_text(reply)
+                    if data is None:
+                        continue
                 try:
                     await gateway.send(data)  # waits while the gateway's socket is backed up
                 except ConnectionClosed:
@@ -404,6 +415,8 @@ class SessionRelay:
         async def gateway_to_client() -> tuple[str, int, str]:
             with contextlib.suppress(ConnectionClosed):
                 async for data in gateway:  # not read again until the client took the last frame
+                    if isinstance(data, str) and (data := prompts.to_client(data)) is None:
+                        continue
                     await (ws.send_text(data) if isinstance(data, str) else ws.send_bytes(data))
             return "gateway", gateway.close_code or 1006, gateway.close_reason or ""
 

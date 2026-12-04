@@ -649,3 +649,118 @@ class TestHostedRoomsStayWithTheGateway:
     @pytest.mark.parametrize("mode, attach_only", [("legacy", None), ("gateway", "managed_install")])
     def test_without_the_relay_or_on_an_attach_only_host_serve_runs_them(self, monkeypatch, mode, attach_only):
         assert self._boot(monkeypatch, mode=mode, attach_only=attach_only) == ["rooms"]
+
+
+class TestOlderClientsPrompts:
+    """An older client answers only server-to-client ``approval`` / ``clarify`` requests (or sends
+    ``approval.respond`` with just ``request_id``); the gateway opens prompts as events and takes
+    answers with ``prompt_id`` + ``execution_generation``. The relay translates for that client."""
+
+    SID = "s1"
+
+    @classmethod
+    def _event(cls, kind: str, payload: dict) -> str:
+        return json.dumps({"jsonrpc": "2.0", "method": "event", "params": {
+            "type": kind, "session_id": cls.SID, "execution_generation": 7, "payload": payload}})
+
+    @classmethod
+    def _approval(cls, prompt_id: str = "p1") -> str:
+        return cls._event("approval.request", {"kind": "approval", "prompt_id": prompt_id, "execution_generation": 7,
+                                                "command": "rm -rf x", "description": "delete", "choices": ["once", "deny"]})
+
+    @classmethod
+    def _clarify(cls, prompt_id: str = "c1") -> str:
+        return cls._event("clarify.request", {"kind": "clarify", "prompt_id": prompt_id, "execution_generation": 7,
+                                               "question": "colour?", "choices": ["red", "blue"], "multi_select": False})
+
+    @staticmethod
+    def _old_wire():
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        wire = OldPromptWire()
+        wire.mark_old()
+        return wire
+
+    def test_an_old_client_gets_an_approval_request_and_its_answer_reaches_the_gateway(self):
+        wire = self._old_wire()
+        request = json.loads(wire.to_client(self._approval()))
+        assert request == {"jsonrpc": "2.0", "id": "relay-prompt-p1", "method": "approval", "params": {
+            "session_id": self.SID, "request_id": "p1", "command": "rm -rf x", "description": "delete",
+            "choices": ["once", "deny"]}}
+        sent, reply = wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-p1",
+                                                  "result": {"choice": "once", "all": False}}))
+        assert reply is None
+        call = json.loads(sent)
+        assert call["method"] == "approval.respond" and call["id"].startswith("relay-answer-")
+        assert call["params"] == {"session_id": self.SID, "execution_generation": 7, "prompt_id": "p1", "choice": "once"}
+        # The gateway's reply to the relay's own call never reaches the client; the settle is quiet.
+        assert wire.to_client(json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": {"status": "resolved"}})) is None
+        assert wire.to_client(self._event("approval.settled", {"prompt_id": "p1"})) is None
+
+    def test_an_old_clients_clarify_lock_answers_once(self):
+        wire = self._old_wire()
+        request = json.loads(wire.to_client(self._clarify()))
+        assert request["method"] == "clarify" and request["params"] == {"session_id": self.SID, "questions": [
+            {"qid": "c1", "question": "colour?", "choices": ["red", "blue"], "multi_select": False}]}
+        sent, reply = wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": 9, "method": "clarify.lock", "params": {
+            "request_id": "relay-prompt-c1", "question_id": "c1", "answer": "blue"}}))
+        assert json.loads(reply) == {"jsonrpc": "2.0", "id": 9, "result": {"status": "ok", "remaining": []}}
+        assert json.loads(sent)["params"] == {"session_id": self.SID, "execution_generation": 7, "prompt_id": "c1",
+                                              "answer": "blue"}
+        # The panel's closing response repeats the locked answer: nothing more goes to the gateway.
+        assert wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-c1",
+                                           "result": {"answers": {"c1": "blue"}}})) == (None, None)
+
+    def test_a_prompt_settled_elsewhere_is_withdrawn_from_the_old_client(self):
+        wire = self._old_wire()
+        wire.to_client(self._clarify())
+        cancel = json.loads(wire.to_client(self._event("clarify.settled", {"prompt_id": "c1"})))
+        assert cancel["params"]["type"] == "request.cancel"
+        assert cancel["params"]["payload"] == {"id": "relay-prompt-c1", "method": "clarify", "reason": "resolved"}
+        # A late answer to the withdrawn request is dropped.
+        assert wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-c1",
+                                           "result": {"answers": {"c1": "red"}}})) == (None, None)
+
+    def test_an_answer_naming_only_request_id_gets_the_canonical_fields(self):
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        wire = OldPromptWire()  # any socket: the fields come from the prompt event it saw
+        assert wire.to_client(self._approval()) == self._approval()
+        sent, _ = wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": 4, "method": "approval.respond", "params": {
+            "session_id": self.SID, "request_id": "p1", "choice": "session", "all": True}}))
+        assert json.loads(sent) == {"jsonrpc": "2.0", "id": 4, "method": "approval.respond", "params": {
+            "session_id": self.SID, "execution_generation": 7, "prompt_id": "p1", "choice": "session"}}
+
+    def test_a_current_client_gets_every_frame_unchanged(self):
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        wire = OldPromptWire()
+        for frame in (self._approval(), self._clarify(), self._event("clarify.settled", {"prompt_id": "c1"})):
+            assert wire.to_client(frame) == frame
+        canonical = json.dumps({"jsonrpc": "2.0", "id": 5, "method": "approval.respond", "params": {
+            "session_id": self.SID, "execution_generation": 7, "prompt_id": "p1", "choice": "once"}})
+        assert wire.to_gateway(canonical) == (canonical, None)
+
+    def test_the_pipe_translates_for_a_client_that_sent_an_old_shape(self, piped, gateway):
+        client, _ = piped
+        with client.websocket_connect("/api/ws") as ws:
+            ws.receive_text()  # ready
+            ws.send_text(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                                     "params": {"session_id": self.SID, "text": "hi"}}))
+            ws.receive_text()  # the echo
+            ws.send_text(self._approval())  # the echo gateway sends it back: a prompt opening
+            request = json.loads(ws.receive_text())
+            assert (request["method"], request["id"]) == ("approval", "relay-prompt-p1")
+            ws.send_text(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-p1", "result": {"choice": "deny"}}))
+            answered = json.loads(ws.receive_text())  # echoed back: the call the gateway received
+            assert answered["method"] == "approval.respond"
+            assert answered["params"] == {"session_id": self.SID, "execution_generation": 7, "prompt_id": "p1",
+                                          "choice": "deny"}
+            ws.close()
+            assert gateway.done.wait(10)
+
+    def test_the_pipe_leaves_a_current_client_alone(self, piped, gateway):
+        client, _ = piped
+        with client.websocket_connect("/api/ws") as ws:
+            ws.receive_text()
+            ws.send_text(self._approval())
+            assert ws.receive_text() == self._approval()
+            ws.close()
+            assert gateway.done.wait(10)

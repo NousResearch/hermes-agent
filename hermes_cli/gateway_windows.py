@@ -516,44 +516,6 @@ def _write_task_script() -> Path:
     return scripts[0][0]
 
 
-def refresh_dead_launcher(home: Path, task_name: str) -> bool:
-    """Re-render ``home``'s launcher when the interpreter it runs no longer exists; True if rewritten.
-
-    A Store update replaces the versioned payload folder that interpreter lived in, and a Store
-    install has no ``hermes update`` to re-render it, so the task and the Startup entry kept running a
-    dead launcher (#150448). Only a launcher this installer wrote for ``home`` is touched, and only
-    its files: the task and the Startup entry already point at them.
-    """
-    from hermes_cli.gateway_runtime_service_identity import _vbs_identity, launcher_text, read_definition
-
-    vbs = home / "gateway-service" / f"{_sanitize_filename(task_name)}.vbs"
-    try:
-        configured, argv = _vbs_identity(launcher_text(read_definition(vbs)))
-    except (OSError, ValueError):
-        return False
-    interpreter = Path(argv[0]) if argv else None
-    try:
-        if (interpreter is None or not interpreter.is_absolute() or interpreter.exists()
-                or os.path.normcase(str(Path(configured).resolve())) != os.path.normcase(str(home.resolve()))):
-            return False
-    except OSError:  # Path.exists() raises on access denied before Python 3.13: not provably dead
-        return False
-    rewritten = False
-    # One file at a time: the task and the Startup entry run the .vbs, so a broken .cmd helper must not
-    # hold its repair back, and no failure here may stop discovery from querying the task.
-    # The installed spelling, which the gate proved is ``home``: ensure passes a resolved, normcased home.
-    for path, content, encoding in _render_launchers(_launcher_settings(Path(configured)), vbs.with_suffix(".cmd")):
-        try:
-            if not path.exists() or path.read_bytes() != content.encode(encoding):
-                _write_launcher_scripts([(path, content, encoding)])
-                rewritten = True
-        except OSError:
-            logger.warning("Could not re-render the gateway launcher %s", path, exc_info=True)
-    if rewritten:
-        logger.info("Re-rendered the gateway launcher %s: its interpreter %s no longer exists", vbs, interpreter)
-    return rewritten
-
-
 def launcher_script_drift() -> list[str]:
     """Names of the launcher scripts whose bytes differ from what this install generates."""
     _assert_windows()

@@ -496,7 +496,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
     },
     {
       id: 'capabilities',
-      label: 'Plugins & skills',
+      label: 'Hermes Market',
       icon: 'plug',
       area: 'capabilities',
       route: CAPABILITIES_ROUTE,

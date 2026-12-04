@@ -59,7 +59,7 @@
 
 /* Only allocate the masked conic-gradient border layer on hovered/focused cards: keeping an
    always-present mask-composite pseudo-element on every card forces dozens of masked layers and
-   jank while scrolling the Plugins & Skills discovery page. */
+   jank while scrolling the Hermes Market discovery page. */
 [data-catalog-card]:is(:hover, :focus-within)::after {
   background: conic-gradient(from var(--catalog-arc), transparent 0deg, var(--color-primary) 60deg, transparent 130deg);
   border-radius: inherit;

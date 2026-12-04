@@ -441,6 +441,9 @@ const toSessionEntry = (session: SessionRow): SessionEntry => ({
 const sessionKeywords = (session: SessionEntry, ...tags: string[]): string[] =>
   [...tags, 'chat', 'session', session.preview, session.git_branch].filter((word): word is string => !!word)
 
+/** The redesign's rail name for the destination classic calls "Capabilities". */
+const REDESIGN_CAPABILITIES_LABEL = 'Hermes Market'
+
 interface ConnectionsSearchTermsOptions {
   /** The Capabilities heading the row sits under. */
   capLabel: string
@@ -589,7 +592,7 @@ export function CommandPalette() {
 function useConnectionsPaletteTerms(portal: boolean) {
   const { t } = useI18n()
   const connCopy = useConnectionsCopy()
-  const capLabel = t.commandCenter.nav.capabilities.title
+  const capLabel = portal ? REDESIGN_CAPABILITIES_LABEL : t.commandCenter.nav.capabilities.title
   const classicTitle = t.connectorsPage.title
   const redesignTitle = connCopy.page.title
 
@@ -908,8 +911,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                   action: 'nav.capabilities' as const,
                   icon: Wrench,
                   id: 'nav-capabilities',
-                  keywords: ['skills', 'plugins', 'tools', 'capabilities'],
-                  label: cc.nav.capabilities.title,
+                  keywords: ['skills', 'plugins', 'tools', 'capabilities', 'hermes market', 'market'],
+                  label: REDESIGN_CAPABILITIES_LABEL,
                   run: go(CAPABILITIES_ROUTE)
                 }
               ]
@@ -1190,7 +1193,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     // Deep-link straight to a Capabilities sub-tab. The root "Go to" entry only
     // lands on the top-level Skills view; typing "mcp"/"tools"/"skills" should
     // jump to the exact tab (matches the "not just the top lvl" ask).
-    const capLabel = t.commandCenter.nav.capabilities.title
+    const capLabel = portal ? REDESIGN_CAPABILITIES_LABEL : t.commandCenter.nav.capabilities.title
 
     result.push({
       heading: capLabel,

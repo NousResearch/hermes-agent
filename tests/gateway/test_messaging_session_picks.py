@@ -155,6 +155,64 @@ async def test_a_cold_model_pick_resolves_against_the_chats_saved_provider(tmp_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('scope', ['global', 'session'])
+async def test_explicit_messaging_model_scope_controls_profile_persistence(tmp_path, monkeypatch, scope):
+    from hermes_cli import model_selection_guards, model_switch
+    from hermes_cli.config import read_user_config_raw
+    path = tmp_path / 'config.yaml'
+    path.write_text('model: {default: original, provider: custom}\n')
+    before = path.read_bytes()
+    monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
+        success=True, new_model=k['raw_input'], target_provider='custom', base_url='http://127.0.0.1:9/v1'))
+    monkeypatch.setattr(model_selection_guards, 'selection_warnings', lambda *a, **k: [])
+    runner, _source, route, viewer, root, fences = await _compressed_chat(tmp_path)
+    try:
+        picked = await viewer.dispatch(_mutate(root, fences, 'model', {'model': 'picked', 'scope': scope}, 'pick'))
+        assert picked.get('result', {}).get('model') == 'picked', picked
+        if scope == 'global':
+            config = read_user_config_raw(path)
+            assert config['model']['default'] == 'picked'
+            from hermes_cli.config import atomic_config_replace
+            config['model']['default'] = 'newer'
+            atomic_config_replace(path, config)
+            newer = path.read_bytes()
+            retried = await viewer.dispatch(_mutate(root, fences, 'model', {'model': 'picked', 'scope': scope}, 'pick'))
+            assert retried['result'] == picked['result'], retried
+            assert path.read_bytes() == newer
+        else:
+            assert runner._session_model_override(route)['model'] == 'picked'
+            assert path.read_bytes() == before
+    finally:
+        await viewer.close()
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_refused_messaging_receipt_does_not_persist_global_default(tmp_path, monkeypatch):
+    from hermes_cli import model_selection_guards, model_switch
+    from persistence.core.errors import AuthorityRefusal
+    path = tmp_path / 'config.yaml'
+    path.write_text('model: {default: original, provider: custom}\n')
+    before = path.read_bytes()
+    monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
+        success=True, new_model=k['raw_input'], target_provider='custom', base_url='http://127.0.0.1:9/v1'))
+    monkeypatch.setattr(model_selection_guards, 'selection_warnings', lambda *a, **k: [])
+    runner, _source, _route, viewer, root, fences = await _compressed_chat(tmp_path)
+
+    def refuse(*args, **kwargs):
+        raise AuthorityRefusal('revision_conflict')
+
+    monkeypatch.setattr(type(viewer.authority.persistence.runtime), 'commit_chat_pick', refuse)
+    try:
+        picked = await viewer.dispatch(_mutate(root, fences, 'model', {'model': 'picked', 'scope': 'global'}, 'pick'))
+        assert picked['error']['data']['reason'] == 'revision_conflict', picked
+        assert path.read_bytes() == before
+    finally:
+        await viewer.close()
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_a_messaging_chats_effort_wire_is_clamped_for_its_api_mode(tmp_path, monkeypatch):
     """A chat on the Codex app-server route displays ``ultra`` on the wire, as that route sends it;
     clamping without the route's api_mode showed ``max``."""

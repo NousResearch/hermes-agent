@@ -140,8 +140,9 @@ class ModelPick(_Command):
     provider: str | None = None
     confirm: str | None = None
     reasoning: str | None = None
+    scope: Literal["session", "global"] | None = None
     operation: ClassVar[str] = "model"
-    _keys: ClassVar[tuple[str, ...]] = ("model", "provider", "confirm", "reasoning")
+    _keys: ClassVar[tuple[str, ...]] = ("model", "provider", "confirm", "reasoning", "scope")
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,8 +350,9 @@ def _editor_fingerprint(value: Any) -> str | None:
 
 
 def _parse_model(operation: str, payload: dict[str, Any]) -> MutationCommand | None:
-    if "model" in payload and not set(payload) - {"model", "provider", "confirm", "reasoning"} and all(isinstance(v, str) and v.strip() for v in payload.values()):
-        if "reasoning" not in payload or _reasoning_level(payload["reasoning"]):
+    if "model" in payload and not set(payload) - {"model", "provider", "confirm", "reasoning", "scope"} and all(isinstance(v, str) and v.strip() for v in payload.values()):
+        if (("reasoning" not in payload or _reasoning_level(payload["reasoning"]))
+                and ("scope" not in payload or payload["scope"] in {"session", "global"})):
             return ModelPick(**payload)
     return None
 

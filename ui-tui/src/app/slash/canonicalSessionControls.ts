@@ -22,6 +22,7 @@ function modelPayload(arg: string) {
   const parts = arg.trim().split(/\s+/)
   const model = parts.shift()!
   const payload: Record<string, string> = { model }
+  let isSession = false
 
   if (model.startsWith('--')) {
     throw new Error(t('canonical.controls.modelUsage'))
@@ -30,7 +31,15 @@ function modelPayload(arg: string) {
   while (parts.length) {
     const flag = parts.shift()!
 
+    if (flag === '--global') {
+      payload.scope = 'global'
+
+      continue
+    }
+
     if (flag === '--session' || flag === TUI_SESSION_MODEL_FLAG) {
+      isSession = true
+
       continue
     }
 
@@ -49,6 +58,11 @@ function modelPayload(arg: string) {
     }
 
     throw new Error(t('canonical.controls.unsupportedModelOption', flag))
+  }
+
+  // Match the CLI parser: either explicit session flag wins over --global, in any order.
+  if (isSession) {
+    delete payload.scope
   }
 
   return payload

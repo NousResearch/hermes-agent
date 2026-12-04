@@ -542,6 +542,24 @@ export function scriptedStorage(storage: Map<string, unknown>): PluginContext {
   } as unknown as PluginContext
 }
 
+/** Node 26 undici timers call `.unref()` on whatever `globalThis.setTimeout` returns. */
+export function stubTimerHandle(id = 0) {
+  return {
+    ref() {
+      return this
+    },
+    refresh() {
+      return this
+    },
+    unref() {
+      return this
+    },
+    [Symbol.toPrimitive]() {
+      return id
+    }
+  }
+}
+
 /** Run the room engine's timers inline.
  *
  *  The turn poll sleeps `GROUP_TURN_POLL_MS` between resumes and the sync
@@ -552,7 +570,7 @@ export function runTimersInline() {
   vi.stubGlobal('setTimeout', (fn: () => void) => {
     fn()
 
-    return 0
+    return stubTimerHandle(0)
   })
   vi.stubGlobal('clearTimeout', () => undefined)
 }
@@ -567,7 +585,7 @@ export function deferTimers() {
   vi.stubGlobal('setTimeout', (fn: () => void) => {
     setImmediate(fn)
 
-    return 1
+    return stubTimerHandle(1)
   })
   vi.stubGlobal('clearTimeout', () => undefined)
 }

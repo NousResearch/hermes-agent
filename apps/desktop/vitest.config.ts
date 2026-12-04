@@ -5,6 +5,7 @@ import { defineConfig } from 'vitest/config'
 // WebSocket wire contracts). Keeping them in their own project guarantees they never enter
 // a shared jsdom worker when `isolate: false` is enabled on `ui`.
 const UI_NODE_FILES = [
+  'src/api/canonical-attach-admission.test.ts',
   'src/api/canonical-attach-snapshot.test.ts',
   'src/api/canonical-bot-relay-deliver.test.ts',
   'src/api/canonical-busy-control-attach.test.ts',

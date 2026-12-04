@@ -1,7 +1,7 @@
 import { setTimeout as nodeSetTimeout } from 'node:timers'
 
 import { configure } from '@testing-library/react'
-import { afterAll, afterEach } from 'vitest'
+import { afterAll, afterEach, vi } from 'vitest'
 
 import { InertResizeObserver } from './src/test/jsdom'
 import {
@@ -113,6 +113,14 @@ afterEach(() => activeReset.resetDesktopTestState())
 // `setTimeout` and is not restored (a `-t` filter skipping the restore) must not
 // hang this hook; the real timer shares the queue Radix's timer sits in.
 afterAll(async () => {
+  if (vi.isFakeTimers()) {
+    vi.useRealTimers()
+  }
+
   await new Promise<void>(resolve => nodeSetTimeout(resolve, 0))
+  // Wait for any un-awaited lazy/dynamic import() started by this file (e.g. React.lazy)
+  // to finish walking Vite's shared module graph before resetting DOM/globals/modules, so
+  // it cannot run concurrently with the next file's vi.mock() factories on the same worker.
+  await vi.dynamicImportSettled()
   activeReset.resetDesktopFileState()
 })

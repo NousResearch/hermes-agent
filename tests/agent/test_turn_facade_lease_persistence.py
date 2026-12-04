@@ -87,8 +87,8 @@ def test_reload_after_a_wait_matches_the_store_read(monkeypatch):
 def test_a_release_the_full_disk_refused_lands_once_space_returns(monkeypatch):
     """A turn whose lease release hit a full disk must not hold the session until the row expires:
     the next turn would wait minutes on a lease no turn holds."""
-    import time
     from persistence.core.errors import DiskFull
+    from tests.waiting import wait_until
     monkeypatch.setattr("agent.turn_liveness.resolve_turn_liveness_settings", lambda cfg: (None, 1.0))
     monkeypatch.setattr("agent.turn_facade_lease._RELEASE_RETRY_S", 0.05, raising=False)
     handle = open_persistence(profile_scope())
@@ -104,10 +104,8 @@ def test_a_release_the_full_disk_refused_lands_once_space_returns(monkeypatch):
         monkeypatch.setattr(handle.coordination, "release_turn_lease", full_once)
         lease.release()
         assert refusals, "the first release must have been refused"
-        deadline = time.monotonic() + 5
-        while handle.coordination.turn_lease_expires_at(session_id="s1", holder=lease.holder) is not None:
-            assert time.monotonic() < deadline, "the refused release never landed"
-            time.sleep(0.02)
+        wait_until(lambda: handle.coordination.turn_lease_expires_at(session_id="s1", holder=lease.holder) is None,
+                   timeout=5, what="the refused release to land")
         assert handle.coordination.try_acquire_turn_lease(session_id="s1", holder="next", ttl_seconds=5)
     finally:
         handle.close()

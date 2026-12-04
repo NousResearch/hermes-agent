@@ -35,6 +35,7 @@ __all__ = [
     "open_profile_repair",
     "open_store_admin",
     "profile_scope",
+    "set_read_connection_ceiling",
     "storage_health",
     "store_exists",
     "store_home_key",
@@ -57,6 +58,13 @@ def transcript_write_patience_s() -> float:
     ``agent.runtime_session_store._worker_rpc_patience_s``)."""
     from persistence.sqlite._holder import StoreHolder
     return StoreHolder._TRANSCRIPT_WRITE_PATIENCE_S
+
+def set_read_connection_ceiling(limit: int) -> None:
+    """Cap the read-only connections this process keeps open across every profile's store. One process serves
+    many profiles, so the gateway sizes this from ``gateway.state_read_pool_max``; past it a read first closes
+    another profile's idle connection."""
+    from persistence.sqlite._state.readpool import set_process_read_ceiling
+    set_process_read_ceiling(limit)
 
 # The names a handle forwards to its bound store: the storage interface's attributes and the eager open.
 _FORWARDED = frozenset(inspect.get_annotations(PersistenceStore)) | {"ready"}

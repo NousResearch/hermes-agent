@@ -249,6 +249,15 @@ function tryRestoreRememberedRoute(
   return false
 }
 
+/**
+ * The route on screen now, query included. HashRouter keeps it in `location.hash`, and a direct
+ * hash write (tour steps, settings deep links) moves it before the router
+ * re-renders this hook with the new pathname.
+ */
+function liveRoutePath(): string {
+  return window.location.hash.replace(/^#/, '') || NEW_CHAT_ROUTE
+}
+
 function restoreRememberedSession(
   { activeProfile, creatingSessionRef, leftNewChatRef, navigate, sessions }: ColdStartRestoreContext,
   last: string
@@ -277,8 +286,9 @@ function restoreRememberedSession(
       }
 
       // Do not hijack if the user started creating a session or navigated
-      // away from `/` while the remembered-session lookup was in flight.
-      if (creatingSessionRef?.current || leftNewChatRef.current) {
+      // away from `/` while the remembered-session lookup was in flight. The
+      // live hash also catches a route change this hook has not rendered yet.
+      if (creatingSessionRef?.current || leftNewChatRef.current || liveRoutePath() !== NEW_CHAT_ROUTE) {
         return
       }
 

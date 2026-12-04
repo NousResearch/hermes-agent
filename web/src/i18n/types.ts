@@ -810,8 +810,18 @@ export interface Translations {
     dependencyLegendNotHighlighted: string;
     dependencyPinLabel: string;
     dependencyUnpinLabel: string;
+    dependencyNavGroupLabel: string;
+    dependencyNavSideLeft: string;
+    dependencyNavSideRight: string;
+    dependencyNavPrevLabel: string;
+    dependencyNavNextLabel: string;
     dependencyPinnedLabel: string;
     dependencyScopeLabel: string;
+    dependencyKeysHint: string;
+    dependencyPinTooltip: string;
+    dependencyUnpinTooltip: string;
+    dependencyNavCountTooltip: string;
+    dependencyNavTotalTooltip: string;
     nudgeDispatcher: string;
     refresh: string;
     selected: string;

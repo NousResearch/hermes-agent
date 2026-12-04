@@ -3095,6 +3095,37 @@
     return React.useSyncExternalStore(store.subscribe, function () { return select(store.get()); });
   }
 
+  // Linked cards of `id` that are off screen, per side: nearest column first, then top to bottom. A card is off
+  // screen when its middle is outside the column band or the lane window (read once per frame).
+  function offScreenLinks(ctl, id, geom) {
+    const lists = { left: [], right: [] };
+    const me = geom.cards.get(id);
+    if (!me) return lists;
+    const from = ctl.lane.scrollLeft;
+    const to = from + ctl.lane.clientWidth;
+    const adj = adjacency(ctl.links);
+    const found = [];
+    for (const k of new Set([...(adj.up.get(id) || []), ...(adj.down.get(id) || [])])) {
+      const box = geom.cards.get(k);
+      if (!box) continue;
+      const mid = (box.rect.left + box.rect.right) / 2;
+      if (!edgeAnchor(box, mid).clamped && mid >= from && mid <= to) continue;
+      found.push({ id: k, side: box.column < me.column ? "left" : "right", dist: Math.abs(box.column - me.column), top: box.rect.top });
+    }
+    found.sort(function (a, b) { return a.dist - b.dist || a.top - b.top; });
+    for (const f of found) lists[f.side].push(f.id);
+    return lists;
+  }
+
+  // The list is frozen by the first press (`frozen`) until the pin is released or the board changes.
+  function navFor(ctl, id, geom, prev) {
+    if (!id || !geom) return null;
+    if (prev && prev.id === id && prev.frozen) return prev;
+    const lists = offScreenLinks(ctl, id, geom);
+    if (!lists.left.length && !lists.right.length) return null;
+    return { id: id, frozen: false, lists: lists, sel: { left: -1, right: -1 }, focus: null };
+  }
+
   // One full apply of the controller state: reads the geometry it needs, then writes the dims, then the store.
   function applyEdges(ctl) {
     ctl.leftId = null;
@@ -3121,7 +3152,7 @@
         else el.removeAttribute("data-dimmed");
       }
     });
-    ctl.store.set({ shown: shown, geom: geom });
+    ctl.store.set({ shown: shown, geom: geom, nav: navFor(ctl, shown, geom, st.nav), hovered: ctl.hovered });
   }
 
   // Controller: a hover only sets fields and asks for one animation frame, which applies the last state.
@@ -3162,8 +3193,23 @@
         ctl.schedule();
       },
       setPin: function (id) {
-        store.set({ pinnedId: id });
+        store.set(id ? { pinnedId: id } : { pinnedId: null, nav: null });
         applyEdges(ctl);
+      },
+      // A press pins the card showing the controls, selects the next or previous target and scrolls to it.
+      stepNav: function (side, down) {
+        const id = store.get().nav && store.get().nav.id;
+        if (!id) return;
+        if (store.get().pinnedId !== id) ctl.setPin(id);
+        const nav = store.get().nav;
+        const list = nav && nav.lists[side];
+        if (!list || !list.length) return;
+        const cur = nav.sel[side];
+        const next = down ? (cur + 1) % list.length : cur < 0 ? list.length - 1 : (cur - 1 + list.length) % list.length;
+        const target = list[next];
+        store.set({ nav: Object.assign({}, nav, { frozen: true, sel: Object.assign({}, nav.sel, { [side]: next }), focus: target }) });
+        const el = ctl.index.get(target);
+        if (el) el.scrollIntoView({ block: "center", inline: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
       },
       togglePin: function (id) { ctl.setPin(store.get().pinnedId === id ? null : id); },
       toggleScope: function () {
@@ -3186,6 +3232,7 @@
       ctl.lane = laneRef.current;
       ctl.indexDirty = true;
       ctl.geomDirty = true;
+      store.set({ nav: null });
       applyEdges(ctl);
     }, [board, mode]);
 
@@ -3226,7 +3273,7 @@
       return function () { observer.disconnect(); };
     }, [store]);
 
-    // Pin keys, capture phase: `P` pins or releases the hovered card, `Escape` releases a pin and stops there.
+    // Pin keys, capture phase: `P` pins or releases the hovered card, `G` toggles the whole-group scope, `Escape` releases a pin and stops there.
     useEffect(function () {
       if (mode === "off") return undefined;
       function onKeyDown(e) {
@@ -3237,6 +3284,8 @@
           ctl.setPin(null);
         } else if (key === "p" && ctl.hovered) {
           ctl.togglePin(ctl.hovered);
+        } else if (key === "g") {
+          ctl.toggleScope();
         }
       }
       document.addEventListener("keydown", onKeyDown, true);
@@ -3249,9 +3298,11 @@
   // Layer of edges inside the lane band: invisible to pointer and to assistive tech.
   function DependencyEdgesLayer(props) {
     const s = useEdgeSelector(props.store, edgeState);
+    const { t: navT } = useI18n();
     // Stays mounted (empty <svg>) when there is no edge, so a hover never inserts it into the band; off mode unmounts it.
     if (props.mode === "off") return null;
     const layout = props.dragging ? EMPTY_EDGE_LAYOUT : buildDependencyLayout(s.geom, props.edges, s.shown, s.scope, props.mode);
+    const focus = s.nav && s.nav.focus ? [s.nav.id, s.nav.focus] : null;
     return h("svg", {
       "aria-hidden": "true",
       className: "hermes-kanban-edges",
@@ -3272,6 +3323,7 @@
           "data-direction": path.direction,
           "data-dimmed": path.dimmed ? "true" : undefined,
           "data-clamped": path.clamped,
+          "data-focused": focus && focus.indexOf(path.parent) >= 0 && focus.indexOf(path.child) >= 0 ? "true" : undefined,
           markerEnd: "url(#" + arrowId("hermes-kanban-edge-arrow", path.direction) + ")",
           fill: "none",
         });
@@ -3283,6 +3335,13 @@
             className: "hermes-kanban-edge-clamp", cx: m.x, cy: m.y, r: 3, fill: "none",
           });
         });
+      }),
+      h(EdgeNavControls, {
+        nav: s.nav,
+        box: s.nav && s.geom ? s.geom.cards.get(s.nav.id) : null,
+        hovered: s.hovered,
+        edgeHover: props.edgeHover,
+        i18n: navT,
       }),
     );
   }
@@ -3340,7 +3399,7 @@
         })),
       h("button", {
         type: "button", className: "hermes-kanban-edges-scope", "data-kanban-edges-scope": "",
-        "aria-pressed": cluster, "aria-label": tx(t, "dependencyScopeLabel", "Show the whole cluster"),
+        "aria-pressed": cluster, "aria-keyshortcuts": "G", "aria-label": tx(t, "dependencyScopeLabel", "Show the whole cluster"),
         onClick: props.edgeHover.toggleScope,
       }, tx(t, "dependencyScopeLabel", "Show the whole cluster")),
       h("div", { "aria-live": "polite", className: "hermes-kanban-edges-pins" },
@@ -3349,9 +3408,13 @@
               tx(t, "dependencyPinnedLabel", "Pinned: {title}", { title: pinnedCardTitle(props.board, s.pinnedId) }),
               h("button", {
                 type: "button", "data-kanban-edges-unpin": "",
+                title: tx(t, "dependencyUnpinTooltip", "Release the pin (P or Esc)"),
+                "aria-keyshortcuts": "Escape",
                 onClick: function () { props.edgeHover.setPin(null); },
               }, tx(t, "dependencyUnpinLabel", "Unpin")))
           : null),
+      h("span", { className: "hermes-kanban-edges-hint" },
+        tx(t, "dependencyKeysHint", "Hover a card and press P to pin its lines; G shows the whole group; Esc releases the pin.")),
     );
   }
 
@@ -3488,6 +3551,7 @@
       h(DependencyEdgesLayer, {
         store: edgeHover.store, edges: props.board.edges || NO_EDGES,
         mode: props.dependencyLines, dragging: Boolean(props.draggingTaskId),
+        edgeHover: edgeHover,
       }),
       h(TrashDropZone, {
         draggingTaskId: props.draggingTaskId,
@@ -3680,12 +3744,86 @@
       "data-kanban-edges-pin": "",
       "aria-pressed": pinned,
       "aria-label": tx(i18n, "dependencyPinLabel", "Pin the edges of this card"),
-      title: tx(i18n, "dependencyPinLabel", "Pin the edges of this card"),
+      "aria-keyshortcuts": "P",
+      title: pinned
+        ? tx(i18n, "dependencyUnpinTooltip", "Release the pin (P or Esc)")
+        : tx(i18n, "dependencyPinTooltip", "Pin the lines of this card (P)"),
       onClick: function (e) {
         e.stopPropagation();
         props.edgeHover.togglePin(props.id);
       },
     }, "📌");
+  }
+
+  // Pointer and focus bridge between a card and its own nav control: the control lives in the edge layer, outside the
+  // card, so the browser fires a card leave when the pointer or focus crosses to it. Moving between the two keeps the
+  // card shown; leaving the control toward anything else is an ordinary leave.
+  function ownNavControl(target, id) {
+    const nav = target && target.closest ? target.closest('[data-kanban-edges-nav]') : null;
+    return nav && nav.getAttribute("data-nav-card") === id ? nav : null;
+  }
+
+  function insideOwnCard(target, id) {
+    return Boolean(target && target.closest && target.closest('[data-task-id="' + id + '"]'));
+  }
+
+  // Off-screen linked cards: one control per side, in the edge layer, on the left or right edge of the card that shows
+  // them (pinned or hovered), at mid-height. The zone spans the full height of the card, so the pointer can travel
+  // along the whole edge. The zone takes the pointer only while its card is hovered (data-reach); the control inside
+  // flushes against the card edge.
+  function EdgeNavControls(props) {
+    const nav = props.nav;
+    const box = props.box;
+    if (!nav || !box) return null;
+    const NAV_W = 80;
+    const reach = props.hovered === nav.id;
+    const y = box.rect.top;
+    const height = box.rect.bottom - box.rect.top;
+    return ["left", "right"].filter(function (side) { return nav.lists[side].length > 0; }).map(function (side) {
+      const x = side === "left" ? box.rect.left - NAV_W : box.rect.right;
+      return h("foreignObject", { key: side, x: x, y: y, width: NAV_W, height: height },
+        h(EdgeNavSide, { side: side, nav: nav, reach: reach, edgeHover: props.edgeHover, i18n: props.i18n }));
+    });
+  }
+
+  function EdgeNavSide(props) {
+    const side = props.side;
+    const i18n = props.i18n;
+    const total = props.nav.lists[side].length;
+    const pos = props.nav.sel[side] + 1;
+    const vars = {
+      side: tx(i18n, side === "left" ? "dependencyNavSideLeft" : "dependencyNavSideRight", side),
+      pos: pos, total: total,
+    };
+    function stepButton(down, arrow) {
+      const label = down
+        ? tx(i18n, "dependencyNavNextLabel", "Next linked card, {side} ({pos} of {total})", vars)
+        : tx(i18n, "dependencyNavPrevLabel", "Previous linked card, {side} ({pos} of {total})", vars);
+      return h("button", {
+        type: "button", "aria-label": label, title: label,
+        onClick: function (e) { e.stopPropagation(); props.edgeHover.stepNav(side, down); },
+        // Enter and Space on a step press the button, not the card.
+        onKeyDown: function (e) { if (e.key === "Enter" || e.key === " ") e.stopPropagation(); },
+      }, arrow);
+    }
+    return h("div", {
+      className: "hermes-kanban-edges-nav hermes-kanban-edges-nav-" + side,
+      "data-kanban-edges-nav": side, role: "group",
+      "data-nav-card": props.nav.id,
+      "data-reach": props.reach ? "hover" : undefined,
+      "aria-label": tx(i18n, "dependencyNavGroupLabel", "Linked cards off screen, {side}", vars),
+      onMouseLeave: function (e) { if (!insideOwnCard(e.relatedTarget, props.nav.id)) props.edgeHover.leave(); },
+      onBlur: function (e) { if (!insideOwnCard(e.relatedTarget, props.nav.id)) props.edgeHover.leave(); },
+    },
+      h("div", { className: "hermes-kanban-edges-nav-control" },
+        stepButton(false, "\u2191"),
+        h("span", {
+          className: "hermes-kanban-edges-nav-count",
+          title: pos > 0
+            ? tx(i18n, "dependencyNavCountTooltip", "{pos} of {total} linked cards off screen on this side", vars)
+            : tx(i18n, "dependencyNavTotalTooltip", "{total} linked cards off screen on this side", vars),
+        }, pos > 0 ? pos + "/" + total : String(total)),
+        stepButton(true, "\u2193")));
   }
 
   function TaskCard(props) {
@@ -3749,9 +3887,9 @@
       "data-task-id": t.id,
       "data-pinned": pinned ? "true" : undefined,
       onMouseEnter: function () { props.edgeHover.enter(t.id); },
-      onMouseLeave: function () { props.edgeHover.leave(); },
+      onMouseLeave: function (e) { if (ownNavControl(e.relatedTarget, t.id)) return; props.edgeHover.leave(); },
       onFocus: function () { props.edgeHover.enter(t.id); },
-      onBlur: function () { props.edgeHover.leave(); },
+      onBlur: function (e) { if (ownNavControl(e.relatedTarget, t.id)) return; props.edgeHover.leave(); },
       className: cn(
         "hermes-kanban-card",
         props.selected ? "hermes-kanban-card--selected" : "",

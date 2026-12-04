@@ -3025,6 +3025,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     stopDictation: string
     transcribingDictation: string
     voiceControls: string
+    sessionControls: string
     voiceEngine: string
     voiceEngineChained: string
     voiceEngineLive: string

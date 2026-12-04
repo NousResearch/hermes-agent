@@ -1,0 +1,205 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useRef } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $widthClass } from '@/app/redesign/breakpoints'
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { $approvalModes } from '@/store/approval-mode'
+import { $projectTree } from '@/store/projects'
+import { $currentCwd, $gatewayState } from '@/store/session'
+
+import { ComposerCompactKeyboardControlsButton, useCompactControlsSheet } from './compact-controls-sheet'
+import { ComposerModelRow } from './controls'
+import { RICH_INPUT_SLOT } from './rich-editor'
+import type { ChatBarState } from './types'
+
+const setApprovalModeForProfile = vi.hoisted(() => vi.fn(async () => {}))
+const setActiveProject = vi.hoisted(() => vi.fn(async () => {}))
+
+vi.mock('@/store/approval-mode', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return {
+    ...actual,
+    setApprovalModeForProfile
+  }
+})
+
+vi.mock('@/store/projects', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return {
+    ...actual,
+    setActiveProject
+  }
+})
+
+function sampleModel(): ChatBarState['model'] {
+  return {
+    canSwitch: true,
+    model: 'claude-sonnet-4-6',
+    modelMenuContent: <DropdownMenuItem>Switch model item</DropdownMenuItem>,
+    provider: 'anthropic',
+    reasoningMenuContent: <DropdownMenuItem>High effort item</DropdownMenuItem>,
+    supportsFast: false,
+    supportsReasoning: true,
+    supportsUltrafast: false
+  }
+}
+
+function Harness({
+  compactControls,
+  cwd = '/home/user/hermes-desktop',
+  onChangeCwd = vi.fn(async () => {}),
+  profile = 'default'
+}: {
+  compactControls: boolean
+  cwd?: string
+  onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
+  profile?: string
+}) {
+  const sheet = useCompactControlsSheet(compactControls, false)
+  const draftRef = useRef('unsent mobile draft')
+  const model = sampleModel()
+
+  return (
+    <div>
+      <ComposerModelRow
+        busy={false}
+        clearDraft={vi.fn()}
+        compactSheet={sheet}
+        cwd={cwd}
+        disabled={false}
+        draftRef={draftRef}
+        guidedChat={false}
+        model={model}
+        onChangeCwd={onChangeCwd}
+        profile={profile}
+        redesigned
+        sessionId="sess-1"
+      />
+      <div contentEditable data-slot={RICH_INPUT_SLOT} role="textbox" suppressContentEditableWarning tabIndex={0}>
+        unsent mobile draft
+      </div>
+      <ComposerCompactKeyboardControlsButton
+        active={sheet.enabled}
+        disabled={false}
+        onOpen={sheet.openSheet}
+        profile={profile}
+      />
+    </div>
+  )
+}
+
+describe('ComposerCompactControlsSheet (HADESK-369)', () => {
+  beforeEach(() => {
+    setApprovalModeForProfile.mockClear()
+    setActiveProject.mockClear()
+    $widthClass.set('compact')
+    $currentCwd.set('/home/user/hermes-desktop')
+    $gatewayState.set('open')
+    $approvalModes.set({ default: 'smart' })
+    $projectTree.set([
+      {
+        id: 'proj-1',
+        label: 'Hermes Desktop',
+        path: '/home/user/hermes-desktop',
+        repos: [],
+        sessionCount: 2
+      },
+      {
+        id: 'proj-2',
+        label: 'Docs Site',
+        path: '/home/user/docs-site',
+        repos: [],
+        sessionCount: 1
+      }
+    ])
+  })
+
+  afterEach(() => {
+    cleanup()
+    $widthClass.set('wide')
+    $projectTree.set([])
+    $currentCwd.set('')
+    $approvalModes.set({})
+  })
+
+  it('keeps the 4 inline pills untouched when compactControls is false', () => {
+    $widthClass.set('wide')
+    render(<Harness compactControls={false} />)
+
+    expect(screen.getByTestId('composer-project-pill')).toBeTruthy()
+    expect(screen.getByTestId('composer-approval-pill')).toBeTruthy()
+    expect(screen.getByTestId('model-pill')).toBeTruthy()
+    expect(screen.getByTestId('reasoning-pill')).toBeTruthy()
+    expect(screen.queryByTestId('composer-compact-controls-trigger')).toBeNull()
+  })
+
+  it('folds the 4 pills into a slim summary trigger and surfaces non-default approval mode clearly', () => {
+    $approvalModes.set({ default: 'off' })
+    render(<Harness compactControls />)
+
+    expect(screen.queryByTestId('composer-project-pill')).toBeNull()
+    expect(screen.queryByTestId('composer-approval-pill')).toBeNull()
+    expect(screen.queryByTestId('model-pill')).toBeNull()
+
+    const trigger = screen.getByTestId('composer-compact-controls-trigger')
+    expect(trigger.hasAttribute('data-non-default-approval')).toBe(true)
+    expect(screen.getByTestId('composer-compact-approval-badge').textContent).toContain('Off')
+    expect(trigger.textContent).toContain('Hermes Desktop')
+
+    // Keyboard-open 1-tap settings icon also carries a visible non-default approval dot.
+    expect(screen.getByTestId('composer-approval-alert-dot')).toBeTruthy()
+  })
+
+  it('opens the bottom sheet and lets nested dropdown menus change settings without closing the sheet', async () => {
+    const onChangeCwd = vi.fn(async () => {})
+    $approvalModes.set({ ops: 'manual' })
+    render(<Harness compactControls onChangeCwd={onChangeCwd} profile="ops" />)
+
+    fireEvent.click(screen.getByTestId('composer-compact-controls-trigger'))
+    const sheet = await screen.findByRole('dialog', { name: 'Session controls' })
+    expect(sheet.getAttribute('data-slot')).toBe('composer-controls-sheet')
+
+    // Nested Approval dropdown portals inside SheetContent and updates approval mode while keeping sheet open.
+    const approvalTrigger = screen.getByTestId('composer-approval-pill')
+    fireEvent.pointerDown(approvalTrigger, { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /Smart/i }))
+    await waitFor(() => expect(setApprovalModeForProfile).toHaveBeenCalledWith(expect.any(Function), 'ops', 'smart'))
+    expect(screen.getByRole('dialog', { name: 'Session controls' })).toBeTruthy()
+
+    // Nested Project dropdown also stays interactive inside the sheet.
+    const projectTrigger = screen.getByTestId('composer-project-pill')
+    fireEvent.pointerDown(projectTrigger, { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Docs Site' }))
+    await waitFor(() => expect(onChangeCwd).toHaveBeenCalledWith('/home/user/docs-site', 'sess-1'))
+    expect(screen.getByRole('dialog', { name: 'Session controls' })).toBeTruthy()
+  })
+
+  it('preserves draft text and restores editor focus on close only when opened mid-typing', async () => {
+    render(<Harness compactControls />)
+
+    const editor = screen.getByRole('textbox')
+    editor.focus()
+    expect(window.document.activeElement).toBe(editor)
+
+    // Open via the keyboard-open 1-tap settings button while editor is focused.
+    fireEvent.click(screen.getByTestId('composer-compact-settings-button'))
+    await screen.findByRole('dialog', { name: 'Session controls' })
+
+    // Close the sheet — focus returns to the editor and draft text is preserved.
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
+    expect(window.document.activeElement).toBe(editor)
+    expect(editor.textContent).toBe('unsent mobile draft')
+
+    // Now blur the editor and open at rest — closing must not unexpectedly steal focus back into the editor.
+    editor.blur()
+    fireEvent.click(screen.getByTestId('composer-compact-controls-trigger'))
+    await screen.findByRole('dialog', { name: 'Session controls' })
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
+    expect(window.document.activeElement).not.toBe(editor)
+  })
+})

@@ -1,0 +1,596 @@
+import './compact-controls-sheet.css'
+
+import { DEFAULT_REASONING_EFFORT } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
+import { atom } from 'nanostores'
+import { type MutableRefObject, useCallback, useRef, useState } from 'react'
+
+import { useSessionView } from '@/app/chat/session-view'
+import { $widthClass } from '@/app/redesign/breakpoints'
+import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
+import { Button } from '@/components/ui/button'
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { useI18n } from '@/i18n'
+import { pathLeaf } from '@/lib/display-path'
+import { hostHas } from '@/lib/host-capabilities'
+import { SlidersHorizontal, Zap, ZapFilled } from '@/lib/icons'
+import { formatModelPillLabel } from '@/lib/model-status-label'
+import { reasoningEffortLabel } from '@/lib/reasoning-effort'
+import { useStoresSelector } from '@/lib/use-session-slice'
+import { cn } from '@/lib/utils'
+import { $approvalModes, type ApprovalMode } from '@/store/approval-mode'
+import { repoStatusForCwd } from '@/store/coding-status'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
+import { $activeGatewayProfile } from '@/store/profile'
+import { projectNameForCwd } from '@/store/projects'
+import { toggleReview } from '@/store/review'
+import { $currentCwd, $currentModelSource, $defaultReasoningEffort } from '@/store/session'
+import { $botChatSessionIds, $sessionStates, $sessionTiles, isBotChatSession } from '@/store/session-states'
+import { $signUpRequired } from '@/store/visitor-access'
+
+import { useComposerModelPillLabel } from './contrib'
+import { GHOST_ICON_BTN } from './control-classes'
+import { useComposerBranch } from './hooks/use-composer-branch'
+import { ModelPill } from './model-pill'
+import { ReasoningPill } from './reasoning-pill'
+import { RICH_INPUT_SLOT } from './rich-editor'
+import { useComposerScope } from './scope'
+import { CodingStatusRow } from './status-stack/coding-row'
+import type { ChatBarState } from './types'
+import { ComposerApprovalPill, ComposerProjectPill } from './workspace-controls'
+
+const UNKNOWN_TIER = atom('')
+
+interface CompactControlsSummary {
+  approvalLabel: string
+  approvalMode: ApprovalMode
+  effortLabel: string | null
+  modelLabel: string
+  nonDefaultApproval: boolean
+  pinnedOverride: boolean
+  projectLabel: string | null
+}
+
+function captureActiveEditorSelection(): (() => void) | null {
+  const editor = document.activeElement
+
+  if (!(editor instanceof HTMLElement) || editor.dataset.slot !== RICH_INPUT_SLOT) {
+    return null
+  }
+
+  const selection = window.getSelection()
+
+  const savedRange =
+    selection?.anchorNode &&
+    selection.focusNode &&
+    editor.contains(selection.anchorNode) &&
+    editor.contains(selection.focusNode)
+      ? {
+          anchorNode: selection.anchorNode,
+          anchorOffset: selection.anchorOffset,
+          focusNode: selection.focusNode,
+          focusOffset: selection.focusOffset
+        }
+      : null
+
+  return () => {
+    if (!editor.isConnected || isElementInHiddenPane(editor)) {
+      return
+    }
+
+    editor.focus({ preventScroll: true })
+
+    if (savedRange && editor.contains(savedRange.anchorNode) && editor.contains(savedRange.focusNode)) {
+      window
+        .getSelection()
+        ?.setBaseAndExtent(
+          savedRange.anchorNode,
+          savedRange.anchorOffset,
+          savedRange.focusNode,
+          savedRange.focusOffset
+        )
+    }
+  }
+}
+
+export interface CompactControlsSheetState {
+  enabled: boolean
+  handleCloseAutoFocus: (event: Event) => void
+  open: boolean
+  openSheet: () => void
+  setOpen: (open: boolean) => void
+}
+
+/** Coordinates the compact controls bottom sheet's open state, responsive gate,
+ *  and composer editor focus + caret preservation when opened mid-typing. */
+export function useCompactControlsSheet(redesigned = true, hudMode = false): CompactControlsSheetState {
+  const compactWidth = useStore($widthClass) === 'compact'
+  const signUpRequired = useStore($signUpRequired)
+  const [open, setOpen] = useState(false)
+  const restoreFocusRef = useRef<(() => void) | null>(null)
+  const enabled = redesigned && !hudMode && compactWidth && !signUpRequired
+
+  const openSheet = useCallback(() => {
+    restoreFocusRef.current = captureActiveEditorSelection()
+    setOpen(true)
+  }, [])
+
+  const handleCloseAutoFocus = useCallback((event: Event) => {
+    const restore = restoreFocusRef.current
+    restoreFocusRef.current = null
+
+    if (restore) {
+      event.preventDefault()
+      restore()
+    }
+  }, [])
+
+  return {
+    enabled,
+    handleCloseAutoFocus,
+    open: enabled && open,
+    openSheet,
+    setOpen
+  }
+}
+
+function resolveModelSummaryLabel({
+  customPillLabel,
+  currentModel,
+  fastMode,
+  fallbackLabel,
+  model,
+  runtimeId,
+  serviceTier
+}: {
+  customPillLabel: null | string | undefined
+  currentModel: string
+  fastMode: boolean
+  fallbackLabel: string
+  model: ChatBarState['model']
+  runtimeId: null | string
+  serviceTier: string
+}): string {
+  if (!currentModel.trim()) {
+    return fallbackLabel
+  }
+
+  if (customPillLabel) {
+    return customPillLabel
+  }
+
+  return formatModelPillLabel(currentModel, {
+    fastMode,
+    requireCapabilities: !runtimeId,
+    serviceTier,
+    supportsFast: model.supportsFast,
+    supportsUltrafast: model.supportsUltrafast
+  })
+}
+
+function resolveEffortSummaryLabel({
+  defaultEffort,
+  model,
+  reasoningEffort,
+  reasoningEffortWire,
+  reasoningPending
+}: {
+  defaultEffort: string
+  model: ChatBarState['model']
+  reasoningEffort: string
+  reasoningEffortWire: string
+  reasoningPending: boolean
+}): string | null {
+  if (!model.reasoningMenuContent || model.supportsReasoning === false || reasoningPending) {
+    return null
+  }
+
+  return reasoningEffortLabel(reasoningEffort || defaultEffort || DEFAULT_REASONING_EFFORT, reasoningEffortWire)
+}
+
+function resolveProjectSummaryLabel(cwd: null | string | undefined, viewCwd: string, globalCwd: string): string | null {
+  const effectiveCwd = (cwd || viewCwd || globalCwd || '').trim()
+
+  return effectiveCwd ? projectNameForCwd(effectiveCwd) || pathLeaf(effectiveCwd) : null
+}
+
+function useCompactControlsSummary({
+  cwd,
+  model,
+  profile
+}: {
+  cwd?: null | string
+  model: ChatBarState['model']
+  profile?: null | string
+}): CompactControlsSummary {
+  const { t } = useI18n()
+  const view = useSessionView()
+  const viewModel = useStore(view.$model)
+  const fastMode = useStore(view.$fast)
+  const serviceTier = useStore(view.$serviceTier ?? UNKNOWN_TIER)
+  const reasoningEffort = useStore(view.$reasoningEffort)
+  const reasoningEffortWire = useStore(view.$reasoningEffortWire)
+  const reasoningPending = useStore(view.$reasoningEffortPending)
+  const defaultEffort = useStore($defaultReasoningEffort)
+  const modelSource = useStore($currentModelSource)
+  const runtimeId = useStore(view.$runtimeId)
+  const viewCwd = useStore(view.$cwd)
+  const globalCwd = useStore($currentCwd)
+  const activeProfile = useStore($activeGatewayProfile)
+  const modes = useStore($approvalModes)
+
+  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
+  const approvalMode: ApprovalMode = modes[targetProfile] ?? 'smart'
+
+  const approvalLabels: Record<ApprovalMode, string> = {
+    manual: t.shell.approvalMode.manual,
+    smart: t.shell.approvalMode.smart,
+    off: t.shell.approvalMode.off
+  }
+
+  const currentModel = model.model || viewModel
+
+  const customPillLabel = useComposerModelPillLabel({
+    compact: false,
+    model: currentModel,
+    reasoningEffort: reasoningEffort || ''
+  })
+
+  return {
+    approvalLabel: approvalLabels[approvalMode],
+    approvalMode,
+    effortLabel: resolveEffortSummaryLabel({
+      defaultEffort,
+      model,
+      reasoningEffort,
+      reasoningEffortWire,
+      reasoningPending
+    }),
+    modelLabel: resolveModelSummaryLabel({
+      currentModel,
+      customPillLabel,
+      fallbackLabel: t.settings.sections.model,
+      fastMode,
+      model,
+      runtimeId,
+      serviceTier
+    }),
+    nonDefaultApproval: approvalMode !== 'smart',
+    pinnedOverride: view.kind === 'primary' && !runtimeId && modelSource === 'manual' && Boolean(currentModel.trim()),
+    projectLabel: resolveProjectSummaryLabel(cwd, viewCwd, globalCwd)
+  }
+}
+
+/** Slim single-row summary trigger replacing the 4 nowrap pills on compact phones (< 640px).
+ *  Always surfaces non-default approval mode alongside model and project context. */
+export function ComposerCompactControlsTrigger({
+  cwd,
+  disabled,
+  model,
+  onOpen,
+  profile
+}: {
+  cwd?: null | string
+  disabled: boolean
+  model: ChatBarState['model']
+  onOpen: () => void
+  profile?: null | string
+}) {
+  const { t } = useI18n()
+  const summary = useCompactControlsSummary({ cwd, model, profile })
+
+  const ariaParts = [t.composer.sessionControls]
+
+  if (summary.nonDefaultApproval) {
+    ariaParts.push(`${t.shell.approvalMode.title}: ${summary.approvalLabel}`)
+  }
+
+  ariaParts.push(summary.modelLabel)
+
+  if (summary.effortLabel) {
+    ariaParts.push(summary.effortLabel)
+  }
+
+  if (summary.projectLabel) {
+    ariaParts.push(summary.projectLabel)
+  }
+
+  return (
+    <Button
+      aria-haspopup="dialog"
+      aria-label={ariaParts.join(' · ')}
+      className="h-(--composer-control-size) min-w-0 flex-1 gap-1.5 rounded-md px-1 text-xs font-normal text-(--ui-text-secondary) hover:bg-(--chrome-action-hover) hover:text-foreground"
+      data-approval-mode={summary.approvalMode}
+      data-non-default-approval={summary.nonDefaultApproval ? '' : undefined}
+      data-slot="composer-compact-summary"
+      data-testid="composer-compact-controls-trigger"
+      disabled={disabled}
+      onClick={onOpen}
+      type="button"
+      variant="ghost"
+    >
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+        {summary.nonDefaultApproval && (
+          <span
+            className={cn(
+              'inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] leading-none font-medium',
+              summary.approvalMode === 'off'
+                ? 'bg-(--ui-accent)/18 text-foreground'
+                : 'bg-(--chrome-action-hover) text-foreground'
+            )}
+            data-testid="composer-compact-approval-badge"
+          >
+            {summary.approvalMode === 'off' ? (
+              <ZapFilled className="size-2.5 shrink-0" />
+            ) : (
+              <Zap className="size-2.5 shrink-0 opacity-80" />
+            )}
+            <span>{summary.approvalLabel}</span>
+          </span>
+        )}
+        <span className="min-w-0 truncate text-foreground">{summary.modelLabel}</span>
+        {summary.pinnedOverride && (
+          <span
+            aria-label={t.shell.statusbar.modelPinned}
+            className="size-1 shrink-0 rounded-full bg-(--ui-accent)"
+            data-testid="model-pinned-dot"
+            role="img"
+          />
+        )}
+        {summary.effortLabel && (
+          <span className="shrink-0 text-(--ui-text-tertiary)">· {summary.effortLabel}</span>
+        )}
+        {summary.projectLabel && (
+          <span className="min-w-0 shrink truncate text-(--ui-text-tertiary)">· {summary.projectLabel}</span>
+        )}
+      </span>
+      <SlidersHorizontal className="size-3.5 shrink-0 opacity-70" />
+    </Button>
+  )
+}
+
+/** Compact 1-tap icon trigger visible ONLY when the resting summary row is collapsed
+ *  (virtual keyboard open or short viewport). Keeps non-default approval mode signaled. */
+export function ComposerCompactKeyboardControlsButton({
+  active = true,
+  disabled,
+  onOpen,
+  profile
+}: {
+  active?: boolean
+  disabled: boolean
+  onOpen: () => void
+  profile?: null | string
+}) {
+  const { t } = useI18n()
+  const activeProfile = useStore($activeGatewayProfile)
+  const modes = useStore($approvalModes)
+
+  if (!active) {
+    return null
+  }
+
+  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
+  const approvalMode: ApprovalMode = modes[targetProfile] ?? 'smart'
+  const nonDefaultApproval = approvalMode !== 'smart'
+
+  const approvalLabel =
+    approvalMode === 'off'
+      ? t.shell.approvalMode.off
+      : approvalMode === 'manual'
+        ? t.shell.approvalMode.manual
+        : t.shell.approvalMode.smart
+
+  const ariaLabel = nonDefaultApproval
+    ? `${t.composer.sessionControls} · ${t.shell.approvalMode.title}: ${approvalLabel}`
+    : t.composer.sessionControls
+
+  return (
+    <Button
+      aria-haspopup="dialog"
+      aria-label={ariaLabel}
+      className={cn(GHOST_ICON_BTN, 'relative shrink-0 p-0')}
+      data-approval-mode={approvalMode}
+      data-non-default-approval={nonDefaultApproval ? '' : undefined}
+      data-slot="composer-compact-keyboard-trigger"
+      data-testid="composer-compact-settings-button"
+      disabled={disabled}
+      onClick={onOpen}
+      onMouseDown={event => {
+        if (hostHas('keepFocusOnPress')) {
+          event.preventDefault()
+        }
+      }}
+      size="icon"
+      type="button"
+      variant="ghost"
+    >
+      <SlidersHorizontal className="size-4" />
+      {nonDefaultApproval && (
+        <span
+          aria-hidden="true"
+          className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-(--ui-accent)"
+          data-testid="composer-approval-alert-dot"
+        />
+      )}
+    </Button>
+  )
+}
+
+function CompactSheetGitSection({
+  clearDraft,
+  cwd,
+  draftRef,
+  guidedChat,
+  onCloseSheet,
+  sessionId
+}: {
+  clearDraft?: () => void
+  cwd?: null | string
+  draftRef?: MutableRefObject<string>
+  guidedChat: boolean
+  onCloseSheet: () => void
+  sessionId?: null | string
+}) {
+  const scope = useComposerScope()
+  const showsAdvancedChrome = useStore($showsAdvancedChrome)
+
+  const botChat = useStoresSelector([$botChatSessionIds, $sessionStates, $sessionTiles], () =>
+    isBotChatSession(sessionId)
+  )
+
+  const resolvedRepoPath = !guidedChat && showsAdvancedChrome && !botChat ? cwd?.trim() || undefined : undefined
+  const status = useStore(repoStatusForCwd(resolvedRepoPath))
+  const fallbackDraftRef = useRef('')
+
+  const { handleBranchOff, handleConvertBranch, handleListBranches, handleSwitchBranch, openInWorktree } =
+    useComposerBranch({ clearDraft: clearDraft ?? (() => undefined), cwd, draftRef: draftRef ?? fallbackDraftRef })
+
+  if (!resolvedRepoPath || !status) {
+    return null
+  }
+
+  return (
+    <div className="border-t border-(--ui-stroke-tertiary) pt-2" data-slot="composer-controls-git-section">
+      <CodingStatusRow
+        onBranchOff={handleBranchOff}
+        onConvertBranch={handleConvertBranch}
+        onListBranches={handleListBranches}
+        onOpen={() => {
+          onCloseSheet()
+          toggleReview(scope.target === 'main' ? null : (cwd ?? null), scope.target)
+        }}
+        onOpenWorktree={path => {
+          onCloseSheet()
+          openInWorktree(path)
+        }}
+        onSwitchBranch={handleSwitchBranch}
+        repoPath={resolvedRepoPath}
+      />
+    </div>
+  )
+}
+
+export interface ComposerCompactControlsSheetProps {
+  active?: boolean
+  busy: boolean
+  clearDraft?: () => void
+  cwd?: null | string
+  disabled: boolean
+  draftRef?: MutableRefObject<string>
+  guidedChat: boolean
+  model: ChatBarState['model']
+  onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
+  onCloseAutoFocus: (event: Event) => void
+  onOpenChange: (open: boolean) => void
+  open: boolean
+  profile?: null | string
+  sessionId?: null | string
+}
+
+/** Touch-friendly bottom sheet housing Model, Reasoning effort, Workspace, Approvals, and Git status
+ *  on compact viewports (< 640px). Reuses the canonical pill controls verbatim. */
+export function ComposerCompactControlsSheet({
+  active = true,
+  busy,
+  clearDraft,
+  cwd,
+  disabled,
+  draftRef,
+  guidedChat,
+  model,
+  onChangeCwd,
+  onCloseAutoFocus,
+  onOpenChange,
+  open,
+  profile,
+  sessionId
+}: ComposerCompactControlsSheetProps) {
+  const { t } = useI18n()
+  const view = useSessionView()
+  const viewCwd = useStore(view.$cwd)
+  const globalCwd = useStore($currentCwd)
+
+  if (!active) {
+    return null
+  }
+
+  const effectiveCwd = (cwd || viewCwd || globalCwd || '').trim()
+  const hasReasoning = Boolean(model.reasoningMenuContent) && model.supportsReasoning !== false
+
+  return (
+    <Sheet onOpenChange={onOpenChange} open={open}>
+      <SheetContent
+        className="gap-0 p-0"
+        data-slot="composer-controls-sheet"
+        onCloseAutoFocus={onCloseAutoFocus}
+        side="bottom"
+      >
+        <div aria-hidden="true" className="mx-auto mt-2 h-1 w-9 rounded-full bg-(--ui-stroke-secondary)" />
+        <SheetHeader className="px-4 pt-2 pb-1">
+          <SheetTitle>{t.composer.sessionControls}</SheetTitle>
+          <SheetDescription className="sr-only">{t.composer.sessionControls}</SheetDescription>
+        </SheetHeader>
+        <div className="flex min-h-0 flex-col gap-1 overflow-y-auto px-4 pb-4">
+          <div
+            className="flex items-center justify-between gap-3 border-b border-(--ui-stroke-tertiary) py-1"
+            data-slot="composer-controls-row"
+          >
+            <span className="shrink-0 text-xs font-medium text-(--ui-text-secondary)">
+              {t.settings.sections.model}
+            </span>
+            <ModelPill disabled={disabled} model={model} />
+          </div>
+
+          {hasReasoning && (
+            <div
+              className="flex items-center justify-between gap-3 border-b border-(--ui-stroke-tertiary) py-1"
+              data-slot="composer-controls-row"
+            >
+              <span className="shrink-0 text-xs font-medium text-(--ui-text-secondary)">
+                {t.shell.modelOptions.effort}
+              </span>
+              <ReasoningPill disabled={disabled} model={model} />
+            </div>
+          )}
+
+          {effectiveCwd && (
+            <div
+              className="flex items-center justify-between gap-3 border-b border-(--ui-stroke-tertiary) py-1"
+              data-slot="composer-controls-row"
+            >
+              <span className="shrink-0 text-xs font-medium text-(--ui-text-secondary)">
+                {t.shell.statusbar.toggleWorkspace}
+              </span>
+              <ComposerProjectPill
+                busy={busy}
+                cwd={cwd}
+                disabled={disabled}
+                onChangeCwd={onChangeCwd}
+                sessionId={sessionId}
+              />
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-3 py-1" data-slot="composer-controls-row">
+            <span className="shrink-0 text-xs font-medium text-(--ui-text-secondary)">
+              {t.shell.statusbar.toggleApprovalMode}
+            </span>
+            <ComposerApprovalPill disabled={disabled} profile={profile} />
+          </div>
+
+          {open && (
+            <CompactSheetGitSection
+              clearDraft={clearDraft}
+              cwd={cwd}
+              draftRef={draftRef}
+              guidedChat={guidedChat}
+              onCloseSheet={() => onOpenChange(false)}
+              sessionId={sessionId}
+            />
+          )}
+        </div>
+      </SheetContent>
+    </Sheet>
+  )
+}

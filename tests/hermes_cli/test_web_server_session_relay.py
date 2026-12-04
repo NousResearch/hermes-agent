@@ -601,3 +601,34 @@ class TestAttachOnlyHostsKeepChatting:
         assert not relay_mod._local_owner(GatewayDiscovery("absent"))
         assert not relay_mod._local_owner(GatewayDiscovery("inaccessible", reason_code="attach_only_managed_install"))
         assert not relay_mod._local_owner(GatewayDiscovery("absent", reason_code="profile_runs_elsewhere"))
+
+
+class TestHostedRoomsStayWithTheGateway:
+    """With the relay on, hosted Bot rooms over ``/api/ws`` reach the gateway, which runs its own
+    ``HostedRoomService``: serve must not start a second one beside it. An attach-only host keeps it,
+    since there serve may be the only owner while no gateway runs."""
+
+    @staticmethod
+    def _boot(monkeypatch, *, mode: str, attach_only: str | None) -> list[str]:
+        import hermes_cli.web_server as web_server_mod
+        from tui_gateway import methods_groups
+        started: list[str] = []
+        monkeypatch.setattr(web_server_mod, "_warm_gateway_module", lambda: None)
+        monkeypatch.setattr(web_server_mod, "_eager_reconcile_own_session_db", lambda: None)
+        monkeypatch.setattr(methods_groups, "start_hosted_room_service", lambda *a, **k: started.append("rooms"))
+        monkeypatch.setattr(methods_groups, "stop_hosted_room_service", lambda **_kwargs: True)
+        monkeypatch.setattr(relay_mod, "sessions_mode", lambda: mode)
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: attach_only)
+        monkeypatch.setattr(relay_mod.SessionRelay, "start", lambda self: None)
+        for key in ("HERMES_DESKTOP", "HERMES_DASHBOARD_SESSION_TOKEN"):
+            monkeypatch.delenv(key, raising=False)
+        with TestClient(web_server_mod.app, raise_server_exceptions=False):
+            pass
+        return started
+
+    def test_the_relay_leaves_hosted_rooms_to_the_gateway(self, monkeypatch):
+        assert self._boot(monkeypatch, mode="gateway", attach_only=None) == []
+
+    @pytest.mark.parametrize("mode, attach_only", [("legacy", None), ("gateway", "managed_install")])
+    def test_without_the_relay_or_on_an_attach_only_host_serve_runs_them(self, monkeypatch, mode, attach_only):
+        assert self._boot(monkeypatch, mode=mode, attach_only=attach_only) == ["rooms"]

@@ -61,12 +61,25 @@ def desktop_pool_backend() -> bool:
     return os.environ.get("HERMES_DESKTOP") == "1" and os.environ.get("HERMES_DASHBOARD_SESSION_TOKEN", "") != ""
 
 
-def start_session_relay(app: Any) -> SessionRelay | None:
-    """Called by the standalone lifespan: build the relay when the switch says ``gateway`` and this
-    process has no session authority of its own and is not a Desktop pool backend."""
+def _relay_wanted(app: Any) -> bool:
+    """The switch says ``gateway``, this process has no session authority of its own and it is not
+    a Desktop pool backend."""
     if getattr(app.state, "session_authority", None) is not None or getattr(app.state, "gateway_runner", None):
-        return None
-    if desktop_pool_backend() or sessions_mode() != GATEWAY:
+        return False
+    return not desktop_pool_backend() and sessions_mode() == GATEWAY
+
+
+def hosted_rooms_on_gateway(app: Any) -> bool:
+    """Whether this process leaves hosted Bot rooms to the gateway: the relay will run here, so every
+    ``/api/ws`` socket (hosted-room ones included) reaches the gateway, which runs its own
+    ``HostedRoomService``. Not on an attach-only host, where no gateway may run and this process is
+    then the only owner, as on main."""
+    return _relay_wanted(app) and attach_only_reason() is None
+
+
+def start_session_relay(app: Any) -> SessionRelay | None:
+    """Called by the standalone lifespan: build the relay when ``_relay_wanted``."""
+    if not _relay_wanted(app):
         return None
     from hermes_constants import get_hermes_home
     relay = app.state.session_relay = SessionRelay(Path(get_hermes_home()))

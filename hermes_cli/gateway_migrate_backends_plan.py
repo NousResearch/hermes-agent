@@ -1065,6 +1065,12 @@ def _gateway(plan: BackendPlan, host, force_interrupt: bool) -> None:
         plan.no_service = True  # its by-hand steps are built once every check has run (build_plan)
         return
     _legacy(plan, host)
+    if gs["kind"] == "windows" and gs.get("foreign"):
+        # The task is named after the profile only: another home's task would be taken as this home's sign-in
+        # launcher, and a rollback or restart would end it.
+        plan.blockers.append(f"The gateway's sign-in task {gs.get('unit')} {gs['foreign']}: the move would take "
+                             f"it as this home's gateway and could end that home's gateway. Remove or rename it "
+                             f"from the installation that made it, then re-run. Nothing changed.")
     if gs["kind"] == "windows" and gs["installed"] and not gs["enabled"]:
         # A disabled Hermes_Gateway task starts nothing at sign-in: after a reboot the old address would be
         # dark. Enabling it is the user's call (it may be disabled on purpose).

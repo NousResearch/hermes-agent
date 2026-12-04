@@ -94,24 +94,32 @@ def file_gates_on(text: str, platform: str) -> bool:
 
 
 def _is_integration_mark(node: ast.expr) -> bool:
-    """``pytest.mark.integration`` / ``mark.integration``, called or not."""
+    """``pytest.mark.integration`` / ``mark.integration``, called or not.
+
+    Only those two spellings count; ``other.mark.integration`` or
+    ``marks.integration`` may be a different marker and keep the file listed.
+    """
     if isinstance(node, ast.Call):
         node = node.func
     if not (isinstance(node, ast.Attribute) and node.attr == "integration"):
         return False
     owner = node.value
-    return (isinstance(owner, ast.Attribute) and owner.attr == "mark") or (
-        isinstance(owner, ast.Name) and owner.id == "mark"
+    if isinstance(owner, ast.Name):
+        return owner.id == "mark"
+    return (
+        isinstance(owner, ast.Attribute) and owner.attr == "mark"
+        and isinstance(owner.value, ast.Name) and owner.value.id == "pytest"
     )
 
 
 def _marks_integration(value: ast.expr) -> bool:
     """A ``pytestmark`` value that unconditionally applies the integration mark.
 
-    Only the mark itself or a list/tuple holding it counts: a conditional
-    expression may resolve without it, and then the file's tests could run.
+    Only the mark itself or a list holding it counts: a conditional
+    expression may resolve without it, and then the file's tests could run,
+    and pytest rejects a tuple at collection, an error the lane must report.
     """
-    if isinstance(value, (ast.List, ast.Tuple)):
+    if isinstance(value, ast.List):
         return any(_is_integration_mark(elt) for elt in value.elts)
     return _is_integration_mark(value)
 

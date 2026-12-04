@@ -113,6 +113,9 @@ _fire_fence_lock_state = threading.local()
 _JOBS_LOCK_TIMEOUT_SECONDS = 30.0
 OUTPUT_DIR = CRON_DIR / "output"
 ONESHOT_GRACE_SECONDS = 120
+# Set by ``pause_job(skip_missed=True)`` (a transfer's paused copy), cleared when the job runs
+# again: its first resume starts at the next future occurrence, never an overdue one.
+SKIP_MISSED_ON_RESUME = "skip_missed_on_resume"
 
 
 @dataclass(frozen=True)
@@ -1650,6 +1653,7 @@ def _complete_job_record(job: dict[str, Any]) -> None:
 def _activate_job_record(job: dict[str, Any]) -> None:
     """Clear pause markers in place so *job* is runnable again."""
     job.update(enabled=True, state="scheduled", paused_at=None, paused_reason=None)
+    job.pop(SKIP_MISSED_ON_RESUME, None)
 
 
 def _normalize_workdir(workdir: Optional[str]) -> Optional[str]:
@@ -2131,8 +2135,12 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
     return _with_job(job_id, apply)
 
 
-def pause_job(job_id: str, reason: Optional[str] = None) -> Optional[dict[str, Any]]:
+def pause_job(job_id: str, reason: Optional[str] = None, *,
+              skip_missed: bool = False) -> Optional[dict[str, Any]]:
     """Pause a job without deleting it. Accepts a job ID or name.
+
+    ``skip_missed`` (a transfer's copy, whose occurrences belong to the computer it came from):
+    the first resume starts at the next future occurrence instead of keeping an overdue one.
 
     A job that has finished has nothing to pause. Saying so here keeps the caller from the
     terminal-activation guard in ``update_job``, whose message is about resuming and which a
@@ -2150,6 +2158,7 @@ def pause_job(job_id: str, reason: Optional[str] = None) -> Optional[dict[str, A
         "state": "paused",
         "paused_at": _hermes_now().isoformat(),
         "paused_reason": reason,
+        **({SKIP_MISSED_ON_RESUME: True} if skip_missed else {}),
     })
 
 
@@ -2167,8 +2176,10 @@ def resume_job(job_id: str) -> Optional[dict[str, Any]]:
         return None
     stored_next = job.get("next_run_at")
     stored_dt = _parse_aware(stored_next) if stored_next else None
+    skip_missed = bool(job.get(SKIP_MISSED_ON_RESUME))
     if (
         job["schedule"].get("kind") in {"cron", "interval"}
+        and not skip_missed
         and stored_dt is not None
         and _instant_at_or_before(stored_dt, _hermes_now())
     ):
@@ -2179,17 +2190,20 @@ def resume_job(job_id: str) -> Optional[dict[str, Any]]:
             job.get("name", job["id"]), stored_next)
     else:
         next_run_at = compute_next_run(job["schedule"], timezone=job.get("timezone"))
-    if next_run_at is None and job["schedule"].get("kind") == "once":
+    next_dt = _parse_aware(next_run_at) if next_run_at else None
+    if job["schedule"].get("kind") == "once" and (next_run_at is None or (
+            skip_missed and next_dt is not None and _instant_at_or_before(next_dt, _hermes_now()))):
         run_at = job["schedule"].get("run_at", "unknown")
         raise ValueError(
             f"Cannot resume: one-shot time {run_at} is in the past "
-            f"(grace window: {ONESHOT_GRACE_SECONDS}s) and will never fire.")
+            f"(grace window: {0 if skip_missed else ONESHOT_GRACE_SECONDS}s) and will never fire.")
     return update_job(job["id"], {
         "enabled": True,
         "state": "scheduled",
         "paused_at": None,
         "paused_reason": None,
         "next_run_at": next_run_at,
+        **({SKIP_MISSED_ON_RESUME: None} if skip_missed else {}),
     })
 
 
@@ -2216,6 +2230,7 @@ def trigger_job(job_id: str, extra_prompt: Optional[str] = None) -> Optional[dic
         # overwritten slot comes back at claim time (an extra fire, cron/extra_fire.py).
         "manual_run_at": manual_run_at, extra_fire.RESTORE_KEY: extra_fire.restore_target(job),
         "manual_run_prompt": (extra_prompt or None),
+        **({SKIP_MISSED_ON_RESUME: None} if job.get(SKIP_MISSED_ON_RESUME) else {}),
     })
 
 

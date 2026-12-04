@@ -1,10 +1,9 @@
 name: TRIAL arm64 IO (do not merge)
 
-# Throwaway experiment: where test_install_ps1_pinned_git_extract.py's ~120 s go on
-# Windows arm64, and what seeding the repair scenario from setup-pm's own Git tree
-# would save. Times the download, the self-extractor, the HTTPS-helper probe, a
-# fresh Get-PinnedGit, the repair Get-PinnedGit, a copy of setup's tree, and a
-# repair seeded from that copy. Then runs the real test file for the baseline.
+# Throwaway experiment, round 2: where the rest of test_install_ps1_pinned_git_extract.py's
+# ~92 s goes. Round 1 timed Get-PinnedGit at ~20 s per call (17 s extraction, 2 s
+# download), but the driver spent ~42 s before its first line. Time dot-sourcing
+# install.ps1 in fresh processes, and each of the file's two tests on its own.
 on:
   push:
     branches: ['ci-trial/arm64-io']
@@ -36,60 +35,38 @@ jobs:
         shell: cmd
         run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
 
-      - name: Time the pieces
+      - name: Time process start and dot-sourcing install.ps1
         shell: bash
         run: |
-          cat > "$RUNNER_TEMP/driver.ps1" <<'PS1'
-          param([string]$Root, [string]$Work, [string]$SetupStore)
-          $ErrorActionPreference = 'Stop'
-          . (Join-Path $Root 'scripts\install.ps1') -HermesHome (Join-Path $Work 'home')
-          function T([string]$label, [scriptblock]$b) {
-              $sw = [Diagnostics.Stopwatch]::StartNew(); $r = & $b; $sw.Stop()
-              Write-Host ("{0,-46} {1,7:N1} s" -f $label, $sw.Elapsed.TotalSeconds); return $r
-          }
-          $target = "win32-$(Get-WindowsArch)"; $pin = $script:GitPinFiles[$target]
-          Write-Host "target=$target url=$($pin.Url)"
-          $dl = Join-Path $Work 'dl'; New-Item -ItemType Directory -Force $dl | Out-Null
-          $sfxPath = Join-Path $dl 'portable-git.7z.exe'
-          T 'download (Invoke-VerifiedDownload, primary)' { Invoke-VerifiedDownload -Url $pin.Url -MirrorUrl $pin.MirrorUrl -Sha256 $pin.Sha256 -OutFile $sfxPath } | Out-Null
-          Write-Host ("archive size {0:N1} MB" -f ((Get-Item $sfxPath).Length / 1MB))
-          T 'download again (mirror URL only)' { Invoke-VerifiedDownload -Url $pin.MirrorUrl -Sha256 $pin.Sha256 -OutFile (Join-Path $dl 'mirror.7z.exe') } | Out-Null
-          T 'sha256 of the archive' { Get-FileHash -Algorithm SHA256 $sfxPath } | Out-Null
-          $x = Join-Path $Work 'x'; New-Item -ItemType Directory -Force $x | Out-Null
-          T 'self-extract (-y)' { $p = [Diagnostics.Process]::Start($sfxPath, "-o`"$x`" -y"); $p.WaitForExit(); if ($p.ExitCode) { throw "sfx $($p.ExitCode)" } } | Out-Null
-          Write-Host ("extracted files: {0}" -f (Get-ChildItem -Recurse -File $x).Count)
-          T 'Test-PinnedGitHttpsReady on that tree' { Test-PinnedGitHttpsReady (Join-Path $x 'cmd\git.exe') } | Out-Null
-          T 'Remove-PinnedGitTree of that tree' { Remove-PinnedGitTree $x } | Out-Null
-
-          $env:HERMES_RUNTIME_DIR = Join-Path $Work 'tools'
-          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          $git = T 'Get-PinnedGit, empty store (test step 1)' { Get-PinnedGit }
-          $exec = (& $git --exec-path 2>$null); $helper = Join-Path "$exec".Trim() 'git-remote-https.exe'
-          Remove-Item -LiteralPath $helper -Force
-          T 'Get-PinnedGit, helper deleted (test step 2)' { Get-PinnedGit } | Out-Null
-
-          # Seeded repair: start from setup-pm's own tree instead of a fresh extraction.
-          $setupTree = Get-ChildItem -Directory $SetupStore -Filter 'git-*' | Select-Object -First 1
-          Write-Host "setup tree: $($setupTree.FullName)"
-          $seedStore = Join-Path $Work 'seed'; New-Item -ItemType Directory -Force $seedStore | Out-Null
-          $seedEntry = Join-Path $seedStore $setupTree.Name
-          T 'robocopy setup tree into a fresh store' { robocopy $setupTree.FullName $seedEntry /E /NFL /NDL /NJH /NJS /NP /MT:16 | Out-Null; if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }; $global:LASTEXITCODE = 0 } | Out-Null
-          $env:HERMES_RUNTIME_DIR = $seedStore
-          $g2 = T 'Get-PinnedGit on the copied tree (no-op?)' { Get-PinnedGit }
-          Write-Host "copied tree accepted as-is: $($g2 -eq (Join-Path $seedEntry 'cmd\git.exe'))"
-          $exec = (& $g2 --exec-path 2>$null); Remove-Item -LiteralPath (Join-Path "$exec".Trim() 'git-remote-https.exe') -Force
-          T 'Get-PinnedGit repair of the copied tree' { Get-PinnedGit } | Out-Null
+          W="$(cygpath -w "$GITHUB_WORKSPACE")"
+          now() { python -c "import time;print(time.time())"; }
+          t() { local s e; s=$(now); "$@" > /dev/null 2>&1; e=$(now); python -c "print(f'{round($e-$s,1):6}s  ' + '''$label''')"; }
+          for i in 1 2 3; do
+            label="powershell exit only #$i" t powershell.exe -NoProfile -NonInteractive -Command 'exit 0'
+            label="powershell Get-ChildItem #$i" t powershell.exe -NoProfile -NonInteractive -Command 'Get-ChildItem . | Out-Null'
+            label="dot-source install.ps1 #$i" t powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '$W\\scripts\\install.ps1' -HermesHome '$W\\h'"
+            label="dot-source + Get-WindowsArch #$i" t powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '$W\\scripts\\install.ps1' -HermesHome '$W\\h'; Get-WindowsArch"
+          done
+          cat > "$RUNNER_TEMP/inproc.ps1" <<'PS1'
+          param([string]$Root)
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          . (Join-Path $Root 'scripts\install.ps1') -HermesHome (Join-Path $Root 'h')
+          Write-Host ("in-process dot-source: {0:N1} s" -f $sw.Elapsed.TotalSeconds)
+          $sw.Restart(); $null = Get-WindowsArch
+          Write-Host ("in-process Get-WindowsArch: {0:N1} s" -f $sw.Elapsed.TotalSeconds)
+          $sw.Restart(); $j = Start-Job { 1 }; $j | Wait-Job | Remove-Job
+          Write-Host ("Start-Job round trip: {0:N1} s" -f $sw.Elapsed.TotalSeconds)
           PS1
-          SETUP_STORE="$(cygpath -w "$RUNNER_TEMP/setup-pm/tools")"
-          WORK="$(cygpath -w "$RUNNER_TEMP/pg")"
-          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$RUNNER_TEMP/driver.ps1")" \
-            -Root "$(cygpath -w "$GITHUB_WORKSPACE")" -Work "$WORK" -SetupStore "$SETUP_STORE"
+          for i in 1 2; do powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$RUNNER_TEMP/inproc.ps1")" -Root "$W"; done
 
-      - name: Baseline, the real test file alone
+      - name: Each test on its own
         shell: bash
         run: |
-          scripts/run_tests.sh tests/scripts/install/test_install_ps1_pinned_git_extract.py -- \
-            -m "platforms and not integration" -v --tb=short --durations=0
+          for k in test_pinned_git_extracts_without_a_bzip2_capable_tar test_held_file_never_leaves_a_partial_git_tree; do
+            rm -f test_durations.json
+            scripts/run_tests.sh tests/scripts/install/test_install_ps1_pinned_git_extract.py -- \
+              -m "platforms and not integration" -k "$k" -v --tb=short 2>&1 | grep -E "Summary|✓ tests|✗ tests"
+          done
         env:
           OPENROUTER_API_KEY: ''
           OPENAI_API_KEY: ''

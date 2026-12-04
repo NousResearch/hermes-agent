@@ -292,7 +292,7 @@ class XAIImageGenProvider(StaticImageGenProvider):
                 payload["images"] = image_fields
             endpoint_url = f"{base_url}/images/edits"
         else:
-            payload = {
+            payload: dict[str, Any] = {
                 "model": model_id, "prompt": prompt, "aspect_ratio": _XAI_ASPECT_RATIOS.get(aspect, "1:1"),
                 "resolution": xai_res,
             }

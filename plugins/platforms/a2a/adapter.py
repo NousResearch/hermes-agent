@@ -558,7 +558,8 @@ class A2AAdapter(BasePlatformAdapter):
             return any(self._resolve_locked(tid, state, text) for tid in self._pending_order.get(context_id, ()))
 
     def _scope_for_agent(self, agent: Optional[dict]) -> tuple[str, str]:
-        return tuple(str((agent or self._agents[""]).get(k) or "") for k in ("slug", "tenant"))
+        row = agent or self._agents[""]
+        return (str(row.get("slug") or ""), str(row.get("tenant") or ""))
 
     def _end_task(self, rec: dict, state: str, text: str, stored_reply: str = "") -> tuple[dict, None]:
         """Complete a task immediately (rejected / not ready) and build its terminal Task."""

@@ -12,6 +12,7 @@ import stat
 import sys
 from collections.abc import Callable, Mapping, MutableMapping
 from pathlib import Path
+from typing import Any
 
 _profile_fallback_warned: bool = False
 
@@ -1440,7 +1441,8 @@ def apply_ipv4_preference(force: bool = False) -> None:
                 return _original_getaddrinfo(host, port, family, type, proto, flags)
         return _original_getaddrinfo(host, port, family, type, proto, flags)
     _ipv4_getaddrinfo._hermes_ipv4_patched = True  # type: ignore[attr-defined]
-    socket.getaddrinfo = _ipv4_getaddrinfo  # type: ignore[assignment]
+    socket_mod: Any = socket
+    socket_mod.getaddrinfo = _ipv4_getaddrinfo
 
 
 PARTIAL_STREAM_STUB_ID = "partial-stream-stub"

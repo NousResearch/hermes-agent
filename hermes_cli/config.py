@@ -25,7 +25,7 @@ import tempfile
 import threading
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Dict, Any, Literal, Optional, List, Tuple, Set
+from typing import Dict, Any, Literal, Mapping, Optional, List, Tuple, Set
 
 import hermes_yaml as yaml
 
@@ -1367,12 +1367,12 @@ def _strip_dotted_keys(cfg: dict, dotted_keys: set) -> tuple[dict, set]:
 _ENV_REF_RE = re.compile(r"\${([^}]+)}")
 
 
-def _env_expand_match(m: re.Match) -> str:
+def _env_expand_match(m: re.Match, env: Optional[Mapping[str, str]] = None) -> str:
     """Expand one ``${VAR}`` (legacy bare name) or ``${env:VAR}`` (Cursor-style SecretRef).
     Other SecretRef sources (``file:``, ``bitwarden:``, ``vault:``...) are NOT resolved here:
     external backends inject their values into the environment at startup (the ``secrets:``
     block), so a config ref only ever needs the env shape. Unresolved refs stay verbatim so
-    callers can detect them."""
+    callers can detect them. With *env*, names are read there (another process's environment)."""
     raw = m.group(0)
     inner = m.group(1).strip()
     name = _env_ref_var_name(inner)
@@ -1384,7 +1384,7 @@ def _env_expand_match(m: re.Match) -> str:
                 "startup, so reference the variable as ${env:NAME} instead",
                 raw, inner.split(":", 1)[0])
         return raw  # non-env source, or empty ``${env:}``
-    val = _env_ref_lookup(name)
+    val = _env_ref_lookup(name) if env is None else env.get(name)
     if val is not None:
         return val
     if inner.startswith("env:"):
@@ -1409,14 +1409,14 @@ def _env_ref_var_name(ref: str) -> Optional[str]:
     return ref
 
 
-def _expand_env_vars(obj):
-    """Recursively expand ``${VAR}`` / ``${env:VAR}`` in string values (keys/non-strings untouched)."""
+def _expand_env_vars(obj, env: Optional[Mapping[str, str]] = None):
+    """Recursively expand ``${VAR}`` / ``${env:VAR}`` in string values (keys/non-strings untouched), in *env*."""
     if isinstance(obj, str):
-        return _ENV_REF_RE.sub(_env_expand_match, obj)
+        return _ENV_REF_RE.sub(_env_expand_match if env is None else (lambda m: _env_expand_match(m, env)), obj)
     if isinstance(obj, dict):
-        return {k: _expand_env_vars(v) for k, v in obj.items()}
+        return {k: _expand_env_vars(v, env) for k, v in obj.items()}
     if isinstance(obj, list):
-        return [_expand_env_vars(item) for item in obj]
+        return [_expand_env_vars(item, env) for item in obj]
     return obj
 
 

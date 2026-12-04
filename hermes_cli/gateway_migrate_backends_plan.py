@@ -100,6 +100,10 @@ class BackendPlan:
     legacy_units: list[dict] = field(default_factory=list)  # pre-rename hermes.service units the move replaces
     unsupported: list[tuple[Optional[BackendItem], str, list[str]]] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
+    # Other profiles' dashboards the move retires once it verified (gateway_migrate_backends_secondary).
+    secondaries: list[dict] = field(default_factory=list)
+    same_home: list[BackendItem] = field(default_factory=list)  # other backends of this home, beside the primary
+    retire_only: bool = False  # another home's gateway serves this profile: only its dashboard is retired
 
     @property
     def nothing_to_do(self) -> bool:
@@ -130,15 +134,25 @@ class BackendPlan:
 
     def step_titles(self) -> list[dict]:
         """The steps a migration runs, in order, each with its name and a one-line title."""
+        if self.retire_only:
+            return _secondary().retire_steps(self)
         manual = self.rec.get("supervisor") == "manual"
+        stop = {"scheduled-task": "end the old backend's task and disable it (the task is kept)",
+                "startup-folder": "stop the old backend and move its Startup-folder entry into the home's "
+                                  "backend_migration folder (moved back by a rollback or --restore)"}.get(self.rec.get("supervisor") or "")
         titles = {
             "preflight": "check that the move can run (nothing changed yet)",
             "manifest": "record the current state in backend_migration.json (backups of config.yaml and .env)",
             "webapp_bundle": "build the Webapp bundle" if self.bundle_missing else "check the Webapp bundle (built)",
             "write_config": "write .env and webapp.* (" + ", ".join(self.config_writes()) + ")",
-            "gateway_service": "make sure the gateway runs as a user service" + "".join(
-                f" (replacing {u['unit']}; a copy is kept for --restore)" for u in self.legacy_units),
-            "stop_old_backend": "stop the old backend" + ("" if manual else " and disable it (its unit file is kept)")
+            "gateway_service": ("make sure the gateway starts at sign-in (a Startup-folder login item when it has no "
+                                "autostart; an existing gateway task is left as it is)"
+                                if self.gateway.get("kind") == "windows" else
+                                "make sure the gateway runs as a user service" + "".join(
+                                    f" (replacing {u['unit']}; a copy is kept for --restore)"
+                                    for u in self.legacy_units)),
+            "stop_old_backend": (stop or "stop the old backend"
+                                 + ("" if manual else " and disable it (its unit file is kept)"))
                                 + (", then the gateway running outside its service" if self.stray_gateway else ""),
             "start_gateway": "start or restart the gateway",
             "verify": "verify " + " and ".join(format_address(h, self.new_port) for h in self.verify_hosts)
@@ -173,7 +187,13 @@ class BackendPlan:
                             for i, t, s in self.unsupported],
             "notices": list(self.notices), "nothing_to_do": self.nothing_to_do,
             "steps": self.step_titles() if self.shows_steps else [],
+            **({"secondaries": _secondary().public_view(self)} if self.secondaries else {}),
         }
+
+
+def _secondary():
+    from hermes_cli import gateway_migrate_backends_secondary as secondary
+    return secondary
 
 
 def probe_host(bind: str) -> str:
@@ -481,9 +501,10 @@ def _launchd_manual_stop(item: Optional[BackendItem]) -> Optional[str]:
 
 
 def _supervisor_kind(item: BackendItem, host) -> str:
-    """``systemd`` / ``launchd`` / ``manual`` when this command drives it, else an _UNSUPPORTED key."""
+    """``systemd`` / ``launchd`` / ``manual`` (and on Windows ``scheduled-task`` / ``startup-folder``) when
+    this command drives it, else an _UNSUPPORTED key."""
     if host.os_family() == "win32":
-        return "windows"
+        return _windows_kind(item, host)[0]
     if item.supervisor == "systemd":
         # A system unit is never driven, root or not: `sudo hermes` refuses a per-user checkout, and
         # the gateway would have to become a system service of the unit's User= (not this caller's).
@@ -495,6 +516,15 @@ def _supervisor_kind(item: BackendItem, host) -> str:
     if item.supervisor in ("manual", "detached"):
         return "manual"
     return item.supervisor if item.supervisor in _UNSUPPORTED else "unknown"
+
+
+def _windows_kind(item: BackendItem, host) -> tuple[str, Optional[str]]:
+    """:func:`gateway_migrate_backends_windows.drive_kind`, read once per backend (it asks Task Scheduler)."""
+    memo = vars(item)
+    if "_windows_drive" not in memo:
+        from hermes_cli.gateway_migrate_backends_windows import drive_kind
+        memo["_windows_drive"] = drive_kind(item, host)
+    return memo["_windows_drive"]
 
 
 # What `hermes gateway status` prints for each case, quoted from its output (systemd and launchd here,
@@ -609,6 +639,8 @@ def _unsupported_entry(item: Optional[BackendItem], kind: str, host) -> tuple:
     address = _address_of(item, host) if item else None
     old_host, old_port = address if address else (None, None)
     why = _UNSUPPORTED[kind] if address or item is None else _UNSUPPORTED[kind] + " " + _UNSUPPORTED["unknown-address"]
+    if kind == "windows" and item is not None and (refused := _windows_kind(item, host)[1]):
+        why = f"{refused} {why}"
     env = _manual_launcher_env(item, kind, host)  # names only leave this function
     keys: list[str] = []
     if kind in ("windows", "launchd-system") or (
@@ -663,6 +695,9 @@ def _select(plan: BackendPlan, items: list[BackendItem], address, host) -> None:
         if not mine:
             plan.blockers.append(f"No old backend of this home listens on {format_address(*address)}; "
                                  f"found: {', '.join(found) or 'none'}.")
+    if len(mine) > 1 and address is None and (picked := _secondary().pick_primary(mine, host)) is not None and \
+            _supervisor_kind(picked[0], host) not in _UNSUPPORTED:
+        mine, plan.same_home = [picked[0]], picked[1]  # one profile's dashboard each: the others retire with it
     if len(mine) > 1:
         where = ", ".join(_address_text(_address_of(i, host)) for i in mine)
         hint = "Pick one with --address HOST:PORT." if address is None else "The supplied address is not unique."
@@ -705,6 +740,8 @@ def _record(item: BackendItem, host) -> tuple[dict, Optional[dict]]:
         rec["control_group"] = props.get("ControlGroup") or None
         if env is None:
             env = host.unit_launcher_env(item.unit, item.scope)
+    if kind == "scheduled-task" and item.unit:
+        rec["unit_file_state"] = host.windows_task_state(item.unit)  # enabled / disabled: put back as it was
     if kind == "launchd":
         rec["was_loaded"] = True  # the report lists only launchd jobs that are loaded
         if env is None and item.unit_path:
@@ -868,16 +905,23 @@ def _secret_source_address(item: Optional[BackendItem], host, keep_webapp: bool)
     return _target(host, old, keep_webapp)[0] if old is not None else None
 
 
+def secret_sources_enabled(cfg: dict) -> bool:
+    """Whether *cfg* enables an external secret source (``secrets:``), detected by shape as the ``.env``
+    loader does; one applies after the ``.env`` and may set or override any variable."""
+    secrets = cfg.get("secrets")
+    return isinstance(secrets, dict) and any(isinstance(v, dict) and v.get("enabled") is True
+                                             for v in secrets.values())
+
+
 def secret_source_blocker(host, *, address: Optional[tuple[str, int]] = None, nix: bool = False) -> Optional[str]:
     """An enabled external secret source (``secrets:``) may set or override HERMES_DASHBOARD_PUBLIC_URL
     after the ``.env`` loads, so which public URL the old backend serves cannot be told, unless
     ``webapp.public_url`` is already set (the plan then copies none)."""
     cfg = host.effective_config()
-    webapp, secrets = cfg.get("webapp"), cfg.get("secrets")
+    webapp = cfg.get("webapp")
     if isinstance(webapp, dict) and webapp.get("public_url"):
         return None
-    if not (isinstance(secrets, dict) and any(isinstance(v, dict) and v.get("enabled") is True
-                                                for v in secrets.values())):
+    if not secret_sources_enabled(cfg):
         return None
     from hermes_constants import get_managed_system
 
@@ -1043,6 +1087,27 @@ def _gateway(plan: BackendPlan, host, force_interrupt: bool) -> None:
         plan.no_service = True  # its by-hand steps are built once every check has run (build_plan)
         return
     _legacy(plan, host)
+    if gs["kind"] == "windows" and gs.get("foreign"):
+        # The task and the Startup-folder login item are named after the profile only: another home's would be
+        # taken as this home's sign-in launcher, and a rollback or restart would end its task.
+        what = f"sign-in task {gs.get('unit')}" if gs.get("task") else "Startup-folder login item"
+        ends = " and could end that home's gateway" if gs.get("task") else ""
+        plan.blockers.append(f"The gateway's {what} {gs['foreign']}: the move would take it as this home's gateway"
+                             f"{ends}. Remove or rename it from the installation that made it, then re-run. "
+                             f"Nothing changed.")
+    if gs["kind"] == "windows" and gs.get("state_unread"):
+        # schtasks /Query failed: a disabled task would pass the check below, and nothing would start at sign-in.
+        plan.blockers.append(f"Whether the gateway's sign-in task {gs.get('unit')} is enabled cannot be read "
+                             f"(schtasks /Query failed), so this command cannot tell whether the gateway would start "
+                             f"after the next sign-in. Run this again, or check the task in Task Scheduler. "
+                             f"Nothing changed.")
+    elif gs["kind"] == "windows" and gs["installed"] and not gs["enabled"]:
+        # A disabled Hermes_Gateway task starts nothing at sign-in: after a reboot the old address would be
+        # dark. Enabling it is the user's call (it may be disabled on purpose).
+        plan.blockers.append(f"The gateway's sign-in task {gs.get('unit')} is disabled, so after the next sign-in "
+                             f"nothing would serve the old address. Enable the task (Task Scheduler, or "
+                             f"`schtasks /Change /TN {gs.get('unit')} /ENABLE`) or remove it (`hermes gateway "
+                             f"uninstall`), then re-run. Nothing changed.")
     if gs["running_pid"] and not gs["active"]:
         _stray_gateway(plan, host, gs["running_pid"], force_interrupt)
     if reason := host.gateway_preflight():
@@ -1222,8 +1287,9 @@ def _owner_problem(host) -> Optional[str]:
     name = profile_name_for_home(str(host.home))
     if kind == "other":
         return (f"Profile {name} is served by another home's gateway ({owner}), whose Webapp settings are that "
-                f"home's, so this dry run does not plan the move. Stop the old backend through its supervisor "
-                f"and turn on the Webapp in the profile that runs that gateway. Nothing changed.")
+                f"home's, so this dry run does not plan the move. Turn on the Webapp in the profile that runs that "
+                f"gateway first ({_owner_command(host)}), then run this again to retire this profile's "
+                f"dashboard. Nothing changed.")
     if kind == "unknown":
         return (f"Cannot tell which gateway serves profile {name}: it has no gateway service of its own and no "
                 f"running gateway serves it. Identify which gateway serves this profile "
@@ -1232,13 +1298,24 @@ def _owner_problem(host) -> Optional[str]:
     return None
 
 
+def _owner_command(host) -> str:
+    owner = host.owner_gateway_home()
+    where = hermes_command(str(owner), powershell=host.os_family() == "win32") if owner else "hermes -p <that profile>"
+    return f"{where} gateway migrate --backends --apply"
+
+
 def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False) -> BackendPlan:
     plan = BackendPlan(home=str(host.home))
     plan.powershell = host.os_family() == "win32"
     if problem := host.config_problem():
         plan.blockers.append(f"{problem}: fix it and re-run the dry run. Nothing changed.")
         return plan
-    _select(plan, host.backends(), address, host)
+    items = host.backends()
+    _select(plan, items, address, host)
+    if plan.powershell and not (plan.candidates or plan.unsupported or plan.blockers) and (
+            hidden := host.windows_hidden_backend()):
+        plan.blockers.append(hidden)  # an elevated or other-session backend: the scan cannot read it
+        return plan
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
     if (plan.unsupported or plan.candidates) and (elsewhere := run_elsewhere_refusal(host.home)) is not None:
         # A plugin runs this profile elsewhere. The gateway a move starts would refuse the profile, and
@@ -1248,6 +1325,8 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         plan.unsupported, plan.candidates = [], []
         return plan
     if (plan.unsupported or plan.candidates) and (problem := _owner_problem(host)):
+        if plan.candidates and _secondary().plan_retire_only(plan, host, force_interrupt):
+            return plan
         plan.blockers.append(problem)
         plan.unsupported = [(item, why, []) for item, why, _steps in plan.unsupported]
         plan.candidates = []
@@ -1287,11 +1366,20 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         plan.blockers.append(f"This command runs inside {plan.rec['unit']} itself, so stopping that unit would end "
                              f"the run. Run it from a terminal that is not part of that unit, or re-run with "
                              f"--detach.")
+    _secondary().attach(plan, host, items, plan.same_home, force_interrupt=force_interrupt)
     return plan
 
 
 def _gateway_line(plan: BackendPlan) -> str:
     gs = plan.gateway
+    if gs.get("kind") == "windows":
+        start = "restart it" if gs.get("active") else "start it"
+        if not gs.get("installed"):
+            return f"no autostart → add the Startup-folder login item `hermes gateway install` writes, then {start}"
+        what = f"task {gs.get('unit')}" if gs.get("task") else "Startup-folder login item"
+        if not gs.get("enabled"):
+            return f"task {gs.get('unit')} is disabled: it does not start at sign-in (see the blocker)"
+        return f"starts at sign-in ({what}, left as it is) → {start}"
     if not gs.get("installed") and gs.get("kind") == "launchd":
         hermes = hermes_command(plan.home, powershell=plan.powershell)
         return f"not installed → install the launchd agent ({hermes} gateway install; it starts at login)"
@@ -1315,7 +1403,7 @@ def format_plan(plan: BackendPlan, *, dry_run: bool) -> list[str]:
                   "    Steps, in this order (one command per line):"]
         lines += [f"      {s}" for s in steps]
     if plan.rec:
-        lines += _plan_body(plan)
+        lines += _secondary().retire_body(plan) if plan.retire_only else _plan_body(plan)
     if plan.takes_over:
         lines += ["", "  The move also:", *[f"    • {t}" for t in plan.takes_over]]
     if plan.blockers:
@@ -1328,7 +1416,8 @@ def format_plan(plan: BackendPlan, *, dry_run: bool) -> list[str]:
 def _plan_body(plan: BackendPlan) -> list[str]:
     rec = plan.rec
     who = {"systemd": f"systemd {rec['scope']} unit {rec['unit']}", "launchd": f"launchd job {rec['unit']}",
-           "manual": "a process started by hand"}[rec["supervisor"]]
+           "manual": "a process started by hand", "scheduled-task": f"Task Scheduler task {rec['unit']}",
+           "startup-folder": f"Startup-folder entry {rec['unit_path']}"}[rec["supervisor"]]
     pid = f", pid {rec['pid']}" if rec.get("pid") else ", not running"
     auth = plan.auth_before
     choices = (", ".join(auth["providers"]) or "none") if auth and auth["providers"] is not None else "unknown"

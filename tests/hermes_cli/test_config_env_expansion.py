@@ -12,6 +12,17 @@ class TestExpandEnvVars:
         assert _expand_env_vars(True) is True
         assert _expand_env_vars(None) is None
 
+    def test_an_explicit_environment_replaces_this_processs(self, monkeypatch):
+        monkeypatch.setenv("LOGIN_PASSWORD", "this-process")
+        monkeypatch.delenv("UNSET_ELSEWHERE", raising=False)
+        doc = {"a": "${LOGIN_PASSWORD}", "b": ["x-${env:LOGIN_PASSWORD}", "${UNSET_ELSEWHERE}"], "c": 3}
+
+        other = _expand_env_vars(doc, {"LOGIN_PASSWORD": "other-process"})
+
+        assert other == {"a": "other-process", "b": ["x-other-process", "${UNSET_ELSEWHERE}"], "c": 3}
+        assert _expand_env_vars(doc, {})["a"] == "${LOGIN_PASSWORD}"  # not set there: never this process's value
+        assert _expand_env_vars(doc)["a"] == "this-process"  # the default reads this process, as before
+
 
 class TestLoadConfigExpansion:
     def test_load_config_expands_env_vars(self, tmp_path, monkeypatch):

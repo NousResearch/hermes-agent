@@ -1702,8 +1702,8 @@ def test_a_run_killed_after_publishing_config_yaml_is_never_reported_rolled_back
     host = FakeHost(home)
     real_publish = hostmod._publish
 
-    def killed_after_the_config_rename(staged, path):
-        data = real_publish(staged, path)
+    def killed_after_the_config_rename(staged, path, checked):
+        data = real_publish(staged, path, checked)
         if path.name == "config.yaml":
             raise Killed()
         return data

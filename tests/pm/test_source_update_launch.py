@@ -19,6 +19,7 @@ import pytest
 
 import pm
 from hermes_cli import venv_sync
+from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
 from pm.environments import install_state_dir, runtime_facts_path, selected_venv, site_packages
 from pm import paths
 from pm.lock import Facts
@@ -453,12 +454,8 @@ def test_real_bootstrap_reexecs_before_app_imports(source_launch, tmp_path, isol
     assert not (root / ".lazy-refresh-incomplete").exists()
 
 
-@pytest.mark.platforms("posix")
-@pytest.mark.parametrize("argv", [[], ["--version"]])
-def test_failed_launch_completion_degrades_to_a_warning(source_launch, tmp_path, isolated_python, argv):
-    """An update whose dependency sync cannot finish (offline, bad lock) must leave a usable
-    CLI on the previous generation with a warning — and a metadata query must not even try."""
-    root, _store_python, worker_command = source_launch
+def _bootstrap_entry(root, tmp_path, worker_command, setup=""):
+    """A script that boots the real hermes_bootstrap in *root*, after *setup* runs."""
     repository = Path(__file__).resolve().parents[2]
     shutil.copy2(repository / "hermes_bootstrap.py", root / "hermes_bootstrap.py")
     (root / "launch_test_tools.py").write_text(
@@ -468,7 +465,7 @@ def test_failed_launch_completion_degrades_to_a_warning(source_launch, tmp_path,
         "import pm.client\n"
         "from pm import paths\n"
         f"paths.lockfile_path = lambda: Path({str(tmp_path / 'tool-lock.json')!r})\n"
-        f"pm.client.runtime_command = lambda *args, **kwargs: {worker_command!r}\n",
+        f"pm.client.runtime_command = lambda *args, **kwargs: {worker_command!r}\n" + setup,
         encoding="utf-8",
     )
     entry = root / "launch_probe.py"
@@ -479,6 +476,17 @@ def test_failed_launch_completion_degrades_to_a_warning(source_launch, tmp_path,
         "print(json.dumps({'executable': sys.executable, 'args': sys.argv[1:]}))\n",
         encoding="utf-8",
     )
+    return entry
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("argv", [[], ["--version"]])
+def test_failed_launch_completion_degrades_to_a_warning(source_launch, tmp_path, argv):
+    """An update whose dependency sync cannot finish (offline, bad lock) must leave a usable
+    CLI on the previous generation with a warning — and a metadata query must not even try."""
+    root, _store_python, worker_command = source_launch
+    python = worker_command[0]
+    entry = _bootstrap_entry(root, tmp_path, worker_command)
     pm.sync_venv(["all"], explicit=True, project_root=root)
     previous = _fact(root)
     lock = root / "uv.lock"
@@ -487,13 +495,13 @@ def test_failed_launch_completion_degrades_to_a_warning(source_launch, tmp_path,
     before_receipts = _receipts(tmp_path)
 
     result = subprocess.run(
-        [str(isolated_python), str(entry), *argv], cwd=root,
+        [python, str(entry), *argv], cwd=root,
         env=dict(os.environ), capture_output=True, text=True, timeout=60,
         check=False,
     )
 
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {"executable": str(isolated_python), "args": argv}
+    assert json.loads(result.stdout) == {"executable": python, "args": argv}
     assert _fact(root) == previous
     if argv:
         assert "source-update completion failed" not in result.stderr
@@ -615,3 +623,30 @@ def test_failed_sync_of_a_completed_tree_counts_toward_the_cap(source_launch, mo
             venv_sync.prepare_launch(root, [])
         assert venv_sync.completion_retry_state(root)[1] == attempt
 
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("supervised", "attempts", "code"), [
+    ("1", venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS, GATEWAY_FATAL_CONFIG_EXIT_CODE), ("1", 1, 1), ("", venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS, 1),
+])
+def test_unbootable_supervised_launch_parks_once_retries_are_spent(
+        source_launch, tmp_path, supervised, attempts, code):
+    """With nothing committed to boot, a supervised launch exits 1 (retry) while the repair may
+    still heal itself, and EX_CONFIG (park) once it is out of automatic retries (#163855)."""
+    root, _store_python, worker_command = source_launch
+    entry = _bootstrap_entry(root, tmp_path, worker_command, setup=(
+        # The fixture's interpreter is a venv; PM's bare store Python refuses to boot without one.
+        "import pm.environments as environments\n"
+        "def refuse(root, reason='no dependency environment is committed for this install'):\n"
+        "    raise environments.NoCommittedEnvironment(reason)\n"
+        "environments._require_own_dependencies = refuse\n"))
+    (root / "uv.lock").write_text("version = 1\nnot valid TOML\n", encoding="utf-8")
+    venv_sync.arm_completion(root)
+    for _ in range(attempts):
+        venv_sync.record_failed_sync(root)
+    result = subprocess.run(
+        [worker_command[0], str(entry), "gateway", "run"], cwd=root, capture_output=True, text=True,
+        env={**os.environ, "HERMES_SUPERVISED_CHILD": supervised}, timeout=60, check=False,
+    )
+    assert result.returncode == code, result.stderr
+    assert "no dependency environment is committed" in result.stderr
+    assert ("hermes update" in result.stderr.rsplit("committed", 1)[1]) is (code != 1)

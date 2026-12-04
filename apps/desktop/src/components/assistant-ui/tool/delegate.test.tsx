@@ -98,4 +98,29 @@ describe('delegate card fade', () => {
     // on a container (styles.css invariant).
     expect(container.querySelector('[data-delegate-card]')?.hasAttribute('data-conversation-scaffold')).toBe(false)
   })
+
+  it('constrains the delegate card, row grid, and live ticker to a single column track', () => {
+    $activeSessionId.set(SESSION)
+    upsertSubagent(
+      SESSION,
+      {
+        goal: 'Inspect the delegate card',
+        status: 'running',
+        subagent_id: 'delegate-tool:call-1:0',
+        task_index: 0,
+        text: 'Running checks'
+      },
+      true,
+      'subagent.thinking'
+    )
+
+    const { container } = renderCard()
+    const card = container.querySelector('[data-delegate-card]')
+    const row = card?.firstElementChild
+    const ticker = container.querySelector('[data-tool-ticker]')
+
+    expect(card?.classList.contains('grid-cols-1')).toBe(true)
+    expect(row?.classList.contains('grid-cols-1')).toBe(true)
+    expect(ticker?.classList.contains('min-w-0')).toBe(true)
+  })
 })

@@ -533,6 +533,12 @@
   align-items: center;
 }
 
+:root[data-shell='portal'] .conn-tools-switch [aria-disabled='true'],
+:root[data-shell='portal'] .conn-tools-group-action[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 :root[data-shell='portal'] .conn-tools-row[data-off] .conn-tool-name {
   color: var(--portal-text-tertiary);
 }

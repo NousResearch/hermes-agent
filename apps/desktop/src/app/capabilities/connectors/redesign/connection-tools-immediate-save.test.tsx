@@ -6,7 +6,7 @@ import { NotificationStack } from '@/components/notifications'
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { previewInterfaceMode } from '@/store/interface-mode'
-import { clearNotifications } from '@/store/notifications'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
@@ -181,6 +181,14 @@ function policyCall(index: number): { change: { disabled_tools?: string[]; type?
   return { change: call[1] as { disabled_tools?: string[]; type?: string }, expected: call[2] as string }
 }
 
+function deferSave() {
+  const gate = Promise.withResolvers<typeof okSave>()
+
+  setConnectorPolicy.mockImplementationOnce(() => gate.promise)
+
+  return gate
+}
+
 beforeAll(stubResizeObserver)
 
 beforeEach(() => {
@@ -224,20 +232,21 @@ describe('ConnectionToolsPage immediate saving', () => {
       disabled_tools: ['old_tool', 'list_issues'],
       type: 'tools'
     })
-    expect(toggle.hasAttribute('disabled')).toBe(true)
-    expect(other.hasAttribute('disabled')).toBe(true)
+    expect(toggle.getAttribute('aria-disabled')).toBe('true')
+    expect(toggle.hasAttribute('disabled')).toBe(false)
+    expect(other.getAttribute('aria-disabled')).toBe('true')
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
     expect(screen.queryByText(/unsaved changes/i)).toBeNull()
 
     await act(async () => finish?.(okSave))
 
-    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false))
+    await waitFor(() => expect(toggle.getAttribute('aria-disabled')).toBeNull())
     expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('turns an area off in one write and offers a keyboard-reachable Undo in a polite live region', async () => {
-    renderTools({}, true)
+    const view = renderTools({}, true)
 
     fireEvent.click(screen.getByRole('button', { name: 'Turn all off: Issues' }))
 
@@ -249,7 +258,22 @@ describe('ConnectionToolsPage immediate saving', () => {
     })
     expect(policyCall(0).expected).toBe('rev-1')
 
-    const undo = await screen.findByRole('button', { name: 'Undo' })
+    await screen.findByRole('button', { name: 'Undo' })
+
+    // The write's own policy refetch echoes the same set under a new revision: the offer stays.
+    view.rerender(
+      elements(
+        {
+          hosted: hostedView({
+            disabled: ['old_tool', 'list_issues', 'create_issue', 'delete_issue'],
+            revision: 'rev-2'
+          })
+        },
+        true
+      )
+    )
+
+    const undo = screen.getByRole('button', { name: 'Undo' })
     const live = undo.closest('[role="status"]')
 
     expect(live?.getAttribute('aria-live')).toBe('polite')
@@ -264,6 +288,66 @@ describe('ConnectionToolsPage immediate saving', () => {
     expect(policyCall(1).change.disabled_tools).toEqual(['old_tool'])
     expect(policyCall(1).expected).toBe('rev-2')
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull())
+  })
+
+  it('retires the earlier Undo offer when a newer edit starts', async () => {
+    renderTools({}, true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn all off: Issues' }))
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(1))
+    await screen.findByRole('button', { name: 'Undo' })
+
+    const staleUndo = $notifications.get().find(entry => entry.action?.label === 'Undo')?.action
+
+    expect(staleUndo).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Turn list_issues on' }))
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull())
+
+    act(() => {
+      staleUndo?.onClick()
+    })
+
+    expect(setConnectorPolicy).toHaveBeenCalledTimes(2)
+    expect(policyCall(1).change.disabled_tools).toEqual(['old_tool', 'create_issue', 'delete_issue'])
+  })
+
+  it('dismisses the Undo offer when an outside policy change arrives', async () => {
+    const view = renderTools({}, true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn all off: Issues' }))
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(1))
+    await screen.findByRole('button', { name: 'Undo' })
+
+    view.rerender(
+      elements({ hosted: hostedView({ disabled: ['old_tool', 'create_issue'], revision: 'rev-2' }) }, true)
+    )
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull())
+  })
+
+  it('dismisses the Undo offer on unmount and ignores its stale action', async () => {
+    const view = renderTools({}, true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn all off: Issues' }))
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(1))
+    await screen.findByRole('button', { name: 'Undo' })
+
+    const staleUndo = $notifications.get().find(entry => entry.action?.label === 'Undo')?.action
+
+    expect(staleUndo).toBeTruthy()
+
+    view.unmount()
+
+    expect($notifications.get().some(entry => entry.action?.label === 'Undo')).toBe(false)
+
+    act(() => {
+      staleUndo?.onClick()
+    })
+
+    expect(setConnectorPolicy).toHaveBeenCalledTimes(1)
   })
 
   it('turns an area on in one write with the real changed count', async () => {
@@ -283,13 +367,26 @@ describe('ConnectionToolsPage immediate saving', () => {
   })
 
   it('keeps the bulk result when Undo fails, then retries the undo from Try again', async () => {
-    renderTools({}, true)
+    const view = renderTools({}, true)
 
     fireEvent.click(screen.getByRole('button', { name: 'Turn all off: Issues' }))
 
     await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(1))
+    await screen.findByRole('button', { name: 'Undo' })
 
-    const undo = await screen.findByRole('button', { name: 'Undo' })
+    view.rerender(
+      elements(
+        {
+          hosted: hostedView({
+            disabled: ['old_tool', 'list_issues', 'create_issue', 'delete_issue'],
+            revision: 'rev-2'
+          })
+        },
+        true
+      )
+    )
+
+    const undo = screen.getByRole('button', { name: 'Undo' })
     const list = screen.getByRole('switch', { name: 'Turn list_issues on' })
 
     setConnectorPolicy.mockRejectedValueOnce(new Error('undo failed'))
@@ -313,6 +410,64 @@ describe('ConnectionToolsPage immediate saving', () => {
 
     await waitFor(() => expect(list.getAttribute('aria-checked')).toBe('true'))
     expect(failed.isConnected).toBe(false)
+  })
+
+  it('reconciles local and baseline to an authoritative refetch that landed mid-write', async () => {
+    const gate = deferSave()
+    const view = renderTools()
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Turn list_issues off' }))
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(1))
+
+    // The policy refetch lands while the write is in flight; its key differs from the optimistic one.
+    view.rerender(elements({ hosted: hostedView({ disabled: ['old_tool', 'create_issue'], revision: 'rev-2' }) }))
+
+    await act(async () => gate.reject(new Error('write failed')))
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Those tool rules were not saved.'))
+    expect(screen.getByRole('switch', { name: 'Turn list_issues off' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('switch', { name: 'Turn create_issue on' }).getAttribute('aria-checked')).toBe('false')
+
+    // Baseline is authoritative too: the next failure reverts here, not to the pre-refetch list.
+    const second = deferSave()
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Turn list_issues off' }))
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    await act(async () => second.reject(new Error('write failed again')))
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Those tool rules were not saved.'))
+    expect(screen.getByRole('switch', { name: 'Turn list_issues off' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('switch', { name: 'Turn create_issue on' }).getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('keeps focus on a switch marked aria-disabled while its write is serialized', async () => {
+    const gate = deferSave()
+
+    renderTools()
+
+    const toggle = screen.getByRole('switch', { name: 'Turn list_issues off' })
+
+    toggle.focus()
+    expect(toggle.ownerDocument.activeElement).toBe(toggle)
+
+    fireEvent.click(toggle)
+
+    await waitFor(() => expect(toggle.getAttribute('aria-disabled')).toBe('true'))
+    expect(toggle.hasAttribute('disabled')).toBe(false)
+    expect(toggle.ownerDocument.activeElement).toBe(toggle)
+
+    // A second activation while pending is ignored, and focus is still on the switch.
+    fireEvent.click(toggle)
+    expect(setConnectorPolicy).toHaveBeenCalledTimes(1)
+    expect(toggle.ownerDocument.activeElement).toBe(toggle)
+
+    await act(async () => gate.resolve(okSave))
+
+    await waitFor(() => expect(toggle.getAttribute('aria-disabled')).toBeNull())
   })
 
   it('reverts a failed switch and retries the same write from Try again', async () => {

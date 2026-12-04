@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { notify } from '@/store/notifications'
+import { dismissNotification, notify } from '@/store/notifications'
 
+import { sameSet } from '../derive-tools'
 import type { ToolRowModel, ToolsEditorStatus } from '../types'
 import type { SaveResult } from '../use-tools-editor'
 
@@ -31,6 +32,11 @@ export interface ConnectionToolsEditorOptions {
   onSave: (disabled: string[]) => Promise<SaveResult>
   savedDisabled: readonly string[]
   status: ToolsEditorStatus | null
+  /**
+   * Changes when the authoritative policy revision changes. A conflict can return the same tool
+   * set under a new revision, so this token makes the list reconcile even when `savedKey` matches.
+   */
+  syncToken?: string | null
   tools: readonly ToolRowModel[]
 }
 
@@ -38,9 +44,10 @@ export interface ConnectionToolsEditorOptions {
  * The Tools page's immediate-save editor: every switch and every area bulk action writes the
  * complete disabled-tool list through the sheet's own save path, one write at a time.
  *
- * A write is serialized: `pending` disables every switch and bulk action until the policy
+ * A write is serialized: `pending` marks every switch and bulk action busy until the policy
  * mutation settles, so two revisions can never race each other. The optimistic list paints the
- * new state at once; a failure restores the last accepted list, a conflict reloads and says so.
+ * new state at once; a failure or conflict reconciles to the latest authoritative list, and a
+ * conflict reloads and says so.
  */
 export function useConnectionToolsEditor({
   copy,
@@ -48,6 +55,7 @@ export function useConnectionToolsEditor({
   onSave,
   savedDisabled,
   status,
+  syncToken,
   tools
 }: ConnectionToolsEditorOptions): ConnectionToolsEditor {
   const { t } = useI18n()
@@ -58,6 +66,15 @@ export function useConnectionToolsEditor({
   const [notice, setNotice] = useState<ConnectionToolsNotice | null>(null)
 
   const pendingRef = useRef(false)
+  // The latest authoritative list, readable after an await even when the prop has just changed.
+  const savedDisabledRef = useRef<readonly string[]>(savedDisabled)
+  savedDisabledRef.current = savedDisabled
+  // What the backend last confirmed (or the page last adopted); an echo of our own write must not
+  // look like an outside edit and dismiss the Undo offer.
+  const acceptedRef = useRef<string[]>([...savedDisabled])
+  const undoToastIdRef = useRef<null | string>(null)
+  const generationRef = useRef(0)
+  const mountedRef = useRef(true)
   const handlers = useRef({ onConflict, onSave })
   handlers.current = { onConflict, onSave }
   const stringsRef = useRef(strings)
@@ -65,21 +82,50 @@ export function useConnectionToolsEditor({
   const copyRef = useRef(copy)
   copyRef.current = copy
 
+  // Any newer edit (or a real outside change) retires the previous Undo offer: a stale restore
+  // must never overwrite the edit the user made after it.
+  const invalidateUndo = () => {
+    generationRef.current += 1
+
+    const toastId = undoToastIdRef.current
+
+    undoToastIdRef.current = null
+
+    if (toastId !== null) {
+      dismissNotification(toastId)
+    }
+  }
+
+  const adoptSaved = (saved: string[]) => {
+    acceptedRef.current = saved
+    setLocal(saved)
+    setBaseline(saved)
+  }
+
+  const unmount = () => {
+    mountedRef.current = false
+    invalidateUndo()
+  }
+
+  useEffect(() => unmount, [])
+
   const savedKey = [...savedDisabled].sort().join('\u0000')
 
   useEffect(() => {
     // A refetch can land while a later write is in flight (the previous write's invalidation), and
-    // its older list must not paint over the optimistic one. The write owns the list until it settles.
+    // its older list must not paint over the optimistic one. The write reconciles when it settles.
     if (pendingRef.current) {
       return
     }
 
-    const saved = [...savedDisabled]
+    const saved = [...savedDisabledRef.current]
 
-    setLocal(saved)
-    setBaseline(saved)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the list's identity is its content
-  }, [savedKey])
+    if (!sameSet(saved, acceptedRef.current)) {
+      invalidateUndo()
+    }
+
+    adoptSaved(saved)
+  }, [savedKey, syncToken])
 
   const bySlug = useMemo(() => new Map(tools.map(tool => [tool.slug, tool])), [tools])
   const disabledSet = useMemo(() => new Set(local), [local])
@@ -89,6 +135,7 @@ export function useConnectionToolsEditor({
       return 'busy'
     }
 
+    invalidateUndo()
     pendingRef.current = true
     setPending(true)
     setNotice(null)
@@ -103,13 +150,15 @@ export function useConnectionToolsEditor({
     setPending(false)
 
     if (result === 'saved') {
+      acceptedRef.current = attempted
       setBaseline(attempted)
 
       return result
     }
 
-    // Restore what the backend still has: the switch (or switches) snap back before the notice.
-    setLocal(previous)
+    // The write did not land: adopt whatever the backend last confirmed, even if a refetch landed
+    // while this write was pending and matched a key this effect had already seen.
+    adoptSaved([...savedDisabledRef.current])
 
     if (result === 'conflict') {
       handlers.current.onConflict()
@@ -161,26 +210,41 @@ export function useConnectionToolsEditor({
     }
 
     const target = [...next]
+    const startedAt = generationRef.current
 
     void (async () => {
       // Undo restores the set this action replaced; a failed undo falls back to the applied set.
       const result = await write(target, previous)
 
-      if (result !== 'saved') {
+      // A newer write, an outside sync, or unmounting since this action started owns the toast.
+      if (result !== 'saved' || !mountedRef.current || pendingRef.current) {
         return
       }
 
-      const currentCopy = copyRef.current
+      if (generationRef.current !== startedAt + 1) {
+        return
+      }
 
-      notify({
+      const generation = generationRef.current
+      const currentCopy = copyRef.current
+      const toastId = notify({
         action: {
           label: currentCopy.bulk.undo,
-          onClick: () => void write(previous, target)
+          onClick: () => {
+            if (!mountedRef.current || pendingRef.current || generationRef.current !== generation) {
+              return
+            }
+
+            undoToastIdRef.current = null
+            void write(previous, target)
+          }
         },
         durationMs: 8_000,
         kind: 'success',
         message: on ? currentCopy.toast.toolsOn(changed) : currentCopy.toast.toolsOff(changed)
       })
+
+      undoToastIdRef.current = toastId
     })()
   }
 

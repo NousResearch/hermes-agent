@@ -101,6 +101,7 @@ function useConnectionToolsSource(
     onSave: localMode ? localTools.onSave : saver.onSave,
     savedDisabled,
     status,
+    syncToken: localMode ? null : (revision ?? null),
     tools: rows
   })
 
@@ -471,9 +472,9 @@ function AreaGroup({
         <h2 className="conn-tools-group-title">{`${area} (${group.tools.length})`}</h2>
         {canEdit && mutable.length > 0 ? (
           <button
+            aria-disabled={editor.pending || undefined}
             aria-label={`${allOn ? copy.bulk.turnAllOff : copy.bulk.turnAllOn}: ${area}`}
             className="conn-tools-group-action"
-            disabled={editor.pending}
             onClick={turnAll}
             type="button"
           >
@@ -595,9 +596,10 @@ function ToolSwitch({
   const locked = tool.lockedBy === 'org'
   const control = (
     <Switch
+      aria-disabled={editor.pending || undefined}
       aria-label={on ? strings.turnToolOff(tool.name) : strings.turnToolOn(tool.name)}
       checked={on}
-      disabled={!canEdit || locked || editor.pending}
+      disabled={!canEdit || locked}
       onCheckedChange={() => editor.toggle(tool.slug)}
     />
   )

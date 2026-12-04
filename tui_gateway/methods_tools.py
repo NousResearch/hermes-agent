@@ -391,6 +391,8 @@ def _(rid, params: dict) -> dict:
             loaded = _compute_mcp_rev()
             for _ in range(_MCP_RELOAD_MAX_PASSES):
                 _mcp_discovery.retry_mcp_connections_now()
+                if not req_rev:
+                    _mcp_lifecycle.wake_disconnected_mcp_servers()
                 _mcp_discovery.reconcile_mcp_servers_with_config()
                 from tools.mcp.runtime import refresh_live_mcp_server_tools  # health: allow PLC0415 -- keep mcp lazy on startup
                 refresh_live_mcp_server_tools()

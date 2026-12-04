@@ -789,6 +789,11 @@ Inspect the project root and explain the directory layout.
 
 ### MCP server not connecting
 
+Run `hermes mcp list` to compare each server's configuration with its state in the running gateway
+for the current profile. A row can show `enabled` under **Config** and `failed` under **Gateway**.
+`unavailable` means the CLI could not get a gateway status for that server. Use `hermes mcp test <name>`
+to try a separate connection with the current configuration.
+
 Check:
 
 ```bash

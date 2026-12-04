@@ -162,12 +162,13 @@ function RepositoryEntry({ request }: { request: PluginInstallRequest }) {
 }
 
 /** The one install that runs at a time, and whether its dialog is hidden in the background. A pick made
- *  while it runs (another plugin, or the same one again) shows that install instead of replacing it: a
- *  hidden install keeps its view and its result until it ends, and no older install closes a newer pick.
- *  `running` is a ref so an install that just finished never reads back as still running. */
+ *  while it runs (another plugin, or the same one again) shows that install instead of replacing it: the
+ *  running install renders from `running`, never from the pick, so its view (its inspection and its later
+ *  result) stays mounted until it ends, and no older install closes a newer pick. */
 function useRunningInstall(request: null | PluginInstallRequest) {
-  const running = useRef<null | PluginInstallRequest>(null)
-  const [runningRepo, setRunningRepo] = useState<null | string>(null)
+  const [running, setRunningState] = useState<null | PluginInstallRequest>(null)
+  // What a new pick reads: starting the install itself must not undo "Run in background".
+  const runningRef = useRef<null | PluginInstallRequest>(null)
   const [background, setBackgroundState] = useState(false)
   const backgroundRef = useRef(false)
 
@@ -178,8 +179,8 @@ function useRunningInstall(request: null | PluginInstallRequest) {
 
   const setRunning = useCallback(
     (next: null | PluginInstallRequest) => {
-      running.current = next
-      setRunningRepo(next?.repo ?? null)
+      runningRef.current = next
+      setRunningState(next)
 
       if (!next) {
         setBackground(false)
@@ -188,8 +189,10 @@ function useRunningInstall(request: null | PluginInstallRequest) {
     [setBackground]
   )
 
+  // The pick that arrived while it runs shows the running install; the request is put back to it so its
+  // finish closes the dialog it owns.
   useEffect(() => {
-    const held = running.current
+    const held = runningRef.current
 
     if (!held) {
       return
@@ -202,7 +205,7 @@ function useRunningInstall(request: null | PluginInstallRequest) {
     }
   }, [request, setBackground])
 
-  return { background, backgroundRef, runningRepo, setBackground, setRunning }
+  return { background, backgroundRef, running, setBackground, setRunning }
 }
 
 /**
@@ -219,7 +222,8 @@ export function PluginInstallModal() {
   const navigate = useNavigate()
   const onSettings = useLocation().pathname.startsWith(SETTINGS_ROUTE)
   const run = useRunningInstall(request)
-  const hidden = Boolean(run.runningRepo) && run.background
+  const hidden = Boolean(run.running) && run.background
+  const active = run.running ?? request
 
   // A hidden install never sends the user off Settings; a pick made there does, to show its dialog.
   useEffect(() => {
@@ -230,16 +234,16 @@ export function PluginInstallModal() {
 
   // The install view owns its dialog: it stays mounted (and its install keeps running) while the dialog is
   // hidden in the background.
-  if (request?.repo) {
+  if (active?.repo) {
     return (
       <InstallView
         background={run.background}
         backgroundRef={run.backgroundRef}
-        installing={run.runningRepo === request.repo}
-        key={request.repo}
+        installing={run.running?.repo === active.repo}
+        key={active.repo}
         onBackgroundChange={run.setBackground}
         onRunningChange={run.setRunning}
-        request={request}
+        request={active}
         shown={!onSettings}
       />
     )
@@ -593,7 +597,9 @@ function InstallView(props: InstallViewProps) {
         return
       }
 
-      if (machineOf($connection.get()) !== machine) {
+      const onMachine = () => machineOf($connection.get()) === machine
+
+      if (!onMachine()) {
         setInstallFailure({ error: m.agentFailed })
 
         return
@@ -610,7 +616,7 @@ function InstallView(props: InstallViewProps) {
           remote,
           withoutReviewedCommit
         },
-        { copy: m, navigate, requestGateway }
+        { copy: m, navigate, onMachine, requestGateway }
       )
 
       const settle: Record<InstallOutcome['status'], () => void> = {

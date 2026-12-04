@@ -407,6 +407,20 @@ class TestSwitch:
         assert relay_mod.sessions_mode() == "legacy"
 
     @pytest.mark.real_sessions_mode
+    @pytest.mark.parametrize("text, mode", [
+        ("", "gateway"), ("dashboard: {}\n", "gateway"), ("dashboard:\n  sessions:\n", "gateway"),
+        ("dashboard:\n  sessions: gateway\n", "gateway"), ("dashboard:\n  sessions: legacy\n", "legacy"),
+        # The way a person turns it off: YAML reads off/no as false.
+        ("dashboard:\n  sessions: false\n", "legacy"), ("dashboard:\n  sessions: off\n", "legacy"),
+        ("dashboard:\n  sessions: no\n", "legacy"), ("dashboard:\n  sessions: 0\n", "legacy"),
+        ("dashboard:\n  sessions: sideways\n", "legacy"), ("dashboard:\n  sessions: ''\n", "legacy"),
+    ])
+    def test_the_real_config_loader(self, text, mode):
+        from hermes_constants import get_hermes_home
+        (get_hermes_home() / "config.yaml").write_text(text, encoding="utf-8")
+        assert relay_mod.sessions_mode() == mode
+
+    @pytest.mark.real_sessions_mode
     @pytest.mark.parametrize("error", [ValueError("bad yaml"), "backend"])
     def test_an_unreadable_config_is_legacy(self, monkeypatch, error):
         from hermes_cli import config

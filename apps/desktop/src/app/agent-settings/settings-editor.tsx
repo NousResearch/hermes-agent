@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { TabDropdown } from '@/components/ui/tab-dropdown'
+import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useI18n } from '@/i18n'
 
 import { CapabilitiesView } from '../capabilities'
@@ -15,7 +16,7 @@ import { AgentRoutines } from '../routines/agent-routines'
 import { BrowserRealProfilePanel } from '../settings/browser-real-profile-panel'
 import { ConfigSettings } from '../settings/config-settings'
 import { KeysSettings } from '../settings/keys-settings'
-import { PluginSettingsPane, usePluginSettingsRoute } from '../settings/plugin-settings'
+import { PluginSettingsPane, usePluginSettingsRoute, useSectionPluginPages } from '../settings/plugin-settings'
 import { SettingsBreadcrumbContext } from '../settings/primitives'
 import { SettingsOwnerContext } from '../settings/profile-scope'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from '../settings/providers-settings'
@@ -177,6 +178,7 @@ function AgentSettingsEditorContent({
             subpage={section === 'model' ? page : undefined}
           />
         )}
+        {configSection && <AgentSectionPluginPages configSection={configSection} />}
         {section && capability && (
           <AgentCapabilitiesSettings
             capability={capability}
@@ -394,6 +396,23 @@ function AgentProviderSettings({
         <Button onClick={() => onViewChange('local')}>{t.settings.nav.providerLocalModels}</Button>
       )}
     </>
+  )
+}
+
+/** Plugin pages filed under this section, acting on this agent. */
+export function AgentSectionPluginPages({ configSection }: { configSection: string }) {
+  const pages = useSectionPluginPages(configSection)
+
+  return pages.map(
+    entry =>
+      entry.render && (
+        <section aria-label={entry.title} className="agent-settings-group" key={entry.uid}>
+          <h3>{entry.title}</h3>
+          <ContribBoundary id={entry.key}>
+            <ContribRender render={entry.render} />
+          </ContribBoundary>
+        </section>
+      )
   )
 }
 

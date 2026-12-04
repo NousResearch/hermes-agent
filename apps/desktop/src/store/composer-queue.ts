@@ -488,6 +488,87 @@ export const removeSentQueuedPrompt = (
     ? Object.keys(current()).filter(sid => removeQueuedPrompt(sid, id, options)).length > 0
     : removeQueuedPrompt(drainedFrom, id, options)
 
+/** Entries whose drain send a legacy `hermes serve` sidecar accepted without ever echoing the
+ *  submission id, while the ack itself came back undecidable (lost on a flapping socket): the turn
+ *  IS running, no admission exists for a pending snapshot to retire against, and replay is unsafe
+ *  (#141644 anti-duplication). Only a transcript echo of the delivered user message retires the
+ *  card — never a timer, never a resend. */
+const deliveryUncertainByKey = new Map<string, Set<string>>()
+
+/** Record that the queue entry sent under `submissionId` may already be running server-side. */
+export function markQueuedPromptDeliveryUncertain(submissionId: string): void {
+  for (const [key, entries] of Object.entries(current())) {
+    if (entries.some(entry => entry.id === submissionId || queuedSubmissionId(entry) === submissionId)) {
+      const ids = deliveryUncertainByKey.get(key) ?? new Set<string>()
+      ids.add(submissionId)
+      deliveryUncertainByKey.set(key, ids)
+
+      return
+    }
+  }
+}
+
+/** Retire an uncertain card when a delivered user message echoes its words. One delivered message
+ *  retires at most one card (the first uncertain match); entries gone by any other path lose their
+ *  mark, so a stale mark can never swallow a later identical send. */
+export function retireEchoedQueuedPrompts(key: string, message: { role: string; text: string }): boolean {
+  const ids = deliveryUncertainByKey.get(key)
+
+  if (!ids || ids.size === 0) {
+    return false
+  }
+
+  const entries = current()[key] ?? []
+  const live = new Set(entries.flatMap(entry => [entry.id, queuedSubmissionId(entry)]))
+
+  ids.forEach(id => {
+    if (!live.has(id)) {
+      ids.delete(id)
+    }
+  })
+
+  if (ids.size === 0) {
+    deliveryUncertainByKey.delete(key)
+
+    return false
+  }
+
+  if (message.role !== 'user') {
+    return false
+  }
+
+  const delivered = message.text.trim()
+
+  for (const entry of entries) {
+    if (!ids.has(entry.id) && !ids.has(queuedSubmissionId(entry))) {
+      continue
+    }
+
+    const shown = (entry.displayText ?? entry.text).trim()
+
+    const echoed = shown.length > 0 && delivered.length > 0 &&
+      (delivered === shown || (entry.attachments.length > 0 && delivered.startsWith(shown)))
+
+    if (echoed) {
+      ids.delete(entry.id)
+      ids.delete(queuedSubmissionId(entry))
+      removeSentQueuedPrompt(key, entry.id, { retainPreviewUrls: true })
+
+      if (ids.size === 0) {
+        deliveryUncertainByKey.delete(key)
+      }
+
+      return true
+    }
+  }
+
+  if (ids.size === 0) {
+    deliveryUncertainByKey.delete(key)
+  }
+
+  return false
+}
+
 /** Count one more rejected auto-drain attempt against a queued entry and
  *  persist it with the queue (#98015). The in-process retry ladder stays
  *  identical; only its budget survives restarts, so a session that is dead in

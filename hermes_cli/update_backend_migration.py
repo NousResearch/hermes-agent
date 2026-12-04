@@ -55,6 +55,10 @@ _DRY_RUN_TIMEOUT_SECONDS = 120.0
 _START_TIMEOUT_SECONDS = 90.0  # the detached start waits up to 60 s for the run lock's acknowledgement
 _STATUS_TIMEOUT_SECONDS = 30.0
 _POLL_SECONDS = 3.0
+# The update's own cleanup restarts a backend it stopped just before this step, and that backend needs some
+# seconds to answer again: its dry run then names only the health check. Wait this long for it.
+_STARTING_WAIT_SECONDS = 90.0
+_STARTING_BLOCKER = "does not return a usable GET /api/health response"
 RECORD_NAME = "backend-migration-update.json"
 _DRY_RUN_ARGS = ("gateway", "migrate", "--backends", "--apply", "--dry-run", "--json")
 _APPLY_ARGS = ("gateway", "migrate", "--backends", "--apply", "--yes", "--detach", "--json")
@@ -207,6 +211,12 @@ def dry_run(home: Path, timeout: float = _DRY_RUN_TIMEOUT_SECONDS) -> tuple[Opti
     return _run_json(home, _DRY_RUN_ARGS, timeout, "the dry run")
 
 
+def _still_starting(data: Optional[dict]) -> bool:
+    """The plan's only blockers say the old backend does not answer its health check yet."""
+    blockers = [str(b) for b in ((data or {}).get("plan") or {}).get("blockers") or []]
+    return bool(blockers) and all(_STARTING_BLOCKER in b for b in blockers)
+
+
 def launch_link_only(plan: dict) -> bool:
     """Would the moved address open only through ``hermes webapp``? The engine's own test, on the plan's target."""
     from types import SimpleNamespace
@@ -314,6 +324,11 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
     if (earlier := earlier_record(home)) is not None:
         return _not_moved(home, notice, *earlier)
     data, why = dry_run(home, min(_DRY_RUN_TIMEOUT_SECONDS, budget.left()))
+    waited = 0.0
+    while _still_starting(data) and waited < _STARTING_WAIT_SECONDS and budget.left() > _DRY_RUN_TIMEOUT_SECONDS:
+        time.sleep(_POLL_SECONDS)
+        waited += _POLL_SECONDS
+        data, why = dry_run(home, min(_DRY_RUN_TIMEOUT_SECONDS, budget.left()))
     if data is None:
         return _not_moved(home, notice, f"{why}; the next `hermes update` tries again", None, "deferred")
     if (refusal := plan_refusal(data, home)) is not None:

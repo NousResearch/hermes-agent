@@ -414,3 +414,40 @@ def test_the_real_dry_run_on_a_home_without_a_backend_has_nothing_to_move(tmp_pa
     assert why == "" and data["plan"]["nothing_to_do"] is True
     assert mig.plan_refusal(data, home) == ("", None)
     assert not (home / "backend_migration.json").exists()
+
+
+_STARTING = ("The old backend runs but does not return a usable GET /api/health response on 127.0.0.1:9230, so its "
+             "working state cannot be recorded before a move.")
+
+
+def test_a_backend_the_update_just_restarted_is_given_time_to_answer(tmp_path, monkeypatch, capsys):
+    """The update's cleanup restarts the backend it stopped just before this step (Windows: about 20 s to
+    answer): a plan that names only the health check is asked again instead of read as a refusal."""
+    engine = Engine(monkeypatch, tmp_path)
+    answers = [_plan(blockers=[_STARTING], steps=[]), _plan(blockers=[_STARTING], steps=[]), _plan()]
+
+    def dry_run(home, timeout=None):
+        engine.dry_runs += 1
+        return answers.pop(0), ""
+
+    monkeypatch.setattr(mig, "dry_run", dry_run)
+    monkeypatch.setattr(mig.time, "sleep", lambda s: None)
+    _move(tmp_path)
+    assert engine.applies == [TOKEN] and engine.dry_runs == 3
+    assert "Moving it to the gateway now" in capsys.readouterr().out
+
+
+def test_a_backend_that_never_answers_is_not_moved_after_the_wait(tmp_path, monkeypatch, capsys):
+    engine = Engine(monkeypatch, tmp_path, _plan(blockers=[_STARTING], steps=[]))
+    monkeypatch.setattr(mig.time, "sleep", lambda s: None)
+    _move(tmp_path)
+    assert engine.applies == []
+    assert engine.dry_runs == 1 + int(mig._STARTING_WAIT_SECONDS / mig._POLL_SECONDS)
+    assert "does not return a usable GET /api/health" in capsys.readouterr().out
+
+
+def test_any_other_blocker_is_not_waited_for(tmp_path, monkeypatch):
+    engine = Engine(monkeypatch, tmp_path, _plan(blockers=[_STARTING, "1 turn(s) are running"], steps=[]))
+    monkeypatch.setattr(mig.time, "sleep", lambda s: pytest.fail("waited for a real blocker"))
+    _move(tmp_path)
+    assert engine.applies == [] and engine.dry_runs == 1

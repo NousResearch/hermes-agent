@@ -434,21 +434,24 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
     lastClampHeightRef.current = fullHeight
 
     // The clamp height is stable within a width class (font settings don't
-    // change under it), so read it from the stylesheet once per width class
-    // while the clamp class is on. Without a resolved max-height (jsdom) fall
-    // back to two lines of the wrapper's line-height.
-    if (!clampHeightRef.current && outer.classList.contains('sticky-human-clamp')) {
-      const styles = getComputedStyle(outer)
-      const max = parseFloat(styles.maxHeight)
+    // change under it), so read it from the stylesheet once per width class.
+    // An expanded bubble has the clamp class off; put it back for the read (no
+    // paint in between) so a width-class change still learns the collapsed
+    // limit. Without a resolved max-height (jsdom) fall back to two lines of
+    // the wrapper's line-height.
+    if (!clampHeightRef.current) {
+      const clamped = outer.classList.contains('sticky-human-clamp')
+
+      outer.classList.add('sticky-human-clamp')
+      const max = parseFloat(getComputedStyle(outer).maxHeight)
+      outer.classList.toggle('sticky-human-clamp', clamped)
       const lineHeight = parseFloat(getComputedStyle(inner).lineHeight) || 20
 
       clampHeightRef.current = Number.isFinite(max) ? max : lineHeight * 2
     }
 
-    if (clampHeightRef.current) {
-      outer.style.setProperty('--human-msg-full', `${fullHeight}px`)
-      setBodyClamped(fullHeight > clampHeightRef.current + 1)
-    }
+    outer.style.setProperty('--human-msg-full', `${fullHeight}px`)
+    setBodyClamped(fullHeight > clampHeightRef.current + 1)
   }, [])
 
   const measureClamp = useCallback(
@@ -480,12 +483,6 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
       }),
     [syncClamp]
   )
-
-  useEffect(() => {
-    if (clampActive && !clampHeightRef.current) {
-      syncClamp(undefined, true)
-    }
-  }, [clampActive, syncClamp])
 
   return { bodyClamped, clampActive, clampInnerRef, expanded, setExpanded }
 }

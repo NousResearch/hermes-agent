@@ -92,7 +92,7 @@ export function TerminalInstance({
       )}
       {/* Outer div paints the terminal inset; inner div is the xterm host so the
           canvas sizes to the content area and p-2 stays as terminal padding. */}
-      <div className={HOST_CLASS} data-terminal-host="" ref={hostRef} />
+      <div className={HOST_CLASS} data-xterm-host="" ref={hostRef} />
     </div>
   )
 }
@@ -128,7 +128,7 @@ export function AgentTerminalInstance({ active, id, procId }: AgentTerminalInsta
           {t.rightSidebar.terminalOpenInteractive}
         </Button>
       </div>
-      <div className={HOST_CLASS} data-terminal-host="" ref={hostRef} />
+      <div className={HOST_CLASS} data-xterm-host="" ref={hostRef} />
     </div>
   )
 }

@@ -7,7 +7,14 @@ import { createRoot } from 'react-dom/client'
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
 import { syncAgentTerminalSnapshot } from '@/app/right-sidebar/terminal/agent-terminal-stream'
 import { PersistentTerminal, TerminalSlot } from '@/app/right-sidebar/terminal/persistent'
-import { $terminals, createTerminal, ensureAgentTerminal, selectTerminal } from '@/app/right-sidebar/terminal/terminals'
+import { TerminalRail } from '@/app/right-sidebar/terminal/rail'
+import {
+  $terminals,
+  createTerminal,
+  ensureAgentTerminal,
+  forgetRemovedTerminalGateways,
+  selectTerminal
+} from '@/app/right-sidebar/terminal/terminals'
 import { I18nProvider } from '@/i18n/context'
 import { createBrowserZoom } from '@/lib/browser-zoom'
 import { ThemeProvider } from '@/themes/context'
@@ -95,6 +102,9 @@ Object.assign(window, {
 localStorage.clear()
 $terminals.set([])
 const userId = createTerminal('/work')
+// A tab whose gateway left the registry: the rail shows its host badge.
+createTerminal('/work', { connectionId: 'retired-gateway' })
+forgetRemovedTerminalGateways(new Set())
 const agentId = ensureAgentTerminal('proc-scaled-1', 'scaled-agent-proc')
 
 if (agentId) {
@@ -109,7 +119,9 @@ function ScaledTerminalStage() {
     <div className="flex h-full w-full bg-background text-foreground">
       <aside aria-label="Sidebar" className="w-[260px] shrink-0 border-r border-border bg-card" />
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="h-[72px] shrink-0 border-b border-border bg-card" />
+        <header className="h-[72px] shrink-0 border-b border-border bg-card">
+          <TerminalRail />
+        </header>
         <TerminalSlot className="relative flex min-h-0 min-w-0 flex-1 flex-col" />
         <footer className="h-[28px] shrink-0 border-t border-border bg-card" />
       </main>

@@ -205,9 +205,11 @@ def _hand_off_primary_routed_run(job: dict[str, Any], extra_prompt: Optional[str
         })
     updated = trigger_job(job["id"], extra_prompt=extra_prompt)
     _notify_provider_jobs_changed_safe()
+    if updated is None:
+        return tool_error(f"Job '{job['id']}' not found.", success=False)
     return _dumps({
         "success": True,
-        "job": _format_job(updated) if updated is not None else None,
+        "job": _format_job(updated),
         "note": (
             "This job delivers through the primary gateway's profile route; it was "
             "queued for that gateway's next scheduler tick, which runs and delivers it."),

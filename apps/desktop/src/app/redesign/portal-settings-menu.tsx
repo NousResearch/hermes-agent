@@ -184,28 +184,6 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
               ref={menuRef}
               role="menu"
             >
-              {REDESIGN_SETTINGS_SECTIONS.map(section => {
-                const selected = currentTab === section
-
-                return (
-                  <button
-                    aria-current={selected ? 'page' : undefined}
-                    className="portal-settings-menu-item"
-                    data-active={selected || undefined}
-                    key={section}
-                    onClick={() => {
-                      setOpen(false)
-                      const billingView = section === 'billing' ? '&bview=spending' : ''
-                      void navigate(`${SETTINGS_ROUTE}?tab=${section}${billingView}`)
-                    }}
-                    role="menuitem"
-                    type="button"
-                  >
-                    <span className="truncate">{labels[section]}</span>
-                  </button>
-                )
-              })}
-              <div className="portal-settings-menu-divider" role="separator" />
               <button
                 className="portal-settings-menu-item"
                 onClick={() => {
@@ -217,6 +195,29 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
               >
                 <span className="truncate">{t.settings.nav.profile}</span>
               </button>
+              {/* Account & Plan hidden for now */}
+              {REDESIGN_SETTINGS_SECTIONS.filter(section => section !== 'billing').map(section => {
+                const selected = currentTab === section
+
+                return (
+                  <button
+                    aria-current={selected ? 'page' : undefined}
+                    className="portal-settings-menu-item"
+                    data-active={selected || undefined}
+                    key={section}
+                    onClick={() => {
+                      setOpen(false)
+                      const billingView = String(section) === 'billing' ? '&bview=spending' : ''
+                      void navigate(`${SETTINGS_ROUTE}?tab=${section}${billingView}`)
+                    }}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <span className="truncate">{labels[section]}</span>
+                  </button>
+                )
+              })}
+              <div className="portal-settings-menu-divider" role="separator" />
               {clerk.activeOrganization && (
                 <>
                   <button

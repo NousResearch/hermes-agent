@@ -126,7 +126,8 @@ it('opens the 240px Settings popover menu with sections, Agent settings, System 
   )
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
   const menu = screen.getByRole('menu', { name: 'Settings' })
-  expect(within(menu).getByRole('menuitem', { name: /Account & Plan/i })).toBeTruthy()
+  // Account & Plan menu entry hidden for now
+  // expect(within(menu).getByRole('menuitem', { name: /Account & Plan/i })).toBeTruthy()
   expect(within(menu).getByRole('menuitem', { name: /Agent settings/i })).toBeTruthy()
   expect(within(menu).getByRole('menuitem', { name: /System/i })).toBeTruthy()
   expect(within(menu).getByRole('menuitem', { name: /Documentation/i })).toBeTruthy()

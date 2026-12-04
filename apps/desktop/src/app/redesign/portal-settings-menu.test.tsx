@@ -53,12 +53,13 @@ it('keeps the profile deep link and only offers organization actions for an acti
   expect(screen.getByRole('status').textContent).toBe('/settings?tab=profile')
 })
 
-it('opens Account & Plan on the Unitalk AI usage page', () => {
-  mount()
-  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Account & Plan' }))
-  expect(screen.getByRole('status').textContent).toBe('/settings?tab=billing&bview=spending')
-})
+// Account & Plan menu entry hidden for now
+// it('opens Account & Plan on the Unitalk AI usage page', () => {
+//   mount()
+//   fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+//   fireEvent.click(screen.getByRole('menuitem', { name: 'Account & Plan' }))
+//   expect(screen.getByRole('status').textContent).toBe('/settings?tab=billing&bview=spending')
+// })
 
 it('opens the AI usage action on the spending view', () => {
   mount()

@@ -280,7 +280,13 @@ async function assertSheetEnterAndCloseFlows(
       return t && t !== 'none' ? new DOMMatrix(t).m41 : 0
     }
 
+    // The last line the reveal staggers in is still hidden this early in the enter.
+    const lines = content.querySelectorAll<HTMLElement>('[style*="--sheet-reveal-delay"]')
+    const lastLine = lines.item(lines.length - 1)
+    const lineOpacity = () => Number.parseFloat(getComputedStyle(lastLine).opacity)
+
     const txBefore = readTx()
+    const lineBefore = lineOpacity()
     content.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }))
 
     // Wait one microtask/frame for React's layout effect to swap to the exit animation.
@@ -290,7 +296,15 @@ async function assertSheetEnterAndCloseFlows(
       .getAnimations()
       .map(a => (a.effect instanceof KeyframeEffect ? a.effect.getKeyframes() : []))
 
-    return { exitKeyframes, txBefore, txRightAfter, width: content.offsetWidth }
+    return {
+      exitKeyframes,
+      lineAfter: lineOpacity(),
+      lineBefore,
+      txBefore,
+      txRightAfter,
+      width: content.offsetWidth,
+      wiping: content.querySelector<HTMLElement>('[data-sheet-scroll]')?.dataset.sheetWiping ?? null
+    }
   })
 
   expect(midCheck, `${opts.label}: mid-enter snapshot`).not.toBeNull()
@@ -299,6 +313,12 @@ async function assertSheetEnterAndCloseFlows(
     midCheck!.txRightAfter,
     `${opts.label}: reversed from mid-enter without jumping to 0 (before=${midCheck!.txBefore}, after=${midCheck!.txRightAfter})`
   ).toBeGreaterThanOrEqual(midCheck!.txBefore - 25)
+  expect(
+    midCheck!.lineAfter,
+    `${opts.label}: a line still revealing keeps its progress instead of snapping fully shown (before=${midCheck!.lineBefore}, after=${midCheck!.lineAfter})`
+  ).toBeLessThanOrEqual(midCheck!.lineBefore + 0.05)
+  expect(midCheck!.lineBefore, `${opts.label}: interrupted while the last line was still hidden`).toBeLessThan(0.5)
+  expect(midCheck!.wiping, `${opts.label}: the fade sweep stays on while the sheet leaves`).toBe('true')
   await waitSheetClosed(page)
 }
 

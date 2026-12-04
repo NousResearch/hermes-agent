@@ -14,8 +14,10 @@ import {
   readCloseIconState,
   readSheetMotionState,
   type SheetMotionSession,
+  type SheetReveal,
   startSheetEnter,
-  startSheetExit
+  startSheetExit,
+  startSheetReveal
 } from '@/components/ui/sheet-motion'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -186,6 +188,7 @@ function useRightSheetMotion(open: boolean, contentNode: HTMLDivElement | null, 
   const closeIconRef = React.useRef<CloseIconElements | null>(null)
   const closeByButtonRef = React.useRef(false)
   const sessionRef = React.useRef<SheetMotionSession | null>(null)
+  const revealRef = React.useRef<SheetReveal | null>(null)
   const prevOpenRef = React.useRef(false)
   const generationRef = React.useRef(0)
   const onExitCompleteRef = React.useRef(onExitComplete)
@@ -193,6 +196,65 @@ function useRightSheetMotion(open: boolean, contentNode: HTMLDivElement | null, 
   React.useLayoutEffect(() => {
     onExitCompleteRef.current = onExitComplete
   })
+
+  const stopMotion = React.useCallback(() => {
+    sessionRef.current?.cancel()
+    sessionRef.current = null
+    revealRef.current?.cancel()
+    revealRef.current = null
+  }, [])
+
+  const beginEnter = React.useCallback((content: HTMLDivElement) => {
+    // Reopened mid-exit: the panel and × turn around from where they are and the frozen reveal plays on.
+    const interrupting = sessionRef.current?.isActive() === true
+    const closeIcon = closeIconRef.current ?? queryCloseIcon(content)
+    const from = interrupting ? readSheetMotionState(content, overlayRef.current) : null
+    const fromClose = interrupting ? readCloseIconState(closeIcon) : null
+    sessionRef.current?.cancel()
+    sessionRef.current = startSheetEnter({ closeIcon, content, from, fromClose, overlay: overlayRef.current })
+
+    if (interrupting && revealRef.current) {
+      revealRef.current.resume()
+    } else {
+      revealRef.current?.cancel()
+      revealRef.current = startSheetReveal(content)
+    }
+
+    setRetained(true)
+
+    if (interrupting && !content.contains(document.activeElement)) {
+      content.focus({ preventScroll: true })
+    }
+  }, [])
+
+  const beginExit = React.useCallback((content: HTMLDivElement, viaCloseButton: boolean) => {
+    const generation = generationRef.current
+    const from = readSheetMotionState(content, overlayRef.current)
+    const closeIcon = closeIconRef.current ?? queryCloseIcon(content)
+    const fromClose = readCloseIconState(closeIcon)
+    sessionRef.current?.cancel()
+    // Lines still revealing stay as they look while the panel leaves, rather than snapping fully shown.
+    revealRef.current?.hold()
+    sessionRef.current = startSheetExit({
+      closeIcon,
+      content,
+      from,
+      fromClose,
+      onFinish: () => {
+        if (generationRef.current !== generation) {
+          return
+        }
+
+        sessionRef.current = null
+        revealRef.current?.cancel()
+        revealRef.current = null
+        setRetained(false)
+        onExitCompleteRef.current?.()
+      },
+      overlay: overlayRef.current,
+      viaCloseButton
+    })
+  }, [])
 
   React.useLayoutEffect(() => {
     if (open && !prevOpenRef.current) {
@@ -205,23 +267,13 @@ function useRightSheetMotion(open: boolean, contentNode: HTMLDivElement | null, 
       generationRef.current += 1
 
       if (!canAnimateSheet(contentNode)) {
-        sessionRef.current?.cancel()
-        sessionRef.current = null
+        stopMotion()
         setRetained(false)
 
         return
       }
 
-      const interrupting = sessionRef.current?.isActive() === true
-      const from = interrupting ? readSheetMotionState(contentNode, overlayRef.current) : null
-      sessionRef.current?.cancel()
-      const closeIcon = closeIconRef.current ?? queryCloseIcon(contentNode)
-      sessionRef.current = startSheetEnter({ closeIcon, content: contentNode, from, overlay: overlayRef.current })
-      setRetained(true)
-
-      if (interrupting && !contentNode.contains(document.activeElement)) {
-        contentNode.focus({ preventScroll: true })
-      }
+      beginEnter(contentNode)
 
       return
     }
@@ -230,49 +282,27 @@ function useRightSheetMotion(open: boolean, contentNode: HTMLDivElement | null, 
       prevOpenRef.current = false
       const viaCloseButton = closeByButtonRef.current
       closeByButtonRef.current = false
-      const generation = ++generationRef.current
+      generationRef.current += 1
 
       if (!contentNode || !canAnimateSheet(contentNode)) {
-        sessionRef.current?.cancel()
-        sessionRef.current = null
+        stopMotion()
         setRetained(false)
         onExitCompleteRef.current?.()
 
         return
       }
 
-      const from = readSheetMotionState(contentNode, overlayRef.current)
-      const closeIcon = closeIconRef.current ?? queryCloseIcon(contentNode)
-      const fromClose = viaCloseButton ? readCloseIconState(closeIcon) : null
-      sessionRef.current?.cancel()
-      sessionRef.current = startSheetExit({
-        closeIcon,
-        content: contentNode,
-        from,
-        fromClose,
-        onFinish: () => {
-          if (generationRef.current !== generation) {
-            return
-          }
-
-          sessionRef.current = null
-          setRetained(false)
-          onExitCompleteRef.current?.()
-        },
-        overlay: overlayRef.current,
-        viaCloseButton
-      })
+      beginExit(contentNode, viaCloseButton)
     }
-  }, [contentNode, open])
+  }, [beginEnter, beginExit, contentNode, open, stopMotion])
 
   React.useEffect(
     () => () => {
       generationRef.current += 1
-      sessionRef.current?.cancel()
-      sessionRef.current = null
+      stopMotion()
       prevOpenRef.current = false
     },
-    []
+    [stopMotion]
   )
 
   const motionContext = React.useMemo<SheetMotionContextValue>(

@@ -49,6 +49,8 @@ interface FakeAnimation {
   finish: () => void
   oncancel: ((this: Animation, ev: AnimationPlaybackEvent) => unknown) | null
   onfinish: ((this: Animation, ev: AnimationPlaybackEvent) => unknown) | null
+  pause: ReturnType<typeof vi.fn>
+  play: ReturnType<typeof vi.fn>
   playState: AnimationPlayState
 }
 
@@ -71,6 +73,12 @@ function installFakeAnimate() {
       },
       oncancel: null,
       onfinish: null,
+      pause: vi.fn(() => {
+        fake.playState = 'paused'
+      }),
+      play: vi.fn(() => {
+        fake.playState = 'running'
+      }),
       playState: 'running'
     }
 
@@ -450,7 +458,13 @@ describe('SheetContent right-side motion', () => {
     const content = screen.getByRole('dialog')
     const overlay = globalThis.document.querySelector('[data-slot="sheet-overlay"]') as HTMLElement
     const scroll = content.querySelector('[data-sheet-scroll]') as HTMLElement
+    const title = content.querySelector('[data-slot="sheet-title"]') as HTMLElement
     const enterAnims = [...fakeAnimate.recorded]
+    const revealEls = new Set<Element>([title, scroll])
+    const panelEnter = enterAnims.filter(entry => entry.element === content || entry.element === overlay)
+    const revealEnter = enterAnims.filter(entry => revealEls.has(entry.element))
+
+    expect(revealEnter).toHaveLength(2)
 
     // Simulate closing mid-enter at tx=180px, opacity=0.62, scrim=0.55.
     const computedSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element) => {
@@ -468,13 +482,22 @@ describe('SheetContent right-side motion', () => {
     const beforeClose = fakeAnimate.recorded.length
     rerender(renderControlled(false))
 
-    for (const entry of enterAnims) {
+    for (const entry of panelEnter) {
       expect(entry.animation.cancel).toHaveBeenCalled()
     }
-    expect(scroll.dataset.sheetWiping).toBeUndefined()
 
-    const exitEntry = fakeAnimate.recorded.slice(beforeClose).find(entry => entry.element === content)
+    // The unfinished line reveal and wipe freeze where they are instead of snapping to fully shown.
+    for (const entry of revealEnter) {
+      expect(entry.animation.cancel).not.toHaveBeenCalled()
+      expect(entry.animation.playState).toBe('paused')
+    }
+
+    expect(scroll.dataset.sheetWiping).toBe('true')
+
+    const exitEntries = fakeAnimate.recorded.slice(beforeClose)
+    const exitEntry = exitEntries.find(entry => entry.element === content)
     expect(exitEntry?.keyframes[0]).toEqual({ opacity: 0.62, transform: 'translateX(180px)' })
+    expect(exitEntries.filter(entry => revealEls.has(entry.element))).toEqual([])
 
     // Simulate reopening mid-exit at tx=260px, opacity=0.4.
     computedSpy.mockImplementation((el: Element) => {
@@ -495,9 +518,151 @@ describe('SheetContent right-side motion', () => {
     expect(exitEntry?.animation.cancel).toHaveBeenCalled()
     expect(onExitComplete).not.toHaveBeenCalled()
 
-    const reopenEntry = fakeAnimate.recorded.slice(beforeReopen).find(entry => entry.element === content)
+    const reopenEntries = fakeAnimate.recorded.slice(beforeReopen)
+    const reopenEntry = reopenEntries.find(entry => entry.element === content)
     expect(reopenEntry?.keyframes[0]).toEqual({ opacity: 0.4, transform: 'translateX(260px)' })
     expect(reopenEntry?.keyframes[1]).toEqual({ opacity: 1, transform: 'translateX(0)' })
+
+    // The frozen reveal plays on from where it stopped; nothing restarts from hidden.
+    expect(reopenEntries.filter(entry => revealEls.has(entry.element))).toEqual([])
+
+    for (const entry of revealEnter) {
+      expect(entry.animation.play).toHaveBeenCalledTimes(1)
+      expect(entry.animation.playState).toBe('running')
+    }
+
+    expect(scroll.dataset.sheetWiping).toBe('true')
+
+    // A close that runs to the end drops the reveal and its wipe mask with the sheet.
+    rerender(renderControlled(false))
+    const finalExit = fakeAnimate.recorded.findLast(entry => entry.element === content)
+
+    act(() => {
+      finalExit?.animation.finish()
+    })
+
+    expect(onExitComplete).toHaveBeenCalledTimes(1)
+
+    for (const entry of revealEnter) {
+      expect(entry.animation.cancel).toHaveBeenCalled()
+    }
+
+    expect(scroll.dataset.sheetWiping).toBeUndefined()
+
+    computedSpy.mockRestore()
+  })
+
+  it('leaves a finished reveal alone when the sheet closes and reopens mid-exit', () => {
+    const renderControlled = (open: boolean) => (
+      <I18nProvider>
+        <Sheet open={open}>
+          <SheetContent side="right">
+            <div data-sheet-scroll="">
+              <SheetHeader>
+                <SheetTitle>Routine</SheetTitle>
+              </SheetHeader>
+            </div>
+          </SheetContent>
+        </Sheet>
+      </I18nProvider>
+    )
+
+    const { rerender } = render(renderControlled(true))
+    const content = screen.getByRole('dialog')
+    const revealEls = new Set<Element>([
+      content.querySelector('[data-slot="sheet-title"]')!,
+      content.querySelector('[data-sheet-scroll]')!
+    ])
+    const revealEnter = fakeAnimate.recorded.filter(entry => revealEls.has(entry.element))
+
+    act(() => {
+      for (const entry of revealEnter) {
+        entry.animation.finish()
+      }
+    })
+
+    rerender(renderControlled(false))
+    const beforeReopen = fakeAnimate.recorded.length
+    rerender(renderControlled(true))
+
+    // play() on a finished animation rewinds it, which would blank every line and wipe again.
+    for (const entry of revealEnter) {
+      expect(entry.animation.pause).not.toHaveBeenCalled()
+      expect(entry.animation.play).not.toHaveBeenCalled()
+    }
+
+    expect(fakeAnimate.recorded.slice(beforeReopen).filter(entry => revealEls.has(entry.element))).toEqual([])
+  })
+
+  it('carries a half-drawn × from its live state through an Escape close and a reopen', () => {
+    const renderControlled = (open: boolean) => (
+      <I18nProvider>
+        <Sheet open={open}>
+          <SheetContent side="right">
+            <SheetHeader>
+              <SheetTitle>Routine</SheetTitle>
+            </SheetHeader>
+          </SheetContent>
+        </Sheet>
+      </I18nProvider>
+    )
+
+    const { rerender } = render(renderControlled(true))
+    const content = screen.getByRole('dialog')
+    const svg = content.querySelector('[data-slot="sheet-close-icon"]') as SVGSVGElement
+    const stroke0 = svg.querySelector('[data-sheet-close-stroke="0"]') as SVGLineElement
+    const stroke1 = svg.querySelector('[data-sheet-close-stroke="1"]') as SVGLineElement
+    const closeEls = new Set<Element>([svg, stroke0, stroke1])
+    const enterClose = fakeAnimate.recorded.filter(entry => closeEls.has(entry.element))
+
+    // The × is still drawing: faded to 0.3, first stroke 10/16 drawn, second not started.
+    const computedSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element) => {
+      if (el === svg) {
+        return { opacity: '0.3' } as CSSStyleDeclaration
+      }
+
+      if (el === stroke0) {
+        return { strokeDashoffset: '6' } as CSSStyleDeclaration
+      }
+
+      if (el === stroke1) {
+        return { strokeDashoffset: '16' } as CSSStyleDeclaration
+      }
+
+      return { opacity: '1', strokeDashoffset: '0', transform: 'none' } as CSSStyleDeclaration
+    })
+
+    const beforeClose = fakeAnimate.recorded.length
+    rerender(renderControlled(false))
+    const closeEntries = fakeAnimate.recorded.slice(beforeClose).filter(entry => closeEls.has(entry.element))
+    const keyframesOf = (entries: RecordedAnimation[], el: Element) =>
+      entries.find(entry => entry.element === el)?.keyframes
+
+    for (const entry of enterClose) {
+      expect(entry.animation.cancel).toHaveBeenCalled()
+    }
+
+    // Escape erases nothing: the × stays exactly as drawn so far while the sheet leaves.
+    expect(keyframesOf(closeEntries, svg)).toEqual([{ opacity: 0.3 }, { opacity: 0.3 }])
+    expect(keyframesOf(closeEntries, stroke0)).toEqual([{ strokeDashoffset: 6 }, { strokeDashoffset: 6 }])
+    expect(keyframesOf(closeEntries, stroke1)).toEqual([{ strokeDashoffset: 16 }, { strokeDashoffset: 16 }])
+
+    const beforeReopen = fakeAnimate.recorded.length
+    rerender(renderControlled(true))
+    const reopenEntries = fakeAnimate.recorded.slice(beforeReopen).filter(entry => closeEls.has(entry.element))
+
+    for (const entry of closeEntries) {
+      expect(entry.animation.cancel).toHaveBeenCalled()
+    }
+
+    // Reopening draws on from there, at once, instead of hiding the × and redrawing it after 189ms.
+    expect(keyframesOf(reopenEntries, svg)).toEqual([{ opacity: 0.3 }, { opacity: 1 }])
+    expect(keyframesOf(reopenEntries, stroke0)).toEqual([{ strokeDashoffset: 6 }, { strokeDashoffset: 0 }])
+    expect(keyframesOf(reopenEntries, stroke1)).toEqual([{ strokeDashoffset: 16 }, { strokeDashoffset: 0 }])
+
+    for (const entry of reopenEntries) {
+      expect(entry.options.delay ?? 0).toBe(0)
+    }
 
     computedSpy.mockRestore()
   })

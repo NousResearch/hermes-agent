@@ -76,14 +76,12 @@ function subscribeMotionInstant(listener: () => void): () => void {
   motionListeners.add(listener)
 
   if (motionListeners.size === 1 && typeof window !== 'undefined') {
-    motionObserver ??=
-      typeof MutationObserver === 'function'
-        ? new MutationObserver(notifyMotionInstant)
-        : null
+    motionObserver ??= typeof MutationObserver === 'function' ? new MutationObserver(notifyMotionInstant) : null
     motionObserver?.observe(document.documentElement, {
       attributeFilter: ['data-renderer-animations-paused']
     })
-    motionMedia ??= typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
+    motionMedia ??=
+      typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
     motionMedia?.addEventListener?.('change', notifyMotionInstant)
   }
 

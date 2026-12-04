@@ -66,7 +66,13 @@ import {
 } from '@/store/tool-view'
 
 import { isApprovalActivity, isCurrentTurnMessage } from './approval-activity'
-import { DrawerSummary, TOOL_DRAWER_HEIGHT_EASE, TOOL_DRAWER_HEIGHT_MS, ToolDrawerBody, useDrawerMotionInstant } from './drawer'
+import {
+  DrawerSummary,
+  TOOL_DRAWER_HEIGHT_EASE,
+  TOOL_DRAWER_HEIGHT_MS,
+  ToolDrawerBody,
+  useDrawerMotionInstant
+} from './drawer'
 import {
   buildToolView,
   clampForDisplay,
@@ -262,7 +268,10 @@ function ToolGlyph({
   ) : null
 
   return node ? (
-    <span className={cn(TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')} data-slot="tool-glyph">
+    <span
+      className={cn(TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')}
+      data-slot="tool-glyph"
+    >
       {node}
     </span>
   ) : null
@@ -680,14 +689,26 @@ function ToolEntry({ part }: ToolEntryProps) {
               title={view.title}
               titleAction={view.titleAction}
             />
-            {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
-            {showDiffStats && diffStats && (
-              <span className="flex shrink-0 items-center gap-1 font-mono text-[0.625rem] tabular-nums">
-                {diffStats.added > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>}
-                {diffStats.removed > 0 && <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>}
+            {!isPending && view.countLabel && (
+              <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">
+                {view.countLabel}
               </span>
             )}
-            {!isFileEdit && !isPending && view.durationLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">{view.durationLabel}</span>}
+            {showDiffStats && diffStats && (
+              <span className="flex shrink-0 items-center gap-1 font-mono text-[0.625rem] tabular-nums">
+                {diffStats.added > 0 && (
+                  <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>
+                )}
+                {diffStats.removed > 0 && (
+                  <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>
+                )}
+              </span>
+            )}
+            {!isFileEdit && !isPending && view.durationLabel && (
+              <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">
+                {view.durationLabel}
+              </span>
+            )}
           </span>
         </DisclosureRow>
       </div>
@@ -720,76 +741,59 @@ interface ToolDetailBodyProps {
 
 /** Error text, stdout/stderr split, or a normal detail block — one branch each. */
 function ToolDetailBody({ detailSections, renderDetailAsCode, view }: ToolDetailBodyProps) {
-  return (
-    view.status === 'error' ? (
-      detailSections.summary || detailSections.body ? (
-        <div className="max-w-full text-xs leading-relaxed text-destructive">
-          {detailSections.summary && (
-            <LinkifiedText className="block font-medium" text={detailSections.summary} />
-          )}
-          {detailSections.body && (
-            <pre
-              className={cn(
-                'max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-[0.7rem] leading-[1.55] text-(--ui-text-secondary)',
-                detailSections.summary && 'mt-1.5'
-              )}
-            >
-              {clampForDisplay(detailSections.body)}
-            </pre>
-          )}
-        </div>
-      ) : null
-    ) : view.stdout || view.stderr ? (
-      // Stdout + stderr split: render both as labeled blocks. stderr
-      // is intentionally NOT painted destructive — many CLIs log
-      // informational output there.
-      <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
-        {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
-        {view.stdout && (
-          <div className="space-y-0.5">
-            {view.stderr && <p className={TOOL_SECTION_LABEL_CLASS}>stdout</p>}
-            <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
-              {view.rendersAnsi ? (
-                <AnsiText text={clampForDisplay(view.stdout)} />
-              ) : (
-                clampForDisplay(view.stdout)
-              )}
-            </pre>
-          </div>
-        )}
-        {view.stderr && (
-          <div className={cn('space-y-0.5', view.stdout && 'mt-1.5')}>
-            <p className={TOOL_SECTION_LABEL_CLASS}>stderr</p>
-            <pre
-              className={cn(
-                TOOL_SECTION_PRE_CLASS,
-                'whitespace-pre-wrap wrap-anywhere text-(--ui-text-tertiary)'
-              )}
-            >
-              {view.rendersAnsi ? (
-                <AnsiText text={clampForDisplay(view.stderr)} />
-              ) : (
-                clampForDisplay(view.stderr)
-              )}
-            </pre>
-          </div>
-        )}
-      </div>
-    ) : (
-      <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
-        {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
-        {renderDetailAsCode ? (
-          <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
-            {view.rendersAnsi ? <AnsiText text={clampForDisplay(view.detail)} /> : clampForDisplay(view.detail)}
+  return view.status === 'error' ? (
+    detailSections.summary || detailSections.body ? (
+      <div className="max-w-full text-xs leading-relaxed text-destructive">
+        {detailSections.summary && <LinkifiedText className="block font-medium" text={detailSections.summary} />}
+        {detailSections.body && (
+          <pre
+            className={cn(
+              'max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-[0.7rem] leading-[1.55] text-(--ui-text-secondary)',
+              detailSections.summary && 'mt-1.5'
+            )}
+          >
+            {clampForDisplay(detailSections.body)}
           </pre>
-        ) : (
-          <CompactMarkdown
-            className={cn(TOOL_SECTION_SURFACE_CLASS, 'wrap-anywhere')}
-            text={clampForDisplay(view.detail)}
-          />
         )}
       </div>
-    )
+    ) : null
+  ) : view.stdout || view.stderr ? (
+    // Stdout + stderr split: render both as labeled blocks. stderr
+    // is intentionally NOT painted destructive — many CLIs log
+    // informational output there.
+    <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
+      {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
+      {view.stdout && (
+        <div className="space-y-0.5">
+          {view.stderr && <p className={TOOL_SECTION_LABEL_CLASS}>stdout</p>}
+          <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
+            {view.rendersAnsi ? <AnsiText text={clampForDisplay(view.stdout)} /> : clampForDisplay(view.stdout)}
+          </pre>
+        </div>
+      )}
+      {view.stderr && (
+        <div className={cn('space-y-0.5', view.stdout && 'mt-1.5')}>
+          <p className={TOOL_SECTION_LABEL_CLASS}>stderr</p>
+          <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere text-(--ui-text-tertiary)')}>
+            {view.rendersAnsi ? <AnsiText text={clampForDisplay(view.stderr)} /> : clampForDisplay(view.stderr)}
+          </pre>
+        </div>
+      )}
+    </div>
+  ) : (
+    <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
+      {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
+      {renderDetailAsCode ? (
+        <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
+          {view.rendersAnsi ? <AnsiText text={clampForDisplay(view.detail)} /> : clampForDisplay(view.detail)}
+        </pre>
+      ) : (
+        <CompactMarkdown
+          className={cn(TOOL_SECTION_SURFACE_CLASS, 'wrap-anywhere')}
+          text={clampForDisplay(view.detail)}
+        />
+      )}
+    </div>
   )
 }
 
@@ -826,10 +830,7 @@ function ToolEntryBody({
   view
 }: ToolEntryBodyProps) {
   return (
-    <div
-      className="relative grid w-full min-w-0 max-w-full gap-1.5 overflow-hidden p-1.5"
-      data-slot="tool-entry-body"
-    >
+    <div className="relative grid w-full min-w-0 max-w-full gap-1.5 overflow-hidden p-1.5" data-slot="tool-entry-body">
       {copyAction.text && (
         <CopyButton
           appearance="inline"

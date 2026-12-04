@@ -60,7 +60,9 @@ vi.mock('@/app/chat/sidebar/simplified-bot-chat-row', async original => ({
   ...(await original<object>()),
   useBotModeLoaded: () => true
 }))
-vi.mock('@/plugins/hermes-bots/i18n', async original => (await import('@/test/bots-screen-mocks')).botsI18nMock(original))
+vi.mock('@/plugins/hermes-bots/i18n', async original =>
+  (await import('@/test/bots-screen-mocks')).botsI18nMock(original)
+)
 vi.mock('@/plugins/hermes-bots/screen-portal', async original =>
   (await import('@/test/bots-screen-mocks')).screenPortalMock(original, screenPlugin)
 )
@@ -212,28 +214,25 @@ function mount(path: string) {
   )
 }
 
-it.each(['', '&connection=beta'])(
-  'pins every real overview request to one native owner (%s)',
-  async connection => {
-    mount(`/settings?agentProfile=default${connection}&tab=plugins&agent=image_gen%2Ffal`)
-    await screen.findByText('Owner instructions')
-    const paths = ['/api/config', '/api/skills', '/api/tools/toolsets', '/api/cron/jobs?profile=default']
+it.each(['', '&connection=beta'])('pins every real overview request to one native owner (%s)', async connection => {
+  mount(`/settings?agentProfile=default${connection}&tab=plugins&agent=image_gen%2Ffal`)
+  await screen.findByText('Owner instructions')
+  const paths = ['/api/config', '/api/skills', '/api/tools/toolsets', '/api/cron/jobs?profile=default']
 
-    await waitFor(() => {
-      for (const path of paths) {
-        const request = api.mock.calls.find(([request]) => request.path === path)?.[0]
+  await waitFor(() => {
+    for (const path of paths) {
+      const request = api.mock.calls.find(([request]) => request.path === path)?.[0]
 
-        expect(request).toBeDefined()
-        // An absent connection would dispatch through the native primary instead.
-        expect(request?.connectionId).toBe('beta')
-        expect(request?.profile).toBe('default')
-      }
-    })
-    act(() => $apiRequestScope.setKey('connectionId', 'alpha'))
-    expect(await screen.findByRole('button', { name: 'Open agent' })).toBeTruthy()
-    expect(screen.queryByText('Owner instructions')).toBeNull()
-  }
-)
+      expect(request).toBeDefined()
+      // An absent connection would dispatch through the native primary instead.
+      expect(request?.connectionId).toBe('beta')
+      expect(request?.profile).toBe('default')
+    }
+  })
+  act(() => $apiRequestScope.setKey('connectionId', 'alpha'))
+  expect(await screen.findByRole('button', { name: 'Open agent' })).toBeTruthy()
+  expect(screen.queryByText('Owner instructions')).toBeNull()
+})
 
 it('sends the classic shell from an agent-only route to the Profiles page', async () => {
   $shellChoice.set(false)
@@ -392,15 +391,18 @@ it.each([
   ['Overview', ''],
   ['History', '&panel=history'],
   ['Settings', '&panel=settings&tab=agent:general']
-])('renders full-page Agent %s without a 340px sidebar panel and with an Agents breadcrumb (HADESK-265)', async (_tab, search) => {
-  profilesBackend([profileRow('default'), profileRow('research')])
-  $profiles.set([profileRow('default'), profileRow('research')])
-  mount(`/settings?agentProfile=default&connection=beta${search}`)
+])(
+  'renders full-page Agent %s without a 340px sidebar panel and with an Agents breadcrumb (HADESK-265)',
+  async (_tab, search) => {
+    profilesBackend([profileRow('default'), profileRow('research')])
+    $profiles.set([profileRow('default'), profileRow('research')])
+    mount(`/settings?agentProfile=default&connection=beta${search}`)
 
-  expect(screen.queryByRole('complementary', { name: en.simplifiedAgents.agents })).toBeNull()
-  const breadcrumb = await screen.findByRole('navigation', { name: en.simplifiedAgents.agents })
-  expect(within(breadcrumb).getByRole('button', { name: en.simplifiedAgents.agents })).toBeTruthy()
-})
+    expect(screen.queryByRole('complementary', { name: en.simplifiedAgents.agents })).toBeNull()
+    const breadcrumb = await screen.findByRole('navigation', { name: en.simplifiedAgents.agents })
+    expect(within(breadcrumb).getByRole('button', { name: en.simplifiedAgents.agents })).toBeTruthy()
+  }
+)
 
 it('navigates back to the full-page Agents directory from the Agents breadcrumb (HADESK-265)', async () => {
   profilesBackend([profileRow('default'), profileRow('research')])
@@ -679,7 +681,7 @@ it('asks for one Screen however often Start is pressed, and tells nobody once th
   }
 })
 
-it('starts the agent on the page: another agent\'s request still out is not this one\'s', async () => {
+it("starts the agent on the page: another agent's request still out is not this one's", async () => {
   $apiRequestScope.set({ connectionId: null, profile: 'default' })
   screenPlugin.tone = 'off'
   screenPlugin.start.mockClear()
@@ -720,7 +722,9 @@ it('says why a Screen did not start, and leaves its row as it was', async () => 
   fireEvent.click(startButton()!)
 
   await waitFor(() =>
-    expect($notifications.get().some(note => note.kind === 'error' && /not enough memory/.test(JSON.stringify(note)))).toBe(true)
+    expect(
+      $notifications.get().some(note => note.kind === 'error' && /not enough memory/.test(JSON.stringify(note)))
+    ).toBe(true)
   )
   expect(startButton()?.hasAttribute('disabled')).toBe(false)
   expect((await screenControls())[0].textContent).toContain(botsText().screen.portalStopped)
@@ -769,7 +773,15 @@ it('says a routine’s schedule in words on the Overview, as the Routines page d
   $apiRequestScope.set({ connectionId: null, profile: 'default' })
   api.mockImplementation(async (request: Request) =>
     request.path.split('?')[0] === '/api/cron/jobs'
-      ? [{ enabled: true, id: 'review', name: 'Review', profile: 'default', schedule: { expr: '0 9 * * *', kind: 'cron' } }]
+      ? [
+          {
+            enabled: true,
+            id: 'review',
+            name: 'Review',
+            profile: 'default',
+            schedule: { expr: '0 9 * * *', kind: 'cron' }
+          }
+        ]
       : defaultApi(request)
   )
   mount('/settings?agentProfile=default')

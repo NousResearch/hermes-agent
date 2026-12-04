@@ -171,7 +171,12 @@ test('only credits.depleted and credits.restored map to a native notification', 
 
 test('the urgent pair maps to a global native input carrying the text as its body', () => {
   const depleted = nativeNoticeInput(
-    { key: 'credits.depleted', kind: 'sticky', level: 'error', text: '✕ Credit access paused · run /billing topup to top up' },
+    {
+      key: 'credits.depleted',
+      kind: 'sticky',
+      level: 'error',
+      text: '✕ Credit access paused · run /billing topup to top up'
+    },
     'Credits'
   )
 

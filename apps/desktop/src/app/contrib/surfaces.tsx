@@ -62,7 +62,6 @@ import { setStatusbarItemGroup, useStatusbarContributions } from './panes'
 import { useStatusRequester } from './status-requester'
 import type { SidebarActions, WiringActions } from './types'
 
-
 export function LegacySessionRedirect() {
   const { sessionId } = useParams()
 
@@ -229,9 +228,7 @@ export const StatusbarSurface = memo(function StatusbarSurface({
           onOpenSystem={() => actions.openCommandCenterSection('system')}
           statusSnapshot={statusSnapshot}
         />
-        {(advanced || statusbarVisible) && (
-          <PortalSystemStatus contributed={contributed} items={portalItems} />
-        )}
+        {(advanced || statusbarVisible) && <PortalSystemStatus contributed={contributed} items={portalItems} />}
       </>
     )
   }

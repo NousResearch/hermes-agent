@@ -310,7 +310,12 @@ describe('the run history', () => {
   it('offers each run’s View in the row, and says what went wrong in place for a run with no chat', async () => {
     api.getCronJobRuns.mockResolvedValue([
       run('cron_job-brief_1'),
-      { id: 'cron_output:job-brief:1', source: 'cron_output', started_at: 1_699_990_000, title: 'FAILED · Script exited 1' }
+      {
+        id: 'cron_output:job-brief:1',
+        source: 'cron_output',
+        started_at: 1_699_990_000,
+        title: 'FAILED · Script exited 1'
+      }
     ])
     selectRoutine({ id: brief.id, profile: 'default' })
     render(
@@ -340,7 +345,9 @@ describe('the run history', () => {
 
     expect(api.getCronJobRuns).toHaveBeenLastCalledWith(brief.id, RUNS_BATCH, { profile: 'default' })
     act(() => reachEnd())
-    await waitFor(() => expect(api.getCronJobRuns).toHaveBeenLastCalledWith(brief.id, 2 * RUNS_BATCH, { profile: 'default' }))
+    await waitFor(() =>
+      expect(api.getCronJobRuns).toHaveBeenLastCalledWith(brief.id, 2 * RUNS_BATCH, { profile: 'default' })
+    )
     await waitFor(() => expect(within(screen.getByRole('table')).getAllByRole('row')).toHaveLength(2 * RUNS_BATCH + 1))
   })
 })
@@ -418,7 +425,9 @@ describe('creating a routine', () => {
     expect(within(created).queryByRole('region', { name: copy.templateCategories.email })).toBeNull()
     fireEvent.click(within(created).getByRole('button', { name: /Workday start reminder/ }))
 
-    expect((within(created).getByLabelText(new RegExp(`^${copy.name}`)) as HTMLInputElement).value).toBe('Workday start reminder')
+    expect((within(created).getByLabelText(new RegExp(`^${copy.name}`)) as HTMLInputElement).value).toBe(
+      'Workday start reminder'
+    )
     expect((within(created).getByLabelText(copy.instruction) as HTMLTextAreaElement).value).toBe(
       'Give the user a brief weekday start-of-day nudge.'
     )

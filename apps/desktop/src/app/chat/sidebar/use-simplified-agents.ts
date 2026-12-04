@@ -231,15 +231,5 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     })
 
     return { agents: sorted, owner, sessionsByAgent }
-  }, [
-    agentOrderByMachine,
-    machineLabel,
-    machineOrder,
-    metaAll,
-    owner,
-    profiles,
-    registry,
-    roster,
-    sessions
-  ])
+  }, [agentOrderByMachine, machineLabel, machineOrder, metaAll, owner, profiles, registry, roster, sessions])
 }

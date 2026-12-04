@@ -939,7 +939,10 @@ function HistoryOutcome({ outcome, onDismiss }: { outcome: HistoryDeleteOutcome;
     <div className="agent-history-outcome" data-tone={outcome.errors.length ? 'warn' : 'ok'} role="status">
       <div>
         <p>
-          {[`${c.deleted}: ${outcome.deleted.length}`, ...parts.filter(([, ids]) => ids.length).map(([label, ids]) => `${label}: ${ids.length}`)].join(' · ')}
+          {[
+            `${c.deleted}: ${outcome.deleted.length}`,
+            ...parts.filter(([, ids]) => ids.length).map(([label, ids]) => `${label}: ${ids.length}`)
+          ].join(' · ')}
         </p>
         {outcome.errors.length > 0 && (
           <>

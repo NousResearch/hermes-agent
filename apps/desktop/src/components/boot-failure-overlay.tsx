@@ -28,7 +28,7 @@ import {
   isRemoteConfig,
   isRemoteReauthFailure,
   signInLabel,
-  sshFailureMessage
+  sshBootFailureHeadline
 } from './boot-failure-reauth'
 
 // The recovery "Gateway settings" view embeds the real Settings → Gateway panel
@@ -487,7 +487,7 @@ export function BootFailureOverlay() {
   // into one plain sentence, raw output collapsed underneath (desktop-05).
   const failureCopy: LocalBootFailureCopy =
     connectionConfig?.mode === 'ssh'
-      ? { headline: sshFailureMessage(connectionConfig, boot.error, t.settings.gateway), rawDetail: null }
+      ? { headline: sshBootFailureHeadline(connectionConfig, boot.error, t.settings.gateway, boot.errorKind), rawDetail: null }
       : localBootFailureCopy(boot.error, t.boot.causes)
 
   const label = signInLabel(remoteReauth, {

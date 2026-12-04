@@ -590,7 +590,7 @@ import { resolveSshBinary, windowsSshEnv } from './ssh-binary'
 import { createBootstrapCoordinator, sshConfigFingerprint } from './ssh-bootstrap-coordinator'
 import { collectSshConfigHosts, parseSshGOutput } from './ssh-config'
 import { assertBootstrapNotSuperseded, createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
-import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor } from './ssh-gateway-attach'
+import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayAttachErrorKind, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor } from './ssh-gateway-attach'
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
@@ -1999,6 +1999,7 @@ let nativeThemeListenerInstalled = false
 
 let bootProgressState = {
   error: null,
+  errorKind: null as null | string,
   fakeMode: BOOT_FAKE_MODE,
   isCloudBackendDown: false,
   message: 'Waiting to start Hermes backend',
@@ -2665,14 +2666,12 @@ function updateBootProgress(update, options: { allowDecrease?: boolean } = {}) {
     ...bootProgressState,
     ...update,
     error: update.error === undefined ? bootProgressState.error : update.error,
+    errorKind: update.errorKind === undefined ? (update.error === undefined ? bootProgressState.errorKind : null) : update.errorKind,
     fakeMode: BOOT_FAKE_MODE || Boolean(update.fakeMode),
     progress: nextProgress,
     // `retryable` rides with `error`: it survives updates that preserve the
     // error and resets alongside a new/cleared error unless explicitly set.
-    retryable:
-      update.retryable === undefined
-        ? update.error === undefined && Boolean(bootProgressState.retryable)
-        : Boolean(update.retryable),
+    retryable: update.retryable === undefined ? update.error === undefined && Boolean(bootProgressState.retryable) : Boolean(update.retryable),
     timestamp: Date.now()
   }
 
@@ -11438,6 +11437,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
     updateBootProgress(
       {
         error: message,
+        errorKind: sshGatewayAttachErrorKind(error),
         isCloudBackendDown: isCloudBackendDown || undefined,
         message: `Desktop boot failed: ${message}`,
         phase: 'backend.error',

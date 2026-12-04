@@ -142,8 +142,10 @@ authentication; manage sign-in from the registered connection controls.
          The form itself never has username/password fields.
    - *SSH only:*
      - **SSH host** — one composite field in `user@host:22` form (user and
-       port optional). Your SSH key is used; the app adopts a dashboard
-       token over the tunnel. Remote probes run under the account's login
+       port optional). Your SSH key is used. Over the tunnel the app gets
+       per-request tickets from the host's gateway, or, on a host that keeps
+       the private `serve --isolated` path (see below), adopts that
+       dashboard's token. Remote probes run under the account's login
        shell; on a `zsh` login shell the probe watchdog cannot kill the whole
        process group, so a hung probe's grandchildren may linger on the remote
        (bash/sh remotes reap them).
@@ -160,11 +162,15 @@ authentication; manage sign-in from the registered connection controls.
      run in the host's gateway: they keep running when you quit Desktop or the
      SSH link drops, and Desktop picks them up again when it reconnects. An
      older Hermes without that command, and every Windows host, keeps the
-     private `serve --isolated` path. If the host does not answer whether it
-     supports attaching (for example a probe that hangs), the connection fails
-     with that message instead of falling back. To keep every SSH connection on
-     the private `serve --isolated` path, launch Desktop with
-     `--no-ssh-gateway-attach`.
+     private `serve --isolated` path. On an attached host, each named profile
+     you open gets its own SSH connection attached as that profile, so its
+     chats and settings are that profile's. If the host does not answer
+     whether it supports attaching (for example a probe that hangs), or its
+     gateway refuses the attach or does not come up in time, the connection
+     fails instead of falling back: the startup screen and **Settings →
+     Gateways** show the gateway's own reason, followed by the way out. To keep
+     every SSH connection on the private `serve --isolated` path, launch
+     Desktop with `--no-ssh-gateway-attach`.
 5. Click **Save connection** (or **Cancel**).
 6. Click **Test** on the new row and wait for *"Reachable"*.
 

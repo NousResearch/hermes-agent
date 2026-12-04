@@ -57,7 +57,17 @@ function mergeDaily(parts: readonly AnalyticsResponse[]): AnalyticsDailyEntry[] 
         existing.reasoning_tokens += n(entry.reasoning_tokens)
         existing.sessions += n(entry.sessions)
       } else {
-        byDay.set(entry.day, { ...entry })
+        byDay.set(entry.day, {
+          ...entry,
+          actual_cost: n(entry.actual_cost),
+          api_calls: n(entry.api_calls),
+          cache_read_tokens: n(entry.cache_read_tokens),
+          estimated_cost: n(entry.estimated_cost),
+          input_tokens: n(entry.input_tokens),
+          output_tokens: n(entry.output_tokens),
+          reasoning_tokens: n(entry.reasoning_tokens),
+          sessions: n(entry.sessions)
+        })
       }
     }
   }
@@ -79,7 +89,14 @@ function mergeModels(parts: readonly AnalyticsResponse[]): AnalyticsModelEntry[]
         existing.output_tokens += n(entry.output_tokens)
         existing.sessions += n(entry.sessions)
       } else {
-        byModel.set(entry.model, { ...entry })
+        byModel.set(entry.model, {
+          ...entry,
+          api_calls: n(entry.api_calls),
+          estimated_cost: n(entry.estimated_cost),
+          input_tokens: n(entry.input_tokens),
+          output_tokens: n(entry.output_tokens),
+          sessions: n(entry.sessions)
+        })
       }
     }
   }
@@ -122,7 +139,12 @@ function mergeSkills(parts: readonly AnalyticsResponse[]): {
         existing.view_count += n(entry.view_count)
         existing.last_used_at = Math.max(n(existing.last_used_at), n(entry.last_used_at)) || null
       } else {
-        bySkill.set(entry.skill, { ...entry })
+        bySkill.set(entry.skill, {
+          ...entry,
+          manage_count: n(entry.manage_count),
+          total_count: n(entry.total_count),
+          view_count: n(entry.view_count)
+        })
       }
     }
   }
@@ -158,7 +180,7 @@ function mergeTools(parts: readonly AnalyticsResponse[]): AnalyticsToolEntry[] |
       if (existing) {
         existing.count += n(entry.count)
       } else {
-        byTool.set(entry.tool, { ...entry })
+        byTool.set(entry.tool, { ...entry, count: n(entry.count) })
       }
     }
   }

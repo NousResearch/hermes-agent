@@ -633,10 +633,6 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   background-color: var(--portal-stroke-divider);
 }
 
-:root[data-shell='portal'] .portal-settings-status-back {
-  padding: 0.5rem 0.5rem 0;
-  border-bottom: 1px solid var(--portal-stroke-divider);
-}
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button {
   inline-size: var(--portal-rail-button);
   block-size: var(--portal-rail-button);

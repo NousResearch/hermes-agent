@@ -251,6 +251,15 @@ function useStatusbarSurfaces(
           commandCenterOpen={commandCenterOpen}
         />
       ),
+      systemStatusNode: (
+        <StatusbarSurface
+          actions={actions}
+          agentsOpen={agentsOpen}
+          chatOpen={chatOpen}
+          commandCenterOpen={commandCenterOpen}
+          variant="system"
+        />
+      ),
       globalNavNode: (
         <SimplifiedNavigationSurface
           footer={
@@ -1202,7 +1211,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
   const terminalNode = useMemo(() => <TerminalSurface />, [])
 
-  const { statusbarNode, globalNavNode } = useStatusbarSurfaces(actions, agentsOpen, chatOpen, commandCenterOpen)
+  const { statusbarNode, systemStatusNode, globalNavNode } = useStatusbarSurfaces(actions, agentsOpen, chatOpen, commandCenterOpen)
 
   // The voice cap changes only on config load; the gateway instance + all
   // chat reactivity are subscribed inside ChatRoutesSurface / ChatView.
@@ -1340,7 +1349,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         <McpInstallDeepLinkDialog />
         <RemoteFolderPicker />
         <FindBar />
-
         {settingsOpen && (
           <Suspense fallback={<SettingsFrameFallback onClose={closeOverlayToPreviousRoute} />}>
             <SettingsView
@@ -1356,6 +1364,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
                 void refreshCurrentModel()
                 void queryClient.invalidateQueries({ queryKey: ['model-options'] })
               }}
+              statusItems={systemStatusNode}
             />
           </Suspense>
         )}

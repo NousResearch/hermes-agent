@@ -52,7 +52,7 @@ import { OverlayIconButton } from '../overlays/overlay-chrome'
 import { OverlayMain, OverlayNav, type OverlayNavGroup, OverlaySplitLayout } from '../overlays/overlay-split-layout'
 import { OverlayView } from '../overlays/overlay-view'
 import { PageHero, type PageHeroArt } from '../redesign/page-hero'
-import { SETTINGS_ROUTE } from '../routes'
+import { COMMAND_CENTER_ROUTE, SETTINGS_ROUTE } from '../routes'
 
 import { AboutSettings } from './about-settings'
 import { AppearanceSettings } from './appearance-settings'
@@ -82,6 +82,7 @@ import { SessionsSettings } from './sessions-settings'
 import { SettingsSubpageHeader } from './subpage-navigation'
 import { resolveSettingsSubpage, settingsSubpageIcon, settingsSubpages } from './subpages'
 import { SystemSettings } from './system'
+import { SystemStatusItemsContext } from './system/status-items-context'
 import type { SettingsPageProps, SettingsView as SettingsViewId } from './types'
 import { UsageSettings } from './usage'
 import { vaultOwnerKey, VaultSettings } from './vault-settings'
@@ -308,7 +309,23 @@ function redesignDestinationGroups(
   ]
 }
 
-export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: SettingsPageProps) {
+/** Classic has no Usage/System Settings pages: those tabs are the Command Center's panels, so a
+ *  hand-typed `?tab=usage|system` lands back on the panel instead of a Sessions fallback. */
+function ClassicCommandCenterTabRedirect({ simplified, view }: { simplified: boolean; view: SettingsViewId }) {
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    if (simplified || (view !== 'usage' && view !== 'system')) {
+      return
+    }
+
+    void navigate(`${COMMAND_CENTER_ROUTE}?section=${view}`, { replace: true })
+  }, [navigate, simplified, view])
+
+  return null
+}
+
+export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statusItems }: SettingsPageProps) {
   const simplified = usePortalShell()
   const scopeProfile = useStore($settingsScopeProfile)
   const activeConnectionId = useStore($activeConnectionId)
@@ -780,15 +797,18 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
           />
         )}
         <SettingsMain hero={settingsHeroArt(simplified, activeView, billingView, canViewPlans)}>
+          <ClassicCommandCenterTabRedirect simplified={simplified} view={activeView} />
           <SettingsBreadcrumbContext.Provider value>
-            {headerGroup && (
-              <SettingsSubpageHeader child={headerChild} description={pageDescription} group={headerGroup} />
-            )}
-            {needsSubpageRedirect ? (
-              <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
-            ) : (
-              activeSettingsContent
-            )}
+            <SystemStatusItemsContext.Provider value={statusItems}>
+              {headerGroup && (
+                <SettingsSubpageHeader child={headerChild} description={pageDescription} group={headerGroup} />
+              )}
+              {needsSubpageRedirect ? (
+                <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
+              ) : (
+                activeSettingsContent
+              )}
+            </SystemStatusItemsContext.Provider>
           </SettingsBreadcrumbContext.Provider>
         </SettingsMain>
       </OverlaySplitLayout>

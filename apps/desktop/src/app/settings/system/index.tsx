@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useContext, useEffect, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import { LogSearchField, useLogSearch } from '@/components/chat/log-search'
@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { LogView } from '@/components/ui/log-view'
 import { ResponsiveTabs } from '@/components/ui/tab-dropdown'
 import { getLogs } from '@/hermes'
-import type { StatusResponse } from '@/hermes'
+import type { SessionInfo, StatusResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { platformStatusTone } from '@/lib/platform-status'
 import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
@@ -26,13 +26,18 @@ import { useStatusSnapshot } from '../../shell/hooks/use-status-snapshot'
 import { SettingsContent } from '../primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsOverview, SettingsPageDescription } from '../settings-card'
 
+import { SystemStatusItemsContext } from './status-items-context'
+
 const LOG_FILES = ['agent', 'errors', 'gateway', 'desktop'] as const
 const LOG_LEVELS = ['ALL', 'INFO', 'WARNING', 'ERROR'] as const
 const LOG_NOISE_RE = /\bws (?:accepted|closed|response sent|ping|pong)\b/i
 const TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}[,.\d]*\s+/
 const RUNTIME_BRACKET_RE = /^\[[^\]]+]\s+/
+const EMPTY_SESSIONS: SessionInfo[] = []
 
 const trimLogLine = (raw: string) => raw.trim().replace(TIMESTAMP_RE, '').replace(RUNTIME_BRACKET_RE, '')
+
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 function StatusRow({ good, label, value }: { good: boolean; label: string; value: string }) {
   return (
@@ -54,13 +59,20 @@ function StatusRow({ good, label, value }: { good: boolean; label: string; value
 function RecentActivity() {
   const { t } = useI18n()
   const copy = t.shell.gatewayMenu
+  const connectionId = useStore($activeConnectionId)
+  const profile = useStore($activeGatewayProfile)
   const [lines, setLines] = useState<string[]>([])
+  const [error, setError] = useState('')
 
   useEffect(() => {
     let cancelled = false
 
-    void getLogs({ file: 'gui', lines: 20 })
-      .then(response => {
+    const load = async () => {
+      try {
+        // getLogs throws synchronously when the desktop bridge is absent (plain browser) — await
+        // inside this async body turns that into a caught rejection.
+        const response = await getLogs({ file: 'gui', lines: 20 })
+
         if (!cancelled) {
           setLines(
             response.lines
@@ -68,19 +80,29 @@ function RecentActivity() {
               .filter(line => line && !LOG_NOISE_RE.test(line))
               .slice(-8)
           )
+          setError('')
         }
-      })
-      .catch(() => {})
+      } catch (cause) {
+        if (!cancelled) {
+          setLines([])
+          setError(errorMessage(cause))
+        }
+      }
+    }
+
+    void load()
 
     return () => void (cancelled = true)
-  }, [])
+  }, [connectionId, profile])
 
   return (
-    <section className="mt-3">
+    <section>
       <div className="mb-1.5 text-[length:var(--portal-type-caption-size)] font-medium uppercase tracking-[var(--portal-tracking-caption)] text-(--portal-text-brand)">
         {copy.recentActivity}
       </div>
-      {lines.length > 0 ? (
+      {error ? (
+        <p className="text-[length:var(--portal-type-caption-size)] text-destructive">{error}</p>
+      ) : lines.length > 0 ? (
         <LogView className="max-h-32 rounded-[var(--portal-radius-surface)] border-(--portal-stroke-hairline) text-[length:var(--portal-type-caption-size)] leading-normal">
           {lines.map(trimLogLine).join('\n')}
         </LogView>
@@ -115,7 +137,8 @@ function SystemStatusSection() {
   const copy = t.shell.gatewayMenu
   const gatewayState = useStore($gatewayState)
   const owner = useSimplifiedOwner()
-  const { agents } = useSimplifiedAgents([])
+  const { agents } = useSimplifiedAgents(EMPTY_SESSIONS)
+  const statusItems = useContext(SystemStatusItemsContext)
   const { inferenceStatus, statusSnapshot } = useSystemStatus()
   const [restarting, setRestarting] = useState(false)
 
@@ -133,71 +156,74 @@ function SystemStatusSection() {
   return (
     <SettingsGroup title={cc.status}>
       <SettingsCard>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-[length:var(--portal-type-micro-size)] uppercase tracking-[var(--portal-tracking-caption)] text-(--ui-text-tertiary)">
-              {cc.thisDevice}
+        <div className="space-y-3 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[length:var(--portal-type-micro-size)] uppercase tracking-[var(--portal-tracking-caption)] text-(--ui-text-tertiary)">
+                {cc.thisDevice}
+              </div>
+              <div className="mt-0.5 truncate text-[length:var(--conversation-text-font-size)] font-semibold text-foreground">
+                {machineName}
+              </div>
             </div>
-            <div className="mt-0.5 truncate text-[length:var(--conversation-text-font-size)] font-semibold text-foreground">
-              {machineName}
-            </div>
+            <Button disabled={restarting} onClick={restart} size="xs" type="button" variant="outline">
+              {cc.restartGateway}
+            </Button>
           </div>
-          <Button disabled={restarting} onClick={restart} size="xs" type="button" variant="outline">
-            {cc.restartGateway}
-          </Button>
-        </div>
 
-        <dl className="mt-3">
-          <StatusRow
-            good={gatewayOpen}
-            label={copy.connectionLabel}
-            value={gatewayOpen ? copy.connected : gatewayState === 'connecting' ? copy.connecting : copy.offline}
-          />
-          <StatusRow
-            good={inferenceReady}
-            label={copy.inferenceLabel}
-            value={
-              !gatewayOpen
-                ? copy.inferenceNotReady
-                : inferenceStatus?.ready
-                  ? copy.inferenceReady
-                  : copy.inferenceNotReady
-            }
-          />
-        </dl>
+          <dl>
+            <StatusRow
+              good={gatewayOpen}
+              label={copy.connectionLabel}
+              value={gatewayOpen ? copy.connected : gatewayState === 'connecting' ? copy.connecting : copy.offline}
+            />
+            <StatusRow
+              good={inferenceReady}
+              label={copy.inferenceLabel}
+              value={
+                !gatewayOpen
+                  ? copy.inferenceNotReady
+                  : inferenceStatus?.ready
+                    ? copy.inferenceReady
+                    : copy.inferenceNotReady
+              }
+            />
+          </dl>
 
-        <div className="mt-3 text-[length:var(--portal-type-meta-size)] text-(--ui-text-secondary)">
-          {statusSnapshot?.gateway_running ? cc.gatewayRunning : cc.gatewayStopped}
-        </div>
-        {statusSnapshot && (
-          <div className="mt-1 text-[length:var(--portal-type-caption-size)] text-(--ui-text-tertiary)">
-            {cc.versionLabel} {statusSnapshot.version} · {cc.activeChats} {statusSnapshot.active_sessions}
+          <div className="text-[length:var(--portal-type-meta-size)] text-(--ui-text-secondary)">
+            {statusSnapshot?.gateway_running ? cc.gatewayRunning : cc.gatewayStopped}
           </div>
-        )}
-
-        {platforms.length > 0 && (
-          <section className="mt-3">
-            <div className="mb-1.5 text-[length:var(--portal-type-caption-size)] font-medium uppercase tracking-[var(--portal-tracking-caption)] text-(--portal-text-brand)">
-              {copy.messagingPlatforms}
+          {statusSnapshot && (
+            <div className="text-[length:var(--portal-type-caption-size)] text-(--ui-text-tertiary)">
+              {cc.versionLabel} {statusSnapshot.version} · {cc.activeChats} {statusSnapshot.active_sessions}
             </div>
-            <ul>
-              {platforms.map(([name, platform]) => (
-                <li
-                  className="flex min-h-6 items-center justify-between gap-2 border-b border-(--portal-stroke-hairline) py-1 last:border-b-0"
-                  key={name}
-                >
-                  <span className="truncate font-medium capitalize">{name}</span>
-                  <span className="flex shrink-0 items-center gap-1.5 text-[length:var(--portal-type-micro-size)] text-(--ui-text-secondary)">
-                    <StatusDot tone={platformStatusTone({ state: platform.state })} />
-                    {platform.state.replace(/_/g, ' ')}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+          )}
 
-        <RecentActivity />
+          {platforms.length > 0 && (
+            <section>
+              <div className="mb-1.5 text-[length:var(--portal-type-caption-size)] font-medium uppercase tracking-[var(--portal-tracking-caption)] text-(--portal-text-brand)">
+                {copy.messagingPlatforms}
+              </div>
+              <ul>
+                {platforms.map(([name, platform]) => (
+                  <li
+                    className="flex min-h-6 items-center justify-between gap-2 border-b border-(--portal-stroke-hairline) py-1 last:border-b-0"
+                    key={name}
+                  >
+                    <span className="truncate font-medium capitalize">{name}</span>
+                    <span className="flex shrink-0 items-center gap-1.5 text-[length:var(--portal-type-micro-size)] text-(--ui-text-secondary)">
+                      <StatusDot tone={platformStatusTone({ state: platform.state })} />
+                      {platform.state.replace(/_/g, ' ')}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          <RecentActivity />
+          {statusItems && <div className="border-t border-(--portal-stroke-hairline) pt-3">{statusItems}</div>}
+        </div>
       </SettingsCard>
     </SettingsGroup>
   )
@@ -206,11 +232,14 @@ function SystemStatusSection() {
 function SystemLogs({ open }: { open: boolean }) {
   const { t } = useI18n()
   const cc = t.commandCenter
+  const connectionId = useStore($activeConnectionId)
+  const profile = useStore($activeGatewayProfile)
   const [logs, setLogs] = useState<string[]>([])
   const [logFile, setLogFile] = useState<(typeof LOG_FILES)[number]>('agent')
   const [logLevel, setLogLevel] = useState<(typeof LOG_LEVELS)[number]>('ALL')
   const [logQuery, setLogQuery] = useState('')
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
 
   useEffect(() => {
     if (!open) {
@@ -220,21 +249,31 @@ function SystemLogs({ open }: { open: boolean }) {
     let cancelled = false
     setLoading(true)
 
-    void getLogs({ file: logFile, level: logLevel, lines: 200 })
-      .then(response => {
+    const load = async () => {
+      try {
+        const response = await getLogs({ file: logFile, level: logLevel, lines: 200 })
+
         if (!cancelled) {
           setLogs(response.lines)
+          setError('')
         }
-      })
-      .catch(() => {})
-      .finally(() => {
+      } catch (cause) {
+        // The bridge can be gone mid-connection switch; never leave the old backend's rows up.
+        if (!cancelled) {
+          setLogs([])
+          setError(errorMessage(cause))
+        }
+      } finally {
         if (!cancelled) {
           setLoading(false)
         }
-      })
+      }
+    }
+
+    void load()
 
     return () => void (cancelled = true)
-  }, [logFile, logLevel, open])
+  }, [connectionId, logFile, logLevel, open, profile])
 
   const logSearch = useLogSearch(logs, logQuery)
 
@@ -264,6 +303,7 @@ function SystemLogs({ open }: { open: boolean }) {
           value={logQuery}
         />
       </div>
+      {error && <p className="text-[length:var(--portal-type-caption-size)] text-destructive">{error}</p>}
       <LogTail
         className="min-h-56 flex-1 rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary)"
         emptyLabel={cc.noLogs}
@@ -282,7 +322,7 @@ const LOGS_ANCHOR = 'logs'
 export function SystemSettings() {
   const { t } = useI18n()
   const cc = t.commandCenter
-  const { hash } = useLocation()
+  const { hash, key } = useLocation()
   const [logsOpen, setLogsOpen] = useState(hash === `#${LOGS_ANCHOR}`)
 
   useEffect(() => {
@@ -294,7 +334,7 @@ export function SystemSettings() {
     requestAnimationFrame(() =>
       document.getElementById(LOGS_ANCHOR)?.scrollIntoView?.({ block: 'start', behavior: 'smooth' })
     )
-  }, [hash])
+  }, [hash, key])
 
   return (
     <SettingsContent>
@@ -305,11 +345,7 @@ export function SystemSettings() {
           <MaintenancePanel />
         </SettingsGroup>
         <div id={LOGS_ANCHOR}>
-          <SettingsDisclosure
-            onOpenChange={setLogsOpen}
-            open={logsOpen}
-            title={cc.logs}
-          >
+          <SettingsDisclosure onOpenChange={setLogsOpen} open={logsOpen} title={cc.logs}>
             <SystemLogs open={logsOpen} />
           </SettingsDisclosure>
         </div>

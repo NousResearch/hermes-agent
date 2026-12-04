@@ -4,14 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import type { AnalyticsResponse } from '@/hermes'
+import type { AnalyticsResponse, SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ExternalLink } from '@/lib/icons'
 import { $activeConnectionId } from '@/store/connections'
-import { $activeGatewayProfile } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { useSimplifiedAgents, useSimplifiedOwner } from '../../chat/sidebar/use-simplified-agents'
+import { type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from '../../chat/sidebar/use-simplified-agents'
 import { UsagePanel } from '../../command-center'
 import type { UsagePeriod } from '../../command-center/header'
 import { openExternal } from '../billing/open-external'
@@ -19,10 +18,14 @@ import { FALLBACK_PORTAL_BILLING_URL, useBillingState } from '../billing/use-bil
 import { SettingsContent } from '../primitives'
 import { SettingsOverview, SettingsPageDescription } from '../settings-card'
 
-import { loadUsageAnalytics } from './load'
+import { type AgentUsageScope, loadUsageAnalytics } from './load'
 
 const PERIODS: readonly UsagePeriod[] = [7, 30, 90]
 const ALL_AGENTS = 'all'
+
+/** Stable empty list: a fresh `[]` per render busts `useSimplifiedAgents`' memo, which would feed
+ *  this page a new agent array every render and refetch in a loop. */
+const EMPTY_SESSIONS: SessionInfo[] = []
 
 interface UsageResult {
   error: string
@@ -30,56 +33,78 @@ interface UsageResult {
   usage: AnalyticsResponse | null
 }
 
-function useAgentUsage(period: UsagePeriod, agentId: string): UsageResult & { refresh: () => void } {
-  const owner = useSimplifiedOwner()
-  const activeConnectionId = useStore($activeConnectionId)
-  const activeProfile = useStore($activeGatewayProfile)
-  const { agents } = useSimplifiedAgents([])
+const agentScope = (agent: SimplifiedAgent): AgentUsageScope => ({
+  connectionId: agent.connectionId,
+  profile: agent.targetProfile || agent.profile
+})
+
+const scopeKey = (scope: AgentUsageScope) => `${scope.connectionId ?? ''}\0${scope.profile}`
+
+/** One agent per backend scope: roster rows can name the same profile twice (a target profile and a
+ *  profile row), and asking twice would double every total. */
+function uniqueScopes(agents: readonly SimplifiedAgent[]): AgentUsageScope[] {
+  const seen = new Set<string>()
+
+  return agents.flatMap(agent => {
+    const scope = agentScope(agent)
+    const key = scopeKey(scope)
+
+    if (seen.has(key)) {
+      return []
+    }
+
+    seen.add(key)
+
+    return [scope]
+  })
+}
+
+function useAgentUsage(
+  period: UsagePeriod,
+  agentId: string,
+  machineAgents: readonly SimplifiedAgent[]
+): UsageResult & { refresh: () => void } {
   const [result, setResult] = useState<UsageResult>({ error: '', loading: true, usage: null })
   const [reloadToken, setReloadToken] = useState(0)
   const requestRef = useRef(0)
 
-  // Only agents this window can reach on its connected machine; another machine's roster row
-  // cannot answer for this machine's usage.
-  const machineAgents = useMemo(
-    () => agents.filter(agent => agent.connectionId === (owner ?? activeConnectionId)),
-    [activeConnectionId, agents, owner]
-  )
-  const selectedAgent = machineAgents.find(agent => agent.id === agentId)
-  const scopeKey = `${activeConnectionId ?? ''}\0${activeProfile}\0${machineAgents.map(agent => agent.id).join(',')}`
+  const scopes = useMemo(() => uniqueScopes(machineAgents), [machineAgents])
+  const selectedScope = useMemo(() => {
+    if (agentId === ALL_AGENTS) {
+      return null
+    }
+    const agent = machineAgents.find(entry => entry.id === agentId)
+    if (!agent) {
+      return null
+    }
+    const target = agentScope(agent)
+    return scopes.find(scope => scopeKey(scope) === scopeKey(target)) ?? null
+  }, [agentId, machineAgents, scopes])
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- request-sequence sentinel, not mirrored atom state
   useEffect(() => {
-    const requestId = requestRef.current + 1
-    requestRef.current = requestId
-    setResult(previous => ({ ...previous, error: '', loading: true }))
+    const requestId = ++requestRef.current
 
-    const settle = (next: UsageResult) => {
-      if (requestRef.current === requestId) {
-        setResult(next)
-      }
-    }
+    setResult(previous => ({ error: '', loading: true, usage: previous.usage }))
 
-    const load = async () => {
-      const scopes = machineAgents.map(agent => ({
-        connectionId: agent.connectionId,
-        profile: agent.targetProfile || agent.profile
-      }))
-      const selectedScope = machineAgents.flatMap((agent, index) =>
-        agent.id === selectedAgent?.id ? [scopes[index]] : []
-      )[0]
-
+    const run = async () => {
       try {
-        const { error, usage } = await loadUsageAnalytics(period, selectedScope ? [selectedScope] : scopes)
-
-        settle({ error, loading: false, usage })
+        const loaded = await loadUsageAnalytics(period, selectedScope ? [selectedScope] : scopes)
+        if (requestRef.current === requestId) {
+          setResult({ ...loaded, loading: false })
+        }
       } catch (error) {
-        settle({ error: error instanceof Error ? error.message : String(error), loading: false, usage: null })
+        if (requestRef.current === requestId) {
+          setResult({
+            error: error instanceof Error ? error.message : String(error),
+            loading: false,
+            usage: null
+          })
+        }
       }
     }
 
-    void load()
-  }, [machineAgents, period, scopeKey, selectedAgent, reloadToken])
+    void run()
+  }, [period, reloadToken, scopes, selectedScope])
 
   const refresh = useCallback(() => setReloadToken(token => token + 1), [])
 
@@ -95,7 +120,7 @@ export function UsageSettings() {
   const cc = t.commandCenter
   const owner = useSimplifiedOwner()
   const activeConnectionId = useStore($activeConnectionId)
-  const { agents } = useSimplifiedAgents([])
+  const { agents } = useSimplifiedAgents(EMPTY_SESSIONS)
   const [period, setPeriod] = useState<UsagePeriod>(30)
   const [agentId, setAgentId] = useState(ALL_AGENTS)
   const billing = useBillingState(portal)
@@ -113,7 +138,7 @@ export function UsageSettings() {
     }
   }, [agentId, machineAgents])
 
-  const { error, loading, refresh, usage } = useAgentUsage(period, agentId)
+  const { error, loading, refresh, usage } = useAgentUsage(period, agentId, machineAgents)
 
   return (
     <SettingsContent>

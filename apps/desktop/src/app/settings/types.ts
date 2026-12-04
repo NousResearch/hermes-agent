@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react'
+import type { Dispatch, ReactNode, SetStateAction } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import type { IconComponent } from '@/lib/icons'
@@ -28,6 +28,8 @@ export interface SettingsPageProps {
   onClose: () => void
   onConfigSaved?: () => void
   onMainModelChanged?: (provider: string, model: string) => void
+  /** The statusbar readouts Settings ▸ System renders in its Status section. */
+  statusItems?: ReactNode
 }
 
 export interface ProviderGroup {

@@ -9,20 +9,18 @@
 
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, memo, type ReactNode, Suspense, useMemo, useState } from 'react'
-import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
+import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { $activeConnectionId } from '@/store/connections'
 import { $gateway } from '@/store/gateway'
-import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $freshDraftReady, $gatewayState } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
-import { $statusbarVisible } from '@/store/statusbar-prefs'
 
 import { ChatView } from '../chat'
 import { ChatSidebar } from '../chat/sidebar'
@@ -37,7 +35,6 @@ import {
   InboxView,
   MessagingView
 } from '../page-views'
-import { PortalGatewayMenuPanel } from '../redesign/portal-gateway-menu-panel'
 import { PortalStatusBarItems, PortalSystemStatus } from '../redesign/portal-status-bar'
 import { TerminalPaneChrome } from '../right-sidebar/terminal/chrome'
 import {
@@ -48,8 +45,7 @@ import {
   MESSAGING_ROUTE,
   NEW_CHAT_ROUTE,
   ROUTES_AREA,
-  sessionRoute,
-  SETTINGS_ROUTE
+  sessionRoute
 } from '../routes'
 import { backupSettingsHrefForLegacy } from '../settings/backup-palette'
 import { useStatusSnapshot } from '../shell/hooks/use-status-snapshot'
@@ -161,7 +157,7 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   chatOpen,
   chatStatus,
   commandCenterOpen,
-  onClose
+  variant
 }: {
   actions: WiringActions
   agentsOpen: boolean
@@ -169,13 +165,10 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   /** The redesign's status bar chips, in place of the classic bar. */
   chatStatus?: boolean
   commandCenterOpen: boolean
-  onClose?: () => void
+  /** The Settings ▸ System readout: the status items only, without the bar's chrome. */
+  variant?: 'system'
 }) {
   const portal = usePortalShell()
-  const advanced = useStore($showsAdvancedChrome)
-  // The mode-resolved bar visibility: in Simple it is up exactly when the bar carries something
-  // that must stay reachable (the free tier's Sign in, onboarding progress).
-  const statusbarVisible = useStore($statusbarVisible)
   const activeConnectionId = useStore($activeConnectionId)
   const activeGatewayProfile = useStore($activeGatewayProfile)
   const gatewayState = useStore($gatewayState)
@@ -186,7 +179,6 @@ export const StatusbarSurface = memo(function StatusbarSurface({
   const gatewayScope = `${activeConnectionId ?? ''}\0${activeGatewayProfile}`
 
   const requestStatus = useStatusRequester(actions.requestGateway)
-  const navigate = useNavigate()
 
   const { inferenceStatus, statusSnapshot } = useStatusSnapshot(gatewayState, requestStatus, gatewayScope)
   const extraLeftItems = useStatusbarContributions('left')
@@ -220,27 +212,8 @@ export const StatusbarSurface = memo(function StatusbarSurface({
     return <PortalStatusBarItems contributed={contributed} items={portalItems} />
   }
 
-  if (onClose) {
-    return (
-      <>
-        <PortalGatewayMenuPanel
-          gatewayState={gatewayState}
-          inferenceStatus={inferenceStatus}
-          key={gatewayScope}
-          onClose={onClose}
-          onOpenLogs={() =>
-            portal ? navigate(`${SETTINGS_ROUTE}?tab=system#logs`) : actions.openCommandCenterSection('system')
-          }
-          onOpenSystem={() =>
-            portal ? navigate(`${SETTINGS_ROUTE}?tab=system`) : actions.openCommandCenterSection('system')
-          }
-          statusSnapshot={statusSnapshot}
-        />
-        {(advanced || statusbarVisible) && (
-          <PortalSystemStatus contributed={contributed} items={portalItems} />
-        )}
-      </>
-    )
+  if (variant === 'system') {
+    return <PortalSystemStatus contributed={contributed} items={portalItems} />
   }
 
   return <StatusbarControls items={statusbarItems} leftItems={leftStatusbarItems} sidebar={portal} />

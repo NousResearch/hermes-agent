@@ -48,6 +48,7 @@ import {
   setPortalProjectExpanded
 } from '@/store/portal-projects'
 import { $portalProjectImporting, importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
+import { fetchLocalPortalProjectSessions } from '@/store/portal-projects-local'
 import {
   addPortalProjectFolderSynced,
   deletePortalProjectSynced,
@@ -442,6 +443,12 @@ function PortalProjectRow({
 
     void fetchPortalProjectSessions(owner, project.id)
   }, [failed, gatewayOpen, hydrated, loading, open, owner, project.backend, project.id, searching])
+
+  useEffect(() => {
+    if (open && !project.backend && !searching && gatewayOpen) {
+      void fetchLocalPortalProjectSessions(owner, project.id)
+    }
+  }, [gatewayOpen, open, owner, project.backend, project.id, searching])
 
   const startChatInProject = () => {
     armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {

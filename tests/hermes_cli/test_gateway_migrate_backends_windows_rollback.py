@@ -14,9 +14,11 @@ from hermes_cli import gateway_migrate_backends_apply as engine
 from hermes_cli import gateway_migrate_backends_windows as gw
 from hermes_cli.gateway_migrate_backends import BackendItem
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost, _args, _files
-from tests.hermes_cli.test_gateway_migrate_backends_windows import (  # the fixtures are used by name
-    _ARGS, _BACKEND, _EXE, WindowsHost, _moved, _standard_root, home,
-)
+from tests.hermes_cli import test_gateway_migrate_backends_windows as windows_tests
+from tests.hermes_cli.test_gateway_migrate_backends_windows import _ARGS, _BACKEND, _EXE, WindowsHost, _moved
+
+home = windows_tests.home  # the same Hermes home, standard root and fakes as the Windows apply tests
+_standard_root = windows_tests._standard_root
 
 
 @pytest.mark.platforms("windows")

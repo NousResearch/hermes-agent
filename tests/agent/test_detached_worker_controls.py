@@ -12,8 +12,8 @@ import pytest
 from agent.managed_worker import WorkerControls, encode_frame, read_frame
 from agent.managed_worker_detach.channel import DetachableChannel
 from gateway.session_managed_worker import _prompt_frame
-from tools import approval
-from tools.approval_gateway_wait import _await_gateway_decision
+from approval import gate as approval
+from approval.gateway_wait import _await_gateway_decision
 
 
 @pytest.mark.platforms('linux')
@@ -101,7 +101,7 @@ def _viewer():
 
 @pytest.mark.platforms('linux')
 def test_only_open_approval_replays_after_resolved_waits(monkeypatch):
-    monkeypatch.setattr('tools.approval_context._get_approval_timeout', lambda: 4)
+    monkeypatch.setattr('approval.context._get_approval_timeout', lambda: 4)
     channel = _orphaned_channel()
     worker = WorkerControls.__new__(WorkerControls)
     worker.route, worker.channel, worker.finish = 'detached-test', channel, threading.Event()

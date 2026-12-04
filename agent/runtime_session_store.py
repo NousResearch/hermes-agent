@@ -193,7 +193,7 @@ class WorkerRPC:
         # so an attachment arriving during the dial cannot relabel an old socket as the new one.
         attachment = self.owner_attachment() if self.owner_attachment is not None else None
         if self.link is not None:
-            if self.link.reader.is_alive() and self.link.attachment == attachment:
+            if self.link.reader.is_alive() and getattr(self.link, 'attachment', None) == attachment:
                 return self.link
             # The link closed while idle or control confirmed a new attachment. Use a fresh ticket.
             self._drop()
@@ -256,7 +256,7 @@ class WorkerRPC:
             request_id = self.request_id
             message = json.dumps({'jsonrpc': '2.0', 'id': request_id, 'method': method, 'params': params})
             def send(link):
-                if _attachment is not None and (link.attachment != _attachment
+                if _attachment is not None and (getattr(link, 'attachment', None) != _attachment
                         or self.owner_attachment() != _attachment):
                     raise WorkerOwnerChanged('owner_changed_before_send')
                 link.send(request_id, message)

@@ -1365,6 +1365,11 @@ def _restore_refused(host, m: dict, detached: bool) -> Optional[int]:
 def restore(host, *, yes: bool, detached: bool = False) -> int:
     from hermes_cli import gateway_migrate_backends_secondary as secondary
     m = read_manifest(host.home)
+    if secondary.restore_starts(m) and (why := _windows_caller_refused(host)) is not None:  # as _restore_refused
+        print(f"✗ Nothing changed: {why}.")
+        if detached:
+            record_refusal(host, mode="restore", reason=why, exit_code=EXIT_BLOCKED)
+        return EXIT_BLOCKED
     if m is not None and secondary.restore_unfinished(m):  # an earlier --restore died before its profile dashboards were back
         return secondary.finish_restore(host, m)
     if m is None or m.get("state") != "done":

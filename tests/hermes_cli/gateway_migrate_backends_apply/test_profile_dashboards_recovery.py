@@ -13,7 +13,7 @@ from hermes_cli import gateway_migrate_backends_apply as engine
 from hermes_cli.gateway_migrate_backends import BackendItem
 from hermes_cli.gateway_migrate_backends_host import DETACHED_UNIT_PREFIX, SystemHost
 from tests.hermes_cli.gateway_migrate_backends_apply.test_profile_dashboards import (
-    _SAME_ENV, ProfilesHost, _apply, _b2, _served_profile, _work_home,
+    _SAME_ENV, ProfilesHost, _apply, _b2, _killed_after, _served_profile, _work_home,
 )
 from tests.hermes_cli.test_gateway_migrate_backends_apply import Killed, _args, _plan
 
@@ -301,3 +301,64 @@ def test_a_background_restore_does_not_start_a_hand_started_profile_dashboard(ho
     host.caller_unit = None  # from a terminal
     assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_OK
     assert host.others[_WORK]["active"]
+
+
+# --------------------------------------------------------------------------- a Windows run the move refuses
+
+
+_REFUSED_CALLERS = [{"elevated": True, "session": 1}, {"elevated": False, "session": 0}]
+
+
+def _windows_caller(host, caller):
+    """From here on the run is a Windows one, elevated or in session 0 (passed as data, as the Windows tests do)."""
+    host.os_family = lambda: "win32"
+    host.windows_caller = lambda: dict(caller)
+    host.calls.clear()
+
+
+@pytest.mark.parametrize("caller", _REFUSED_CALLERS)
+def test_a_restore_that_finishes_the_profile_dashboards_refuses_the_runs_the_move_refuses(home, capsys,
+                                                                                         monkeypatch, caller):
+    host = _b2(home)
+    assert _apply(host, capsys)[0] == engine.EXIT_OK
+    with monkeypatch.context() as mp:
+        mp.setattr(engine.Run, "finish", _killed_after("restored"))
+        with pytest.raises(Killed):
+            engine.restore(host, yes=True)
+    _windows_caller(host, caller)
+    capsys.readouterr()
+
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_BLOCKED
+
+    assert host.calls == [] and "This command runs" in capsys.readouterr().out
+    assert not host.others[_WORK]["active"]
+
+
+@pytest.mark.parametrize("caller", _REFUSED_CALLERS)
+def test_a_retire_only_restore_refuses_the_runs_the_move_refuses(home, capsys, caller):
+    host = _served_profile(home)
+    assert _apply(host, capsys)[0] == engine.EXIT_OK
+    _windows_caller(host, caller)
+    capsys.readouterr()
+
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_BLOCKED
+
+    assert host.calls == [] and "This command runs" in capsys.readouterr().out
+    assert engine.read_manifest(host.home)["state"] == "done"
+
+
+@pytest.mark.parametrize("caller", _REFUSED_CALLERS)
+def test_an_apply_that_finishes_pending_retirements_refuses_the_runs_the_move_refuses(home, capsys, monkeypatch,
+                                                                                     caller):
+    host = _b2(home)
+    with monkeypatch.context() as mp:
+        mp.setattr(engine.Run, "finish", _killed_after("done"))
+        with pytest.raises(Killed):
+            engine.cmd_apply(host, _args())
+    _windows_caller(host, caller)
+    capsys.readouterr()
+
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_BLOCKED
+
+    assert host.calls == [] and "This command runs" in capsys.readouterr().out
+    assert engine.read_manifest(home)["secondaries"][0]["state"] == "pending"

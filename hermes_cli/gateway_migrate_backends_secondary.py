@@ -422,6 +422,9 @@ def finish_pending(host, m: dict, *, dry_run: bool, as_json: bool, force_interru
     names = ", ".join(f"profile {e['profile']} on {e['address']}" for e in pending(m))
     message = (f"The move itself is done ({m.get('new_address')} is served by the gateway), but these profile "
                f"dashboards are still to retire: {names}.")
+    if not dry_run and (why := engine._windows_caller_refused(host)) is not None:
+        print(f"✗ Nothing changed: {why}.")  # a put-back would start a dashboard under this run's token or session
+        return engine.EXIT_BLOCKED
     if dry_run:
         print(json.dumps({"applied": False, "dry_run": True, "nothing_to_do": False, "already_migrated": True,
                           "pending_secondaries": [_public(e) for e in pending(m)], "message": message,
@@ -629,6 +632,12 @@ def detached_respawn_refused(host, m: Optional[dict]) -> Optional[str]:
 def restore_unfinished(m: Optional[dict]) -> bool:
     """A finished restore whose profile dashboards are not all back yet."""
     return bool(m) and m.get("state") in ("restored", "rolled_back") and bool(_to_restore(m))
+
+
+def restore_starts(m: Optional[dict]) -> bool:
+    """Whether ``--restore`` takes one of the profile-dashboard routes that start a dashboard before the primary's
+    checks (:func:`finish_restore`, :func:`retire_only_restore`)."""
+    return bool(m) and (restore_unfinished(m) or (m.get("state") == "done" and m.get("mode") == "retire"))
 
 
 def finish_restore(host, m: dict) -> int:

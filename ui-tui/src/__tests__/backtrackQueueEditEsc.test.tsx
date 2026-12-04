@@ -75,7 +75,12 @@ function mount(queueEditIdx: null | number) {
     return null
   }
 
-  const instance = renderSync(<Harness />, { exitOnCtrlC: false, patchConsole: false, stdin: stdin as any, stdout: stdout as any })
+  const instance = renderSync(<Harness />, {
+    exitOnCtrlC: false,
+    patchConsole: false,
+    stdin: stdin as any,
+    stdout: stdout as any
+  })
 
   unmount = () => instance.unmount()
 

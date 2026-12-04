@@ -286,6 +286,9 @@ class _RunStream:
     """Sequence and retain one run's events while fanning out to SSE clients."""
 
     BACKLOG_LIMIT = 1000
+    # Retained serialized chars across the backlog: full tool args/results (~100k each) would
+    # otherwise let 1000 events pin ~100MB per run; the newest event is always kept.
+    BACKLOG_CHAR_LIMIT = 4_000_000
     SUBSCRIBER_QUEUE_LIMIT = 256
 
     def __init__(self) -> None:
@@ -293,15 +296,28 @@ class _RunStream:
         self.backlog: deque[tuple[int, Optional[dict[str, Any]]]] = deque(
             maxlen=self.BACKLOG_LIMIT
         )
+        self._sizes: deque[int] = deque(maxlen=self.BACKLOG_LIMIT)  # lockstep with backlog
+        self.backlog_chars = 0
         self.next_seq = 0
         self.terminal = False
+
+    def _retain(self, seq: int, event: Optional[dict[str, Any]]) -> None:
+        size = 0 if event is None else len(json.dumps(event, ensure_ascii=False, default=str))
+        if len(self._sizes) == self._sizes.maxlen:
+            self.backlog_chars -= self._sizes[0]  # evicted by maxlen on append
+        self.backlog.append((seq, event))
+        self._sizes.append(size)
+        self.backlog_chars += size
+        while self.backlog_chars > self.BACKLOG_CHAR_LIMIT and len(self.backlog) > 1:
+            self.backlog.popleft()
+            self.backlog_chars -= self._sizes.popleft()
 
     def put_nowait(self, event: Optional[dict[str, Any]]) -> None:
         if self.terminal:
             return
         seq = self.next_seq
         self.next_seq += 1
-        self.backlog.append((seq, event))
+        self._retain(seq, event)
         if event is None:
             self.terminal = True
         for queue in list(self.subscribers):
@@ -1400,6 +1416,9 @@ async def _handle_run_events(self, request: web.Request, *, _api_server) -> web.
     else:
         return _run_not_found(_api_server._openai_error, run_id)
     stream = self._run_streams[run_id]
+    # Full tool i/o (``args``/``result``) is dispatch-tier data; a status-only grant keeps previews.
+    tool_io_hidden = bool(self._room_grant_token(request)) and "dispatch" not in (
+        room_run_claims(self, request, permission="status").get("permissions") or ())
     raw_last_seq = request.headers.get("Last-Event-ID") or request.query.get("last_seq")
     try:
         last_seq = max(-1, int(str(raw_last_seq).strip())) if raw_last_seq is not None else -1
@@ -1418,7 +1437,10 @@ async def _handle_run_events(self, request: web.Request, *, _api_server) -> web.
             raise
 
     async def _write_event(seq: int, event: dict[str, Any]) -> None:
-        payload = dict(event)
+        payload = dict(event)  # copy: the event dict is shared with every subscriber and the backlog
+        if tool_io_hidden and str(event.get("event", "")).startswith("tool."):
+            payload.pop("args", None)
+            payload.pop("result", None)
         payload["seq"] = seq
         await _write(_api_server._sse_frame(payload, id=seq))
 

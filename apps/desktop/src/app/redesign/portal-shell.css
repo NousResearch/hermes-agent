@@ -1655,9 +1655,12 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 }
 
 /* Under resizes-content browsers with an open software keyboard, #root stays without
-   [data-browser-viewport]; drop only the bottom home-indicator gap so no dead band sits above the keyboard. */
+   [data-browser-viewport]; it ends at the keyboard, with no home-indicator gap above it. The root's
+   100% height (styles.css) would otherwise win over its bottom inset and run it past the keyboard by
+   the top inset, so only this state sizes it from its insets. */
 html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-area][data-virtual-keyboard='open']
   #root:not([data-browser-viewport]) {
+  height: auto;
   inset-block-end: 0;
 }
 

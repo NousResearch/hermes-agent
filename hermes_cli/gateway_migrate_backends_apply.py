@@ -1705,6 +1705,10 @@ def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -
         plan.blockers.append(f"{rec['unit']} is {rec.get('unit_file_state') or 'in an unknown state'} (systemctl "
                              f"is-enabled); a rollback could not put that back exactly, so nothing is changed. "
                              f"Move it by hand with the steps in the docs.")
+    if rec["supervisor"] == "scheduled-task" and rec.get("unit_file_state") not in ("enabled", "disabled"):
+        plan.blockers.append(f"Whether the task {rec['unit']} is enabled cannot be read (schtasks /Query failed); a "
+                             f"rollback could not put that back exactly, so nothing is changed. Run this again, "
+                             f"or move it by hand with the steps in the docs.")
     guard = host.old_unit_dropin_path(rec)
     parked = f"{rec['unit_path']}.disabled" if rec["supervisor"] == "launchd" and rec.get("unit_path") else None
     for target in (guard, parked):

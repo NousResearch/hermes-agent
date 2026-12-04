@@ -5,7 +5,7 @@ from typing import Any
 
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.spawn import delegate_task
-from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth, _get_orchestrator_enabled
+from agent.subagents.config import _get_max_children_per_session, _get_max_concurrent_children, _get_max_spawn_depth, _get_orchestrator_enabled
 from tools.delegate_tool_tasks import _MAX_TASK_IMAGES
 from tools.registry import registry
 
@@ -39,7 +39,14 @@ def _build_top_level_description(*, independent_completions=None) -> str:
     if independent_completions is None:
         independent_completions = _get_independent_completions()
     delivery = _DELIVERY_INDEPENDENT if independent_completions else _DELIVERY_JOINED
-    return _DESCRIPTION_HEAD.format(delivery=delivery) + restrictions_rule + _DESCRIPTION_TAIL
+    # Per-session total budget clause (#52484). Stated here because it applies to
+    # both single-task and batch calls and is not a per-task parameter.
+    max_per_session = _get_max_children_per_session()
+    if max_per_session == 0:
+        session_budget_clause = "SESSION BUDGET: unlimited; positive config enables the cap.\n\n"
+    else:
+        session_budget_clause = f"SESSION BUDGET: {max_per_session}/parent session; 0=unlimited.\n\n"
+    return _DESCRIPTION_HEAD.format(delivery=delivery) + session_budget_clause + restrictions_rule + _DESCRIPTION_TAIL
 
 # The independent variant states the dispatch-time choice and its cost: a parent that meant to answer once but left
 # tasks ungrouped is woken per result and spends a filler turn on each.

@@ -20,6 +20,7 @@ const UI_NODE_FILES = [
   'src/api/canonical-reconnect-replay-owner.test.ts',
   'src/api/canonical-rewind-redial-profile.test.ts',
   'src/api/canonical-watch-window-resume.test.ts',
+  'src/api/oneshot-deadline.test.ts',
   'src/api/remote-authority-wire.test.ts',
   'src/api/remote-canonical-negotiation.test.ts',
   'src/app/capabilities/catalog/catalog-download.test.ts',

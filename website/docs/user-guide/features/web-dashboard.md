@@ -238,6 +238,22 @@ curl -s http://VM_IP:9119/api/status | jq '.auth_required, .auth_providers'
 
 If `/api/status` shows the gate is on with the `"basic"` provider and Desktop *still* fails to connect after signing in, the issue is past basic setup — grab a fresh `desktop.log` (Settings → Gateways → Open logs) plus the dashboard's logs from the same retry window and look for the `/api/ws` close code (4403 = chat WS rejected by the request guard, e.g. Host/peer mismatch; 4401 = the WS ticket didn't authenticate).
 
+#### Letting the gateway run dashboard chats (`dashboard.sessions`)
+
+By default (`dashboard.sessions: legacy`, or unset) a standalone `hermes serve` / `hermes dashboard` runs each `/api/ws` chat turn in its own process, beside the gateway that owns the same profile. Set it in `config.yaml` to hand those turns to the gateway instead:
+
+```yaml
+dashboard:
+  sessions: gateway   # legacy (default) | gateway; read once when serve starts
+```
+
+With `gateway`, each `/api/ws` socket is piped to that profile's gateway, which admits and runs every turn, so a turn keeps going when serve restarts or stops. Serve starts the gateway if none runs (it exits on its own once idle) and keeps it up while serve runs. Hosted Bot rooms ride the same piped socket, so serve does not run its own hosted-room service beside the gateway.
+
+- **Unreachable gateway:** the socket closes with code `4513` and a named reason, also shown as `session_relay` on `GET /api/status`. `4514` means the gateway's socket ended without a close frame.
+- **Hosts where serve may not start a gateway** (an elevated Windows service session, a NixOS / Home Manager install whose gateway is its own unit): while no gateway runs, chats stay in serve's process as with `legacy`, and `session_relay.state` reads `local`.
+- **Older clients:** the old request shapes (a prompt with no submission id, `session.activate`, lazy resumes, old `session.create` options) are rewritten for the gateway, and approval and clarify prompts reach a client that sent one of those old shapes as the request cards it expects. A Desktop app older than v0.23.0 that only watches a session someone else started may not see those prompts; update it.
+- The local backend an older Desktop shell starts for itself always keeps the in-process path.
+
 ### Config
 
 A form-based editor for `config.yaml`. All 150+ configuration fields are auto-discovered from `DEFAULT_CONFIG` and organized into tabbed categories:

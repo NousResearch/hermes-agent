@@ -237,7 +237,6 @@ function SettingsSearchButton() {
   )
 }
 
-
 export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: SettingsPageProps) {
   const simplified = usePortalShell()
   const scopeProfile = useStore($settingsScopeProfile)

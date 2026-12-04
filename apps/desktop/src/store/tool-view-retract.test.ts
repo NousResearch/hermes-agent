@@ -76,9 +76,8 @@ describe('retracting tool drawers', () => {
   })
 
   it('never retracts a file-edit diff, even when it is persisted open', async () => {
-    const { $toolDisclosureStates, isToolDrawerDisclosureId, retractToolDisclosures, setToolDisclosureOpen } = await import(
-      './tool-view'
-    )
+    const { $toolDisclosureStates, isToolDrawerDisclosureId, retractToolDisclosures, setToolDisclosureOpen } =
+      await import('./tool-view')
 
     expect(isToolDrawerDisclosureId('tool-diff:m1:tool:call-1')).toBe(false)
 

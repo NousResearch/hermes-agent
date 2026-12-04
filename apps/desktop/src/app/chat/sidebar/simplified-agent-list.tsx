@@ -228,9 +228,7 @@ function NewAgentFallback({ offers, onPick }: NewAgentFallbackProps) {
   )
 
   if (offers.length === 1) {
-    return (
-      <Tip label={only.tip}>{button(only.tip, only.owner && (() => onPick(only.owner)), only.waiting)}</Tip>
-    )
+    return <Tip label={only.tip}>{button(only.tip, only.owner && (() => onPick(only.owner)), only.waiting)}</Tip>
   }
 
   return (

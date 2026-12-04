@@ -336,7 +336,11 @@ function KeybindRow({ action }: { action: KeybindActionMeta }) {
           ) : combos.length > 0 ? (
             combos.map((combo, index) => (
               <Fragment key={combo}>
-                {index > 0 && <span aria-hidden className="px-0.5 text-[0.7rem] text-(--ui-text-tertiary)">/</span>}
+                {index > 0 && (
+                  <span aria-hidden className="px-0.5 text-[0.7rem] text-(--ui-text-tertiary)">
+                    /
+                  </span>
+                )}
                 <KbdCombo combo={combo} />
               </Fragment>
             ))
@@ -394,7 +398,11 @@ function ReadonlyRow({ shortcut }: { shortcut: KeybindReadonly }) {
       <div className="flex shrink-0 items-center gap-1">
         {shortcut.keys.map((key, index) => (
           <Fragment key={key}>
-            {index > 0 && <span aria-hidden className="px-0.5 text-[0.7rem] text-(--ui-text-tertiary)">/</span>}
+            {index > 0 && (
+              <span aria-hidden className="px-0.5 text-[0.7rem] text-(--ui-text-tertiary)">
+                /
+              </span>
+            )}
             <KbdCombo combo={key} />
           </Fragment>
         ))}

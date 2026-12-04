@@ -300,7 +300,8 @@ export function pluginServerRows({ runtime, servers }: PluginServerJoinInput): L
         : state
           ? RUNTIME_STATUS[state.status]
           : 'unknown'
-      const toolsFilter = row.tools !== null && row.tools !== undefined ? readToolsFilter({ tools: row.tools }) : undefined
+      const toolsFilter =
+        row.tools !== null && row.tools !== undefined ? readToolsFilter({ tools: row.tools }) : undefined
 
       return {
         authType: row.auth === 'oauth' ? 'oauth' : row.auth === 'header' ? 'apiKey' : 'none',
@@ -312,9 +313,10 @@ export function pluginServerRows({ runtime, servers }: PluginServerJoinInput): L
         status,
         target: text(row.url) ?? [row.command ?? '', ...row.args].join(' ').trim(),
         title: connectorTitle(split === -1 ? row.name : row.name.slice(split + 2)),
-        toolsFilter: toolsFilter && (toolsFilter.include !== undefined || toolsFilter.exclude !== undefined)
-          ? toolsFilter
-          : undefined,
+        toolsFilter:
+          toolsFilter && (toolsFilter.include !== undefined || toolsFilter.exclude !== undefined)
+            ? toolsFilter
+            : undefined,
         toolsTotal: state?.tools
       }
     })

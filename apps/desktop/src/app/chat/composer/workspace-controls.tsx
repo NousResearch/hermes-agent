@@ -18,7 +18,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { selectDesktopPaths } from '@/lib/desktop-fs'
 import { displayPath, pathLeaf } from '@/lib/display-path'
-import { Check, ChevronDown, FolderOpen, Pencil, Plus, Zap, ZapFilled } from '@/lib/icons'
+import { Check, ChevronDown, FolderOpen, Pencil, Plus, Shield, ShieldOff } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { $approvalModes, type ApprovalMode, setApprovalModeForProfile } from '@/store/approval-mode'
@@ -276,9 +276,9 @@ export function ComposerApprovalPill({ disabled, profile }: { disabled: boolean;
             variant="ghost"
           >
             {mode === 'off' ? (
-              <ZapFilled className="size-3 shrink-0" />
+              <ShieldOff className="size-3 shrink-0" />
             ) : (
-              <Zap className="size-3 shrink-0 opacity-70" />
+              <Shield className="size-3 shrink-0 opacity-70" />
             )}
             <span>{label}</span>
             <ChevronDown className="size-2.5 shrink-0 opacity-50" />

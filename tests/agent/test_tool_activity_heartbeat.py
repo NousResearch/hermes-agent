@@ -349,8 +349,10 @@ def test_sequential_timeout_stops_abandoned_workers_heartbeat(monkeypatch):
     agent = _Agent()
     release = threading.Event()
     try:
+        # A foreground terminal call declares a deadline floor (its command timeout + grace, 185 s
+        # by default) that would lift the 0.3 s deadline; a background spawn declares none.
         managed = te._run_sequential_tool_execution_middleware(
-            agent, function_name="terminal", function_args={}, effective_task_id="t",
+            agent, function_name="terminal", function_args={"background": True}, effective_task_id="t",
             tool_call_id="tc1", execute=lambda args: release.wait() or "late",
         )
         abandoned_at = time.monotonic()

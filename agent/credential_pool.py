@@ -6,13 +6,12 @@ from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_model_cooldowns import CredentialPoolModelCooldownMixin, model_cooldown_until
 from agent.credential_pool_errors import (
     COOLDOWN_KIND_TRANSIENT, _normalize_error_context, bench_fields, redact_error_text, transient_bench_seconds)
-from agent.credential_pool_selection import CredentialPoolSelectionMixin, persisted_row, seen_in_store
+from agent.credential_pool_selection import CredentialPoolSelectionMixin, borrowed_pool_root, persisted_row, seen_in_store
 from agent.credential_pool_timestamps import _parse_absolute_timestamp, singleton_predates_entry
 
 import contextlib
 import logging
 import os
-import tempfile
 import threading
 import time
 import uuid
@@ -34,8 +33,7 @@ from agent.credential_persistence import (
     sanitize_borrowed_credential_payload,
 )
 import hermes_cli.auth as auth_mod
-from hermes_cli.auth_oauth_grants import (
-    SINGLE_USE_REFRESH_POOL_PROVIDERS, owned_profile_reads_root_state, uses_single_use_refresh_grants)
+from hermes_cli.auth_oauth_grants import owned_profile_reads_root_state, uses_single_use_refresh_grants
 from hermes_cli.auth import (
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     PROVIDER_REGISTRY,
@@ -805,8 +803,7 @@ def _pool_owner_lock(provider: str, timeout_seconds: float):
     A profile's own lock serializes only its own pools; the grant and its write-back live in root (#100339), so two
     borrowing profiles would each re-read the row unrotated and both spend its refresh token.
     """
-    borrowed = uses_single_use_refresh_grants(provider) and not _profile_owns_pool_provider(provider)
-    root = _borrowed_single_use_pool_root() if borrowed else None
+    root = borrowed_pool_root(provider)
     return _auth_store_lock(timeout_seconds=timeout_seconds, target_path=root) if root else contextlib.nullcontext()
 
 
@@ -872,23 +869,22 @@ def persist_pool_entries(
     ``invalid_grant`` (#100339). Such rows are written back to the root store
     (under the root lock); everything else goes to the active store.
     """
-    if uses_single_use_refresh_grants(provider) and not _profile_owns_pool_provider(provider):
-        global_path = _borrowed_single_use_pool_root()
-        if global_path is not None:
-            try:
-                return _update_root_pool_rows(
-                    provider, payloads, global_path,
-                    status_cleared_ids=status_cleared_ids, token_bases=token_bases,
-                )
-            except Exception as exc:
-                # Fail closed on the FORK, not on the save: never fall back to writing a local copy (that IS the bug).
-                # The in-memory pool still holds the rotated pair for this process.
-                logger.warning(
-                    "%s pool: write-through of borrowed root grant failed (%s); "
-                    "not materializing a profile-local copy",
-                    provider, exc,
-                )
-            return None
+    global_path = borrowed_pool_root(provider)
+    if global_path is not None:
+        try:
+            return _update_root_pool_rows(
+                provider, payloads, global_path,
+                status_cleared_ids=status_cleared_ids, token_bases=token_bases,
+            )
+        except Exception as exc:
+            # Fail closed on the FORK, not on the save: never fall back to writing a local copy (that IS the bug).
+            # The in-memory pool still holds the rotated pair for this process.
+            logger.warning(
+                "%s pool: write-through of borrowed root grant failed (%s); "
+                "not materializing a profile-local copy",
+                provider, exc,
+            )
+        return None
     return write_credential_pool(
         provider, payloads, removed_ids=removed_ids, status_cleared_ids=status_cleared_ids,
         token_bases=token_bases,
@@ -918,29 +914,6 @@ REFRESHABLE_OAUTH_PROVIDERS = frozenset({"anthropic", "nous", *_TOKENS_SINGLETON
 # ``nous`` is deliberately absent even though it is in SINGLE_USE_REFRESH_POOL_PROVIDERS:
 # its refresh path serializes on its own auth-store lock (``_refresh_entry_impl`` nous branch).
 _SINGLE_USE_REFRESH_PROVIDERS = ("openai-codex", "xai-oauth", "anthropic")
-
-
-def _preflight_auth_store_capacity(path: Path) -> None:
-    """Verify that auth.json's filesystem can stage a durable replacement before OAuth rotation.
-
-    A provider may consume a single-use refresh token on POST. An ENOSPC on the
-    following atomic write leaves that consumed token on disk. Check the same
-    directory with at least the current JSON size plus room for a new token.
-    This is a preflight, not a guarantee against the disk filling during POST.
-    """
-    remaining = (path.stat().st_size if path.exists() else 0) + 4096
-    fd, temporary = tempfile.mkstemp(prefix=".auth-refresh-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as staged:
-            block = b"\\0" * 65536
-            while remaining:
-                length = min(remaining, len(block))
-                staged.write(block[:length])
-                remaining -= length
-            staged.flush()
-            os.fsync(staged.fileno())
-    finally:
-        Path(temporary).unlink(missing_ok=True)
 
 # Lock-free window between consecutive auth-store holds in a deferred refresh sweep (_refresh_pending_entries): a waiter
 # with a shorter timeout (Desktop assistant start, AUTH_LOCK_TIMEOUT_SECONDS = 15s) can acquire between two entries'
@@ -1652,20 +1625,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         return self._post_outside_pool_lock(entry, post)
 
     def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None):
-        # A disk-full auth store must not cause us to spend a single-use refresh token.
-        # Claude Code / Hermes PKCE singletons have their own authoritative files.
-        if self.provider in _SINGLE_USE_REFRESH_PROVIDERS and not (
-            self.provider == "anthropic" and entry.source in ("claude_code", "hermes_pkce")
-        ):
-            target = auth_mod._auth_file_path()
-            if self.provider in SINGLE_USE_REFRESH_POOL_PROVIDERS and not _profile_owns_pool_provider(self.provider):
-                target = _borrowed_single_use_pool_root() or target
-            try:
-                _preflight_auth_store_capacity(target)
-            except OSError as exc:
-                logger.warning("%s: skipping single-use OAuth refresh; auth store cannot stage a write: %s",
-                               self.provider, exc)
-                return None
+        if not self._store_can_save_rotation(entry):  # a spent single-use token must be saveable (#162931)
+            return None
         # Single-use-token providers adopt fresher tokens from their store BEFORE spending the refresh_token; ``entry``
         # is rebound to the synced row so the failure path below recovers against the pair we POSTed.
         try:

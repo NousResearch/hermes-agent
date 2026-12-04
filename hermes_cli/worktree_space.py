@@ -19,6 +19,7 @@ import logging
 import shutil
 import subprocess
 import sys
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -133,6 +134,13 @@ def shortfall_message(s: WorktreeSpaceShortfall, *, anyway: str = "run hermes wi
     ])
 
 
+def _wrapped(text: str) -> str:
+    """*text* folded to the terminal: the curses list cuts description lines at its edge."""
+    width = max(40, shutil.get_terminal_size().columns - 4)
+    return "\n".join(textwrap.fill(line, width, subsequent_indent="    " if line.startswith("  -") else "")
+                     for line in text.splitlines())
+
+
 def _free_space_now(repo_root: str) -> None:
     """The same reclaim as ``hermes worktree prune --emergency``, run in this process."""
     from hermes_cli.worktree_cmd import cmd_worktree
@@ -160,7 +168,7 @@ def resolve_shortfall(repo_root: str) -> bool:
     while s is not None:
         print(f"\n{shortfall_message(s)}")
         choice = curses_radiolist("Not enough disk space for a new worktree", list(_CHOICES), _CANCEL,
-                                  cancel_returns=_CANCEL, description=shortfall_message(s))
+                                  cancel_returns=_CANCEL, description=_wrapped(shortfall_message(s)))
         if choice == _ANYWAY:
             return True
         if choice != _FREE:

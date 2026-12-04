@@ -28,12 +28,17 @@ def test_idle_preconnect_does_not_delay_the_provider_login_code():
         sent_at = time.monotonic()
         conn = HTTPConnection("127.0.0.1", port, timeout=10)
         conn.request("GET", "/callback?code=abc&state=xyz")
-        assert conn.getresponse().status == 200
+        response = conn.getresponse()
+        assert (response.status, b"authorization received" in response.read()) == (200, True)
         conn.close()
         waiter.join(timeout=8)
         assert not waiter.is_alive(), "listener still parked on the idle preconnect"
         assert out["result"]["code"] == "abc"
         assert out["returned_at"] - sent_at < 5
+        # Closed with the listener: a next sign-in on the same fixed port (Codex :1455) would otherwise
+        # get its redirect over this spare socket, answered by the old handler, and time out.
+        idle.settimeout(3)
+        assert idle.recv(1) == b"", "spare connection outlived the closed listener"
     finally:
         idle.close()
 

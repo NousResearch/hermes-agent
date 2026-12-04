@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { createRef } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
@@ -101,7 +101,7 @@ function renderConfigSettings(activeSectionId = 'safety', onConfigSaved?: () => 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const importInputRef = createRef<HTMLInputElement>()
 
-  render(
+  const result = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <ConfigSettings
@@ -114,7 +114,7 @@ function renderConfigSettings(activeSectionId = 'safety', onConfigSaved?: () => 
     </MemoryRouter>
   )
 
-  return { importInputRef }
+  return { ...result, importInputRef }
 }
 
 // The redesign's one Safety page also carries the usage-stats switch, so the checkpoints row is named.
@@ -436,6 +436,38 @@ it.each([false, true])(
   }
 )
 
+it('exposes all five Advanced subpages as tabs in the redesigned global page', async () => {
+  $shellChoice.set(true)
+  getHermesConfigRecord.mockResolvedValue({ agent: { max_turns: 42 } })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const input = createRef<HTMLInputElement>()
+
+  function LocationProbe() {
+    return <output data-testid="location">{useLocation().search}</output>
+  }
+
+  render(
+    <MemoryRouter initialEntries={['/settings?tab=config:advanced']}>
+      <QueryClientProvider client={client}>
+        <ConfigSettings activeSectionId="advanced" importInputRef={input} />
+        <LocationProbe />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  const tabs = await screen.findAllByRole('tab')
+  expect(tabs.map(tab => tab.textContent)).toEqual([
+    'Desktop & startup',
+    'Agent limits',
+    'Tool access',
+    'Terminal backend',
+    'Output limits'
+  ])
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Agent limits' }))
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('page=runtime'))
+})
+
 it('shows the whole agent Runtime & Limits page and leaves desktop and tool-key settings to their own pages', async () => {
   $shellChoice.set(true)
   getHermesConfigRecord.mockResolvedValue({
@@ -507,5 +539,23 @@ describe('Desktop & startup rows that only act in the native app', () => {
     await renderDesktopPage()
 
     expect(shownRows()).toEqual(DEVICE_ROWS)
+  })
+})
+
+describe('Advanced sub-view tabs', () => {
+  it('only offers the Advanced tabs on the global Advanced section', async () => {
+    $shellChoice.set(true)
+    getHermesConfigRecord.mockResolvedValue({})
+
+    const advanced = renderConfigSettings('advanced')
+
+    expect(await screen.findByRole('tablist', { name: 'Advanced' })).toBeTruthy()
+    expect(within(advanced.container).getAllByRole('tab').map(tab => tab.textContent)).toContain('Agent limits')
+    advanced.unmount()
+
+    getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })
+    renderConfigSettings('safety')
+    expect(await screen.findByRole('switch', CHECKPOINTS)).toBeTruthy()
+    expect(screen.queryByRole('tablist')).toBeNull()
   })
 })

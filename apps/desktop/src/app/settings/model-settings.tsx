@@ -1118,7 +1118,7 @@ export function ModelSettings({
   )
 
   return (
-    <div className="grid gap-6">
+    <div className="model-settings-stack">
       {!showMain && errorNotice}
       {showMain && (
         <section className={agentLayout ? 'agent-settings-main-model' : undefined}>

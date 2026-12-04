@@ -75,7 +75,9 @@ import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { SharedMetricsSettings } from './shared-metrics-settings'
+import { settingsSubpages } from './subpages'
 import { openEnclosingDisclosures } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
 
@@ -206,6 +208,35 @@ const AGENT_LIMIT_PAGES = new Set(['runtime', 'terminal', 'output'])
 /** Which fields an agent settings page shows: its whole section, except the shared advanced one. */
 function agentPageShowsField(sectionId: string, key: string): boolean {
   return sectionId !== 'advanced' || AGENT_LIMIT_PAGES.has(configSubpageForField('advanced', key) ?? '')
+}
+
+/** The hidden rail's Advanced destinations, one click apart on the redesign's global page. */
+function AdvancedSubpageTabs({
+  enabled,
+  onChange,
+  subpage
+}: {
+  enabled: boolean
+  onChange: (page: string) => void
+  subpage?: string
+}) {
+  const { t } = useI18n()
+  const redesign = usePortalShell()
+
+  if (!enabled || !redesign) {
+    return null
+  }
+
+  const pages = settingsSubpages('config:advanced')
+
+  return (
+    <SettingsSubviewTabs
+      label={t.settings.sections.advanced}
+      onChange={onChange}
+      tabs={pages.map(page => ({ id: page.id, label: t.settings.subpages[page.labelKey] }))}
+      value={subpage ?? pages[0]?.id ?? 'desktop'}
+    />
+  )
 }
 
 function ConfigSettingsInner({
@@ -561,6 +592,15 @@ function ConfigSettingsInner({
           />
         </div>
       )}
+      <AdvancedSubpageTabs
+        enabled={!agentLayout && !owner && activeSectionId === 'advanced'}
+        onChange={page => {
+          const next = new URLSearchParams(searchParams)
+          next.set('page', page)
+          setSearchParams(next, { replace: true })
+        }}
+        subpage={subpage}
+      />
       {/* Untitled blocks (device prefs, memory layers, the fields card) keep the page rhythm; an
           agent page lays its blocks out itself (settings-editor.css). */}
       {!agentModel && (compactAgent ? children : <SettingsOverview>{children}</SettingsOverview>)}

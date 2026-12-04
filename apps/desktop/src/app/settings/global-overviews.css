@@ -83,6 +83,43 @@
   }
 }
 
+/* In-page sub-view switcher: the destinations the hidden OverlayNav owned on the redesign. */
+.portal-settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-bottom: var(--portal-page-header-gap);
+  border-bottom: 1px solid var(--portal-stroke-hairline);
+}
+
+.portal-settings-tab {
+  flex: none;
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-ui-size);
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.portal-settings-tab:hover {
+  color: var(--portal-text-primary);
+}
+
+.portal-settings-tab[aria-selected='true'] {
+  border-bottom-color: var(--portal-text-brand);
+  color: var(--portal-text-primary);
+  font-weight: var(--portal-weight-medium);
+}
+
+.portal-settings-tab:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: calc(var(--portal-focus-ring-offset) * -1);
+}
+
 /* Section head (856:3409): 15 Medium title, 12px to its card, optional right-aligned meta. */
 .global-settings-section {
   display: grid;
@@ -195,10 +232,12 @@
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
-/* A disclosure body that holds whole rows lets them run to the card's edges. */
-.global-settings-disclosure-body > .global-settings-card {
+/* A disclosure body that holds whole rows lets them run to the card's edges. Every depth flattens
+   (SettingsGroup wrappers included) so Agent Settings' nested cards start from the disclosure
+   surface, not a second border, tint or radius. */
+.global-settings-disclosure-body .global-settings-card {
   margin-inline: -1rem;
-  border-inline: 0;
+  border: 0;
   border-radius: 0;
   background: transparent;
 }
@@ -223,6 +262,52 @@
 }
 
 /* ── Page-specific ─────────────────────────────────────────────────────────── */
+
+/* Model settings' blocks: 24px in global Settings, the page rhythm inside Agent Settings (895:22651). */
+.model-settings-stack {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.agent-settings-body .model-settings-stack {
+  gap: var(--portal-page-rhythm);
+}
+
+/* Machines' connection panels (18563:12326): cloud agent picker / remote address / SSH form. */
+.portal-connection-panel > div:not([data-slot='settings-row']) {
+  padding-inline: 1rem;
+}
+
+/* Rows already carry the inset inside the card; a padded sub-container owns their inline edge. */
+.portal-connection-panel > div:not([data-slot='settings-row']) [data-slot='settings-row'] {
+  padding-inline: 0;
+}
+
+/* Providers ▸ Accounts (895:21016): the onboarding rows seated on the one card. */
+.portal-provider-list > .portal-provider-row {
+  padding: 0.25rem;
+}
+
+.portal-provider-list > .portal-provider-row + .portal-provider-row {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.portal-provider-row > div,
+.portal-provider-row:not(.portal-provider-row-action) > button {
+  width: 100%;
+}
+
+.portal-provider-list > .portal-provider-row-label {
+  padding: 0.5rem 1rem 0.25rem;
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+}
+
+.portal-provider-list > .portal-provider-row-action {
+  padding: 0.5rem 1rem;
+}
 
 .global-shortcut-primary > div {
   min-height: 4rem;
@@ -925,4 +1010,95 @@
   .global-settings-disclosure-body
   > .global-settings-card {
   margin-inline: calc(-1 * var(--portal-settings-inset));
+}
+
+/* A card nested inside a disclosure is the disclosure surface, not a second card: flatten every
+   depth (SettingsGroup wrappers included) so no hairline, tint or radius paints again. Rows then
+   pad back to the page edge exactly once. */
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  .global-settings-disclosure-body
+  .global-settings-card {
+  margin-inline: calc(-1 * var(--portal-settings-inset));
+  padding-block: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Non-row card content (intro copy, search fields, editors) keeps the card rows' inline edge:
+   2rem on the settings page, 1rem in tighter embeds. Rows inside it own no extra inset. */
+.global-settings-card-body {
+  padding-inline: 0;
+}
+
+:root[data-shell='portal'] .global-settings-card-body {
+  padding-inline: 1rem;
+}
+
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  .global-settings-card-body {
+  padding-inline: var(--portal-settings-inset);
+}
+
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  .global-settings-card-body
+  [data-slot='settings-row'] {
+  padding-inline: 0;
+}
+
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  .global-settings-disclosure-body
+  .global-settings-card-body {
+  padding-block: var(--portal-settings-row-pad);
+}
+
+/* Providers ▸ Accounts rows start on the page's one text edge (LB-08), and the onboarding
+   featured row's outset arc frame never double-frames a settings card. */
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  .portal-provider-list
+  > .portal-provider-row,
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  .portal-provider-list
+  > .portal-provider-row-label,
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  .portal-provider-list
+  > .portal-provider-row-action {
+  padding-inline: var(--portal-settings-inset);
+}
+
+:root[data-shell='portal'] .portal-provider-list .arc-border {
+  display: none;
+}
+
+/* Connection panels: a padded sub-container owns its rows' inline edge, so their inset is not
+   added a second time on top of the card's inset. */
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  .portal-connection-panel
+  > div:not([data-slot='settings-row']) {
+  padding-inline: var(--portal-settings-inset);
+}
+
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  .portal-connection-panel
+  > div:not([data-slot='settings-row'])
+  [data-slot='settings-row'] {
+  padding-inline: 0;
 }

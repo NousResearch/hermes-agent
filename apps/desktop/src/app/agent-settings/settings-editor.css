@@ -109,6 +109,10 @@
   border-radius: var(--portal-radius-card);
   background: var(--ui-bg-card);
 }
+:root[data-shell='portal'] .agent-settings-card {
+  border-color: var(--portal-stroke-hairline);
+  background: var(--portal-surface-card);
+}
 .agent-settings-card > [class~='@container'] {
   padding-inline: 16px;
 }

@@ -1977,6 +1977,14 @@ body.guest-pointer-lock :is(webview, iframe) {
   mask-image: linear-gradient(to bottom, #000 55%, transparent);
 }
 
+/* Compact (breakpoints.ts: max-width 639.98px): clamp sticky prompts to ~2 lines
+   so a wrapped prompt leaves room for the live reply below it. */
+@media (max-width: 639.98px) {
+  .sticky-human-clamp {
+    max-height: calc(2 * var(--human-msg-line-height) * var(--conversation-text-font-size) + 0.15rem);
+  }
+}
+
 /* Stick-to-bottom owns scrollTop while following. Once escaped, native anchoring
    is safe and keeps sticky human edits from shoving the viewport; data-editing
    enables that path before React swaps in the inline editor. */
@@ -2701,6 +2709,15 @@ button[data-slot='aui_msg-reactions'] svg {
    surface-vars.ts. */
 [data-chat-surface] {
   --thread-last-message-clearance: calc(var(--composer-measured-height) + 2rem);
+}
+
+/* Compact (breakpoints.ts: max-width 639.98px): trim excess clearance above
+   the docked composer so bottom-followed live turns stay clear of the sticky prompt. */
+@media (max-width: 639.98px) {
+  :root,
+  [data-chat-surface] {
+    --thread-last-message-clearance: calc(var(--composer-measured-height) + 0.5rem);
+  }
 }
 
 /* A live tool run, shown as one line. `ToolRunTicker` stacks the run's rows

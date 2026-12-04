@@ -2,6 +2,7 @@ import { ActionBarPrimitive, BranchPickerPrimitive, MessagePrimitive, useAuiStat
 import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
+import { $widthClass } from '@/app/redesign/breakpoints'
 import { DirectiveContent } from '@/components/assistant-ui/directive-text'
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
 import {
@@ -415,7 +416,7 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
   const [expanded, setExpanded] = useState(false)
   const clampActive = !(expanded && (readOnly || touch))
 
-  const measureClamp = useCallback((entries: readonly ResizeObserverEntry[]) => {
+  const syncClamp = useCallback((measuredHeight?: number, force = false) => {
     const inner = clampInnerRef.current
     const outer = inner?.parentElement
 
@@ -423,24 +424,20 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
       return
     }
 
-    // Prefer the size the ResizeObserver already computed — reading
-    // `scrollHeight` outside RO timing forces a synchronous layout, and with
-    // many user bubbles observed at once those reads interleave with the
-    // style write below into a read-write-read reflow cascade.
-    const entryHeight = entries.find(entry => entry.target === inner)?.borderBoxSize?.[0]?.blockSize
-    const fullHeight = Math.ceil(entryHeight ?? inner.scrollHeight)
+    const fallbackHeight = inner.scrollHeight || Math.max(0, lastClampHeightRef.current)
+    const fullHeight = Math.ceil(measuredHeight ?? fallbackHeight)
 
-    if (fullHeight === lastClampHeightRef.current) {
+    if (!force && fullHeight === lastClampHeightRef.current) {
       return
     }
 
     lastClampHeightRef.current = fullHeight
 
-    // The clamp height is stable for the life of the bubble (font settings
-    // don't change under it), so read it from the stylesheet once, while the
-    // clamp class is on. Without a resolved max-height (jsdom) fall back to
-    // two lines of the wrapper's line-height.
-    if (!clampHeightRef.current) {
+    // The clamp height is stable within a width class (font settings don't
+    // change under it), so read it from the stylesheet once per width class
+    // while the clamp class is on. Without a resolved max-height (jsdom) fall
+    // back to two lines of the wrapper's line-height.
+    if (!clampHeightRef.current && outer.classList.contains('sticky-human-clamp')) {
       const styles = getComputedStyle(outer)
       const max = parseFloat(styles.maxHeight)
       const lineHeight = parseFloat(getComputedStyle(inner).lineHeight) || 20
@@ -448,11 +445,47 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
       clampHeightRef.current = Number.isFinite(max) ? max : lineHeight * 2
     }
 
-    outer.style.setProperty('--human-msg-full', `${fullHeight}px`)
-    setBodyClamped(fullHeight > clampHeightRef.current + 1)
+    if (clampHeightRef.current) {
+      outer.style.setProperty('--human-msg-full', `${fullHeight}px`)
+      setBodyClamped(fullHeight > clampHeightRef.current + 1)
+    }
   }, [])
 
+  const measureClamp = useCallback(
+    (entries: readonly ResizeObserverEntry[]) => {
+      const inner = clampInnerRef.current
+      // Prefer the size the ResizeObserver already computed — reading
+      // `scrollHeight` outside RO timing forces a synchronous layout, and with
+      // many user bubbles observed at once those reads interleave with the
+      // style write below into a read-write-read reflow cascade.
+      const entryHeight = inner
+        ? entries.find(entry => entry.target === inner)?.borderBoxSize?.[0]?.blockSize
+        : undefined
+
+      syncClamp(entryHeight)
+    },
+    [syncClamp]
+  )
+
   useResizeObserver(measureClamp, clampInnerRef)
+
+  // Compact (< 640px) clamps to 2 lines vs desktop's 4 lines; drop the cached
+  // max-height on width-class transitions so 3–4 line prompts update their
+  // fade and touch expand toggle across 639 <-> 640 resizes.
+  useEffect(
+    () =>
+      $widthClass.listen(() => {
+        clampHeightRef.current = 0
+        syncClamp(undefined, true)
+      }),
+    [syncClamp]
+  )
+
+  useEffect(() => {
+    if (clampActive && !clampHeightRef.current) {
+      syncClamp(undefined, true)
+    }
+  }, [clampActive, syncClamp])
 
   return { bodyClamped, clampActive, clampInnerRef, expanded, setExpanded }
 }

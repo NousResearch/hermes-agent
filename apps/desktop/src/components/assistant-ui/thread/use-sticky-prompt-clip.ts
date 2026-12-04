@@ -1,5 +1,6 @@
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from 'react'
 
+import { COMPOSER_HEIGHT_VAR } from '@/app/chat/surface-vars'
 import { browserUiScale } from '@/lib/browser-zoom'
 
 const GROUP = '[data-slot="aui_message-group"]'
@@ -16,6 +17,115 @@ const CLIP = '--sticky-prompt-clip'
 // turns themselves means a mask that changes on every scroll frame and redraws each one whole.
 // Registered like CLIP, for the same reason.
 const EDGE = '--sticky-prompt-edge'
+// Below 9rem of unobscured transcript between the pinned prompt and the docked
+// composer, suppress the fade curtain so it never blacks out the narrow live strip.
+const MIN_EDGE_VISIBLE_PX = 144
+
+function findActivePrompt(visible: ReadonlySet<HTMLElement>, viewportTop: number, scale: number) {
+  let activePrompt: HTMLElement | null = null
+  let exclusionBottom = viewportTop
+  let atRest = false
+
+  for (const group of visible) {
+    // Read only intersecting groups: measuring a skipped turn's descendants
+    // would defeat content-visibility and wake the entire transcript.
+    const prompt = group.querySelector<HTMLElement>(PROMPT)
+
+    if (!prompt) {
+      continue
+    }
+
+    const promptRect = prompt.getBoundingClientRect()
+    const stickyTop = (Number.parseFloat(getComputedStyle(prompt).top) || 0) * scale
+
+    if (promptRect.top > viewportTop + stickyTop + 1 || promptRect.bottom <= viewportTop) {
+      continue
+    }
+
+    // During the handoff, the later prompt supersedes the one being pushed
+    // out. Its exclusion region also covers preceding turns in the top gap.
+    if (!activePrompt || activePrompt.compareDocumentPosition(prompt) & Node.DOCUMENT_POSITION_FOLLOWING) {
+      activePrompt = prompt
+      exclusionBottom = promptRect.bottom
+      atRest = promptRect.top >= viewportTop + stickyTop - 1
+    }
+  }
+
+  return { activePrompt, atRest, exclusionBottom }
+}
+
+function collectClippedElements(
+  visible: ReadonlySet<HTMLElement>,
+  activePrompt: HTMLElement,
+  exclusionBottom: number,
+  scale: number
+) {
+  const next = new Map<HTMLElement, number>()
+  let hasStraddlingClip = false
+  const margin = 0.5 * scale
+
+  // Follow only the ancestor path to the active prompt. Other groups can
+  // be clipped whole, including old prompts and standalone assistant rows.
+  const collect = (element: HTMLElement) => {
+    if (element === activePrompt) {
+      return
+    }
+
+    if (element.contains(activePrompt)) {
+      for (const child of element.children) {
+        if (child instanceof HTMLElement) {
+          collect(child)
+        }
+      }
+
+      return
+    }
+
+    const rect = element.getBoundingClientRect()
+
+    if (rect.height > 0 && rect.top < exclusionBottom) {
+      next.set(element, Math.min(rect.height, exclusionBottom - rect.top))
+
+      // Activate the edge fade only when a clipped element genuinely straddles
+      // exclusionBottom — never when earlier turns sit wholly hidden above it.
+      if (exclusionBottom - rect.top > margin && rect.bottom > exclusionBottom + margin) {
+        hasStraddlingClip = true
+      }
+    }
+  }
+
+  for (const group of visible) {
+    // Keep the IO target itself unmasked; clipping it would change its
+    // intersection and oscillate between hiding and revealing the group.
+    for (const child of group.children) {
+      if (child instanceof HTMLElement) {
+        collect(child)
+      }
+    }
+  }
+
+  return { hasStraddlingClip, next }
+}
+
+function availableHeightBelowEdge(
+  viewport: HTMLElement,
+  viewportRect: DOMRect,
+  exclusionBottom: number,
+  scale: number
+): number {
+  const surface = viewport.closest<HTMLElement>('[data-chat-surface]')
+  const composerHeight = surface ? Number.parseFloat(surface.style.getPropertyValue(COMPOSER_HEIGHT_VAR)) || 0 : 0
+  let visibleBottom = viewportRect.bottom
+
+  if (surface && composerHeight > 0) {
+    const surfaceRect = surface.getBoundingClientRect()
+    const dockTop = (surfaceRect.height > 0 ? surfaceRect.bottom : viewportRect.bottom) - composerHeight * scale
+
+    visibleBottom = Math.min(viewportRect.bottom, dockTop)
+  }
+
+  return (visibleBottom - exclusionBottom) / scale
+}
 
 interface StickyPromptClipOptions {
   contentRef: RefObject<HTMLElement | null>
@@ -67,72 +177,18 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     // Boxes are measured in screen pixels; CSS lengths (a prompt's `top`, the clips written below)
     // are not, under the web app's own UI scale. One factor converts between them.
     const scale = browserUiScale(viewport)
-    const viewportTop = viewport.getBoundingClientRect().top
-    const next = new Map<HTMLElement, number>()
-    let activePrompt: HTMLElement | null = null
-    let exclusionBottom = viewportTop
-    let atRest = false
+    const viewportRect = viewport.getBoundingClientRect()
+    const viewportTop = viewportRect.top
+    const { activePrompt, atRest, exclusionBottom } = findActivePrompt(visible, viewportTop, scale)
+    const { hasStraddlingClip, next } = activePrompt
+      ? collectClippedElements(visible, activePrompt, exclusionBottom, scale)
+      : { hasStraddlingClip: false, next: new Map<HTMLElement, number>() }
 
-    for (const group of visible) {
-      // Read only intersecting groups: measuring a skipped turn's descendants
-      // would defeat content-visibility and wake the entire transcript.
-      const prompt = group.querySelector<HTMLElement>(PROMPT)
-
-      if (!prompt) {
-        continue
-      }
-
-      const promptRect = prompt.getBoundingClientRect()
-      const stickyTop = (Number.parseFloat(getComputedStyle(prompt).top) || 0) * scale
-
-      if (promptRect.top > viewportTop + stickyTop + 1 || promptRect.bottom <= viewportTop) {
-        continue
-      }
-
-      // During the handoff, the later prompt supersedes the one being pushed
-      // out. Its exclusion region also covers preceding turns in the top gap.
-      if (!activePrompt || activePrompt.compareDocumentPosition(prompt) & Node.DOCUMENT_POSITION_FOLLOWING) {
-        activePrompt = prompt
-        exclusionBottom = promptRect.bottom
-        atRest = promptRect.top >= viewportTop + stickyTop - 1
-      }
-    }
-
-    if (activePrompt) {
-      // Follow only the ancestor path to the active prompt. Other groups can
-      // be clipped whole, including old prompts and standalone assistant rows.
-      const collect = (element: HTMLElement) => {
-        if (element === activePrompt) {
-          return
-        }
-
-        if (element.contains(activePrompt)) {
-          for (const child of element.children) {
-            if (child instanceof HTMLElement) {
-              collect(child)
-            }
-          }
-
-          return
-        }
-
-        const rect = element.getBoundingClientRect()
-
-        if (rect.height > 0 && rect.top < exclusionBottom) {
-          next.set(element, Math.min(rect.height, exclusionBottom - rect.top))
-        }
-      }
-
-      for (const group of visible) {
-        // Keep the IO target itself unmasked; clipping it would change its
-        // intersection and oscillate between hiding and revealing the group.
-        for (const child of group.children) {
-          if (child instanceof HTMLElement) {
-            collect(child)
-          }
-        }
-      }
-    }
+    const showEdge =
+      Boolean(edge) &&
+      hasStraddlingClip &&
+      atRest &&
+      availableHeightBelowEdge(viewport, viewportRect, exclusionBottom, scale) >= MIN_EDGE_VISIBLE_PX
 
     // All geometry reads precede writes. Clipping changes no layout, scroll
     // position, or React state; only covered siblings get a style update.
@@ -158,7 +214,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
     // Only a prompt at rest has an edge: one being pushed out by the next turn moves every frame.
     // The last position stays written when the edge goes, so the skin can fade it out in place.
-    if (edge && next.size && atRest) {
+    if (edge && showEdge) {
       const value = String(Math.round((exclusionBottom - viewportTop) / scale))
 
       if (edge.style.getPropertyValue(EDGE) !== value) {

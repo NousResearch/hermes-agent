@@ -318,3 +318,190 @@ it('writes unitless CSS-px numbers under browser UI scale and re-measures when U
   unmount()
   expect(unsubscribe).toHaveBeenCalledTimes(1)
 })
+
+it('clips earlier turns above the sticky prompt without activating the edge fade until content straddles it', () => {
+  const viewport = window.document.createElement('div')
+  const content = window.document.createElement('div')
+  const edge = window.document.createElement('div')
+  viewport.append(content)
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(100, 600))
+
+  const turn1 = window.document.createElement('div')
+  turn1.dataset.slot = 'aui_message-group'
+  const turn1Body = window.document.createElement('div')
+  turn1.append(turn1Body)
+
+  const turn2 = window.document.createElement('div')
+  turn2.dataset.slot = 'aui_message-group'
+  const prompt2 = window.document.createElement('div')
+  prompt2.dataset.slot = 'aui_user-message-root'
+  prompt2.style.top = '48px'
+  const reply2 = window.document.createElement('div')
+  turn2.append(prompt2, reply2)
+
+  content.append(turn1, turn2)
+  vi.spyOn(turn1, 'getBoundingClientRect').mockReturnValue(rect(-160, 300))
+  vi.spyOn(turn1Body, 'getBoundingClientRect').mockReturnValue(rect(-160, 352))
+  vi.spyOn(turn2, 'getBoundingClientRect').mockReturnValue(rect(148, 500))
+  vi.spyOn(prompt2, 'getBoundingClientRect').mockReturnValue(rect(148, 44))
+  const reply2Rect = vi.spyOn(reply2, 'getBoundingClientRect').mockReturnValue(rect(210, 120))
+
+  let frame: FrameRequestCallback | undefined
+  let scrolled: (() => void) | undefined
+  vi.spyOn(viewport, 'addEventListener').mockImplementation((type, listener) => {
+    if (type === 'scroll') {
+      scrolled = listener as () => void
+    }
+  })
+
+  const Observer = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+
+  vi.stubGlobal('IntersectionObserver', Observer)
+  vi.stubGlobal('ResizeObserver', Observer)
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frame = callback
+
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {
+    frame = undefined
+  })
+
+  const scroll = () =>
+    act(() => {
+      scrolled?.()
+      const run = frame
+      frame = undefined
+      run?.(0)
+    })
+
+  renderHook(() =>
+    useStickyPromptClip({
+      contentRef: { current: content },
+      edgeRef: { current: edge },
+      paneVisible: true,
+      rows: 'rows',
+      scrollRef: { current: viewport }
+    })
+  )
+
+  // Turn 1 ends at y=192 (flush with exclusionBottom=192): still fully clipped behind the
+  // translucent sticky prompt, but nothing straddles the lower edge so the fade curtain stays off.
+  expect(turn1Body.hasAttribute('data-sticky-prompt-clip')).toBe(true)
+  expect(turn1Body.style.getPropertyValue('--sticky-prompt-clip')).toBe('352')
+  expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(false)
+
+  // A sub-pixel graze at exclusionBottom must not flicker the edge curtain on.
+  reply2Rect.mockReturnValue(rect(191.75, 160))
+  scroll()
+  expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(false)
+
+  // Once turn 2's reply genuinely scrolls across exclusionBottom, the edge activates.
+  reply2Rect.mockReturnValue(rect(160, 200))
+  scroll()
+  expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(true)
+  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('92')
+})
+
+it('suppresses the edge fade when the unobscured transcript space above the docked composer is tight', () => {
+  const surface = window.document.createElement('div')
+  surface.setAttribute('data-chat-surface', '')
+  surface.style.setProperty('--composer-measured-height', '240px')
+  const viewport = window.document.createElement('div')
+  const content = window.document.createElement('div')
+  const edge = window.document.createElement('div')
+  viewport.append(content)
+  surface.append(viewport, edge)
+  window.document.body.append(surface)
+
+  const surfaceRect = vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue(rect(0, 560))
+  const viewportRect = vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(48, 460))
+
+  const group = window.document.createElement('div')
+  group.dataset.slot = 'aui_message-group'
+  const prompt = window.document.createElement('div')
+  prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.top = '0px'
+  const reply = window.document.createElement('div')
+  group.append(prompt, reply)
+  content.append(group)
+
+  vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(0, 600))
+  const promptRect = vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(48, 152))
+  const replyRect = vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(120, 400))
+
+  let frame: FrameRequestCallback | undefined
+  let scrolled: (() => void) | undefined
+  vi.spyOn(viewport, 'addEventListener').mockImplementation((type, listener) => {
+    if (type === 'scroll') {
+      scrolled = listener as () => void
+    }
+  })
+
+  const Observer = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+
+  vi.stubGlobal('IntersectionObserver', Observer)
+  vi.stubGlobal('ResizeObserver', Observer)
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frame = callback
+
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {
+    frame = undefined
+  })
+
+  const scroll = () =>
+    act(() => {
+      scrolled?.()
+      const run = frame
+      frame = undefined
+      run?.(0)
+    })
+
+  try {
+    renderHook(() =>
+      useStickyPromptClip({
+        contentRef: { current: content },
+        edgeRef: { current: edge },
+        paneVisible: true,
+        rows: 'rows',
+        scrollRef: { current: viewport }
+      })
+    )
+
+    // Dock top = 560 - 240 = 320; exclusionBottom = 200 -> only 120 CSS px unobscured.
+    // Reply stays clipped, while the fade curtain is suppressed so live content remains legible.
+    expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
+    expect(reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('80')
+    expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(false)
+
+    // Once the composer shrinks or viewport grows enough (dock top = 560 - 120 = 440 -> 240px free),
+    // the edge fade activates normally.
+    surface.style.setProperty('--composer-measured-height', '120px')
+    scroll()
+    expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(true)
+    expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('152')
+
+    // Under 1.5x browser UI scale, 180 rendered px between edge and dock is only 120 CSS px -> suppressed.
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+    surface.style.setProperty('--composer-measured-height', '240px')
+    surfaceRect.mockReturnValue(rect(0, 840))
+    viewportRect.mockReturnValue(rect(72, 690))
+    promptRect.mockReturnValue(rect(72, 228))
+    replyRect.mockReturnValue(rect(180, 600))
+    scroll()
+    expect(reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('80')
+    expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(false)
+  } finally {
+    surface.remove()
+  }
+})

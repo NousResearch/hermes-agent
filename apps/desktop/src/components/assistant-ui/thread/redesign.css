@@ -280,6 +280,35 @@
   opacity: 1;
 }
 
+/* Compact (breakpoints.ts: max-width 639.98px): soften only the cut line at
+   the prompt edge instead of desktop's 2-line 2.8rem curtain, and trim
+   streaming turn bottom padding so live turns stay legible on phones. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] [data-slot='aui_message-group'] {
+    padding-bottom: var(--portal-space-tight);
+  }
+
+  :root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
+    height: 1rem;
+    mask-image: linear-gradient(to bottom, var(--portal-raw-black), transparent);
+  }
+}
+
+/* Short windows and open mobile keyboards (breakpoints.ts: max-height 30rem):
+   keep the same 1rem fade so the edge strip never dims the live reply. */
+@media (max-height: 30rem) {
+  :root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
+    height: 1rem;
+    mask-image: linear-gradient(to bottom, var(--portal-raw-black), transparent);
+  }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-slot='aui_sticky-prompt-edge'] {
+  height: 1rem;
+  mask-image: linear-gradient(to bottom, var(--portal-raw-black), transparent);
+}
+
 /* A prompt hugs its text at the far edge (491:40653): Figma's 380 in its 640 column, and the same
    share of a wider one, so a long prompt does not stand as a narrow tower beside a 960 reply. */
 :root[data-shell='portal'] [data-slot='aui_user-bubble-actions'] {

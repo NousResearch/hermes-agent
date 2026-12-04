@@ -173,6 +173,15 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
     }
 
     const measure = (reason: string): boolean => {
+      // The overlay is visibility:hidden while the terminal is closed. Reading
+      // the slot's box on a chat-tab switch flushed the transcript layout for
+      // a position nothing on screen was using.
+      if (!$terminalTakeover.get()) {
+        syncHidden()
+
+        return false
+      }
+
       if (rendererPaused()) {
         syncHidden()
 
@@ -274,6 +283,21 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
 
     pauseController = createRendererLoopPauseController(handleVisibilityChange, { pauseWhenUnfocused: true })
 
+    const unsubscribeTakeover = $terminalTakeover.listen(open => {
+      if (!open) {
+        cancelFrame()
+        syncHidden()
+
+        return
+      }
+
+      cancelFrame()
+
+      if (measure('takeover')) {
+        scheduleMeasure('settle')
+      }
+    })
+
     if (measure('initial')) {
       scheduleMeasure('settle')
     }
@@ -316,6 +340,7 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
       positionObserver?.disconnect()
       unsubscribeLayout()
       unsubscribePanes()
+      unsubscribeTakeover()
       window.removeEventListener('resize', handleResize)
       scrollTargets.forEach(target => target.removeEventListener('scroll', handleScroll))
       pauseController?.dispose()

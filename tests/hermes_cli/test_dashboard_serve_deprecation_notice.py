@@ -76,9 +76,9 @@ def test_the_wording_says_what_replaces_each_and_promises_no_move():
     assert "Desktop, the Webapp and the mobile apps" in SERVE_DEPRECATION
 
 
-def test_no_copy_of_the_dashboard_wording_promises_a_move():
-    copies = ["web/src/i18n/en.ts", "web/src/components/DashboardDeprecatedBanner.tsx",
-              "website/docs/reference/cli-commands.md", "website/docs/user-guide/features/web-dashboard.md"]
+def test_no_docs_copy_of_the_dashboard_wording_promises_a_move():
+    # The web banner's copy is checked by web/src/components/DashboardDeprecatedBanner.test.tsx.
+    copies = ["website/docs/reference/cli-commands.md", "website/docs/user-guide/features/web-dashboard.md"]
     for rel in copies:
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert "`hermes update` moves" not in text, rel

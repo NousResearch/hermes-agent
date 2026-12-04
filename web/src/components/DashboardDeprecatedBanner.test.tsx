@@ -41,6 +41,13 @@ describe("DashboardDeprecatedBanner", () => {
     expect(en.app.dashboardDeprecatedBanner).toBe(DASHBOARD_DEPRECATED_TEXT);
   });
 
+  it("never promises that `hermes update` moves anything, in the string or the fallback", () => {
+    for (const text of [en.app.dashboardDeprecatedBanner ?? "", DASHBOARD_DEPRECATED_TEXT]) {
+      expect(text).not.toContain("`hermes update` moves");
+      expect(text).toContain("`hermes gateway migrate --backends --apply --dry-run`");
+    }
+  });
+
   it("stays dismissed for the browser session", async () => {
     await render();
     const button = banner()?.querySelector("button");

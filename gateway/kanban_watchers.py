@@ -49,6 +49,18 @@ class GatewayKanbanWatchersMixin:
         self._kanban_dispatcher_lock_handle = None
         _release_singleton_lock(handle)
 
+    def _kanban_spawns_held(self) -> bool:
+        """True while this gateway is on its way out (a restart-when-idle is pending, or it drains),
+        or while an update owns the install: a worker spawned then only meets an owner that answers
+        ``update_paused`` and dies with it."""
+        if getattr(self, "_restart_requested", False) or getattr(self, "_draining", False):
+            return True
+        from hermes_cli.update_lock import update_in_progress
+        try:
+            return update_in_progress()
+        except (OSError, ValueError):  # an unreadable marker must not stop the dispatcher; the claim path re-checks
+            return False
+
     async def _sleep_between_ticks(self, interval: float) -> None:
         """Sleep *interval* (floored to 1s) in 1s slices so stop() never waits a full interval."""
         interval = max(interval, 1.0)
@@ -282,6 +294,7 @@ class GatewayKanbanWatchersMixin:
         dispatcher = _KanbanDispatcher(_kb, settings)
 
         logger.info("kanban dispatcher: embedded in gateway (interval=%.1fs)", interval)
+        holding = False
         while self._running:
             try:
                 # Reap zombies before per-board work so a board DB failure
@@ -309,10 +322,19 @@ class GatewayKanbanWatchersMixin:
                     # See #49638.
                     if _ad_enabled:
                         await _to_thread_process_service(dispatcher.auto_decompose_tick, _ad_per_tick)
-                    results = await _to_thread_process_service(dispatcher.tick_once)
+                    # A restart waiting for idle (or a drain) must not be fed new workers: each
+                    # spawn is live work the wait then has to outlast, so a busy board keeps the
+                    # gateway from ever reaching idle. Ready tasks stay ready for the next
+                    # gateway; reclaim and promotion keep running.
+                    hold = self._kanban_spawns_held()
+                    if hold != holding:
+                        logger.info("kanban dispatcher: %s", "restart pending; holding new spawns "
+                                    "until the gateway restarts" if hold else "spawns resumed")
+                        holding = hold
+                    results = await _to_thread_process_service(dispatcher.tick_once, hold)
                     any_spawned = _log_spawn_results(results)
                     ready_pending = await _to_thread_process_service(dispatcher.ready_nonempty)
-                    bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned else 0
+                    bad_ticks = bad_ticks + 1 if ready_pending and not any_spawned and not hold else 0
                 now = int(time.time())
                 if bad_ticks >= _HEALTH_WINDOW and now - last_warn_at >= 300:
                     held = _kbd.describe_suppression(res for _slug, res in (results or []))

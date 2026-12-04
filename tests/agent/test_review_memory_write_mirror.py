@@ -29,6 +29,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 import agent.background_review as bg
+import run_agent
 from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider
@@ -99,8 +100,6 @@ def _write_memory(agent):
 class TestReviewForkCarriesTheParentManager:
     def test_fork_keeps_skip_memory_and_binds_the_parents_manager_for_mirroring(self):
         """skip_memory stays (no prompt leak); the parent's manager is bound on the fork."""
-        import run_agent
-
         captured: dict = {}
 
         class _Fork:

@@ -1447,7 +1447,7 @@ class CLITuiMixin:
         buf.reset(append_to_history=True)
 
     def _tui_enter_inline_command(self, event, text: str, has_images: bool) -> bool:
-        """Run /model, /steer, /bg, /btw, /stop and mid-turn plugin commands at once (see
+        """Run /model, /steer, /bg, /btw, /stop, goal controls and mid-turn plugin commands at once (see
         :mod:`hermes_cli.cli_tui.inline_commands`); True when handled."""
         return enter_inline_command(self, event, text, has_images)
 

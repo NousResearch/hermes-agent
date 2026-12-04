@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shlex
+import ssl
 from pathlib import Path
 from dataclasses import dataclass
 from dataclasses import replace as _dc_replace
@@ -385,6 +386,32 @@ def _resolve_client_cert(server_name: str, config: dict):
     if not isinstance(raw_cert[2], str):
         raise ValueError(f"{prefix}client_cert[2] (key passphrase) must be a string")
     return (*pair, raw_cert[2])
+
+
+def _build_http_ssl_verify(ssl_verify: Any, client_cert: Any) -> Any:
+    """Combine ``ssl_verify`` and optional ``client_cert`` into one httpx ``verify=`` value.
+
+    httpx/httpx2 deprecate ``verify=<str>`` and ``cert=...`` and raise ``TypeError`` when both
+    are combined. Building an ``ssl.SSLContext`` handles custom CA files, OS truststore, and
+    ``ssl_verify=False`` cleanly with zero deprecation warnings.
+    """
+    if client_cert is None:
+        return ssl.create_default_context(cafile=ssl_verify) if isinstance(ssl_verify, str) else ssl_verify
+    if ssl_verify is False:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    elif isinstance(ssl_verify, str):
+        ctx = ssl.create_default_context(cafile=ssl_verify)
+    elif isinstance(ssl_verify, ssl.SSLContext):
+        ctx = ssl_verify
+    else:
+        ctx = ssl.create_default_context()
+    if isinstance(client_cert, tuple):
+        ctx.load_cert_chain(*client_cert)
+    else:
+        ctx.load_cert_chain(client_cert)
+    return ctx
 
 
 def _resolve_identity_header(server_name: str, config: dict):

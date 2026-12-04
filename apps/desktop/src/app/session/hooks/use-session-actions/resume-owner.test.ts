@@ -70,6 +70,20 @@ describe('openResumeGateway keeps an ownerless resume on the visible source', ()
     expect(deps.ensureGatewayAgent).not.toHaveBeenCalled()
   })
 
+  // A row pinned on another gateway (#149006's surface) surfaces a profile this
+  // machine has no home for, while the window sits on This device. The row alone
+  // cannot name its owner, so the resume must not invent one: it keeps the local
+  // profile door and fails there loudly. Resolving the owning connection needs
+  // the roster — that is the row-attribution half (#160441, #153599).
+  it('does not invent a gateway for a profile this machine does not serve', async () => {
+    deps.activeConnectionId = 'local'
+
+    await openResumeGateway('', undefined, 'cybersecurity_master')
+
+    expect(deps.ensureGatewayProfile).toHaveBeenCalledWith('cybersecurity_master')
+    expect(deps.ensureGatewayAgent).not.toHaveBeenCalled()
+  })
+
   it('keeps the local profile door while no source is published', async () => {
     await openResumeGateway('', undefined, 'research')
 

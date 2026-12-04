@@ -1,4 +1,8 @@
-import { keybindActionAllowedInEditableTarget, keybindActionYieldsToEditableTarget } from './actions'
+import {
+  keybindActionAllowedInEditableTarget,
+  keybindActionAllowedInTerminal,
+  keybindActionYieldsToEditableTarget
+} from './actions'
 
 // Keybind combo normalization + display.
 //
@@ -340,4 +344,22 @@ export function actionAllowedInInput(actionId: string, combo: string): boolean {
   }
 
   return INPUT_SAFE_ACTIONS.has(actionId)
+}
+
+const TERMINAL_SCOPE = '[data-terminal]'
+
+/** Whether `actionId` may run for a keydown aimed at `target`. Outside an
+ *  editable target every bound chord runs; inside one `actionAllowedInInput`
+ *  decides, except that a focused terminal (xterm's input is a textarea) also
+ *  admits the actions that claim their chords there (`terminalFocusPolicy`). */
+export function actionAllowedAtTarget(actionId: string, combo: string, target: EventTarget | null): boolean {
+  if (!isEditableTarget(target) || actionAllowedInInput(actionId, combo)) {
+    return true
+  }
+
+  return (
+    target instanceof Element &&
+    target.closest(TERMINAL_SCOPE) !== null &&
+    keybindActionAllowedInTerminal(actionId, combo)
+  )
 }

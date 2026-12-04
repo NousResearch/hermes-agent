@@ -8,7 +8,9 @@ import {
   KEYBIND_ACTIONS,
   KEYBIND_READONLY,
   keybindAction,
-  keybindActionAllowedInEditableTarget
+  keybindActionAllowedInEditableTarget,
+  keybindActionAllowedInTerminal,
+  keybindActionClaimsTerminalChords
 } from './actions'
 import { canonicalizeCombo } from './combo'
 
@@ -62,6 +64,26 @@ describe('KEYBIND_ACTIONS', () => {
     expect(keybindActionAllowedInEditableTarget('composer.reasoningUp', 'shift+.')).toBe(false)
     // Actions without the policy never qualify, modified combo or not.
     expect(keybindActionAllowedInEditableTarget('appearance.toggleMode', 'alt+x')).toBe(false)
+  })
+
+  // The terminal tab rail's own chords are arrows, which the input gate keeps
+  // for text editing; they must still fire from the focused terminal.
+  it('lets the terminal tab-cycling actions claim modified combos from a focused terminal', () => {
+    for (const id of ['view.nextTerminal', 'view.prevTerminal'] as const) {
+      expect(keybindAction(id)).toMatchObject({ terminalFocusPolicy: 'claim' })
+      expect(keybindActionClaimsTerminalChords(id)).toBe(true)
+
+      for (const combo of defaultBindings()[id]) {
+        expect(keybindActionAllowedInTerminal(id, combo)).toBe(true)
+      }
+    }
+
+    // Bare / shift-only rebinds stay the shell's (history, selection).
+    expect(keybindActionAllowedInTerminal('view.nextTerminal', 'down')).toBe(false)
+    expect(keybindActionAllowedInTerminal('view.nextTerminal', 'shift+down')).toBe(false)
+    // Actions without the policy never claim a terminal chord.
+    expect(keybindActionClaimsTerminalChords('view.showTerminal')).toBe(false)
+    expect(keybindActionAllowedInTerminal('view.showTerminal', 'ctrl+shift+down')).toBe(false)
   })
 
   // jsdom never reports a Mac platform, so this is the Windows/Linux default.

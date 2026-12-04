@@ -435,6 +435,12 @@ ${payload}
         tool_name: 'terminal'
       },
       {
+        content: JSON.stringify({ output: '/work/data.json', exit_code: 0 }),
+        role: 'tool',
+        timestamp: 1_781_774_002,
+        tool_name: 'terminal'
+      },
+      {
         content: JSON.stringify({ bytes_written: 42, files_modified: ['/work/poem.md'] }),
         role: 'tool',
         timestamp: 1_781_774_003,

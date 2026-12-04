@@ -1,3 +1,5 @@
+import { fileUrlToNativePath } from '@hermes/shared'
+
 import { mediaTagValues } from '@/lib/chat-messages/parts'
 import {
   downloadGatewayMediaFile,
@@ -67,7 +69,7 @@ const SCREENSHOT_PATH_RE = /Screenshot path:\s*([^\r\n<>]+)/gi
 // it ("Saved to /x/report.pdf", "wrote: /x/a.png"). Paths it read, listed, grepped or appended to are
 // working files, not results for the user (#164214).
 const CREATION_CUE_RE =
-  /\b(?:creat(?:e|ed|es|ing)|wr(?:ote|itten)|sav(?:e|ed|es|ing)|generat(?:e|ed|es|ing)|export(?:ed|s|ing)?|render(?:ed|s|ing)?|produc(?:e|ed|es|ing)|output)\b/i
+  /\b(?:creat(?:e|ed|es|ing)|wr(?:ote|itten)|sav(?:e|ed|es|ing)|generat(?:e|ed|es|ing)|export(?:ed|s|ing)?|render(?:ed|s|ing)?|produc(?:e|ed|es|ing))\b/i
 
 // A pushValue callback plus whether the value is an explicit delivery the
 // author asserted as an artifact (a raw `MEDIA:` tag), as opposed to a path
@@ -460,8 +462,11 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
   const name = toolName(message)
   const producerTool = isArtifactProducerTool(name)
   const terminalTool = isTerminalTool(name)
+  const payloads = parseToolPayloads(text)
 
-  if (text && (producerTool || terminalTool)) {
+  // A terminal result that parses is read field by field below: its raw JSON would put key names
+  // (`"output": "/x/notes.md"`) in front of every path as if they were prose.
+  if (text && (producerTool || (terminalTool && payloads.length === 0))) {
     collectArtifactsFromText(text, pushValue, producerTool)
   }
 
@@ -471,7 +476,6 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
     }
   }
 
-  const payloads = parseToolPayloads(text)
   const structured = structuredToolPayload(message)
 
   if (structured) {
@@ -535,14 +539,11 @@ function collectArtifactsFromMessage(message: SessionMessage, pushValue: PushVal
  *  segments resolve, and Windows paths compare without case or slash direction. Web links and
  *  unresolvable (`~`, relative) paths stay as written. The Library lists one row per identity. */
 export function artifactIdentity(value: string): string {
-  let path = value
+  // `file://host/share/x` keeps its server: it is the UNC path `\\host\share\x`.
+  const path = /^file:\/\//i.test(value) ? fileUrlToNativePath(value) : value
 
-  if (/^file:\/\//i.test(path)) {
-    try {
-      path = decodeURIComponent(new URL(path).pathname).replace(/^\/([A-Za-z]:\/)/, '$1')
-    } catch {
-      return value
-    }
+  if (path === null) {
+    return value
   }
 
   const windows = isWindowsPath(path)

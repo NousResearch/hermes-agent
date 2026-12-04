@@ -128,6 +128,23 @@ describe('item index', () => {
     await refreshItemIndex()
 
     expect(values()).toEqual([expect.stringMatching(/^\/work\/.*poem\.md$/)])
+
+    // A reopened window decodes the stored spelling to the same record a live mention makes.
+    reopen()
+    recordChatMessages({ connectionId: 'local', profile: 'default', sessionId: 'again' }, [
+      {
+        role: 'tool',
+        tool_name: 'write_file',
+        timestamp: 800,
+        content: JSON.stringify({ files_modified: ['/work/poem.md'] })
+      }
+    ])
+
+    const again = Object.values(ownerIndex(activeItemIndexOwner()).snapshot.chats).find(
+      chat => chat.sessionId === 'again'
+    )
+
+    expect(again?.items).toHaveLength(1)
   })
 
   it('drops a deleted chat, and another window cannot write it back', async () => {

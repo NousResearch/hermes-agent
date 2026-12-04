@@ -231,6 +231,7 @@ function AdvancedSubpageTabs({
 
   return (
     <SettingsSubviewTabs
+      label={t.settings.sections.advanced}
       onChange={onChange}
       tabs={pages.map(page => ({ id: page.id, label: t.settings.subpages[page.labelKey] }))}
       value={subpage ?? pages[0]?.id ?? 'desktop'}
@@ -592,7 +593,7 @@ function ConfigSettingsInner({
         </div>
       )}
       <AdvancedSubpageTabs
-        enabled={!agentLayout}
+        enabled={!agentLayout && !owner && activeSectionId === 'advanced'}
         onChange={page => {
           const next = new URLSearchParams(searchParams)
           next.set('page', page)

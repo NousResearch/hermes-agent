@@ -164,5 +164,7 @@ it('keeps classic’s max-width panel without a settings card', async (): Promis
 
   expect(await screen.findByText(en.settings.uninstallSection.uninstallHermes)).toBeTruthy()
   expect(container.querySelector('.global-settings-card')).toBeNull()
-  expect(container.querySelector('.max-w-2xl')).toBeTruthy()
+  const panel = container.querySelector('.max-w-2xl')
+  expect(panel).toBeTruthy()
+  expect(panel?.textContent).toContain(en.settings.uninstallSection.dangerZone)
 })

@@ -165,7 +165,9 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
         />
       )}
 
-      {lastError?.kind === 'runtime-install' && <p className="text-[0.75rem] text-destructive">{lastError.error}</p>}
+      {lastError?.kind === 'runtime-install' && (
+        <p className="global-settings-card-body text-[0.75rem] text-destructive">{lastError.error}</p>
+      )}
     </LocalModelsSectionFrame>
   )
 }

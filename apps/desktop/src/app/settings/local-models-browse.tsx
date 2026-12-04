@@ -204,7 +204,7 @@ export function LocalModelsBrowseSection(): ReactElement {
       icon={Search}
       title={copy.browseTitle}
     >
-      <div id="local-model-browse">
+      <div className="global-settings-card-body" id="local-model-browse">
         <p className="text-[0.75rem] text-muted-foreground">{copy.browseHint}</p>
 
         <SearchField

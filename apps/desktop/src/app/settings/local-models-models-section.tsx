@@ -62,7 +62,7 @@ export function LocalModelsModelsSection({
         />
       )}
 
-      <div className="grid gap-1">
+      <div className="grid gap-1 global-settings-card-body">
         {sortedCatalog.map(model => (
           <CatalogModelRow jobs={jobs} key={model.id} model={model} status={status} />
         ))}
@@ -74,7 +74,9 @@ export function LocalModelsModelsSection({
           ))}
       </div>
 
-      {lastError?.kind === 'model-download' && <p className="text-[0.75rem] text-destructive">{lastError.error}</p>}
+      {lastError?.kind === 'model-download' && (
+        <p className="global-settings-card-body text-[0.75rem] text-destructive">{lastError.error}</p>
+      )}
     </LocalModelsSectionFrame>
   )
 }

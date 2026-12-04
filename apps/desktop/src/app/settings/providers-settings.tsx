@@ -71,6 +71,9 @@ export const PROVIDER_VIEWS = ['accounts', 'keys', 'custom-endpoints', 'local'] 
 
 export type ProviderView = (typeof PROVIDER_VIEWS)[number]
 
+/** Views with their own pane: never the API-keys fallback when OAuth returns nothing. */
+const OWN_PANE_VIEW: Partial<Record<ProviderView, true>> = { 'custom-endpoints': true, local: true }
+
 // Group the env catalog by provider — one ListRow per vendor plus optional
 // advanced overrides (base URL, region, etc.). Groups without a key field are
 // skipped.
@@ -170,6 +173,8 @@ interface PortalOAuthPickerProps {
   collapsible: boolean
   connected: OAuthProvider[]
   disconnecting: null | string
+  /** The caller already renders the group heading (Agent Settings' Accounts section). */
+  embedded?: boolean
   featured: null | OAuthProvider
   onOpenKeys: () => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
@@ -188,6 +193,7 @@ function PortalOAuthPicker({
   collapsible,
   connected,
   disconnecting,
+  embedded = false,
   featured,
   onOpenKeys,
   onRemove,
@@ -204,18 +210,9 @@ function PortalOAuthPicker({
   const p = t.settings.providers
   const select = (provider: OAuthProvider) => startManualProviderOAuth(provider.id, profile)
 
-  return (
-    <SettingsGroup
-      description={p.intro}
-      meta={
-        <Button onClick={onWantApiKey} size="inline" type="button" variant="textStrong">
-          {p.haveApiKey}
-        </Button>
-      }
-      title={p.connectAccount}
-    >
-      <SettingsCard className="portal-provider-list">
-        {featured && (
+  const card = (
+    <SettingsCard className="portal-provider-list">
+      {featured && (
           <div className="portal-provider-row">
             <FeaturedProviderRow onSelect={select} provider={featured} />
           </div>
@@ -277,12 +274,30 @@ function PortalOAuthPicker({
           </div>
         )}
       </SettingsCard>
+  )
+
+  if (embedded) {
+    return card
+  }
+
+  return (
+    <SettingsGroup
+      description={p.intro}
+      meta={
+        <Button onClick={onWantApiKey} size="inline" type="button" variant="textStrong">
+          {p.haveApiKey}
+        </Button>
+      }
+      title={p.connectAccount}
+    >
+      {card}
     </SettingsGroup>
   )
 }
 
 function OAuthPicker({
   disconnecting,
+  embedded = false,
   onOpenKeys,
   onRemove,
   onTerminalDisconnect,
@@ -292,6 +307,7 @@ function OAuthPicker({
   profile
 }: {
   disconnecting: null | string
+  embedded?: boolean
   onOpenKeys: () => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
@@ -331,6 +347,7 @@ function OAuthPicker({
         collapsible={collapsible}
         connected={connected}
         disconnecting={disconnecting}
+        embedded={embedded}
         featured={featured}
         onOpenKeys={onOpenKeys}
         onRemove={onRemove}
@@ -702,6 +719,7 @@ function ProvidersSkeleton({ view }: { view: ProviderView }) {
 }
 
 export function ProvidersSettings({
+  embedded = false,
   onClose,
   onConfigSaved,
   onMainModelChanged,
@@ -737,7 +755,7 @@ export function ProvidersSettings({
     return byEnv
   }, [vars])
 
-  const apiKeysShown = view === 'keys' || (oauthProviders.length === 0 && view !== 'custom-endpoints')
+  const apiKeysShown = view === 'keys' || (oauthProviders.length === 0 && !OWN_PANE_VIEW[view])
 
   // Deep link from a rejected-key error card (?pview=keys&key=<ENV_KEY>):
   // clear the filter, expand that provider's card and scroll to it.
@@ -880,11 +898,12 @@ export function ProvidersSettings({
   const hasOauth = oauthProviders.length > 0
   // The sidebar subnav owns the Accounts/API-keys split now; with no OAuth
   // providers there's nothing for the "Accounts" view to show, so fall to keys.
-  const showApiKeys = view === 'keys' || (!hasOauth && view !== 'custom-endpoints')
+  const showApiKeys = view === 'keys' || (!hasOauth && !OWN_PANE_VIEW[view])
 
   const keyGroups = buildProviderKeyGroups(vars)
   const viewTabs = redesign && showViewSwitcher ? (
     <SettingsSubviewTabs
+      label={t.settings.nav.providers}
       onChange={onViewChange}
       tabs={[
         { id: 'accounts', label: t.settings.nav.providerAccounts },
@@ -989,6 +1008,7 @@ export function ProvidersSettings({
       <SettingsProfileScope className="mb-5" />
       <OAuthPicker
         disconnecting={disconnecting}
+        embedded={embedded}
         onOpenKeys={() => onViewChange('keys')}
         onRemove={(provider, mode) => void handleRemoveAccount(provider, mode)}
         onTerminalDisconnect={provider => void handleTerminalDisconnect(provider)}
@@ -1096,6 +1116,8 @@ interface ProviderKeyGroup {
 }
 
 interface ProvidersSettingsProps {
+  /** The caller already renders the group heading (Agent Settings' Accounts section). */
+  embedded?: boolean
   onClose: () => void
   onConfigSaved?: () => void
   onMainModelChanged?: (provider: string, model: string) => void

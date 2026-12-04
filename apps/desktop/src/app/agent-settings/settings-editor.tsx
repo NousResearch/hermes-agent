@@ -363,6 +363,7 @@ function AgentProviderSettings({
 
   const providers = (view: ProviderView) => (
     <ProvidersSettings
+      embedded
       onClose={onClose}
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}

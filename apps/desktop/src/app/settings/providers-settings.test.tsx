@@ -43,6 +43,12 @@ vi.mock('@/store/onboarding', () => ({
   startManualLocalEndpoint: (reason: null | string) => startManualLocalEndpoint(reason)
 }))
 
+// Local Models has its own pane and store coverage; here it only has to prove the tab reaches it
+// instead of falling back to the API-keys view.
+vi.mock('./local-models-settings', () => ({
+  LocalModelsSettings: () => <div data-testid="local-models-pane" />
+}))
+
 // Load once at module scope so no test's 15s budget pays the heavy transform
 // + import (the first-test timeout flake under CI load).
 const { ProvidersSettings } = await import('./providers-settings')
@@ -289,6 +295,23 @@ describe('ProvidersSettings', () => {
       expect(tabs).toEqual(['Accounts', 'API keys', 'Custom Endpoints', 'Local Models'])
       fireEvent.click(screen.getByRole('tab', { name: 'API keys' }))
       expect(onViewChange).toHaveBeenCalledWith('keys')
+    } finally {
+      $localModelsEnabled.set(false)
+    }
+  })
+
+  it('keeps the Local Models tab out of the API-keys fallback when no OAuth providers exist', async () => {
+    $shellChoice.set(true)
+    $localModelsEnabled.set(true)
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+    getEnvVars.mockResolvedValue({})
+
+    try {
+      render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="local" />)
+
+      expect(await screen.findByTestId('local-models-pane')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Add key' })).toBeNull()
+      expect(document.querySelector('.provider-keys-card')).toBeNull()
     } finally {
       $localModelsEnabled.set(false)
     }

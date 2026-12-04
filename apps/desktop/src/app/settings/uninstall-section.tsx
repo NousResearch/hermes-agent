@@ -100,12 +100,12 @@ export function UninstallSection(): ReactElement | null {
 
     return (
       <SettingsGroup title={u.uninstallHermes}>
-        {!redesign && <SectionHeading icon={AlertTriangle} page title={u.uninstallHermes} />}
         <SettingsCard classicClassName={cn('mx-auto w-full max-w-2xl', !hasBreadcrumb && 'mt-8')}>
+          {!redesign && <SectionHeading icon={AlertTriangle} page title={u.uninstallHermes} />}
           <div
             className={cn(
               'flex flex-col gap-2',
-              redesign ? 'p-4' : 'rounded-xl border border-border/60 bg-background/40 px-4 py-3'
+              redesign ? 'global-settings-card-body' : 'rounded-xl border border-border/60 bg-background/40 px-4 py-3'
             )}
           >
             <p className="text-xs text-muted-foreground">{u.managedBody}</p>
@@ -156,9 +156,9 @@ export function UninstallSection(): ReactElement | null {
 
   return (
     <SettingsGroup title={t.settings.uninstallSection.dangerZone}>
-      {!redesign && <SectionHeading icon={AlertTriangle} page title={t.settings.uninstallSection.dangerZone} />}
       <SettingsCard classicClassName={cn('mx-auto w-full max-w-2xl', !hasBreadcrumb && 'mt-8')}>
-        <div className={cn(redesign ? 'p-4' : 'rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3')}>
+        {!redesign && <SectionHeading icon={AlertTriangle} page title={t.settings.uninstallSection.dangerZone} />}
+        <div className={cn(redesign ? 'global-settings-card-body' : 'rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3')}>
         {pendingOption ? (
           <div>
             <p className="text-sm font-medium text-destructive">{t.settings.uninstallSection.confirmUninstall}</p>

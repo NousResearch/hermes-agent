@@ -324,10 +324,11 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
     if (earlier := earlier_record(home)) is not None:
         return _not_moved(home, notice, *earlier)
     data, why = dry_run(home, min(_DRY_RUN_TIMEOUT_SECONDS, budget.left()))
-    waited = 0.0
-    while _still_starting(data) and waited < _STARTING_WAIT_SECONDS and budget.left() > _DRY_RUN_TIMEOUT_SECONDS:
+    # Wall clock, dry runs included; and only while the budget still leaves room for a dry run and the move.
+    starting_until = time.monotonic() + _STARTING_WAIT_SECONDS
+    while (_still_starting(data) and time.monotonic() < starting_until
+           and budget.left() > _DRY_RUN_TIMEOUT_SECONDS):
         time.sleep(_POLL_SECONDS)
-        waited += _POLL_SECONDS
         data, why = dry_run(home, min(_DRY_RUN_TIMEOUT_SECONDS, budget.left()))
     if data is None:
         return _not_moved(home, notice, f"{why}; the next `hermes update` tries again", None, "deferred")

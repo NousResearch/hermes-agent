@@ -824,3 +824,203 @@ def test_forwarding_shim_move_preserves_ty_baseline(tmp_path):
         "--out-dir", str(out_reg), "--ty-gate",
     ]) == 1
     assert "pkg/new_mod.py:2:" in (out_reg / "summary.md").read_text(encoding="utf-8-sig")
+
+
+def test_hunk_aware_diff_grandfathers_edited_and_split_error_lines_while_catching_new_errors(tmp_path):
+    from ty import find_ty_bin
+
+    ty_bin = find_ty_bin()
+    ruff_bin, _ = _make_fake_tools(tmp_path)
+
+    # (a) Editing a line that already holds an error (`x = lambda _t: False` -> `x = (lambda _t: False)`).
+    repo, _ = _init_repo(tmp_path / "edit-line")
+    (repo / "pkg/mod.py").write_text(
+        "def ok() -> int:\n"
+        "    x: int = lambda _t: False\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "base with error on lambda line")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    baseline_dir = tmp_path / "edit-baseline"
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "generate", "--out-dir", str(baseline_dir),
+    ]) == 0
+
+    (repo / "pkg/mod.py").write_text(
+        "def ok() -> int:\n"
+        "    x: int = (lambda _t: False)\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-am", "parenthesize existing error line")
+    for label, bdir in (("warm", baseline_dir), ("cold", tmp_path / "edit-nocache")):
+        assert lint_baseline.main([
+            "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+            "diff", "--base-sha", base_sha, "--baseline-dir", str(bdir),
+            "--out-dir", str(tmp_path / f"out-edit-{label}"), "--ty-gate",
+        ]) == 0, label
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ty-bin", ty_bin, "ty-gate", "--base", base_sha, "--head", "HEAD",
+    ]) == 0
+
+    # (b) Splitting an error line into two lines stays grandfathered in the same hunk.
+    repo2, _ = _init_repo(tmp_path / "split-line")
+    (repo2 / "pkg/mod.py").write_text(
+        "def pair(a: int, b: int) -> int:\n"
+        "    return a + b\n"
+        "\n"
+        "def caller() -> int:\n"
+        "    return pair('bad-a', 'bad-b')\n",
+        encoding="utf-8",
+    )
+    _git(repo2, "commit", "-q", "-am", "base with single-line multi-arg error")
+    base2 = _git(repo2, "rev-parse", "HEAD")
+
+    (repo2 / "pkg/mod.py").write_text(
+        "def pair(a: int, b: int) -> int:\n"
+        "    return a + b\n"
+        "\n"
+        "def caller() -> int:\n"
+        "    return pair(\n"
+        "        'bad-a',\n"
+        "        'bad-b',\n"
+        "    )\n",
+        encoding="utf-8",
+    )
+    _git(repo2, "commit", "-q", "-am", "split error call across multiple lines")
+    assert lint_baseline.main([
+        "--repo", str(repo2), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base2, "--baseline-dir", str(tmp_path / "split-nocache"),
+        "--out-dir", str(tmp_path / "out-split"), "--ty-gate",
+    ]) == 0
+
+    # (c) Fixing an older error in one hunk still catches a brand-new error in another hunk.
+    (repo2 / "pkg/mod.py").write_text(
+        "def pair(a: int, b: int) -> int:\n"
+        "    return a + b\n"
+        "\n"
+        "def caller() -> int:\n"
+        "    return pair(1, 2)\n"
+        "\n"
+        "def other() -> int:\n"
+        "    return pair('new-a', 2)\n",
+        encoding="utf-8",
+    )
+    _git(repo2, "commit", "-q", "-am", "fix old error and introduce new error elsewhere")
+    out_new = tmp_path / "out-split-new"
+    assert lint_baseline.main([
+        "--repo", str(repo2), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base2, "--baseline-dir", str(tmp_path / "split-nocache"),
+        "--out-dir", str(out_new), "--ty-gate",
+    ]) == 1
+    assert "pkg/mod.py:8:" in (out_new / "summary.md").read_text(encoding="utf-8-sig")
+
+
+def test_token_move_second_pass_grandfathers_intra_file_moves_and_module_extractions(tmp_path):
+    from ty import find_ty_bin
+
+    ty_bin = find_ty_bin()
+    ruff_bin, _ = _make_fake_tools(tmp_path)
+
+    # (a) Moving a 3-line function with a pre-existing error below a 40-line function within a file.
+    repo, _ = _init_repo(tmp_path / "intra-move")
+    small_fn = (
+        "def small() -> int:\n"
+        "    bad: int = 'preexisting'\n"
+        "    return 1\n"
+    )
+    big_body = "".join(f"    v_{i} = {i}\n" for i in range(38))
+    big_fn = f"def large() -> int:\n{big_body}    return v_0\n"
+    (repo / "pkg/mod.py").write_text(f"{small_fn}\n\n{big_fn}", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "base with small fn above large fn")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "pkg/mod.py").write_text(f"{big_fn}\n\n{small_fn}", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "move small fn below large fn")
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base_sha, "--baseline-dir", str(tmp_path / "intra-nocache"),
+        "--out-dir", str(tmp_path / "out-intra"), "--ty-gate",
+    ]) == 0
+    assert lint_baseline.main([
+        "--repo", str(repo), "--ty-bin", ty_bin, "ty-gate", "--base", base_sha, "--head", "HEAD",
+    ]) == 0
+
+    # (b) Extracting a function with a pre-existing error into a new `<stem>/<topic>.py` module
+    # without any MOVES entry stays grandfathered, while adding a new error there still fails.
+    repo2, _ = _init_repo(tmp_path / "extract-mod")
+    (repo2 / "pkg/monolith.py").write_text(
+        "def keep() -> int:\n"
+        "    return 1\n"
+        "\n"
+        "def extracted() -> int:\n"
+        "    legacy: int = 'moved-out'\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+    _git(repo2, "add", "--all")
+    _git(repo2, "commit", "-q", "-m", "base monolith with preexisting error")
+    base2 = _git(repo2, "rev-parse", "HEAD")
+
+    baseline2 = tmp_path / "extract-baseline"
+    assert lint_baseline.main([
+        "--repo", str(repo2), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "generate", "--out-dir", str(baseline2),
+    ]) == 0
+
+    (repo2 / "pkg/monolith.py").write_text("def keep() -> int:\n    return 1\n", encoding="utf-8")
+    (repo2 / "pkg/monolith_pkg").mkdir(parents=True)
+    (repo2 / "pkg/monolith_pkg/__init__.py").write_text("", encoding="utf-8")
+    (repo2 / "pkg/monolith_pkg/topic.py").write_text(
+        "def extracted() -> int:\n"
+        "    legacy: int = 'moved-out'\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+    _git(repo2, "add", "--all")
+    _git(repo2, "commit", "-q", "-m", "extract function into new module without MOVES")
+
+    for label, bdir in (("warm", baseline2), ("cold", tmp_path / "extract-nocache")):
+        assert lint_baseline.main([
+            "--repo", str(repo2), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+            "diff", "--base-sha", base2, "--baseline-dir", str(bdir),
+            "--out-dir", str(tmp_path / f"out-extract-{label}"), "--ty-gate",
+        ]) == 0, label
+    assert lint_baseline.main([
+        "--repo", str(repo2), "--ty-bin", ty_bin, "ty-gate", "--base", base2, "--head", "HEAD",
+    ]) == 0
+
+    (repo2 / "pkg/monolith_pkg/topic.py").write_text(
+        "def extracted() -> int:\n"
+        "    legacy: int = 'moved-out'\n"
+        "    brand_new: int = 'regression'\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+    _git(repo2, "commit", "-q", "-am", "add new error inside extracted module")
+    out_extract_reg = tmp_path / "out-extract-reg"
+    assert lint_baseline.main([
+        "--repo", str(repo2), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+        "diff", "--base-sha", base2, "--baseline-dir", str(baseline2),
+        "--out-dir", str(out_extract_reg), "--ty-gate",
+    ]) == 1
+    assert "pkg/monolith_pkg/topic.py:3:" in (out_extract_reg / "summary.md").read_text(encoding="utf-8-sig")
+
+
+def test_ty_gate_missing_ty_exits_2_without_traceback(tmp_path, monkeypatch, capsys):
+    repo, base_sha = _init_repo(tmp_path / "missing-ty")
+    (repo / "pkg/mod.py").write_text("def ok() -> int:\n    return 2\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "change file")
+
+    def _boom(_repo: Path) -> list[str]:
+        raise RuntimeError("ty gate needs ty 1.1.0; found none.")
+
+    monkeypatch.setattr(lint_baseline, "resolve_ty", _boom)
+    rc = lint_baseline.main(["--repo", str(repo), "ty-gate", "--base", base_sha, "--head", "HEAD"])
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "ty gate failed: ty gate needs ty 1.1.0; found none." in captured.err
+    assert "Traceback" not in captured.err

@@ -349,10 +349,18 @@ def _normalized_code_lines(text: str) -> list[tuple[tuple[int, str], ...]] | lis
     return [tuple(items) for items in per_line]
 
 
-def _diff_hunks(base_text: str, head_text: str) -> list[list[int]]:
-    """Return compact ``-U0`` diff hunks ``[base_start, base_count, head_start, head_count]``."""
-    base_lines = _normalized_code_lines(base_text)
-    head_lines = _normalized_code_lines(head_text)
+def _token_signature(line: tuple[tuple[int, str], ...] | str) -> str:
+    if isinstance(line, str):
+        return line.strip()
+    if not line:
+        return ""
+    return "\x1f".join(f"{tok_type}:{tok_str}" for tok_type, tok_str in line)
+
+
+def _diff_hunks_from_lines(
+    base_lines: list[tuple[tuple[int, str], ...]] | list[str],
+    head_lines: list[tuple[tuple[int, str], ...]] | list[str],
+) -> list[list[int]]:
     if base_lines == head_lines:
         return []
     hunks: list[list[int]] = []
@@ -368,21 +376,85 @@ def _diff_hunks(base_text: str, head_text: str) -> list[list[int]]:
     return hunks
 
 
-def _build_line_map(
-    repo: Path, base_sha: str, head_rev: str | None, changes: list[gitio.Change]
-) -> dict[str, list[list[int]]]:
-    """Build per-head-path diff hunks for modified, renamed, and shim-moved Python files."""
+def _diff_hunks(base_text: str, head_text: str) -> list[list[int]]:
+    """Return compact ``-U0`` diff hunks ``[base_start, base_count, head_start, head_count]``."""
+    return _diff_hunks_from_lines(_normalized_code_lines(base_text), _normalized_code_lines(head_text))
+
+
+def _build_diff_context(
+    repo: Path,
+    base_sha: str,
+    head_rev: str | None,
+    changes: list[gitio.Change],
+    renames: dict[str, str],
+) -> tuple[dict[str, list[list[int]]], dict[str, list[str]], dict[str, list[str]]]:
+    """Build per-file diff hunks and normalized line token signatures across all Python files in ``changes``."""
     line_map: dict[str, list[list[int]]] = {}
+    base_sigs: dict[str, list[str]] = {}
+    head_sigs: dict[str, list[str]] = {}
     for c in changes:
-        if c.status not in ("M", "R") or not c.old or not c.new:
+        old_lines = None
+        head_lines = None
+        if c.status in ("M", "R", "D") and c.old and c.old.endswith((".py", ".pyi")):
+            old_text = gitio.read_file(repo, base_sha, c.old)
+            if old_text is not None:
+                old_lines = _normalized_code_lines(old_text)
+                base_sigs[renames.get(c.old, c.old)] = [_token_signature(ln) for ln in old_lines]
+        if c.status in ("M", "R", "A") and c.new and c.new.endswith((".py", ".pyi")):
+            new_text = gitio.read_file(repo, head_rev, c.new)
+            if new_text is not None:
+                head_lines = _normalized_code_lines(new_text)
+                head_sigs[c.new] = [_token_signature(ln) for ln in head_lines]
+        if c.status in ("M", "R") and c.new and old_lines is not None and head_lines is not None:
+            line_map[c.new] = _diff_hunks_from_lines(old_lines, head_lines)
+    return line_map, base_sigs, head_sigs
+
+
+def _referenced_lines(ruff_raw: str, ty_raw: str, renames: dict[str, str] | None = None) -> dict[str, set[int]]:
+    refs: dict[str, set[int]] = {}
+    for raw, kind in ((ruff_raw, "ruff"), (ty_raw, "ty")):
+        if not raw or raw == "[]":
             continue
-        if not c.new.endswith((".py", ".pyi")):
+        try:
+            entries = json.loads(raw)
+        except json.JSONDecodeError:
             continue
-        old_text = gitio.read_file(repo, base_sha, c.old)
-        new_text = gitio.read_file(repo, head_rev, c.new)
-        if old_text is not None and new_text is not None:
-            line_map[c.new] = _diff_hunks(old_text, new_text)
-    return line_map
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if kind == "ruff":
+                path = str(entry.get("filename") or "").replace("\\", "/")
+                lineno = int((entry.get("location") or {}).get("row") or 0)
+            else:
+                loc = entry.get("location") or {}
+                path = str(loc.get("path") or "").replace("\\", "/")
+                lineno = int(((loc.get("positions") or {}).get("begin") or {}).get("line") or 0)
+            if not path or lineno <= 0:
+                continue
+            if renames and path in renames:
+                path = renames[path]
+            refs.setdefault(path, set()).add(lineno)
+    return refs
+
+
+def _slice_line_tokens(
+    sigs: dict[str, list[str]], refs: dict[str, set[int]]
+) -> dict[str, dict[str, str]]:
+    out: dict[str, dict[str, str]] = {}
+    for path, lines in refs.items():
+        file_sigs = sigs.get(path)
+        if not file_sigs:
+            continue
+        selected = {
+            str(ln): file_sigs[ln - 1]
+            for ln in sorted(lines)
+            if 1 <= ln <= len(file_sigs) and file_sigs[ln - 1]
+        }
+        if selected:
+            out[path] = selected
+    return out
 
 
 def _diff_python_changes(
@@ -507,12 +579,14 @@ def _collect_diff_reports(
     ty_python: Path,
     allow_cache: bool = True,
     full_ty_on_miss: bool = False,
-) -> tuple[str, str, str, str, dict[str, str], dict[str, list[list[int]]], str]:
-    """Return ``(head_ruff, head_ty, base_ruff, base_ty, renames, line_map, note)``."""
+) -> tuple[
+    str, str, str, str, dict[str, str], dict[str, list[list[int]]], dict[str, list[str]], dict[str, list[str]], str
+]:
+    """Return ``(head_ruff, head_ty, base_ruff, base_ty, renames, line_map, base_sigs, head_sigs, note)``."""
     if base_sha == head_sha:
-        return "[]", "[]", "[]", "[]", {}, {}, f"Base SHA equals HEAD ({head_sha[:12]}); skipped scan."
+        return "[]", "[]", "[]", "[]", {}, {}, {}, {}, f"Base SHA equals HEAD ({head_sha[:12]}); skipped scan."
     base_py, head_py, renames, changes = _diff_python_changes(repo, base_sha, "HEAD")
-    line_map = _build_line_map(repo, base_sha, "HEAD", changes)
+    line_map, base_sigs, head_sigs = _build_diff_context(repo, base_sha, "HEAD", changes, renames)
     cfg_hash = _config_hash(repo)
     if allow_cache and _baseline_matches(baseline_dir, base_sha, cfg_hash):
         assert baseline_dir is not None
@@ -526,6 +600,8 @@ def _collect_diff_reports(
             base_ty,
             renames,
             line_map,
+            base_sigs,
+            head_sigs,
             f"Comparison mode: cached main baseline ({base_sha[:12]}).",
         )
     # Config changes affect untouched files too, so fall back to a full comparison.
@@ -540,6 +616,8 @@ def _collect_diff_reports(
             base_ty,
             renames,
             line_map,
+            base_sigs,
+            head_sigs,
             f"Comparison mode: full diff (lint config changed vs {base_sha[:12]}).",
         )
     # Never let Ruff's sparse .py file list skip a blocking ty comparison: .pyi stubs,
@@ -552,6 +630,8 @@ def _collect_diff_reports(
             "[]",
             renames,
             line_map,
+            base_sigs,
+            head_sigs,
             f"Comparison mode: sparse fallback (0 Python files changed vs {base_sha[:12]}).",
         )
     ty_head_files = None if full_ty_on_miss else head_py
@@ -574,7 +654,7 @@ def _collect_diff_reports(
             f"(baseline cache miss for {base_sha[:12]}; scoped to {len(head_py)} head / {len(base_py)} base "
             f"changed Python files — totals are not repository-wide and cross-file diagnostics in untouched files are omitted)."
         )
-    return head_ruff, head_ty, base_ruff, base_ty, renames, line_map, note
+    return head_ruff, head_ty, base_ruff, base_ty, renames, line_map, base_sigs, head_sigs, note
 
 
 def _lint_diff_script(repo: Path) -> Path:
@@ -602,6 +682,8 @@ def _write_and_run_diff(
     base_ty: str,
     renames: dict[str, str],
     line_map: dict[str, list[list[int]]],
+    base_sigs: dict[str, list[str]] | None = None,
+    head_sigs: dict[str, list[str]] | None = None,
     base_ref: str,
     head_ref: str,
     note: str = "",
@@ -609,7 +691,7 @@ def _write_and_run_diff(
     ignore_rules: list[str] | tuple[str, ...] = (),
     exclude_prefixes: list[str] | tuple[str, ...] = (),
 ) -> tuple[int, Path, Path]:
-    """Write base/head report JSON + rename/line maps under ``out_dir`` and invoke ``scripts/lint_diff.py``."""
+    """Write base/head report JSON + rename/line/token maps under ``out_dir`` and invoke ``scripts/lint_diff.py``."""
     head_dir = out_dir / "head"
     base_dir = out_dir / "base"
     head_dir.mkdir(parents=True, exist_ok=True)
@@ -624,6 +706,12 @@ def _write_and_run_diff(
     _atomic_write_text(renames_path, json.dumps(renames))
     line_map_path = out_dir / "line_map.json"
     _atomic_write_text(line_map_path, json.dumps(line_map))
+    line_tokens_payload = {
+        "base": _slice_line_tokens(base_sigs or {}, _referenced_lines(base_ruff, base_ty, renames)),
+        "head": _slice_line_tokens(head_sigs or {}, _referenced_lines(head_ruff, head_ty)),
+    }
+    line_tokens_path = out_dir / "line_tokens.json"
+    _atomic_write_text(line_tokens_path, json.dumps(line_tokens_payload))
 
     diff_cmd = [
         sys.executable,
@@ -636,6 +724,7 @@ def _write_and_run_diff(
         "--head-ref", head_ref,
         "--rename-map", str(renames_path),
         "--line-map", str(line_map_path),
+        "--line-tokens", str(line_tokens_path),
         "--output", str(summary_path),
     ]
     if note:
@@ -667,7 +756,7 @@ def cmd_diff(args: argparse.Namespace) -> int:
 
     try:
         with _ty_analysis_python(args.ty_python) as ty_python:
-            head_ruff, head_ty, base_ruff, base_ty, renames, line_map, note = _collect_diff_reports(
+            head_ruff, head_ty, base_ruff, base_ty, renames, line_map, base_sigs, head_sigs, note = _collect_diff_reports(
                 repo,
                 base_sha,
                 head_sha,
@@ -696,6 +785,8 @@ def cmd_diff(args: argparse.Namespace) -> int:
         base_ty=base_ty,
         renames=renames,
         line_map=line_map,
+        base_sigs=base_sigs,
+        head_sigs=head_sigs,
         base_ref=args.base_ref,
         head_ref=args.head_ref,
         note=note,
@@ -726,13 +817,17 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
     if not changes:
         print(f"ty gate: 0 files changed vs {base_sha[:12]} (ok)")
         return 0
-    line_map = _build_line_map(repo, base_sha, args.head, changes)
-    ty_cmd: str | list[str] = args.ty_bin if args.ty_bin != "ty" else resolve_ty(repo)
-    with _ty_analysis_python(args.ty_python) as ty_python, _base_worktree(repo, base_sha) as wt:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f_head = pool.submit(_run_ty, repo, None, ty_cmd, ty_python=ty_python)
-            f_base = pool.submit(_run_ty, wt, None, ty_cmd, ty_python=ty_python)
-            head_ty, base_ty = f_head.result(), f_base.result()
+    line_map, base_sigs, head_sigs = _build_diff_context(repo, base_sha, args.head, changes, renames)
+    try:
+        ty_cmd: str | list[str] = args.ty_bin if args.ty_bin != "ty" else resolve_ty(repo)
+        with _ty_analysis_python(args.ty_python) as ty_python, _base_worktree(repo, base_sha) as wt:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_head = pool.submit(_run_ty, repo, None, ty_cmd, ty_python=ty_python)
+                f_base = pool.submit(_run_ty, wt, None, ty_cmd, ty_python=ty_python)
+                head_ty, base_ty = f_head.result(), f_base.result()
+    except RuntimeError as exc:
+        print(f"ty gate failed: {exc}", file=sys.stderr)
+        return 2
     with tempfile.TemporaryDirectory(prefix="hermes-ty-gate-") as tmp:
         rc, _, _ = _write_and_run_diff(
             repo,
@@ -743,6 +838,8 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
             base_ty=base_ty,
             renames=renames,
             line_map=line_map,
+            base_sigs=base_sigs,
+            head_sigs=head_sigs,
             base_ref=base_sha[:12],
             head_ref=args.head or "working-tree",
             fail_on_new_ty=True,
@@ -750,7 +847,12 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
             exclude_prefixes=DEFAULT_TY_EXCLUDE_PREFIXES,
         )
         if rc == 0:
-            print(f"ty gate: 0 new blocking type errors vs {base_sha[:12]} (ok)")
+            scope = (
+                "custom --ty-python env"
+                if args.ty_python
+                else "first-party/stdlib only; third-party SDK imports not typechecked"
+            )
+            print(f"ty gate: 0 new blocking type errors vs {base_sha[:12]} ({scope}) (ok)")
         return rc
 
 

@@ -26,6 +26,7 @@ import os
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
+from typing import Literal
 
 _NON_BLOCKING_SEVERITIES = frozenset({"minor", "info"})
 _MAX_ANNOTATIONS = 50
@@ -63,6 +64,7 @@ def _load_rename_map(path: Path | None) -> dict[str, str]:
 
 Hunk = tuple[int, int, int, int]
 LineMap = dict[str, list[Hunk]]
+LineTokens = dict[str, dict[int, str]]
 
 
 def _load_line_map(path: Path | None) -> LineMap | None:
@@ -85,6 +87,54 @@ def _load_line_map(path: Path | None) -> LineMap | None:
                 parsed.append((h[0], h[1], h[2], h[3]))
         out[raw_path.replace("\\", "/")] = parsed
     return out
+
+
+def _parse_token_table(raw: object) -> LineTokens:
+    if not isinstance(raw, dict):
+        return {}
+    out: LineTokens = {}
+    for raw_path, raw_lines in raw.items():
+        if not isinstance(raw_path, str) or not isinstance(raw_lines, dict):
+            continue
+        parsed: dict[int, str] = {}
+        for k, sig in raw_lines.items():
+            if not isinstance(sig, str) or not sig:
+                continue
+            try:
+                lineno = int(k)
+            except (TypeError, ValueError):
+                continue
+            if lineno > 0:
+                parsed[lineno] = sig
+        if parsed:
+            out[raw_path.replace("\\", "/")] = parsed
+    return out
+
+
+def _load_line_tokens(path: Path | None) -> tuple[LineTokens, LineTokens]:
+    if path is None or not path.exists() or path.stat().st_size == 0:
+        return {}, {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        print(f"warning: could not parse {path}: {exc}", file=sys.stderr)
+        return {}, {}
+    if not isinstance(data, dict):
+        return {}, {}
+    return _parse_token_table(data.get("base")), _parse_token_table(data.get("head"))
+
+
+def _hunk_of(line: int, hunks: list[Hunk] | None, side: Literal["base", "head"]) -> int | None:
+    """Return the index of the modified hunk containing 1-indexed ``line`` on ``side``, or ``None``."""
+    if line <= 0 or not hunks:
+        return None
+    for idx, (b_start, b_count, h_start, h_count) in enumerate(hunks):
+        if side == "base":
+            if b_count > 0 and b_start <= line < b_start + b_count:
+                return idx
+        elif h_count > 0 and h_start <= line < h_start + h_count:
+            return idx
+    return None
 
 
 def _map_base_line(line: int, hunks: list[Hunk] | None) -> int | None:
@@ -170,12 +220,64 @@ def _sort_key(d: dict) -> tuple[str, int, str, str]:
     return (d["path"], int(d.get("line") or 0), d["rule"], d["message"])
 
 
+def _group_sort_key(k: tuple) -> tuple:
+    if len(k) == 4:
+        path, loc, rule, msg = k
+        loc_key = (0, loc) if isinstance(loc, int) else (1, loc[1])
+        return (path, loc_key, rule, msg)
+    return k
+
+
+def _pair_moved(
+    new: list[dict],
+    fixed: list[dict],
+    base_tokens: LineTokens | None,
+    head_tokens: LineTokens | None,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Pair leftover new/fixed diagnostics across diffed files sharing (rule, message, line tokens)."""
+    if not new or not fixed or not base_tokens or not head_tokens:
+        return new, fixed, []
+
+    fixed_groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+    rem_fixed: list[dict] = []
+    for d in sorted(fixed, key=_sort_key):
+        sig = base_tokens.get(d["path"], {}).get(int(d.get("line") or 0), "")
+        if sig:
+            fixed_groups[(d["rule"], d["message"], sig)].append(d)
+        else:
+            rem_fixed.append(d)
+
+    new_groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+    rem_new: list[dict] = []
+    for d in sorted(new, key=_sort_key):
+        sig = head_tokens.get(d["path"], {}).get(int(d.get("line") or 0), "")
+        if sig:
+            new_groups[(d["rule"], d["message"], sig)].append(d)
+        else:
+            rem_new.append(d)
+
+    moved: list[dict] = []
+    for k in sorted(set(fixed_groups) | set(new_groups)):
+        f_list = fixed_groups.get(k, [])
+        n_list = new_groups.get(k, [])
+        overlap = min(len(f_list), len(n_list))
+        moved.extend(n_list[:overlap])
+        if len(n_list) > overlap:
+            rem_new.extend(n_list[overlap:])
+        if len(f_list) > overlap:
+            rem_fixed.extend(f_list[overlap:])
+    return sorted(rem_new, key=_sort_key), sorted(rem_fixed, key=_sort_key), moved
+
+
 def _diff(
     base: list[dict],
     head: list[dict],
     line_map: LineMap | None = None,
+    *,
+    base_tokens: LineTokens | None = None,
+    head_tokens: LineTokens | None = None,
 ) -> tuple[list[dict], list[dict], list[dict]]:
-    """Diff diagnostics: by mapped source location when ``line_map`` is given, else multiset by (path, rule, message)."""
+    """Diff diagnostics by mapped line/hunk when ``line_map`` is given, with a token-move 2nd pass."""
     base_groups: dict[tuple, list[dict]] = defaultdict(list)
     head_groups: dict[tuple, list[dict]] = defaultdict(list)
     fixed: list[dict] = []
@@ -183,20 +285,28 @@ def _diff(
         if line_map is None:
             base_groups[_key(d)].append(d)
             continue
-        mapped = _map_base_line(int(d.get("line") or 0), line_map.get(d["path"]))
-        if mapped is None:
-            fixed.append(d)
+        line = int(d.get("line") or 0)
+        hunks = line_map.get(d["path"])
+        hunk_idx = _hunk_of(line, hunks, "base")
+        if hunk_idx is not None:
+            loc: int | tuple[str, int] = ("hunk", hunk_idx)
         else:
-            base_groups[(d["path"], mapped, d["rule"], d["message"])].append(d)
+            mapped = _map_base_line(line, hunks)
+            loc = mapped if mapped is not None else line
+        base_groups[(d["path"], loc, d["rule"], d["message"])].append(d)
     for d in sorted(head, key=_sort_key):
         if line_map is None:
             head_groups[_key(d)].append(d)
-        else:
-            head_groups[(d["path"], int(d.get("line") or 0), d["rule"], d["message"])].append(d)
+            continue
+        line = int(d.get("line") or 0)
+        hunks = line_map.get(d["path"])
+        hunk_idx = _hunk_of(line, hunks, "head")
+        loc = ("hunk", hunk_idx) if hunk_idx is not None else line
+        head_groups[(d["path"], loc, d["rule"], d["message"])].append(d)
 
     new: list[dict] = []
     unchanged: list[dict] = []
-    for k in sorted(set(base_groups) | set(head_groups)):
+    for k in sorted(set(base_groups) | set(head_groups), key=_group_sort_key):
         b_list = base_groups.get(k, [])
         h_list = head_groups.get(k, [])
         overlap = min(len(b_list), len(h_list))
@@ -205,6 +315,9 @@ def _diff(
             new.extend(h_list[overlap:])
         if len(b_list) > overlap:
             fixed.extend(b_list[overlap:])
+
+    new, fixed, moved = _pair_moved(new, fixed, base_tokens, head_tokens)
+    unchanged.extend(moved)
     return sorted(new, key=_sort_key), sorted(fixed, key=_sort_key), unchanged
 
 
@@ -252,7 +365,8 @@ def _emit_blocking_ty_errors(blocking: list[dict]) -> None:
             data = _escape_gha_data(e["message"])
             print(f"::error file={prop_file},line={line},title={prop_title}::{data}")
     print(
-        f"ty gate failed: {len(blocking)} new blocking type error(s). "
+        f"ty gate failed: {len(blocking)} new blocking type error(s) in first-party/stdlib typing "
+        "(isolated analysis env does not typecheck third-party SDK imports). "
         "Fix them or suppress a verified false positive with `# ty: ignore[<rule>]`.",
         file=sys.stderr,
     )
@@ -293,8 +407,12 @@ def _tool_report(
     base_available: bool,
     *,
     line_map: LineMap | None = None,
+    base_tokens: LineTokens | None = None,
+    head_tokens: LineTokens | None = None,
 ) -> tuple[str, list[dict]]:
-    new, fixed, unchanged = _diff(base, head, line_map=line_map)
+    new, fixed, unchanged = _diff(
+        base, head, line_map=line_map, base_tokens=base_tokens, head_tokens=head_tokens
+    )
     delta = len(head) - len(base)
     delta_str = f"+{delta}" if delta > 0 else str(delta)
     emoji = "🆕" if delta > 0 else ("✅" if delta < 0 else "➖")
@@ -335,6 +453,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional JSON mapping head POSIX paths to -U0 diff hunks for location-aware matching",
     )
     ap.add_argument(
+        "--line-tokens", type=Path, default=None,
+        help="Optional JSON with normalized source line tokens for cross-hunk/cross-file move pairing",
+    )
+    ap.add_argument(
         "--fail-on-new-ty", action="store_true",
         help="Exit 1 when new blocking ty errors are introduced compared to base",
     )
@@ -353,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
 
     renames = _load_rename_map(args.rename_map)
     line_map = _load_line_map(args.line_map)
+    base_tokens, head_tokens = _load_line_tokens(args.line_tokens)
     base_ruff = _apply_renames(_normalize_ruff(_load_json(args.base_ruff)), renames)
     head_ruff = _normalize_ruff(_load_json(args.head_ruff))
     raw_base_ty = _normalize_ty(_load_json(args.base_ty))
@@ -362,8 +485,14 @@ def main(argv: list[str] | None = None) -> int:
     base_ruff_avail = args.base_ruff.exists() and args.base_ruff.stat().st_size > 0
     base_ty_avail = args.base_ty.exists() and args.base_ty.stat().st_size > 0
 
-    ruff_md, _ = _tool_report("ruff", base_ruff, head_ruff, base_ruff_avail, line_map=line_map)
-    ty_md, _ = _tool_report("ty (type checker)", base_ty, head_ty, base_ty_avail, line_map=line_map)
+    ruff_md, _ = _tool_report(
+        "ruff", base_ruff, head_ruff, base_ruff_avail,
+        line_map=line_map, base_tokens=base_tokens, head_tokens=head_tokens,
+    )
+    ty_md, _ = _tool_report(
+        "ty (type checker)", base_ty, head_ty, base_ty_avail,
+        line_map=line_map, base_tokens=base_tokens, head_tokens=head_tokens,
+    )
 
     ignore_rules = frozenset(args.ty_ignore_rule)
     exclude_prefixes = tuple(p.replace("\\", "/").strip("/") for p in args.ty_exclude_prefix if p.strip("/"))
@@ -376,7 +505,10 @@ def main(argv: list[str] | None = None) -> int:
             renames,
         )
         blocking_head = [e for e in head_ty if _is_blocking_ty(e, ignore_rules, exclude_prefixes)]
-        blocking_ty, _, _ = _diff(blocking_base, blocking_head, line_map=line_map)
+        blocking_ty, _, _ = _diff(
+            blocking_base, blocking_head,
+            line_map=line_map, base_tokens=base_tokens, head_tokens=head_tokens,
+        )
     else:
         blocking_ty = []
 
@@ -394,11 +526,15 @@ def main(argv: list[str] | None = None) -> int:
             buf.append("_ty gate failed closed because the base ty report was unavailable._\n")
         elif blocking_ty:
             buf.append(
-                f"_ty gate failed: {len(blocking_ty)} new blocking type error(s). "
+                f"_ty gate failed: {len(blocking_ty)} new blocking type error(s) in first-party/stdlib typing "
+                "(isolated analysis env does not typecheck third-party SDK imports). "
                 "Fix them or suppress a verified false positive with `# ty: ignore[<rule>]`._\n"
             )
         else:
-            buf.append("_ty gate passed: 0 new blocking type errors (pre-existing errors grandfathered)._\n")
+            buf.append(
+                "_ty gate passed: 0 new blocking type errors in first-party/stdlib typing "
+                "(pre-existing errors grandfathered; isolated analysis env does not typecheck third-party SDK imports)._\n"
+            )
     else:
         buf.append("_Diagnostics are surfaced as warnings — this check never fails the build._\n")
 

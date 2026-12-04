@@ -120,13 +120,17 @@ class TestBuildSSHCommand:
         assert "https://next.example" not in remote_text and "from-dotenv" not in remote_text
         assert "sk-must-not-forward" not in remote_text
 
-    def test_run_bash_without_passthrough_inherits_env_unchanged(self, monkeypatch):
+    def test_run_bash_without_passthrough_passes_an_explicit_env(self, monkeypatch):
+        """No passthrough values still means an explicit client env (never a bare os.environ
+        inheritance): the session bridge decides the HERMES_SESSION_* names, the rest is os.environ."""
         from terminal_backends import env_passthrough
 
         monkeypatch.setattr(env_passthrough, "get_all_passthrough", lambda: frozenset())
+        monkeypatch.setenv("SOME_PLAIN_VAR", "kept")
         captured = self._capture_run_bash(monkeypatch, SSHEnvironment(host="h", user="u"))
         assert not any(a.startswith("SendEnv=") for a in captured["cmd"])
-        assert captured["env"] is None
+        assert isinstance(captured["env"], dict)
+        assert captured["env"]["SOME_PLAIN_VAR"] == "kept"
 
 
 class TestControlSocketPath:

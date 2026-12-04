@@ -107,6 +107,20 @@ _MANDATORY_THINKING_CLAUDE_SUBSTRINGS = ("claude-fable", "claude-mythos", "claud
 # short notes between tool calls): ``disabled`` 400s there with a message pointing at it.
 _BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS = ("claude-sonnet-5-5", "claude-sonnet-5.5")
 
+# MiniMax families that take the adaptive contract on the Anthropic-compatible endpoint:
+# thinking is mandatory (an explicit ``thinking.type="disabled" / ``effort="none" answers
+# HTTP 400 "requires adaptive thinking") and depth is tuned ONLY by ``output_config.effort.
+# Measured: ``output_config.effort alone returns thinking blocks, while pairing it with the
+# legacy ``thinking.type="enabled" + ``budget_tokens shape suppresses reasoning entirely.
+# M3 and M2.x keep the legacy manual-thinking path (M3 ignores ``output_config.effort).
+_MINIMAX_EFFORT_ONLY_SUBSTRINGS = ("minimax-m4", "minimax-m3.1-flash", "minimax-m3.1")
+_MINIMAX_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+
+
+def _is_minimax_effort_only(model: str | None) -> bool:
+    m = (model or "").lower()
+    return any(v in m for v in _MINIMAX_EFFORT_ONLY_SUBSTRINGS)
+
 
 def _is_claude_model(model: str | None) -> bool:
     return "claude" in (model or "").lower()
@@ -695,6 +709,18 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
     manual-only compat endpoints (MiniMax) get budget_tokens. Haiku through 4.5 gets none. On
     4.7+ ``thinking.display`` defaults to "omitted", hiding the reasoning Hermes shows in its CLI,
     so "summarized" is requested to keep the activity feed populated."""
+    if _is_minimax_effort_only(model):
+        # Mandatory thinking: neither an explicit disable nor ``effort="none" can be honored
+        # (both answer HTTP 400), so degrade to the cheapest accepted depth rather than kill the
+        # turn. ``output_config.effort is the ONLY depth control here — pairing it with the
+        # legacy ``thinking block makes the endpoint return no reasoning at all.
+        effort = str(reasoning_config.get("effort", "medium") or "medium").lower()
+        if reasoning_config.get("enabled") is False or effort == "none":
+            effort = "low"
+        mapped = ADAPTIVE_EFFORT_MAP.get(effort, effort)
+        if mapped not in _MINIMAX_EFFORTS:
+            mapped = "medium"
+        return {"output_config": {"effort": mapped}}
     if reasoning_config.get("enabled") is False:
         # Adaptive models think by DEFAULT, so omitting the parameter is not a disable — the user
         # silently keeps paying. Mandatory-thinking models 400 on the disable, so they keep the

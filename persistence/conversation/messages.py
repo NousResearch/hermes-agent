@@ -57,6 +57,7 @@ __all__ = [
     "RewindTargetUnavailable",
     "RowDisposition",
     "RowOutcome",
+    "RowPage",
     "RowStamp",
     "RowUids",
     "SegmentPage",
@@ -935,6 +936,21 @@ class PromptPage:
     has_newer: bool
 
 
+@dataclass(frozen=True, slots=True)
+class RowPage:
+    """The display rows right after one displayed row (``before``: right before it), oldest first, the row itself excluded, with the page's position in the display set (``offset`` rows before its first row, ``total`` rows in all)."""
+
+    messages: tuple[TranscriptRow, ...]
+    row_id: MessageId
+    before: bool
+    limit: int
+    returned: int
+    offset: int
+    total: int
+    has_older: bool
+    has_newer: bool
+
+
 class ReadCheck:
     """What ``read_snapshot`` yields: ``consistent()`` says whether the block's reads saw one generation; ``pinned`` whether they ran in one read transaction (else each read was its own, checked against every write since the block began)."""
 
@@ -1121,6 +1137,10 @@ class MessageRepository(Protocol):
 
     def read_prompt_page(self, session_id: SessionId, row_id: MessageId, *, limit: int = 120) -> Optional[PromptPage]:
         """At most ``limit`` display rows starting at the human prompt ``row_id``; ``None`` when that row is not a displayed prompt."""
+        ...
+
+    def read_row_page(self, session_id: SessionId, row_id: MessageId, *, before: bool = False, limit: int = 120) -> Optional[RowPage]:
+        """At most ``limit`` display rows right after the displayed row ``row_id`` (``before``: right before it), oldest first; ``None`` when that row is not one of the session's display rows."""
         ...
 
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:

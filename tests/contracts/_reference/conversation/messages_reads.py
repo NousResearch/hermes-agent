@@ -23,6 +23,7 @@ from persistence.conversation.messages import (
     PrUrlHit,
     ResumeConversations,
     ResumeTooLarge,
+    RowPage,
     SessionTimeline,
     TimelineEntry,
     TranscriptRead,
@@ -248,6 +249,17 @@ class MessageReadsMixin(MessageBase):
         page = [pair for slot, pair in slots if slot >= start][:limit]
         return PromptPage(messages=tuple(row.as_transcript_row(sid) for sid, row in page), row_id=row_id, limit=limit, returned=len(page),
                           offset=offset, total=len(slots), has_older=offset > 0, has_newer=offset + len(page) < len(slots))
+
+    def read_row_page(self, session_id: SessionId, row_id: MessageId, *, before: bool = False, limit: int = 120) -> Optional[RowPage]:
+        scope = self._backend.scope
+        slots = display_slots(self._pairs(scope, [str(session_id)]))
+        at = next((index for index, (_slot, (_sid, row)) in enumerate(slots) if row.id == int(row_id)), None)
+        if at is None:
+            return None
+        start = max(0, at - limit) if before else at + 1
+        page = [pair for _slot, pair in slots[start:at if before else at + 1 + limit]]
+        return RowPage(messages=tuple(row.as_transcript_row(sid) for sid, row in page), row_id=row_id, before=before, limit=limit,
+                       returned=len(page), offset=start, total=len(slots), has_older=start > 0, has_newer=start + len(page) < len(slots))
 
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:
         scope = self._backend.scope

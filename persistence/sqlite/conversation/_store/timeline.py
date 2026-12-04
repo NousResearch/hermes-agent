@@ -141,6 +141,45 @@ def get_session_messages_around(db, session_id, row_id, *, limit=120):
     }}
 
 
+def get_session_messages_next(db, session_id, row_id, *, limit=120, before=False):
+    """Read at most *limit* display rows right after one displayed row (``before``: right before it), oldest first.
+
+    The keyset of a client that already holds the transcript up to that row (a live tail after a turn or a
+    reconnect) or back to it (scroll-back): only the bounded page carries payloads, so a turn's new rows cost
+    their own bytes, not a page of the transcript. ``None`` when the row is not one of the session's display
+    rows (rewound, replaced by a newer copy, another session's): the client's copy no longer matches, and it
+    rereads a page instead.
+    """
+    with _snapshot(db) as conn:
+        _register_functions(db, conn)
+        sql = _display_rows_sql(conn, session_id)
+        params = {"sid": session_id, "row_id": row_id, "limit": limit}
+        selected = conn.execute(sql + """
+            SELECT sort_id FROM display_rows WHERE row_id = :row_id
+        """, params).fetchone()
+        if selected is None:
+            return None
+        params["start"] = selected["sort_id"]
+        counts = conn.execute(sql + """
+            SELECT COUNT(*) AS total, COALESCE(SUM(sort_id < :start), 0) AS older FROM display_rows
+        """, params).fetchone()
+        # Before the cursor: the *limit* nearest older rows, still returned oldest first.
+        side = "sort_id < :start ORDER BY sort_id DESC" if before else "sort_id > :start ORDER BY sort_id"
+        rows = conn.execute(sql + f"""
+            SELECT m.* FROM (SELECT row_id, sort_id FROM display_rows
+                            WHERE {side} LIMIT :limit) AS page
+            JOIN messages m ON m.id = page.row_id ORDER BY page.sort_id
+        """, params).fetchall()
+    messages = [_row_to_message_dict(db, row, warn_context="row page", summary_flag=True) for row in rows]
+    offset = counts["older"] - len(messages) if before else counts["older"] + 1
+    return {"messages": messages, "pagination": {
+        "row_id": row_id, "before": before, "limit": limit, "returned": len(messages), "order": "oldest",
+        "offset": offset, "total": counts["total"],
+        "has_older": offset > 0,
+        "has_newer": offset + len(messages) < counts["total"],
+    }}
+
+
 def get_session_timeline(db, session_id, *, limit=500, after_row_id=0):
     """Chronological prompts. Cursor is the first physical row id of a logical turn."""
     with _snapshot(db) as conn:

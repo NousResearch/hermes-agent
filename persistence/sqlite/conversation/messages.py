@@ -15,7 +15,7 @@ from persistence.conversation.messages import (
     ConversationPeer, ConversationRequest, ConversationRevision, CooldownSnapshot, DelegationDelivery,
     HeldCoverage, HeldMessage, MarkerPurgeReport, MessageRecord, MessageStorageState, NewMessage, PagedMessage, PromptPage,
     PrUrlHit, PrunedRowChange, PruneRewriteResult, Reaction, ReadCheck, ReplaceMode, ReplaceResult, ResumeConversations,
-    RewindPlan, RowDisposition, RowOutcome, RowStamp, RowUids, SegmentPage, SessionTimeline, TimelineEntry, TranscriptRead, TranscriptRow,
+    RewindPlan, RowDisposition, RowOutcome, RowPage, RowStamp, RowUids, SegmentPage, SessionTimeline, TimelineEntry, TranscriptRead, TranscriptRow,
     TranscriptView,
     UnseenReaction, UserTurnRewind, Watermark,
 )
@@ -626,6 +626,17 @@ class SQLiteMessageRepository:
         return PromptPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=MessageId(page["row_id"]),
                           limit=page["limit"], returned=page["returned"], offset=page["offset"], total=page["total"],
                           has_older=page["has_older"], has_newer=page["has_newer"])
+
+    def read_row_page(self, session_id: SessionId, row_id: MessageId, *, before: bool = False, limit: int = 120) -> Optional[RowPage]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            result = timeline.get_session_messages_next(holder, session_id, row_id, limit=limit, before=before)
+        if result is None:
+            return None
+        page = result["pagination"]
+        return RowPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=MessageId(page["row_id"]),
+                       before=page["before"], limit=page["limit"], returned=page["returned"], offset=page["offset"],
+                       total=page["total"], has_older=page["has_older"], has_newer=page["has_newer"])
 
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:
         holder = self._store.holder()

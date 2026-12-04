@@ -921,6 +921,39 @@ async def get_session_messages_around(
     return result
 
 
+@manage_router.get("/api/sessions/{session_id}/messages/since")
+async def get_session_messages_since(
+    session_id: str, profile: Optional[str] = None,
+    after_row_id: Optional[int] = Query(None, ge=1), before_row_id: Optional[int] = Query(None, ge=1),
+    limit: int = Query(120, ge=1, le=120), inline_images: bool = Query(True),
+):
+    """The display rows right after a row the client already holds (``after_row_id``: a live tail after a
+    turn or a reconnect), or right before it (``before_row_id``: scroll-back), oldest first, at most
+    ``limit``. Only those rows cross the wire, never a page of the transcript. 409 when the row is no
+    longer one of the transcript's display rows (rewound, replaced by a newer copy): reread a page."""
+    if (after_row_id is None) == (before_row_id is None):
+        raise HTTPException(status_code=400, detail="pass exactly one of after_row_id or before_row_id")
+    owner = _serving_profile(profile)
+    before = before_row_id is not None
+    row_id = before_row_id if before else after_row_id
+
+    def _read(store):
+        sid = _timeline_session_id(store, session_id, owner)
+        page = store.messages.read_row_page(sid, row_id, before=before, limit=limit)
+        if page is None:
+            raise HTTPException(status_code=409, detail="Row is not in this transcript; reread a page")
+        return {"session_id": sid, "profile": owner,
+                "messages": [row.as_wire_row() for row in page.messages],
+                "pagination": {("before_row_id" if before else "after_row_id"): page.row_id, "limit": page.limit,
+                               "returned": page.returned, "order": "oldest", "offset": page.offset, "total": page.total,
+                               "has_older": page.has_older, "has_newer": page.has_newer}}
+
+    result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    result["messages"] = await asyncio.to_thread(
+        _project_for_display, result["messages"], home=_history_profile_home(profile), inline_images=inline_images)
+    return result
+
+
 @manage_router.delete("/api/sessions/{session_id}")
 async def delete_session_endpoint(session_id: str, request: Request, profile: Optional[str] = None,
                                   request_id: Optional[str] = None, expected_revision: Optional[int] = None,

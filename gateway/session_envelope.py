@@ -212,8 +212,13 @@ async def _role_checked_scopes(runner, source, provenance):
     from gateway.session_ingress_context import reauthorize_roles
     async with _prefetched_authorization_scopes(runner, source, provenance):
         fresh_roles = await reauthorize_roles(runner, source, provenance)
+        checked = runner._adapter_for_source(source)
         async with _prefetched_authorization_scopes(runner, source, provenance, fresh=fresh_roles):
             yield fresh_roles
+        # The re-read awaited: the connector validation rebound the source to must be the one whose
+        # roles were checked, or a replacement installed meanwhile borrows that verdict.
+        if fresh_roles and runner._adapter_for_source(source) is not checked:
+            raise AuthorityRefusal('not_found')
 
 
 async def prepare_native(runner, event):

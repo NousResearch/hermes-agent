@@ -626,6 +626,8 @@ export const deOverrides = {
       'view.newTerminal': 'Neues Terminal',
       'view.nextTerminal': 'Nächstes Terminal',
       'view.prevTerminal': 'Vorheriges Terminal',
+      'view.growTerminal': 'Terminal vergrößern',
+      'view.shrinkTerminal': 'Terminal verkleinern',
       'view.closeTerminal': 'Terminal schließen',
       'view.selectionToComposer': 'Auswahl an Composer senden',
       'view.terminalCopy': 'Terminal-Auswahl kopieren',

@@ -12,6 +12,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -45,6 +46,7 @@ import {
 } from '../store'
 import { $routeCollapsedPanes } from '../store-route-collapse'
 
+import { loneTrackSize, registerSplitResizer, type SplitResizeMode, type SplitResizeOutcome } from './split-resize'
 import {
   allFixedAbsorberIndex,
   COLLAPSED_ZONE_PX,
@@ -907,6 +909,88 @@ export function TreeSplit({
 
     return -1
   }
+
+  // Keyboard resize (split-resize.ts), through the drag's own model. `seam`:
+  // move the seam between child `index` and its visible neighbour by
+  // `deltaPx`, toward the neighbour to grow the child. The PREVIOUS
+  // neighbour's seam wins, so a bottom terminal moves its top edge and a
+  // right rail its left edge, the way their sashes face. A shrink never
+  // cascades into further siblings (a drag past the floor does). `lone`: the
+  // child is this split's only visible track, at a fixed size with free space
+  // beside it (anchorsEnd's bottom terminal) — resize it into that space, up
+  // to its own max; no sash exists there to drag.
+  const resizeSeam = (index: number, deltaPx: number): SplitResizeOutcome => {
+    const before = seamPartner(index)
+    const after = tracks.findIndex((t, j) => j > index && !t.collapsed)
+
+    if (before < 0 && after < 0) {
+      return 'no-seam'
+    }
+
+    const [aIndex, bIndex, shift] = before >= 0 ? [before, index, -deltaPx] : [index, after, deltaPx]
+
+    if (tracks[aIndex].minimized || tracks[bIndex].minimized) {
+      return 'blocked'
+    }
+
+    const model = sashModel(aIndex, bIndex)
+
+    if (!model) {
+      return 'blocked'
+    }
+
+    const plan = model.planFor(shift, deltaPx > 0)
+
+    if (plan.moved !== 0) {
+      model.settlePlan(plan)
+      persistTree()
+    }
+
+    return 'resized'
+  }
+
+  const resizeLone = (index: number, deltaPx: number): SplitResizeOutcome => {
+    const container = containerRef.current
+    const { minimized, track } = tracks[index]
+    const alone = seamPartner(index) < 0 && !tracks.some((t, j) => j > index && !t.collapsed)
+
+    const model =
+      container && alone && track !== null && !minimized && index !== absorberIndex ? sashModel(index, index) : null
+
+    if (!container || !model) {
+      return 'no-seam'
+    }
+
+    const lone = model.sashTracks[index]
+    const rect = container.getBoundingClientRect()
+    const size = loneTrackSize(lone, deltaPx, horizontal ? rect.width : rect.height)
+
+    if (size !== lone.initial) {
+      const sizes = model.sashTracks.map(t => t.initial)
+      sizes[index] = size
+      model.settlePlan({ cascaded: false, moved: size - lone.initial, sizes })
+      persistTree()
+    }
+
+    return 'resized'
+  }
+
+  const keyboardResize = (index: number, deltaPx: number, mode: SplitResizeMode): SplitResizeOutcome => {
+    if (!containerRef.current || !tracks[index] || tracks[index].collapsed) {
+      return 'no-seam'
+    }
+
+    return mode === 'lone' ? resizeLone(index, deltaPx) : resizeSeam(index, deltaPx)
+  }
+
+  // Registered once per split id; the ref always reaches this render's state.
+  const keyboardResizeRef = useRef(keyboardResize)
+  keyboardResizeRef.current = keyboardResize
+
+  useEffect(
+    () => registerSplitResizer(node.id, (index, deltaPx, mode) => keyboardResizeRef.current(index, deltaPx, mode)),
+    [node.id]
+  )
 
   // Which half of this row a visible child sits in — a minimized zone's rail
   // hugs the app edge it collapsed toward, so its divider stroke must face

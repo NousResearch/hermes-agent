@@ -9,6 +9,7 @@ import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { appViewForPath, isOverlayView } from '@/app/routes'
 import { goBack, historyForward } from '@/app/shell/history-position'
+import { PANE_RESIZE_STEP_PX, resizeTreePane } from '@/components/pane-shell/tree/renderer/split-resize'
 import {
   activateTreeTabSlot,
   cycleTreeTabInFocusedZone,
@@ -29,7 +30,7 @@ import {
   TAB_SLOT_COUNT
 } from '@/lib/keybinds/actions'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
-import { actionAllowedInInput, comboFromEvent, IS_MAC, isEditableTarget, isFocusWithin } from '@/lib/keybinds/combo'
+import { actionAllowedAtTarget, comboFromEvent, IS_MAC, isEditableTarget, isFocusWithin } from '@/lib/keybinds/combo'
 import { composerFocusKeysAllowed, isComposerFocusSoftCombo, typeToFocusChar } from '@/lib/keybinds/composer-focus-keys'
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
@@ -429,6 +430,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // sibling tab or a minimized zone).
     'view.nextTerminal': () => isPaneVisible('terminal') && cycleTerminal(1),
     'view.prevTerminal': () => isPaneVisible('terminal') && cycleTerminal(-1),
+    // Same seam as dragging the terminal's sash; no-op while it's off screen.
+    'view.growTerminal': () => resizeTreePane('terminal', PANE_RESIZE_STEP_PX),
+    'view.shrinkTerminal': () => resizeTreePane('terminal', -PANE_RESIZE_STEP_PX),
     'view.closeTerminal': () => isPaneVisible('terminal') && closeActiveTerminal(),
     'view.flipPanes': togglePanesFlipped,
     // ⌘W: close the focused tab (terminal / preview target / zone tree tab).
@@ -625,7 +629,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // Actions bound to the chord, in registration order. The first runs; a
       // `passthrough` action that declines hands the chord to the next.
       for (const actionId of actionIds) {
-        if (isEditableTarget(event.target) && !actionAllowedInInput(actionId, combo)) {
+        if (!actionAllowedAtTarget(actionId, combo, event.target)) {
           return
         }
 
@@ -676,7 +680,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
           continue
         }
 
-        markKeybindHandled(event)
+        markKeybindHandled(event, actionId)
         recordAction(actionId, 'shortcut')
 
         return

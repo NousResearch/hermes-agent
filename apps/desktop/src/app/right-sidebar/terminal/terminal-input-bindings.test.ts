@@ -43,17 +43,20 @@ it('keeps a plain Alt chord Hermes ran off the PTY and leaves shared Ctrl keys a
   const dispose = bindTerminalClipboard(term, document.createElement('div'), vi.fn(), vi.fn(), () => true)
   const passToPty = attachCustomKeyEventHandler.mock.calls[0]![0] as (event: KeyboardEvent) => boolean
 
-  const ran = (init: KeyboardEventInit) => {
+  const ran = (actionId: string, init: KeyboardEventInit) => {
     const event = new KeyboardEvent('keydown', { cancelable: true, ...init })
     event.preventDefault()
-    markKeybindHandled(event)
+    markKeybindHandled(event, actionId)
 
     return event
   }
 
-  expect(passToPty(ran({ altKey: true, key: 't' }))).toBe(false)
+  expect(passToPty(ran('session.newTab', { altKey: true, key: 't' }))).toBe(false)
   // Ctrl+D is EOF in the shell even though it is also a Hermes chord.
-  expect(passToPty(ran({ ctrlKey: true, key: 'd' }))).toBe(true)
+  expect(passToPty(ran('profile.default', { ctrlKey: true, key: 'd' }))).toBe(true)
+  // A terminal-scoped action claimed its Ctrl chord: the shell must not also
+  // receive the arrow's escape sequence (ESC [1;6B).
+  expect(passToPty(ran('view.nextTerminal', { ctrlKey: true, key: 'ArrowDown', shiftKey: true }))).toBe(false)
   expect(passToPty(new KeyboardEvent('keydown', { altKey: true, key: 'b' }))).toBe(true)
 
   // Cancelled by someone else (a tooltip's Escape, a declined passthrough

@@ -622,6 +622,8 @@ export const en: Translations = {
       'view.newTerminal': 'New terminal',
       'view.nextTerminal': 'Next terminal',
       'view.prevTerminal': 'Previous terminal',
+      'view.growTerminal': 'Grow terminal',
+      'view.shrinkTerminal': 'Shrink terminal',
       'view.closeTerminal': 'Close terminal',
       'view.selectionToComposer': 'Send selection to composer',
       'view.terminalCopy': 'Copy terminal selection',

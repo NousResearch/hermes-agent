@@ -354,9 +354,11 @@ jobs:
     # One 16-core job (16 workers). Each of the two slices it replaced spent ~170 s
     # of its ~330 s on checkout, native build deps and setup-pm, and GitHub bills
     # every job's minutes rounded up: one job pays that setup, one runner queue and
-    # one rounding instead of two. The merged test step holds ~2,560 s of summed
-    # file time: ~160 s on 16 workers when ordered longest-first. Not 8 cores:
-    # there test_failed_setup_never_runs_child_and_releases_handles
+    # one rounding instead of two. Not 32 cores: the step is CPU-bound (32 workers on
+    # 16 cores doubled the summed file time), but at 32 cores
+    # test_install_ps1_pinned_git_extract.py alone (~115-130 s, one test) sets the
+    # step's length, so the job got ~90 s shorter for ~1.6x the price per run. Not 8
+    # cores: there test_failed_setup_never_runs_child_and_releases_handles
     # (tests/hermes_cli/test_local_runtime_processes.py) failed in 2 of 7 runs.
     # Separated from os-tests so pull requests outside ARM64 paths skip it while
     # push, dispatch, and release runs still execute it.
@@ -377,6 +379,10 @@ jobs:
           extras: '["all", "telegram", "anthropic", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
           test-environment: 'true'
           prune-python-cache: true
+          # Keep only the wheels built from source (the few locked packages with no
+          # win_arm64 wheel) and let uv fetch the rest: restoring the full ~875 MB
+          # cache took ~45 s here, a cold PyPI install of the other wheels ~5 s.
+          python-cache-contents: built
 
       - name: Warm PowerShell's module analysis cache
         timeout-minutes: 3

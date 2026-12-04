@@ -106,7 +106,9 @@ def worktree_space_shortfall(repo_root: str) -> Optional[WorktreeSpaceShortfall]
 
 
 def _size(n: int) -> str:
-    return f"{n / _GB:.1f} GB" if n >= _GB else f"{max(1, round(n / 1024 ** 2))} MB" if n else "0 MB"
+    if n >= _GB:
+        return f"{n / _GB:.1f}".removesuffix(".0") + " GB"
+    return f"{max(1, round(n / 1024 ** 2))} MB" if n else "0 MB"
 
 
 def shortfall_summary(s: WorktreeSpaceShortfall) -> str:

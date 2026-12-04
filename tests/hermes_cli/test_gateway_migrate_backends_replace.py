@@ -77,3 +77,34 @@ def test_on_windows_a_refused_rename_is_tried_again_by_default(files, monkeypatc
     calls = _refuse(monkeypatch, 2)
     hostmod._replace(staged, target)
     assert target.read_text() == "new" and len(calls) == 3
+
+
+def test_a_target_that_cannot_be_read_is_never_renamed_over_again(files, monkeypatch):
+    """An editor that saves while it denies reads: the edit check cannot run, so no retry may rename."""
+    staged, target = files
+    reads = []
+
+    def fingerprint(path):
+        reads.append(path)
+        if len(reads) > 1:
+            raise PermissionError(13, "The process cannot access the file")
+        return hostmod.hashlib.sha256(path.read_bytes()).hexdigest()
+
+    monkeypatch.setattr(hostmod, "_fingerprint", fingerprint)
+    _refuse(monkeypatch, 1, meanwhile=lambda: target.write_text("editor save"))
+    with pytest.raises(PermissionError):
+        hostmod._replace(staged, target, windows=True)
+    assert target.read_text() == "editor save"
+
+
+def test_a_target_unreadable_before_the_first_rename_gets_no_retry(files, monkeypatch):
+    staged, target = files
+
+    def unreadable(path):
+        raise PermissionError(13, "The process cannot access the file")
+
+    monkeypatch.setattr(hostmod, "_fingerprint", unreadable)
+    calls = _refuse(monkeypatch, 1)
+    with pytest.raises(PermissionError):
+        hostmod._replace(staged, target, windows=True)
+    assert target.read_text() == "old" and len(calls) == 1

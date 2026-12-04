@@ -353,23 +353,39 @@ def _fingerprint(path: Path) -> Optional[str]:
 def _replace(staged: Path, path: Path, *, windows: Optional[bool] = None) -> None:
     """``os.replace``; on Windows (*windows*, default: this host) a refused rename is tried again for up to
     ~11 s (still one atomic rename). The file is the one the staged copy was checked against
-    (``_staged_copy``); before each retry it must still be, or a save made while the rename was refused would
-    be overwritten: the user's file is kept instead."""
+    (``_staged_copy``); a retry renames only after the file was read and still holds those bytes, or a save
+    made while the rename was refused would be overwritten: the user's file is kept instead. A file that
+    cannot be read is never renamed over again (the refusal is raised)."""
     windows = sys.platform == "win32" if windows is None else windows
-    before = _fingerprint(path) if windows else None
-    for attempt in range(1, _WINDOWS_REPLACE_TRIES + 1):
+    before = None
+    if windows:
+        try:
+            before = _fingerprint(path)
+        except PermissionError:
+            windows = False  # nothing to check a retry against: one rename, as off Windows
+    attempt = 1
+    while True:
         try:
             os.replace(staged, path)
             return
         except PermissionError as exc:
-            if not windows or attempt == _WINDOWS_REPLACE_TRIES:
+            if not windows or attempt >= _WINDOWS_REPLACE_TRIES:
                 raise
+            refused = exc
+        while True:  # wait until the file reads back as checked, then rename again
             time.sleep(0.2 * attempt)
-            with contextlib.suppress(PermissionError):  # still held open: the next rename says so
-                if _fingerprint(path) != before:
-                    raise FileChangedSinceBackup(
-                        f"{path} changed while the migration was running (after its backup was taken), so the "
-                        f"migration did not write it and your edit was kept") from exc
+            attempt += 1
+            try:
+                now = _fingerprint(path)
+            except PermissionError:
+                if attempt >= _WINDOWS_REPLACE_TRIES:
+                    raise refused from None
+                continue
+            if now != before:
+                raise FileChangedSinceBackup(
+                    f"{path} changed while the migration was running (after its backup was taken), so the "
+                    f"migration did not write it and your edit was kept") from refused
+            break
 
 
 def _publish(staged: Path, path: Path) -> bytes:

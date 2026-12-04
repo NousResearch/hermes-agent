@@ -328,7 +328,10 @@ class WebhookAdapter(BasePlatformAdapter):
             return SendResult(success=True)
         from gateway.platforms.webhook_delivery import retained_destination
         try:
-            delivery = retained_destination(self, chat_id)
+            # Reads the admission ledger (an unindexed scan of every served store when unscoped):
+            # a worker thread, so slow storage delays only this reply, not the loop. to_thread copies
+            # contextvars, so the routed profile's scope follows.
+            delivery = await asyncio.to_thread(retained_destination, self, chat_id)
         except Exception:
             logger.warning("[webhook] Destination unavailable for %s", chat_id, exc_info=True)
             return SendResult(success=False, error="Webhook destination unavailable or unauthorized")

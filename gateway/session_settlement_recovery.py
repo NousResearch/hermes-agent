@@ -1,10 +1,11 @@
 """Fence an unsettled claim in a live owner without inventing a terminal result."""
 import asyncio
+import errno
 import logging
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
-from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
+from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, DiskFull
 
 logger = logging.getLogger(__name__)
 
@@ -92,14 +93,17 @@ def completion_payload(row, settled, response, captured):
     return complete
 
 
-def _publish_completion(authority, live, ref, row, settled, response, captured):
+def _publish_completion(authority, live, ref, row, settled, response, captured, unsaved=None):
     """Thread-safe half of terminal publication; the caller holds the stream lock. No SQLite write
-    happens here: loop-side readers wait on this lock, so it never spans storage I/O."""
+    happens here: loop-side readers wait on this lock, so it never spans storage I/O. ``unsaved`` is
+    the notice of a reply the full disk would not let settlement store (``_settle_when_space_returns``)."""
     try:
         live.controls.snapshot(ref.session_id, None)
     except Exception:
         logger.exception('Terminal control cleanup failed for admission %s', row['admission_id'])
     complete = completion_payload(row, settled, response, captured)
+    if unsaved:
+        complete.update(warning=unsaved, failure_reason='disk_full')
     notice = owner_stop_notice(captured, settled['outcome'], row)
     if notice and not complete.get('warning'):
         # ``warning`` is the slot every surface already renders on message.complete (Ink activity
@@ -166,8 +170,9 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
     The caller publishes idle ``session.info`` on the loop afterwards (bot receipt wakeups are tasks).
     """
     from gateway.session_results import finish_result, prepare_result
-    # Compaction, redaction and outcome flags are CPU-only.
-    prepared = prepare_result(row, response, outcome, captured)
+    # Compaction, redaction and outcome flags are CPU-only; a retried write reuses them.
+    prepared = settlement.get('prepared') or prepare_result(row, response, outcome, captured)
+    settlement['prepared'] = prepared
     admission_id = row['admission_id']
     # ``live`` is the drain's own entry: a delete committing on the loop after this write may
     # already have dropped it from ``authority.sessions``.
@@ -180,15 +185,30 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
             result=captured, prepared=prepared, transfers=transfers)
         with live.event_stream.lock:
             live.settling.pop(admission_id, None)
-            _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured)
+            if not settlement.get('shown'):  # a full disk already ended the turn for its viewers
+                _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured)
     finally:
         with live.event_stream.lock:
             live.settling.pop(admission_id, None)
 
 
 # Pauses between settlement attempts after a transient storage error (held writer past its
-# patience, full disk). Bounded: the attempts after the last one fall back to the unknown fence.
+# patience, full disk). Bounded: the attempts after the last one fall back to the unknown fence,
+# except on a full disk (``_settle_when_space_returns``).
 _SETTLE_RETRY_DELAYS_S = (0.5, 2.0)
+# The pace of the settlement retry while the disk stays full: how soon a freed disk lets the FIFO move on.
+_FULL_DISK_RETRY_S = 2.0
+_FULL_DISK_ERRNOS = frozenset({errno.ENOSPC, getattr(errno, 'EDQUOT', errno.ENOSPC)})
+
+
+def _disk_full(exc):
+    return isinstance(exc, DiskFull) or (isinstance(exc, OSError) and exc.errno in _FULL_DISK_ERRNOS)
+
+
+def _attempt(authority, live, ref, row, response, outcome, captured, settlement):
+    from gateway.session_runtime_workers import track_mutation
+    return asyncio.shield(track_mutation(authority, asyncio.to_thread(
+        commit_and_publish, authority, live, ref, row, response, outcome, captured, settlement)))
 
 
 async def settle_with_retry(authority, live, ref, row, response, outcome, captured, settlement):
@@ -198,24 +218,57 @@ async def settle_with_retry(authority, live, ref, row, response, outcome, captur
     lives only in memory. Retrying is exact: a write that committed before reporting failure is
     read back by ``finish_result``, and a failure after the commit (``settled`` set) never retries.
     A fence refusal (``AuthorityRefusal``) is not transient and is raised at once."""
-    from gateway.session_runtime_workers import track_mutation
     for delay in (*_SETTLE_RETRY_DELAYS_S, None):
         try:
-            return await asyncio.shield(track_mutation(authority, asyncio.to_thread(
-                commit_and_publish, authority, live, ref, row, response, outcome, captured, settlement)))
+            return await _attempt(authority, live, ref, row, response, outcome, captured, settlement)
         except (OSError, *STORE_FAILURES) as exc:
-            if delay is None or 'settled' in settlement:
+            if 'settled' in settlement or (delay is None and not _disk_full(exc)):
                 raise
+            if delay is None:
+                break
             logger.warning('Settlement of admission %s deferred by storage (%r); retrying in %.1fs',
                            row['admission_id'], exc, delay)
             await asyncio.sleep(delay)
+    await _settle_when_space_returns(authority, live, ref, row, response, outcome, captured, settlement)
 
 
-def publish_terminal(authority, ref, row, settled, response, captured):
-    """Cleanup cannot withhold a committed outcome; publication is attempted once."""
+def unsaved_reply_notice(authority):
+    from hermes_constants import display_hermes_home
+    home = display_hermes_home(authority_persistence(authority).scope.profile_dir)
+    return (f'The disk holding {home} is full, so this reply was not saved to the session history. '
+            'Free some disk space before you send another message.')
+
+
+async def _settle_when_space_returns(authority, live, ref, row, response, outcome, captured, settlement):
+    """The disk is full: every write, the unknown fence's stamp included, fails until space is freed.
+
+    Waiting on a write here kept the viewer's turn running with no end (its ``message.complete``
+    follows the commit). The viewers get the reply's terminal frame now, saying it is not saved,
+    while this owner keeps the claim started and retries the exact settlement: once space is freed
+    it commits ``completed`` and the FIFO moves on, so the next message runs with no ``/discard``.
+    External delivery and the waiter still follow the commit (``settle_and_deliver``)."""
+    logger.warning('Admission %s: the disk is full; its reply is shown unsaved and settlement retries '
+                   'every %.0fs until space is freed', row['admission_id'], _FULL_DISK_RETRY_S)
+    with live.event_stream.lock:
+        _publish_completion(authority, live, ref, row, {'outcome': settlement['prepared'][0]}, response,
+                            captured, unsaved=unsaved_reply_notice(authority))
+        settlement['shown'] = True
+    while True:
+        await asyncio.sleep(_FULL_DISK_RETRY_S)
+        try:
+            return await _attempt(authority, live, ref, row, response, outcome, captured, settlement)
+        except (OSError, *STORE_FAILURES) as exc:
+            if 'settled' in settlement or not _disk_full(exc):
+                raise
+
+
+def publish_terminal(authority, ref, row, settled, response, captured, *, shown=False):
+    """Cleanup cannot withhold a committed outcome; publication is attempted once (``shown``: the
+    full-disk frame already ended the turn for its viewers)."""
     live = authority.sessions[ref.session_id]
     with live.event_stream.lock:
-        _publish_completion(authority, live, ref, row, settled, response, captured)
+        if not shown:
+            _publish_completion(authority, live, ref, row, settled, response, captured)
     # Idle follows the completion so a viewer cannot mistake a settled turn for a lost frame.
     authority._publish_pending(ref)
 
@@ -284,7 +337,8 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                         discarded = True
                         return True
                     response = captured['result'].get('final_response') or ''
-                    publish_terminal(authority, ref, row, settled, response, captured)
+                    publish_terminal(authority, ref, row, settled, response, captured,
+                                     shown=bool(settlement.get('shown')))
         finally:
             # The stamp names a claimed, unsettled execution. Left in place, idle
             # mutations (session.updated) would carry a terminal generation and

@@ -21,7 +21,7 @@ from collections import OrderedDict, deque
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FuturesTimeout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional, TypeVar
 
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
@@ -63,10 +63,17 @@ _METHODS: dict[str, tuple[str, bool]] = {
 }
 
 
+_T = TypeVar("_T")
+
+
 def _reply_timeout() -> float:
-    """Seconds to wait for the agent to answer an inbound task."""
+    """Seconds to wait for the agent to answer an inbound task.
+
+    Reads through the profile secret scope; call it inside ``A2AAdapter._in_scope`` from HTTP and
+    watchdog threads, which do not inherit the scope.
+    """
     try:
-        return max(1.0, float(os.getenv("A2A_REPLY_TIMEOUT", "300")))
+        return max(1.0, float(_get_scoped_secret("A2A_REPLY_TIMEOUT", "300")))
     except (ValueError, TypeError):
         return 300.0
 
@@ -254,7 +261,7 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
             (lambda: not isinstance(params, dict), 200, protocol.ERR_INVALID_PARAMS, "params must be an object"),
             (lambda: version and version not in {"1.0", "1.0.0"}, 200, protocol.ERR_INVALID_PARAMS, f"unsupported A2A-Version: {version}"),
             (lambda: route.get("error"), 400, protocol.ERR_INVALID_PARAMS, route.get("error")),
-            (lambda: not adapter._rate_limiter.allow(identity), 429, protocol.ERR_RATE_LIMITED, "rate limit exceeded"),
+            (lambda: not adapter._in_scope(adapter._rate_limiter.allow, identity), 429, protocol.ERR_RATE_LIMITED, "rate limit exceeded"),
             (lambda: not adapter._security_context.is_trusted_peer(identity), 403, protocol.ERR_UNTRUSTED_PEER, f"peer '{identity}' not trusted"),
             (lambda: not handler_name, 200, protocol.ERR_METHOD_NOT_FOUND, f"method not found: {method}"),
         )
@@ -298,7 +305,8 @@ class A2AAdapter(BasePlatformAdapter):
         # the profile scope contextvar (same class as A2A_PORT above).
         self._public_url = _get_scoped_secret("A2A_PUBLIC_URL", "").strip()
         # Push callbacks are checked and sent from those threads too; run them in this scope so the
-        # shared SSRF guard reads this profile's allow_private_urls / fake_ip_ranges.
+        # shared SSRF guard reads this profile's allow_private_urls / fake_ip_ranges. ``_in_scope`` also runs
+        # request-time reads (reply timeout, anti-loop cap, rate limit) in it.
         self._scope_ctx = contextvars.copy_context()
         self._agents = self._load_served_agents(extra)
         self._httpd: Optional[ThreadingHTTPServer] = None
@@ -317,6 +325,11 @@ class A2AAdapter(BasePlatformAdapter):
         # Admission ids this process already forwarded; a resend of one is a retry, not a new turn.
         self._forwarded_inputs: OrderedDict[str, None] = OrderedDict()
         self._pending_lock = threading.Lock()
+
+    def _in_scope(self, fn: Callable[..., _T], *args: Any) -> _T:
+        """Run ``fn`` in the profile scope captured at construction. HTTP and watchdog threads never
+        inherit it, so a scoped read there would otherwise resolve to the launch profile's env."""
+        return self._scope_ctx.copy().run(fn, *args)
 
     @property
     def name(self) -> str:
@@ -388,7 +401,7 @@ class A2AAdapter(BasePlatformAdapter):
         """Fail stale tasks that no request still owns."""
         with self._pending_lock:
             active_tasks = set(self._active_tasks)
-        timeout = _orphan_timeout()
+        timeout = self._in_scope(_orphan_timeout)
         failed = self.tasks.fail_orphans(timeout, exclude=active_tasks)
         for tid in failed:
             logger.warning("A2A: orphaned task %s marked failed (timeout %gs)", tid, timeout)
@@ -589,7 +602,7 @@ class A2AAdapter(BasePlatformAdapter):
         task_id = protocol.new_task_id()
         # The owner answers a resend from the accepted admission; it is not another turn of the loop.
         turn = 0 if retry else self._turns.track(context_id)
-        max_turns = protocol.max_pingpong_turns()
+        max_turns = self._in_scope(protocol.max_pingpong_turns)
         rec = self.tasks.create(task_id, context_id, peer, *self._scope_for_agent(agent),
                                 input_id=(input_id or task_id) if forwarded else "")
         if not retry and (turn > max_turns or not text):
@@ -644,7 +657,7 @@ class A2AAdapter(BasePlatformAdapter):
                 home, agent=str(agent.get("slug") or profile or "agent"),
                 tenant=str(agent.get("tenant") or ""), peer=peer, context_id=context_id,
                 input_id=input_id or protocol.new_task_id(), text=framed_text,
-                timeout=int(agent.get("timeout") or _reply_timeout())))
+                timeout=int(agent.get("timeout") or self._in_scope(_reply_timeout))))
         except TimeoutError:
             return "[profile reply unverified; accepted work was not cancelled]", protocol.STATE_FAILED
         except Exception as exc:
@@ -704,7 +717,7 @@ class A2AAdapter(BasePlatformAdapter):
                 return on_timeout
 
     def _await_reply(self, pending: dict, keepalive=None) -> tuple[str, str]:
-        return self._await_future(pending["future"], pending["started"] + _reply_timeout(), keepalive,
+        return self._await_future(pending["future"], pending["started"] + self._in_scope(_reply_timeout), keepalive,
                                   (protocol.STATE_FAILED, "[agent did not reply in time]"))
 
     def _rpc_message_send(self, req_id: Any, params: dict, peer: str, agent: Optional[dict] = None, v1_response: bool = False) -> dict:
@@ -776,7 +789,7 @@ class A2AAdapter(BasePlatformAdapter):
         try:
             if (fut := self.tasks.watch(task_id, *self._scope_for_agent(agent))) is None:
                 return self._sse_write(handler, protocol.sse_done())
-            state, reply = self._await_future(fut, time.time() + _reply_timeout(), self._keepalive(handler),
+            state, reply = self._await_future(fut, time.time() + self._in_scope(_reply_timeout), self._keepalive(handler),
                                               (rec["state"], rec.get("reply", "")))
             self._emit_terminal(handler, task_id, rec["context_id"], state, reply, req_id=req_id)
         except (BrokenPipeError, ConnectionResetError):

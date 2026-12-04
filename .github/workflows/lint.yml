@@ -184,9 +184,7 @@ jobs:
             --head-ref "$HEAD_REF" \
             --baseline-dir "$RUNNER_TEMP/lint-baseline" \
             --out-dir "$R" \
-            --fail-on-new-ty \
-            --ty-ignore-rule import-not-found \
-            --ty-exclude-prefix tests
+            --ty-gate
           rc=$?
           set -e
           if [ -f "$R/summary.md" ]; then

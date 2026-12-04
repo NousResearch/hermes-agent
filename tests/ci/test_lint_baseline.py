@@ -449,14 +449,21 @@ def test_fail_on_new_ty_real_ty_blocks_planted_and_cross_module_errors(tmp_path)
         ]) == 1, label
         assert "invalid-assignment" in (out_dir / "summary.md").read_text(encoding="utf-8-sig")
 
-    # Bug 2 (subtle cross-module): provider changes return type -> untouched consumer breaks.
+    # Bug 2 (subtle cross-module): provider changes return type -> untouched consumer breaks
+    # on BOTH cache hit and cache miss (full ty diff catches untouched callers on miss too).
     (repo / "pkg/provider.py").write_text("def get() -> str:\n    return 'oops'\n", encoding="utf-8")
     _git(repo, "commit", "-q", "-am", "cross-module return type regression")
-    out_cross = tmp_path / "out-cross"
+    for label, bdir in (("hit", baseline_dir), ("miss", tmp_path / "no-cache")):
+        out_cross = tmp_path / f"out-cross-{label}"
+        assert lint_baseline.main([
+            "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
+            "diff", "--base-sha", base_sha, "--baseline-dir", str(bdir),
+            "--out-dir", str(out_cross), "--ty-gate",
+        ]) == 1, label
+        cross_summary = (out_cross / "summary.md").read_text(encoding="utf-8-sig")
+        assert "pkg/consumer.py" in cross_summary and "invalid-assignment" in cross_summary
+
+    # Local `ty-gate` subcommand (used by scripts/check) enforces the same gate policy.
     assert lint_baseline.main([
-        "--repo", str(repo), "--ruff-bin", ruff_bin, "--ty-bin", ty_bin,
-        "diff", "--base-sha", base_sha, "--baseline-dir", str(baseline_dir),
-        "--out-dir", str(out_cross), "--fail-on-new-ty",
+        "--repo", str(repo), "--ty-bin", ty_bin, "ty-gate", "--base", base_sha, "--head", "HEAD",
     ]) == 1
-    cross_summary = (out_cross / "summary.md").read_text(encoding="utf-8-sig")
-    assert "pkg/consumer.py" in cross_summary and "invalid-assignment" in cross_summary

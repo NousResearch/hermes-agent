@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,17 +29,26 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
+from scripts.code_health import gitio
 from scripts.code_health.ruff_runner import pinned_version
 
 KEY_SCHEMA_VERSION = "v1"
+# Shared ty gate policy used by both .github/workflows/lint.yml and scripts/check so they cannot drift.
+# `import-not-found` stays advisory because CI's ci-tools env installs only ruff + ty (not project or
+# optional dependencies); `tests/` stays advisory so test doubles do not block PRs.
+DEFAULT_TY_IGNORE_RULES: tuple[str, ...] = ("import-not-found",)
+DEFAULT_TY_EXCLUDE_PREFIXES: tuple[str, ...] = ("tests",)
 _SAFE_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9A-Za-z_-]+)*$")
 _SAFE_OUTPUT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
-def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+def _git(
+    repo: Path, *args: str, check: bool = True, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         ["git", *args],
         cwd=repo,
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -118,6 +128,42 @@ def pinned_ty_version(repo: Path) -> str:
     raise RuntimeError("pyproject.toml [dependency-groups].dev has no ty==<version> pin")
 
 
+def _ty_version_of(cmd: list[str]) -> str | None:
+    try:
+        out = subprocess.run(
+            [*cmd, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    parts = out.split()
+    return parts[1] if len(parts) >= 2 and parts[0] == "ty" else None
+
+
+def resolve_ty(repo: Path) -> list[str]:
+    """Command prefix for the pinned ty: a matching install, else ``uvx ty@<pin>``."""
+    pin = pinned_ty_version(repo)
+    candidates = [Path(sys.prefix) / "bin" / "ty", Path(sys.prefix) / "Scripts" / "ty.exe"]
+    on_path = shutil.which("ty")
+    if on_path:
+        candidates.insert(0, Path(on_path))
+    for cand in candidates:
+        if cand.exists() and _ty_version_of([str(cand)]) == pin:
+            return [str(cand)]
+    uvx = shutil.which("uvx")
+    if uvx and _ty_version_of([uvx, f"ty@{pin}"]) == pin:
+        return [uvx, f"ty@{pin}"]
+    found = _ty_version_of(["ty"]) if on_path else None
+    raise RuntimeError(
+        f"ty gate needs ty {pin} (pyproject dev group); found {found or 'none'}. "
+        f"Install it (`uv tool install ty=={pin}`) or put uv on PATH so `uvx ty@{pin}` works."
+    )
+
+
 def compute_key(repo: Path, base_sha: str, ty_version: str | None = None) -> dict[str, str]:
     sha = _resolve_sha(repo, base_sha)
     ruff_ver = _validate_version("ruff", pinned_version(repo))
@@ -187,8 +233,9 @@ def _run_ruff(cwd: Path, files: list[str] | None, ruff_bin: str) -> str:
     return _normalize_ruff_json(proc.stdout, cwd)
 
 
-def _run_ty(cwd: Path, files: list[str] | None, ty_bin: str) -> str:
-    cmd = [ty_bin, "check", "--output-format", "gitlab", "--exit-zero"]
+def _run_ty(cwd: Path, files: list[str] | None, ty_bin: str | list[str]) -> str:
+    prefix = [ty_bin] if isinstance(ty_bin, str) else list(ty_bin)
+    cmd = [*prefix, "check", "--output-format", "gitlab", "--exit-zero"]
     if files is not None:
         if not files:
             return "[]"
@@ -218,7 +265,9 @@ def _run_ty(cwd: Path, files: list[str] | None, ty_bin: str) -> str:
     return json.dumps(data)
 
 
-def _run_pair_parallel(cwd: Path, files: list[str] | None, ruff_bin: str, ty_bin: str) -> tuple[str, str]:
+def _run_pair_parallel(
+    cwd: Path, files: list[str] | None, ruff_bin: str, ty_bin: str | list[str]
+) -> tuple[str, str]:
     with ThreadPoolExecutor(max_workers=2) as pool:
         f_ruff = pool.submit(_run_ruff, cwd, files, ruff_bin)
         f_ty = pool.submit(_run_ty, cwd, files, ty_bin)
@@ -226,10 +275,13 @@ def _run_pair_parallel(cwd: Path, files: list[str] | None, ruff_bin: str, ty_bin
 
 
 def _diff_python_changes(
-    repo: Path, base_sha: str, head_rev: str = "HEAD"
+    repo: Path, base_sha: str, head_rev: str | None = "HEAD"
 ) -> tuple[list[str], list[str], dict[str, str]]:
     """Return ``(base_py, head_py, renames)`` for Python files changed between ``base_sha`` and ``head_rev``."""
-    out = _git(repo, "diff", "--name-status", "-M", "-z", "--no-color", base_sha, head_rev).stdout
+    diff_args = ["diff", "--name-status", "-M", "-z", "--no-color", base_sha]
+    if head_rev is not None:
+        diff_args.append(head_rev)
+    out = _git(repo, *diff_args).stdout
     fields = out.split("\0")
     base_py: set[str] = set()
     head_py: set[str] = set()
@@ -257,6 +309,11 @@ def _diff_python_changes(
                 base_py.add(path)
                 head_py.add(path)
         i += 2
+    if head_rev is None:
+        untracked = _git(repo, "ls-files", "--others", "--exclude-standard", "-z").stdout
+        for rel in untracked.split("\0"):
+            if rel.endswith(".py"):
+                head_py.add(rel)
     existing_head = sorted(p for p in head_py if (repo / p).is_file())
     return sorted(base_py), existing_head, renames
 
@@ -269,13 +326,16 @@ def _base_worktree(repo: Path, base_sha: str) -> Generator[Path]:
     and ruff merges the configs above each file, so a sparse copy beside the HEAD tree would
     type-check base code against HEAD modules.
     """
+    # Strip snapshot GIT_WORK_TREE/GIT_INDEX_FILE (set by scripts/check --staged/--commit) so
+    # `git worktree add` operates on the temporary worktree instead of refusing GIT_WORK_TREE.
+    wt_env = {k: v for k, v in os.environ.items() if k not in ("GIT_WORK_TREE", "GIT_INDEX_FILE")}
     with tempfile.TemporaryDirectory(prefix="hermes-lint-base-") as tmp:
         wt = Path(tmp) / "base"
-        _git(repo, "worktree", "add", "--detach", str(wt), base_sha)
+        _git(repo, "worktree", "add", "--detach", str(wt), base_sha, env=wt_env)
         try:
             yield wt
         finally:
-            _git(repo, "worktree", "remove", "--force", str(wt), check=False)
+            _git(repo, "worktree", "remove", "--force", str(wt), check=False, env=wt_env)
 
 
 def _baseline_matches(baseline_dir: Path | None, expected_sha: str, expected_cfg_hash: str) -> bool:
@@ -345,9 +405,11 @@ def _collect_diff_reports(
     head_sha: str,
     baseline_dir: Path | None,
     ruff_bin: str,
-    ty_bin: str,
+    ty_bin: str | list[str],
+    *,
+    full_ty_on_miss: bool = False,
 ) -> tuple[str, str, str, str, dict[str, str], str]:
-    """Return ``(head_ruff, head_ty, base_ruff, base_ty, renames, note)`` via cache hit, config diff, or sparse fallback."""
+    """Return ``(head_ruff, head_ty, base_ruff, base_ty, renames, note)`` via cache hit, full diff, or sparse fallback."""
     if base_sha == head_sha:
         return "[]", "[]", "[]", "[]", {}, f"Base SHA equals HEAD ({head_sha[:12]}); skipped scan."
     base_py, head_py, renames = _diff_python_changes(repo, base_sha, "HEAD")
@@ -366,19 +428,44 @@ def _collect_diff_reports(
         return head_ruff, head_ty, base_ruff, base_ty, renames, f"Comparison mode: full diff (lint config changed vs {base_sha[:12]})."
     if not base_py and not head_py:
         return "[]", "[]", "[]", "[]", renames, f"Comparison mode: sparse fallback (0 Python files changed vs {base_sha[:12]})."
+    # Under the blocking ty gate, scan full base/head with ty on cache miss so cross-module callers
+    # in untouched files are still checked.
+    ty_head_files = None if full_ty_on_miss else head_py
     with _base_worktree(repo, base_sha) as wt, ThreadPoolExecutor(max_workers=4) as pool:
         present_base = [rel for rel in base_py if (wt / rel).is_file()]
+        ty_base_files = None if full_ty_on_miss else present_base
         f_hr = pool.submit(_run_ruff, repo, head_py, ruff_bin)
-        f_ht = pool.submit(_run_ty, repo, head_py, ty_bin)
+        f_ht = pool.submit(_run_ty, repo, ty_head_files, ty_bin)
         f_br = pool.submit(_run_ruff, wt, present_base, ruff_bin)
-        f_bt = pool.submit(_run_ty, wt, present_base, ty_bin)
+        f_bt = pool.submit(_run_ty, wt, ty_base_files, ty_bin)
         head_ruff, head_ty, base_ruff, base_ty = f_hr.result(), f_ht.result(), f_br.result(), f_bt.result()
-    note = (
-        f"Comparison mode: sparse touched-files fallback "
-        f"(baseline cache miss for {base_sha[:12]}; scoped to {len(head_py)} head / {len(base_py)} base "
-        f"changed Python files — totals are not repository-wide and cross-file diagnostics in untouched files are omitted)."
-    )
+    if full_ty_on_miss:
+        note = (
+            f"Comparison mode: full ty diff + sparse ruff fallback "
+            f"(baseline cache miss for {base_sha[:12]}; full-repo ty comparison catches cross-module regressions)."
+        )
+    else:
+        note = (
+            f"Comparison mode: sparse touched-files fallback "
+            f"(baseline cache miss for {base_sha[:12]}; scoped to {len(head_py)} head / {len(base_py)} base "
+            f"changed Python files — totals are not repository-wide and cross-file diagnostics in untouched files are omitted)."
+        )
     return head_ruff, head_ty, base_ruff, base_ty, renames, note
+
+
+def _lint_diff_script(repo: Path) -> Path:
+    candidate = repo / "scripts" / "lint_diff.py"
+    return candidate if candidate.is_file() else Path(__file__).resolve().parents[1] / "lint_diff.py"
+
+
+def _effective_gate_options(
+    *, ty_gate: bool, fail_on_new_ty: bool, ignore_rules: list[str], exclude_prefixes: list[str]
+) -> tuple[bool, list[str], list[str]]:
+    if not ty_gate:
+        return fail_on_new_ty, list(ignore_rules), list(exclude_prefixes)
+    rules = list(dict.fromkeys([*DEFAULT_TY_IGNORE_RULES, *ignore_rules]))
+    prefixes = list(dict.fromkeys([*DEFAULT_TY_EXCLUDE_PREFIXES, *exclude_prefixes]))
+    return True, rules, prefixes
 
 
 def cmd_diff(args: argparse.Namespace) -> int:
@@ -392,9 +479,17 @@ def cmd_diff(args: argparse.Namespace) -> int:
     base_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / "summary.md"
 
+    fail_ty, ignore_rules, exclude_prefixes = _effective_gate_options(
+        ty_gate=args.ty_gate,
+        fail_on_new_ty=args.fail_on_new_ty,
+        ignore_rules=args.ty_ignore_rule,
+        exclude_prefixes=args.ty_exclude_prefix,
+    )
+
     try:
         head_ruff, head_ty, base_ruff, base_ty, renames, note = _collect_diff_reports(
-            repo, base_sha, head_sha, args.baseline_dir, args.ruff_bin, args.ty_bin
+            repo, base_sha, head_sha, args.baseline_dir, args.ruff_bin, args.ty_bin,
+            full_ty_on_miss=fail_ty,
         )
     except RuntimeError as exc:
         _atomic_write_text(
@@ -414,7 +509,7 @@ def cmd_diff(args: argparse.Namespace) -> int:
 
     diff_cmd = [
         sys.executable,
-        str(repo / "scripts" / "lint_diff.py"),
+        str(_lint_diff_script(repo)),
         "--base-ruff", str(base_dir / "ruff.json"),
         "--head-ruff", str(head_dir / "ruff.json"),
         "--base-ty", str(base_dir / "ty.json"),
@@ -425,11 +520,11 @@ def cmd_diff(args: argparse.Namespace) -> int:
         "--rename-map", str(renames_path),
         "--output", str(summary_path),
     ]
-    if args.fail_on_new_ty:
+    if fail_ty:
         diff_cmd.append("--fail-on-new-ty")
-    for rule in args.ty_ignore_rule:
+    for rule in ignore_rules:
         diff_cmd.extend(["--ty-ignore-rule", rule])
-    for prefix in args.ty_exclude_prefix:
+    for prefix in exclude_prefixes:
         diff_cmd.extend(["--ty-exclude-prefix", prefix])
     proc = subprocess.run(diff_cmd, cwd=repo, check=False, timeout=120)
     print(note)
@@ -438,6 +533,50 @@ def cmd_diff(args: argparse.Namespace) -> int:
     print(f"base ruff: {(base_dir / 'ruff.json').stat().st_size} bytes")
     print(f"base ty:   {(base_dir / 'ty.json').stat().st_size} bytes")
     return proc.returncode
+
+
+def cmd_ty_gate(args: argparse.Namespace) -> int:
+    """Local blocking ty gate matching CI's ``--ty-gate`` policy (used by ``scripts/check``)."""
+    repo = args.repo.resolve()
+    head_commit = gitio.commit_or_none(repo, args.head) if args.head else None
+    base_tip = head_commit or "HEAD"
+    base_sha = _resolve_sha(repo, args.base) if args.base else gitio.default_base(repo, base_tip)
+    base_py, head_py, renames = _diff_python_changes(repo, base_sha, args.head)
+    if not base_py and not head_py and _config_hash_at(repo, base_sha) == _config_hash(repo):
+        print(f"ty gate: 0 Python files changed vs {base_sha[:12]} (ok)")
+        return 0
+    ty_cmd: str | list[str] = args.ty_bin if args.ty_bin != "ty" else resolve_ty(repo)
+    with _base_worktree(repo, base_sha) as wt, ThreadPoolExecutor(max_workers=2) as pool:
+        f_head = pool.submit(_run_ty, repo, None, ty_cmd)
+        f_base = pool.submit(_run_ty, wt, None, ty_cmd)
+        head_ty, base_ty = f_head.result(), f_base.result()
+    with tempfile.TemporaryDirectory(prefix="hermes-ty-gate-") as tmp:
+        td = Path(tmp)
+        _atomic_write_text(td / "empty.json", "[]")
+        _atomic_write_text(td / "base_ty.json", base_ty)
+        _atomic_write_text(td / "head_ty.json", head_ty)
+        _atomic_write_text(td / "renames.json", json.dumps(renames))
+        diff_cmd = [
+            sys.executable,
+            str(_lint_diff_script(repo)),
+            "--base-ruff", str(td / "empty.json"),
+            "--head-ruff", str(td / "empty.json"),
+            "--base-ty", str(td / "base_ty.json"),
+            "--head-ty", str(td / "head_ty.json"),
+            "--base-ref", base_sha[:12],
+            "--head-ref", args.head or "working-tree",
+            "--rename-map", str(td / "renames.json"),
+            "--output", str(td / "summary.md"),
+            "--fail-on-new-ty",
+        ]
+        for rule in DEFAULT_TY_IGNORE_RULES:
+            diff_cmd.extend(["--ty-ignore-rule", rule])
+        for prefix in DEFAULT_TY_EXCLUDE_PREFIXES:
+            diff_cmd.extend(["--ty-exclude-prefix", prefix])
+        proc = subprocess.run(diff_cmd, cwd=repo, check=False, timeout=120)
+        if proc.returncode == 0:
+            print(f"ty gate: 0 new blocking type errors vs {base_sha[:12]} (ok)")
+        return proc.returncode
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -460,16 +599,22 @@ def main(argv: list[str] | None = None) -> int:
     p_gen.add_argument("--ty-version", default="")
     p_gen.set_defaults(func=cmd_generate)
 
-    p_diff = sub.add_parser("diff", help="diff HEAD against cached baseline or sparse base fallback")
+    p_diff = sub.add_parser("diff", help="diff HEAD against cached baseline or base worktree")
     p_diff.add_argument("--base-sha", required=True)
     p_diff.add_argument("--base-ref", default="HEAD^1")
     p_diff.add_argument("--head-ref", default="HEAD")
     p_diff.add_argument("--baseline-dir", type=Path, default=None)
     p_diff.add_argument("--out-dir", type=Path, required=True)
+    p_diff.add_argument("--ty-gate", action="store_true", help="enable blocking ty gate with shared repo defaults")
     p_diff.add_argument("--fail-on-new-ty", action="store_true")
     p_diff.add_argument("--ty-ignore-rule", action="append", default=[])
     p_diff.add_argument("--ty-exclude-prefix", action="append", default=[])
     p_diff.set_defaults(func=cmd_diff)
+
+    p_gate = sub.add_parser("ty-gate", help="run the blocking ty new-error gate locally (used by scripts/check)")
+    p_gate.add_argument("--base", default=None)
+    p_gate.add_argument("--head", default=None)
+    p_gate.set_defaults(func=cmd_ty_gate)
 
     args = parser.parse_args(argv)
     return args.func(args)

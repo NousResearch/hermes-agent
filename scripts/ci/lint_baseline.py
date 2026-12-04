@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import io
 import json
+import keyword
 import os
 import re
 import shutil
@@ -349,12 +350,102 @@ def _normalized_code_lines(text: str) -> list[tuple[tuple[int, str], ...]] | lis
     return [tuple(items) for items in per_line]
 
 
+_BUILTIN_NAMES = frozenset({
+    "int", "str", "float", "bool", "bytes", "list", "dict", "set", "tuple",
+    "object", "type", "Any", "None", "True", "False", "Optional", "Union",
+    "Callable", "Iterable", "Sequence", "Mapping",
+})
+_TRIVIAL_LITS = frozenset({"0", "1", "-1", '""', "''"})
+_ASSIGN_OPS = frozenset({":", "=", "+=", "-=", "*=", "/=", "//=", "%=", "**=", "|=", "&=", "^="})
+
+
 def _token_signature(line: tuple[tuple[int, str], ...] | str) -> str:
     if isinstance(line, str):
         return line.strip()
     if not line:
         return ""
     return "\x1f".join(f"{tok_type}:{tok_str}" for tok_type, tok_str in line)
+
+
+def _line_lhs(line: tuple[tuple[int, str], ...] | str) -> str:
+    if isinstance(line, str) or len(line) < 2:
+        return ""
+    t0, s0 = line[0]
+    if t0 != tokenize.NAME or keyword.iskeyword(s0):
+        return ""
+    if line[1][0] == tokenize.OP and line[1][1] in _ASSIGN_OPS:
+        return s0
+    if (
+        len(line) >= 4
+        and line[1] == (tokenize.OP, ".")
+        and line[2][0] == tokenize.NAME
+        and line[3][0] == tokenize.OP
+        and line[3][1] in _ASSIGN_OPS
+    ):
+        return f"{s0}.{line[2][1]}"
+    return ""
+
+
+def _line_meta_entries(
+    lines: list[tuple[tuple[int, str], ...]] | list[str],
+    *,
+    hunks: list[list[int]] | None,
+    side: str,
+    whole_file_moved: bool,
+) -> list[dict[str, object]]:
+    sigs = [_token_signature(ln) for ln in lines]
+    n = len(sigs)
+    prev_sig = [""] * n
+    last = ""
+    for i in range(n):
+        prev_sig[i] = last
+        if sigs[i]:
+            last = sigs[i]
+    next_sig = [""] * n
+    nxt = ""
+    for i in range(n - 1, -1, -1):
+        next_sig[i] = nxt
+        if sigs[i]:
+            nxt = sigs[i]
+
+    moved_lines: set[int] = set()
+    if not whole_file_moved and hunks:
+        for b_start, b_count, h_start, h_count in hunks:
+            if side == "base" and b_count > 0:
+                moved_lines.update(range(b_start, b_start + b_count))
+            elif side == "head" and h_count > 0:
+                moved_lines.update(range(h_start, h_start + h_count))
+
+    entries: list[dict[str, object]] = []
+    for idx, ln in enumerate(lines):
+        sig = sigs[idx]
+        if not sig:
+            entries.append({})
+            continue
+        if isinstance(ln, str):
+            names: list[str] = []
+            lits: list[str] = []
+            lhs = ""
+        else:
+            lhs = _line_lhs(ln)
+            names = sorted({
+                s for t, s in ln
+                if t == tokenize.NAME and not keyword.iskeyword(s) and s not in _BUILTIN_NAMES
+            })
+            lits = sorted({
+                s for t, s in ln
+                if t in (tokenize.STRING, tokenize.NUMBER) and s not in _TRIVIAL_LITS
+            })
+        entries.append({
+            "sig": sig,
+            "prev": prev_sig[idx],
+            "next": next_sig[idx],
+            "lhs": lhs,
+            "names": names,
+            "lits": lits,
+            "moved": whole_file_moved or ((idx + 1) in moved_lines),
+        })
+    return entries
 
 
 def _diff_hunks_from_lines(
@@ -387,26 +478,34 @@ def _build_diff_context(
     head_rev: str | None,
     changes: list[gitio.Change],
     renames: dict[str, str],
-) -> tuple[dict[str, list[list[int]]], dict[str, list[str]], dict[str, list[str]]]:
-    """Build per-file diff hunks and normalized line token signatures across all Python files in ``changes``."""
+) -> tuple[dict[str, list[list[int]]], dict[str, list[dict[str, object]]], dict[str, list[dict[str, object]]]]:
+    """Build per-file diff hunks and normalized line metadata across all Python files in ``changes``."""
     line_map: dict[str, list[list[int]]] = {}
-    base_sigs: dict[str, list[str]] = {}
-    head_sigs: dict[str, list[str]] = {}
+    base_sigs: dict[str, list[dict[str, object]]] = {}
+    head_sigs: dict[str, list[dict[str, object]]] = {}
     for c in changes:
         old_lines = None
         head_lines = None
+        hunks: list[list[int]] | None = None
         if c.status in ("M", "R", "D") and c.old and c.old.endswith((".py", ".pyi")):
             old_text = gitio.read_file(repo, base_sha, c.old)
             if old_text is not None:
                 old_lines = _normalized_code_lines(old_text)
-                base_sigs[renames.get(c.old, c.old)] = [_token_signature(ln) for ln in old_lines]
         if c.status in ("M", "R", "A") and c.new and c.new.endswith((".py", ".pyi")):
             new_text = gitio.read_file(repo, head_rev, c.new)
             if new_text is not None:
                 head_lines = _normalized_code_lines(new_text)
-                head_sigs[c.new] = [_token_signature(ln) for ln in head_lines]
         if c.status in ("M", "R") and c.new and old_lines is not None and head_lines is not None:
-            line_map[c.new] = _diff_hunks_from_lines(old_lines, head_lines)
+            hunks = _diff_hunks_from_lines(old_lines, head_lines)
+            line_map[c.new] = hunks
+        if old_lines is not None and c.old:
+            base_sigs[renames.get(c.old, c.old)] = _line_meta_entries(
+                old_lines, hunks=hunks, side="base", whole_file_moved=(c.status == "D")
+            )
+        if head_lines is not None and c.new:
+            head_sigs[c.new] = _line_meta_entries(
+                head_lines, hunks=hunks, side="head", whole_file_moved=(c.status == "A")
+            )
     return line_map, base_sigs, head_sigs
 
 
@@ -440,9 +539,9 @@ def _referenced_lines(ruff_raw: str, ty_raw: str, renames: dict[str, str] | None
 
 
 def _slice_line_tokens(
-    sigs: dict[str, list[str]], refs: dict[str, set[int]]
-) -> dict[str, dict[str, str]]:
-    out: dict[str, dict[str, str]] = {}
+    sigs: dict[str, list[dict[str, object]]], refs: dict[str, set[int]]
+) -> dict[str, dict[str, dict[str, object]]]:
+    out: dict[str, dict[str, dict[str, object]]] = {}
     for path, lines in refs.items():
         file_sigs = sigs.get(path)
         if not file_sigs:
@@ -580,7 +679,15 @@ def _collect_diff_reports(
     allow_cache: bool = True,
     full_ty_on_miss: bool = False,
 ) -> tuple[
-    str, str, str, str, dict[str, str], dict[str, list[list[int]]], dict[str, list[str]], dict[str, list[str]], str
+    str,
+    str,
+    str,
+    str,
+    dict[str, str],
+    dict[str, list[list[int]]],
+    dict[str, list[dict[str, object]]],
+    dict[str, list[dict[str, object]]],
+    str,
 ]:
     """Return ``(head_ruff, head_ty, base_ruff, base_ty, renames, line_map, base_sigs, head_sigs, note)``."""
     if base_sha == head_sha:
@@ -682,8 +789,8 @@ def _write_and_run_diff(
     base_ty: str,
     renames: dict[str, str],
     line_map: dict[str, list[list[int]]],
-    base_sigs: dict[str, list[str]] | None = None,
-    head_sigs: dict[str, list[str]] | None = None,
+    base_sigs: dict[str, list[dict[str, object]]] | None = None,
+    head_sigs: dict[str, list[dict[str, object]]] | None = None,
     base_ref: str,
     head_ref: str,
     note: str = "",

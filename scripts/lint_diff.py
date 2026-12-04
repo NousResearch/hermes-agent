@@ -25,6 +25,7 @@ import json
 import os
 import sys
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -64,7 +65,20 @@ def _load_rename_map(path: Path | None) -> dict[str, str]:
 
 Hunk = tuple[int, int, int, int]
 LineMap = dict[str, list[Hunk]]
-LineTokens = dict[str, dict[int, str]]
+
+
+@dataclass(frozen=True)
+class LineMeta:
+    sig: str
+    prev: str = ""
+    next: str = ""
+    lhs: str = ""
+    names: frozenset[str] = frozenset()
+    lits: frozenset[str] = frozenset()
+    moved: bool = False
+
+
+LineTokens = dict[str, dict[int, LineMeta]]
 
 
 def _load_line_map(path: Path | None) -> LineMap | None:
@@ -89,6 +103,27 @@ def _load_line_map(path: Path | None) -> LineMap | None:
     return out
 
 
+def _parse_line_meta(raw: object) -> LineMeta | None:
+    if isinstance(raw, str):
+        return LineMeta(sig=raw) if raw else None
+    if not isinstance(raw, dict):
+        return None
+    sig = raw.get("sig")
+    if not isinstance(sig, str) or not sig:
+        return None
+    names_raw = raw.get("names")
+    lits_raw = raw.get("lits")
+    return LineMeta(
+        sig=sig,
+        prev=str(raw.get("prev") or ""),
+        next=str(raw.get("next") or ""),
+        lhs=str(raw.get("lhs") or ""),
+        names=frozenset(str(x) for x in names_raw) if isinstance(names_raw, list) else frozenset(),
+        lits=frozenset(str(x) for x in lits_raw) if isinstance(lits_raw, list) else frozenset(),
+        moved=bool(raw.get("moved")),
+    )
+
+
 def _parse_token_table(raw: object) -> LineTokens:
     if not isinstance(raw, dict):
         return {}
@@ -96,16 +131,17 @@ def _parse_token_table(raw: object) -> LineTokens:
     for raw_path, raw_lines in raw.items():
         if not isinstance(raw_path, str) or not isinstance(raw_lines, dict):
             continue
-        parsed: dict[int, str] = {}
-        for k, sig in raw_lines.items():
-            if not isinstance(sig, str) or not sig:
+        parsed: dict[int, LineMeta] = {}
+        for k, meta_raw in raw_lines.items():
+            meta = _parse_line_meta(meta_raw)
+            if meta is None:
                 continue
             try:
                 lineno = int(k)
             except (TypeError, ValueError):
                 continue
             if lineno > 0:
-                parsed[lineno] = sig
+                parsed[lineno] = meta
         if parsed:
             out[raw_path.replace("\\", "/")] = parsed
     return out
@@ -228,44 +264,120 @@ def _group_sort_key(k: tuple) -> tuple:
     return k
 
 
+def _meta_of(d: dict, tokens: LineTokens | None) -> LineMeta | None:
+    if not tokens:
+        return None
+    return tokens.get(d["path"], {}).get(int(d.get("line") or 0))
+
+
+def _statement_affinity(bm: LineMeta, hm: LineMeta) -> int:
+    """Score (>0) if two hunk-local diagnostics belong to the same edited/split statement, else 0."""
+    if bm.sig == hm.sig:
+        return 10_000
+    if bm.lhs and hm.lhs and bm.lhs != hm.lhs:
+        return 0
+    if bm.names and hm.names:
+        return len(bm.names & hm.names)
+    if bm.lits and hm.lits:
+        return len(bm.lits & hm.lits)
+    return 0
+
+
+def _match_hunk_group(
+    b_list: list[dict],
+    h_list: list[dict],
+    base_tokens: LineTokens | None,
+    head_tokens: LineTokens | None,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Pair diagnostics inside one modified hunk by statement identity when line metadata is present."""
+    if not base_tokens or not head_tokens:
+        overlap = min(len(b_list), len(h_list))
+        return h_list[overlap:], b_list[overlap:], h_list[:overlap]
+
+    b_metas = [_meta_of(d, base_tokens) for d in b_list]
+    h_metas = [_meta_of(d, head_tokens) for d in h_list]
+    candidates: list[tuple[int, int, int]] = []
+    for bi, bm in enumerate(b_metas):
+        for hi, hm in enumerate(h_metas):
+            if bm is None or hm is None:
+                score = 1
+            else:
+                score = _statement_affinity(bm, hm)
+            if score > 0:
+                candidates.append((-score, bi, hi))
+    candidates.sort()
+
+    used_b: set[int] = set()
+    used_h: set[int] = set()
+    matched_h: list[dict] = []
+    for _, bi, hi in candidates:
+        if bi in used_b or hi in used_h:
+            continue
+        used_b.add(bi)
+        used_h.add(hi)
+        matched_h.append(h_list[hi])
+
+    rem_new = [h for i, h in enumerate(h_list) if i not in used_h]
+    rem_fixed = [b for i, b in enumerate(b_list) if i not in used_b]
+    return rem_new, rem_fixed, matched_h
+
+
+def _context_score(bm: LineMeta, hm: LineMeta) -> int:
+    """Require surrounding code-line continuity (prev or next) to prove code actually moved."""
+    prev_ok = bool(bm.prev and bm.prev == hm.prev)
+    next_ok = bool(bm.next and bm.next == hm.next)
+    return int(prev_ok) + int(next_ok)
+
+
 def _pair_moved(
     new: list[dict],
     fixed: list[dict],
     base_tokens: LineTokens | None,
     head_tokens: LineTokens | None,
 ) -> tuple[list[dict], list[dict], list[dict]]:
-    """Pair leftover new/fixed diagnostics across diffed files sharing (rule, message, line tokens)."""
+    """Pair leftover new/fixed moved lines across diffed files sharing (rule, message, line + neighbor context)."""
     if not new or not fixed or not base_tokens or not head_tokens:
         return new, fixed, []
 
-    fixed_groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+    fixed_groups: dict[tuple[str, str, str], list[tuple[dict, LineMeta]]] = defaultdict(list)
     rem_fixed: list[dict] = []
     for d in sorted(fixed, key=_sort_key):
-        sig = base_tokens.get(d["path"], {}).get(int(d.get("line") or 0), "")
-        if sig:
-            fixed_groups[(d["rule"], d["message"], sig)].append(d)
+        meta = _meta_of(d, base_tokens)
+        if meta is not None and meta.moved and meta.sig:
+            fixed_groups[(d["rule"], d["message"], meta.sig)].append((d, meta))
         else:
             rem_fixed.append(d)
 
-    new_groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
+    new_groups: dict[tuple[str, str, str], list[tuple[dict, LineMeta]]] = defaultdict(list)
     rem_new: list[dict] = []
     for d in sorted(new, key=_sort_key):
-        sig = head_tokens.get(d["path"], {}).get(int(d.get("line") or 0), "")
-        if sig:
-            new_groups[(d["rule"], d["message"], sig)].append(d)
+        meta = _meta_of(d, head_tokens)
+        if meta is not None and meta.moved and meta.sig:
+            new_groups[(d["rule"], d["message"], meta.sig)].append((d, meta))
         else:
             rem_new.append(d)
 
     moved: list[dict] = []
     for k in sorted(set(fixed_groups) | set(new_groups)):
-        f_list = fixed_groups.get(k, [])
-        n_list = new_groups.get(k, [])
-        overlap = min(len(f_list), len(n_list))
-        moved.extend(n_list[:overlap])
-        if len(n_list) > overlap:
-            rem_new.extend(n_list[overlap:])
-        if len(f_list) > overlap:
-            rem_fixed.extend(f_list[overlap:])
+        f_items = fixed_groups.get(k, [])
+        n_items = new_groups.get(k, [])
+        pairs = [
+            (-score, fi, ni)
+            for fi, (_, bm) in enumerate(f_items)
+            for ni, (_, hm) in enumerate(n_items)
+            if (score := _context_score(bm, hm)) > 0
+        ]
+        pairs.sort()
+        used_f: set[int] = set()
+        used_n: set[int] = set()
+        for _, fi, ni in pairs:
+            if fi in used_f or ni in used_n:
+                continue
+            used_f.add(fi)
+            used_n.add(ni)
+            moved.append(n_items[ni][0])
+        rem_new.extend(d for i, (d, _) in enumerate(n_items) if i not in used_n)
+        rem_fixed.extend(d for i, (d, _) in enumerate(f_items) if i not in used_f)
     return sorted(rem_new, key=_sort_key), sorted(rem_fixed, key=_sort_key), moved
 
 
@@ -309,12 +421,19 @@ def _diff(
     for k in sorted(set(base_groups) | set(head_groups), key=_group_sort_key):
         b_list = base_groups.get(k, [])
         h_list = head_groups.get(k, [])
-        overlap = min(len(b_list), len(h_list))
-        unchanged.extend(h_list[:overlap])
-        if len(h_list) > overlap:
-            new.extend(h_list[overlap:])
-        if len(b_list) > overlap:
-            fixed.extend(b_list[overlap:])
+        is_hunk = len(k) == 4 and isinstance(k[1], tuple)
+        if is_hunk and b_list and h_list:
+            g_new, g_fixed, g_same = _match_hunk_group(b_list, h_list, base_tokens, head_tokens)
+            unchanged.extend(g_same)
+            new.extend(g_new)
+            fixed.extend(g_fixed)
+        else:
+            overlap = min(len(b_list), len(h_list))
+            unchanged.extend(h_list[:overlap])
+            if len(h_list) > overlap:
+                new.extend(h_list[overlap:])
+            if len(b_list) > overlap:
+                fixed.extend(b_list[overlap:])
 
     new, fixed, moved = _pair_moved(new, fixed, base_tokens, head_tokens)
     unchanged.extend(moved)

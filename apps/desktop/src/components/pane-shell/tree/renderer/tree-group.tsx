@@ -23,6 +23,7 @@ import {
 } from 'react'
 
 import { ShellMenuItems } from '@/app/context-menu/shell-menu-items'
+import { $widthClass } from '@/app/redesign/breakpoints'
 import { PORTAL_CHAT_BAR_HEIGHT, TITLEBAR_DRAG_HANDLE_WIDTH } from '@/app/shell/titlebar'
 import { ActionsContextMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Codicon } from '@/components/ui/codicon'
@@ -340,6 +341,9 @@ interface CompactZoneTabsProps extends Pick<CompactTabPickerProps, 'activeId' | 
 /** A narrow touch zone's tab row: the picker in place of the scrolling strip.
  *  Picking a tab is a strip tap, so a minimized zone restores first. */
 function CompactZoneTabs({ activeId, belowControls, closeable, newTab, node, portal, tabActions, tabs }: CompactZoneTabsProps) {
+  // Portal keeps this picker through medium (narrow until wide); only compact takes the concise count.
+  const concise = useStore($widthClass) === 'compact' && portal
+
   return (
     <div
       className={cn('flex min-w-0 flex-1', belowControls && 'absolute inset-x-0 bottom-0')}
@@ -359,7 +363,7 @@ function CompactZoneTabs({ activeId, belowControls, closeable, newTab, node, por
 
           activateTreePane(node.id, paneId)
         }}
-        portal={portal}
+        portal={concise}
         tabActions={tabActions}
         tabs={tabs}
       />

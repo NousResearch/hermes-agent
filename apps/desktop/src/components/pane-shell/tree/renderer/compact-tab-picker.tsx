@@ -21,7 +21,7 @@ interface CompactTabPickerProps {
   onSelect: (id: string) => void
   onClose?: () => void
   newTab: { label: string; onSelect: () => void } | null
-  /** Portal uses a concise numeric badge when multiple tabs are open and hides the redundant "1 tab" count. */
+  /** Portal at compact width: a concise numeric badge when multiple tabs are open, and no redundant "1 tab" count. */
   portal?: boolean
   /** A tab's own menu (the strip's right-click one), resolved per row when
    *  the picker opens; undefined = that tab has none. */

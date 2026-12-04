@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from hermes_cli import _subprocess_compat, dashboard_procs, main_dashboard
+from hermes_cli import _subprocess_compat, dashboard_procs, gateway_migrate_backends_windows, main_dashboard
 
 
 def _argv(port: int) -> list[str]:
@@ -24,9 +24,11 @@ def _fake_kill(pids, killed, failed):
     killed.extend(pids)
 
 
-def _stop(argvs: dict[int, list[str] | None], *, restart_managed: bool = True, environ: dict | None = None):
+def _stop(argvs: dict[int, list[str] | None], *, restart_managed: bool = True, environ: dict | None = None,
+          parents: dict[int, int] | None = None):
     """Run the stop path over *argvs* (PID -> argv read from the process, None when unreadable). With
-    *environ* (every process's exec-time environment) each home is resolved for real instead of unknown."""
+    *environ* (every process's exec-time environment) each home is resolved for real instead of unknown.
+    *parents* maps a PID to its parent PID (none by default)."""
     homes = (patch.object(dashboard_procs, "_pid_environ", return_value=environ) if environ is not None
              else patch.object(dashboard_procs, "_hermes_home_for_pid", return_value=None))
     with patch.object(main_dashboard, "_restart_managed_dashboard_service", return_value=False), \
@@ -35,6 +37,7 @@ def _stop(argvs: dict[int, list[str] | None], *, restart_managed: bool = True, e
          patch.object(dashboard_procs, "_kill_pids_windows", side_effect=_fake_kill), \
          patch.object(dashboard_procs, "_windows_cmdline_for_pid", side_effect=lambda pid: argvs[pid]), \
          homes, \
+         patch.object(gateway_migrate_backends_windows, "_ppid", side_effect=(parents or {}).get), \
          patch.object(main_dashboard, "_respawn_dashboard_processes", return_value=[]) as respawn:
         result = dashboard_procs._kill_stale_dashboard_processes(restart_managed=restart_managed)
     return result, respawn, find
@@ -140,3 +143,11 @@ class TestWindowsRelaunchReview:
         respawn.assert_called_once_with([own])
         assert result["unrecovered"] == [1001 if work_first else 1002]
 
+    def test_the_hermes_exe_launcher_and_its_child_are_one_backend(self):
+        """A hand-started ``hermes dashboard`` is the ``hermes.exe`` launcher plus its Python child with the
+        same hermes argv. Only the child is stopped and relaunched; the pair is never reported as one
+        backend brought back and one left down."""
+        launcher, child = [r"C:\h\bin\hermes.exe", *_argv(9230)[3:]], _argv(9230)
+        result, respawn, _ = _stop({1001: launcher, 1002: child}, parents={1002: 1001})
+        respawn.assert_called_once_with([child])
+        assert result["killed"] == [1002] and result["unrecovered"] == []

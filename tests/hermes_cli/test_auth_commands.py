@@ -1393,6 +1393,14 @@ def test_auth_add_qwen_oauth_redirects_to_subscription(tmp_path, monkeypatch, ca
         "hermes_cli.auth.resolve_qwen_subscription_runtime_credentials",
         lambda *a, **k: dict(creds),
     )
+    # The add path mints an independent account via a fresh device flow (never reuses the
+    # singleton); stub the flow so the redirect test stays offline.
+    monkeypatch.setattr(
+        "hermes_cli.auth_qwen_subscription._qwen_subscription_device_code_login",
+        lambda **k: {"api_key": "cli-at", "refresh_token": "cli-rt",
+                     "base_url": "https://api.qwen.ai/compatible-mode/v1",
+                     "expires_at_ms": 1795983055448, "source": "device_code"},
+    )
     monkeypatch.setattr(
         "hermes_cli.auth_qwen_subscription._mark_qwen_subscription_active",
         lambda *a, **k: None,
@@ -1422,9 +1430,9 @@ def test_auth_add_qwen_oauth_redirects_to_subscription(tmp_path, monkeypatch, ca
     assert seeded["auth_type"] == "oauth"
     assert "access_token" not in seeded
     assert seeded.get("secret_fingerprint")
-    # The added row follows the established manual-source precedent (qwen-oauth's
-    # manual:qwen_cli): a self-contained manual entry carrying the token snapshot.
-    added = by_source["manual:qwen-cli-subscription"]
+    # The added row is an independent manual:device_code account (the fresh device flow),
+    # self-contained and carrying the token snapshot beside the borrowed singleton seed.
+    added = by_source["manual:device_code"]
     assert added["base_url"] == "https://api.qwen.ai/compatible-mode/v1"
     assert "access_token" in added  # manual row carries the token field (value secret-redacted)
 

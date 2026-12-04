@@ -272,17 +272,18 @@ def _qwen_oauth_login(args) -> dict:
 
 
 def _qwen_subscription_login(args) -> dict:
-    """Reuse the Qwen CLI subscription login; when none exists, run Hermes' own device flow."""
+    """Register an independent Qwen Plus account via a fresh device flow (Codex/xAI parity).
+
+    ``hermes auth add qwen-subscription`` always mints a NEW account as a ``manual:*`` pool entry:
+    it never reuses or overwrites the shared Qwen CLI singleton, so adding a second account keeps
+    the first. The plain ``hermes model`` login (``_login_qwen_subscription``) still offers reuse.
+    """
     from hermes_cli.auth_qwen_subscription import (
-        NO_LOGIN_CODES, _mark_qwen_subscription_active, _qwen_subscription_device_code_login)
-    try:
-        creds = auth_mod.resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=False)
-    except auth_mod.AuthError as exc:
-        if exc.code not in NO_LOGIN_CODES:
-            raise
-        creds = _qwen_subscription_device_code_login(
-            timeout_seconds=float(getattr(args, "timeout", None) or 30.0),
-            open_browser=not getattr(args, "no_browser", False))
+        _mark_qwen_subscription_active, _qwen_subscription_device_code_login)
+    creds = _qwen_subscription_device_code_login(
+        timeout_seconds=float(getattr(args, "timeout", None) or 30.0),
+        open_browser=not getattr(args, "no_browser", False),
+        write_shared_file=False)
     _mark_qwen_subscription_active(creds)
     return creds
 
@@ -354,6 +355,7 @@ _OAUTH_ADD_SPECS: dict[str, _OAuthAddSpec] = {
         token=lambda creds: creds["api_key"],
         source=lambda creds: f"{SOURCE_MANUAL}:{creds.get('source', 'qwen-cli-subscription')}",
         fields=lambda creds, provider: {
+            "refresh_token": creds.get("refresh_token"),
             "base_url": creds.get("base_url"), "expires_at_ms": creds.get("expires_at_ms")}),
     "minimax-oauth": _OAuthAddSpec(
         login=lambda args: auth_mod._minimax_oauth_login(

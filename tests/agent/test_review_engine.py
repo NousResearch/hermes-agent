@@ -452,5 +452,13 @@ def test_format_dispatch_note_sync_surfaces_error_and_bare_dict():
     )
     assert "boom" in failed
 
+    partial = format_dispatch_note(
+        {"status": "completed", "results": [{"task_index": 0, "status": "timeout", "summary": "## Half a review",
+                                             "error": "no activity for 300s; it was stopped."}]},
+        "",
+    )
+    assert "## Half a review" in partial and "no activity for 300s" in partial
+    assert "Review completed" not in partial
+
     bare = format_dispatch_note({"status": "completed", "summary": "## Solo\n\nok", "results": None}, "")
     assert "## Solo\n\nok" in bare

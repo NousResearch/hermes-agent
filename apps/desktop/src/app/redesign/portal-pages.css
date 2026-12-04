@@ -401,10 +401,15 @@
   font-size: var(--portal-type-micro-size);
 }
 
-/* 16px leading glyphs at .4 (856:2764). */
+/* 16px leading glyphs use explicit tertiary ink instead of stacking opacity on secondary text. */
 :where(:root[data-shell='portal']) .page-sidebar-glyph {
   flex-shrink: 0;
-  opacity: 0.4;
+  color: var(--portal-text-tertiary);
+  opacity: 1;
+}
+
+:where(:root[data-shell='portal']) .page-sidebar-row:is(:hover, [aria-current]) .page-sidebar-glyph {
+  color: var(--ui-text-primary);
 }
 
 :where(:root[data-shell='portal']) .page-sidebar-search {
@@ -514,7 +519,8 @@
 }
 
 :root[data-shell='portal'] [data-page-surface] [data-tour='overlay-nav'] button[data-tour^='nav-'] > svg {
-  opacity: 0.5;
+  color: var(--portal-text-tertiary);
+  opacity: 1;
 }
 
 :root[data-shell='portal'] [data-page-surface] [data-tour='overlay-nav'] button[data-tour^='nav-']:not([data-tour='nav-agent-settings']):hover {
@@ -534,6 +540,7 @@
 }
 
 :root[data-shell='portal'] [data-page-surface] [data-tour='overlay-nav'] [aria-current='page'] > svg {
+  color: var(--ui-text-primary);
   opacity: 1;
 }
 
@@ -543,14 +550,14 @@
   display: none;
 }
 
-/* Top-level destinations read at full ink with icons at .4 (856:3186); nested sub-pages stay quieter. */
+/* Top-level destinations read at full ink with explicit tertiary icons (no stacked opacity). */
 :root[data-shell='portal'] [data-page-surface] [data-tour='overlay-nav'] > .relative > button[data-tour^='nav-'] {
   color: var(--ui-text-primary);
 }
 
 :root[data-shell='portal'] [data-page-surface] [data-tour='overlay-nav'] > .relative > button[data-tour^='nav-'] > svg {
-  color: currentColor;
-  opacity: 0.4;
+  color: var(--portal-text-tertiary);
+  opacity: 1;
 }
 
 :root[data-shell='portal']
@@ -559,6 +566,7 @@
   > .relative
   > button[data-tour^='nav-'][aria-current='page']
   > svg {
+  color: var(--ui-text-primary);
   opacity: 1;
 }
 

@@ -209,7 +209,7 @@ const AgentMessageNote: FC<{ text: string }> = ({ text }) => {
   // message, so the exchange still reads in order.
   return (
     <div
-      className="flex max-w-[min(86%,44rem)] flex-col gap-0.5 self-center px-2 py-0.5 text-[0.6875rem] leading-5 text-muted-foreground/60"
+      className="flex max-w-[min(86%,44rem)] flex-col gap-0.5 self-center px-2 py-0.5 text-[0.6875rem] leading-5 text-(--ui-text-tertiary)"
       data-slot="aui_agent-message-note"
     >
       <span className="flex items-center justify-center gap-1.5">
@@ -224,10 +224,10 @@ const AgentMessageNote: FC<{ text: string }> = ({ text }) => {
       </span>
       {body && (
         <details className="self-center">
-          <summary className="cursor-pointer select-none text-center text-muted-foreground/45 hover:text-muted-foreground/70">
+          <summary className="cursor-pointer select-none text-center text-(--ui-text-tertiary) hover:text-(--ui-text-primary)">
             show message
           </summary>
-          <div className="mt-1 max-w-[36rem] rounded-lg border border-(--ui-stroke-tertiary) px-3 py-2 text-left text-[0.75rem] leading-5 text-foreground/85">
+          <div className="mt-1 max-w-[36rem] rounded-lg border border-(--ui-stroke-tertiary) px-3 py-2 text-left text-[0.75rem] leading-5 text-(--ui-text-primary)">
             <UserMessageText text={body} />
           </div>
         </details>
@@ -717,16 +717,16 @@ export const UserMessage: FC<{
             >
               <span aria-hidden className="checkpoint-icon size-1.5 rounded-full border border-current" />
               <BranchPickerPrimitive.Previous
-                className="checkpoint-restore-text rounded-sm bg-transparent px-1 opacity-65 hover:opacity-100 disabled:hidden disabled:cursor-default"
+                className="checkpoint-restore-text rounded-sm bg-transparent px-1 text-(--ui-text-tertiary) hover:text-(--ui-text-primary) disabled:hidden disabled:cursor-default"
                 title={copy.restorePrevious}
               >
                 {copy.restoreCheckpoint}
               </BranchPickerPrimitive.Previous>
-              <span className="checkpoint-divider opacity-55">
+              <span className="checkpoint-divider text-(--ui-text-quaternary)">
                 <BranchPickerPrimitive.Number />/<BranchPickerPrimitive.Count />
               </span>
               <BranchPickerPrimitive.Next
-                className="checkpoint-restore-text rounded-sm bg-transparent px-1 opacity-65 hover:opacity-100 disabled:hidden disabled:cursor-default"
+                className="checkpoint-restore-text rounded-sm bg-transparent px-1 text-(--ui-text-tertiary) hover:text-(--ui-text-primary) disabled:hidden disabled:cursor-default"
                 title={copy.restoreNext}
               >
                 {copy.goForward}

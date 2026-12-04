@@ -1120,8 +1120,13 @@
   background-color: var(--portal-surface-control);
 }
 
-:root[data-shell='portal'] .conn-cta-btn.is-manage:hover {
+:root[data-shell='portal']:not(.dark) .conn-cta-btn.is-manage:hover {
   background-color: var(--portal-surface-control-hover);
+}
+
+:root[data-shell='portal'].dark .conn-cta-btn.is-manage:hover,
+:root[data-shell='portal'].dark :is(button, a)[data-size][data-variant][data-variant='secondary'].conn-cta-btn.is-manage:hover {
+  background-color: color-mix(in srgb, var(--portal-raw-pure-white) 16%, transparent);
 }
 :root[data-shell='portal'] .conn-cta-btn:disabled {
   cursor: default;

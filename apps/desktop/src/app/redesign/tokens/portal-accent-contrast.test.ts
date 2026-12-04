@@ -54,7 +54,9 @@ function readPrimitives() {
 
   const set = (block: string) => ({
     fill: named(block, '--portal-raw-accent'),
+    fillDark: named(block, '--portal-raw-accent-dark'),
     on: named(block, '--portal-raw-accent-on'),
+    onDark: named(block, '--portal-raw-accent-on-dark'),
     inkLight: named(block, '--portal-raw-accent-ink-light'),
     inkDark: named(block, '--portal-raw-accent-ink-dark')
   })
@@ -126,12 +128,15 @@ const lightPanels: Rgb[] = [rgb(light.background), rgb(light.card), rgb('#ededed
 
 describe.each(PORTAL_ACCENTS)('the %s accent', accent => {
   const fill = rgb(accents[accent].fill)
+  const fillDark = rgb(accents[accent].fillDark)
   const on = rgb(accents[accent].on)
+  const onDark = rgb(accents[accent].onDark)
   const inkLight = rgb(accents[accent].inkLight)
   const inkDark = rgb(accents[accent].inkDark)
 
-  it('keeps the on-brand ink readable on its fill', () => {
+  it('keeps the on-brand ink readable on its light and dark fills', () => {
     expect(contrast(on, fill)).toBeGreaterThanOrEqual(AA)
+    expect(contrast(onDark, fillDark)).toBeGreaterThanOrEqual(AA)
   })
 
   it('in light: the brand ink, and the text on a brand selection, read on every panel', () => {
@@ -148,13 +153,14 @@ describe.each(PORTAL_ACCENTS)('the %s accent', accent => {
     }
   })
 
-  it('in dark: the brand ink, and the text on a brand selection, read on every panel', () => {
+  it('in dark: the brand fill clears 3:1 non-text, and brand ink + text on selection clear AA on every panel', () => {
     const ink = rgb(dark.foreground)
-    const secondary = (panel: Rgb) => mix(ink, panel, 0.7)
+    const secondary = (panel: Rgb) => mix(ink, panel, 0.72)
 
     for (const panel of darkPanels) {
-      const selected = mix(fill, panel, 0.25)
+      const selected = mix(fillDark, panel, 0.25)
 
+      expect(contrast(fillDark, panel)).toBeGreaterThanOrEqual(3.0)
       expect(contrast(inkDark, panel)).toBeGreaterThanOrEqual(AA)
       expect(contrast(inkDark, selected)).toBeGreaterThanOrEqual(AA)
       expect(contrast(ink, selected)).toBeGreaterThanOrEqual(AA)

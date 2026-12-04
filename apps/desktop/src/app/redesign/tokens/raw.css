@@ -2,38 +2,50 @@
    colour anywhere else). Theme-independent; the roles in color.css choose among them. An ink step is the
    skin's foreground (--ui-base) at an alpha, so it is right in both modes and every skin. */
 :root[data-shell='portal'] {
-  /* Figma primary/blue: fills of primary actions, toggles, checked states, the active tab underline. */
+  /* Figma primary/blue: light brand fill and dark surface tint. */
   --portal-raw-blue: #0000f2;
-  /* The blue lightened to AA for thin marks (rings, links, counts) on navy. */
-  --portal-raw-blue-ink-dark: #8585ff;
+  /* Dark-adapted cobalt fill: preserves the blue identity while clearing WCAG 1.4.11 (>= 3:1) on
+     dark stage/cards and WCAG AA (>= 4.5:1) with white on-brand text at rest and hover. */
+  --portal-raw-blue-dark: #415fed;
+  /* The blue lightened to AA + APCA Lc 60+ for thin marks (rings, links, counts) on dark. */
+  --portal-raw-blue-ink-dark: #9cb5ff;
   /* "Make it yours" (Onboarding 18695:18059): the seven other colours the brand gesture can wear, in
-     the swatches' order. Each is a fill, the ink on it, the brand ink on light and the brand ink on
-     navy. Deep fills (violet, pink, red, orange) take white ink and are their own light ink; bright
-     ones (yellow, green, cyan: Figma's secondary colours as drawn) take the navy ink and a darkened
-     light ink. Every set keeps the blue's contrast duties: 4.5:1 for the on-brand ink, the brand ink
-     on every light and dark panel, and the text on a brand selection (portal-accent-contrast.test.ts). */
+     the swatches' order. Each supplies a light fill, a dark-adapted fill (>= 3:1 non-text on dark
+     cards, >= 4.5:1 on-brand text), the ink on it, and the brand inks on light and on dark. Every
+     set keeps the blue's contrast duties (portal-accent-contrast.test.ts). */
   --portal-raw-violet: #6d28d9;
-  --portal-raw-violet-ink-dark: #b79cff;
+  --portal-raw-violet-dark: #764ff0;
+  --portal-raw-violet-ink-dark: #c0a8ff;
   --portal-raw-pink: #b0124f;
-  --portal-raw-pink-ink-dark: #ff80b0;
+  --portal-raw-pink-dark: #cb2c63;
+  --portal-raw-pink-ink-dark: #ff94b8;
   --portal-raw-red: #c40d0d;
+  --portal-raw-red-dark: #c9322b;
   --portal-raw-red-ink-light: #b00c0c;
-  --portal-raw-red-ink-dark: #ff8080;
+  --portal-raw-red-ink-dark: #ff9b93;
   --portal-raw-orange-deep: #a33f00;
-  --portal-raw-orange-ink-dark: #ff9a52;
+  --portal-raw-orange-dark: #b84e10;
+  --portal-raw-orange-ink-dark: #ffa366;
   --portal-raw-yellow: #f2f200;
+  --portal-raw-yellow-dark: #e5c100;
   --portal-raw-yellow-ink-light: #666000;
+  --portal-raw-yellow-ink-dark: #f4d03f;
   --portal-raw-orb-yellow-light: #9e7400;
   --portal-raw-green-deep: #086b36;
-  --portal-raw-green-ink-dark: #3fd68a;
+  --portal-raw-green-dark: #18b86a;
+  --portal-raw-green-ink-dark: #52dba0;
   --portal-raw-cyan: #00f2f2;
+  --portal-raw-cyan-dark: #18c4d4;
   --portal-raw-cyan-ink-light: #00696b;
+  --portal-raw-cyan-ink-dark: #67d5e8;
   /* The ink on a bright fill: the dark canvas navy (--portal-raw-navy-channels). */
   --portal-raw-navy: #0b0b24;
   /* The accent the brand gesture wears: the blue, or the person's pick (data-portal-accent, below). The
      navy family (veils, panels, the composer card) stays on the blue whatever the accent. */
   --portal-raw-accent: var(--portal-raw-blue);
+  --portal-raw-accent-dark: var(--portal-raw-blue-dark);
   --portal-raw-accent-on: var(--portal-raw-white);
+  --portal-raw-accent-on-dark: var(--portal-raw-pure-white);
   --portal-raw-accent-ink-light: var(--portal-raw-blue);
   --portal-raw-accent-ink-dark: var(--portal-raw-blue-ink-dark);
   /* Figma primary/white: ink on the brand fill. */
@@ -41,8 +53,8 @@
   --portal-raw-pure-white: #fff;
   --portal-raw-black: #000;
   /* The floating fill (menus, popovers, dialogs, drawers, toasts): solid in both modes, never
-     see-through (LB-08; Figma 878:6044 #0D0D1E on dark, white on light). */
-  --portal-raw-elevated-dark: #0d0d1e;
+     see-through, monotonically elevated above dark stage and cards (#1e1f36 on dark, #ffffff on light). */
+  --portal-raw-elevated-dark: #1e1f36;
   --portal-raw-elevated-light: #ffffff;
   /* Figma secondary/green (live dots and gradients); at .6 it is the connected / online ink on dark
      (1089:8305). */
@@ -107,13 +119,13 @@
   --portal-raw-ink-28: color-mix(in srgb, var(--ui-base) 28%, transparent);
   --portal-raw-ink-40: color-mix(in srgb, var(--ui-base) 40%, transparent);
   --portal-raw-ink-60: color-mix(in srgb, var(--ui-base) 60%, transparent);
-  /* Brand tints, in the accent: row selection 8, info banner 10, light brand selection 12, dark brand
-     selection 25, info banner stroke 60. */
-  --portal-raw-brand-8: color-mix(in srgb, var(--portal-raw-accent) 8%, transparent);
-  --portal-raw-brand-10: color-mix(in srgb, var(--portal-raw-accent) 10%, transparent);
-  --portal-raw-brand-12: color-mix(in srgb, var(--portal-raw-accent) 12%, transparent);
-  --portal-raw-brand-25: color-mix(in srgb, var(--portal-raw-accent) 25%, transparent);
-  --portal-raw-brand-60: color-mix(in srgb, var(--portal-raw-accent) 60%, transparent);
+  /* Brand tints, in the active mode's accent: row selection 8, info banner 10, light brand selection
+     12, dark brand selection 25, info banner stroke 60. */
+  --portal-raw-brand-8: color-mix(in srgb, var(--portal-surface-brand) 8%, transparent);
+  --portal-raw-brand-10: color-mix(in srgb, var(--portal-surface-brand) 10%, transparent);
+  --portal-raw-brand-12: color-mix(in srgb, var(--portal-surface-brand) 12%, transparent);
+  --portal-raw-brand-25: color-mix(in srgb, var(--portal-surface-brand) 25%, transparent);
+  --portal-raw-brand-60: color-mix(in srgb, var(--portal-surface-brand) 60%, transparent);
   /* Danger tints (1038:7836): the tint 8, its hover and pressed steps 14 and 20, the stroke 50. */
   --portal-raw-danger-8: color-mix(in srgb, var(--portal-raw-danger) 8%, transparent);
   --portal-raw-danger-14: color-mix(in srgb, var(--portal-raw-danger) 14%, transparent);
@@ -121,53 +133,67 @@
   --portal-raw-danger-50: color-mix(in srgb, var(--portal-raw-danger) 50%, transparent);
 }
 
-/* The accent picked in "Make it yours" (store/portal-accent.ts). Blue sets no attribute. A block names
-   all four: fill, the ink on it, and the brand ink on light and on dark. */
+/* The accent picked in "Make it yours" (store/portal-accent.ts). Blue sets no attribute. Each block
+   names light + dark fills, the ink on each, and the brand ink on light and on dark. */
 :root[data-shell='portal'][data-portal-accent='violet'] {
   --portal-raw-accent: var(--portal-raw-violet);
+  --portal-raw-accent-dark: var(--portal-raw-violet-dark);
   --portal-raw-accent-on: var(--portal-raw-white);
+  --portal-raw-accent-on-dark: var(--portal-raw-pure-white);
   --portal-raw-accent-ink-light: var(--portal-raw-violet);
   --portal-raw-accent-ink-dark: var(--portal-raw-violet-ink-dark);
 }
 
 :root[data-shell='portal'][data-portal-accent='pink'] {
   --portal-raw-accent: var(--portal-raw-pink);
+  --portal-raw-accent-dark: var(--portal-raw-pink-dark);
   --portal-raw-accent-on: var(--portal-raw-white);
+  --portal-raw-accent-on-dark: var(--portal-raw-pure-white);
   --portal-raw-accent-ink-light: var(--portal-raw-pink);
   --portal-raw-accent-ink-dark: var(--portal-raw-pink-ink-dark);
 }
 
 :root[data-shell='portal'][data-portal-accent='red'] {
   --portal-raw-accent: var(--portal-raw-red);
+  --portal-raw-accent-dark: var(--portal-raw-red-dark);
   --portal-raw-accent-on: var(--portal-raw-white);
+  --portal-raw-accent-on-dark: var(--portal-raw-pure-white);
   --portal-raw-accent-ink-light: var(--portal-raw-red-ink-light);
   --portal-raw-accent-ink-dark: var(--portal-raw-red-ink-dark);
 }
 
 :root[data-shell='portal'][data-portal-accent='orange'] {
   --portal-raw-accent: var(--portal-raw-orange-deep);
+  --portal-raw-accent-dark: var(--portal-raw-orange-dark);
   --portal-raw-accent-on: var(--portal-raw-white);
+  --portal-raw-accent-on-dark: var(--portal-raw-pure-white);
   --portal-raw-accent-ink-light: var(--portal-raw-orange-deep);
   --portal-raw-accent-ink-dark: var(--portal-raw-orange-ink-dark);
 }
 
 :root[data-shell='portal'][data-portal-accent='yellow'] {
   --portal-raw-accent: var(--portal-raw-yellow);
+  --portal-raw-accent-dark: var(--portal-raw-yellow-dark);
   --portal-raw-accent-on: var(--portal-raw-navy);
+  --portal-raw-accent-on-dark: var(--portal-raw-navy);
   --portal-raw-accent-ink-light: var(--portal-raw-yellow-ink-light);
-  --portal-raw-accent-ink-dark: var(--portal-raw-yellow);
+  --portal-raw-accent-ink-dark: var(--portal-raw-yellow-ink-dark);
 }
 
 :root[data-shell='portal'][data-portal-accent='green'] {
   --portal-raw-accent: var(--portal-raw-green);
+  --portal-raw-accent-dark: var(--portal-raw-green-dark);
   --portal-raw-accent-on: var(--portal-raw-navy);
+  --portal-raw-accent-on-dark: var(--portal-raw-navy);
   --portal-raw-accent-ink-light: var(--portal-raw-green-deep);
   --portal-raw-accent-ink-dark: var(--portal-raw-green-ink-dark);
 }
 
 :root[data-shell='portal'][data-portal-accent='cyan'] {
   --portal-raw-accent: var(--portal-raw-cyan);
+  --portal-raw-accent-dark: var(--portal-raw-cyan-dark);
   --portal-raw-accent-on: var(--portal-raw-navy);
+  --portal-raw-accent-on-dark: var(--portal-raw-navy);
   --portal-raw-accent-ink-light: var(--portal-raw-cyan-ink-light);
-  --portal-raw-accent-ink-dark: var(--portal-raw-cyan);
+  --portal-raw-accent-ink-dark: var(--portal-raw-cyan-ink-dark);
 }

@@ -43,14 +43,9 @@
   letter-spacing: var(--portal-tracking-display);
 }
 
-/* Keyed on the Button's own size and variant, as portal-controls.css is, not on its data-slot: a Button
-   wrapped in a Tip carries the tooltip trigger's slot instead. */
-:root[data-shell='portal']
-  :is([data-page-surface], [data-slot='dialog-content'])
-  :is(button, a)[data-size][data-variant='default'] {
-  background: var(--portal-surface-brand);
-  color: var(--portal-text-on-brand);
-}
+/* Primary default buttons are painted globally in portal-controls.css so buttons outside pages and
+   dialogs (thread confirm bars, composer pills, popovers) share the same brand fill and on-brand ink
+   at rest, hover, and active. */
 
 /* A split route tile (Routines, Agents, Settings beside chat) may be narrower than a full window:
    its own width folds the internal nav column, so the rail and its dropdown bar trade places at one

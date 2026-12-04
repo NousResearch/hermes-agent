@@ -2526,12 +2526,9 @@ body.guest-pointer-lock :is(webview, iframe) {
   margin-block: var(--turn-block-gap);
 }
 
-/* Thinking headers carry a faint resting caret. A run of them is the one place
-   the affordance isn't otherwise discoverable — every other disclosure sits in
-   a row you're already reaching for. The scaffold fade multiplies this, so the
-   painted value lands well under the number here. */
+/* Thinking headers carry a resting caret that stays readable even under the scaffold fade. */
 [data-slot='aui_thinking-disclosure'] {
-  --disclosure-caret-rest: 0.4;
+  --disclosure-caret-rest: 0.85;
 }
 
 /* A streaming turn is sealed into several assistant bubbles as it goes
@@ -2565,7 +2562,8 @@ body.guest-pointer-lock :is(webview, iframe) {
   margin-top: calc(var(--scaffold-block-gap) - var(--conversation-turn-gap));
 }
 
-/* Message action bars — flat icon hits with default dim; only the hovered/focused control is full-strength.
+/* Message action bars — flat icon hits using explicit tertiary ink (no stacked opacity
+   that collapses contrast on dark surfaces); hovered/focused controls lift to full ink.
    The reaction slot lives OUTSIDE the bar (a landed emoji must not ride the
    bar's hover fade) but is still one of these controls visually. */
 [data-slot='aui_msg-actions'] button,
@@ -2581,8 +2579,8 @@ button[data-slot='aui_msg-reactions'] {
   min-width: 0;
   flex-shrink: 0;
   cursor: pointer;
-  color: var(--color-muted-foreground);
-  opacity: 0.5;
+  color: var(--ui-text-tertiary);
+  opacity: 1;
 }
 
 [data-slot='aui_msg-actions'] button:not(:focus-visible),

@@ -107,12 +107,12 @@
   --portal-sidebar-agent-fill: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 10%,
-    color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 30%, transparent))
+    color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-surface-tint) 30%, transparent))
   );
   --portal-sidebar-agent-fill-open: color-mix(
     in srgb,
     var(--portal-raw-pure-white) 10%,
-    color-mix(in srgb, var(--portal-raw-black) 40%, var(--portal-raw-blue))
+    color-mix(in srgb, var(--portal-raw-black) 40%, var(--portal-surface-tint))
   );
   --portal-sidebar-agent-rule: transparent;
   --portal-sidebar-agent-rule-open: transparent;

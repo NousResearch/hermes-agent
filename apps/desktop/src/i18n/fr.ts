@@ -29,6 +29,7 @@ import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
 import { introFr } from './intro-fr'
+import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const frOverrides = {
@@ -3852,6 +3853,7 @@ export const frOverrides = {
     markAllRead: 'Tout marquer comme lu'
   },
   composer: {
+    ...portalComposerCopy.fr,
     message: 'Message',
     switchingProfile: profile => `Passage à ${profile}…`,
     switchingProfileSlow: 'Connexion en cours. Les messages envoyés maintenant attendront et iront à cet agent.',

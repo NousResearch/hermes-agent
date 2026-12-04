@@ -14,11 +14,11 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { releaseTypingFocus } from '@/components/ui/keyboard-first'
-import { Tip } from '@/components/ui/tooltip'
+import { HOVERABLE_TIP_DELAY_MS, Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { selectDesktopPaths } from '@/lib/desktop-fs'
 import { displayPath, pathLeaf } from '@/lib/display-path'
-import { Check, ChevronDown, FolderOpen, Pencil, Plus, Shield, ShieldOff } from '@/lib/icons'
+import { AlertTriangle, Check, ChevronDown, FolderOpen, Pencil, Plus, Shield, ShieldOff } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { $approvalModes, type ApprovalMode, setApprovalModeForProfile } from '@/store/approval-mode'
@@ -142,7 +142,7 @@ export function ComposerProjectPill({
 
   return (
     <DropdownMenu onOpenChange={setMenuOpen} open={open}>
-      <Tip label={fullPath} side="top">
+      <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={fullPath} side="top">
         <DropdownMenuTrigger asChild>
           <Button
             aria-label={`${t.shell.statusbar.toggleWorkspace}: ${label}`}
@@ -227,7 +227,17 @@ export function ComposerProjectPill({
   )
 }
 
-export function ComposerApprovalPill({ disabled, profile }: { disabled: boolean; profile?: null | string }) {
+export function ComposerApprovalPill({
+  disabled,
+  profile,
+  triggerLabel,
+  warning = false
+}: {
+  disabled: boolean
+  profile?: null | string
+  triggerLabel?: string
+  warning?: boolean
+}) {
   const { t } = useI18n()
   const copy = t.shell.approvalMode
   const activeProfile = useStore($activeGatewayProfile)
@@ -262,25 +272,29 @@ export function ComposerApprovalPill({ disabled, profile }: { disabled: boolean;
 
   const label = labels[mode]
   const title = `${copy.title}: ${label}`
+  const shownLabel = triggerLabel ?? label
 
   return (
     <DropdownMenu onOpenChange={setMenuOpen} open={open}>
-      <Tip label={title} side="top">
+      <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={title} side="top">
         <DropdownMenuTrigger asChild>
           <Button
-            aria-label={title}
-            className={cn(PILL, 'shrink-0', mode === 'off' && 'text-foreground')}
+            aria-label={warning ? shownLabel : title}
+            className={cn(PILL, 'shrink-0', mode === 'off' && 'text-foreground', warning && 'portal-approvals-off')}
             data-testid="composer-approval-pill"
+            data-warning={warning ? '' : undefined}
             disabled={disabled || gatewayState !== 'open'}
             type="button"
             variant="ghost"
           >
-            {mode === 'off' ? (
+            {warning ? (
+              <AlertTriangle className="size-3 shrink-0" />
+            ) : mode === 'off' ? (
               <ShieldOff className="size-3 shrink-0" />
             ) : (
               <Shield className="size-3 shrink-0 opacity-70" />
             )}
-            <span>{label}</span>
+            <span>{shownLabel}</span>
             <ChevronDown className="size-2.5 shrink-0 opacity-50" />
           </Button>
         </DropdownMenuTrigger>

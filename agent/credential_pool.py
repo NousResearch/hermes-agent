@@ -6,7 +6,7 @@ from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_model_cooldowns import CredentialPoolModelCooldownMixin, model_cooldown_until
 from agent.credential_pool_errors import (
     COOLDOWN_KIND_TRANSIENT, _normalize_error_context, bench_fields, redact_error_text, transient_bench_seconds)
-from agent.credential_pool_selection import CredentialPoolSelectionMixin, persisted_row, seen_in_store
+from agent.credential_pool_selection import CredentialPoolSelectionMixin, borrowed_pool_root, persisted_row, seen_in_store
 from agent.credential_pool_timestamps import _parse_absolute_timestamp, singleton_predates_entry
 
 import contextlib
@@ -803,8 +803,7 @@ def _pool_owner_lock(provider: str, timeout_seconds: float):
     A profile's own lock serializes only its own pools; the grant and its write-back live in root (#100339), so two
     borrowing profiles would each re-read the row unrotated and both spend its refresh token.
     """
-    borrowed = uses_single_use_refresh_grants(provider) and not _profile_owns_pool_provider(provider)
-    root = _borrowed_single_use_pool_root() if borrowed else None
+    root = borrowed_pool_root(provider)
     return _auth_store_lock(timeout_seconds=timeout_seconds, target_path=root) if root else contextlib.nullcontext()
 
 
@@ -876,24 +875,23 @@ def persist_pool_entries(
     ``invalid_grant`` (#100339). Such rows are written back to the root store
     (under the root lock); everything else goes to the active store.
     """
-    if uses_single_use_refresh_grants(provider) and not _profile_owns_pool_provider(provider):
-        global_path = _borrowed_single_use_pool_root()
-        if global_path is not None:
-            try:
-                return _update_root_pool_rows(
-                    provider, payloads, global_path,
-                    status_cleared_ids=status_cleared_ids, token_bases=token_bases,
-                    metadata_bases=metadata_bases,
-                )
-            except Exception as exc:
-                # Fail closed on the FORK, not on the save: never fall back to writing a local copy (that IS the bug).
-                # The in-memory pool still holds the rotated pair for this process.
-                logger.warning(
-                    "%s pool: write-through of borrowed root grant failed (%s); "
-                    "not materializing a profile-local copy",
-                    provider, exc,
-                )
-            return None
+    global_path = borrowed_pool_root(provider)
+    if global_path is not None:
+        try:
+            return _update_root_pool_rows(
+                provider, payloads, global_path,
+                status_cleared_ids=status_cleared_ids, token_bases=token_bases,
+                metadata_bases=metadata_bases,
+            )
+        except Exception as exc:
+            # Fail closed on the FORK, not on the save: never fall back to writing a local copy (that IS the bug).
+            # The in-memory pool still holds the rotated pair for this process.
+            logger.warning(
+                "%s pool: write-through of borrowed root grant failed (%s); "
+                "not materializing a profile-local copy",
+                provider, exc,
+            )
+        return None
     return write_credential_pool(
         provider, payloads, removed_ids=removed_ids, status_cleared_ids=status_cleared_ids,
         token_bases=token_bases, preserve_disk_order=preserve_disk_order,
@@ -1652,6 +1650,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         return self._post_outside_pool_lock(entry, post)
 
     def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None):
+        if not self._store_can_save_rotation(entry):  # a spent single-use token must be saveable (#162931)
+            return None
         # Single-use-token providers adopt fresher tokens from their store BEFORE spending the refresh_token; ``entry``
         # is rebound to the synced row so the failure path below recovers against the pair we POSTed.
         try:

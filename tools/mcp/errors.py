@@ -387,6 +387,13 @@ def _resolve_client_cert(server_name: str, config: dict):
     return (*pair, raw_cert[2])
 
 
+def _build_http_ssl_verify(ssl_verify: Any, client_cert: Any) -> Any:
+    """Delegate HTTP/mTLS verification context construction to canonical ``agent.ssl_verify``."""
+    from agent.ssl_verify import build_client_ssl_context  # health: allow PLC0415 -- keep agent.ssl_verify lazy on startup
+
+    return build_client_ssl_context(ssl_verify=ssl_verify, client_cert=client_cert)
+
+
 def _resolve_identity_header(server_name: str, config: dict):
     """``identity_header`` ``{name, value_from: "static"|"profile", value}`` → ``(name, value)`` or
     None. Invalid configs warn and are ignored — an identity header must never break the connection.

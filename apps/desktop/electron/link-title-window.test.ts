@@ -9,18 +9,34 @@ import {
   readLinkTitleWindowTitle
 } from './link-title-window'
 
-function makeFakeBrowserWindow() {
-  const calls = { audioMuted: [], windowOpenHandlers: [] }
+interface AudioMuteCalls {
+  audioMuted: boolean[]
+  windowOpenHandlers: Array<(details: { url: string }) => unknown>
+}
 
-  const FakeBrowserWindow = function (options) {
-    this.options = options
-    this.webContents = {
-      setAudioMuted(value) {
+interface OpacityCalls {
+  hide: number
+  opacity: number[]
+}
+
+function makeFakeBrowserWindow() {
+  const calls: AudioMuteCalls = {
+    audioMuted: [],
+    windowOpenHandlers: []
+  }
+
+  class FakeBrowserWindow {
+    options: unknown
+    webContents = {
+      setAudioMuted(value: boolean) {
         calls.audioMuted.push(value)
       },
-      setWindowOpenHandler(handler) {
+      setWindowOpenHandler(handler: (details: { url: string }) => unknown) {
         calls.windowOpenHandlers.push(handler)
       }
+    }
+    constructor(options: unknown) {
+      this.options = options
     }
   }
 
@@ -62,19 +78,19 @@ test('createLinkTitleWindow hides and zeroes opacity so Windows cannot flash a b
   // Regression for #64867: tier-2 title fetches for bot-walled URLs run during
   // browser-tool turns; the window must never paint over the Desktop chat even
   // if the platform leaks a show:false frame.
-  const calls = { hide: 0, opacity: [] }
+  const calls: OpacityCalls = { hide: 0, opacity: [] }
 
-  const FakeBrowserWindow = function (options) {
-    this.options = options
-
-    this.webContents = { setAudioMuted() {}, setWindowOpenHandler() {} }
-
-    this.hide = () => {
+  class FakeBrowserWindow {
+    options: unknown
+    webContents = { setAudioMuted() {}, setWindowOpenHandler() {} }
+    hide = () => {
       calls.hide += 1
     }
-
-    this.setOpacity = value => {
+    setOpacity = (value: number) => {
       calls.opacity.push(value)
+    }
+    constructor(options: unknown) {
+      this.options = options
     }
   }
 
@@ -85,12 +101,15 @@ test('createLinkTitleWindow hides and zeroes opacity so Windows cannot flash a b
 })
 
 test('createLinkTitleWindow still returns the window if muting throws', () => {
-  const ThrowingBrowserWindow = function (options) {
-    this.options = options
-    this.webContents = {
+  class ThrowingBrowserWindow {
+    options: unknown
+    webContents = {
       setAudioMuted() {
         throw new Error('webContents unavailable')
       }
+    }
+    constructor(options: unknown) {
+      this.options = options
     }
   }
 

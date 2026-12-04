@@ -260,6 +260,16 @@
   }
 }
 
+:where(:root[data-shell='portal'][data-viewport-short]) .page-sidebar-panel {
+  --portal-panel-title-top: var(--portal-space-compact);
+  --portal-panel-first-row: calc(
+    var(--portal-panel-title-top) + var(--portal-panel-title-line) + var(--portal-space-tight) +
+      var(--portal-space-compact) * 2
+  );
+
+  padding-block-end: var(--portal-space-compact);
+}
+
 /* The start row (New agent, New routine): New chat's slab (16292:15511), 40px, radius 3, no rim,
    12px sides, 10px gap, a 16px glyph, Medium label. A secondary button reads its fill and rim from
    the control tokens (portal-controls.css), so the row restyles it through them. */

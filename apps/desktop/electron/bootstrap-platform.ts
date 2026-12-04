@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 
-function isWslEnvironment(env = process.env, platform = process.platform, kernelRelease = null) {
+function isWslEnvironment(env = process.env, platform = process.platform, kernelRelease: string | null = null) {
   if (platform !== 'linux') {
     return false
   }

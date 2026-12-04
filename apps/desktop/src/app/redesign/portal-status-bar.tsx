@@ -14,6 +14,7 @@ import {
 } from '@/app/shell/statusbar-controls'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
+import { $browserShortViewport, $virtualKeyboardOpen } from '@/lib/browser-viewport'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { syncApprovalModeForProfile } from '@/store/approval-mode'
 import { $gateway } from '@/store/gateway'
@@ -55,9 +56,13 @@ const OPEN_ATTRIBUTE = 'data-portal-status-bar'
 /** Must match the phone breakpoint in portal-status-bar.css, which takes the whole bar off screen. */
 const BAR_HIDDEN_QUERY = '(max-width: 639.98px), (max-height: 30rem)'
 
-/** Whether the responsive CSS has taken the bar off screen. The bar's preference can still say
- *  "open" there, so the System popover has to take over everything the bar would have carried. */
+/** Whether the responsive CSS has taken the bar off screen: the phone breakpoint, or a browser's
+ *  short-viewport or raised-keyboard signal (lib/browser-viewport.ts). The bar's preference can still
+ *  say "open" there, so the System popover has to take over everything the bar would have carried. */
 function useBarHiddenByViewport(): boolean {
+  const short = useStore($browserShortViewport)
+  const keyboard = useStore($virtualKeyboardOpen)
+
   const [hidden, setHidden] = useState(
     () => typeof window.matchMedia === 'function' && window.matchMedia(BAR_HIDDEN_QUERY).matches
   )
@@ -76,7 +81,7 @@ function useBarHiddenByViewport(): boolean {
     return () => query.removeEventListener('change', sync)
   }, [])
 
-  return hidden
+  return hidden || short || keyboard
 }
 
 /** The classic approval pill fetches its mode from the statusbar surface, which the redesign only

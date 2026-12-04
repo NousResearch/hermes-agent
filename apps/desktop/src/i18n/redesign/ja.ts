@@ -567,7 +567,8 @@ export const jaRedesign: RedesignOverlay = {
     attachUrlDesc: 'エージェントがページを取得し、このターンのコンテキストとして含めます。',
     queueDroppedBody:
       'このバックグラウンドのエントリは、チャットを繰り返し再開できなかったため破棄されました。キューの他のエントリには影響しません。',
-    browseAllSessions: 'すべてのチャットを表示…'
+    browseAllSessions: 'すべてのチャットを表示…',
+    sessionControls: 'チャット設定'
   },
   updates: {
     bundleOutOfSyncDesc:

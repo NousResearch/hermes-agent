@@ -767,7 +767,8 @@ export const enRedesign: RedesignOverlay = {
     ],
     queueDroppedBody:
       'This background queue entry was dropped because its chat could not be resumed after repeated attempts. Nothing else in the queue was affected.',
-    browseAllSessions: 'Browse all chats…'
+    browseAllSessions: 'Browse all chats…',
+    sessionControls: 'Chat controls'
   },
   statusStack: {
     coding: {

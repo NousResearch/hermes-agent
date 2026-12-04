@@ -37,8 +37,8 @@ from ._schema_ddl import (
     FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
     SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _non_continuation_child_sql, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
     SESSIONS_LIST_REVISION_SQL,
-    _ephemeral_child_sql, _sql_json_extract, base_index_recognised, base_source_view_is_stale,
-    fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
+    _ephemeral_child_sql, _first_segments_not_marked_with_their_parent, _sql_json_extract, base_index_recognised,
+    base_source_view_is_stale, fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
 )
 
 if TYPE_CHECKING:
@@ -1301,6 +1301,14 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
                 f"AND COALESCE({_sql_json_extract('model_config', '$._delegate_from')}, '') = '' "
                 f"AND {_sql_json_extract('model_config', '$._chat_adopted')} IS NULL"
             )
+    if current_version < 35:
+        # v35: a continue stamped the session of whichever owner ran it over the child's marker (#162922).
+        # Once that differed from the session that delegated the child, the row read as its parent's own
+        # continuation: its turns took the parent's lease and the parent's lineage ran into the subagent.
+        with _best_effort_backfill(35, stamps=fts5_available):
+            for session_id, parent_id in _first_segments_not_marked_with_their_parent(cursor):
+                cursor.execute("UPDATE sessions SET model_config = json_set(model_config, '$._delegate_from', ?) "
+                               "WHERE id = ?", (parent_id, session_id))
     _advance_message_uid_backfill(holder, cursor)
     fts_migrations_complete = True
     if current_version < 30 and fts5_available:

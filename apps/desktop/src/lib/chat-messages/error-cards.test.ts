@@ -66,4 +66,37 @@ it('retires a card a later turn superseded, on any route, and keeps partial outp
   const route = { model: 'gpt-astra', provider: 'openai-api' }
   expect(cards(retireSupersededErrorCards(page, route, user('u2-live', 3)))).toEqual([])
   expect(retireSupersededErrorCards(page, route, user('u1-live', 1))).toBe(page)
+  // No proof of a later prompt (the live copy's receipt is still pending): the card stays.
+  expect(retireSupersededErrorCards(page, route, user('user-submission'))).toBe(page)
+})
+
+it('over every page of every transcript, a card retires on its own route only when a later prompt exists', () => {
+  const route = { model: 'gpt-astra', provider: 'openai-api' }
+
+  for (let mask = 0; mask < 1 << 4; mask += 1) {
+    // Four turns, rows 2t+1 (prompt) and 2t+2 (reply); bit t set = that turn failed.
+    const all = [0, 1, 2, 3].flatMap(turn => [
+      user(`u${turn}`, 2 * turn + 1),
+      mask & (1 << turn) ? failed(`a${turn}`, keyRejected) : reply(`a${turn}`)
+    ])
+
+    for (const receipt of [true, false]) {
+      const live = receipt ? all[6] : { ...all[6], id: 'user-pending', rowId: undefined }
+
+      for (let start = 0; start < all.length; start += 1) {
+        for (let end = start + 1; end <= all.length; end += 1) {
+          const shown = new Set(cards(retireSupersededErrorCards(all.slice(start, end), route, live)))
+
+          for (const id of cards(all.slice(start, end))) {
+            const turn = Number(id.slice(1))
+            const page = all.slice(start, end)
+            const pageHasLater = page.some(m => m.role === 'user' && Number(m.id.slice(1)) > turn)
+            const provenByRow = receipt && turn < 3 && page.some(m => m.id === `u${turn}`)
+            // Retired only when a later prompt is proven (in view, or by stored row); never otherwise.
+            expect(shown.has(id)).toBe(!pageHasLater && !provenByRow)
+          }
+        }
+      }
+    }
+  }
 })

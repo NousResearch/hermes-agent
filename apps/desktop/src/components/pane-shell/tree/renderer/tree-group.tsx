@@ -720,22 +720,9 @@ export function TreeGroup({
 
   // Portal replaces chat-only tabs with conversation chrome. Other zones
   // retain the shared strip resolver and their persisted visibility choices.
-  const {
-    conversationBar,
-    conversationHeader,
-    headerLeading,
-    hideNewTab,
-    pinFirstPaneId,
-    stripless,
-    stripTrailing,
-    stripVisible
-  } =
-    useZoneHeader(node, {
-      active: activeId,
-      isCollapsePane,
-      paneFor,
-      shown
-    })
+  const zoneHeader = useZoneHeader(node, { active: activeId, isCollapsePane, paneFor, shown })
+  const { conversationBar, conversationHeader, headerLeading, hideNewTab, pinFirstPaneId, stripTrailing, stripVisible } =
+    zoneHeader
   const orderedShown = orderPinnedFirst(shown, pinFirstPaneId)
   // empty column, so the minimized form is a narrow vertical rail instead
   // (tabs reading top-to-bottom). In a column (stacked zones) the horizontal
@@ -826,7 +813,7 @@ export function TreeGroup({
     minimizeLabel,
     minimized: node.minimized,
     nodeId: node.id,
-    stripless: zoneStripless(portal, stripless, paneChrome(active).headerVeto),
+    stripless: zoneStripless(portal, zoneHeader.stripless, paneChrome(active).headerVeto),
     stripVisible,
     tabMenuPrefix: (kit: MenuKit) => paneChrome(paneFor(targetPane())).tabMenuPrefix?.(kit),
     targetPane

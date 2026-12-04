@@ -30,7 +30,7 @@ from unittest.mock import MagicMock
 import pytest
 
 pytest.importorskip("mcp")
-from tools.mcp import loop as _mcp_loop
+from tools.mcp import runtime as _mcp_loop
 
 
 def _success_result():
@@ -273,7 +273,7 @@ def test_child_dying_again_after_respawn_does_not_hot_cycle(
     is what parks it, and this path must not fight that."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     from tools.mcp import client as mcp_tool
-    from tools.mcp import loop as _mcp_loop
+    from tools.mcp import runtime as _mcp_loop
     from tools.mcp.handlers import _make_tool_handler
 
     monkeypatch.setattr(mcp_tool, "_STDIO_RESPAWN_WAIT_SEC", 1.0)

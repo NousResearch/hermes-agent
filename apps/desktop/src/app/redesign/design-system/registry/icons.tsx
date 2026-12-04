@@ -1,4 +1,5 @@
 import { AgentMark } from '@/components/ui/agent-mark'
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { AvatarChip } from '@/components/ui/avatar-chip'
 import { Codicon } from '@/components/ui/codicon'
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
@@ -8,6 +9,7 @@ import { PixelIcon } from '@/components/ui/pixel-icon'
 import { ProfileGlyph } from '@/components/ui/profile-glyph'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { PIXEL_ICONS, type PixelIconName } from '@/lib/pixel-icon-registry'
+import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
 import { profileColor } from '@/lib/profile-color'
 
 import type { GalleryEntry } from './types'
@@ -63,16 +65,20 @@ export const ICONS: readonly GalleryEntry[] = [
   {
     title: 'AgentMark',
     source: 'components/ui/agent-mark.tsx',
-    use: "An agent's tile in its own colour (FigmaAgentIcon underneath).",
+    use: "An agent's circular cyanotype artwork orb tinted with one of Figma's 8 theme color masks (normal or inverted).",
     group: 'icons',
-    covers: ['components/ui/figma-agent-icon.tsx'],
+    covers: ['components/ui/agent-orb.tsx', 'components/ui/agent-orb-picker.tsx', 'components/ui/figma-agent-icon.tsx'],
     examples: [
-      { label: 'research', render: () => <AgentMark fallback={null} profile="research" /> },
-      { label: 'size 32', render: () => <AgentMark fallback={null} profile="research" size={32} /> },
-      ...(['subtle', 'outline'] as const).map(variant => ({
-        label: `FigmaAgentIcon ${variant}`,
-        render: () => <FigmaAgentIcon color={profileColor('research')} size={32} variant={variant} />
-      }))
+      { label: 'default (blue)', render: () => <AgentMark fallback={null} profile="default" size={32} /> },
+      ...PORTAL_AGENT_MASKS.map((mask, idx) => ({
+        label: mask.label,
+        render: () => <AgentOrb color={mask.hue} index={30 + idx * 17} size={32} />
+      })),
+      { label: 'inverted', render: () => <AgentOrb color="#0000f2" index={30} inverted size={32} /> },
+      {
+        label: 'FigmaAgentIcon outline',
+        render: () => <FigmaAgentIcon color={profileColor('research')} size={32} variant="outline" />
+      }
     ]
   },
   {

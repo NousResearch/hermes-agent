@@ -12,14 +12,22 @@ import { clearAllSessionStates, publishSessionState } from '@/store/session-stat
 // dialers lets the tests observe the ONLY side effect that matters — whether
 // openGatewayForProfile was dialed.
 const warmMocks = vi.hoisted(() => ({
+  completeMcpDesktopOAuth: vi.fn(async () => ({ ok: true, tools: [] })),
   openGatewayForAgent: vi.fn(async (_connectionId: null | string, _profile: string) => undefined),
-  openGatewayForProfile: vi.fn(async (_profile: string) => undefined)
+  openGatewayForProfile: vi.fn(async (_profile: string) => undefined),
+  requestGatewayForAgent: vi.fn(async () => ({ ok: true }))
+}))
+
+vi.mock('@/lib/mcp-dashboard-oauth', async importOriginal => ({
+  ...((await importOriginal()) as Record<string, unknown>),
+  completeMcpDesktopOAuth: warmMocks.completeMcpDesktopOAuth
 }))
 
 vi.mock('@/store/gateway', async importOriginal => ({
   ...((await importOriginal()) as Record<string, unknown>),
   openGatewayForAgent: warmMocks.openGatewayForAgent,
-  openGatewayForProfile: warmMocks.openGatewayForProfile
+  openGatewayForProfile: warmMocks.openGatewayForProfile,
+  requestGatewayForAgent: warmMocks.requestGatewayForAgent
 }))
 
 describe('host.warmProfile routing contract', () => {
@@ -38,6 +46,29 @@ describe('host.warmProfile routing contract', () => {
     host.warmProfile('   ')
 
     expect(warmMocks.openGatewayForProfile).not.toHaveBeenCalled()
+  })
+})
+
+describe('host.completeMcpOAuth', () => {
+  it('ignores a catalog preset instead of adding the server from the retired MCP catalog', async () => {
+    warmMocks.completeMcpDesktopOAuth.mockClear()
+    warmMocks.requestGatewayForAgent.mockClear()
+
+    await expect(
+      host.completeMcpOAuth({
+        catalogPreset: 'linear',
+        profile: { connectionId: 'studio', profile: 'p' },
+        serverName: 'linear'
+      })
+    ).resolves.toEqual({ ok: true, tools: [] })
+
+    expect(warmMocks.completeMcpDesktopOAuth).toHaveBeenCalledWith(
+      expect.objectContaining({
+        profile: expect.objectContaining({ connectionId: 'studio', profile: 'p' }),
+        serverName: 'linear'
+      })
+    )
+    expect(warmMocks.requestGatewayForAgent).not.toHaveBeenCalled()
   })
 })
 

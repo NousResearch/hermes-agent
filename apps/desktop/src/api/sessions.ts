@@ -4,6 +4,7 @@ import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { pageHonorsLatestOrder, recordTranscriptTail } from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
+  ProjectMembershipEdit,
   SessionInfo,
   SessionMessage,
   SessionMessagesResponse,
@@ -496,6 +497,88 @@ export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: st
 
 export function setSessionUnreadRemote(id: string, unread: boolean, profile?: string | null): Promise<{ ok: boolean }> {
   return mutateSessionHttp(id, 'PATCH', { unread }, sessionWriteProfile(profile))
+}
+
+export class UnsupportedProjectMembershipError extends Error {
+  constructor(message = 'Backend does not support project membership persistence') {
+    super(message)
+    this.name = 'UnsupportedProjectMembershipError'
+  }
+}
+
+export function isInvalidProjectError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error ?? '')
+
+  return /\binvalid_project\b/.test(text)
+}
+
+export function isUnsupportedProjectMembershipError(error: unknown): boolean {
+  if (error instanceof UnsupportedProjectMembershipError) {
+    return true
+  }
+
+  if (isInvalidProjectError(error)) {
+    return false
+  }
+
+  const text = error instanceof Error ? error.message : String(error ?? '')
+
+  return isMissingRestEndpoint(error) || /\binvalid_params\b/.test(text)
+}
+
+export interface SessionProjectMembershipResult {
+  ok: boolean
+  project_id?: null | string
+  project_membership?: ProjectMembershipEdit
+  revision?: number
+}
+
+export function getSessionMutationSnapshot(id: string, profile?: ProfileScope): Promise<SessionMutationSnapshot> {
+  const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(profile) }
+  const query = new URLSearchParams(scope.profile ? { profile: scope.profile } : {})
+  const suffix = query.size ? `?${query}` : ''
+
+  return hermesApi<SessionMutationSnapshot>({
+    ...scope,
+    path: `/api/sessions/${encodeURIComponent(id)}/mutation-snapshot${suffix}`
+  })
+}
+
+export async function setSessionProjectMembershipRemote(
+  id: string,
+  membership: ProjectMembershipEdit,
+  profile?: ProfileScope,
+  options?: { identity?: SessionMutationIdentity }
+): Promise<SessionProjectMembershipResult> {
+  const resolvedProfile = profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+  let response: SessionProjectMembershipResult
+
+  if (options?.identity) {
+    const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(resolvedProfile) }
+    response = await hermesApi<SessionProjectMembershipResult>({
+      ...scope,
+      path: `/api/sessions/${encodeURIComponent(id)}`,
+      method: 'PATCH',
+      body: {
+        project_membership: membership,
+        ...options.identity,
+        ...(scope.profile ? { profile: scope.profile } : {})
+      }
+    })
+  } else {
+    response = await mutateSessionHttp<SessionProjectMembershipResult>(
+      id,
+      'PATCH',
+      { project_membership: membership },
+      resolvedProfile
+    )
+  }
+
+  if (!response || !('project_id' in response || 'project_membership' in response)) {
+    throw new UnsupportedProjectMembershipError()
+  }
+
+  return response
 }
 
 // Full-text search over one profile's sessions. Pass the profile the caller is

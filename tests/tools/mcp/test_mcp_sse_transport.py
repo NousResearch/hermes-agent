@@ -123,7 +123,7 @@ class TestSSEOAuthForwarding:
             with patch.object(MCPServerTask, "_wait_for_lifecycle_event",
                               new=AsyncMock(return_value="shutdown")), \
                  patch.object(MCPServerTask, "_discover_tools", new=AsyncMock()), \
-                 patch("tools.mcp.oauth_manager.get_manager", return_value=fake_manager):
+                 patch("tools.mcp.auth.coordinator.get_manager", return_value=fake_manager):
                 try:
                     await asyncio.wait_for(
                         server._run_http({

@@ -1,0 +1,194 @@
+"""Remote repository writes with nobody present to approve them (#60056).
+
+A Kanban card's completion wakes its subscriber's chat session. Nobody typed that turn (nor a
+background process's or delegation's result turn), so it resolves from ``approvals.unattended_mode``
+like a webhook turn, and in every context Hermes started itself (cron, unattended platforms, these
+turns) in deny mode a merge, release, GitHub API write or default-branch push is refused. A turn a
+person asked for (attended, or their own ``hermes chat -q``) runs the same commands as before.
+"""
+import pytest
+
+from approval import context as approval_context
+from approval.gate import check_all_command_guards, check_execute_code_guard
+from gateway.platforms.event import MessageEvent
+from gateway.session import SessionSource
+from gateway.config import Platform
+from gateway.session_context import clear_session_vars, set_session_vars
+
+REMOTE_WRITES = [
+    "gh pr merge 60 --squash --delete-branch", "gh -R o/r pr merge 5", "timeout 30 gh pr merge 1",
+    "sh -c 'cd repo && gh pr merge 1'", "gh release create v1.0", "gh release delete v1 -y",
+    "gh release edit v1 --draft=false", "gh -R o/r release edit v1 --tag v2",
+    "gh api -X POST repos/o/r/merges", "gh api --method=DELETE repos/o/r/git/refs/heads/x",
+    "gh api repos/o/r/issues -f title=x",
+    "gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:\"x\"}) { thread { id } } }'",
+    "git push origin main", "git push -u origin HEAD:main", "git push origin :master", "git push origin --delete main",
+    "git -C /repo push origin refs/heads/main", "git push --all origin", "git push --mirror",
+    # Text that only looks like an exception: a field value, a comment, a push option's value.
+    "gh api repos/o/r/issues -f title=graphql", "git push origin main # --dry-run", "git push -o -n origin main",
+    "git push origin main -o 'ci --dry-run'", "gh api repos/o/r/issues -f title=x # -X GET",
+    "git push origin HEAD:main>/dev/null", "git push origin main 2>&1", "git push --repo=origin main",
+    "git push -o ci.skip origin main", "git push origin 2>/dev/null main", "git push 2>&1 origin main",
+    "git push origin>/dev/null main",
+]
+NOT_REMOTE_WRITES = [
+    "gh pr view 60", "gh pr list --search merge", "gh release list", "gh release view v1", "gh api repos/o/r/pulls",
+    "gh api -X GET repos/o/r/issues -f state=open", "gh api graphql -f query='query { viewer { login } }'",
+    "echo 'gh pr merge 5'", "git push origin feature-x", "git push -u origin fix/main-menu", "git push origin main-fix",
+    "git push --dry-run origin main", "git pull origin main", "git checkout main", "grep -r 'git push origin main' docs",
+    # A quoted GraphQL endpoint is still a read; a remote or option value named main is not a branch.
+    "gh api 'graphql' -f query='query { viewer { login } }'", "git push main feature-x",
+    "git push --push-option main origin feature-x", "git push origin -o main feature-x",
+]
+
+
+@pytest.mark.parametrize("command", REMOTE_WRITES)
+def test_remote_writes_are_detected(command):
+    from approval.detection.remote_vcs import detect_remote_writes
+    assert detect_remote_writes(command)
+
+
+@pytest.mark.parametrize("command", NOT_REMOTE_WRITES)
+def test_reads_and_feature_branch_pushes_are_not_remote_writes(command):
+    from approval.detection.remote_vcs import detect_remote_writes
+    assert detect_remote_writes(command) == []
+
+
+@pytest.fixture
+def chat_turn(monkeypatch):
+    """A gateway chat turn on Telegram (an approval surface exists), bound like the turn runner binds it.
+    ``kanban=True`` makes it the turn a Kanban completion woke."""
+    for name in ("HERMES_CRON_SESSION", "HERMES_SINGLE_QUERY_SESSION", "HERMES_INTERACTIVE", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    tokens = []
+
+    def bind(*, kanban: bool, origin: str = "kanban_wake"):
+        event = MessageEvent(text="wake", source=SessionSource(platform=Platform.TELEGRAM, chat_id="1"),
+                             internal=kanban)
+        if kanban:
+            event.set_turn_origin(origin)
+        tokens.append(set_session_vars(platform="telegram", chat_id="1", session_key="agent:main:telegram:dm:1",
+                                       turn_event=event))
+    yield bind
+    for token in tokens:
+        clear_session_vars(token)
+
+
+@pytest.mark.asyncio
+async def test_a_kanban_wake_without_a_session_authority_names_its_origin():
+    """The adapter fallback (no authority serves the route) still marks the wake turn."""
+    from gateway.wake import deliver_wake
+
+    class Adapter:
+        seen = []
+
+        async def handle_message(self, event):
+            event._gateway_accepted = True
+            self.seen.append(event)
+
+    adapter = Adapter()
+    await deliver_wake(adapter, text="[kanban] done", source=SessionSource(platform=Platform.TELEGRAM, chat_id="1"))
+    assert [e.turn_origin() for e in adapter.seen] == ["kanban_wake"]
+
+
+def test_kanban_wake_turn_refuses_a_merge_and_a_default_branch_push(chat_turn):
+    chat_turn(kanban=True)
+    for command in ("gh pr merge 60 --squash --delete-branch", "git push origin main"):
+        result = check_all_command_guards(command, "local")
+        assert result["approved"] is False, command
+        assert "Kanban notification" in result["message"] and "approvals.unattended_mode" in result["message"]
+        assert result.get("status") != "pending_approval"
+    # A feature-branch push is ordinary work: it still runs.
+    assert check_all_command_guards("git push origin feature-x", "local")["approved"] is True
+
+
+@pytest.mark.parametrize("origin", ["process_notification", "delegation_result"])
+def test_a_background_result_turn_cannot_run_the_write_its_wake_was_refused(chat_turn, origin):
+    """A wake turn that starts a background process or delegation must not get the write through on
+    the result turn that process or delegation starts later."""
+    chat_turn(kanban=True, origin=origin)
+    result = check_all_command_guards("gh pr merge 62 --squash", "local")
+    assert result["approved"] is False and "approvals.unattended_mode" in result["message"]
+
+
+def test_kanban_wake_turn_resolves_flagged_code_without_a_card(chat_turn):
+    """No approval card nobody can answer: execute_code and a flagged command deny at once."""
+    chat_turn(kanban=True)
+    code = check_execute_code_guard("from hermes_tools import terminal\nterminal('gh pr merge 1')", "local")
+    assert code["approved"] is False and code.get("status") != "pending_approval"
+    flagged = check_all_command_guards("rm -rf /tmp/some-dir", "local")
+    assert flagged["approved"] is False and flagged.get("status") != "pending_approval"
+
+
+def test_unattended_mode_approve_trusts_the_kanban_wake(chat_turn, monkeypatch):
+    chat_turn(kanban=True)
+    monkeypatch.setattr(approval_context, "_get_unattended_approval_mode", lambda: "approve")
+    assert check_all_command_guards("gh pr merge 60 --squash", "local")["approved"] is True
+
+
+def test_a_person_typed_turn_on_the_same_chat_is_unchanged(chat_turn):
+    chat_turn(kanban=False)
+    for command in ("gh pr merge 60 --squash --delete-branch", "git push origin main"):
+        assert check_all_command_guards(command, "local")["approved"] is True, command
+
+
+def test_interactive_cli_push_runs_unprompted(monkeypatch):
+    for name in ("HERMES_CRON_SESSION", "HERMES_SINGLE_QUERY_SESSION", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK",
+                 "HERMES_SESSION_PLATFORM", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    asked = []
+    result = check_all_command_guards("git push origin main", "local", approval_callback=lambda *a, **k: asked.append(a))
+    assert result["approved"] is True and not asked
+
+
+def test_cron_refuses_a_merge_but_pushes_a_feature_branch(monkeypatch):
+    for name in ("HERMES_CRON_SESSION", "HERMES_SINGLE_QUERY_SESSION", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK",
+                 "HERMES_INTERACTIVE", "HERMES_SESSION_PLATFORM", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    monkeypatch.setattr(approval_context, "_get_cron_approval_mode", lambda: "deny")
+    tokens = set_session_vars(cron_session="1")
+    try:
+        merge = check_all_command_guards("gh pr merge 7 --squash", "local")
+        assert merge["approved"] is False and "approvals.cron_mode" in merge["message"]
+        assert check_all_command_guards("git push origin nightly-notes", "local")["approved"] is True
+    finally:
+        clear_session_vars(tokens)
+
+
+def test_an_allowlisted_rule_key_lets_the_unattended_turn_run_it(chat_turn, monkeypatch):
+    from approval import gate
+    from approval.detection.remote_vcs import GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION
+    chat_turn(kanban=True)
+    monkeypatch.setattr(gate, "_permanent_set", lambda: {GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION})
+    assert check_all_command_guards("git push origin main", "local")["approved"] is True
+    assert check_all_command_guards("gh pr merge 3", "local")["approved"] is False
+    # The push's key does not carry a merge chained to it.
+    assert check_all_command_guards("git push origin main && gh pr merge 3", "local")["approved"] is False
+
+
+def test_a_persons_own_single_query_run_merges_and_pushes_as_before(monkeypatch):
+    """`hermes chat -q` is a request a person typed: only a turn Hermes started refuses remote writes."""
+    for name in ("HERMES_CRON_SESSION", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_SESSION_PLATFORM",
+                 "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    monkeypatch.setattr(approval_context, "_get_single_query_approval_mode", lambda: "deny")
+    for command in ("gh pr merge 60 --squash --delete-branch", "git push origin main"):
+        assert check_all_command_guards(command, "local")["approved"] is True, command
+    # Its dangerous-command handling is unchanged: still the single_query_mode deny.
+    assert check_all_command_guards("rm -rf /tmp/some-dir", "local")["approved"] is False
+
+
+def test_a_long_run_of_redirections_reads_in_one_pass():
+    """Each `2>x` has one reading: an ambiguous grammar would take exponential time on this."""
+    from approval.detection.remote_vcs import detect_remote_writes
+    assert detect_remote_writes("git push " + "2>x " * 200 + "origin feature-x") == []
+    assert detect_remote_writes("git push " + "2>x " * 200 + "origin main")

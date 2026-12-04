@@ -68,6 +68,33 @@ CLIENT_ELEVATED_REMEDY = (
     "which locks every normal Hermes window out of it. Start Hermes from a normal (non-administrator) window")
 
 
+def _daemon_python(root: Path, home: Path) -> str:
+    """The interpreter an auto-started daemon of *home* runs on.
+
+    PM's committed Python tool when this install has a dependency environment for it to load --
+    never the invoking client's interpreter: a client shim on pre-PM Python must not decide the
+    daemon's ABI (its dependency generation, linked SQLite and logging all follow this
+    interpreter). get_python_path() falls back to sys.executable when the store records no Python.
+
+    The client's own interpreter in the two cases where the bare store Python would exit with
+    nothing to import. A launcher that named an install state (HERMES_INSTALL_STATE_DIR, inherited
+    by the child) chose this interpreter itself: under it bootstrap selects no recorded
+    environment. And an install with nothing committed under the daemon's home has no environment
+    to select: a checkout that runs on its own environment, on a computer whose tool store records
+    a Python.
+    """
+    from hermes_cli.gateway import get_python_path
+    from pm.environments import committed_venv_under, named_install_state_dir
+    if named_install_state_dir() is not None:
+        return sys.executable
+    try:
+        if committed_venv_under(root, home) is None:
+            return sys.executable
+    except (OSError, RuntimeError):
+        pass  # a record that cannot be read: the daemon's own start reports it with its remedy
+    return get_python_path()
+
+
 def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: bool = False,
                             force: bool = False) -> subprocess.Popen | GatewayJob:
     """Request a daemon, not readiness. Refuse Windows no-breakaway fallback.
@@ -90,17 +117,7 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     # _apply_profile_override follows the sticky active_profile and boots the wrong
     # profile's daemon. A <root>/profiles/<name> home is already trusted as-is.
     selector = [] if home.parent.name == "profiles" else ["--profile", "default"]
-    # The daemon runs on PM's committed Python tool when one is recorded -- never the
-    # invoking client's interpreter: a client shim on pre-PM Python must not decide the
-    # daemon's ABI (its dependency generation, linked SQLite and logging all follow this
-    # interpreter). get_python_path() falls back to sys.executable when nothing is committed.
-    # A launcher that named an install state (HERMES_INSTALL_STATE_DIR, inherited by the child)
-    # chose this interpreter itself: under it bootstrap selects no recorded environment, so the
-    # bare store Python would exit with nothing to import. Keep the launcher's prepared one.
-    from hermes_cli.gateway import get_python_path
-    from pm.environments import named_install_state_dir
-    python = sys.executable if named_install_state_dir() is not None else get_python_path()
-    command = [python, "-m", "hermes_cli.main", *selector, "gateway", "run", "--quiet",
+    command = [_daemon_python(root, home), "-m", "hermes_cli.main", *selector, "gateway", "run", "--quiet",
                *(["--idle-exit"] if idle_exit else []), *(["--force"] if force else [])]
     # The target profile's own secrets, never the launching client's: a `hermes -p work` client's
     # dotenv would otherwise become the default daemon's frozen launch env (host_gateway_child_env).

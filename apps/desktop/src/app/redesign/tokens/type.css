@@ -33,6 +33,8 @@
   --portal-type-display-xl-size: 2.5rem;
   /* Panel title, sub-page H2, dialog and drawer title (1036:7476, 1038:7797). */
   --portal-type-display-lg-size: 1.875rem;
+  /* Global nav brand mark (HADESK-265 / Figma 2659:20401: Oswald Light 20/24, -1%). */
+  --portal-type-display-sm-size: 1.25rem;
   /* Section heading, stat value (1036:7481). */
   --portal-type-section-size: 0.875rem;
   /* Row label, button, tab, input value (label 500, body 400); a dialog's body, its field labels and
@@ -63,17 +65,21 @@
   --portal-settings-section-line: 1.25rem;
   --portal-settings-meta-font: var(--portal-font-body);
 
-  /* Weights: Display ExtraLight 200 and Light 300, Body Regular 400, UI Medium 500, SemiBold 600. */
-  --portal-weight-extralight: 200;
+  /* Weights (HADESK-332): Oswald display headers stay Regular 400; Mona Sans shifts up one step
+     (400 -> 500, 500 -> 600, 600/700 unchanged) for legibility on dark surfaces. */
+  --portal-weight-display: 400;
   --portal-weight-light: 300;
-  --portal-weight-regular: 400;
-  --portal-weight-medium: 500;
+  --portal-weight-regular: 500;
+  --portal-weight-medium: 600;
   --portal-weight-semibold: 600;
+  --font-weight-normal: 500;
+  --font-weight-medium: 600;
 
-  /* Tracking per role: page titles take -3px, other display titles tighten a hair, small UI opens up,
+  /* Tracking per role: display headers take -1px (HADESK-332), small UI opens up,
      captions and chips open most. */
-  --portal-tracking-title: -3px;
-  --portal-tracking-display: -0.01em;
+  --portal-tracking-title: -1px;
+  --portal-tracking-overview: -1px;
+  --portal-tracking-display: -1px;
   --portal-tracking-ui: 0.01em;
   --portal-tracking-chip: 0.04em;
   --portal-tracking-caption: 0.06em;

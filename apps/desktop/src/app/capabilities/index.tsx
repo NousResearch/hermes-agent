@@ -3,12 +3,10 @@ import './ui/page.css'
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
-import { Tip } from '@/components/ui/tooltip'
 import type { ProfileScope } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
@@ -35,7 +33,7 @@ import { prefetchCatalogWhenIdle } from './catalog/catalog-data'
 import { CatalogSkeleton } from './catalog/catalog-skeleton'
 import { ConnectorsTab } from './connectors/connectors-tab'
 import { type ConnectionsCopy, useConnectionsCopy } from './connectors/redesign/connections-copy'
-import { useCapabilitiesPageDescription } from './page-copy'
+import { useCapabilitiesPageCopy } from './page-copy'
 import { PluginsTab } from './plugins/plugins-tab'
 import {
   type CapabilityScope,
@@ -52,14 +50,16 @@ import { ToolsetsTab } from './toolsets/toolsets-tab'
 import { AgentCapabilitySkeleton } from './ui/agent-capability'
 import { CapabilitySearch } from './ui/capability-search'
 
-// Skills Hub browsing lives inside the Skills tab. Legacy `?tab=hub`
-// links fall back to 'skills' via useRouteEnumParam.
-const CAPABILITY_MODES = ['skills', 'plugins', 'connectors', 'toolsets'] as const
+// Skills Hub browsing lives inside the Skills tab. Legacy `?tab=hub` links resolve to
+// 'skills' through the tab aliases below, while a bare page opens on Plugins.
+const CAPABILITY_MODES = ['plugins', 'skills', 'connectors', 'toolsets'] as const
 
 // The redesign splits today's Capabilities page in two: Connections owns apps and messaging,
-// Capabilities owns skills and plugins. Both keep classic's tab ids, so old deep links resolve.
+// Capabilities owns plugins and skills. Both keep classic's tab ids, so old deep links resolve.
 const CONNECTIONS_MODES = ['connectors', 'messaging'] as const
-const CAPABILITIES_MODES = ['skills', 'plugins'] as const
+const CAPABILITIES_MODES = ['plugins', 'skills'] as const
+/** Old Hub links named the Skills tab; a bare `?tab=` value is not in `values`, so map it here. */
+const CAPABILITY_TAB_ALIASES = { hub: 'skills' } as const
 
 type CapabilityMode = (typeof CAPABILITY_MODES)[number] | (typeof CONNECTIONS_MODES)[number]
 type CapabilitySurface = 'all' | 'capabilities' | 'connections'
@@ -112,7 +112,6 @@ export function CapabilitiesView({
   const modes = capabilityModes(redesign, Boolean(fixedProfile), surface)
   const [selectedMode, setMode] = useSelectedMode(modes, embedded)
   const mode = fixedMode ?? selectedMode
-  const pageDescription = useCapabilitiesPageDescription(mode === 'connectors')
   const connCopy = useConnectionsCopy()
   const gateway = useStoreSelector($gateway, g => (mode === 'connectors' ? g : null))
   const reloadsOwnerChat = useReloadsOwnerChat()
@@ -131,7 +130,24 @@ export function CapabilitiesView({
 
   const pluginsReachable = usePluginsReachable(scope)
 
-  const { openAgentSettings } = useCapabilityAgentSettings(scope, mode)
+  const { agentSettingsHref, openAgentSettings } = useCapabilityAgentSettings(scope, mode)
+
+  // The agent's switches are not on this page: its settings are one inline link in the description
+  // (HADESK-336), not a control in either row of the tab header.
+  const pageCopy = useCapabilitiesPageCopy(mode === 'connectors')
+  const pageDescription =
+    pageCopy.beforeAgentSettings === undefined ? (
+      pageCopy.what
+    ) : (
+      <>
+        {pageCopy.what}
+        {pageCopy.beforeAgentSettings}
+        <Link className="page-description-link" to={agentSettingsHref}>
+          {t.skills.openAgentSettings}
+        </Link>
+        {pageCopy.afterAgentSettings}
+      </>
+    )
 
   // Only fetch installed Skills / Tools lists when the active surface includes those tabs.
   const wantsSkills = modes.includes('skills')
@@ -155,7 +171,8 @@ export function CapabilitiesView({
 
   // Plugins is small enough to warm from a sibling tab when this surface actually carries Plugins.
   usePluginCatalogWarmup(mode, presentation.installedPlugins || !wantsPlugins)
-  useEffect(syncCatalogArcs, [])
+  // The redesign's cards are flat portal surfaces (catalog.css); only Classic runs the sweep.
+  useEffect(() => syncCatalogArcs(!redesign), [redesign])
 
   // Rotating placeholder nudges from the user's own data — teach that search
   // understands tool names, not just titles.
@@ -264,7 +281,7 @@ export function CapabilitiesView({
     connCopy,
     connectorsDrilldown,
     connectorsFrame,
-    connectorsLabel: redesignedInventory ? connCopy.page.title : undefined,
+    connectorsLabel: redesignedInventory ? connCopy.page.appsTab : undefined,
     description: pageDescription,
     fixedMode,
     modes,
@@ -273,6 +290,13 @@ export function CapabilitiesView({
     t,
     toolsets
   })
+
+  const { secondary: secondaryAction, trailing: searchTrailingAction } = capabilitiesHeaderActions(
+    presentation,
+    mode,
+    scope,
+    agentControls
+  )
 
   const shellProps: React.ComponentProps<typeof PageSearchShell> & { 'data-capabilities-v2'?: true } = {
     ...props,
@@ -284,13 +308,8 @@ export function CapabilitiesView({
     pageTitle: meta.pageTitle,
     // Every tab renders the shared CapabilitySearch beside its own results.
     searchHidden: true,
-    searchTrailingAction: capabilitiesHeaderAction(
-      presentation,
-      mode,
-      scope,
-      agentControls,
-      openAgentSettings
-    ),
+    searchTrailingAction,
+    secondaryAction,
     tabs: meta.tabs,
     tabsAlign: 'start',
     children: (
@@ -521,7 +540,7 @@ function connectorsShellState(
 
 interface CapabilitiesShellMeta {
   hideHeader: boolean
-  pageDescription?: string
+  pageDescription?: React.ReactNode
   pageTitle?: string
   tabs: PageShellTab[]
 }
@@ -531,7 +550,7 @@ interface CapabilitiesShellMetaInput {
   connectorsDrilldown: boolean
   connectorsFrame: boolean
   connectorsLabel?: string
-  description?: string
+  description?: React.ReactNode
   fixedMode?: CapabilityMode
   modes: readonly CapabilityMode[]
   presentation: CapabilitiesPresentation
@@ -570,34 +589,41 @@ function capabilitiesShellMeta({
   return {
     hideHeader: false,
     pageDescription: presentation.pageTitle ? description : undefined,
-    pageTitle: presentation.pageTitle ? t.sidebar.nav.capabilities : undefined,
+    pageTitle: presentation.pageTitle ? 'Hermes Market' : undefined,
     tabs
   }
 }
 
-/** Classic keeps the scope selector beside the search; the inventory hands off to agent settings. */
-function capabilitiesHeaderAction(
+/** Classic keeps the scope selector beside the search; the catalog tabs hand the scope to their own
+ *  tools row (HADESK-336). Connections and Messaging keep it beside their one-row toolbar, so those
+ *  pages never grow a second row. */
+function capabilitiesHeaderActions(
   presentation: CapabilitiesPresentation,
   mode: CapabilityMode,
   scope: CapabilityScope,
-  agentControls: boolean,
-  onOpenAgentSettings: () => void
-): React.ReactNode {
+  agentControls: boolean
+): { secondary?: React.ReactNode; trailing?: React.ReactNode } {
   if (presentation.headerScope) {
-    return mode === 'plugins' ? undefined : <CapabilityScopeSelector scope={scope} />
+    return { trailing: mode === 'plugins' ? undefined : <CapabilityScopeSelector scope={scope} /> }
   }
 
   if (agentControls) {
-    return undefined
+    return {}
   }
 
-  return (
-    <CapabilityInventoryScope
-      managedHere={mode === 'connectors' || mode === 'messaging'}
-      onOpenAgentSettings={onOpenAgentSettings}
-      scope={scope}
-    />
+  const scopeEl = (
+    <div className="capability-header-scope" data-slot="capability-scope">
+      <CapabilityScopeSelector quiet scope={scope} />
+    </div>
   )
+
+  // Passing `secondary` is what mounts the row below the tabs: only Plugins and Skills have tools
+  // of their own to put there. Every other tab keeps the header it had before HADESK-336.
+  if (mode === 'plugins' || mode === 'skills') {
+    return { secondary: scopeEl }
+  }
+
+  return { trailing: scopeEl }
 }
 
 /** An agent editor scrolls as one page, so its capability list sizes to content. */
@@ -632,7 +658,7 @@ function usePluginCatalogWarmup(mode: CapabilityMode, installedOnly: boolean) {
 /** The tab the page is on, and its setter. Both hooks run unconditionally (rules of hooks); embedded
  *  picks the local one so tab clicks inside a dialog don't rewrite the page URL. */
 function useSelectedMode(modes: readonly CapabilityMode[], embedded?: boolean) {
-  const routeTab = useRouteEnumParam('tab', modes, modes[0])
+  const routeTab = useRouteEnumParam('tab', modes, modes[0], CAPABILITY_TAB_ALIASES)
   const localTab = useState<CapabilityMode>(modes[0])
 
   return embedded ? localTab : routeTab
@@ -687,15 +713,9 @@ function useCapabilityAgentSettings(scope: CapabilityScope, mode: CapabilityMode
   })
 
   return {
+    agentSettingsHref: `${SETTINGS_ROUTE}?${ownerQuery}`,
     openAgentSettings: () => navigate(`${SETTINGS_ROUTE}?${ownerQuery}`)
   }
-}
-
-interface CapabilityInventoryScopeProps {
-  scope: CapabilityScope
-  onOpenAgentSettings: () => void
-  /** The tab's switches are on this page (Connectors): there is nothing to hand off for. */
-  managedHere: boolean
 }
 
 /** Whose connectors the redesign's page is editing, for the tab to say beside its lists. */
@@ -704,25 +724,4 @@ function inventoryOwnerLabel(presentation: CapabilitiesPresentation, scope: Capa
 
   // The roster's name for it, or the profile's own while the roster loads.
   return presentation.pageFrame ? (scope.label ?? profile ?? undefined) : undefined
-}
-
-/** The inventory's owner, in the header's trailing slot where 919:9095 puts its one quiet link: which
- *  agent and machine the page reads, and the hand-off to that agent's settings, where switches live.
- *  The header owns the slot's height, so the select resolving its options never moves the page. */
-function CapabilityInventoryScope({ scope, onOpenAgentSettings, managedHere }: CapabilityInventoryScopeProps) {
-  const { t } = useI18n()
-
-  return (
-    <div className="capability-header-scope" data-slot="capability-scope">
-      <CapabilityScopeSelector quiet scope={scope} />
-      {!managedHere && (
-        <Tip label={t.skills.inventoryScopeHint}>
-          <Button className="capability-header-link" onClick={onOpenAgentSettings} size="inline" variant="text">
-            {t.skills.openAgentSettings}
-            <Codicon aria-hidden name="arrow-right" size="0.75rem" />
-          </Button>
-        </Tip>
-      )}
-    </div>
-  )
 }

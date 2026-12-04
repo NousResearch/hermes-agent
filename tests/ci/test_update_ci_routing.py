@@ -873,3 +873,34 @@ def test_run_tests_forwards_the_strict_switch():
     text = (_REPO / "scripts/run_tests.sh").read_text(encoding="utf-8-sig")
     allow = re.search(r"for _test_var in (.*?); do", text, re.DOTALL)
     assert allow and "HERMES_E2E_STRICT_ACCEPTANCE" in allow.group(1).split()
+
+
+def test_windows_arm64_is_path_gated_on_prs_and_fails_open_on_push_and_release():
+    pr_plain = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={},
+        detect=_detect_outputs(cc.classify(["agent/x.py"]), "pull_request"),
+        event_name="pull_request",
+    )
+    assert _reached(pr_plain, "tests-os", "os-tests") is not None
+    assert _reached(pr_plain, "tests-os", "os-tests-win-arm64") is None
+
+    pr_arm64 = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={},
+        detect=_detect_outputs(cc.classify(["pm/packages.py"]), "pull_request"),
+        event_name="pull_request",
+    )
+    assert _reached(pr_arm64, "tests-os", "os-tests-win-arm64") is not None
+
+    push_main = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={},
+        detect=_detect_outputs(cc.classify([]), "push"),
+        event_name="push",
+    )
+    assert _reached(push_main, "tests-os", "os-tests-win-arm64") is not None
+
+    release_run = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={"release": True},
+        detect=_detect_outputs(cc.classify(["agent/x.py"]), "workflow_dispatch", {"release": True}),
+        event_name="workflow_dispatch",
+    )
+    assert _reached(release_run, "tests-os", "os-tests-win-arm64") is not None

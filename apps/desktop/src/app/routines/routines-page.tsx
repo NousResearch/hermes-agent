@@ -60,9 +60,15 @@ export function RoutinesPage({ onClose, onOpenSession }: RoutinesPageProps) {
   // A one-shot "open this routine" (a notification, a sidebar link), by id or name.
   useJobFocus(source.jobs, !source.loading, openJob)
 
-  // The sheet is store state, not page state: leaving Routines with one open must not leave an empty
-  // create/edit sheet waiting to pop back up on the next visit.
-  useEffect(() => () => closeRoutineSheet(), [])
+  // The sheet and the open routine are store state, not page state: leaving Routines with either open
+  // must not bring it back on the next visit, which lands on the list.
+  useEffect(
+    () => () => {
+      closeRoutineSheet()
+      selectRoutine(null)
+    },
+    []
+  )
 
   const create = () => openRoutineSheet({ mode: 'create', profile: null })
 

@@ -26,6 +26,7 @@ import { $selectedStoredSessionId } from '@/store/session'
 import { usePageSidebarOpen } from '../../overlays/page-sidebar'
 import { $widthClass } from '../../redesign/breakpoints'
 import { sessionRoute } from '../../routes'
+import { $routineSelection, selectRoutine } from '../../routines/routines-store'
 
 import { SimplifiedGlobalNav } from './simplified-global-nav'
 const CONNECTIONS = connectionsCopy('en').page.title
@@ -40,6 +41,7 @@ afterEach(() => {
   $globalNavCollapsed.set(false)
   $globalNavWidth.set(GLOBAL_NAV_DEFAULT_WIDTH)
   $cronJobs.set([])
+  selectRoutine(null)
 })
 
 /** A page that owns a sidebar panel (Agents, Schedules, Settings) is on screen. */
@@ -73,6 +75,16 @@ it.each([
   const navigate = mount()
   fireEvent.click(screen.getByRole('button', { name: label }))
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route }))
+})
+
+it('lands Routines on its list, even when a routine is open on Routines already', () => {
+  selectRoutine({ id: 'job-brief', profile: 'default' })
+  const navigate = mount('/cron')
+
+  fireEvent.click(screen.getByRole('button', { name: en.cron.title }))
+
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/cron' }))
+  expect($routineSelection.get()).toBeNull()
 })
 
 it('keeps the six redesign destinations in order, each with its own glyph', () => {

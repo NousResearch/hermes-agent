@@ -191,7 +191,12 @@ def reconcile_pending(*, allow_connect=True):
     root = get_hermes_home() / 'cron' / 'admissions'
     for journal in sorted(root.glob('*.json')):
         try:
-            record = json.loads(journal.read_text(encoding='utf-8-sig'))
+            try:
+                raw = journal.read_text(encoding='utf-8-sig')
+            except FileNotFoundError:
+                # The firer can retire the journal after it was enumerated.
+                continue
+            record = json.loads(raw)
             params = record['params']
             if journal != journal_path(params['job_id'], params['request_id']):
                 raise ValueError('cron journal identity conflict')

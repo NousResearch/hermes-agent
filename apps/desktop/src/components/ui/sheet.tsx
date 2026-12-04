@@ -228,6 +228,11 @@ function useRightSheetMotion(open: boolean, contentNode: HTMLDivElement | null, 
   }, [])
 
   const beginExit = React.useCallback((content: HTMLDivElement, viaCloseButton: boolean) => {
+    // Clearing focus synchronously avoids waiting for the browser's next-frame `inert` focus fixup.
+    if (document.activeElement instanceof HTMLElement && content.contains(document.activeElement)) {
+      document.activeElement.blur()
+    }
+
     const generation = generationRef.current
     const from = readSheetMotionState(content, overlayRef.current)
     const closeIcon = closeIconRef.current ?? queryCloseIcon(content)

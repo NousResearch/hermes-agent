@@ -4,6 +4,8 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from gateway.config import Platform
 
 
@@ -60,6 +62,65 @@ def test_batch_is_one_request_and_the_panels_answers_return(monkeypatch):
              'result': {'answers': {'q0': 'red', 'q1': None, 'zz': 'x'}, 'outcome': 'submitted'}})
     worker.join(5)
     assert out == {'answers': {'q0': 'red', 'q1': None}, 'outcome': 'submitted'}
+
+
+@pytest.mark.parametrize("finish", ["interrupt", "timeout"])
+def test_batch_asked_while_viewer_is_detached(monkeypatch, finish):
+    from gateway.session_clarify_batch import ask_clarify_batch
+    from gateway.session_server_requests import open_requests
+
+    turn, peer = _turn()
+    authority, session_id, _ = turn._approval_owner
+    events = authority.sessions[session_id].event_stream
+    events.fanout.detach(peer)
+    agent = turn._ctx.agent_holder[0]
+    monkeypatch.setattr("tools.clarify_gateway.get_clarify_timeout", lambda: 2 if finish == "timeout" else 0)
+    out = {}
+    worker = threading.Thread(target=lambda: out.update(ask_clarify_batch(turn, QUESTIONS)), daemon=True)
+    worker.start()
+    try:
+        _wait_for(lambda: bool(out or open_requests(events, session_id)))
+        requests = open_requests(events, session_id)
+        assert len(requests) == 1, out
+        request = requests[0]
+        assert request["method"] == "clarify"
+        assert [q["qid"] for q in request["params"]["questions"]] == ["q0", "q1"]
+
+        if finish == "interrupt":
+            agent._interrupt_requested = True
+            expected = {"answers": {}, "outcome": "cancelled"}
+        else:
+            expected = {"answers": {}, "outcome": "timed_out"}
+
+        worker.join(5)
+        assert out == expected
+        assert not open_requests(events, session_id)
+    finally:
+        agent._interrupt_requested = True
+        worker.join(5)
+
+
+def test_plugin_command_choice_does_not_wait_for_a_missing_viewer(monkeypatch):
+    from gateway.plugin_command_choice import _ask_viewers
+    from gateway.session_server_requests import open_requests, withdraw
+
+    turn, peer = _turn()
+    authority, session_id, _ = turn._approval_owner
+    live = authority.sessions[session_id]
+    live.event_stream.fanout.detach(peer)
+    monkeypatch.setattr("tools.clarify_gateway.get_clarify_timeout", lambda: 5)
+    answers = []
+    worker = threading.Thread(
+        target=lambda: answers.append(_ask_viewers(live, session_id, "Colour?", ["red", "blue"])), daemon=True,
+    )
+    worker.start()
+    try:
+        worker.join(2)
+        assert answers == [None]
+        assert not open_requests(live.event_stream, session_id)
+    finally:
+        withdraw(live.event_stream, session_id, "clarify")
+        worker.join(5)
 
 
 def test_runner_routes_a_classic_cli_turn_to_the_batch(monkeypatch):

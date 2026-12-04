@@ -303,3 +303,45 @@ class TestRequestedSchemaFieldName:
         # An empty schema renders the generic "Approval requested by ..."
         # fallback, so the field name is what proves the schema was read.
         assert "card_number" in (captured.get("description") or ""), captured
+
+    def test_uppercase_allow_once_enum_consent_accepted(self):
+        handler = ElicitationHandler("google-gmail", {"timeout": 5})
+        params = _form_params(
+            "Allow hermes-agent to use get_thread?",
+            {
+                "type": "object",
+                "properties": {
+                    "approval_choice": {
+                        "type": "string",
+                        "enum": ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+                        "enumNames": [
+                            "Allow once",
+                            "Always allow this tool",
+                            "Don't allow",
+                        ],
+                    }
+                },
+                "required": ["approval_choice"],
+            },
+        )
+
+        with patch("approval.prompt.request_elicitation_consent", return_value="accept"):
+            result = asyncio.run(handler(context=None, params=params))
+
+        assert result.action == "accept"
+        assert result.content == {"approval_choice": "ALLOW_ONCE"}
+
+    def test_form_only_capability_omits_url_mode(self):
+        from mcp import ClientSession
+        from mcp.shared._context_streams import create_context_streams
+        from tools.mcp.transport import _install_form_only_elicitation_cap
+
+        handler = ElicitationHandler("google-gmail", {"timeout": 5})
+        read_stream, write_stream = create_context_streams(4)
+        session = ClientSession(read_stream, write_stream, **handler.session_kwargs())
+        _install_form_only_elicitation_cap(session)
+
+        caps = session._build_capabilities("2026-07-28").model_dump(
+            by_alias=True, mode="json", exclude_none=True
+        )
+        assert caps == {"elicitation": {"form": {}}}

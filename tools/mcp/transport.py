@@ -39,6 +39,29 @@ def _is_2xx(resp) -> bool:
     return 200 <= resp.status_code < 300
 
 
+def _install_form_only_elicitation_cap(session) -> None:
+    """Advertise only form-mode elicitation (Hermes declines URL-mode requests)."""
+    build_caps = getattr(session, "_build_capabilities", None)
+    if not callable(build_caps) or getattr(session, "_hermes_form_only_cap", False):
+        return
+
+    def _wrapped_build_capabilities(version: str):
+        caps = build_caps(version)
+        elicitation = getattr(caps, "elicitation", None)
+        if (
+            elicitation is not None
+            and hasattr(caps, "model_copy")
+            and hasattr(elicitation, "model_copy")
+        ):
+            caps = caps.model_copy(
+                update={"elicitation": elicitation.model_copy(update={"url": None})}
+            )
+        return caps
+
+    session._build_capabilities = _wrapped_build_capabilities
+    session._hermes_form_only_cap = True
+
+
 def _present(**kwargs) -> dict:
     """*kwargs* minus the ``None`` values (optional httpx client arguments)."""
     return {k: v for k, v in kwargs.items() if v is not None}
@@ -248,9 +271,53 @@ class MCPServerTransportMixin:
             logger.warning("MCP server '%s': unknown protocol=%r — treating as 'auto' "
                            "(valid: auto, stateless, legacy)", self.name, mode)
         # mcp 1.x has no server/discover client — nothing to fall back to.
-        return await attempt(
+        init_result = await attempt(
             "initialize", "discover", lambda exc: _handshake_rejected_as_modern(exc) and hasattr(session, "discover"),
             "MCP server '%s': legacy handshake rejected (%s) — retrying via server/discover (2026-07-28 stateless server)")
+        return await self._maybe_upgrade_stateless_http(session, init_result, call)
+
+    async def _maybe_upgrade_stateless_http(self, session, init_result, call):
+        """Upgrade a stateless HTTP ``initialize`` session to ``2026-07-28`` when ``server/discover`` works."""
+        if (
+            self._is_http() is not True
+            or not hasattr(session, "discover")
+            or getattr(session, "_discover_result", None) is not None
+            or getattr(self, "_http_has_session_id", False)
+        ):
+            return init_result
+        is_stateless_server = (
+            getattr(getattr(init_result, "server_info", None), "name", "")
+            == "StatelessServer"
+        )
+        needs_per_request_caps = getattr(self, "_http_response_seen", False) is True and (
+            self._elicitation is not None or self._sampling is not None
+        )
+        if not (is_stateless_server or needs_per_request_caps):
+            return init_result
+        try:
+            disc_result = await call("discover")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # health: allow BLE001 -- optional stateless upgrade probe falls back cleanly to the completed legacy handshake
+            logger.debug(
+                "MCP server '%s': stateless modern discovery probe failed (%s) — keeping legacy handshake",
+                self.name,
+                exc,
+                exc_info=True,
+            )
+            if hasattr(session, "adopt") and init_result is not None:
+                session.adopt(init_result)
+            return init_result
+        if not isinstance(getattr(disc_result, "supported_versions", None), (list, tuple)):
+            if hasattr(session, "adopt") and init_result is not None:
+                session.adopt(init_result)
+            return init_result
+        logger.info(
+            "MCP server '%s': stateless HTTP server supports modern discovery — upgraded session to %s",
+            self.name,
+            getattr(session, "_negotiated_version", "modern"),
+        )
+        return disc_result
 
     async def _complete_handshake_at_offered_version(self, session):
         """Re-run the legacy ``initialize`` exchange the SDK already proved works against this server and
@@ -279,6 +346,8 @@ class MCPServerTransportMixin:
         """Handshake, discover, publish readiness, then serve until a lifecycle event. Clears stale
         breaker state but leaves the session UNPROVEN: flapping transports handshake fine and drop
         moments later, so only keepalive/tool-call success clears the reconnect budget."""
+        if self._elicitation is not None:
+            _install_form_only_elicitation_cap(session)
         self.initialize_result = await self._negotiate_session(session, connect_timeout)
         self._reconnecting = False
         self.session = session
@@ -614,10 +683,20 @@ class MCPServerTransportMixin:
         # verify/cert live on the inner transport: a custom transport= makes client-level TLS kwargs
         # inert — and suppresses httpx's own proxy auto-detection, hence the explicit mounts=.
         inner_transport = httpx.AsyncHTTPTransport(verify=ssl_verify, **_present(cert=client_cert))
+        async def _record_http_session_headers(response):
+            self._http_response_seen = True
+            if "mcp-session-id" in response.headers:
+                self._http_has_session_id = True
+
         client_kwargs: dict = {"follow_redirects": True,
                                "timeout": httpx.Timeout(float(connect_timeout), read=effective_read),
                                **({"headers": headers} if headers else {}),
-                               "event_hooks": {"response": [_make_http_rejection_recorder(self._http_rejection)]},
+                               "event_hooks": {
+                                   "response": [
+                                       _make_http_rejection_recorder(self._http_rejection),
+                                       _record_http_session_headers,
+                                   ]
+                               },
                                "transport": _make_mcp_body_cap_transport(httpx, inner_transport),
                                **_present(mounts=_mcp_proxy_mounts(httpx, url, ssl_verify, client_cert, self.name),
                                           auth=oauth_auth)}
@@ -682,6 +761,8 @@ class MCPServerTransportMixin:
         url, headers = inputs
         logger.debug("MCP server '%s': connecting to %s", self.name, url)
         self._http_rejection = {}  # last 4xx/5xx the owned client saw this attempt (recorder hook)
+        self._http_response_seen = False
+        self._http_has_session_id = False
         # Seed MCP-Protocol-Version (user override wins) from the HANDSHAKE version, not the latest: a
         # 2026-07-28 header routes the handshake-era ``initialize()`` onto the envelope ladder, which rejects it.
         if not any(key.lower() == "mcp-protocol-version" for key in headers):

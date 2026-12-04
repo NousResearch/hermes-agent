@@ -1,11 +1,12 @@
 """Registry-facing sync handlers for MCP tools and utility tools (resources/prompts), plus the per-call recovery
 ladder: trust gating, circuit breaker, auth (401) refresh, session-expired reconnect and dead-stdio respawn retry."""
 
-import logging
 import asyncio
 import contextvars
+import importlib
 import inspect
 import json
+import logging
 import time
 from contextlib import asynccontextmanager
 from functools import partial
@@ -662,6 +663,18 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
         f"its own on the next MCP refresh."))
 
 
+def _effective_rpc_timeout(server: Any, tool_timeout: float) -> float:
+    """Extend RPC wait past elicitation prompt timeout so a resumed round-trip can finish."""
+    elicitation = getattr(server, "_elicitation", None)
+    if elicitation is None:
+        return tool_timeout
+    try:
+        elicit_timeout = float(getattr(elicitation, "timeout", 0) or 0)
+    except (TypeError, ValueError):
+        return tool_timeout
+    return max(tool_timeout, elicit_timeout + 30.0) if elicit_timeout > 0 else tool_timeout
+
+
 def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float, recoverers,
               on_final_failure: Callable[[BaseException], None], record_outcome: bool = False) -> str:
     """Mark the call started on *server* (doubles may lack ``mark_tool_call``), run coroutine function *call*
@@ -671,8 +684,10 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
     if callable(getattr(server, "mark_tool_call", None)):
         server.mark_tool_call()
 
+    effective_timeout = _effective_rpc_timeout(server, tool_timeout)
+
     def call_once():
-        return _run_admitted(server_name, server, call, tool_timeout)
+        return _run_admitted(server_name, server, call, effective_timeout)
 
     try:
         result = call_once()
@@ -728,6 +743,83 @@ async def _track_inflight_rpc(server: Any, server_name: str, op: str, *, retry_s
             reasons.pop(task, None)
 
 
+def _load_input_required_sdk():
+    """Load MCP SDK 2.x SEP-2322 driver helpers lazily; returns None on mcp 1.x or without SDK."""
+    try:
+        ir_mod = importlib.import_module("mcp.client._input_required")
+        sess_mod = importlib.import_module("mcp.client.session")
+        exc_mod = importlib.import_module("mcp.shared.exceptions")
+        types_mod = importlib.import_module("mcp_types")
+        ver_mod = importlib.import_module("mcp_types.version")
+        return (
+            ir_mod.run_input_required_driver,
+            sess_mod.ClientRequestContext,
+            exc_mod.MCPError,
+            types_mod.InputRequiredResult,
+            getattr(types_mod, "HEADER_MISMATCH", -32030),
+            getattr(ver_mod, "MODERN_PROTOCOL_VERSIONS", ("2026-07-28",)),
+        )
+    except (ImportError, AttributeError):
+        return None
+
+
+def _session_method_supports_input_required(method: Any) -> bool:
+    """True when *method* explicitly declares ``allow_input_required`` (mcp >= 2.0)."""
+    try:
+        return "allow_input_required" in inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+async def _call_with_input_required(
+    server: Any,
+    session: Any,
+    send_fn: Callable[..., Any],
+    *,
+    relist_tool_name: Optional[str] = None,
+):
+    """Drive SEP-2322 ``InputRequiredResult`` multi-round-trip calls on low-level ``ClientSession``."""
+    sdk = _load_input_required_sdk()
+    if sdk is None or not callable(getattr(session, "dispatch_input_request", None)):
+        return await send_fn(plain=True)
+    (
+        run_input_required_driver,
+        ClientRequestContext,
+        MCPError,
+        InputRequiredResult,
+        header_mismatch,
+        modern_versions,
+    ) = sdk
+
+    async def _send_with_relist(input_responses=None, request_state=None):
+        try:
+            return await send_fn(input_responses=input_responses, request_state=request_state)
+        except MCPError as exc:
+            if (
+                relist_tool_name is None
+                or getattr(exc, "code", None) != header_mismatch
+                or getattr(session, "_negotiated_version", None) not in modern_versions
+            ):
+                raise
+            server_name = getattr(server, "name", "")
+            await _core._paginate_full_list(session.list_tools, "tools", server_name)
+            return await send_fn(input_responses=input_responses, request_state=request_state)
+
+    first = await _send_with_relist(None, None)
+    if not isinstance(first, InputRequiredResult):
+        return first
+
+    async def _dispatch_input(key: str, req):
+        ctx = ClientRequestContext(
+            session=session,
+            request_id=key,
+            meta=req.params.meta if getattr(req, "params", None) else None,
+        )
+        return await session.dispatch_input_request(ctx, req)
+
+    return await run_input_required_driver(first, dispatch=_dispatch_input, retry=_send_with_relist)
+
+
 async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict, progress_callback=None):
     """``session.call_tool`` that fails fast when the stdio child is/gets dead: pre-call (a dead
     child must not hold the slot for the full timeout) and mid-call (race against
@@ -745,7 +837,24 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
     # A progress callback makes the SDK send ``_meta.progressToken``, the spec's opt-in for
     # ``notifications/progress``; without one the server must stay silent.
     extra = {"progress_callback": progress_callback} if progress_callback is not None else {}
-    _call_coro = server.session.call_tool(tool_name, arguments=args, **extra)
+    if _session_method_supports_input_required(server.session.call_tool):
+        def _send_tool(*, input_responses=None, request_state=None, plain: bool = False):
+            if plain:
+                return server.session.call_tool(tool_name, arguments=args, **extra)
+            kw = dict(extra)
+            if input_responses is not None:
+                kw["input_responses"] = input_responses
+            if request_state is not None:
+                kw["request_state"] = request_state
+            return server.session.call_tool(
+                tool_name, arguments=args, allow_input_required=True, **kw
+            )
+
+        _call_coro = _call_with_input_required(
+            server, server.session, _send_tool, relist_tool_name=tool_name
+        )
+    else:
+        _call_coro = server.session.call_tool(tool_name, arguments=args, **extra)
     _watch_children = getattr(server, "_watch_stdio_children", None)
     if not (inspect.iscoroutinefunction(_watch_children) and asyncio.iscoroutine(_call_coro)):
         # Stubbed sessions return a non-awaitable, or there is no child-watcher to race: plain await.
@@ -1079,8 +1188,11 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
             if required and not args.get(required):
                 return tool_error(f"Missing required parameter '{required}'")
 
+            turn_callbacks = capture_thread_callbacks()
+
             async def _call():
-                async with server._rpc_lock:
+                async with _tool_call_scope(server, False, turn_callbacks), _track_inflight_rpc(
+                        server, server_name, op, retry_safe=True):
                     _check_call_admission(server)
                     result = await rpc(server.session, args, server_name)
                 return json.dumps(render(result, server_name), ensure_ascii=False)
@@ -1155,19 +1267,51 @@ def _render_get_prompt(result, server_name: str) -> dict:
     return {"messages": messages, **strip_unicode_tags_deep(_pick(result, ("description", "description", True)))}
 
 
+def _read_resource_rpc(session, args: dict, _sn: str):
+    if not _session_method_supports_input_required(session.read_resource):
+        return session.read_resource(args["uri"])
+
+    def _send(*, input_responses=None, request_state=None, plain: bool = False):
+        if plain:
+            return session.read_resource(args["uri"])
+        kw: dict[str, Any] = {"allow_input_required": True}
+        if input_responses is not None:
+            kw["input_responses"] = input_responses
+        if request_state is not None:
+            kw["request_state"] = request_state
+        return session.read_resource(args["uri"], **kw)
+
+    return _call_with_input_required(None, session, _send)
+
+
+def _get_prompt_rpc(session, args: dict, _sn: str):
+    prompt_args = args.get("arguments", {})
+    if not _session_method_supports_input_required(session.get_prompt):
+        return session.get_prompt(args["name"], arguments=prompt_args)
+
+    def _send(*, input_responses=None, request_state=None, plain: bool = False):
+        if plain:
+            return session.get_prompt(args["name"], arguments=prompt_args)
+        kw: dict[str, Any] = {"allow_input_required": True}
+        if input_responses is not None:
+            kw["input_responses"] = input_responses
+        if request_state is not None:
+            kw["request_state"] = request_state
+        return session.get_prompt(args["name"], arguments=prompt_args, **kw)
+
+    return _call_with_input_required(None, session, _send)
+
+
 _make_list_resources_handler = _make_utility_handler(
     "resources/list", "list_resources",
     lambda session, args, sn: _core._paginate_full_list(session.list_resources, "resources", sn), _render_resource_list)
 _make_read_resource_handler = _make_utility_handler(
-    "resources/read", "read_resource",
-    lambda session, args, sn: session.read_resource(args["uri"]), _render_read_resource, required="uri")
+    "resources/read", "read_resource", _read_resource_rpc, _render_read_resource, required="uri")
 _make_list_prompts_handler = _make_utility_handler(
     "prompts/list", "list_prompts",
     lambda session, args, sn: _core._paginate_full_list(session.list_prompts, "prompts", sn), _render_prompt_list)
 _make_get_prompt_handler = _make_utility_handler(
-    "prompts/get", "get_prompt",
-    lambda session, args, sn: session.get_prompt(args["name"], arguments=args.get("arguments", {})),
-    _render_get_prompt, required="name")
+    "prompts/get", "get_prompt", _get_prompt_rpc, _render_get_prompt, required="name")
 
 
 def _make_check_fn(server_name: str):

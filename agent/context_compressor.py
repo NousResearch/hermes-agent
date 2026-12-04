@@ -4502,7 +4502,11 @@ Write only the summary body. Do not include any preamble or prefix."""
                 *(getattr(self, attr, "") or "" for attr in ("api_mode", "provider", "model", "base_url"))
             )
         except Exception:
-            return False
+            # Conservative: charge the thinking, like every other failure path here.
+            # Charging more can only compact sooner; charging less lets a
+            # reasoning-heavy session grow until the tail walk and the preflight
+            # estimate disagree — the loop this predicate exists to prevent.
+            return True
 
     def _native_anthropic_budget(self):
         """Tail prices on a preserved-thinking native Anthropic route, else None (``context_compressor_tail``)."""

@@ -1854,8 +1854,16 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
             return agent_stale_thinking_reaches_wire(_a)
 
         _cc._stale_thinking_on_wire_provider = _stale_thinking_on_wire
-    except Exception:
-        logger.debug("could not bind the stale-thinking wire predicate to the compressor", exc_info=True)
+    except Exception as exc:
+        # A failed bind silently reverts the compressor to rejection-blind route
+        # facts, which is the disagreement this binding exists to prevent. Warn,
+        # do not debug: the fallback is a degraded wire truth, not a detail.
+        logger.warning(
+            "could not bind the stale-thinking wire predicate to the compressor; "
+            "the compressor will use its own route facts (runtime reasoning "
+            "rejections will not be reflected in the compaction trigger estimate)",
+            exc_info=True,
+        )
     # Micro-compaction has no pre-compress checkpoint hook; suppress it while the gate is
     # armed (mirrors native_compaction.py).
     if cs.checkpoint_required and cs.micro_compact:

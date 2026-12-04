@@ -104,9 +104,25 @@ def foreign_command_target(message: Any, bot_username: str) -> Optional[str]:
     return None
 
 
-def clean_bot_trigger_text(text: Optional[str], bot_username: str) -> Optional[str]:
-    """Drop our ``@handle`` from trigger text. A leading ``/cmd@ourbot`` keeps one space before its
-    arguments (``/reasoning@Bot medium`` -> ``/reasoning medium``), never gluing them to the command."""
+def _clean_prose_mentions(text: str, handle: str, display_name: str) -> str:
+    """Prose: a leading or trailing run of our handle is the address and goes. A handle with words on
+    both sides is part of the sentence (``Shazam rate-limits, but @bot copes``): dropping it leaves a
+    sentence with no subject, so it becomes the bot's display name, or stays as the handle when the
+    name is unknown (the group identity line tells the model which handle is its own)."""
+    address = rf"@{handle}\b[,:\-]*"
+    body = re.sub(rf"(?i)^\s*(?:{address}\s*)+", "", text)
+    body = re.sub(rf"(?i)(?:\s*{address})+\s*$", "", body)
+    name = display_name.strip()
+    if name:
+        body = re.sub(rf"(?i)@{handle}\b", lambda _m: name, body)
+    return body.strip()
+
+
+def clean_bot_trigger_text(text: Optional[str], bot_username: str, display_name: str = "") -> Optional[str]:
+    """Drop our ``@handle`` where it addresses us. A leading ``/cmd@ourbot`` keeps one space before its
+    arguments (``/reasoning@Bot medium`` -> ``/reasoning medium``), never gluing them to the command.
+    In prose only the leading/trailing address is dropped; a mid-sentence handle is kept as
+    ``display_name`` (see ``_clean_prose_mentions``)."""
     if not text or not bot_username:
         return text
     handle = re.escape(bot_username)
@@ -123,5 +139,5 @@ def clean_bot_trigger_text(text: Optional[str], bot_username: str) -> Optional[s
     if command:
         rest = re.sub(rf"(?i)@{handle}\b[,:\-]*\s*", "", text[command.end():]).strip()
         return f"{command.group(1)} {rest}" if rest else command.group(1)
-    cleaned = re.sub(rf"(?i)@{handle}\b[,:\-]*\s*", "", text).strip()
+    cleaned = _clean_prose_mentions(text, handle, display_name)
     return cleaned or text

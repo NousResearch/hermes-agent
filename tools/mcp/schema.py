@@ -407,18 +407,6 @@ def get_live_mcp_server_tools(name: str, *, include_runtime: bool = True) -> dic
     return {"tools": format_mcp_tool_rows(name, tools)}
 
 
-def transport_identity_digest(config: dict[str, Any]) -> str:
-    payload = {key: value for key, value in config.items() if key not in _VIEW_POLICY_KEYS and key != "enabled"}
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
-
-
-def view_policy_digest(config: dict[str, Any]) -> str:
-    payload = {key: config.get(key) for key in sorted(_VIEW_POLICY_KEYS)}
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
-
-
 def format_mcp_reconcile_notice(
     *,
     added: list[str] | None = None,

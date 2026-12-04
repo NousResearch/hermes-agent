@@ -444,3 +444,36 @@ def test_utility_handler_tracks_request_local_404_for_session_recovery(monkeypat
     )("res-srv", 10.0)
     assert json.loads(handler({})) == {"resources": []}
     assert calls == 2
+
+
+def test_server_spec_separates_transport_identity_from_view_policy_and_isolates_managers(tmp_path):
+    from tools.mcp import ServerSpec, ToolFilterMode, get_mcp_manager
+
+    base = {
+        "url": "https://mcp.example.com/mcp",
+        "auth": "oauth",
+        "tools": {"exclude": ["delete_item"]},
+        "timeout": 60,
+        "trust": "full",
+    }
+    policy_only = {**base, "tools": {"include": ["list_items"]}, "timeout": 120, "trust": "untrusted"}
+    transport_changed = {**base, "url": "https://other.example.com/mcp"}
+
+    spec_base = ServerSpec.from_config("demo", base)
+    spec_policy = ServerSpec.from_config("demo", policy_only)
+    spec_transport = ServerSpec.from_config("demo", transport_changed)
+
+    assert spec_base.transport_identity == spec_policy.transport_identity
+    assert spec_base.view_policy != spec_policy.view_policy
+    assert spec_policy.view_policy.tool_policy.mode is ToolFilterMode.ALLOW
+    assert spec_base.transport_identity != spec_transport.transport_identity
+
+    home_a = tmp_path / "profile-a"
+    home_b = tmp_path / "profile-b"
+    home_a.mkdir()
+    home_b.mkdir()
+    mgr_a = get_mcp_manager(home_a)
+    mgr_b = get_mcp_manager(home_b)
+    assert mgr_a is get_mcp_manager(home_a)
+    assert mgr_a is not mgr_b
+    assert mgr_a.scope_key != mgr_b.scope_key

@@ -12,6 +12,7 @@ import signal as _signal
 import threading
 import time
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
@@ -19,7 +20,7 @@ from typing import Any, Optional
 from hermes_cli.process_identity import is_owner_death_supervisor, release_process_groups
 from hermes_constants import get_hermes_home
 from tools.context import is_interrupted
-from tools.mcp.schema import transport_identity_digest, view_policy_digest
+from tools.mcp.models import ServerSpec
 from tools.mcp.state import (
     _core,
     _key_name,
@@ -168,7 +169,7 @@ def reconnect_mcp_server(server_name: str) -> bool:
 
 
 def wake_disconnected_mcp_servers(*, timeout: float = 15.0) -> list[str]:
-    """Signal reconnect and wait for configured live tasks in the current scope whose session is None."""
+    """Signal reconnect and wait in parallel for configured live tasks in the current scope whose session is None."""
     scope = _core._mcp_registry_scope()
     with _core._lock:
         parked = [
@@ -176,11 +177,20 @@ def wake_disconnected_mcp_servers(*, timeout: float = 15.0) -> list[str]:
             for key, srv in _core._servers.items()
             if _core._server_scope_keys.get(key) == scope and getattr(srv, "session", None) is None
         ]
-    woken: list[str] = []
-    for name, srv in parked:
-        if _signal_reconnect_and_wait(name, srv, op_description="explicit reload", timeout=timeout):
-            woken.append(name)
-    return woken
+    if not parked:
+        return []
+    if len(parked) == 1:
+        name, srv = parked[0]
+        return [name] if _signal_reconnect_and_wait(name, srv, op_description="explicit reload", timeout=timeout) else []
+
+    def _wake_one(item: tuple[str, Any]) -> str | None:
+        name, srv = item
+        ok = _signal_reconnect_and_wait(name, srv, op_description="explicit reload", timeout=timeout)
+        return name if ok else None
+
+    with ThreadPoolExecutor(max_workers=min(8, len(parked))) as pool:
+        results = list(pool.map(_wake_one, parked))
+    return [name for name in results if name is not None]
 
 
 def _wait_for_server_session_ready(srv: Any, *, old_session: Any = None, timeout: float = 15.0) -> bool:
@@ -632,7 +642,8 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
 
     with _discovery._owner_secret_scope():
         servers = _config._load_mcp_config()
-    wanted = {name for name, cfg in servers.items() if mcp_server_enabled(cfg)}
+    specs = {name: ServerSpec.from_config(name, cfg) for name, cfg in servers.items() if isinstance(cfg, dict)}
+    wanted = {name for name, spec in specs.items() if spec.view_policy.enabled}
     scope = _core._mcp_registry_scope()
     with _core._lock:
         owned = [key for key, owner in _core._server_scope_keys.items() if owner == scope]
@@ -643,13 +654,7 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         key
         for key, saved_cfg in lazy_in_scope.items()
         if (name := _key_name(key)) not in wanted
-        or (
-            isinstance(saved_cfg, dict)
-            and (
-                transport_identity_digest(saved_cfg) != transport_identity_digest(servers[name])
-                or view_policy_digest(saved_cfg) != view_policy_digest(servers[name])
-            )
-        )
+        or (isinstance(saved_cfg, dict) and ServerSpec.from_config(name, saved_cfg) != specs[name])
     }
     live = set(live_by_name)
     stale = sorted(live - wanted)
@@ -658,14 +663,14 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         for name in (live & wanted)
         if (live_cfg := getattr(live_by_name[name][1], "_config", None))
         and isinstance(live_cfg, dict)
-        and transport_identity_digest(live_cfg) != transport_identity_digest(servers[name])
+        and ServerSpec.from_config(name, live_cfg).transport_identity != specs[name].transport_identity
     )
     policy_changed = sorted(
         name
         for name in ((live & wanted) - set(changed))
         if (live_cfg := getattr(live_by_name[name][1], "_config", None))
         and isinstance(live_cfg, dict)
-        and view_policy_digest(live_cfg) != view_policy_digest(servers[name])
+        and ServerSpec.from_config(name, live_cfg).view_policy != specs[name].view_policy
     )
     policy_needs_teardown: list[str] = []
     for name in policy_changed:

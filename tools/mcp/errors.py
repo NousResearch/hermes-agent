@@ -11,12 +11,86 @@ import json
 import logging
 import os
 import re
+import shlex
+from pathlib import Path
 from typing import Any, List, Optional
 from urllib.parse import urlparse
 from tools.mcp.state import _exc_str, _sanitize_error, _core
-from tools.mcp.node_abi import NodeAbiMismatchError
 
 logger = logging.getLogger("tools.mcp.client")
+
+_ABI_MARKERS = ("NODE_MODULE_VERSION", "ERR_DLOPEN_FAILED")
+_MODULE_PATH = re.compile(r"'([^'\n]+?\.node)'|(\S+?\.node):")
+_ABI_VERSIONS = re.compile(r"using\s+NODE_MODULE_VERSION (\d+)\..*?requires\s+NODE_MODULE_VERSION (\d+)", re.DOTALL)
+
+
+class NodeAbiMismatchError(RuntimeError):
+    """A stdio server's native addon does not load under Hermes's Node."""
+
+
+def _managed_node_binary(name: str) -> tuple[Optional[Path], str]:
+    try:
+        from pm import installed_package  # health: allow PLC0415 -- optional package manager lookup
+
+        installed = installed_package(name)
+    except (ImportError, OSError, RuntimeError):
+        return None, ""
+    return (installed.binary, installed.version) if installed and installed.binary else (None, "")
+
+
+def _addon_package_of(module_path: str) -> tuple[Optional[Path], str]:
+    parts = Path(module_path).parts
+    marks = [i for i, part in enumerate(parts) if part == "node_modules"]
+    if not marks or marks[-1] + 1 >= len(parts):
+        return None, ""
+    at = marks[-1]
+    package = parts[at + 1]
+    if package.startswith("@") and at + 2 < len(parts):
+        package = f"{package}/{parts[at + 2]}"
+    return Path(*parts[:at]), package
+
+
+def _node_abi_remedy(root: Optional[Path], package: str, node: Path, npm: Path) -> str:
+    windows = os.name == "nt"
+    quote = (lambda p: "'" + str(p).replace("'", "''") + "'") if windows else (lambda p: shlex.quote(str(p)))
+    target = f" {quote(package)} --prefix {quote(root)}" if root is not None else ""
+    if windows:
+        rebuild = f"$env:Path = {quote(str(node.parent) + ';')} + $env:Path; & {quote(npm)} rebuild{target}"
+    else:
+        rebuild = f"PATH={quote(node.parent)}:\"$PATH\" {quote(npm)} rebuild{target}"
+    if root is None:
+        return f"in the server's package directory run {rebuild}"
+    if root.parent.name != "_npx":
+        return rebuild
+    delete = f"Remove-Item -Recurse -Force {quote(root)}" if windows else f"rm -rf {quote(root)}"
+    return f"{delete} (Hermes reinstalls it on the next start), or {rebuild}"
+
+
+def node_abi_error(server_name: str, stderr_text: str) -> Optional[NodeAbiMismatchError]:
+    """Return a remedy-naming error when stderr shows a Node native-addon ABI mismatch, else None."""
+    if not stderr_text or not any(marker in stderr_text for marker in _ABI_MARKERS):
+        return None
+    found = _MODULE_PATH.search(stderr_text)
+    module = (found.group(1) or found.group(2)) if found else ""
+    versions = _ABI_VERSIONS.search(stderr_text)
+    node, node_version = _managed_node_binary("node")
+    npm, _ = _managed_node_binary("npm")
+    ours = f"Hermes's Node {node_version}".strip() if node_version else "Hermes's Node"
+    built = (
+        f"NODE_MODULE_VERSION {versions.group(1)}; {ours} needs {versions.group(2)}"
+        if versions
+        else f"it does not load under {ours}"
+    )
+    head = (
+        f"native addon built for a different Node.js ({built}): {module or 'see logs/mcp-stderr.log'}. "
+        "Hermes runs MCP servers on its own Node; rebuild the server under it"
+    )
+    if node is None or npm is None:
+        return NodeAbiMismatchError(
+            f"{head}: install Hermes's Node with `hermes pm install npm`, then run `hermes mcp test {server_name}`"
+        )
+    root, package = _addon_package_of(module) if module else (None, "")
+    return NodeAbiMismatchError(f"{head}: {_node_abi_remedy(root, package, node, npm)}")
 
 # Stateless (2026-07-28) servers reject a legacy ``initialize`` with this or plain method-not-found.
 _JSONRPC_UNSUPPORTED_PROTOCOL_VERSION = -32022

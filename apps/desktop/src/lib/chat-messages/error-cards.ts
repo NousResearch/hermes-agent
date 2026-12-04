@@ -21,6 +21,22 @@ function shedError(message: ChatMessage): ChatMessage {
   return copy
 }
 
+// Where the conversation's newest prompt sits in `messages`: matched by id, or by its
+// stored row when the page carries the hydrated copy. Absent from the page = after it.
+function latestUserIndex(messages: ChatMessage[], latestUser: ChatMessage | undefined): number {
+  if (!latestUser) {
+    return messages.findLastIndex(isVisibleUser)
+  }
+
+  const index = messages.findLastIndex(
+    message =>
+      isVisibleUser(message) &&
+      (message.id === latestUser.id || (latestUser.rowId !== undefined && message.rowId === latestUser.rowId))
+  )
+
+  return index === -1 ? messages.length : index
+}
+
 /**
  * The error cards this transcript should still paint as live. A failed turn's card
  * is the way forward for the conversation's latest turn on the route that failed;
@@ -32,9 +48,17 @@ function shedError(message: ChatMessage): ChatMessage {
  * backend-facing user-ordinal space (`isFailedUserTurn`) and the refresh merge
  * (`preserveLocalAssistantErrors`) read it. Returns `messages` itself when no card
  * retires, so the runtime repository's identity cache stays warm.
+ *
+ * `latestUser` is the conversation's newest visible prompt (the live store's tail),
+ * because `messages` may be an older display page that stops before it: a page
+ * without that prompt holds only history.
  */
-export function retireSupersededErrorCards(messages: ChatMessage[], route: SessionRoute): ChatMessage[] {
-  const lastUserIndex = messages.findLastIndex(isVisibleUser)
+export function retireSupersededErrorCards(
+  messages: ChatMessage[],
+  route: SessionRoute,
+  latestUser?: ChatMessage
+): ChatMessage[] {
+  const lastUserIndex = latestUserIndex(messages, latestUser)
   let retired: ChatMessage[] | null = null
 
   for (let index = 0; index < messages.length; index += 1) {

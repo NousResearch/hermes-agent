@@ -238,8 +238,17 @@ function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled
   return messages
 }
 
-/** The transcript as painted: superseded error cards retired against the session's own route. */
-function usePaintedMessages(messages: ChatMessage[], runtimeId: null | string): ChatMessage[] {
+/**
+ * The transcript as painted: superseded error cards retired against the session's own
+ * route. `liveMessages` is the live store, whose tail holds the conversation's newest
+ * prompt even when `messages` is an older history page.
+ */
+function usePaintedMessages(
+  messages: ChatMessage[],
+  liveMessages: ChatMessage[],
+  runtimeId: null | string
+): ChatMessage[] {
+  const latestUser = useMemo(() => liveMessages.findLast(m => m.role === 'user' && !m.hidden), [liveMessages])
   // One string, so only a model/provider change in $sessionStates re-renders.
   const routeKey = useStoreSelector($sessionStates, states => {
     const state = runtimeId ? states[runtimeId] : undefined
@@ -250,8 +259,8 @@ function usePaintedMessages(messages: ChatMessage[], runtimeId: null | string): 
   return useMemo(() => {
     const [provider = '', model = ''] = routeKey.split('\n')
 
-    return retireSupersededErrorCards(messages, { model, provider })
-  }, [messages, routeKey])
+    return retireSupersededErrorCards(messages, { model, provider }, latestUser)
+  }, [latestUser, messages, routeKey])
 }
 
 /**
@@ -356,7 +365,7 @@ export function ChatRuntimeBoundary({
   }, [messages, windowPages])
 
   const currentMessages = history.page?.messages ?? windowedMessages
-  const paintedMessages = usePaintedMessages(currentMessages, runtimeId)
+  const paintedMessages = usePaintedMessages(currentMessages, messages, runtimeId)
   // Release the store's paged-through history (persisted rows older than the
   // window) instead of retaining it for the window's lifetime (#77311). A
   // static history page is not the live store, and neither is a suppressed

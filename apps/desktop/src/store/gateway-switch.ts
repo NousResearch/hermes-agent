@@ -8,9 +8,11 @@ import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
 import { resetDeadSessionPrune } from '@/store/dead-session-prune'
 import { resetSessionsLimit } from '@/store/layout'
 import { resetLiveSync } from '@/store/live-sync'
+import { resetPendingOnboardingDecision } from '@/store/onboarding-run'
 import { invalidateProfileListFetches } from '@/store/profile'
 import { exitProjectScope } from '@/store/project-scope'
 import { clearLiveReactionOverlays } from '@/store/reactions-local'
+import { $seenGroupRooms } from '@/store/seen-group-rooms'
 import {
   $unreadFinishedSessionIds,
   setActiveSessionId,
@@ -70,6 +72,11 @@ let switchLifecycle: GatewaySwitchLifecycle | null = null
 export type GatewaySwitchToken = number
 
 let latestSwitchToken = 0
+
+/** Capture the switch generation so async work cannot release a newer wipe's barrier. */
+export function currentGatewaySwitchToken(): GatewaySwitchToken {
+  return latestSwitchToken
+}
 
 /** True only while token owns the latest connection-switch lifecycle. */
 export function isCurrentGatewaySwitch(token: GatewaySwitchToken): boolean {
@@ -234,6 +241,8 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // The star map is a scan of the outgoing backend's skills and memory; an open view reloads it
   // when the switch ends (endGatewaySwitch), not here: the outgoing source is still active.
   resetStarmapGraph()
+  // Group chats remembered from the outgoing backend's agents are not the next one's.
+  $seenGroupRooms.set([])
   setCronJobs([])
   setMessagingSessions([])
   setMessagingListServer(null)
@@ -255,6 +264,7 @@ export function wipeSessionListsForGatewaySwitch(): void {
   clearAllSessionControl()
   resetLiveRuntimeTracking()
   resetLiveSync()
+  resetPendingOnboardingDecision()
   $unreadFinishedSessionIds.set([])
   setSessionsLoading(true)
   setSessionsLoadError(false)

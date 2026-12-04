@@ -3,7 +3,7 @@
 ``check-windows-footguns.py <path>`` is documented as "specific files/dirs to
 scan", but any path outside ``REPO_ROOT`` used to raise an unhandled
 ``ValueError`` from ``Path.relative_to()`` — in ``should_scan_file()`` for the
-EXCLUDED_FILES lookup, and again in ``main()`` when printing a match.
+EXCLUDED_FILES lookup, and again when formatting a match.
 """
 import importlib.util
 import subprocess
@@ -76,6 +76,10 @@ def test_display_path_absolute_outside_repo(linter, tmp_path):
     assert linter.display_path(outside) == str(outside)
 
 
+def test_display_path_relative_to_custom_root(linter, tmp_path):
+    assert linter.display_path(tmp_path / "inside.py", tmp_path) == "inside.py"
+
+
 # ── end-to-end through the CLI ──────────────────────────────────────────────
 def test_cli_does_not_crash_on_outside_path(tmp_path):
     outside = tmp_path / "clean.py"
@@ -100,8 +104,8 @@ def test_cli_scans_outside_directory(tmp_path):
 def test_cli_reports_violation_in_outside_file(tmp_path):
     """The strongest case: scanning still WORKS, and the match is reported.
 
-    This exercises the second crash site — the ``relative_to`` in main()'s
-    match-printing loop — and proves out-of-repo paths are still scanned rather
+    This exercises the second crash site — the ``relative_to`` in the
+    match-formatting loop — and proves out-of-repo paths are still scanned rather
     than being silently skipped to dodge the exception.
     """
     outside = tmp_path / "bad.py"
@@ -115,5 +119,5 @@ def test_cli_reports_violation_in_outside_file(tmp_path):
     result = run_cli(str(outside))
     assert "Traceback" not in result.stderr, result.stderr
     assert result.returncode == 1, "a footgun in an outside file must fail the run"
-    assert f"{outside}:3" in result.stdout
-    assert "[os.kill(pid, 0)]" in result.stdout  # windows-footgun: ok — asserting on linter output
+    assert f"{outside}:3" in result.stderr
+    assert "[os.kill(pid, 0)]" in result.stderr  # windows-footgun: ok — asserting on linter output

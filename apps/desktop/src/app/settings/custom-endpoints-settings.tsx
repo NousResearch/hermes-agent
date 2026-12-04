@@ -28,7 +28,7 @@ import type {
 
 import { ComboboxInput } from './combobox-input'
 import { EmptyState, Pill, SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
-import { SettingsProfileScope } from './profile-scope'
+import { SettingsProfileScope, useSettingsRequestScope } from './profile-scope'
 
 interface CustomEndpointsSettingsProps {
   onConfigSaved?: () => void
@@ -116,7 +116,8 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
   // Shared settings "Applies to" scope: read/write this profile's endpoints,
   // not whichever Bot is active in the left rail. Undefined follows the
   // active profile (request-shaped — never pass null, which retargets primary).
-  const scopeProfile = useStore($settingsRequestProfile)
+  const requestedProfile = useStore($settingsRequestProfile)
+  const scopeProfile = useSettingsRequestScope(requestedProfile)
   const mounted = useRef(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -138,7 +139,7 @@ export function CustomEndpointsSettings({ onConfigSaved, onMainModelChanged }: C
     }
   }
 
-  // eslint-disable-next-line no-restricted-syntax -- lifecycle guard drops stale async completions; it does not mirror an atom
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- lifecycle guard drops stale async completions; it does not mirror an atom
   useEffect(() => {
     let cancelled = false
     mounted.current = true

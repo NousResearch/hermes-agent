@@ -9,6 +9,8 @@ context). Per-route rate limiting,
 idempotency cache, body-size caps checked before reading. Generic HMAC V2 binds a timestamp for
 replay protection; body-only V1 is rejected because its signature never expires."""
 
+from __future__ import annotations
+
 import asyncio
 import base64
 import binascii
@@ -36,6 +38,7 @@ except ImportError:
     web = None  # type: ignore[assignment]
 
 from gateway.config import Platform, PlatformConfig
+from gateway.platforms._shared import secrets_match, timestamp_fresh
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
@@ -44,6 +47,8 @@ from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, We
 from gateway.platforms.webhook_mcp_events import (
     handle_mcp_event_control, mcp_event_delivery_id, render_mcp_event_prompt)
 from gateway.response_filters import is_autonomous_silence_response
+from gateway.webhook_targets import is_dispatchable_target, is_known_platform as _is_known_platform
+from persistence import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
@@ -51,11 +56,6 @@ logger = logging.getLogger(__name__)
 # distinct from None (no prefix / default).
 _PROFILE_REJECTED = object()
 _UNPARSEABLE = object()
-
-_BUILTIN_DELIVER_PLATFORMS = {
-    "telegram", "discord", "slack", "signal", "sms", "whatsapp", "matrix", "mattermost",
-    "email", "dingtalk", "feishu", "wecom", "wecom_callback", "weixin",
-    "bluebubbles", "qqbot"}
 
 # ``None`` → aiohttp binds BOTH address families. "0.0.0.0" is IPv4-only (unreachable on IPv6-only
 # networks such as Fly.io 6PN); "::" becomes IPv6-only where the kernel sets IPV6_V6ONLY=1, breaking
@@ -67,7 +67,6 @@ _DYNAMIC_ROUTES_FILENAME = "webhook_subscriptions.json"
 _RATE_WINDOW_SECONDS = 60.0
 # Hosts that only serve same-machine connections; anything else is a public bind.
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "ip6-localhost", "ip6-loopback"})
-_V2_REPLAY_WINDOW_SECONDS = 300
 # Per-route ``signature`` pin -> the header families it accepts. Body-only V1 is in none: always rejected.
 _SIGNATURE_SCHEMES: dict[str, frozenset[str]] = {
     "generic": frozenset({"v2", "standard"}),
@@ -97,7 +96,7 @@ class _WebhookDeliveryIdentity:
     delivery_id: str
 
     @classmethod
-    def from_parts(cls, profile: Optional[str], route: str, delivery_id: str) -> "_WebhookDeliveryIdentity":
+    def from_parts(cls, profile: Optional[str], route: str, delivery_id: str) -> _WebhookDeliveryIdentity:
         return cls(profile=profile or "default", route=route, delivery_id=delivery_id)
 
     @property
@@ -127,12 +126,6 @@ def _is_loopback_host(host: Optional[str]) -> bool:
     return bool(host) and host.strip().lower() in _LOOPBACK_HOSTS
 
 
-def _hmac_str_equal(provided: str, expected: str) -> bool:
-    """Timing-safe str equality tolerant of non-ASCII: ``compare_digest`` raises TypeError on non-ASCII
-    str and ``provided`` is an attacker-controlled header, so compare as UTF-8 bytes to fail closed."""
-    return hmac.compare_digest(provided.encode(), expected.encode())
-
-
 def _hex_hmac(secret: str, data: bytes) -> str:
     return hmac.new(secret.encode(), data, hashlib.sha256).hexdigest()
 
@@ -151,10 +144,10 @@ def _timestamp_fresh(raw: str, stale_msg: str, *args) -> bool:
     """True when integer timestamp header *raw* is within the replay window; unparseable → False,
     stale → warn ``stale_msg % args`` and False."""
     try:
-        age = abs(int(time.time()) - int(raw))
+        int(raw)
     except (TypeError, ValueError):
         return False
-    if age > _V2_REPLAY_WINDOW_SECONDS:
+    if not timestamp_fresh(raw):
         logger.warning(stale_msg, *args)
         return False
     return True
@@ -167,16 +160,6 @@ def _signature_pin_error(name: str, route: dict) -> Optional[str]:
         return None
     return (f"[webhook] Route '{name}' has signature {pin!r}; expected one of "
             f"{', '.join(sorted(_SIGNATURE_SCHEMES))} (or omit it to accept every supported scheme).")
-
-
-def _is_known_platform(name: str) -> bool:
-    """Cross-platform delivery target: built-in names or plugin-registered platforms."""
-    if name in _BUILTIN_DELIVER_PLATFORMS:
-        return True
-    with suppress(Exception):
-        from gateway.platform_registry import platform_registry
-        return platform_registry.is_registered(name)
-    return False
 
 
 def _json_error(message: str, status: int) -> web.Response:
@@ -213,7 +196,7 @@ def _validate_svix_signature(body: bytes, secret: str, msg_id: str, timestamp: s
     # Multiple space-separated "vN,<base64>" entries during secret rotation.
     for part in signature_header.split():
         version, _, signature = part.partition(",")
-        if _ and version == "v1" and _hmac_str_equal(signature, expected):
+        if _ and version == "v1" and secrets_match(signature, expected):
             return True
     return False
 
@@ -450,6 +433,10 @@ class WebhookAdapter(BasePlatformAdapter):
         if pin_error := _signature_pin_error(name, route):
             logger.warning("%s Dynamic route skipped.", pin_error)
             return False
+        if not is_dispatchable_target(deliver := route.get("deliver", "log")):
+            logger.warning("[webhook] Dynamic route '%s' skipped: unknown delivery target %r. "
+                           "Run `hermes webhook list` for a repair command that keeps its settings.", name, deliver)
+            return False
         try:
             # Hot-reloaded from the request handler: a malformed block must skip the route, not 500 the request.
             validate_coalesce_config(name, route)
@@ -581,7 +568,8 @@ class WebhookAdapter(BasePlatformAdapter):
         if secret != _INSECURE_NO_AUTH and not self._validate_signature(
                 request, raw_body, secret, route_config.get("signature")):
             logger.warning("[webhook] Invalid signature for route %s", route_name)
-            return None, _json_error("Invalid signature", 401)
+            # Same 404 as an unknown route, so a bad signature cannot enumerate configured route names.
+            return None, _json_error(f"Unknown route: {route_name}", 404)
         return raw_body, None
 
     @staticmethod
@@ -841,6 +829,10 @@ class WebhookAdapter(BasePlatformAdapter):
         from gateway.platforms.webhook_ingress import admit_producer
         try:
             receipt = await admit_producer(self, event)
+        except AuthorityRefusal as exc:
+            logger.error("[webhook] Delivery %s on route %s refused (%s)%s", delivery_id, route_name, exc.reason,
+                         f": {exc.detail}" if exc.detail else "")
+            return None
         except Exception:
             logger.exception("[webhook] Durable admission failed for %s", delivery_id)
             return None
@@ -864,15 +856,17 @@ class WebhookAdapter(BasePlatformAdapter):
         return "accepted"
 
     async def _finalize_delivery(self, event, authority, receipt):
-        from hermes_state_runtime import get_session_admission
+        from dataclasses import asdict
+        from gateway.platforms.api_server_store import authority_store
         try:
-            row = get_session_admission(authority.db, admission_id=receipt.admission_id)
-            if row['status'] in {'queued', 'started'}:
+            admissions = authority_store(authority).admissions
+            row = admissions.get(admission_id=receipt.admission_id)
+            if row.status in {'queued', 'started'}:
                 waiter = authority.waiters.setdefault(receipt.admission_id,
                     asyncio.get_running_loop().create_future())
                 await asyncio.shield(waiter)
-                row = get_session_admission(authority.db, admission_id=receipt.admission_id)
-            event._webhook_receipt = (authority, authority._receipt(row))
+                row = admissions.get(admission_id=receipt.admission_id)
+            event._webhook_receipt = (authority, authority._receipt(asdict(row)))
             await self._end_webhook_session(event, event.source.chat_id)
         except Exception:
             logger.exception("[webhook] Could not finalize admitted delivery %s", receipt.admission_id)
@@ -933,11 +927,11 @@ class WebhookAdapter(BasePlatformAdapter):
         if family == "standard":
             return _validate_svix_signature(body, secret, *svix)
         if family == "linear":
-            return _hmac_str_equal(present["linear"], _hex_hmac(secret, body))
+            return secrets_match(present["linear"], _hex_hmac(secret, body))
         if family == "github":
-            return _hmac_str_equal(present["github"], "sha256=" + _hex_hmac(secret, body))
+            return secrets_match(present["github"], "sha256=" + _hex_hmac(secret, body))
         if family == "gitlab":
-            return _hmac_str_equal(present["gitlab"], secret)
+            return secrets_match(present["gitlab"], secret)
         # Generic V2: hex HMAC-SHA256 of "<timestamp>.<body>", X-Webhook-Timestamp required. Presence of
         # the V2 header COMMITS to V2 — no fallback to V1 on a missing/bad timestamp.
         v2_timestamp = headers.get("X-Webhook-Timestamp", "")
@@ -948,7 +942,7 @@ class WebhookAdapter(BasePlatformAdapter):
         if not _timestamp_fresh(
                 v2_timestamp, "[webhook] Route '%s' generic HMAC V2 timestamp outside replay window", route_name):
             return False
-        return _hmac_str_equal(present["v2"], _hex_hmac(secret, v2_timestamp.encode() + b"." + body))
+        return secrets_match(present["v2"], _hex_hmac(secret, v2_timestamp.encode() + b"." + body))
 
     # --- Prompt rendering ---
 
@@ -1056,11 +1050,16 @@ class WebhookAdapter(BasePlatformAdapter):
         """Route response to another platform (telegram, discord, etc.)."""
         if not self.gateway_runner:
             return SendResult(success=False, error="No gateway runner for cross-platform delivery")
+        profile = delivery.get("profile")
         try:
             target_platform = Platform(platform_name)
         except ValueError:
-            return SendResult(success=False, error=f"Unknown platform: {platform_name}")
-        profile = delivery.get("profile")
+            from hermes_cli.left_core_migration import platform_install_hint
+            from hermes_cli.profiles import get_profile_dir
+            # The routed profile's plugin state and commands, read from its home: entering its runtime scope
+            # here would resolve its secrets on the event loop just to word an error.
+            hint = platform_install_hint(platform_name, get_profile_dir(profile) if profile else None)
+            return SendResult(success=False, error=f"Unknown platform: {platform_name}{hint}")
         if not (adapter := self._find_adapter(target_platform, profile)):
             return SendResult(success=False, error=f"Platform {platform_name} not connected")
         extra = delivery.get("deliver_extra", {})

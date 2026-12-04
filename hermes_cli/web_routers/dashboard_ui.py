@@ -321,13 +321,17 @@ async def post_agent_plugin_activate(request: Request):
     profile = profile_name_for_home(home) if str(home) not in ("", ".") else None
     if profile is None:
         raise HTTPException(status_code=400, detail="Not a Hermes profile home.")
-    from hermes_cli.plugins_activation import load_and_go_live
+    from hermes_cli.plugins_activation import go_live_outcome
 
     def _run():
         with _config_profile_scope(None if profile == "default" else profile):
             if hermes_home_key(get_hermes_home()) != hermes_home_key(home):
                 raise HTTPException(status_code=400, detail="Home is not served by this backend.")
-            return {"ok": True, "activation": load_and_go_live(name)}
+            activation, failed = go_live_outcome(name)
+            # No summary is also the answer for a deferred bundled platform; only a failed load errors.
+            if activation is None and failed:
+                return {"ok": False, "error": "Plugin did not load in the backend"}
+            return {"ok": True, "activation": activation}
 
     return await asyncio.to_thread(_run)
 

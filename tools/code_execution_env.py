@@ -12,6 +12,8 @@ import subprocess
 import sys
 from typing import Dict
 
+from agent.turn_lineage import mark_turn_child_env
+
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
 
@@ -65,7 +67,7 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
     OS-essential allowlist passes by exact name.
     """
     try:
-        from tools.env_passthrough import is_env_passthrough, resolve_passthrough_value, scoped_passthrough_additions
+        from terminal_backends.env_passthrough import is_env_passthrough, resolve_passthrough_value, scoped_passthrough_additions
     except Exception:
         is_env_passthrough = lambda _: False
         resolve_passthrough_value = lambda _name, _fallback: None
@@ -127,6 +129,8 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     # A local session's client toolchain replaces the daemon's PATH / venv, then the whole scrub (secret
     # names, delegated-child restrictions) runs over the merged environment.
     child_env = _scrub_child_env(toolchain_environ(), toolchain=frozenset(tool_env()))
+    # Its subprocesses are this turn's, like a terminal command's (agent.turn_lineage).
+    mark_turn_child_env(child_env)
     child_env["HERMES_RPC_SOCKET"] = rpc_endpoint
     child_env["HERMES_RPC_TOKEN"] = rpc_token
     child_env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -162,7 +166,7 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     # (PYTHONPATH is in _SAFE_ENV_PREFIXES so it passes the scrub). External project interpreters
     # must not inherit Hermes dependencies (#74817). PM's own interpreter, however, can be a
     # bare bundled Python whose dependencies live in the selected generation, not sys.prefix.
-    from tools.environments.local_pythonpath import (
+    from terminal_backends.local_pythonpath import (
         _strip_hermes_owned_pythonpath, _validated_runtime_venv, _same_path,
     )
     _runtime_path = None
@@ -302,7 +306,7 @@ def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:
         if recorded and os.path.isdir(recorded):
             return recorded
         try:
-            from tools.file_tools_paths import _registered_task_cwd_override
+            from terminal_backends.workspace_paths import _registered_task_cwd_override
             session_cwd = _registered_task_cwd_override(task_id)
         except Exception:
             session_cwd = None

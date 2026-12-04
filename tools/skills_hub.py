@@ -26,8 +26,8 @@ from urllib.parse import urljoin
 import httpx
 
 from hermes_constants import get_hermes_home
-from tools.url_safety import is_safe_url
-from tools.url_safety import create_ssrf_safe_client
+from utils.url_safety import is_safe_url
+from utils.url_safety import create_ssrf_safe_client
 from tools.website_policy import check_website_access
 from tools.skills_hub_models import _normalize_lock_install_path, _validate_skill_name
 from utils import atomic_write_text
@@ -137,7 +137,7 @@ def _hop_headers(headers: Optional[dict[str, str]], origin_url: str,
 
 
 def _unresolvable(url: str) -> bool:
-    from tools import url_safety
+    from utils import url_safety
 
     try:
         host = url_safety._url_hostname(url)  # the name is_safe_url looked up
@@ -175,7 +175,7 @@ def _skills_hub_http_get(url: str, *, timeout: float = _DEFAULT_HTTP_TIMEOUT,
     *params* apply to the first hop only; a redirect Location is already a full URL.
     Raises ``SkillsHubFetchBlocked`` for a refused hop and ``httpx.TooManyRedirects``
     past the hop limit; a 3xx without a Location is returned as is."""
-    from tools.url_safety import SSRFConnectionBlocked
+    from utils.url_safety import SSRFConnectionBlocked
 
     current_url = url
     with skills_hub_http_session():  # one client for the whole chain, not one per hop
@@ -228,7 +228,7 @@ def _guarded_http_stream(
     timeout: int = _DEFAULT_HTTP_TIMEOUT,
 ) -> Iterator[Optional[httpx.Response]]:
     """Stream one response with bounded, policy-checked redirects."""
-    from tools.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
+    from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
 
     current_url = url
     current_params = params
@@ -472,7 +472,7 @@ class TapsManager(_JsonStateFile):
     DEFAULT_PATH = staticmethod(_taps_file)
     _LOCK_HOLDER = threading.local()
 
-    def load(self) -> list[dict]:
+    def list_taps(self) -> list[dict]:
         return self._read().get("taps", [])
 
     def save(self, taps: list[dict]) -> None:
@@ -498,8 +498,6 @@ class TapsManager(_JsonStateFile):
             return len(kept) != len(taps)
 
         return self._update(drop)
-
-    list_taps = load
 
 
 def append_audit_log(action: str, skill_name: str, source: str,

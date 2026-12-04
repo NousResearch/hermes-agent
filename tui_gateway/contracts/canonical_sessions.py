@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import RootModel
 
 from .base import JsonValue, Params, Result
-from .common import ProfileParams, TranscriptMessage
+from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
@@ -19,14 +19,6 @@ class CanonicalSessionParams(ProfileParams):
     session_id: str
 
 
-class CanonicalClientIdentity(Params):
-    """A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64
-    printable ASCII without spaces. Attribution only (owners advertising ``session-client-v1``)."""
-
-    name: str
-    version: str | None = None
-
-
 class CanonicalCreateParams(ProfileParams):
     request_id: str | None = None
     source: Literal['cli', 'tui', 'gui', 'acp', 'tool', 'oneshot'] = 'cli'
@@ -34,6 +26,8 @@ class CanonicalCreateParams(ProfileParams):
     # The sessions-row ``cwd`` when it differs from the execution ``cwd`` (the classic CLI records
     # main's stamp: the launch dir, ``""`` = none); ``cwd`` stays where the tools run.
     row_cwd: str | None = None
+    # Explicit project id stamped on the new sessions row (row metadata only; never enters policy/prompt).
+    project_id: str | None = None
     model: str | None = None
     provider: str | None = None
     base_url: str | None = None
@@ -104,6 +98,13 @@ class CanonicalPendingAdmission(AdmissionStatus):
     # until that turn settles it, but it returns to ``queued`` if its text never reached the turn, so a
     # client keeps it at its queued rank. Absent from an owner that predates it.
     steering: bool | None = None
+    # The label the submitting connection announced (attribution only), and whether the gateway admitted
+    # it for an automation: a viewer that did not send the turn shows where it came from. Absent from an
+    # owner that predates them.
+    client: CanonicalClientLabel | None = None
+    automation: bool | None = None
+    #: ``hidden``: model-facing text (a widget intent, a goal control) no client shows as a user bubble.
+    display_kind: Literal['hidden'] | None = None
 
 
 class CanonicalPendingPrompt(Result):
@@ -182,7 +183,7 @@ class CanonicalListParams(ProfileParams):
     title: str | None = None
     include_hidden: bool = False
     # Only conversations of this folder, judged on each conversation's first row by the classic CLI's
-    # ``hermes -c`` rule (``hermes_state_sessions.workspace_key``): its git repo root equals this, or
+    # ``hermes -c`` rule (``persistence.conversation.sessions.workspace_key``): its git repo root equals this, or
     # (no root recorded) its cwd is this folder or under it. Pass the caller's repo root (else its cwd).
     workspace: str | None = None
     # Each row also carries the picker fields below (off by default: a live-list poll does not pay for them).
@@ -254,6 +255,9 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     attachments: list[CanonicalAttachment] | None = None
     finite: bool = False
     unattended: bool = False
+    # A Hermes turn ran this finite submitter (``agent.turn_lineage``). It only removes trust (no
+    # remote repository writes under ``single_query_mode: deny``); ``false`` is the same as omitting it.
+    hermes_launched: bool = False
     surface: str | None = None
     voice_context: str | None = None
     interrupted: bool = False

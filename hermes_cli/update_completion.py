@@ -90,11 +90,23 @@ def run_completion(request: dict) -> dict:
         # The child joins the update tree's checkout lock: it inherits the locked fd (POSIX)
         # or dies with us (Windows job: created suspended, bound, then resumed, so nothing it
         # starts runs outside the job), so the lock is never free while it runs.
+        # Windows: CREATE_NO_WINDOW gives this child its own windowless console, and THAT
+        # console supplies the stdin it inherits -- isatty() reports a TTY while no keystroke
+        # can ever arrive (the user's console stays the parent's), so a tail prompt
+        # (memory-provider dependency consent, config migration) was displayed and never
+        # answerable, wedging the update with its lock held (#125437). A pipe closed before the
+        # child runs reads as an honest non-interactive stdin (not NUL: CPython reports Windows
+        # char devices as TTYs), so every prompt takes its documented non-interactive path.
+        # POSIX keeps stdin inherited for interactive prompts
+        # (test_interactive_configuration_keeps_terminal_input).
         proc = subprocess.Popen(
             command, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdin=subprocess.PIPE if os.name == "nt" else None,
             # detached-spawn: ok — awaited; holds the checkout lock fd so an update finishes atomically even if this parent dies
             **({"start_new_session": True, "pass_fds": checkout_lock_fds(root)} if os.name == "posix" else
                {"creationflags": subprocess.CREATE_NO_WINDOW | CREATE_SUSPENDED}))
+        if os.name == "nt":
+            proc.stdin.close()  # immediate EOF, never a wait no writer can end
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         try:
             # A failure here unwinds through the cleanup below, never orphans the child.
@@ -185,7 +197,8 @@ def _running_record(request: dict) -> dict | None:
     found = read_run_record(request["receipt"]["update_id"])
     if found is None or found[1].get("outcome") != "running":
         return None
-    found[1].pop("writer_pid", None)
+    for key in ("writer_pid", "writer_create_time", "writer_boot_start"):
+        found[1].pop(key, None)
     return found[1]
 
 
@@ -340,7 +353,7 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
         if refused is not None:
             raise RuntimeError("could not join the update's checkout lock "
                                f"({refused.reason or f'held by process {refused.pid}'})")
-    from hermes_cli.venv_sync import arm_completion, collect_superseded_generations
+    from hermes_cli.venv_sync import arm_completion, collect_superseded_generations, record_failed_sync
 
     # The foreign-owned-venv refusal runs in the parent BEFORE the swap (update_cmd_commit
     # .preflight_refusal); the tail was armed there too, so this re-arm is an idempotent backstop.
@@ -349,13 +362,20 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
     convert_treeless_checkout_first(root)
     with receipt.worker_context(update_id):
         try:
-            # This file runs from the new tree, so its lockfile carries the new
-            # pins; tools (incl. bumped uv/python) land before the sync uses them.
-            ensure_tools_for_sync()
-            # An update never fails because of a plugin: misfits are disabled and reported. A
-            # pre-PM tree that reached this code with no recorded selection carries its old venv.
-            pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
-                         evict_incompatible_plugins=True)
+            try:
+                # This file runs from the new tree, so its lockfile carries the new
+                # pins; tools (incl. bumped uv/python) land before the sync uses them.
+                ensure_tools_for_sync()
+                # An update never fails because of a plugin: misfits are disabled and reported. A
+                # pre-PM tree that reached this code with no recorded selection carries its old venv.
+                pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
+                             evict_incompatible_plugins=True)
+            except Exception:
+                # As a launch's failed sync does: the previous generation stays selected, and the
+                # paused gateways may resume on it instead of waiting for a retry (#145470). Only
+                # this dependency step counts: a collector failure after it leaves the venv current.
+                record_failed_sync(root)
+                raise
             collect_superseded_generations(root)
         finally:
             request["pm_receipt"] = receipt.last_for_update(update_id)
@@ -460,6 +480,10 @@ def _complete_selected(request: dict) -> bool:
         record_stage("restart", "skipped")
         print(f"  ✓ Gateway restart skipped: {skip}.")
         return complete
+    # This is a fresh interpreter: the gateways the pause left running with their restart pending ride
+    # the request's token, so the fleet restart does not wait the full drain on them a second time.
+    from hermes_cli.update_cmd_posix_pause import adopt_left_pending
+    adopt_left_pending(request["windows_resume"])
     restart = update_cmd._restart_gateway_fleet_after_update(plan, request["gateway_mode"])
     record_stage("restart", "failed" if getattr(restart, "incomplete", False) else "success")
     update_cmd._resume_windows_gateways_and_merge_outcome(restart, request["windows_resume"], request["gateway_mode"])

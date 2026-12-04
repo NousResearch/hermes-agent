@@ -65,6 +65,11 @@
   border: 0;
   border-radius: var(--portal-radius-settings-card);
   background: var(--ui-bg-card);
+}
+
+/* Content clips to the rounded fill at zero specificity, so a card that scrolls its own content
+   (the Library and run-history tables' overflow-x: auto) still scrolls instead of cutting it off. */
+:where(:root[data-shell='portal'] .portal-card) {
   overflow: clip;
 }
 

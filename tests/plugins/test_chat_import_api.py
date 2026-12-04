@@ -18,7 +18,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugins" / "chat-import"
 PREFIX = "/api/plugins/chat-import"
@@ -63,7 +63,7 @@ def _zip(files: dict[str, object]) -> bytes:
 @pytest.fixture
 def plugin(tmp_path, monkeypatch):
     module = _load("dashboard/plugin_api.py", "hermes_chat_import_api_test")
-    monkeypatch.setattr(module, "_open_db", lambda: SessionDB(db_path=tmp_path / "state.db"))
+    monkeypatch.setattr(module, "_open_store", lambda: open_persistence(profile_scope(home=tmp_path)))
     return module
 
 
@@ -109,11 +109,8 @@ def test_preview_then_import_a_claude_export(client, tmp_path):
 
     assert again["skipped"] == ["conv-1"]
     assert again["imported"] == ["conv-2"]
-    db = SessionDB(db_path=tmp_path / "state.db")
-    try:
-        assert db.get_session("conv-1")["title"] == "Greeting Chat"
-    finally:
-        db.close()
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        assert store.sessions.get("conv-1").as_session_row()["title"] == "Greeting Chat"
 
 
 def test_import_opens_the_database_of_the_profile_that_started_it(tmp_path, monkeypatch):
@@ -122,11 +119,11 @@ def test_import_opens_the_database_of_the_profile_that_started_it(tmp_path, monk
     profile_home.mkdir(parents=True)
     homes = []
 
-    def open_db():
+    def open_store():
         homes.append(get_hermes_home())
-        return SessionDB(db_path=tmp_path / "state.db")
+        return open_persistence(profile_scope(home=tmp_path))
 
-    monkeypatch.setattr(module, "_open_db", open_db)
+    monkeypatch.setattr(module, "_open_store", open_store)
     app = FastAPI()
 
     @app.middleware("http")
@@ -222,7 +219,7 @@ def test_job_fails_when_the_database_cannot_open(client, plugin, monkeypatch):
     def locked():
         raise sqlite3.OperationalError("unable to open database file")
 
-    monkeypatch.setattr(plugin, "_open_db", locked)
+    monkeypatch.setattr(plugin, "_open_store", locked)
     data = _zip({"conversations.json": CLAUDE_EXPORT})
     upload_id = client.post(f"{PREFIX}/preview", files=[("file", ("claude.zip", data, "application/zip"))]).json()[
         "uploadId"]
@@ -233,14 +230,29 @@ def test_job_fails_when_the_database_cannot_open(client, plugin, monkeypatch):
     assert job["error"] == "unable to open database file"
 
 
+def test_an_unexpected_error_fails_the_job_instead_of_leaving_it_importing(client, plugin, monkeypatch):
+    def broken(store, session):
+        raise AttributeError("store has no attribute 'import_sessions'")
+
+    monkeypatch.setattr(plugin.importer, "import_session", broken)
+    data = _zip({"conversations.json": CLAUDE_EXPORT})
+    upload_id = client.post(f"{PREFIX}/preview", files=[("file", ("claude.zip", data, "application/zip"))]).json()[
+        "uploadId"]
+
+    job = _wait(client, client.post(f"{PREFIX}/import", json={"uploadId": upload_id}).json()["jobId"])
+
+    assert job["status"] == "failed"
+    assert job["error"] == "store has no attribute 'import_sessions'"
+
+
 def test_cancel_stops_the_import_after_the_current_conversation(client, plugin, monkeypatch):
     started, release = threading.Event(), threading.Event()
     real_import = plugin.importer.import_session
 
-    def slow_import(db, session):
+    def slow_import(store, session):
         started.set()
         release.wait(5)
-        return real_import(db, session)
+        return real_import(store, session)
 
     monkeypatch.setattr(plugin.importer, "import_session", slow_import)
     data = _zip({"conversations.json": CLAUDE_EXPORT})
@@ -327,13 +339,10 @@ def test_unitalk_chats_are_read_from_convex_and_imported_locally(client, unitalk
     job = _wait(client, client.post(f"{PREFIX}/import", json={"uploadId": body["uploadId"]}).json()["jobId"])
 
     assert job["imported"] == ["thread-1"]
-    db = SessionDB(db_path=tmp_path / "state.db")
-    try:
-        session = db.get_session("thread-1")
-        assert session["source"] == "unitalk"
-        assert [m["content"] for m in db.get_messages("thread-1")] == ["Plan my week", "Here it is"]
-    finally:
-        db.close()
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        assert store.sessions.get("thread-1").as_session_row()["source"] == "unitalk"
+        transcript = store.messages.read_transcript("thread-1")
+        assert [m.as_wire_row()["content"] for m in transcript] == ["Plan my week", "Here it is"]
 
 
 def test_unitalk_preview_requires_a_session(client, unitalk):

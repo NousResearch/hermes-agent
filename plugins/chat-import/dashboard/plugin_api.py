@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
-import sqlite3
 import sys
 import threading
 import uuid
@@ -62,10 +61,11 @@ class UnitalkBody(BaseModel):
     token: str = ""
 
 
-def _open_db() -> Any:
-    from hermes_state import SessionDB
+def _open_store() -> Any:
+    from persistence_assembly import open_persistence, profile_scope
 
-    return SessionDB()
+    # Runs on the job thread, which carries the request's profile scope.
+    return open_persistence(profile_scope())
 
 
 def _fingerprint(source: BinaryIO) -> str:
@@ -157,12 +157,9 @@ def _run_job(job_id: str, conversations: list[Any]) -> None:
             return job_id in _stopping
 
     try:
-        db = _open_db()
-        try:
+        with _open_store() as store:
             result = importer.import_conversations(
-                db, conversations, on_progress=on_progress, should_stop=should_stop)
-        finally:
-            db.close()
+                store, conversations, on_progress=on_progress, should_stop=should_stop)
         finished = len(result.imported) + len(result.skipped) + len(result.failed)
         with _lock:
             job.update(
@@ -173,7 +170,7 @@ def _run_job(job_id: str, conversations: list[Any]) -> None:
             )
         if result.failed:
             _log_failed_conversations(job, result.failed)
-    except (sqlite3.Error, OSError) as exc:
+    except Exception as exc:  # health: allow BLE001 -- a dead job thread leaves the UI polling "importing" forever
         with _lock:
             job.update(status="failed", error=str(exc), step=tracing.STEP_SESSION_DB)
         tracing.log_failure({

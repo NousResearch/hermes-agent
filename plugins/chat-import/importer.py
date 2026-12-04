@@ -6,6 +6,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from persistence import PermanentStoreError, PersistenceError
+
 
 @dataclass
 class ImportResult:
@@ -66,20 +68,26 @@ def invisible_suffix_for(value: str) -> str:
             return suffix
 
 
-def _errors(result: dict[str, Any]) -> list[str]:
-    return [e if isinstance(e, str) else (e or {}).get("error") or "unknown import error" for e in result.get("errors") or []]
+def _errors(result: Any) -> list[str]:
+    return [e if isinstance(e, str) else (e or {}).get("error") or "unknown import error" for e in result.errors]
 
 
-def import_session(db: Any, session: dict[str, Any]) -> dict[str, Any]:
+def _is_title_conflict(exc: PermanentStoreError) -> bool:
+    return isinstance(exc.__cause__, sqlite3.IntegrityError) and "sessions.title" in str(exc)
+
+
+def import_session(store: Any, session: dict[str, Any]) -> Any:
     try:
-        return db.import_sessions([session])
-    except sqlite3.IntegrityError:
+        return store.maintenance.import_sessions([session])
+    except PermanentStoreError as exc:
+        if not _is_title_conflict(exc):
+            raise
         title = (session.get("title") or "") + invisible_suffix_for(session["id"])
-        return db.import_sessions([{**session, "title": title}])
+        return store.maintenance.import_sessions([{**session, "title": title}])
 
 
 def import_conversations(
-    db: Any,
+    store: Any,
     conversations: list[Any],
     *,
     on_progress: Callable[[str], None] | None = None,
@@ -90,16 +98,16 @@ def import_conversations(
         if should_stop and should_stop():
             break
         try:
-            outcome = import_session(db, to_session(conversation))
+            outcome = import_session(store, to_session(conversation))
             errors = _errors(outcome)
-            if not outcome.get("ok") or errors:
+            if not outcome.ok or errors:
                 raise ValueError(errors[0] if errors else "Import failed")
-            if conversation.id in (outcome.get("skipped_ids") or []):
+            if conversation.id in outcome.skipped_ids:
                 result.skipped.append(conversation.id)
             else:
                 result.imported.append(conversation.id)
             if on_progress:
                 on_progress(conversation.id)
-        except (ValueError, sqlite3.Error) as exc:
+        except (ValueError, PersistenceError) as exc:
             result.failed[conversation.id] = str(exc)
     return result

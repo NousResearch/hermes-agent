@@ -15,7 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugins" / "chat-import"
 PREFIX = "/api/plugins/chat-import"
@@ -64,7 +64,7 @@ def plugin(tmp_path, monkeypatch):
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    monkeypatch.setattr(module, "_open_db", lambda: SessionDB(db_path=tmp_path / "state.db"))
+    monkeypatch.setattr(module, "_open_store", lambda: open_persistence(profile_scope(home=tmp_path)))
     return module
 
 
@@ -121,7 +121,7 @@ def test_a_database_failure_is_logged_with_the_job_and_the_import_request_id(cli
     def locked():
         raise sqlite3.OperationalError("unable to open database file")
 
-    monkeypatch.setattr(plugin, "_open_db", locked)
+    monkeypatch.setattr(plugin, "_open_store", locked)
     with caplog.at_level(logging.INFO, logger=LOGGER):
         job_id, job = _import(client, _preview(client))
 

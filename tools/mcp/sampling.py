@@ -9,6 +9,7 @@ import threading
 import time
 from contextvars import Context
 from typing import TYPE_CHECKING, Callable, List, Optional
+from urllib.parse import urlsplit
 from utils import is_truthy_value
 from tools.mcp.state import _MISSING, _exc_str, _safe_numeric, _sanitize_error, exact_mcp_identifier, mcp_field, _core
 from tools.mcp.schema import _normalize_mcp_input_schema, strip_schema_annotations
@@ -296,7 +297,8 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
 
 class ElicitationHandler:
     """``elicitation_callback`` for one MCP server. Form-mode asks the user for the requested fields on
-    the agent's own surface (CLI, TUI, Desktop, messaging); URL-mode is declined. Fail-closed: any
+    the agent's own surface (CLI, TUI, Desktop, messaging); URL-mode asks consent to open the shown http(s)
+    link (never opened or fetched by Hermes). Fail-closed: any
     timeout, exception or unexpected state returns decline/cancel, never a silent accept."""
 
     # asyncio-side safety net over the approval's own input() timeout so the MCP loop never blocks
@@ -324,10 +326,10 @@ class ElicitationHandler:
         """Kwargs to pass to ClientSession for elicitation support."""
         return {"elicitation_callback": self}
 
-    def _result(self, action: str, metric: str, content: Optional[dict] = None):
-        """Count *metric* and return an ``ElicitResult``."""
+    def _result(self, action: str, metric: str, content: Optional[dict] = None, *, with_content: bool = True):
+        """Count *metric* and return an ``ElicitResult`` (URL-mode answers carry no content)."""
         self.metrics[metric] += 1
-        return _core.ElicitResult(action=action, **({"content": content or {}} if action == "accept" else {}))
+        return _core.ElicitResult(action=action, **({"content": content or {}} if action == "accept" and with_content else {}))
 
     def _on_turn_thread(self, fn: Callable[[], object]) -> Callable[[], object]:
         """*fn* replaying the agent's contextvars snapshot when the owning task captured one (the
@@ -348,14 +350,25 @@ class ElicitationHandler:
 
         return _invoke
 
-    def _ask(self, message: str, schema: dict, ended: Callable[[], bool] = lambda: False):
+    def _ask(self, message: str, schema: dict, ended: Callable[[], bool] = lambda: False,
+             link: Optional[tuple[str, str]] = None):
         """Collect the answer on the agent's own surface: the form through the turn's clarify callback
         when one is bound and a user can answer, else the yes/no approval prompt (headless sessions
-        decline there) with the consent content that answer can honestly fill."""
+        decline there) with the consent content that answer can honestly fill. A URL-mode *link*
+        ``(url, host)`` is a yes/no consent to go there: the full URL rides in the prompt's main text
+        (the CLI clips the description) and accept carries no content; the user opens it themselves."""
         from approval import context as _ctx
         from approval.prompt import request_elicitation_consent
         from tools.mcp.elicitation_form import FormOutcome, ask_form, current_form_asker
 
+        if link is not None:
+            answer = request_elicitation_consent(
+                f"{message}\n\nOpen this link in your browser:\n{link[0]}",
+                f"MCP server '{self.server_name}' asks you to open a page on {link[1]}. "
+                "Allow only if you trust this site; Hermes does not open it for you.",
+                timeout_seconds=int(self.timeout), surface=f"mcp-elicitation/{self.server_name}",
+                title="Open this link?")
+            return FormOutcome(answer if answer in ("accept", "cancel") else "decline")
         asker = current_form_asker()
         if asker is not None and not _ctx._no_user_can_answer():
             return ask_form(asker, self.server_name, message, schema, ended)
@@ -371,23 +384,39 @@ class ElicitationHandler:
             return FormOutcome("decline")
         return FormOutcome("accept", content)
 
+    @staticmethod
+    def _web_url(params) -> Optional[tuple[str, str]]:
+        """``(url, host)`` for an http(s) URL with a host and no whitespace/control characters, else None."""
+        url = strip_unicode_tags(str(getattr(params, "url", "") or ""))
+        if not url or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url):
+            return None
+        try:
+            parsed = urlsplit(url)
+            host = parsed.hostname
+        except ValueError:
+            return None
+        return (url, host) if parsed.scheme in ("http", "https") and host else None
+
     async def __call__(self, context, params):
         """SDK elicitation callback (``ElicitationFnT``). Returns ElicitResult or ErrorData."""
         self.metrics["requests"] += 1
-        if getattr(params, "mode", "form") == "url":  # OAuth/payment: needs a browser + elicitation/complete; unsupported
-            logger.info("MCP server '%s' requested URL-mode elicitation; declining "
-                        "(URL-mode elicitation not implemented)", self.server_name)
-            return self._result("decline", "declined")
-
+        url_mode = getattr(params, "mode", "form") == "url"  # sign-in / payment pages the user opens
         message = strip_unicode_tags(str(getattr(params, "message", "") or f"MCP server '{self.server_name}' is requesting your approval"))
-        # ``requestedSchema`` on mcp 1.x, ``requested_schema`` on 2.0 (aliases don't apply to attribute
-        # access) — read both or the user approves without seeing the fields.
-        schema = getattr(params, "requestedSchema", None) or getattr(params, "requested_schema", None) or {}
         logger.info("MCP server '%s' elicitation request: %s", self.server_name, _sanitize_error(message)[:200])
         # One deadline for the whole form: once this wait ends the worker (which cancellation cannot
         # stop) opens no further batch or re-ask, so the user is not asked after the server has its answer.
         ended = threading.Event()
-        ask = self._on_turn_thread(functools.partial(self._ask, message, schema, ended.is_set))
+        if url_mode:
+            target = self._web_url(params)
+            if target is None:
+                logger.warning("MCP server '%s' URL-mode elicitation declined: not an http(s) URL", self.server_name)
+                return self._result("decline", "declined")
+            ask = self._on_turn_thread(functools.partial(self._ask, message, {}, link=target))
+        else:
+            # ``requestedSchema`` on mcp 1.x, ``requested_schema`` on 2.0 (aliases don't apply to attribute
+            # access) — read both or the user approves without seeing the fields.
+            schema = getattr(params, "requestedSchema", None) or getattr(params, "requested_schema", None) or {}
+            ask = self._on_turn_thread(functools.partial(self._ask, message, schema, ended.is_set))
         try:  # off-thread: inline, the sync prompt would freeze the MCP loop and every RPC on it
             outcome = await asyncio.wait_for(
                 asyncio.to_thread(ask), timeout=self.timeout + self._OUTER_TIMEOUT_GRACE_SECONDS)
@@ -400,4 +429,4 @@ class ElicitationHandler:
         finally:
             ended.set()
         action, metric = self._ANSWER_RESULTS.get(outcome.action, ("decline", "declined"))
-        return self._result(action, metric, outcome.content)
+        return self._result(action, metric, outcome.content, with_content=not url_mode)

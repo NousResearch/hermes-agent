@@ -90,8 +90,10 @@
 
 /* The one hover for a full-width row in a bleeding card (Settings link and add rows, agent overview
    rows, the instructions preview, routine rows): the row keeps padding-inline: 0 so its text and
-   controls stay on the exact text edge, and the highlight bleeds to the card's edges. The gate and
-   the hover state add no specificity, so a row's own stylesheet can narrow the bleed. */
+   controls stay on the exact text edge, and the highlight bleeds to the card's edges. The bleed is
+   part of the row's click target too (a pointer on a pseudo-element targets its element), so the
+   whole band it paints activates the row. The gate and the hover state add no specificity, so a
+   row's own stylesheet can narrow the bleed. */
 :where(:root[data-shell='portal'] .portal-card) .portal-row-bleed-hover {
   position: relative;
   isolation: isolate;
@@ -104,7 +106,6 @@
   inset-block: 0;
   inset-inline: calc(-1 * var(--portal-settings-inset));
   background: transparent;
-  pointer-events: none;
 }
 
 :where(:root[data-shell='portal'] .portal-card) .portal-row-bleed-hover:where(:hover:not(:disabled))::before {

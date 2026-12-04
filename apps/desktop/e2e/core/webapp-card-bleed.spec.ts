@@ -502,6 +502,20 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
 
       expect(bleed.background, `${selector} hover paints its bleed`).not.toBe('rgba(0, 0, 0, 0)')
       expect([bleed.left, bleed.right], `${selector} hover bleeds to both card edges`).toEqual(['-24px', '-24px'])
+
+      // The band the hover paints is part of the row's click target, as the full-width row was.
+      const bandHits = await row.evaluate(el => {
+        const r = el.getBoundingClientRect()
+        const y = r.top + r.height / 2
+
+        return [r.left - 12, r.right + 12].map(x => {
+          const hit = document.elementFromPoint(x, y)
+
+          return Boolean(hit && (hit === el || el.contains(hit)))
+        })
+      })
+
+      expect(bandHits, `${selector} side bands are part of its click target`).toEqual([true, true])
     }
 
     // A table wider than its card in a medium window (the 36rem Library table at 660px) scrolls

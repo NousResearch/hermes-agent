@@ -129,6 +129,9 @@ _ANTHROPIC_OUTPUT_LIMITS = {
     "claude-opus-4": 32_000, "claude-sonnet-4": 64_000, "claude-3-7-sonnet": 128_000,
     "claude-3-5-sonnet": 8_192, "claude-3-5-haiku": 8_192, "claude-3-opus": 4_096,
     "claude-3-sonnet": 4_096, "claude-3-haiku": 4_096, "minimax": 131_072, "qwen3": 65_536,
+    # MiniMax-M4 doubles the family output ceiling on its Anthropic-compatible endpoints;
+    # the longer key wins the substring match, so M3 / M3.1-Flash keep the 131,072 default.
+    "minimax-m4": 262_144,
 }
 # Unknown models get the highest current limit: future models are unlikely to have *less*.
 _ANTHROPIC_DEFAULT_OUTPUT_LIMIT = 128_000

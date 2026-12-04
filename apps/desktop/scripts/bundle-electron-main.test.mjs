@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -24,16 +24,21 @@ beforeAll(async () => {
   writeFileSync(
     preload,
     `
-    import { readFileSync } from 'node:fs'
+    import { existsSync, readdirSync, readFileSync } from 'node:fs'
     import { registerHooks } from 'node:module'
+    import { dirname, join } from 'node:path'
     Object.defineProperty(process, 'platform', { value: 'linux' })
     if (process.argv.some(arg => arg.startsWith('--ozone-platform='))) {
       console.log(JSON.stringify({ relaunched: process.argv.slice(2) }))
       process.exit(0)
     }
     // Externals the bundle leaves to Electron's node_modules. Stub each with
-    // every name the bundle imports from it; only app.exit is ever called.
-    const bundled = readFileSync(${JSON.stringify(bundle)}, 'utf8')
+    // every name the bundle (and its split chunks) imports from it; only app.exit is ever called.
+    const chunksDir = join(dirname(${JSON.stringify(bundle)}), 'electron-chunks')
+    const bundleFiles = [${JSON.stringify(bundle)}, ...(existsSync(chunksDir)
+      ? readdirSync(chunksDir).filter(name => name.endsWith('.mjs')).map(name => join(chunksDir, name))
+      : [])]
+    const bundled = bundleFiles.map(file => readFileSync(file, 'utf8')).join('\\n')
     const stub = specifier => {
       const names = new Set(specifier === 'electron' ? ['app'] : [])
       for (const [, list, from] of bundled.matchAll(/import\\s*\\{([^}]*)\\}\\s*from\\s*"([^"]+)"/g)) {
@@ -132,4 +137,18 @@ test('the bundled entry reads desktop.electron_flags from the parent of a profil
       HERMES_HOME: join(home, 'profiles', 'alpha')
     })
   ).toEqual({ relaunched: ['.', '--ozone-platform=x11'] })
+})
+
+test('the bundled entry splits main/lazy subsystems into electron-chunks and emits compact linked dev sourcemaps', () => {
+  const distDir = join(root, 'dist')
+  const chunksDir = join(distDir, 'electron-chunks')
+  expect(statSync(bundle).size).toBeLessThan(64 * 1024)
+  expect(existsSync(chunksDir)).toBe(true)
+  const chunkFiles = readdirSync(chunksDir).filter(name => name.endsWith('.mjs'))
+  expect(chunkFiles.length).toBeGreaterThan(1)
+  const mapPath = `${bundle}.map`
+  expect(existsSync(mapPath)).toBe(true)
+  const map = JSON.parse(readFileSync(mapPath, 'utf8'))
+  expect(map.sourcesContent).toBeUndefined()
+  expect(map.sources.some(src => src.endsWith('electron/entry.ts'))).toBe(true)
 })

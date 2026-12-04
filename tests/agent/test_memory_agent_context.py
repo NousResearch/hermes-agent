@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.agent_init import _GATEWAY_IDENTITY_PARAMS, _memory_provider_init_kwargs
+from agent.agent_init_memory_provider import _memory_provider_init_kwargs
+from agent.agent_init_params import _GATEWAY_IDENTITY_PARAMS
 
 
 def _fake_agent():

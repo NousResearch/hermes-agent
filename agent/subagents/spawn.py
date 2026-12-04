@@ -33,7 +33,7 @@ from agent.subagents.config import (
     _get_max_concurrent_children,
     _get_max_spawn_depth, _get_oneshot_max_children, _get_orchestrator_enabled,
     _inherit_parent_capabilities, _merge_request_overrides, _resolve_child_credential_pool,
-    _resolve_child_runtime,
+    _resolve_child_memory_mode, _resolve_child_runtime,
     _subagent_auto_approve, _subagent_auto_deny,
 )
 from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
@@ -163,6 +163,48 @@ def _apply_child_cache_ttl(child) -> None:
         child._cache_ttl = "5m"
 
 _CHILD_CAP_MIN = 16_000  # below this a child compresses on every call; treat as a config error
+_MCP_MEMORY_READ_TOOLS = frozenset({"hermes_mem_search", "hermes_mem_get"})
+
+
+def _parent_memory_read_tools(parent_agent: Any) -> set[str]:
+    """Read-only memory tools the parent actually has on its resolved surface."""
+    valid = set(getattr(parent_agent, "valid_tool_names", None) or ())
+    allowed = valid & _MCP_MEMORY_READ_TOOLS
+    manager = getattr(parent_agent, "_memory_manager", None)
+    get_names = getattr(manager, "get_read_only_tool_names", None)
+    if callable(get_names):
+        with _quiet("subagent: failed to inspect parent memory query tools", exc_info=True):
+            allowed.update(valid & set(get_names()))
+    return allowed
+
+
+def _is_memory_surface_tool(tool_name: str) -> bool:
+    """True for core/provider/MCP memory tools that delegation must policy-filter."""
+    if tool_name == "memory" or tool_name.startswith("hermes_mem_"):
+        return True
+    try:
+        import model_tools
+        toolset = model_tools.get_toolset_for_tool(tool_name) or ""
+    except (AttributeError, ImportError, KeyError, RuntimeError, TypeError):
+        toolset = ""
+    return "memory" in toolset.lower()
+
+
+def _prune_child_memory_surface(child: Any, allowed: set[str]) -> None:
+    """Final post-expansion guard for registry/MCP memory tools."""
+    tools = getattr(child, "tools", None)
+    if isinstance(tools, list):
+        child.tools = [
+            tool for tool in tools
+            if (
+                (name := tool.get("function", {}).get("name")) in allowed
+                or not (isinstance(name, str) and _is_memory_surface_tool(name))
+            )
+        ]
+    child.valid_tool_names = {
+        name for name in (getattr(child, "valid_tool_names", None) or set())
+        if name in allowed or not _is_memory_surface_tool(name)
+    }
 
 
 def _child_compression_cap_tokens(raw) -> int | None:
@@ -233,6 +275,7 @@ def _build_child_agent(
     override_reasoning_effort: Any = None,
     profile_home: Optional[Path] = None,
     override_service_tier: Optional[str] = None,  # a route's checked speed tier (agent/subagents/tuning.py)
+    memory_mode: Optional[str] = None,
     # action='continue' rebuilds a finished child under its own id and session (agent/subagents/continuation.py).
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
@@ -261,6 +304,11 @@ def _build_child_agent(
     # global. Only fallback policy follows the owner of a per-call route such
     # as auxiliary.review.
     delegation_cfg = delegate_tool_config._load_config()
+    effective_memory_mode = _resolve_child_memory_mode(parent_agent, memory_mode)
+    memory_tool_allowlist = (
+        _parent_memory_read_tools(parent_agent)
+        if effective_memory_mode != "off" else set()
+    )
     child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(parent_agent, toolsets, effective_role)
     child_prompt = _build_child_system_prompt(
         workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
@@ -318,8 +366,20 @@ def _build_child_agent(
                     enabled_toolsets=child_toolsets, disabled_toolsets=child_disabled_toolsets, quiet_mode=True,
                     ephemeral_system_prompt=child_prompt, log_prefix=f"[subagent-{task_index}]", platform="subagent",
                     side_agent=True,
-                    skip_context_files=True, skip_memory=not child_checkpoint_required,
-                    memory_agent_context="subagent", clarify_callback=None,
+                    skip_context_files=True, skip_memory=False,
+                    memory_agent_context="subagent",
+                    memory_mode=effective_memory_mode,
+                    memory_tool_allowlist=sorted(memory_tool_allowlist),
+                    memory_manager=getattr(parent_agent, "_memory_manager", None),
+                    user_id=getattr(parent_agent, "_user_id", None) or "",
+                    user_id_alt=getattr(parent_agent, "_user_id_alt", None) or "",
+                    user_name=getattr(parent_agent, "_user_name", None) or "",
+                    chat_id=getattr(parent_agent, "_chat_id", None) or "",
+                    chat_name=getattr(parent_agent, "_chat_name", None) or "",
+                    chat_type=getattr(parent_agent, "_chat_type", None) or "",
+                    thread_id=getattr(parent_agent, "_thread_id", None) or "",
+                    gateway_session_key=getattr(parent_agent, "_gateway_session_key", None) or "",
+                    clarify_callback=None,
                     thinking_callback=(
                         (lambda text: _safe_progress(child_progress_cb, "_thinking", text) if text else None)
                         if child_progress_cb else None
@@ -358,12 +418,14 @@ def _build_child_agent(
     # reference), and no parent teardown can close it out from under a background child (#81267).
     child_session_ref["session_id"] = getattr(child, "session_id", "") or ""
     child._progress_identity_ref = child_session_ref
+    _prune_child_memory_surface(child, memory_tool_allowlist)
     child._delegate_depth, child._delegate_role = child_depth, effective_role  # post-degrade role
     # Plugins see one conversation per delegation tree.
     from agent.prompt_cache_scope import conversation_id, sibling_cache_scope
     child._inherited_conversation_id = conversation_id(parent_agent)
     child._delegate_context = context  # rides the first user turn, not the system prompt
     child._inherited_cache_scope = sibling_cache_scope(parent_agent)
+    child._delegate_memory_mode = effective_memory_mode
     child._subagent_id, child._parent_subagent_id = subagent_id, parent_subagent_id
     _apply_child_compression_cap(child, delegation_cfg)
     # Ownership chain for action=list/steer/stop; weakref so a finished parent
@@ -504,7 +566,7 @@ def _route_overrides(route: Any) -> dict[str, Any]:
 
 def _build_children(
     task_list: list[dict[str, Any]], task_schemas: list[Optional[dict[str, Any]]], routes: list[Any], *,
-    top_role: str, max_iterations: int, parent_agent,
+    top_role: str, max_iterations: int, parent_agent, memory_mode: str,
     live_deleg_id: Optional[str], live_writers: list, task_images: Optional[list[Optional[list[str]]]] = None,
     rebuild: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[list[tuple], Optional[str]]:
@@ -526,6 +588,7 @@ def _build_children(
             child = _build_child_preserving_parent_tools(
                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
+                memory_mode=memory_mode,
                 **_route_overrides(route),
                 # A spawn always inherits the parent's toolsets; a continued child keeps its own.
                 **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
@@ -614,7 +677,7 @@ def delegate_task(
     max_iterations: Optional[int] = None, role: Optional[str] = None, background: Optional[bool] = None,
     output_schema: Optional[dict[str, Any]] = None, images: Optional[list[str]] = None, action: Optional[str] = None,
     subagent_id: Optional[str] = None, message: Optional[str] = None, parent_agent=None,
-    credentials_cfg: Optional[dict[str, Any]] = None,
+    credentials_cfg: Optional[dict[str, Any]] = None, memory_mode: Optional[str] = None,
 ) -> str:
     """Spawn child agents (single ``goal`` or ``tasks=[...]`` batch) or control running ones. ``action``
     list/steer/stop run synchronously and bypass the pause gate, depth limit and async dispatch. ``role`` is legacy
@@ -657,6 +720,10 @@ def delegate_task(
         )
 
     cfg = delegate_tool_config._load_config()
+    try:
+        effective_memory_mode = _resolve_child_memory_mode(parent_agent, memory_mode)
+    except ValueError as exc:
+        return tool_error(str(exc))
     default_max_iter = cfg.get("max_iterations", DEFAULT_MAX_ITERATIONS)
     # Caller-supplied max_iterations is ignored: the config value is authoritative
     # so budgets stay predictable (kwarg kept for internal callers/tests).
@@ -721,7 +788,8 @@ def delegate_task(
 
     children, err = _build_children(
         task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
-        live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images,
+        live_deleg_id=live_deleg_id, live_writers=live_writers,
+        memory_mode=effective_memory_mode, task_images=task_images,
     )
     if err:
         return tool_error(err)

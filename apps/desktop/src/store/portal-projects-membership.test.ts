@@ -51,9 +51,11 @@ import {
   withPortalCarriedMembership
 } from '@/store/portal-projects-carried'
 import {
+  captureMembershipWriteEpoch,
   createPortalProjectSynced,
   deletePortalProjectSynced,
   fetchPortalProjectSessions,
+  keepLandedPortalMemberships,
   moveSessionToPortalProjectSynced,
   persistPortalSessionMembership,
   portalSessionRowFor,
@@ -197,6 +199,21 @@ describe('local-only project moves on a project_id-capable backend', () => {
 
     await vi.waitFor(() => expect($portalOptimisticSessionProject.get()).toEqual({}))
     expect(shownProject('s-1')).toBe(localProject.id)
+  })
+})
+
+describe('a sidebar page read before a project move', () => {
+  it('keeps the newest move when a compressed chat was moved under its root and its tip', async () => {
+    const tip = { _lineage_root_id: 's-root', id: 's-tip', profile: 'default', project_id: 'p_a' } as SessionInfo
+    $sessions.set([tip])
+    const readEpoch = captureMembershipWriteEpoch()
+
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: 'p_b', revision: 2 })
+    await persistPortalSessionMembership(owner, 's-root', { project_id: 'p_b', state: 'assigned' })
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: 'p_c', revision: 3 })
+    await persistPortalSessionMembership(owner, 's-tip', { project_id: 'p_c', state: 'assigned' })
+
+    expect(keepLandedPortalMemberships([tip], readEpoch)[0]?.project_id).toBe('p_c')
   })
 })
 

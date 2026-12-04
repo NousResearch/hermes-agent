@@ -509,8 +509,9 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       // delta (not tombstone membership) still names the doomed row then.
       const removalSnapshot = captureSessionTombstoneGenerations()
       // Same for project moves: a page read before a membership write landed still has the old
-      // `project_id`, and must not put the chat back in its old project.
-      const membershipEpoch = captureMembershipWriteEpoch()
+      // `project_id`, and must not put the chat back in its old project. Re-taken per request
+      // (`fetchPage`), so a re-read page owns every move that landed before it was asked for.
+      let membershipEpoch = captureMembershipWriteEpoch()
       const recordPinCounts = captureIaPinCounts(sessionProfile)
 
       try {
@@ -534,6 +535,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         const fetchPage = () => {
           retargetRefreshSnapshot(snapshot, sessionProfile)
           listServer = messagingListServerForFetch(sessionProfile, getApiRequestConnection())
+          membershipEpoch = captureMembershipWriteEpoch()
 
           return listSidebarSessions({
             recentsProfile: sessionProfile,

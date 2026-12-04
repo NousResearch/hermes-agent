@@ -210,9 +210,18 @@ export function keepLandedPortalMemberships(rows: SessionInfo[], readEpoch: numb
   let changed = false
 
   const next = rows.map(row => {
-    const write = newer.find(
-      item => sessionMatchesStoredId(row, item.sessionId) && sessionRowMatchesPortalOwner(row, item.owner)
-    )
+    // A compressed chat's row matches writes under its root and its tip id: the newest one wins.
+    let write: (typeof newer)[number] | undefined
+
+    for (const item of newer) {
+      if (
+        (!write || item.epoch > write.epoch) &&
+        sessionMatchesStoredId(row, item.sessionId) &&
+        sessionRowMatchesPortalOwner(row, item.owner)
+      ) {
+        write = item
+      }
+    }
 
     if (!write || (Object.hasOwn(row, 'project_id') && row.project_id === write.projectId)) {
       return row

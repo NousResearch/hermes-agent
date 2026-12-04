@@ -756,14 +756,21 @@ class GatewayPlatformReconcileMixin:
             plans = self._profile_platform_plans = {}
         plans[profile_name] = plan
         for platform in (*plan.stop, *plan.restart):
-            await self._retire_secondary_platform(profile_name, profile_home, platform, queued, claimed)
+            await self._retire_secondary_platform(profile_name, profile_home, platform, queued, claimed,
+                                                  unwanted=platform in plan.stop)
             built.pop(platform, None)
             logger.info("Platform reconcile: %s %s (profile: %s)", platform.value,
                         "restarting" if platform in plan.restart else "stopped", profile_name)
 
-    async def _retire_secondary_platform(self, profile_name, profile_home, platform, queued, claimed) -> None:
+    async def _retire_secondary_platform(self, profile_name, profile_home, platform, queued, claimed, *,
+                                         unwanted: bool = False) -> None:
+        """Retire one secondary adapter (and its queued reconnect). ``unwanted`` (the platform left the
+        profile's config, not a rebuild): once the retirement has settled the profile stops owning that
+        bot, so cron and home notices see what a fresh boot over the same files would. A disconnect, a
+        reconnect, a replacement (``unwanted`` False) and a retirement still settling keep the fence."""
         from gateway.run import _profile_runtime_scope
         task = queued.pop(platform, None)
+        settling = False
         if isinstance(task, asyncio.Task) and not task.done():
             task.cancel()  # awaited: its claim hold must be gone before the rebuild below
             _done, unsettled = await asyncio.wait([task], timeout=self._adapter_disconnect_timeout_secs())
@@ -771,11 +778,18 @@ class GatewayPlatformReconcileMixin:
                 # Still releasing (its hold blocks the rebuild below): rebuild once it settles.
                 logger.info("Platform reconcile: %s reconnect still settling; rebuilding when it does "
                             "(profile: %s)", platform.value, profile_name)
-                task.add_done_callback(
-                    lambda _t: self._schedule_platform_reconcile(profile_name, "reconnect-settled"))
+                settling = True
+
+                def _settled(_task):
+                    if unwanted:
+                        self._disown_secondary_platform(profile_name, platform)
+                    self._schedule_platform_reconcile(profile_name, "reconnect-settled")
+                task.add_done_callback(_settled)
         profile_map = self._profile_adapters.get(profile_name) or {}
         adapter = profile_map.get(platform)
         if adapter is None:
+            if unwanted and not settling:
+                self._disown_secondary_platform(profile_name, platform)
             return
         await self._await_adapter_turns(platform, adapter)
         if profile_map.get(platform) is adapter:
@@ -790,6 +804,8 @@ class GatewayPlatformReconcileMixin:
                 await self._bounded_adapter_teardown(adapter, platform, profile=profile_name)
         finally:
             self._release_secondary_claims(profile_name, platform, adapter)
+        if unwanted and not settling:
+            self._disown_secondary_platform(profile_name, platform)
         self._update_platform_runtime_status(f"{profile_name}:{platform.value}", platform_state="disabled",
                                              error_code=None, error_message=None)
 

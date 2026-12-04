@@ -374,3 +374,108 @@ async def test_a_shared_group_receipt_still_covers_every_profile(tmp_path, monke
     await runner._replay_pending_planned_restart_notification()
 
     assert (relay.sent, marker.exists()) == ([], False)
+
+
+# --- Retiring a served profile's bot at runtime -----------------------------------------------------
+
+class _Teardown(_Native):
+    disconnected = False
+
+    async def disconnect(self):
+        self.disconnected = True
+
+    async def cancel_background_tasks(self):
+        pass
+
+
+def _retire_host(tmp_path, monkeypatch):
+    from cron.scheduler_provider import _profile_cron_scope
+
+    monkeypatch.delenv("GATEWAY_RELAY_URL", raising=False)
+    root_cfg = {**_routed(), "platforms": {"telegram": {"enabled": True, "token": "12345:primary"}}}
+    runner = _telegram_host(tmp_path, monkeypatch, root_cfg=root_cfg,
+                            worker_cfg=_tg_home(enabled=True, token="54321:satellite"))
+    home = tmp_path / "custom" / "profiles" / "worker"
+    primary, bot = _Teardown(), _Teardown()
+    runner.adapters, runner._running_agents = {Platform.TELEGRAM: primary}, {}
+    runner._profile_adapters = {"worker": {Platform.TELEGRAM: bot}}
+    claimed = {}
+    assert runner._claim_secondary_platform("worker", home, Platform.TELEGRAM, bot, claimed) is not None
+    with _profile_cron_scope(home):
+        build = runner._secondary_build_print(home, Platform.TELEGRAM, runner._profile_configs["worker"].platforms[Platform.TELEGRAM])
+    runner._profile_build_prints = {"worker": {Platform.TELEGRAM: build}}
+
+    async def retire(worker_cfg):
+        (home / "config.yaml").write_text(yaml.safe_dump(worker_cfg), encoding="utf-8")
+        with _profile_cron_scope(home):
+            runner._profile_configs["worker"] = load_gateway_config()
+        await runner._retire_stale_profile_platforms("worker", home, runner._profile_configs["worker"], claimed)
+
+    return runner, primary, bot, retire
+
+
+@pytest.mark.asyncio
+async def test_a_retired_bot_stops_fencing_its_routed_home(tmp_path, monkeypatch):
+    """Removing the served profile's own Telegram credential retires its bot through the real rescan;
+    from then on its exactly routed home behaves as on a fresh boot over the same files: the primary's
+    bot carries the online notice and the real marker settles."""
+    runner, primary, bot, retire = _retire_host(tmp_path, monkeypatch)
+
+    await retire(_tg_home(enabled=True))
+
+    assert bot.disconnected and Platform.TELEGRAM not in runner._profile_adapters["worker"]
+    assert Platform.TELEGRAM in runner._profile_platform_plans["worker"].stop
+    assert Platform.TELEGRAM not in runner._profile_bot_platforms.get("worker", set())
+    marker = _planned_marker(tmp_path)
+    await runner._replay_pending_planned_restart_notification()
+    assert (primary.sent, marker.exists()) == ([TG_DM], False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["unchanged", "replacement"])
+async def test_a_wanted_bot_keeps_its_fence(tmp_path, monkeypatch, change):
+    """No config change (a disconnect/reconnect is not a retirement) and a replaced credential (the bot
+    is restarted, still wanted) both keep the profile's ownership: its home never borrows meanwhile."""
+    runner, primary, bot, retire = _retire_host(tmp_path, monkeypatch)
+    token = "54321:satellite" if change == "unchanged" else "99999:replacement"
+
+    await retire(_tg_home(enabled=True, token=token))
+
+    assert Platform.TELEGRAM in runner._profile_bot_platforms["worker"]
+    marker = _planned_marker(tmp_path)
+    await runner._replay_pending_planned_restart_notification()
+    # Unchanged: its own live bot answers. Replaced: the old bot is gone and the new one is not up yet.
+    expected = ([TG_DM], False) if change == "unchanged" else ([], True)
+    assert primary.sent == [] and (bot.sent, marker.exists()) == expected
+
+
+@pytest.mark.asyncio
+async def test_an_unsettled_retirement_keeps_the_fence_until_it_settles(tmp_path, monkeypatch):
+    """A queued reconnect still releasing its hold when the credential goes keeps ownership; the
+    profile is disowned once that task has finished."""
+    import asyncio
+
+    runner, _primary, _bot, retire = _retire_host(tmp_path, monkeypatch)
+    runner._profile_adapters["worker"].pop(Platform.TELEGRAM)  # down and queued to reconnect
+    release = asyncio.Event()
+
+    async def reconnect():
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()  # still tearing down when the rescan stops waiting
+
+    task = asyncio.get_running_loop().create_task(reconnect())
+    await asyncio.sleep(0)
+    runner._profile_failed_platforms = {"worker": {Platform.TELEGRAM: task}}
+    rescans = []
+    monkeypatch.setattr(runner, "_adapter_disconnect_timeout_secs", lambda: 0.01, raising=False)
+    monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: rescans.append(a), raising=False)
+
+    await retire(_tg_home(enabled=True))
+    assert Platform.TELEGRAM in runner._profile_bot_platforms["worker"]
+
+    release.set()
+    await asyncio.wait([task])
+    await asyncio.sleep(0)
+    assert rescans and Platform.TELEGRAM not in runner._profile_bot_platforms["worker"]

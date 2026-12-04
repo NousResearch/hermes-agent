@@ -62,6 +62,7 @@ def _make_adapter(session_path: Path, bridge_script: str = "/tmp/test-bridge.js"
     adapter.config = MagicMock()
     adapter._bridge_port = 19877
     adapter._bridge_script = bridge_script
+    adapter._web_version_pin = None
     adapter._session_path = session_path
     adapter._profile_home = session_path.parent
     adapter._bridge_process = None

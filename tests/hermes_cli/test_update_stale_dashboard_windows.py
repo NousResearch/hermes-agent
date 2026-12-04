@@ -24,14 +24,17 @@ def _fake_kill(pids, killed, failed):
     killed.extend(pids)
 
 
-def _stop(argvs: dict[int, list[str] | None], *, restart_managed: bool = True):
-    """Run the stop path over *argvs* (PID -> argv read from the process, None when unreadable)."""
+def _stop(argvs: dict[int, list[str] | None], *, restart_managed: bool = True, environ: dict | None = None):
+    """Run the stop path over *argvs* (PID -> argv read from the process, None when unreadable). With
+    *environ* (every process's exec-time environment) each home is resolved for real instead of unknown."""
+    homes = (patch.object(dashboard_procs, "_pid_environ", return_value=environ) if environ is not None
+             else patch.object(dashboard_procs, "_hermes_home_for_pid", return_value=None))
     with patch.object(main_dashboard, "_restart_managed_dashboard_service", return_value=False), \
          patch.object(main_dashboard, "_find_stale_dashboard_pids", return_value=list(argvs)) as find, \
          patch.object(dashboard_procs, "_lock_owned_serve_pids", return_value=set()), \
          patch.object(dashboard_procs, "_kill_pids_windows", side_effect=_fake_kill), \
          patch.object(dashboard_procs, "_windows_cmdline_for_pid", side_effect=lambda pid: argvs[pid]), \
-         patch.object(dashboard_procs, "_hermes_home_for_pid", return_value=None), \
+         homes, \
          patch.object(main_dashboard, "_respawn_dashboard_processes", return_value=[]) as respawn:
         result = dashboard_procs._kill_stale_dashboard_processes(restart_managed=restart_managed)
     return result, respawn, find
@@ -124,3 +127,16 @@ class TestWindowsRelaunchReview:
                          _subprocess_compat.windows_detach_flags_without_breakaway()]
         out = capsys.readouterr().out
         assert "may stop when this window closes" in out and "start it again with:" in out
+
+    @pytest.mark.parametrize("work_first", [True, False])
+    def test_an_explicit_profile_backend_never_takes_this_homes_slot(self, tmp_path, monkeypatch, work_first):
+        """``-p work`` in the argv decides that backend's home, as on POSIX: whatever the scan order, the
+        update brings back this home's dashboard rather than another profile's."""
+        root = tmp_path / "Local" / "hermes"
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        own, work = _argv(9230), [*_argv(9231)[:3], "-p", "work", *_argv(9231)[3:]]
+        argvs = {1001: work, 1002: own} if work_first else {1001: own, 1002: work}
+        result, respawn, _ = _stop(argvs, environ={"LOCALAPPDATA": str(tmp_path / "Local")})
+        respawn.assert_called_once_with([own])
+        assert result["unrecovered"] == [1001 if work_first else 1002]
+

@@ -1,11 +1,159 @@
 """Tests for OpenClaw migration integration in the setup wizard."""
 
+import json
+import shlex
+import shutil
+import subprocess
+import warnings
 from argparse import Namespace
+from pathlib import Path
 from types import ModuleType
 from unittest.mock import MagicMock, patch
 
+import pytest
+import yaml
+
 from hermes_cli import setup as setup_mod
 from hermes_cli import setup_migration
+
+
+# ---------------------------------------------------------------------------
+# Autouse teardown for state-store compose projects bootstrapped by a test
+# ---------------------------------------------------------------------------
+
+_STATE_STORE_PROJECT_PREFIX = "hermes-state-store-"
+_DOCKER_TIMEOUT_SECONDS = 120
+
+
+def _docker(argv):
+    """Run ``argv`` (never via a shell) and return (returncode, stdout, stderr). Never raises."""
+    try:
+        result = subprocess.run(
+            argv, capture_output=True, text=True, timeout=_DOCKER_TIMEOUT_SECONDS, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, "", f"{type(exc).__name__}: {exc}"
+    return result.returncode, result.stdout or "", (result.stderr or "").strip()
+
+
+def _is_missing(stderr):
+    """True when docker merely reported that the object is already gone.
+
+    The daemon words differ per object: "No such container", "no such volume",
+    but "network ... not found".
+    """
+    lowered = stderr.lower()
+    return "no such" in lowered or "not found" in lowered
+
+
+def _list_state_store_projects():
+    """Names of the ``hermes-state-store-*`` compose projects docker currently knows about."""
+    returncode, stdout, _ = _docker(["docker", "compose", "ls", "-a", "--format", "json"])
+    if returncode != 0:
+        return set()
+    try:
+        entries = json.loads(stdout or "[]")
+    except json.JSONDecodeError:
+        return set()
+    if isinstance(entries, dict):
+        entries = [entries]
+    projects = set()
+    for entry in entries or []:
+        if isinstance(entry, dict):
+            name = str(entry.get("Name", ""))
+            if name.startswith(_STATE_STORE_PROJECT_PREFIX):
+                projects.add(name)
+    return projects
+
+
+def _compose_project_name(compose_path):
+    """The top-level ``name:`` of a compose file, or "" when it cannot be determined."""
+    try:
+        document = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return ""
+    name = document.get("name") if isinstance(document, dict) else None
+    return name if isinstance(name, str) else ""
+
+
+def _warn_teardown_failure(test_id, argv, stderr):
+    warnings.warn(
+        f"state-store compose project may have been left behind by {test_id}: "
+        f"`{shlex.join(argv)}` exited non-zero: {stderr}",
+        stacklevel=2,
+    )
+
+
+def _teardown_compose_project(test_id, project, compose_path):
+    """Bring compose project ``project`` down, falling back to raw docker commands."""
+    if compose_path:
+        argv = [
+            "docker", "compose", "-p", project, "-f", compose_path,
+            "down", "--volumes", "--remove-orphans",
+        ]
+        returncode, _, stderr = _docker(argv)
+        if returncode == 0:
+            return
+        if not _is_missing(stderr):
+            _warn_teardown_failure(test_id, argv, stderr)
+    containers = [
+        "docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}",
+    ]
+    returncode, stdout, stderr = _docker(containers)
+    if returncode != 0:
+        _warn_teardown_failure(test_id, containers, stderr)
+    else:
+        container_ids = stdout.split()
+        if container_ids:
+            argv = ["docker", "rm", "-f", *container_ids]
+            returncode, _, stderr = _docker(argv)
+            if returncode != 0 and not _is_missing(stderr):
+                _warn_teardown_failure(test_id, argv, stderr)
+    for argv in (
+        ["docker", "network", "rm", f"{project}_default"],
+        ["docker", "volume", "rm", f"{project}_data"],
+    ):
+        returncode, _, stderr = _docker(argv)
+        if returncode != 0 and not _is_missing(stderr):
+            _warn_teardown_failure(test_id, argv, stderr)
+
+
+def _remove_new_state_store_projects(test_id, tmp_path, before):
+    """Tear down every hermes-state-store-* project that appeared since ``before``."""
+    targets = {name: "" for name in _list_state_store_projects() - before}
+    # ``compose ls`` only shows projects that still own containers, so also derive
+    # targets from the compose files the test wrote beneath tmp_path.
+    try:
+        compose_paths = sorted(tmp_path.rglob("state-store/postgresql/compose.yaml"))
+    except OSError as exc:
+        warnings.warn(f"could not scan {tmp_path} for state-store compose files: {exc!r}")
+        compose_paths = []
+    for compose_path in compose_paths:
+        name = _compose_project_name(compose_path)
+        if name.startswith(_STATE_STORE_PROJECT_PREFIX):
+            targets.setdefault(name, str(compose_path))
+    for project, compose_path in sorted(targets.items()):
+        _teardown_compose_project(test_id, project, compose_path)
+
+
+@pytest.fixture(autouse=True, scope="function")
+def _teardown_bootstrapped_state_store(tmp_path, request):
+    """Remove every ``hermes-state-store-*`` compose project the test bootstrapped.
+
+    ``bootstrap_postgresql_state_store`` deliberately keeps the service running
+    (``restart: unless-stopped``) and never runs ``compose down``. Wizard-level tests
+    that point HERMES_HOME at ``tmp_path`` would otherwise leak one container, network
+    and volume per test, all of which come back on every docker restart.
+    """
+    if shutil.which("docker") is None:
+        yield
+        return
+    before = _list_state_store_projects()
+    yield
+    try:
+        _remove_new_state_store_projects(request.node.nodeid, tmp_path, before)
+    except Exception as exc:  # teardown must never mask the test outcome
+        warnings.warn(f"state-store teardown for {request.node.nodeid} failed: {exc!r}")
 
 
 # ---------------------------------------------------------------------------

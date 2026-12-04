@@ -160,23 +160,13 @@ def test_a_backend_the_plan_moves_by_hand_is_left_to_the_user(tmp_path, monkeypa
     assert "--apply --dry-run" in out
 
 
-@pytest.mark.parametrize("move_link_only", [False, True])
-def test_a_loopback_backend_without_sign_in_moves_only_when_the_policy_says_so(tmp_path, monkeypatch, capsys,
-                                                                             move_link_only):
-    monkeypatch.setattr(mig, "MOVE_LAUNCH_LINK_ONLY", move_link_only)
+def test_a_loopback_backend_without_sign_in_is_moved_and_opens_through_hermes_webapp(tmp_path, monkeypatch, capsys):
     engine = Engine(monkeypatch, tmp_path, _plan(old_address="127.0.0.1:9200", new_address="127.0.0.1:9200"))
     _move(tmp_path)
-    out = capsys.readouterr().out
-    if move_link_only:
-        assert engine.applies == [TOKEN] and "webapp` (a one-use link)" in out
-    else:
-        assert engine.applies == []
-        assert "127.0.0.1:9200 asks for no sign-in" in out and "webapp` (a one-use link)" in out
-        assert "To move it yourself:" in out and "gateway migrate --backends --apply" in out
+    assert engine.applies == [TOKEN] and "webapp` (a one-use link)" in capsys.readouterr().out
 
 
-def test_the_policy_default_moves_launch_link_only_backends(tmp_path):
-    assert mig.MOVE_LAUNCH_LINK_ONLY is True
+def test_only_a_target_without_the_sign_in_gate_opens_through_hermes_webapp(tmp_path):
     assert mig.launch_link_only(_plan(new_address="127.0.0.1:9200")["plan"]) is True
     assert mig.launch_link_only(_plan(new_address="0.0.0.0:9200")["plan"]) is False  # sign-in gate engages
     assert mig.launch_link_only(_plan(new_address="127.0.0.1:9200", keep_webapp_address=True)["plan"]) is False

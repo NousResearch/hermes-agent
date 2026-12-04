@@ -673,8 +673,9 @@ When an update finishes on the new code and it met an old `hermes dashboard` / `
 the same dry run (`--apply --dry-run --json`) for that profile, and for each other profile whose backend it met,
 after it has folded per-profile gateways into one (so each plan sees the gateways the fold left). If a plan has
 no blocker and nothing that must be moved by hand, the update starts the move itself (`--apply --yes --detach`,
-never `--force-interrupt`) and prints the result: the address now served by the gateway's Webapp, that each
-browser signs in again, and the `--restore` command that undoes it. The move runs in the background, outside
+never `--force-interrupt`) and prints the result: the address now served by the gateway's Webapp, how to open or
+sign in (a local-only address with no sign-in opens through `hermes webapp`, a one-use link; a signed-in address
+prompts each browser to sign in again), and the `--restore` command that undoes it. The move runs in the background, outside
 the updater's process group and service unit, so an update started by Hermes Desktop, the gateway's `/update`
 or the dashboard's **Update now** button moves it too. The whole step waits at most 6 minutes; a move still
 running then keeps running, the update says so and `--status` follows it.
@@ -682,8 +683,6 @@ running then keeps running, the update says so and `--status` follows it.
 Otherwise it prints its notice, the reason, and the command to run:
 
 - a chat turn is running on the old backend, or its activity cannot be read;
-- the address asks for no sign-in (a loopback bind such as the default `127.0.0.1`): after a move it would
-  open only through `hermes webapp`, so bookmarks and clients that use its page token would stop working;
 - anything else the dry run lists as a blocker (another profile's backend served by the default gateway after
   the fold, for example), or a backend moved by hand (exit 6: Docker, Nix, a system unit, Windows, a host
   without a user service manager);

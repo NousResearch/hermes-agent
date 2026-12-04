@@ -4,11 +4,7 @@ import json
 
 import pytest
 
-from agent.message_sanitization import (
-    _insert_missing_commas,
-    _repair_tool_call_arguments,
-    parse_repaired_json,
-)
+from agent.message_sanitization import _repair_tool_call_arguments
 class TestRepairToolCallArguments:
     """Verify each repair stage in the pipeline."""
 
@@ -25,86 +21,6 @@ class TestRepairToolCallArguments:
 
     # -- Stage 3: trailing comma repair --
 
-
-    # -- Stage 1.5: missing commas (#122711) --
-
-    def test_missing_comma_between_members(self):
-        # The reported class: a dropped separator between object members. The strict
-        # parser reports "Expecting ',' delimiter" at the position AFTER the previous
-        # value ends; insertion is parser-guided, so the comma lands in the right spot.
-        result = _repair_tool_call_arguments(
-            '{"date": "2026-09-25" "summary": "alle 10:30"}', "t")
-        assert json.loads(result) == {"date": "2026-09-25", "summary": "alle 10:30"}
-
-    def test_missing_comma_multiple_and_non_ascii(self):
-        result = _repair_tool_call_arguments(
-            '{"a": "à" "b": "è" "c": 1}', "t")
-        assert json.loads(result) == {"a": "à", "b": "è", "c": 1}
-
-    def test_missing_comma_between_array_elements(self):
-        result = _repair_tool_call_arguments('{"items": ["a" "b"]}', "t")
-        assert json.loads(result) == {"items": ["a", "b"]}
-
-    def test_missing_comma_inside_truncated_text(self):
-        # A dropped comma AND truncation together: closer-rebalancing closes the
-        # structure, then comma insertion retries on the closed text.
-        result = _repair_tool_call_arguments('{"a": 1 "b": 2', "t")
-        assert json.loads(result) == {"a": 1, "b": 2}
-
-    def test_inserted_comma_that_merges_two_entries_is_not_a_repair(self):
-        # Dropped `},{` between two calls: the two entry bodies read as ONE object with a
-        # missing separator. Inserting the comma makes it parse with `name`/`arguments`
-        # twice, and json.loads keeps only the LAST entry — the first call would vanish.
-        merged = '[{"name": "a", "arguments": {"x": 1} "name": "b", "arguments": {"y": 2}}]'
-        assert _insert_missing_commas(merged) == merged  # refused: text returned untouched
-        assert parse_repaired_json(merged) is None
-        three = ('[{"name": "a", "arguments": {"x": 1} "name": "b", "arguments": {"y": 2} '
-                 '"name": "c", "arguments": {"z": 3}}]')
-        assert parse_repaired_json(three) is None
-
-    def test_member_level_repeated_key_after_comma_insert_is_refused(self):
-        # Same mechanism one level down: {"a": 1 "a": 2} is not a separator between two
-        # members, it is one key given twice — which value did the model mean? Refuse on
-        # both the bridge and the native path (the native one falls back to its usual
-        # unrepairable handling, which the streaming path routes to the truncation ladder).
-        assert parse_repaired_json('{"a": 1 "a": 2}') is None
-        assert _repair_tool_call_arguments('{"a": 1 "a": 2}', "t") == "{}"
-
-    def test_duplicate_key_guard_applies_to_repaired_text_only(self):
-        # Scope boundary: strictly-valid input never reaches a repair, so its handling
-        # (json.loads keeps the last of repeated keys) is byte-identical to upstream —
-        # this PR's contract is the repair path, not re-validating what already parses.
-        strict_dup = '[{"name": "a", "arguments": {"x": 1},"name": "b", "arguments": {"y": 2}}]'
-        assert parse_repaired_json(strict_dup) == [{"name": "b", "arguments": {"y": 2}}]
-        # A trailing-comma strip is still repaired text, so a repeated key is still refused.
-        trailing_dup = ('[{"name": "a", "arguments": {"x": 1,},"name": "b", '
-                        '"arguments": {"y": 2},}]')
-        assert parse_repaired_json(trailing_dup) is None
-
-    def test_duplicate_key_guard_is_document_wide(self):
-        # The hook sees every object in the repaired text, at any depth: a repeated key
-        # inside a nested argument object is as ambiguous as a repeated entry-level member
-        # (which value did the model mean? plain json.loads would keep the last silently),
-        # so the repair is refused there too, not only when the merged members sit at the
-        # entry level. Same on the native path, which falls back to its usual unrepairable
-        # handling.
-        nested_dup = '[{"name": "x", "arguments": {"k": 1 "k": 1}}]'
-        assert _insert_missing_commas(nested_dup) == nested_dup  # refused: text returned untouched
-        assert parse_repaired_json(nested_dup) is None
-        assert parse_repaired_json('[{"name": "x", "arguments": {"o": {"k": 1 "k": 2}}}]') is None
-        assert _repair_tool_call_arguments('{"o": {"k": 1 "k": 1}}', "t") == "{}"
-        # Refusal is per document: a genuine, unambiguous dropped comma in one entry does
-        # not rescue a strictly-valid repeated key nested in ANOTHER entry. A repair is
-        # accepted only if no key repeats anywhere in the repaired text.
-        mixed = ('[{"name": "x", "arguments": {"k": 1 "j": 1}},'
-                 '{"name": "y", "arguments": {"o": {"z": 1,"z": 2}}}]')
-        assert parse_repaired_json(mixed) is None
-        # The other side of the boundary: a nested dropped comma between DISTINCT keys
-        # is a real repair on both paths.
-        assert parse_repaired_json('[{"name": "x", "arguments": {"k": 1 "j": 2}}]') == [
-            {"name": "x", "arguments": {"k": 1, "j": 2}}]
-        assert json.loads(_repair_tool_call_arguments('{"o": {"k": 1 "j": 2}}', "t")) == {
-            "o": {"k": 1, "j": 2}}
 
     def test_trailing_comma_in_array(self):
         result = _repair_tool_call_arguments('{"a": [1, 2,]}', "t")

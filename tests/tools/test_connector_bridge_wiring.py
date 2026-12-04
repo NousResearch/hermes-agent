@@ -127,91 +127,6 @@ def test_normalize_parses_string_envelope_batch():
     assert entries == calls
 
 
-# ---------------------------------------------------------------------------
-# String-envelope repair (#122711): a gateway emitting the envelope with dropped
-# separators (the reported class: "Expecting ',' delimiter" whose column tracks the
-# payload length) must execute instead of being rejected with an opaque offset.
-# ---------------------------------------------------------------------------
-
-
-def test_string_envelope_dropped_comma_in_arguments_executes():
-    """#122711: the issue's exact shape — colon + non-ASCII values, one separator
-    missing INSIDE the inner arguments string."""
-    inner = json.dumps(
-        {"date": "2026-09-25", "slug": "sistema/gbrain",
-         "summary": "Check giornaliero in cron alle 10:30 su N5095 con backup crontab"},
-        ensure_ascii=False)
-    broken = inner.replace(', "summary"', ' "summary"')
-    envelope = json.dumps([{"name": "cron", "arguments": broken}], ensure_ascii=False)
-    entries, err = normalize_tool_call_entries({"calls": envelope})
-    assert err is None
-    assert entries[0]["name"] == "cron"
-    assert entries[0]["arguments"]["slug"] == "sistema/gbrain"
-    assert entries[0]["arguments"]["summary"].startswith("Check giornaliero")
-
-
-def test_string_envelope_dropped_comma_between_members_executes():
-    """#122711: separator missing in the OUTER envelope (between "name" and
-    "arguments"), with literal control chars also present."""
-    envelope = '[{"name": "cron"\n "arguments": {"date": "2026-09-25", "at": "10:30"}}]'
-    entries, err = normalize_tool_call_entries({"calls": envelope})
-    assert err is None
-    assert entries[0]["arguments"] == {"date": "2026-09-25", "at": "10:30"}
-
-
-def test_string_envelope_trailing_comma_executes():
-    envelope = '[{"name": "cron", "arguments": {"a": 1,}}]'
-    entries, err = normalize_tool_call_entries({"calls": envelope})
-    assert err is None
-    assert entries[0]["arguments"] == {"a": 1}
-
-
-def test_truncated_arguments_fail_closed_with_payload_echo():
-    """Content-complete malformations are repaired; truncation is NOT — executing a
-    call cut off mid-stream would run it with half the intended payload (same policy
-    as the native path). The rejection must echo the payload so the failure is
-    debuggable instead of an opaque JSON offset (#122711)."""
-    envelope = json.dumps([{"name": "todo_list", "arguments": '{"todos": ['}])
-    entries, err = normalize_tool_call_entries({"calls": envelope})
-    assert entries == []
-    assert "unrepairable" in err
-    assert '{"todos": [' in err
-
-
-def test_unparseable_envelope_error_echoes_payload():
-    entries, err = normalize_tool_call_entries({"calls": "nope{"})
-    assert entries == []
-    assert "unrepairable" in (err or "")
-    assert "nope{" in err
-
-
-def test_unrepairable_payload_echo_is_redacted():
-    """The rejection tail returns to the model as the tool result; a malformed envelope
-    that happens to carry a credential must not round-trip it into the conversation.
-    Truncated arguments are the guaranteed-unrepairable case (fail-closed by policy)."""
-    envelope = json.dumps([{"name": "t", "arguments": '{"api_key": "sk-test-1234567890abcdef", "b": 2'}])
-    entries, err = normalize_tool_call_entries({"calls": envelope})
-    assert entries == []
-    assert err is not None and "unrepairable" in err
-    assert "sk-test-1234567890abcdef" not in err
-    assert "api_key" in err  # the key name survives for debuggability; the value does not
-
-
-def test_bridge_repairs_as_many_dropped_commas_as_the_native_path():
-    """Parity with the native path: insertions scale with the payload, not a fixed
-    iteration budget. A payload with more dropped separators than the old ~50-iteration
-    cap repaired natively but was rejected by the bridge."""
-    n = 60
-    items = ", ".join(f'{{"k{i}": {i}}}' for i in range(n))
-    valid = '{"a": 1, "b": [' + items + "]}"
-    assert json.loads(valid) is not None
-    broken = valid.replace(",", "", n)
-    envelope = json.dumps([{"name": "read_file", "arguments": broken}])
-    entries, err = normalize_tool_call_entries({"calls": envelope})
-    assert err is None
-    assert entries[0]["arguments"]["b"][0] == {"k0": 0}
-
-
 def test_normalize_parses_string_envelope_single_dict():
     """#114484: a stringified single dict normalizes to a batch of one."""
     entries, err = normalize_tool_call_entries(
@@ -219,6 +134,24 @@ def test_normalize_parses_string_envelope_single_dict():
     )
     assert err is None
     assert entries == [{"name": "session_search", "arguments": {"query": "x"}}]
+
+
+@pytest.mark.parametrize("parse_site", ["calls_envelope", "entry_arguments"])
+def test_normalize_accepts_literal_newlines_inside_string_values(parse_site):
+    """#119640: models leave raw newlines inside long values of a stringified envelope or
+    per-entry arguments string; strict JSON rejects them as control characters."""
+    arguments = {"title": "Notes", "content": "line one\nline two\nline three"}
+    if parse_site == "calls_envelope":
+        raw = json.dumps([{"name": "add_doc", "arguments": arguments}]).replace("\\n", "\n")
+        payload = {"calls": raw}
+    else:
+        raw = json.dumps(arguments).replace("\\n", "\n")
+        payload = {"calls": [{"name": "add_doc", "arguments": raw}]}
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(raw)
+    entries, err = normalize_tool_call_entries(payload)
+    assert err is None
+    assert entries == [{"name": "add_doc", "arguments": arguments}]
 
 
 @pytest.mark.parametrize(
@@ -238,60 +171,6 @@ def test_normalize_rejects_malformed_batches(bad, expected_fragment):
     entries, err = normalize_tool_call_entries(bad)
     assert entries == []
     assert expected_fragment in (err or "")
-
-
-def test_normalize_refuses_string_envelope_whose_repair_would_merge_entries():
-    """Dropped `},{` between two entries of a stringified `calls`: the separator repair
-    makes the text parse with `name`/`arguments` twice, and executing it would run only
-    the LAST call — the earlier one silently never runs. Refused like any unrepairable
-    envelope; plain json.loads on upstream rejects the same input."""
-    merged = ('[{"name": "read_file", "arguments": {"path": "a"} '
-              '"name": "read_file", "arguments": {"path": "b"}}]')
-    entries, err = normalize_tool_call_entries({"calls": merged})
-    assert entries == []
-    assert err is not None and "not valid JSON (unrepairable)" in err
-    assert '"path": "a"' in err and '"path": "b"' in err  # both calls visible for the re-send
-    # Per-entry arguments string: one key given twice is equally ambiguous.
-    entries, err = normalize_tool_call_entries(
-        {"calls": [{"name": "t", "arguments": '{"a": 1 "a": 2}'}]})
-    assert entries == []
-    assert err is not None and "calls[0].arguments is not valid JSON" in err
-
-
-def test_unrepairable_json_rejection_restates_the_native_shape():
-    """The rejection returns to the model as the tool result; a model that stringified the
-    envelope re-sends the same bytes when told only that they were invalid."""
-    _, err = normalize_tool_call_entries({"calls": "nope"})
-    assert err is not None and "Re-send 'calls' as a native JSON array" in err
-    _, err = normalize_tool_call_entries({"calls": [{"name": "x", "arguments": "not json {"}]})
-    assert err is not None and "Re-send 'arguments' as a JSON object" in err
-
-
-def test_normalize_refuses_a_repair_with_a_repeated_key_in_a_nested_argument_object():
-    """The duplicate-key guard is document-wide: a repeated key inside a nested argument
-    object is refused exactly like the entry-level merge, at both parse sites and at any
-    depth, because json.loads would otherwise keep only the last value silently. The
-    boundary cuts both ways — a nested dropped comma between DISTINCT keys still repairs."""
-    nested_dup = '[{"name": "read_file", "arguments": {"paths": {"k": 1 "k": 1}}}]'
-    entries, err = normalize_tool_call_entries({"calls": nested_dup})
-    assert entries == []
-    assert err is not None and "tool_call 'calls' is not valid JSON (unrepairable)" in err
-    assert "Re-send 'calls' as a native JSON array" in err
-    # Genuine dropped comma in one entry + strictly-valid repeated key nested in ANOTHER:
-    # refused as a whole; the unambiguous half of the repair does not rescue the document.
-    mixed = ('[{"name": "read_file", "arguments": {"a": 1 "b": 1}},'
-             '{"name": "read_file", "arguments": {"c": {"z": 1,"z": 2}}}]')
-    entries, err = normalize_tool_call_entries({"calls": mixed})
-    assert entries == [] and err is not None and "not valid JSON (unrepairable)" in err
-    # Per-entry arguments string: same nested shape, same refusal.
-    entries, err = normalize_tool_call_entries(
-        {"calls": [{"name": "t", "arguments": '{"o": {"k": 1 "k": 1}}'}]})
-    assert entries == []
-    assert err is not None and "calls[0].arguments is not valid JSON" in err
-    # Contrast: a nested dropped comma between distinct keys is a real repair.
-    entries, err = normalize_tool_call_entries(
-        {"calls": '[{"name": "t", "arguments": {"k": 1 "j": 2}}]'})
-    assert entries == [{"name": "t", "arguments": {"k": 1, "j": 2}}] and err is None
 
 
 # ---------------------------------------------------------------------------

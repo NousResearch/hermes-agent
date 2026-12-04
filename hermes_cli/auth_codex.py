@@ -24,7 +24,8 @@ from hermes_cli.auth_constants import (
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_TOKEN_URL,
     CODEX_RATE_LIMITED_CODE, DEFAULT_CODEX_BASE_URL, _codex_err, httpx)
 from hermes_cli.version_info import hermes_user_agent
-from utils import env_float, normalize_proxy_env_vars, probe_atomic_write
+from utils import env_float, normalize_proxy_env_vars
+from utils.files import probe_atomic_write
 
 if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
     from hermes_cli.auth import ProviderConfig

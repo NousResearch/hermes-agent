@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
 
 from hermes_constants import get_hermes_home
-from utils import probe_atomic_write
+from utils.files import probe_atomic_write
 
 if TYPE_CHECKING:
     from agent.credential_pool import PooledCredential

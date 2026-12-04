@@ -152,6 +152,45 @@ describe('A reviewed catalog pick', () => {
     expect(installCalls()[0]?.[1]).toMatchObject({ catalog_name: 'blender', enable: true, force: false })
   })
 
+  it('closing a running install hides the dialog and the install still lands (HADESK-51)', async () => {
+    const reply = deferred<unknown>()
+    requestGateway.mockImplementation(async (method, params) =>
+      method === 'plugins.manage' && params?.action === 'install' ? reply.promise : { plugins: [] }
+    )
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+    await waitFor(() => expect(probePluginRepo).toHaveBeenCalled())
+    fireEvent.click(installButton())
+    await waitFor(() => expect(installButton().textContent).toBe('Installing…'))
+
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Blender' }), { key: 'Escape' })
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    reply.resolve({ ok: true, plugin_name: 'blender', enabled: true })
+
+    await waitFor(() => expect($pluginInstallRequest.get()).toBeNull())
+    expect(installCalls()).toHaveLength(1)
+    expect($notifications.get().some(note => note.kind === 'success')).toBe(true)
+  })
+
+  it('brings a background install back when it fails', async () => {
+    const reply = deferred<unknown>()
+    requestGateway.mockImplementation(async (method, params) =>
+      method === 'plugins.manage' && params?.action === 'install' ? reply.promise : { plugins: [] }
+    )
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+    await waitFor(() => expect(probePluginRepo).toHaveBeenCalled())
+    fireEvent.click(installButton())
+    fireEvent.click(await screen.findByRole('button', { name: 'Run in background' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    reply.resolve({ ok: false, error: 'Blender was not found on this computer.' })
+
+    const dialog = await screen.findByRole('dialog', { name: 'Blender' })
+    expect(within(dialog).getByRole('alert').textContent).toBe('Blender was not found on this computer.')
+  })
+
   it('reads the repository at its reviewed pin, not the default branch', async () => {
     renderFlow()
     act(() => openPluginInstallRequest(BLENDER))

@@ -259,7 +259,10 @@ def reclaim_dependencies(repo_root: str, *, dry_run: bool = False) -> list[str]:
             dirs = disposable_dirs(tree)
         except ArchiveError:  # git could not list its ignored files: leave the tree alone
             continue
-        for rel in dirs:
+        for rel, keep in dirs:
+            if keep:
+                actions.append(f"kept {tree.name}/{rel} ({keep})")
+                continue
             if dry_run:
                 actions.append(f"would delete {tree.name}/{rel} ({_tree_size_mb(tree / rel) or 0} MB)")
                 continue

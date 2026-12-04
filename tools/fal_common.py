@@ -136,8 +136,10 @@ def _managed_fal_billing_error(exc: BaseException, what: str) -> Optional[str]:
     error = payload.get("error") if isinstance(payload, dict) else None
     if not isinstance(error, dict) or error.get("code") != "BILLING_ERROR":
         return None
-    details = error.get("details") if isinstance(error.get("details"), dict) else {}
-    upstream = details.get("upstreamPayload") if isinstance(details.get("upstreamPayload"), dict) else {}
+    raw_details = error.get("details")
+    details: dict[str, Any] = raw_details if isinstance(raw_details, dict) else {}
+    raw_upstream = details.get("upstreamPayload")
+    upstream: dict[str, Any] = raw_upstream if isinstance(raw_upstream, dict) else {}
     code = upstream.get("code") or details.get("chargeIntentErrorCode") or "billing_error"
     detail = upstream.get("error") or "Nous Portal rejected the charge authorization"
     return (
@@ -266,9 +268,14 @@ class _ManagedFalSyncClient:
         )
         if has_idempotency_key:
             response = self._http_client.request("POST", url, **request_kwargs)
-        else:
+        elif self._maybe_retry_request is not None:
             response = self._maybe_retry_request(self._http_client, "POST", url, **request_kwargs)
-        self._raise_for_status(response)
+        else:
+            response = self._http_client.request("POST", url, **request_kwargs)
+        if self._raise_for_status is not None:
+            self._raise_for_status(response)
+        else:
+            response.raise_for_status()
         data = response.json()
         return self._request_handle_class(
             request_id=data["request_id"], response_url=data["response_url"],

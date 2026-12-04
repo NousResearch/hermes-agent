@@ -2,10 +2,15 @@
 ``<repo>/.worktrees`` is not mounted): commits that exist nowhere else must survive, and no side
 effect may unregister a tree that is only out of sight."""
 
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
+
+from hermes_cli.tui_worktree_resume import record_tui_worktree, recreate_tui_worktree
+from hermes_constants_scratch import prune_idle_entries
 
 
 def _git(cwd, *args, stdin=None):
@@ -81,6 +86,16 @@ def test_failed_add_and_repack_leave_out_of_sight_trees_registered(repo, monkeyp
                                               "hermes/hermes-new00000")
     # The launch path under the name of a tree that is out of sight: this add cannot succeed.
     assert worktree_ops._setup_worktree(repo_root=str(repo), sync_base=False, name="named") is None
+    # Resuming a session whose tree is out of sight leaves it for the disk to bring back.
+    record_tui_worktree({"path": str(trees[1][0]), "branch": "hermes/named", "repo_root": str(repo)})
+    assert recreate_tui_worktree(str(trees[1][0]), "session-1") is None
+    # Scratch pruning releases the registration of the idle scratch tree it deletes, and only that.
+    job = repo.parent / "scratch" / "job"
+    _git(repo, "worktree", "add", "-q", str(job / "tree"), "-b", "scratch-job")
+    old = time.time() - 40 * 86400
+    for path in [*sorted(job.rglob("*"), reverse=True), job]:
+        os.utime(path, (old, old), follow_symlinks=False)
+    assert prune_idle_entries(job.parent, 1, frozenset()) == 1
     worktree_ops._maintain_pack_health(str(repo))
     worktree_ops._prune_orphaned_branches(str(repo))
 
@@ -88,6 +103,7 @@ def test_failed_add_and_repack_leave_out_of_sight_trees_registered(repo, monkeyp
     away.rename(repo / ".worktrees")  # the disk is back
     listed = [Path(line[len("worktree "):]).resolve()
               for line in _git(repo, "worktree", "list", "--porcelain").splitlines() if line.startswith("worktree ")]
+    assert (job / "tree").resolve() not in listed, "the deleted scratch tree is still registered"
     for wt, tip in trees:
         assert wt.resolve() in listed, "a tree whose directory was only out of sight lost its registration"
         assert _git(wt, "rev-parse", "HEAD") == tip

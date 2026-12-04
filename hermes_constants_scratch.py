@@ -380,9 +380,24 @@ def reap_processes_rooted_in(scratch_root: Path, doomed: list[Path], audit: logg
     return len(victims)
 
 
-def _linked_worktree_repos(entry: Path) -> set[str]:
-    """Repos whose linked worktrees live inside *entry* (``.git`` FILES, ``gitdir: <repo>/.git/worktrees/<n>``)."""
-    repos: set[str] = set()
+def _registered_worktree(git_file: str) -> tuple[str, str] | None:
+    """``(repo, admin dir)`` a linked worktree's ``.git`` FILE names (``gitdir: <repo>/.git/worktrees/<n>``)."""
+    try:
+        line = Path(git_file).read_text(encoding="utf-8-sig", errors="replace").strip()
+    except OSError:
+        return None
+    if not line.startswith("gitdir:"):
+        return None
+    gitdir = Path(line[len("gitdir:"):].strip())
+    # <repo>/.git/worktrees/<name> -> <repo>
+    if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+        return str(gitdir.parent.parent.parent), str(gitdir)
+    return None
+
+
+def _linked_worktrees(entry: Path) -> set[tuple[str, str]]:
+    """``(repo, admin dir)`` of each linked worktree inside *entry*."""
+    trees: set[tuple[str, str]] = set()
     stack = [(str(entry), 0)]
     while stack:
         current, depth = stack.pop()
@@ -390,36 +405,38 @@ def _linked_worktree_repos(entry: Path) -> set[str]:
             with os.scandir(current) as it:
                 for child in it:
                     if child.name == ".git" and child.is_file(follow_symlinks=False):
-                        try:
-                            line = Path(child.path).read_text(encoding="utf-8-sig", errors="replace").strip()
-                        except OSError:
-                            continue
-                        if line.startswith("gitdir:"):
-                            gitdir = Path(line[len("gitdir:"):].strip())
-                            # <repo>/.git/worktrees/<name> -> <repo>
-                            if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
-                                repos.add(str(gitdir.parent.parent.parent))
+                        tree = _registered_worktree(child.path)
+                        if tree:
+                            trees.add(tree)
                     elif child.is_dir(follow_symlinks=False) and depth < _GIT_FILE_MAX_DEPTH \
                             and child.name not in ("node_modules", ".venv", "venv"):
                         stack.append((child.path, depth + 1))
         except OSError:
             continue
-    return repos
+    return trees
 
 
-def release_git_worktrees(repos: set[str]) -> None:
-    """``git worktree prune`` in each repo: drops registrations whose tree we just deleted."""
-    for repo in sorted(repos):
-        if not os.path.isdir(repo):
-            continue
+def release_git_worktrees(trees: set[tuple[str, str]]) -> None:
+    """Drop the registration of each scanned tree that is now gone, one ``git worktree remove`` per
+    tree. Never a blanket ``git worktree prune``: in the same repo that also unregisters every tree
+    whose directory is only out of sight (its disk is not mounted). Without ``--force`` a locked
+    tree stays registered, as ``prune`` left it, and git refuses a dirty tree that came back."""
+    for repo, admin in sorted(trees):
+        try:
+            # The path exactly as git registered it: the name `worktree remove` matches on.
+            registered = Path(Path(admin, "gitdir").read_text(encoding="utf-8-sig", errors="replace").strip()).parent
+        except OSError:
+            continue  # no admin entry (any more)
+        if os.path.lexists(registered):
+            continue  # the entry was rescued or not fully removed
         try:
             subprocess.run(
-                ["git", "-C", repo, "worktree", "prune"],
+                ["git", "-C", repo, "worktree", "remove", str(registered)],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=15, check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            logger.debug("git worktree prune in %s failed: %s", repo, exc)
+            logger.debug("git worktree remove %s in %s failed: %s", registered, repo, exc)
 
 
 def prune_idle_entries(
@@ -470,14 +487,14 @@ def _prune_idle_entries(
         return 0
     if not doomed:
         return 0
-    repos: set[str] = set()
+    trees: set[tuple[str, str]] = set()
     removed = 0
     for entry in doomed:
-        # Worktree scan first: a registration whose tree an earlier pass (or hand)
-        # removed is stale even in a rescued entry, and the re-check below sits as
-        # close to the delete as the loop allows.
+        # Worktree scan first: the `.git` files that name each registration are gone
+        # after the delete, and the re-check below sits as close to the delete as the
+        # loop allows.
         if entry.is_dir() and not entry.is_symlink():
-            repos |= _linked_worktree_repos(entry)
+            trees |= _linked_worktrees(entry)
         # Last-moment re-validation (#132401 C1/F1): ``doomed`` is a snapshot from
         # before the reap ran, and a writer whose cwd is outside scratch — invisible
         # to the reap — can land fresh work in that window. The snapshot is a
@@ -544,5 +561,5 @@ def _prune_idle_entries(
             continue
         audit.info("scratch prune: removed %r (%d bytes)", os.fspath(entry), size)
         removed += 1
-    release_git_worktrees(repos)
+    release_git_worktrees(trees)
     return removed

@@ -103,9 +103,9 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     from hermes_cli.worktree_ops import (
         _copy_worktree_includes,
         _git,
-        _git_quiet,
         _retain_worktree_for_session,
         _retention_store,
+        _worktree_registered,
     )
 
     repo_root, tree, branch = entry["repo_root"], Path(entry["path"]), entry["branch"]
@@ -115,8 +115,14 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     if env is None:
         return None
     try:
-        # A tree deleted by hand leaves its admin entry; drop it so the path can be added again.
-        _git_quiet(["worktree", "prune"], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
+        if _worktree_registered(repo_root, tree):
+            # Deleted by hand and "its disk is not mounted" look the same from here. Adding it
+            # again would put a second checkout where the real one reappears, and a blanket
+            # `worktree prune` would also unregister every other tree that is out of sight.
+            logger.warning("worktree %s is still registered but its folder is missing (is its disk mounted?); "
+                           "not recreating it. If it was deleted: git -C %s worktree remove %s",
+                           tree, repo_root, tree)
+            return None
         tree.parent.mkdir(parents=True, exist_ok=True)
         args = ([str(tree), branch] if _branch_exists(repo_root, branch)
                 else [str(tree), "-b", branch, "HEAD"])

@@ -247,7 +247,9 @@ written the branch is kept. A tree whose directory is missing (for example
 because the disk holding `.worktrees/` is not mounted) is not treated as deleted
 by the automatic sweep: its registration and branch are left alone, and creating
 a tree under its name is refused until the directory is back or you remove the
-registration with `git worktree remove`.
+registration with `git worktree remove`. Resuming a session whose tree is in
+that state does not recreate it either (the log names the missing folder), and
+scratch cleanup unregisters only the scratch trees it deletes.
 
 ```bash
 hermes worktree list                 # trees plus archives (name, age, branch, reason)

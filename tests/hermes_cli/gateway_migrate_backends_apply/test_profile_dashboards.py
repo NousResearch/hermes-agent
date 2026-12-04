@@ -22,7 +22,7 @@ import pytest
 from hermes_cli import gateway_migrate_backends_apply as engine
 from hermes_cli.gateway_migrate_backends import BackendItem
 from tests.hermes_cli.test_gateway_migrate_backends_apply import (
-    _BACKEND_PID, _PASSWORD, FakeHost, _args, _config_files, _plan,
+    _BACKEND_PID, _PASSWORD, FakeHost, Killed, _args, _config_files, _plan,
 )
 
 _WORK_PID = 6161
@@ -401,8 +401,10 @@ class ServedProfileHost(FakeHost):
     def gateway_environment(self):
         return {}, None
 
+    owner_serves_without_webapp = False  # the roster still names the profile while the Webapp is off
+
     def gateway_serves_profile(self, name):
-        return self.owner_up and self.owner_serves and name == "work"
+        return (self.owner_up or self.owner_serves_without_webapp) and self.owner_serves and name == "work"
 
     def gateway_status(self, host, port):
         if port == 9200:
@@ -489,6 +491,7 @@ def test_rule8_while_the_owners_webapp_is_off_the_refusal_names_the_owners_comma
                for b in out["plan"]["blockers"])
 
 
+
 # --------------------------------------------------------------------------- review follow-ups
 
 
@@ -526,6 +529,150 @@ def test_b2_an_unreadable_profile_config_leaves_its_dashboard_and_the_primary_pl
 
     assert code == engine.EXIT_OK and out["plan"]["steps"]
     assert any("Leaves profile work" in n and "cannot be read" in n for n in out["plan"]["notices"])
+
+
+def test_a_turn_started_after_the_plan_keeps_the_profile_dashboard_running(home, capsys):
+    host = _b2(home)
+    work = host.others["hermes-dashboard-work.service"]
+    host.running_turns = lambda pid, start: int(pid == work["pid"] and host.gw["active"])
+
+    code, out = _apply(host, capsys)
+
+    assert code == engine.EXIT_OK and host.gw["active"]
+    assert not any("work" in c for c in host.calls) and work["active"] and work["enabled"]
+    assert engine.read_manifest(home)["secondaries"][0]["state"] == "left_running"
+    assert "left running" in out and "turn(s) are running" in out
+    host.running_turns = lambda pid, start: 0  # the turn finished: the next --apply retires it
+    assert _apply(host, capsys)[0] == engine.EXIT_OK and not work["active"]
+
+
+def test_a_replaced_profile_dashboard_gets_no_supervisor_call(home, capsys):
+    host = _b2(home)
+    work = host.others["hermes-dashboard-work.service"]
+    real = host.gateway_verb
+
+    def verb(name):
+        real(name)
+        work["pid"] += 1  # its process is not the one the plan recorded any more
+
+    host.gateway_verb = verb
+
+    assert _apply(host, capsys)[0] == engine.EXIT_OK
+    assert not any("work" in c for c in host.calls)
+    assert engine.read_manifest(home)["secondaries"][0]["state"] == "not_touched"
+
+
+def test_a_disable_that_fails_part_way_is_put_back_enabled(home, capsys):
+    host = _b2(home)
+    work = host.others["hermes-dashboard-work.service"]
+    real = host.old_disable
+
+    def disable(rec):
+        real(rec)
+        if rec["unit"] == "hermes-dashboard-work.service":
+            raise TimeoutError("no answer after disabling")
+
+    host.old_disable = disable
+
+    assert _apply(host, capsys)[0] == engine.EXIT_OK
+    assert work["active"] and work["enabled"]
+    assert [c.split(":")[0] for c in host.calls if "work" in c] == ["stop", "disable", "enable", "start"]
+
+
+def test_a_run_killed_between_stop_calls_is_recorded_before_each_call(home, capsys):
+    host = _b2(home)
+    work = host.others["hermes-dashboard-work.service"]
+    real = host.old_disable
+
+    def disable(rec):
+        if rec["unit"] == "hermes-dashboard-work.service":
+            real(rec)
+            raise Killed()
+        real(rec)
+
+    host.old_disable = disable
+    with pytest.raises(Killed):
+        engine.cmd_apply(host, _args())
+    entry = engine.read_manifest(home)["secondaries"][0]
+    assert entry["stopped"] is True and entry["disabled"] == "disabling"
+
+    host.old_disable = real
+    assert engine.restore(host, yes=True) == engine.EXIT_OK
+    assert work["active"] and work["enabled"]
+
+
+def _killed_after(state):
+    real = engine.Run.finish
+
+    def finish(self, new_state, message):
+        real(self, new_state, message)
+        if new_state == state:
+            raise Killed()
+    return finish
+
+
+def test_a_run_killed_after_the_primary_verified_leaves_pending_work_the_next_apply_finishes(home, capsys,
+                                                                                            monkeypatch):
+    host = _b2(home)
+    work = host.others["hermes-dashboard-work.service"]
+    with monkeypatch.context() as mp:
+        mp.setattr(engine.Run, "finish", _killed_after("done"))
+        with pytest.raises(Killed):
+            engine.cmd_apply(host, _args())
+    assert work["active"]
+    status = engine.status_payload(host)
+    assert status["secondaries"][0]["state"] == "pending" and "not finished" in status["message"]
+    capsys.readouterr()
+
+    code, out = _apply(host, capsys)
+
+    assert code == engine.EXIT_OK and "already migrated" not in out.lower()
+    assert not work["active"] and engine.read_manifest(home)["secondaries"][0]["state"] == "retired"
+    assert host.calls.count("gateway_start") == 1  # the verified primary was not touched again
+
+
+def test_a_restore_killed_after_the_primary_came_back_is_finished_by_the_next_restore(home, capsys,
+                                                                                        monkeypatch):
+    host = _b2(home)
+    work = host.others["hermes-dashboard-work.service"]
+    assert _apply(host, capsys)[0] == engine.EXIT_OK
+    with monkeypatch.context() as mp:
+        mp.setattr(engine.Run, "finish", _killed_after("restored"))
+        with pytest.raises(Killed):
+            engine.restore(host, yes=True)
+    assert host.old["active"] and not work["active"]
+    assert "not finished" in engine.status_payload(host)["message"]
+
+    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_OK
+
+    assert work["active"] and engine.read_manifest(home)["secondaries"][0]["state"] == "restored"
+
+
+def test_rule8_a_webapp_that_stops_answering_puts_the_dashboard_back(home, capsys):
+    host = _served_profile(home)
+    real = host.old_stop
+
+    def stop(rec):
+        real(rec)
+        host.owner_up = False  # still on the roster, but nothing answers where the profile would open
+
+    host.owner_serves_without_webapp = True
+    host.old_stop = stop
+
+    code, _out = _apply(host, capsys)
+
+    assert code == engine.EXIT_ROLLED_BACK and host.old["active"]
+
+
+def test_rule8_a_webapp_that_is_off_at_apply_time_stops_nothing(home, capsys, monkeypatch):
+    host = _served_profile(home)
+    plan = engine.build_plan(host)
+    host.owner_up = False  # went off between the plan and the stop
+
+    code = engine.apply(host, plan)
+
+    assert code == engine.EXIT_BLOCKED and host.calls == []
+    assert "hermes -p default gateway migrate --backends --apply" in capsys.readouterr().out
 
 
 def test_the_token_covers_each_profile_dashboards_profile(home, capsys):

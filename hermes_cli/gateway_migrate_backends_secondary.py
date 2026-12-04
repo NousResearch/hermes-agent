@@ -305,28 +305,73 @@ def _served(host, entry: dict) -> bool:
     return host.gateway_serves_profile(entry["profile"])
 
 
-def retire_all(run, plan) -> None:
-    """Retire every secondary the plan retires, after the primary's move verified, and print where each
-    retired profile opens now. A secondary whose stop or check fails is put back by itself and reported; the
-    verified primary is never undone for it."""
-    from hermes_cli import gateway_migrate_backends_apply as engine  # its timeouts, as the primary's verify reads them
-    host, m = run.host, run.data
-    lines: list[str] = []
+def webapp_answers(host, m: dict) -> bool:
+    """Whether the gateway's Webapp answers ``/api/status`` at the address the plan promised (the record's)."""
+    dial = m.get("dial") or {}
+    hosts = dial.get("verify_hosts") or [dial.get("host")]
+    return bool(hosts[0]) and host.gateway_status(hosts[0], dial.get("new_port")) is not None
+
+
+def _after_check(host, sec_host, m: dict, entry: dict) -> Optional[str]:
+    """Rule 6: why the retirement did not work, else None (waits up to the primary's verify time)."""
+    from hermes_cli import gateway_migrate_backends_apply as engine
+    ok = lambda: _gone(sec_host, entry) and _served(host, entry) and webapp_answers(host, m)
+    if engine._wait(host, engine.VERIFY_SECONDS, ok):
+        return None
+    if not _gone(sec_host, entry):
+        return "its address still answers"
+    if not _served(host, entry):
+        return f"the gateway does not serve profile {entry['profile']}"
+    return f"the Webapp does not answer on {m.get('new_address')}"
+
+
+class _Untouched(RuntimeError):
+    """A secondary left exactly as it was: no supervisor call was made (*state* says why)."""
+
+    def __init__(self, message: str, state: str):
+        super().__init__(message)
+        self.state = state
+
+
+def record_pending(run, plan) -> None:
+    """Before the record says ``done``: every secondary the plan retires, as ``pending``, so a run that dies
+    before retiring them leaves work a later ``--apply`` finishes (and ``--status`` shows)."""
+    entries = []
     for n, sec in enumerate(e for e in getattr(plan, "secondaries", []) if e["retire"]):
         entry = {k: v for k, v in sec.items() if not k.startswith("_")}
-        entry.update(state="stopping", stopped=False, disabled=False, backups={},
+        entry.update(state="pending", stopped=False, disabled=False, backups={},
                      enabled_before=_enabled(entry["rec"]))
-        sec_host = _home_host(host, sec["home"] if sec["shape"] == "own-home" else None)
         if entry["supervisor"] in _RESPAWNED:
-            entry["backups"] = _snapshot(host, n, sec)
-        m.setdefault("secondaries", []).append(entry)
-        run.save()  # recorded before its first change: --restore finds it whatever happens next
+            entry["backups"] = _snapshot(run.host, n, sec)
+        entries.append(entry)
+    if entries:
+        run.data["secondaries"] = entries
+        run.save()
+
+
+def pending(m: Optional[dict]) -> list[dict]:
+    return [e for e in (m or {}).get("secondaries") or [] if e.get("state") in ("pending", "left_running")]
+
+
+def retire_pending(run, *, force_interrupt: bool = False) -> None:
+    """Retire every secondary still ``pending`` in the record, after the primary's move verified, and print
+    where each retired profile opens now. One whose stop or check fails is put back by itself and reported;
+    one that changed since the plan, or runs a turn, is left as it is. The verified primary is never undone."""
+    host, m = run.host, run.data
+    lines: list[str] = []
+    for entry in pending(m):
+        sec_host = _home_host(host, entry["home"] if entry["shape"] == "own-home" else None)
+        entry["state"] = "stopping"
+        run.save()  # before its first change: --restore finds it whatever happens next
         try:
-            _stop(run, sec_host, entry)
-            if not engine._wait(host, engine.VERIFY_SECONDS, lambda: _gone(sec_host, entry) and _served(host, entry)):
-                why = "its address still answers" if not _gone(sec_host, entry) else \
-                    f"the gateway does not serve profile {entry['profile']}"
+            _stop(run, sec_host, entry, force_interrupt=force_interrupt)
+            if (why := _after_check(host, sec_host, m, entry)) is not None:
                 raise RuntimeError(f"the check after the stop failed: {why}")
+        except _Untouched as exc:
+            entry.update(state=exc.state, error=str(exc))
+            run.save()
+            print(f"  ⚠ profile {entry['profile']}'s dashboard on {entry['address']} was left running: {exc}")
+            continue
         except Exception as exc:  # put back by itself; the verified primary stays moved
             logger.warning("retiring profile %s's dashboard failed", entry["profile"], exc_info=True)
             entry["error"] = str(exc)
@@ -345,6 +390,40 @@ def retire_all(run, plan) -> None:
         print("\n".join(lines))
 
 
+def finish_pending(host, m: dict, *, dry_run: bool, as_json: bool, force_interrupt: bool) -> int:
+    """``--apply`` on a finished move whose profile dashboards are still ``pending`` (its run died between the
+    primary's verify and their retirement): retire them now, the verified primary untouched."""
+    from hermes_cli import gateway_migrate_backends_apply as engine
+    names = ", ".join(f"profile {e['profile']} on {e['address']}" for e in pending(m))
+    message = (f"The move itself is done ({m.get('new_address')} is served by the gateway), but these profile "
+               f"dashboards are still to retire: {names}.")
+    if dry_run:
+        print(json.dumps({"applied": False, "dry_run": True, "nothing_to_do": False, "already_migrated": True,
+                          "pending_secondaries": [_public(e) for e in pending(m)], "message": message,
+                          "plan": None, "steps": [], "expect_token": None}, indent=2) if as_json
+              else f"↻ {message} `--apply` retires them; the moved address is not touched.")
+        return engine.EXIT_OK
+    print(f"↻ {message} Retiring them now...")
+    retire_pending(engine.Run(host, m), force_interrupt=force_interrupt)
+    return engine.EXIT_OK
+
+
+def _public(e: dict) -> dict:
+    return {k: e.get(k) for k in ("profile", "home", "shape", "address", "unit", "state")}
+
+
+def status_extra(m: dict, payload: dict) -> dict:
+    """``--status``: each profile dashboard of the record and its state; the message says what is outstanding."""
+    if not (entries := m.get("secondaries")):
+        return payload
+    payload["secondaries"] = [_public(e) for e in entries]
+    if waiting := [e for e in entries if e.get("state") in ("pending", "left_running", "restore_pending", "stopping")]:
+        what = ", ".join(f"profile {e['profile']} ({e['state'].replace('_', ' ')})" for e in waiting)
+        payload["message"] = (payload["message"] + "; " if payload["message"] else "") + \
+            f"profile dashboards not finished: {what}; run the same command again to finish them"
+    return payload
+
+
 def _enabled(rec: dict) -> bool:
     from hermes_cli.gateway_migrate_backends_apply import rec_enabled
     return rec_enabled(rec)
@@ -356,13 +435,23 @@ def _snapshot(host, n: int, sec: dict) -> dict:
             "launcher_env": _write_private(host.home, f"secondary-{n}-launcher-env.json", json.dumps(sec["_env"]))}
 
 
-def _stop(run, sec_host, entry: dict) -> None:
+def _stop(run, sec_host, entry: dict, *, force_interrupt: bool = False) -> None:
+    """Stop and disable one secondary through its supervisor, each call recorded before it is made. Refuses
+    (:class:`_Untouched`, no call made) when its process is no longer the one recorded, or a turn runs on it."""
     from hermes_cli.gateway_migrate_backends_apply import _changed_since_check
     rec = entry["rec"]
     if (changed := _changed_since_check(sec_host, rec)) is not None:
-        raise RuntimeError(f"it changed since the check ({changed}); it was not stopped")
+        raise _Untouched(f"it changed since the check ({changed}), so it was not touched", "not_touched")
+    turns = sec_host.running_turns(rec["pid"], rec.get("start_time")) if rec.get("pid") else 0
+    if turns != 0 and not force_interrupt:
+        what = "its chat activity cannot be read" if turns is None else f"{turns} turn(s) are running on it"
+        raise _Untouched(f"{what}; let them finish, then run --apply again (or with --force-interrupt)",
+                         "left_running")
+    entry["stopped"] = "stopping"
+    run.save()
     sec_host.old_stop(rec)
     entry["stopped"] = True
+    entry["disabled"] = "disabling"
     run.save()
     sec_host.old_disable(rec)
     entry["disabled"] = True
@@ -392,7 +481,7 @@ def _put_back(sec_host, entry: dict) -> Optional[str]:
             sec_host.remove_old_unit_dropin(entry["dropin"])
         if entry.get("disabled") and entry.get("enabled_before"):
             sec_host.old_enable(rec)
-        if entry.get("stopped") or entry.get("state") in ("stopping", "retired"):
+        if entry.get("stopped") or entry.get("state") in ("retired", "restore_pending"):
             if not (entry["supervisor"] in _RESPAWNED and sec_host.same_process(rec.get("pid"), rec.get("start_time"))):
                 sec_host.old_start(rec, _snapshot_of(entry, "launcher_env"), _snapshot_of(entry, "launcher_argv"))
     except Exception as exc:
@@ -424,7 +513,7 @@ def restore_all(host, run, code: int) -> int:
     """``--restore``: once the primary is back (*code* 0), bring back every secondary the move retired, each
     in its recorded shape, and report each. Exit 5 when one does not come back (its step is printed)."""
     from hermes_cli.gateway_migrate_backends_apply import EXIT_OK, EXIT_ROLLBACK_INCOMPLETE
-    entries = [e for e in run.data.get("secondaries") or [] if e.get("state") in ("stopping", "retired")]
+    entries = _to_restore(run.data)
     if not entries:
         return code
     if code != EXIT_OK:
@@ -444,6 +533,37 @@ def restore_all(host, run, code: int) -> int:
         failed = True
         print(f"  ✗ profile {entry['profile']}'s dashboard did not come back ({why}). By hand: {_restore_step(entry)}")
     return EXIT_ROLLBACK_INCOMPLETE if failed else code
+
+
+_UNDONE = ("stopping", "retired", "restore_pending")
+
+
+def _to_restore(m: Optional[dict]) -> list[dict]:
+    return [e for e in (m or {}).get("secondaries") or [] if e.get("state") in _UNDONE]
+
+
+def mark_restore_pending(run) -> None:
+    """Before the primary's restore (which may finish the record as ``restored``): every secondary still to
+    bring back says so, so a run that dies in between is finished by the next ``--restore``. One never
+    stopped (``pending``) is dropped from the work."""
+    for e in run.data.get("secondaries") or []:
+        if e.get("state") in ("stopping", "retired"):
+            e["state"] = "restore_pending"
+        elif e.get("state") in ("pending", "left_running"):
+            e["state"] = "not_touched"
+    run.save()
+
+
+def restore_unfinished(m: Optional[dict]) -> bool:
+    """A finished restore whose profile dashboards are not all back yet."""
+    return bool(m) and m.get("state") in ("restored", "rolled_back") and bool(_to_restore(m))
+
+
+def finish_restore(host, m: dict) -> int:
+    from hermes_cli import gateway_migrate_backends_apply as engine
+    print(f"↻ The old backend on {m.get('old_address')} is back, but these profile dashboards are not yet: "
+          f"{', '.join('profile ' + e['profile'] for e in _to_restore(m))}. Bringing them back...")
+    return restore_all(host, engine.Run(host, m), engine.EXIT_OK)
 
 
 def after_recovery(host, run, code: int) -> int:
@@ -466,7 +586,7 @@ def owner_restore_hint(host) -> Optional[str]:
     root = home.parent.parent
     m = read_manifest(root) or {}
     mine = _normalized_home_for_compare(str(home))
-    if not any(_normalized_home_for_compare(str(e.get("home") or "")) == mine and e.get("state") == "retired"
+    if not any(_normalized_home_for_compare(str(e.get("home") or "")) == mine and e.get("state") in _UNDONE
                for e in m.get("secondaries") or []):
         return None
     return (f"  This profile's dashboard was retired by the default profile's move; bring it back (with that move) "
@@ -555,10 +675,17 @@ def _retire_manifest(host, plan, entry: dict) -> dict:
             "auth_before": None, "copied_env_keys": [], "keep_webapp_address": True, "secondaries": [entry]}
 
 
-def retire_only_apply(host, plan) -> int:
+def retire_only_apply(host, plan, *, force_interrupt: bool = False) -> int:
     """``--apply`` of a retire-only plan: stop and disable this profile's dashboard, check it, record it here."""
     from hermes_cli import gateway_migrate_backends_apply as engine
     from hermes_cli.gateway_migrate_backends_detach import clear_refusal
+    from hermes_cli.gateway_migrate_backends_plan import _owner_command
+    promised = {"dial": {"verify_hosts": [probe_host(plan.new_host)], "new_port": plan.new_port}}
+    if not webapp_answers(host, promised):  # checked again right before the stop: nowhere to go, nothing stops
+        print(f"✗ Nothing changed: the Webapp does not answer on {format_address(plan.new_host, plan.new_port)}, "
+              f"where this profile would open. Turn it on in the profile that runs that gateway first "
+              f"({_owner_command(host)}), then run this again.")
+        return engine.EXIT_BLOCKED
     clear_refusal(host.home)
     sec = {"profile": Path(plan.home).name, "home": plan.home, "shape": "own-home",
            "address": format_address(plan.old_host, plan.old_port), "supervisor": plan.rec["supervisor"],
@@ -575,12 +702,17 @@ def retire_only_apply(host, plan) -> int:
     run.step("manifest", "done")
     run.step("stop_old_backend")
     try:
-        _stop(run, host, entry)
+        _stop(run, host, entry, force_interrupt=force_interrupt)
         run.step("stop_old_backend", "done")
         run.step("verify")
-        if not engine._wait(host, engine.VERIFY_SECONDS, lambda: _gone(host, entry) and _served(host, entry)):
-            raise RuntimeError("its address still answers" if not _gone(host, entry) else
-                               f"the gateway does not serve profile {entry['profile']}")
+        if (why := _after_check(host, host, run.data, entry)) is not None:
+            raise RuntimeError(why)
+    except _Untouched as exc:
+        run.step(run.data["step"], "failed", f"{exc}")
+        entry["state"] = exc.state
+        run.finish("rolled_back", f"nothing changed: {exc}")
+        print(f"✗ Nothing changed: {exc}")
+        return engine.EXIT_BLOCKED
     except Exception as exc:
         logger.warning("retiring this profile's dashboard failed; putting it back", exc_info=True)
         run.step(run.data["step"], "failed", f"{run.data['step']} failed: {exc}")

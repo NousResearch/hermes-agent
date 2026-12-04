@@ -38,6 +38,7 @@ from hermes_cli.gateway_migrate_backends_plan import (
     _forceable, build_plan, format_address, format_plan, is_system_launchd, manual_steps, parse_address,
     provider_names,
 )
+from hermes_cli import gateway_migrate_backends_secondary as secondary
 from hermes_cli.gateway_migrate_backends_launchd_steps import _launchd_manual_rollback_step
 from hermes_cli.gateway_migrate_backends_detach import (
     clear_refusal, detach, read_refusal, record_refusal, refusal_status,
@@ -566,7 +567,7 @@ def _legacy_manual_steps(m: dict) -> list[str]:
 def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: bool = False) -> int:
     if plan.retire_only:  # another home's gateway serves this profile: only its dashboard is retired
         from hermes_cli.gateway_migrate_backends_secondary import retire_only_apply
-        return retire_only_apply(host, plan)
+        return retire_only_apply(host, plan, force_interrupt=force_interrupt)
     m = new_manifest(plan, host)
     if (missing := _snapshot_problem(m)) is not None:
         # Read back before anything changes: a hand-started backend is retired only when it can be
@@ -607,6 +608,7 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
     linger = host.linger()
     run.data["linger_after"] = linger
     run.data["outage_seconds"] = round(outage, 2)
+    secondary.record_pending(run, plan)  # before "done": a run that dies next leaves them for the next --apply
     run.finish("done", f"migrated: the gateway serves {run.data['new_address']}")
     gap = (f"old backend retired; {run.data['old_address']} no longer answers" if plan.keep_webapp
            else f"old address unavailable for {outage:.1f}s")
@@ -614,9 +616,7 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
     print({"launchd": _LAUNCHD_NOTE, "windows": _WINDOWS_NOTE}.get(run.data["gateway"].get("kind") or "")
           or _linger_note(linger))
     from hermes_cli.gateway_migrate_backends_plan import hermes_command
-    if plan.secondaries:
-        from hermes_cli.gateway_migrate_backends_secondary import retire_all
-        retire_all(run, plan)
+    secondary.retire_pending(run, force_interrupt=force_interrupt)
     print("  Sign in again once in each browser/app (new cookies). Undo with: "
           f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore")
     return EXIT_OK
@@ -1365,6 +1365,8 @@ def _restore_refused(host, m: dict, detached: bool) -> Optional[int]:
 def restore(host, *, yes: bool, detached: bool = False) -> int:
     from hermes_cli import gateway_migrate_backends_secondary as secondary
     m = read_manifest(host.home)
+    if m is not None and secondary.restore_unfinished(m):  # an earlier --restore died before its profile dashboards were back
+        return secondary.finish_restore(host, m)
     if m is None or m.get("state") != "done":
         state = "no migration recorded" if m is None else f"the last run is {m.get('state')!r}, not 'done'"
         print(f"✗ Nothing to restore: {state} ({manifest_path(host.home)}).")
@@ -1393,6 +1395,7 @@ def restore(host, *, yes: bool, detached: bool = False) -> int:
     run = Run(host, m)
     run.save()
     print(f"↩ Restoring the old backend recorded in {manifest_path(host.home)}...")
+    secondary.mark_restore_pending(run)
     code = secondary.restore_all(host, run, rollback(host, run, reason="restore requested", final_state="restored"))
     if code == EXIT_OK:
         print("✓ Restored.")
@@ -1435,11 +1438,12 @@ def status_payload_from(host, m: dict) -> dict:
     message = m.get("message") or ""
     if m.get("state") == "running" and host is not None and not _in_progress(host, m):
         message = (message + "; " if message else "") + "interrupted: the next run rolls it back"
-    return {"state": m.get("state", "none"), "step": m.get("step", ""),
-            "steps": [{"name": s["name"], "state": s["state"]} for s in m.get("steps", [])],
-            "message": message, "old_address": m.get("old_address", ""), "new_address": m.get("new_address", ""),
-            "started_at": float(m.get("started_at") or 0.0), "finished_at": m.get("finished_at"),
-            "manual_steps": manual_steps_for(m, home=getattr(host, "home", None))}
+    return secondary.status_extra(m, {
+        "state": m.get("state", "none"), "step": m.get("step", ""),
+        "steps": [{"name": s["name"], "state": s["state"]} for s in m.get("steps", [])],
+        "message": message, "old_address": m.get("old_address", ""), "new_address": m.get("new_address", ""),
+        "started_at": float(m.get("started_at") or 0.0), "finished_at": m.get("finished_at"),
+        "manual_steps": manual_steps_for(m, home=getattr(host, "home", None))})
 
 
 def status_payload(host) -> dict:
@@ -1465,7 +1469,8 @@ def print_status(host, as_json: bool) -> int:
     for key in ("old_address", "new_address", "message"):
         if payload[key]:
             print(f"  {key.replace('_', ' ')}: {payload[key]}")
-    for s in payload["steps"]:
+    for s in payload["steps"] + [{"name": f"profile {e['profile']} ({e['address']})", "state": e["state"]}
+                                 for e in payload.get("secondaries", [])]:
         print(f"  - {s['name']}: {s['state']}")
     if payload["manual_steps"]:
         print("  Do this by hand:")
@@ -1799,6 +1804,9 @@ def cmd_apply(host, args) -> int:
                 return code
             return recover_interrupted(host, m)
     if m is not None and m.get("state") == "done" and not getattr(args, "detach", False):
+        if secondary.pending(m):  # the move verified, but its run died before retiring the profile dashboards
+            return secondary.finish_pending(host, m, dry_run=bool(getattr(args, "dry_run", False)), as_json=as_json,
+                                            force_interrupt=bool(getattr(args, "force_interrupt", False)))
         return _already_migrated(host, m, as_json=as_json, dry_run=bool(getattr(args, "dry_run", False)))
     if getattr(args, "detach", False):
         unfinished = m is not None and m.get("state") in ("running", "failed")  # the background run recovers it

@@ -16,13 +16,14 @@ import {
 } from './dependency-cluster'
 import {
   buildEdgeIndex,
+  directRelatives,
   type EdgeCardBox,
   type EdgeIndex,
   type EdgePath,
   type EdgeScope,
   layoutDependencyEdges
 } from './dependency-edges'
-import type { KanbanText } from './i18n'
+import { type KanbanText, useKanban } from './i18n'
 import type { KanbanBoard, KanbanEdge } from './types'
 
 /** A drawn edge, classified against the shown group; `null` where no hover classifies it. */
@@ -45,14 +46,32 @@ interface CardGeometry {
   height: number
 }
 
-/** What the last frame applied: the group it measured and drew. */
+type NavSide = 'left' | 'right'
+const NAV_SIDES: readonly NavSide[] = ['left', 'right']
+/** Off-screen linked cards of the shown card, per side: nearest column first, then top to bottom. */
+type NavLists = Record<NavSide, string[]>
+type NavSel = Record<NavSide, number>
+const NO_SEL: NavSel = { left: -1, right: -1 }
+/** Width of a navigation zone, beside the card. */
+const NAV_W = 80
+
+/** A list held by a press: kept until the pin is released, another card is pinned, or the board reloads. */
+interface HeldNav {
+  id: string
+  lists: NavLists
+  sel: NavSel
+  focus: string
+}
+
+/** What the last frame applied: the group it measured and drew, and the off-screen linked cards of `shown`. */
 interface Applied {
   shown: string | null
   geometry: CardGeometry | null
+  lists: NavLists | null
 }
 
 const EMPTY_LAYOUT: DependencyLayout = { paths: [], width: 0, height: 0 }
-const NOTHING: Applied = { shown: null, geometry: null }
+const NOTHING: Applied = { shown: null, geometry: null, lists: null }
 const NO_CARDS: ReadonlyMap<string, HTMLElement> = new Map()
 const NO_EDGES: readonly KanbanEdge[] = []
 
@@ -67,12 +86,14 @@ export function createDependencyHover() {
   const dragging = atom(false)
   const pinned = atom<string | null>(null)
   const scope = atom<EdgeScope>('direct')
+  const heldNav = atom<HeldNav | null>(null)
 
   return {
     hovered,
     dragging,
     pinned,
     scope,
+    heldNav,
     enter: (id: string) => {
       if (!dragging.get()) {
         hovered.set(id)
@@ -84,7 +105,14 @@ export function createDependencyHover() {
       hovered.set(null)
     },
     dragEnd: () => dragging.set(false),
-    togglePin: (id: string) => pinned.set(pinned.get() === id ? null : id),
+    togglePin: (id: string) => {
+      heldNav.set(null)
+      pinned.set(pinned.get() === id ? null : id)
+    },
+    unpin: () => {
+      heldNav.set(null)
+      pinned.set(null)
+    },
     toggleScope: () => scope.set(scope.get() === 'direct' ? 'cluster' : 'direct')
   }
 }
@@ -225,6 +253,81 @@ function measureCards(
   return { cards, width: lane.scrollWidth, height: lane.scrollHeight }
 }
 
+/** Linked cards of `id` off screen (middle outside the band or the lane window), per side of `id`. */
+function offScreenLists(id: string, links: readonly KanbanEdge[], geometry: CardGeometry, lane: HTMLElement): NavLists {
+  const lists: NavLists = { left: [], right: [] }
+  const me = geometry.cards.get(id)
+
+  if (!me) {
+    return lists
+  }
+
+  const from = lane.scrollLeft
+  const to = from + lane.clientWidth
+  const { parents, children } = directRelatives(links, id)
+  const found: { id: string; side: NavSide; dist: number; top: number }[] = []
+
+  for (const other of new Set([...parents, ...children])) {
+    const box = geometry.cards.get(other)
+
+    if (!box) {
+      continue
+    }
+
+    const middle = (box.rect.top + box.rect.bottom) / 2
+    const x = (box.rect.left + box.rect.right) / 2
+
+    if (middle >= box.clip.top && middle <= box.clip.bottom && x >= from && x <= to) {
+      continue
+    }
+
+    found.push({
+      id: other,
+      side: box.column < me.column ? 'left' : 'right',
+      dist: Math.abs(box.column - me.column),
+      top: box.rect.top
+    })
+  }
+
+  found.sort((a, b) => a.dist - b.dist || a.top - b.top)
+
+  for (const item of found) {
+    lists[item.side].push(item.id)
+  }
+
+  return lists
+}
+
+/**
+ * Ends the hover of card `id`, unless the pointer moves onto that card or onto its navigation zone:
+ * the zone sits beside the card, so the pointer can cross the gap without losing the lines.
+ */
+export function leaveHover(hover: DependencyHover, id: string, next: EventTarget | null) {
+  if (next instanceof Element) {
+    const zone = next.closest<HTMLElement>('[data-kanban-edges-nav]')
+    const card = next.closest<HTMLElement>('[data-task-id]')
+
+    if (zone?.dataset.navCard === id || card?.dataset.taskId === id) {
+      return
+    }
+  }
+
+  hover.leave()
+}
+
+/** The group's geometry and off-screen linked cards, measured now: the one place a frame and a board load share. */
+function measureApplied(
+  lane: HTMLElement,
+  shown: string | null,
+  involved: ReadonlySet<string> | null,
+  cards: ReadonlyMap<string, HTMLElement>,
+  links: readonly KanbanEdge[]
+): Applied {
+  const geometry = involved ? measureCards(lane, cards, involved) : null
+
+  return { shown, geometry, lists: shown && geometry ? offScreenLists(shown, links, geometry, lane) : null }
+}
+
 /** An edge outside the shown group is dimmed; inside it, only a scoped edge is classified. */
 function drawnEdge(
   path: EdgePath,
@@ -286,6 +389,42 @@ function pinKeysBlocked(event: KeyboardEvent): boolean {
 }
 
 /**
+ * The navigation of the shown card: its held list when a press froze one, else the live list of the frame.
+ * A zone is shown only for the card the last frame measured: a card that goes leaves at once, with its zones.
+ */
+function navViewOf(applied: Applied, held: HeldNav | null, shown: string | null): NavView | null {
+  const heldHere = held && held.id === applied.shown ? held : null
+  const lists = heldHere?.lists ?? applied.lists
+  const box = applied.shown ? applied.geometry?.cards.get(applied.shown) : undefined
+
+  return applied.shown === shown && applied.shown && box && lists && (lists.left.length > 0 || lists.right.length > 0)
+    ? { id: applied.shown, box, lists, sel: heldHere?.sel ?? NO_SEL, focus: heldHere?.focus ?? null }
+    : null
+}
+
+/** A press pins the shown card, freezes its list and selects the next (or previous) card of the side. */
+function stepNav(
+  nav: NavView,
+  side: NavSide,
+  down: boolean,
+  hover: DependencyHover,
+  cards: ReadonlyMap<string, HTMLElement>
+) {
+  const list = nav.lists[side]
+  const cur = nav.sel[side]
+  const next = down ? (cur + 1) % list.length : cur <= 0 ? list.length - 1 : cur - 1
+  const target = list[next]
+
+  hover.pinned.set(nav.id)
+  hover.heldNav.set({ id: nav.id, lists: nav.lists, sel: { ...nav.sel, [side]: next }, focus: target })
+  cards.get(target)?.scrollIntoView({
+    behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    block: 'center',
+    inline: 'nearest'
+  })
+}
+
+/**
  * The layer's group is the pinned card's, else a hovered card's when it has edges. The pin key
  * runs `togglePinOfHovered`; `Escape` releases a pin and stops there. A hover is applied on the next
  * animation frame, with the last state only.
@@ -294,6 +433,7 @@ export function DependencyEdgesLayer({
   edges,
   hover,
   laneRef,
+  loadedAt,
   rendered
 }: {
   edges: readonly KanbanEdge[] | undefined
@@ -301,12 +441,16 @@ export function DependencyEdgesLayer({
   laneRef: RefObject<HTMLDivElement | null>
   // Changes when the rendered cards change (data, filter, lane collapse): re-index and re-measure.
   rendered: unknown
+  // Changes on each board load, even when the data is unchanged: re-collect the cards, re-measure and
+  // start a list held by a press again.
+  loadedAt: number
 }) {
   const mode = useValue($dependencyLines)
   const scope = useValue(hover.scope)
   const hovered = useValue(hover.hovered)
   const pinned = useValue(hover.pinned)
   const dragging = useValue(hover.dragging)
+  const held = useValue(hover.heldNav)
   const links = edges ?? NO_EDGES
   // Built once per version of `edges`, not once per hover.
   const index = useMemo(() => buildEdgeIndex(links), [links])
@@ -328,10 +472,10 @@ export function DependencyEdgesLayer({
     const found = lane ? Array.from(lane.querySelectorAll<HTMLElement>('[data-task-id]')) : []
 
     setCards(new Map(found.map((el): [string, HTMLElement] => [el.dataset.taskId ?? '', el])))
-  }, [laneRef, rendered])
+  }, [laneRef, loadedAt, rendered])
 
-  // A group that shows waits for one frame, which applies the last request. A group that goes
-  // (a leave, a drag, the mode off), the cards and the mount apply at once.
+  // The group is measured at once when its inputs change (a hover, a board load, the cards re-rendered).
+  // A scroll or a resize coalesces to one frame.
   useEffect(() => {
     const lane = laneRef.current
 
@@ -343,7 +487,7 @@ export function DependencyEdgesLayer({
 
     const apply = () => {
       frame = 0
-      setApplied({ shown, geometry: involved ? measureCards(lane, cards, involved) : null })
+      setApplied(measureApplied(lane, shown, involved, cards, links))
     }
 
     const schedule = () => {
@@ -371,7 +515,24 @@ export function DependencyEdgesLayer({
       lane.removeEventListener('scroll', schedule, { capture: true })
       observer.disconnect()
     }
-  }, [cards, involved, laneRef, rendered, shown])
+  }, [cards, involved, laneRef, links, rendered, shown])
+
+  // A new set of cards (a board load, a re-render of the cards) is measured at once. A hover waits for
+  // its frame, in the effect above, which this one leaves alone.
+  useEffect(() => {
+    const lane = laneRef.current
+
+    if (lane) {
+      setApplied(measureApplied(lane, shown, involved, cards, links))
+    }
+    // Deliberately keyed on the cards only: a hover change must not measure here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cards])
+
+  // A reload of the board starts a held list again.
+  useEffect(() => {
+    hover.heldNav.set(null)
+  }, [hover, loadedAt])
 
   // The dimming follows the drawn group; a leave clears it at once, the drawn edges at the frame.
   // Only the cards whose dimming differs are written.
@@ -402,6 +563,14 @@ export function DependencyEdgesLayer({
     [applied, cluster, dragging, links, mode, scope]
   )
 
+  const nav = navViewOf(applied, held, shown)
+
+  const step = (side: NavSide, down: boolean) => {
+    if (nav) {
+      stepNav(nav, side, down, hover, cards)
+    }
+  }
+
   useEffect(() => {
     mountedHover = hover
 
@@ -425,7 +594,7 @@ export function DependencyEdgesLayer({
 
       if (event.key.toLowerCase() === 'escape' && hover.pinned.get()) {
         event.stopPropagation()
-        hover.pinned.set(null)
+        hover.unpin()
       }
     }
 
@@ -435,7 +604,92 @@ export function DependencyEdgesLayer({
   }, [hover, mode])
 
   // Mounted with an empty layer while the mode is on, so a hover never inserts or removes it.
-  return mode === 'off' ? null : <DependencyEdgesSvg layout={layout} />
+  return mode === 'off' ? null : (
+    <DependencyEdgesSvg focus={nav?.focus ? { shown: nav.id, target: nav.focus } : null} layout={layout}>
+      {nav &&
+        NAV_SIDES.filter(side => nav.lists[side].length > 0).map(side => (
+          <EdgeNavSide hover={hover} key={side} nav={nav} onStep={step} reach={hovered === nav.id} side={side} />
+        ))}
+    </DependencyEdgesSvg>
+  )
+}
+
+interface NavView {
+  id: string
+  box: EdgeCardBox
+  lists: NavLists
+  sel: NavSel
+  focus: string | null
+}
+
+/**
+ * The zone of one side: the up step, the counter and the down step, beside the card of the list. The zone
+ * takes the pointer only while its card is hovered (data-reach); the controls are native buttons.
+ */
+function EdgeNavSide({
+  hover,
+  nav,
+  onStep,
+  reach,
+  side
+}: {
+  hover: DependencyHover
+  nav: NavView
+  onStep: (side: NavSide, down: boolean) => void
+  reach: boolean
+  side: NavSide
+}) {
+  // Read here, not passed down: the zone re-renders on a locale change of its own.
+  const k = useKanban()
+  const { box, id, lists, sel } = nav
+  const total = lists[side].length
+  const pos = sel[side] + 1
+  const sideText = side === 'left' ? k.dependencyNavSideLeft : k.dependencyNavSideRight
+  const countTip = pos > 0 ? k.dependencyNavPositionTip(pos, total) : k.dependencyNavTotalTip(total)
+
+  const stepButton = (down: boolean) => {
+    const label = down ? k.dependencyNavNextLabel(sideText, pos, total) : k.dependencyNavPrevLabel(sideText, pos, total)
+
+    return (
+      <Tip label={label}>
+        <button
+          aria-label={label}
+          className="flex size-6 items-center justify-center rounded border border-(--ui-stroke-tertiary) bg-(--ui-bg-elevated) text-(--ui-text-tertiary) hover:text-foreground"
+          onClick={() => onStep(side, down)}
+          type="button"
+        >
+          {down ? '\u2193' : '\u2191'}
+        </button>
+      </Tip>
+    )
+  }
+
+  return (
+    <foreignObject
+      height={box.rect.bottom - box.rect.top}
+      width={NAV_W}
+      x={side === 'left' ? box.rect.left - NAV_W : box.rect.right}
+      y={box.rect.top}
+    >
+      <div
+        aria-label={k.dependencyNavGroupLabel(sideText)}
+        className="kanban-edges-nav flex h-full flex-col items-center justify-center gap-1"
+        data-kanban-edges-nav={side}
+        data-nav-card={id}
+        data-reach={reach ? 'hover' : undefined}
+        onMouseLeave={event => leaveHover(hover, id, event.relatedTarget)}
+        role="group"
+      >
+        {stepButton(false)}
+        <Tip label={countTip}>
+          <span className="text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums" data-nav-count="">
+            {pos > 0 ? `${pos}/${total}` : total}
+          </span>
+        </Tip>
+        {stepButton(true)}
+      </div>
+    </foreignObject>
+  )
 }
 
 // One tone per arrow marker and per stroke: a CSS variable each (kanban.css). Lateral shares neutral.
@@ -449,11 +703,21 @@ const toneOf = (direction: EdgeDirection | null): Tone =>
 const clampedOf = ({ fromClamped, toClamped }: EdgePath) =>
   fromClamped && toClamped ? 'both' : fromClamped ? 'from' : toClamped ? 'to' : undefined
 
-/** The layer of edges. Sits inside the lane band; invisible to pointer and to assistive tech. */
-function DependencyEdgesSvg({ layout }: { layout: DependencyLayout }) {
+/**
+ * The layer of edges. Sits inside the lane band and takes no pointer itself; the traits are hidden from
+ * assistive tech, the navigation zones (children, in a foreignObject) are not.
+ */
+function DependencyEdgesSvg({
+  children,
+  focus,
+  layout
+}: {
+  children?: ReactNode
+  focus: { shown: string; target: string } | null
+  layout: DependencyLayout
+}) {
   return (
     <svg
-      aria-hidden="true"
       className="pointer-events-none absolute top-0 left-0 overflow-visible"
       data-kanban-edges=""
       height={layout.height}
@@ -475,50 +739,59 @@ function DependencyEdgesSvg({ layout }: { layout: DependencyLayout }) {
           </marker>
         ))}
       </defs>
-      {layout.paths.map(path => {
-        const tone = toneOf(path.direction)
+      <g aria-hidden="true">
+        {layout.paths.map(path => {
+          const tone = toneOf(path.direction)
+          // The arrow to the selected off-screen card, between the shown card and it, in either direction.
+          const focused =
+            focus !== null &&
+            ((path.parent === focus.shown && path.child === focus.target) ||
+              (path.parent === focus.target && path.child === focus.shown))
 
-        // The dash marks an indirect link; an out-of-view end is a hollow circle, never a dash.
-        return (
-          <Fragment key={`${path.parent}>${path.child}`}>
-            <path
-              className="kanban-edge"
-              d={path.d}
-              data-child={path.child}
-              data-clamped={clampedOf(path)}
-              data-dimmed={path.dimmed ? 'true' : undefined}
-              data-direction={path.direction ?? undefined}
-              data-parent={path.parent}
-              data-relation={path.relation ?? undefined}
-              fill="none"
-              markerEnd={`url(#kanban-edge-arrow-${tone})`}
-              strokeDasharray={path.relation === 'indirect' ? '4 3' : undefined}
-              strokeWidth={1.5}
-              style={{ stroke: `var(--kanban-edge-${tone})` }}
-            />
-            {path.fromClamped && (
-              <circle
-                cx={path.from.x}
-                cy={path.from.y}
+          // The dash marks an indirect link; an out-of-view end is a hollow circle, never a dash.
+          return (
+            <Fragment key={`${path.parent}>${path.child}`}>
+              <path
+                className="kanban-edge"
+                d={path.d}
+                data-child={path.child}
+                data-clamped={clampedOf(path)}
+                data-dimmed={path.dimmed ? 'true' : undefined}
+                data-direction={path.direction ?? undefined}
+                data-focused={focused ? 'true' : undefined}
+                data-parent={path.parent}
+                data-relation={path.relation ?? undefined}
                 fill="none"
-                r={3}
+                markerEnd={`url(#kanban-edge-arrow-${tone})`}
+                strokeDasharray={path.relation === 'indirect' ? '4 3' : undefined}
                 strokeWidth={1.5}
                 style={{ stroke: `var(--kanban-edge-${tone})` }}
               />
-            )}
-            {path.toClamped && (
-              <circle
-                cx={path.to.x}
-                cy={path.to.y}
-                fill="none"
-                r={3}
-                strokeWidth={1.5}
-                style={{ stroke: `var(--kanban-edge-${tone})` }}
-              />
-            )}
-          </Fragment>
-        )
-      })}
+              {path.fromClamped && (
+                <circle
+                  cx={path.from.x}
+                  cy={path.from.y}
+                  fill="none"
+                  r={3}
+                  strokeWidth={1.5}
+                  style={{ stroke: `var(--kanban-edge-${tone})` }}
+                />
+              )}
+              {path.toClamped && (
+                <circle
+                  cx={path.to.x}
+                  cy={path.to.y}
+                  fill="none"
+                  r={3}
+                  strokeWidth={1.5}
+                  style={{ stroke: `var(--kanban-edge-${tone})` }}
+                />
+              )}
+            </Fragment>
+          )
+        })}
+      </g>
+      {children}
     </svg>
   )
 }
@@ -637,7 +910,7 @@ export function DependencyLegend({
             <button
               className="inline-flex min-h-6 shrink-0 items-center underline"
               data-kanban-edges-unpin=""
-              onClick={() => hover.pinned.set(null)}
+              onClick={hover.unpin}
               type="button"
             >
               {k.dependencyUnpinLabel}

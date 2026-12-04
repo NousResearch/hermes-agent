@@ -69,6 +69,13 @@ type KanbanMessages = {
   dependencyPinnedLabel: string
   dependencyPinShortcutLabel: string
   dependencyPinKeysHelp: (pin: string) => string
+  dependencyNavSideLeft: string
+  dependencyNavSideRight: string
+  dependencyNavGroupLabel: (side: string) => string
+  dependencyNavPrevLabel: (side: string, pos: number, total: number) => string
+  dependencyNavNextLabel: (side: string, pos: number, total: number) => string
+  dependencyNavTotalTip: (total: number) => string
+  dependencyNavPositionTip: (pos: number, total: number) => string
   nSelected: (n: number) => string
   moveToShort: string
   assign: string
@@ -319,6 +326,15 @@ export const en: KanbanMessages = {
   dependencyPinnedLabel: 'Pinned:',
   dependencyPinShortcutLabel: "Pin or release the hovered card's dependency lines",
   dependencyPinKeysHelp: (pin: string) => `${pin}: pin or unpin the hovered card, Esc: unpin`,
+  dependencyNavSideLeft: 'left',
+  dependencyNavSideRight: 'right',
+  dependencyNavGroupLabel: (side: string) => `Linked cards off screen, ${side}`,
+  dependencyNavPrevLabel: (side: string, pos: number, total: number) =>
+    `Previous linked card, ${side} (${pos} of ${total})`,
+  dependencyNavNextLabel: (side: string, pos: number, total: number) =>
+    `Next linked card, ${side} (${pos} of ${total})`,
+  dependencyNavTotalTip: (total: number) => `${total} linked cards off screen on this side`,
+  dependencyNavPositionTip: (pos: number, total: number) => `${pos} of ${total} linked cards off screen on this side`,
   nSelected: n => `${n} selected`,
   moveToShort: 'Move to',
   assign: 'Assign',
@@ -570,6 +586,13 @@ const ja: KanbanMessages = {
   dependencyPinnedLabel: '固定中:',
   dependencyPinShortcutLabel: 'ホバー中のカードの依存線を固定／解除',
   dependencyPinKeysHelp: (pin: string) => `${pin}: ホバー中のカードを固定／解除、Esc: 固定を解除`,
+  dependencyNavSideLeft: '左',
+  dependencyNavSideRight: '右',
+  dependencyNavGroupLabel: (side: string) => `画面外の連結カード（${side}）`,
+  dependencyNavPrevLabel: (side: string, pos: number, total: number) => `前の連結カード（${side}、${pos}/${total}）`,
+  dependencyNavNextLabel: (side: string, pos: number, total: number) => `次の連結カード（${side}、${pos}/${total}）`,
+  dependencyNavTotalTip: (total: number) => `この側の画面外にある連結カード：${total}件`,
+  dependencyNavPositionTip: (pos: number, total: number) => `この側の画面外にある連結カード：${total}件中${pos}件目`,
   nSelected: n => `${n} 件選択中`,
   moveToShort: '移動',
   assign: '割り当て',
@@ -819,6 +842,13 @@ const zh: KanbanMessages = {
   dependencyPinnedLabel: '已固定：',
   dependencyPinShortcutLabel: '固定或取消悬停卡片的依赖线',
   dependencyPinKeysHelp: (pin: string) => `${pin}：固定或取消悬停的卡片，Esc：取消固定`,
+  dependencyNavSideLeft: '左侧',
+  dependencyNavSideRight: '右侧',
+  dependencyNavGroupLabel: (side: string) => `屏幕外的关联卡片（${side}）`,
+  dependencyNavPrevLabel: (side: string, pos: number, total: number) => `上一张关联卡片（${side}，${pos}/${total}）`,
+  dependencyNavNextLabel: (side: string, pos: number, total: number) => `下一张关联卡片（${side}，${pos}/${total}）`,
+  dependencyNavTotalTip: (total: number) => `此侧屏幕外有 ${total} 张关联卡片`,
+  dependencyNavPositionTip: (pos: number, total: number) => `此侧屏幕外的关联卡片：第 ${pos} 张，共 ${total} 张`,
   nSelected: n => `已选择 ${n} 个`,
   moveToShort: '移动到',
   assign: '分配',
@@ -1066,6 +1096,13 @@ const zhHant: KanbanMessages = {
   dependencyPinnedLabel: '已固定：',
   dependencyPinShortcutLabel: '固定或取消懸停卡片的依賴線',
   dependencyPinKeysHelp: (pin: string) => `${pin}：固定或取消懸停的卡片，Esc：取消固定`,
+  dependencyNavSideLeft: '左側',
+  dependencyNavSideRight: '右側',
+  dependencyNavGroupLabel: (side: string) => `螢幕外的關聯卡片（${side}）`,
+  dependencyNavPrevLabel: (side: string, pos: number, total: number) => `上一張關聯卡片（${side}，${pos}/${total}）`,
+  dependencyNavNextLabel: (side: string, pos: number, total: number) => `下一張關聯卡片（${side}，${pos}/${total}）`,
+  dependencyNavTotalTip: (total: number) => `此側螢幕外有 ${total} 張關聯卡片`,
+  dependencyNavPositionTip: (pos: number, total: number) => `此側螢幕外的關聯卡片：第 ${pos} 張，共 ${total} 張`,
   nSelected: n => `已選取 ${n} 個`,
   moveToShort: '移至',
   assign: '指派',

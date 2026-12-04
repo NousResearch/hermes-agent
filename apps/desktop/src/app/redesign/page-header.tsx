@@ -89,6 +89,8 @@ interface PageStickyBarProps extends Omit<ComponentProps<'div'>, 'title'> {
   showTitle?: boolean
   /** A `PageTabs` row (or another one-row control) at the bar's start. */
   tabs?: ReactNode
+  /** A second row under the tab row for the current tab's own tools (HADESK-336). */
+  secondary?: ReactNode
   /** Search, filters and the like, kept reachable while the page scrolls. */
   children?: ReactNode
 }
@@ -103,6 +105,7 @@ interface PageStickyBarProps extends Omit<ComponentProps<'div'>, 'title'> {
 export function PageStickyBar({
   children,
   className,
+  secondary,
   showTitle = false,
   tabs,
   title,
@@ -115,11 +118,12 @@ export function PageStickyBar({
     <div
       className={cn('portal-page-sticky-bar', className)}
       data-pinned={showTitle ? '' : undefined}
+      data-secondary={secondary !== undefined ? '' : undefined}
       data-slot="page-sticky-bar"
       data-title-visible={showTitle ? '' : undefined}
       {...props}
     >
-      <div className="portal-page-sticky-row">
+      <div className="portal-page-sticky-row" data-slot="page-sticky-row">
         <Button
           aria-expanded={navOpen}
           aria-label={navOpen ? t.titlebar.hideSidebar : t.titlebar.showSidebar}
@@ -142,6 +146,14 @@ export function PageStickyBar({
         {tabs}
         {children ? <div className="portal-page-sticky-controls">{children}</div> : null}
       </div>
+      {secondary !== undefined && (
+        <div
+          className="portal-page-sticky-row portal-page-sticky-row-secondary"
+          data-slot="page-sticky-row-secondary"
+        >
+          {secondary}
+        </div>
+      )}
     </div>
   )
 }

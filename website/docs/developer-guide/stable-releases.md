@@ -253,10 +253,14 @@ retry request, or a crash between publication mutations, is recovered by the
 next failure event or by dispatching `Stable Release Publication` by hand.
 
 Every source install/update E2E leg also retries itself once inside its own job
-(`tests/install/e2e-assets/leg_retry.py`): a failed leg reruns all of its phases
-from a clean workroot, and a leg that passes on that retry is flagged `FLAKY` in
-its log and step summary. A known failure (`tests/install/KNOWN_FAILURES.md`) is
-never retried.
+(`tests/install/e2e-assets/leg_retry.py`) when a network or service fault failed
+it: the failing phase's last lines must match
+`scripts/build/transient-failures.json` (the definition the desktop build's own
+download retries use). Such a leg reruns all of its phases from a clean workroot,
+and a leg that passes on that retry is flagged `FLAKY` in its log and step
+summary. Any other failure fails at once, its log saying why it was not retried:
+a retry of a deterministic red only doubles the time to it. A known failure
+(`tests/install/KNOWN_FAILURES.md`) is never retried.
 
 ### Waive a flaky test
 

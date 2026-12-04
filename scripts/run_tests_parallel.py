@@ -47,16 +47,18 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import math
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, Future
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Callable, Dict, List, Optional, Tuple
 
 # The CI lane selector owns the platforms() spec resolver; share it so the
@@ -158,6 +160,15 @@ _DEFAULT_FILE_RETRIES = 1
 # wall-clock seconds. Used by ``--slice`` to distribute files across
 # CI jobs by estimated total time, so no one job gets all the slow files.
 _DURATIONS_FILE = "test_durations.json"
+
+# Slice weights: the committed per-file estimates --slice partitions by (see
+# _slice_files). Coarse on purpose: only files whose CI wall reaches the floor,
+# rounded to a power of two, so the file changes only when a slow file's time
+# halves or doubles. Every other file weighs _DEFAULT_FILE_DURATION.
+_SLICE_WEIGHTS_FILE = "scripts/run_tests_slice_weights.json"
+_SLICE_WEIGHT_FLOOR_SECONDS = 8.0
+# One per-file progress line (_print_progress), as it reads in a CI job log.
+_PROGRESS_LINE = re.compile(r"[✓✗] (tests[/\\].+?\.py) \((?:[^()]*, )?(\d+(?:\.\d+)?)s\)\s*$")
 
 
 def _split_pathspec(value: str) -> list[str]:
@@ -988,6 +999,54 @@ def _compute_lpt_slices(
     return bucket_files
 
 
+def _load_slice_weights(repo_root: Path) -> dict[str, float]:
+    """The committed slice weights; a missing file weighs every file the same (round-robin)."""
+    path = repo_root / _SLICE_WEIGHTS_FILE
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def _slice_weights_from_logs(logs: list[str]) -> dict[str, float]:
+    """Slice weights from runner output: the median wall of each file across *logs*,
+    kept when it reaches the floor and rounded to the nearest power of two."""
+    walls: dict[str, list[float]] = {}
+    for text in logs:
+        for match in map(_PROGRESS_LINE.search, text.splitlines()):
+            if match:
+                path = match[1]
+                if path.startswith("tests\\"):
+                    path = path.replace("\\", "/")
+                walls.setdefault(path, []).append(float(match[2]))
+    medians = {path: statistics.median(times) for path, times in sorted(walls.items())}
+    return {path: 2 ** round(math.log2(wall)) for path, wall in medians.items()
+            if wall >= _SLICE_WEIGHT_FLOOR_SECONDS}
+
+
+def _slice_durations(
+    files: list[PurePath], weights: dict[str, float], repo_root: PurePath
+) -> dict[str, float]:
+    """The committed *weights* as the duration map _compute_lpt_slices reads, keyed by
+    the native relative path it looks each file up by. The weights file stores POSIX
+    paths (it is made from Linux logs), so a file matches on its POSIX form and the
+    weights apply on Windows too. *files* and *repo_root* must be resolved."""
+    rels = (f.relative_to(repo_root) for f in files if f.is_relative_to(repo_root))
+    return {str(rel): weights[rel.as_posix()] for rel in rels if rel.as_posix() in weights}
+
+
+def _write_slice_weights(log_paths: list[str], repo_root: Path) -> int:
+    """--write-slice-weights: regenerate the committed weights from runner logs."""
+    logs = [Path(p).read_text(encoding="utf-8-sig", errors="replace") for p in log_paths]
+    weights = _slice_weights_from_logs(logs)
+    if not weights:
+        print("error: no per-file progress lines found in the given logs", file=sys.stderr)
+        return 1
+    path = repo_root / _SLICE_WEIGHTS_FILE
+    path.write_text(json.dumps(weights, indent=1) + "\n", encoding="utf-8")
+    print(f"wrote {len(weights)} slice weights to {_SLICE_WEIGHTS_FILE}")
+    return 0
+
+
 def _longest_first(
     files: list[Path], durations: dict[str, float], repo_root: Path
 ) -> list[Path]:
@@ -1016,7 +1075,12 @@ def _slice_files(
     Every slice job computes the partition on its own, so it must come only from
     the checkout: a duration cache restored separately per job can differ (a main
     push saves a newer one in between) and silently drop or double-run files.
-    Sorted round-robin balances within seconds of timed LPT at this suite size.
+    So LPT runs on the committed slice weights (_SLICE_WEIGHTS_FILE), never on
+    the restored cache: sorted input and a stable sort make every job compute
+    the same partition. Equal weights would make it round-robin over paths,
+    which left the slowest of 6 CI slices 20-30 s behind the mean. Stale
+    weights only unbalance the slices (regenerate with --write-slice-weights);
+    every file still runs exactly once.
 
     ``slice_index`` is 1-indexed (1..slice_count) for ergonomics —
     ``--slice 1/4`` reads more naturally than ``--slice 0/4``.
@@ -1030,7 +1094,13 @@ def _slice_files(
         )
         sys.exit(2)
 
-    bucket_files = _compute_lpt_slices(sorted(files), slice_count, {}, repo_root)
+    weights = _load_slice_weights(repo_root)
+    root = repo_root.resolve()
+    by_file = _slice_durations([f.resolve() for f in files], weights, root)
+    bucket_files = _compute_lpt_slices(sorted(files), slice_count, by_file, repo_root)
+    if stale := sum(not (repo_root / name).is_file() for name in weights):
+        print(f"note: {stale} slice weights name files that no longer exist; "
+              "regenerate them (--write-slice-weights)", flush=True)
 
     target = bucket_files[slice_index - 1]
     target_dur = sum(_estimated_duration(f, durations, repo_root) for f in target)
@@ -1044,6 +1114,30 @@ def _slice_files(
     )
 
     return target
+
+
+def _parse_slice(slice_raw: str | None) -> tuple[int | None, int]:
+    """``--slice I/N`` → (I, N); no slice → (None, 1). Bad input exits with usage status 2."""
+    if not slice_raw:
+        return None, 1
+    try:
+        idx_s, count_s = slice_raw.split("/", 1)
+        return int(idx_s), int(count_s)
+    except ValueError:
+        print(f"error: --slice must be I/N (e.g. 1/4), got: {slice_raw!r}", file=sys.stderr)
+        sys.exit(2)
+
+
+def _print_slice_matrix(files: list[Path], slice_count: int, repo_root: Path) -> None:
+    """--generate-slices: the LPT partition on cached durations as a CI matrix, on stdout for $()."""
+    slices = _compute_lpt_slices(files, slice_count, _load_durations(repo_root), repo_root)
+    matrix = {
+        "slice": [
+            {"index": i + 1, "files": ":".join(_format_file(f, repo_root) for f in bucket)}
+            for i, bucket in enumerate(slices)
+        ]
+    }
+    print(json.dumps(matrix))
 
 
 def _make_stdio_glyph_safe() -> None:
@@ -1297,9 +1391,9 @@ def main() -> int:
         metavar="I/N",
         help=(
             "Run only slice I of N (e.g. --slice 1/4). "
-            "Files are distributed across slices using cached durations "
-            "so each slice takes roughly equal wall time. "
-            "Without a duration cache, files are distributed by count. "
+            f"Files are distributed across slices by the committed {_SLICE_WEIGHTS_FILE} "
+            "so each slice takes roughly equal wall time; every slice job "
+            "computes the same partition from the checkout alone. "
             "Env: HERMES_TEST_SLICE (format: I/N)."
         ),
     )
@@ -1313,6 +1407,17 @@ def main() -> int:
             "then exit (no tests run). The JSON has the shape "
             "'{\"slices\": [{\"index\": 1, \"files\": [\"tests/foo.py\", ...]}, ...]}' "
             "so the CI generate job can feed it directly into a matrix."
+        ),
+    )
+    parser.add_argument(
+        "--write-slice-weights",
+        metavar="LOG",
+        nargs="+",
+        help=(
+            f"Regenerate {_SLICE_WEIGHTS_FILE} (what --slice partitions by) "
+            "from the per-file progress lines of full runs: the log of each Linux "
+            "slice job of three green main pushes, saved one job at a time "
+            "(gh run view <run-id> --job <job-id> --log), then exit (no tests run)."
         ),
     )
     parser.add_argument(
@@ -1376,7 +1481,7 @@ def main() -> int:
     # (``-k=expr``, ``--tb=long``) are self-contained and need no lookahead.
     OUR_FLAGS = {
         "-h", "--help", "-j", "--jobs", "--paths", "--include-integration",
-        "--file-timeout", "--file-retries", "--slice", "--generate-slices", "--files",
+        "--file-timeout", "--file-retries", "--slice", "--generate-slices", "--write-slice-weights", "--files",
         "--files-from", "--fail-on-skip", "--require-paths",
     }
     # pytest short flags that consume the NEXT token as their value.
@@ -1426,6 +1531,8 @@ def main() -> int:
         i += 1
 
     args = parser.parse_args(our_args)
+    if args.write_slice_weights:
+        return _write_slice_weights(args.write_slice_weights, Path(__file__).resolve().parent.parent)
 
     # Bare tokens are validated against pytest's option set so a typo fails
     # here with usage instead of once per discovered file. Anything after a
@@ -1480,20 +1587,10 @@ def main() -> int:
 
     # Parse --slice (or HERMES_TEST_SLICE) early so we can exit on bad input
     # before doing any expensive discovery.
-    slice_raw = args.slice or os.environ.get("HERMES_TEST_SLICE")
+    slice_index, slice_count = _parse_slice(args.slice or os.environ.get("HERMES_TEST_SLICE"))
     # Read once, here: test processes inherit this env, and a runner they start (the
     # runner's own probe tests) must run its whole file set, not "its" slice of it.
     os.environ.pop("HERMES_TEST_SLICE", None)
-    slice_index: int | None = None
-    slice_count: int = 1
-    if slice_raw:
-        try:
-            idx_s, count_s = slice_raw.split("/", 1)
-            slice_index = int(idx_s)
-            slice_count = int(count_s)
-        except (ValueError, AttributeError):
-            print(f"error: --slice must be I/N (e.g. 1/4), got: {slice_raw!r}", file=sys.stderr)
-            sys.exit(2)
 
     repo_root = Path(__file__).resolve().parent.parent
 
@@ -1505,21 +1602,7 @@ def main() -> int:
 
     # --generate-slices: compute LPT distribution and emit JSON, then exit.
     if args.generate_slices is not None:
-        durations = _load_durations(repo_root)
-        slices = _compute_lpt_slices(
-            files, args.generate_slices, durations, repo_root
-        )
-        matrix = {
-            "slice": [
-                {
-                    "index": i + 1,
-                    "files": ":".join(_format_file(f, repo_root) for f in bucket),
-                }
-                for i, bucket in enumerate(slices)
-            ]
-        }
-        # Print to stdout so the CI step can capture it with $().
-        print(json.dumps(matrix))
+        _print_slice_matrix(files, args.generate_slices, repo_root)
         return 0
 
     # Count individual tests per file

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
+import { I18nProvider } from '@/i18n'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import type * as GatewayStore from '@/store/gateway'
 import { $portalProjectOrderByAgent } from '@/store/portal-agent-order'
@@ -15,7 +16,11 @@ import {
   createPortalProject,
   mergeBackendPortalProjects,
   mergePortalProjectView,
-  portalProjectCacheKey
+  moveSessionToPortalProject,
+  portalProjectCacheKey,
+  recordPortalBackendProjectSupport,
+  setPortalProjectSessionsFailed,
+  setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -23,6 +28,7 @@ import { stubMenuDomApis } from '@/test/jsdom'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
 import { PortalAgentProjects } from './portal-agent-projects'
+import { portalProjectsCopy } from './portal-projects-copy'
 
 const requestGatewayForAgent = vi.fn()
 
@@ -48,6 +54,7 @@ function renderProjectList(opts: {
   onResume?: (id: string, row: SessionInfo) => void
   gatewayOpen?: boolean
   sessionsByProject?: ReadonlyMap<string, SessionInfo[]>
+  wrapper?: (props: { children: React.ReactNode }) => React.ReactElement
 }) {
   const owner = opts.owner ?? remoteOwner
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
@@ -106,7 +113,8 @@ function renderProjectList(opts: {
         searching={false}
         sessionsByProject={sessionsByProject}
       />
-    </TooltipProvider>
+    </TooltipProvider>,
+    opts.wrapper ? { wrapper: opts.wrapper } : undefined
   )
 }
 
@@ -287,6 +295,42 @@ describe('PortalAgentProjects (HADESK-230)', () => {
       )
     })
   })
+
+  it('fetches a collapsed project again on open after a sync found new members, also after a failed refresh', async () => {
+    const project = { id: 'p_cutover', name: 'hermes-gateway-cutover' }
+    mergeBackendPortalProjects(remoteOwner, [project])
+    // Fetched while open earlier, then a refresh failed; the project is collapsed now.
+    setPortalProjectSessionsLoaded(remoteOwner, 'p_cutover', [], [], 0)
+    setPortalProjectSessionsFailed(remoteOwner, 'p_cutover')
+    requestGatewayForAgent.mockImplementation((_connection: unknown, _profile: unknown, method: string) =>
+      Promise.resolve(
+        method === 'projects.list'
+          ? { projects: [project] }
+          : method === 'projects.tree'
+            ? {
+                projects: [
+                  { id: 'p_cutover', isAuto: false, isNoProject: false, sessionCount: 1, sessionIds: ['s-new'] }
+                ]
+              }
+            : { project: null }
+      )
+    )
+    await syncPortalAgentProjects(remoteOwner)
+    requestGatewayForAgent.mockClear()
+
+    $portalProjectExpanded.set({ p_cutover: true })
+    renderProjectList({})
+
+    await waitFor(() => {
+      expect(requestGatewayForAgent).toHaveBeenCalledWith(
+        'ham',
+        'default',
+        'projects.project_sessions',
+        { profile: 'default', project_id: 'p_cutover' },
+        15_000
+      )
+    })
+  })
 })
 
 describe('PortalAgentProjects reordering', () => {
@@ -426,4 +470,26 @@ describe('PortalAgentProjects reordering', () => {
 
     expect(rendered.container.querySelectorAll('[data-slot="portal-project-item"]')).toHaveLength(2)
   })
+})
+
+it('offers the legacy project-filing import in the selected language', async () => {
+  const french = { display: { language: 'fr' } }
+  const configClient = { getConfig: async () => french, saveConfig: async () => ({ ok: true }) }
+  requestGatewayForAgent.mockResolvedValue({ project: null, projects: [] })
+  recordPortalBackendProjectSupport(remoteOwner, true)
+  mergeBackendPortalProjects(remoteOwner, [{ id: 'p_one', name: 'One' }])
+  moveSessionToPortalProject(remoteOwner, 's-old', 'p_one')
+  const copy = portalProjectsCopy('fr')
+
+  renderProjectList({
+    wrapper: ({ children }) => (
+      <I18nProvider configClient={configClient as never} initialLocale="fr">
+        {children}
+      </I18nProvider>
+    )
+  })
+
+  expect(await screen.findByText(copy.importPrompt(1))).toBeTruthy()
+  expect(screen.getByRole('button', { name: copy.importSync })).toBeTruthy()
+  expect(screen.getByRole('button', { name: copy.importDismiss })).toBeTruthy()
 })

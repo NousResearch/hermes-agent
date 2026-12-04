@@ -739,6 +739,97 @@ def test_cwdless_session_with_repo_root_stays_in_its_explicit_project():
     assert _home_session_ids(tree) == [detached["id"]]
 
 
+def test_explicit_project_id_owns_pathless_sessions_and_beats_folder_inference():
+    """Explicit ``sessions.project_id`` claims pathless sessions (cwd=None) and overrides folder matching."""
+    bundles = _project("p_bundles", "Bundles", [])
+    repo_proj = _project("p_repo", "Repo", ["/www/repo"])
+    resolve = _resolver({"/www/repo": ("/www/repo", "/www/repo")})
+
+    pathless_chat = {**_session(None), "project_id": "p_bundles"}
+    reassigned_repo_chat = {**_session("/www/repo", branch="main"), "project_id": "p_bundles"}
+    inferred_repo_chat = {**_session("/www/repo", branch="main"), "project_id": None}
+
+    tree = pt.build_tree(
+        [bundles, repo_proj],
+        [pathless_chat, reassigned_repo_chat, inferred_repo_chat],
+        [],
+        resolve,
+        hydrate=True,
+    )
+
+    bundles_node = next(p for p in tree["projects"] if p["id"] == "p_bundles")
+    repo_node = next(p for p in tree["projects"] if p["id"] == "p_repo")
+    assert set(bundles_node["sessionIds"]) == {pathless_chat["id"], reassigned_repo_chat["id"]}
+    # Pathless sessions must survive hydration in _build_repos(include_unplaced=True).
+    assert set(s["id"] for s in _sessions_of(bundles_node)) == {pathless_chat["id"], reassigned_repo_chat["id"]}
+    assert bundles_node["sessionCount"] == 2
+    assert repo_node["sessionIds"] == [inferred_repo_chat["id"]]
+    assert _home_session_ids(tree) == []
+
+
+def test_detached_project_id_bypasses_folder_and_auto_buckets():
+    """Explicit ``project_id == ""`` pins the session loose in Home, bypassing both _FolderIndex and _auto_buckets."""
+    repo_proj = _project("p_repo", "Repo", ["/www/repo"])
+    resolve = _resolver({
+        "/www/repo": ("/www/repo", "/www/repo"),
+        "/www/other": ("/www/other", "/www/other"),
+    })
+
+    detached_explicit = {**_session("/www/repo", branch="main"), "project_id": ""}
+    detached_auto = {**_session("/www/other", branch="main"), "project_id": ""}
+    normal_auto = {**_session("/www/other", branch="main"), "project_id": None}
+
+    tree = pt.build_tree([repo_proj], [detached_explicit, detached_auto, normal_auto], [], resolve, hydrate=True)
+
+    repo_node = next(p for p in tree["projects"] if p["id"] == "p_repo")
+    auto_node = next(p for p in tree["projects"] if p["id"] == "/www/other" and p["isAuto"])
+    assert repo_node["sessionIds"] == []
+    assert auto_node["sessionIds"] == [normal_auto["id"]]
+    assert set(_home_session_ids(tree)) == {detached_explicit["id"], detached_auto["id"]}
+
+
+def test_archived_unarchived_and_deleted_project_id_fallback():
+    """An explicit ``project_id`` pointing to an archived or deleted project falls back to active folder
+    inference (then auto, then Home), and unarchiving restores explicit ownership seamlessly."""
+    bundles = _project("p_bundles", "Bundles", [])
+    repo_proj = _project("p_repo", "Repo", ["/www/repo"])
+    resolve = _resolver({"/www/repo": ("/www/repo", "/www/repo")})
+
+    repo_filed_in_bundles = {**_session("/www/repo", branch="main"), "project_id": "p_bundles"}
+    cwdless_filed_in_bundles = {**_session(None), "project_id": "p_bundles"}
+    sessions = [repo_filed_in_bundles, cwdless_filed_in_bundles]
+
+    # 1. Active: both belong to Bundles.
+    tree_active = pt.build_tree([bundles, repo_proj], sessions, [], resolve, hydrate=True)
+    assert set(next(p for p in tree_active["projects"] if p["id"] == "p_bundles")["sessionIds"]) == {
+        repo_filed_in_bundles["id"],
+        cwdless_filed_in_bundles["id"],
+    }
+
+    # 2. Archived: repo session falls back to active Repo folder; cwdless session falls back to Home.
+    bundles_archived = {**bundles, "archived": True}
+    tree_archived = pt.build_tree([bundles_archived, repo_proj], sessions, [], resolve, hydrate=True)
+    assert not any(p["id"] == "p_bundles" for p in tree_archived["projects"])
+    assert next(p for p in tree_archived["projects"] if p["id"] == "p_repo")["sessionIds"] == [
+        repo_filed_in_bundles["id"]
+    ]
+    assert _home_session_ids(tree_archived) == [cwdless_filed_in_bundles["id"]]
+
+    # 3. Unarchived: explicit project_id was retained, so both return to Bundles automatically.
+    tree_restored = pt.build_tree([bundles, repo_proj], sessions, [], resolve, hydrate=True)
+    assert set(next(p for p in tree_restored["projects"] if p["id"] == "p_bundles")["sessionIds"]) == {
+        repo_filed_in_bundles["id"],
+        cwdless_filed_in_bundles["id"],
+    }
+
+    # 4. Deleted (absent from projects list): same fallback as archived.
+    tree_deleted = pt.build_tree([repo_proj], sessions, [], resolve, hydrate=True)
+    assert next(p for p in tree_deleted["projects"] if p["id"] == "p_repo")["sessionIds"] == [
+        repo_filed_in_bundles["id"]
+    ]
+    assert _home_session_ids(tree_deleted) == [cwdless_filed_in_bundles["id"]]
+
+
 def _placement_mix():
     resolve = _resolver({
         "/www/app": ("/www/app", "/www/app"),

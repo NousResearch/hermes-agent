@@ -1,11 +1,17 @@
-import { promisify } from 'node:util'
-
-import { batch } from 'nanostores'
 import { vi } from 'vitest'
 
-import { clearPlaybackSourceCache } from '@/lib/playback-source-cache'
-
-import { MockApiClient } from './mock-api-client'
+import {
+  captureDescriptors,
+  clearHermesGlobalKeys,
+  clearTrackedTimers,
+  createTrackedTimerState,
+  flushNanostoresBatchQueue,
+  installTrackedTimers,
+  resetSharedDesktopTestCaches,
+  restoreDescriptors,
+  type SavedDescriptor,
+  type TrackedTimerState
+} from './reset-worker-state'
 
 const GLOBAL_RESET_KEYS = [
   'BroadcastChannel',
@@ -43,21 +49,14 @@ const CRYPTO_RESET_KEYS = ['subtle'] as const
 // per-worker Node baseline or stacks duplicate timer wrappers across files.
 const BASELINE_SYMBOL = Symbol.for('vitest.desktopNodeTestBaseline')
 
-interface SavedDescriptor {
-  descriptor: PropertyDescriptor | undefined
-  hasAccessorValue: boolean
-  value: unknown
-}
+type NodeTimerId = ReturnType<typeof globalThis.setTimeout>
 
 interface NodeWorkerBaselineState {
-  activeIntervals: Set<ReturnType<typeof globalThis.setInterval>>
-  activeTimeouts: Set<ReturnType<typeof globalThis.setTimeout>>
   captured: boolean
   cryptoDescriptors: Map<string, SavedDescriptor>
   globalDescriptors: Map<string, SavedDescriptor>
-  nativeClearInterval: ((id?: ReturnType<typeof globalThis.setInterval>) => void) | null
-  nativeClearTimeout: ((id?: ReturnType<typeof globalThis.setTimeout>) => void) | null
   timerTrackingInstalled: boolean
+  timers: TrackedTimerState<NodeTimerId>
   urlStaticDescriptors: Map<string, SavedDescriptor>
 }
 
@@ -67,163 +66,17 @@ function getNodeWorkerBaseline(): NodeWorkerBaselineState {
 
   if (!state) {
     state = {
-      activeIntervals: new Set(),
-      activeTimeouts: new Set(),
       captured: false,
       cryptoDescriptors: new Map(),
       globalDescriptors: new Map(),
-      nativeClearInterval: null,
-      nativeClearTimeout: null,
       timerTrackingInstalled: false,
+      timers: createTrackedTimerState<NodeTimerId>(),
       urlStaticDescriptors: new Map()
     }
     holder[BASELINE_SYMBOL] = state
   }
 
   return state
-}
-
-function installTimerTracking(state: NodeWorkerBaselineState): void {
-  const nativeSetTimeout = globalThis.setTimeout
-  const nativeClearTimeout = globalThis.clearTimeout
-  const nativeSetInterval = globalThis.setInterval
-  const nativeClearInterval = globalThis.clearInterval
-
-  state.nativeClearTimeout = id => nativeClearTimeout(id)
-  state.nativeClearInterval = id => nativeClearInterval(id)
-
-  const trackedSetTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
-    let id: ReturnType<typeof globalThis.setTimeout>
-    const wrapped =
-      typeof handler === 'function'
-        ? (...cbArgs: unknown[]) => {
-            state.activeTimeouts.delete(id)
-
-            return (handler as (...a: unknown[]) => unknown)(...cbArgs)
-          }
-        : handler
-
-    id = nativeSetTimeout(wrapped as (...a: unknown[]) => void, timeout, ...args)
-    state.activeTimeouts.add(id)
-
-    return id
-  }) as unknown as typeof globalThis.setTimeout
-
-  const customPromisify = (nativeSetTimeout as unknown as Record<symbol, unknown>)[promisify.custom]
-
-  if (customPromisify !== undefined) {
-    Object.defineProperty(trackedSetTimeout, promisify.custom, {
-      configurable: true,
-      value: customPromisify
-    })
-  }
-
-  const trackedClearTimeout = ((id?: ReturnType<typeof globalThis.setTimeout>) => {
-    if (id !== undefined) {
-      state.activeTimeouts.delete(id)
-    }
-
-    return nativeClearTimeout(id)
-  }) as unknown as typeof globalThis.clearTimeout
-
-  const trackedSetInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
-    const id = nativeSetInterval(handler as (...a: unknown[]) => void, timeout, ...args)
-    state.activeIntervals.add(id)
-
-    return id
-  }) as unknown as typeof globalThis.setInterval
-
-  const trackedClearInterval = ((id?: ReturnType<typeof globalThis.setInterval>) => {
-    if (id !== undefined) {
-      state.activeIntervals.delete(id)
-    }
-
-    return nativeClearInterval(id)
-  }) as unknown as typeof globalThis.clearInterval
-
-  globalThis.setTimeout = trackedSetTimeout
-  globalThis.clearTimeout = trackedClearTimeout
-  globalThis.setInterval = trackedSetInterval
-  globalThis.clearInterval = trackedClearInterval
-}
-
-function clearTrackedTimers(state: NodeWorkerBaselineState): void {
-  if (state.nativeClearTimeout) {
-    for (const id of state.activeTimeouts) {
-      state.nativeClearTimeout(id)
-    }
-  }
-
-  state.activeTimeouts.clear()
-
-  if (state.nativeClearInterval) {
-    for (const id of state.activeIntervals) {
-      state.nativeClearInterval(id)
-    }
-  }
-
-  state.activeIntervals.clear()
-}
-
-function captureDescriptors(target: object, keys: readonly string[]): Map<string, SavedDescriptor> {
-  const map = new Map<string, SavedDescriptor>()
-
-  for (const key of keys) {
-    const descriptor = Object.getOwnPropertyDescriptor(target, key)
-    let hasAccessorValue = false
-    let value: unknown
-
-    if (descriptor?.get && descriptor.set) {
-      try {
-        value = (target as Record<string, unknown>)[key]
-        hasAccessorValue = true
-      } catch {
-        // Ignore accessors that reject bare reads (e.g. Node 26 localStorage without --localstorage-file).
-      }
-    }
-
-    map.set(key, { descriptor, hasAccessorValue, value })
-  }
-
-  return map
-}
-
-function restoreDescriptors(target: object, descriptors: Map<string, SavedDescriptor>): void {
-  for (const [key, saved] of descriptors.entries()) {
-    const current = Object.getOwnPropertyDescriptor(target, key)
-
-    if (current && !current.configurable) {
-      continue
-    }
-
-    if (saved.descriptor) {
-      Object.defineProperty(target, key, saved.descriptor)
-
-      if (saved.hasAccessorValue) {
-        try {
-          ;(target as Record<string, unknown>)[key] = saved.value
-        } catch {
-          // Ignore setters that reject restoring an initial undefined/opaque value.
-        }
-      }
-    } else if (key in target) {
-      Reflect.deleteProperty(target, key)
-    }
-  }
-}
-
-function clearHermesGlobals(): void {
-  for (const sym of Object.getOwnPropertySymbols(globalThis)) {
-    if (sym.description?.startsWith('hermes.')) {
-      Reflect.deleteProperty(globalThis, sym)
-    }
-  }
-
-  for (const key of Object.getOwnPropertyNames(globalThis)) {
-    if (key.startsWith('__HERMES_') || key.startsWith('__hermes')) {
-      Reflect.deleteProperty(globalThis, key)
-    }
-  }
 }
 
 export function hasCapturedBaselineNodeState(): boolean {
@@ -238,7 +91,9 @@ export function captureBaselineNodeState(): void {
   }
 
   if (!baseline.timerTrackingInstalled) {
-    installTimerTracking(baseline)
+    installTrackedTimers(baseline.timers, globalThis as unknown as Parameters<typeof installTrackedTimers<NodeTimerId>>[1], {
+      preservePromisifyCustom: true
+    })
     // Eagerly construct Vitest's per-worker FakeTimers instance while globalThis.setTimeout
     // still returns a Node Timeout object (with .unref()), matching reset-desktop-state.ts.
     void vi.isFakeTimers()
@@ -264,8 +119,7 @@ export function resetDesktopNodeTestState(): void {
     vi.useRealTimers()
   }
 
-  MockApiClient.clearMockResponses()
-  clearPlaybackSourceCache()
+  resetSharedDesktopTestCaches()
 }
 
 /**
@@ -280,7 +134,7 @@ export function resetDesktopNodeFileState(): void {
     vi.useRealTimers()
   }
 
-  clearTrackedTimers(baseline)
+  clearTrackedTimers(baseline.timers)
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
@@ -297,15 +151,8 @@ export function resetDesktopNodeFileState(): void {
     }
   }
 
-  clearHermesGlobals()
-  MockApiClient.clearMockResponses()
-  clearPlaybackSourceCache()
-
-  try {
-    batch(() => {})
-  } catch {
-    // Discard any listener error left in nanostores' queue by a test that asserted on a throw.
-  }
-
+  clearHermesGlobalKeys(globalThis)
+  resetSharedDesktopTestCaches()
+  flushNanostoresBatchQueue()
   vi.resetModules()
 }

@@ -84,7 +84,8 @@ def _ephemeral_child_sql(alias: str = "s") -> str:
 # idempotent). The bump only records that the declared shape changed; a new table or column needs no bump.
 # v33: data-only — re-tag delegate subagent rows that lost ``_delegate_from`` (see _run_data_migrations).
 # v34: data-only — adopt markerless subagent rows a user asked to hand off (same place).
-SCHEMA_VERSION = 34
+# v35: data-only — re-bind a continued subagent's ``_delegate_from`` to the row's own parent (same place).
+SCHEMA_VERSION = 35
 
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the
 # state_meta key ``fts_storage_version``. The main schema version advances

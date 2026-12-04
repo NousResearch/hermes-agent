@@ -497,6 +497,9 @@ def test_a_tick_at_any_point_of_a_transfer_never_runs_a_copied_routine(homes, mo
     (src / "cron/jobs.json").unlink()
     witness = tmp / "fired.txt"
     _due_watch(monkeypatch, src, witness)
+    # The receiver already has the script, so a tick can fire the copy whichever of the job list
+    # and the script the restore writes first (the backup's member order follows the filesystem).
+    _write(dst, "scripts/probe.sh", (src / "scripts/probe.sh").read_text())
     archive = _backup(monkeypatch, src, tmp / "src.zip")
     publish, finish = KeepHostImport.publish, KeepHostImport.finish
 

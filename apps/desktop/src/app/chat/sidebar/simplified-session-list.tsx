@@ -258,7 +258,11 @@ function SessionRowTrailingMeta({
     <span className="portal-session-meta" data-slot="session-meta">
       {profile && (
         <>
-          <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`} className="portal-session-meta-agent">
+          <span
+            aria-label={`${t.simplifiedAgents.agents}: ${profile}`}
+            className="portal-session-meta-agent"
+            title={profile}
+          >
             {profile}
           </span>
           <span aria-hidden="true" className="portal-session-meta-sep">

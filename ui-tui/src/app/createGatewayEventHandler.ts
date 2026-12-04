@@ -3,7 +3,7 @@ import { execFile } from 'child_process'
 import { forceRedraw, onTerminalBackground, onTerminalForeground } from '@hermes/ink'
 import { stripAnsi } from '@hermes/shared/ansi'
 import { relativeLuminance } from '@hermes/shared/color'
-import type { MessageDeltaPayload, SubagentStatus, Usage } from '@hermes/shared/gateway-events'
+import type { MessageCompletePayload, MessageDeltaPayload, SubagentStatus, Usage } from '@hermes/shared/gateway-events'
 import type {
   AnyGatewayEvent,
   ConfigFullResponse,
@@ -23,6 +23,7 @@ import { billingDialogCopy, usageLimitDialog } from '../lib/billingDialog.js'
 import { type ImageAttachment, stageImagePath } from '../lib/imageAttachments.js'
 import { isTodoDone } from '../lib/liveProgress.js'
 import { openExternalUrl } from '../lib/openExternalUrl.js'
+import { $turnOutcome } from '../lib/programStatus.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import { topLevelSubagents } from '../lib/subagentTree.js'
 import { isPaintableHex, setTerminalBackground, setTerminalForeground } from '../lib/terminalModes.js'
@@ -827,6 +828,12 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
   // (same mechanism as bell_on_complete; works over SSH, triggers tmux bell-action).
   const ringPromptBell = () => {
     if (bellOnPrompt && stdout?.isTTY) {
+      stdout.write('\x07')
+    }
+  }
+
+  const ringCompletionBell = (firstSettlement: boolean, status: MessageCompletePayload['status']) => {
+    if (bellOnComplete && stdout?.isTTY && firstSettlement && (status == null || status === 'complete')) {
       stdout.write('\x07')
     }
   }
@@ -1838,9 +1845,11 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         // `/usage` on the shared gateway reads this admission's committed result.
         noteCanonicalCompletion(ev.session_id, (ev.payload as { admission_id?: unknown } | undefined)?.admission_id)
 
-        const { finalMessages, finalText, interruptedReply, wasInterrupted } = turnController.recordMessageComplete(
-          ev.payload ?? {}
-        )
+        const payload = ev.payload ?? {}
+        const firstSettlement = $turnOutcome.get() === null
+
+        const { finalMessages, finalText, interruptedReply, wasInterrupted } =
+          turnController.recordMessageComplete(payload)
 
         // Ctrl+C sealed the reply before the agent stopped streaming: take the
         // persisted partial so the screen shows what state.db (and the next
@@ -1858,7 +1867,6 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         }
 
         if (!wasInterrupted) {
-          const payload = ev.payload ?? {}
           // A failed turn with no reply: the backend's assistant-slot text is
           // "Error: <raw provider body>". Render the structured error_surface
           // (layer/code/retryable) as a plain title + Details + next step
@@ -1888,9 +1896,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           // Pet beat: celebrate a finished plan, otherwise a clean-finish wave.
           flashPet(isTodoDone(getTurnState().todos) ? 'jump' : 'wave')
 
-          if (bellOnComplete && stdout?.isTTY) {
-            stdout.write('\x07')
-          }
+          ringCompletionBell(firstSettlement, payload.status)
         }
 
         setStatus('ready')

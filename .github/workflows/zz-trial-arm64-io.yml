@@ -1,8 +1,9 @@
 name: TRIAL arm64 IO (do not merge)
 
-# Throwaway experiment, round 4: tests-os.yml warms PowerShell's module analysis cache AFTER
-# setup-pm. In that order a later powershell.exe still took ~41 s per cmdlet launch; with the
-# warm-up before setup-pm, 1.1 s. Reproduce the CI order and probe, then warm again.
+# Throwaway experiment, round 5: in CI order (setup-pm, then the warm-up) the warm-up's process
+# sees a cache write that still carries the image's stale content and exits; launches stay at
+# ~40 s. Log every write of the cache file for 40 s after the warm-up process's analysis, to see
+# whether a second, real save follows the stale one.
 on:
   push:
     branches: ['ci-trial/arm64-io']
@@ -18,19 +19,6 @@ jobs:
       - name: Checkout code
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
 
-      - name: Probe script
-        shell: bash
-        run: |
-          cat > "$RUNNER_TEMP/probe.ps1" <<'PS1'
-          $start = (Get-Process -Id $PID).StartTime
-          $cache = $env:PSModuleAnalysisCachePath
-          $item0 = Get-Item $cache
-          Get-ChildItem . | Out-Null
-          $after = ((Get-Date) - $start).TotalSeconds
-          "{0,-26} {1,5:N1}s  cache size={2} written={3:HH:mm:ss.fff}" -f $env:PROBE_LABEL, $after, $item0.Length, $item0.LastWriteTime
-          PS1
-          echo "PROBE=$(cygpath -w "$RUNNER_TEMP/probe.ps1")" >> "$GITHUB_ENV"
-
       - name: Set up locked Python and test dependencies
         uses: ./.github/actions/setup-pm
         with:
@@ -42,23 +30,31 @@ jobs:
           save-python-cache: 'false'
           save-node-cache: 'false'
 
-      - name: Warm PowerShell's module analysis cache
+      - name: Logging warm-up (CI order)
         timeout-minutes: 3
-        shell: cmd
-        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
-
-      - name: Probe after the CI-order warm-up
         shell: bash
         run: |
-          for i in 1 2 3; do PROBE_LABEL="ci-order #$i" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PROBE"; done
-          ls -la --time-style=full-iso /c/PSModuleAnalysisCachePath/ 2>&1 | head
+          cat > "$RUNNER_TEMP/warmlog.ps1" <<'PS1'
+          $cache = $env:PSModuleAnalysisCachePath
+          $i0 = Get-Item $cache
+          $p = Get-Process -Id $PID
+          "{0:HH:mm:ss.fff} start; cache size={1} written={2:HH:mm:ss.fff}" -f $p.StartTime, $i0.Length, $i0.LastWriteTime
+          Get-ChildItem . | Out-Null
+          $end = Get-Date
+          "{0:HH:mm:ss.fff} first cmdlet done ({1:N1}s)" -f $end, ($end - $p.StartTime).TotalSeconds
+          $last = $i0.LastWriteTime
+          for ($k = 0; $k -lt 80; $k++) {
+              $it = Get-Item $cache
+              if ($it.LastWriteTime -ne $last) {
+                  "{0:HH:mm:ss.fff} write seen: size={1} written={2:HH:mm:ss.fff}" -f (Get-Date), $it.Length, $it.LastWriteTime
+                  $last = $it.LastWriteTime
+              }
+              Start-Sleep -Milliseconds 500
+          }
+          PS1
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$RUNNER_TEMP/warmlog.ps1")"
 
-      - name: Warm again
-        timeout-minutes: 3
-        shell: cmd
-        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
-
-      - name: Probe after the second warm-up
+      - name: Probe
         shell: bash
         run: |
-          for i in 1 2; do PROBE_LABEL="after-rewarm #$i" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PROBE"; done
+          for i in 1 2; do s=$(python -c "import time;print(time.time())"); powershell.exe -NoProfile -NonInteractive -Command 'Get-ChildItem . | Out-Null'; e=$(python -c "import time;print(time.time())"); python -c "print('probe $i:', round($e-$s,1), 's')"; done

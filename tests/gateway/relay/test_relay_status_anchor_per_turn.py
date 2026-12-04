@@ -85,6 +85,9 @@ async def _gateway(tmp_path, instance, extra):
                     event = {'text': text, 'message_id': message_id, 'source': source}
                     await ws.send(json.dumps({'type': 'inbound', 'event': event, 'bufferId': 'buf-' + message_id})
                                   + '\n')
+                    if not text.startswith('/'):  # a chat message is ACKed once its off-reader admission committed
+                        await async_wait_until(lambda: {'type': 'inbound_ack', 'bufferId': 'buf-' + message_id}
+                                               in outgoing, timeout=10, what=f'{message_id} admitted')
 
                 yield runner, send, outgoing, adapter
             finally:

@@ -439,7 +439,7 @@ def build_client_ssl_context(
     is provided, constructs a fresh uncached ``SSLContext`` (never mutating shared pool
     contexts) and loads the client certificate chain onto it.
     """
-    if isinstance(ssl_verify, ssl.SSLContext):
+    if isinstance(ssl_verify, (ssl.SSLContext, _stdlib_ssl_context_class())):
         if client_cert is None:
             return ssl_verify
         raise ValueError("Cannot attach client_cert to an already-constructed SSLContext")

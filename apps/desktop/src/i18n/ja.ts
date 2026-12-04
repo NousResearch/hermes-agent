@@ -600,6 +600,8 @@ export const jaOverrides = {
       introSplashDesc: '空のチャットに表示されるロゴとプロンプト。',
       modelPricingTitle: 'モデル料金',
       modelPricingDesc: 'モデル選択で、100万トークンあたりの入力・出力・キャッシュ読み取り料金を表示します。',
+      fullModelNamesTitle: 'モデル名を完全表示',
+      fullModelNamesDesc: 'ルート接頭辞を含むモデル ID 全体を表示します（「Max」ではなく「Group Claude Max」）。',
       reactionsTitle: 'メッセージリアクション',
       reactionsDesc:
         'iMessage風の絵文字タップバック — メッセージにリアクションでき、Hermesもあなたのメッセージにリアクションします。',

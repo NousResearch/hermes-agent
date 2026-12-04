@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { $localModelsEnabled } from '@/store/local-models-flag'
+import { setFullModelNamesFromConfig } from '@/store/model-name-display'
 import { $visibleModels } from '@/store/model-visibility'
 
 import { ModelCatalogMenu, type ModelMenuController } from './model-catalog-menu'
@@ -34,7 +35,24 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setFullModelNamesFromConfig(false)
   vi.clearAllMocks()
+})
+
+it('matches the prettified route prefix only while full model names are enabled', async () => {
+  getGlobalModelOptions.mockResolvedValue({
+    providers: [{ models: ['group/claude-max'], name: 'Custom', slug: 'custom' }]
+  })
+  renderMenu()
+  await screen.findByText('Max')
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search models' }), {
+    target: { value: 'Group Claude Max' }
+  })
+  expect(screen.queryByText('Max', { exact: true })).toBeNull()
+
+  act(() => setFullModelNamesFromConfig(true))
+  expect(await screen.findByText('Group Claude Max', { selector: 'mark' })).toBeTruthy()
 })
 
 function renderMenu() {

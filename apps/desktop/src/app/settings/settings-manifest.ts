@@ -122,6 +122,11 @@ export const SETTINGS_MANIFEST = {
       'modelPricing',
       'pricing'
     ),
+    fullModelNames: appearanceSetting(
+      'general',
+      ['model name', 'model id', 'full name', 'provider', 'route', 'prefix', 'display'],
+      'fullModelNames'
+    ),
     resumeLastSession: appearanceSetting(
       'general',
       ['resume', 'reopen', 'launch', 'startup', 'last chat', 'session'],

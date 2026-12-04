@@ -5,8 +5,13 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import type { HermesApiRequest } from '@/global'
+import { setApiRequestConnection } from '@/hermes'
+import { queryClient } from '@/lib/query-client'
 import { $chatTextScale } from '@/store/chat-text-scale'
+import { $fullModelNames, setFullModelNamesFromConfig } from '@/store/model-name-display'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { $tipsEnabled } from '@/store/tips'
 import { $toursEnabled } from '@/store/tours'
@@ -42,10 +47,10 @@ afterEach(() => {
   modePref.assign(profile, initialMode)
 })
 
-function renderPage(subpage?: string, route = '/settings?tab=appearance') {
+function renderPage(subpage?: string, route = '/settings?tab=appearance', client = new QueryClient()) {
   return render(
     <MemoryRouter initialEntries={[route]}>
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={client}>
         <ThemeProvider>
           <AppearanceSettings subpage={subpage} />
         </ThemeProvider>
@@ -178,6 +183,87 @@ describe('Appearance overview', () => {
     expect(classic.container.querySelector('[data-slot="appearance-overview"]')).toBeNull()
     expect(screen.getByRole('switch', { name: 'In-App Tips' })).toBeTruthy()
     expect(screen.queryByRole('radio', { name: 'Light' })).toBeNull()
+  })
+})
+
+describe('Full Model Names', () => {
+  const toggle = () => screen.getByRole<HTMLButtonElement>('switch', { name: 'Full Model Names' })
+
+  function showGateway(connectionId: string) {
+    setApiRequestConnection(connectionId)
+    $connection.set({ connectionId, mode: 'remote' } as never)
+  }
+
+  beforeEach(() => {
+    $shellChoice.set(false)
+    showGateway('laptop')
+  })
+
+  afterEach(() => {
+    queryClient.clear()
+    setApiRequestConnection(null)
+    $connection.set(null)
+    setFullModelNamesFromConfig(false)
+    vi.unstubAllGlobals()
+  })
+
+  it('sends a single field update and waits for it before changing the live labels', async () => {
+    const save = Promise.withResolvers<{ ok: boolean }>()
+
+    const api = vi.fn((request: HermesApiRequest) =>
+      request.method === 'PUT' ? save.promise : Promise.resolve({ display: { full_model_names: false } })
+    )
+
+    vi.stubGlobal('hermesDesktop', { api })
+    renderPage('general', undefined, queryClient)
+    await waitFor(() => expect(toggle().disabled).toBe(false))
+
+    fireEvent.click(toggle())
+    await waitFor(() => expect(toggle().disabled).toBe(true))
+    fireEvent.click(toggle())
+    const writes = api.mock.calls.map(([request]) => request).filter(request => request.method === 'PUT')
+    expect(writes).toEqual([
+      {
+        path: '/api/config',
+        method: 'PUT',
+        connectionId: 'laptop',
+        profile: 'default',
+        body: { config: { display: { full_model_names: true } } }
+      }
+    ])
+    expect($fullModelNames.get()).toBe(false)
+
+    await act(async () => save.resolve({ ok: true }))
+    await waitFor(() => expect(toggle().disabled).toBe(false))
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    expect($fullModelNames.get()).toBe(true)
+  })
+
+  it('keeps the current gateway setting when a save fails on the previous gateway', async () => {
+    const save = Promise.withResolvers<{ ok: boolean }>()
+
+    const api = vi.fn((request: HermesApiRequest) =>
+      request.method === 'PUT'
+        ? save.promise
+        : Promise.resolve({ display: { full_model_names: request.connectionId === 'devbox' } })
+    )
+
+    vi.stubGlobal('hermesDesktop', { api })
+    renderPage('general', undefined, queryClient)
+    await waitFor(() => expect(toggle().disabled).toBe(false))
+    fireEvent.click(toggle())
+    await waitFor(() => expect(api.mock.calls.some(([request]) => request.method === 'PUT')).toBe(true))
+
+    act(() => {
+      showGateway('devbox')
+      setFullModelNamesFromConfig(true)
+    })
+    await waitFor(() => expect(toggle().getAttribute('aria-checked')).toBe('true'))
+    expect(toggle().disabled).toBe(false)
+
+    await act(async () => save.reject(new Error('save failed')))
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    expect($fullModelNames.get()).toBe(true)
   })
 })
 

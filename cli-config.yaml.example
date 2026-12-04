@@ -2112,6 +2112,11 @@ display:
   # Show [HH:MM] timestamps on user input and assistant response labels.
   # timestamps: false
 
+  # Desktop: name a model by its whole id, route prefix included
+  # ("group/claude-max" → "Group Claude Max") instead of the short pretty name
+  # ("Max"). Display-only.
+  # full_model_names: false
+
   # ───────────────────────────────────────────────────────────────────────────
   # Skin / Theme
   # ───────────────────────────────────────────────────────────────────────────

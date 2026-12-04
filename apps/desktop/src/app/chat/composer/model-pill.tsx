@@ -15,6 +15,7 @@ import { useI18n } from '@/i18n'
 import { ChevronDown } from '@/lib/icons'
 import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
+import { $fullModelNames } from '@/store/model-name-display'
 import { $currentModelSource, setModelPickerOpen } from '@/store/session'
 
 import { useComposerModelPillLabel } from './contrib'
@@ -67,6 +68,7 @@ export function ModelPill({
   const serviceTier = useStore(view.$serviceTier ?? UNKNOWN_TIER)
   const reasoningEffort = useStore(view.$reasoningEffort)
   const modelSource = useStore($currentModelSource)
+  const fullModelNames = useStore($fullModelNames)
   const runtimeId = useStore(view.$runtimeId)
   const [open, setOpen] = useState(false)
   const restoreSelection = useRef<(() => void) | null>(null)
@@ -148,6 +150,7 @@ export function ModelPill({
           {pillLabel ??
             formatModelPillLabel(currentModel, {
               fastMode,
+              full: fullModelNames,
               requireCapabilities: !runtimeId,
               serviceTier,
               supportsFast: model.supportsFast,

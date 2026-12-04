@@ -41,6 +41,7 @@ const REDESIGN_QUERIES: ReadonlyArray<readonly [query: string, id: string, label
   ['Tool calls', SETTING_IDS.appearance.toolView, 'Tool calls'],
   ['Link previews', SETTING_IDS.appearance.embeds, 'Link previews'],
   ['reading width', SETTING_IDS.appearance.readingWidth, 'Reading width'],
+  ['Full Model Names', SETTING_IDS.appearance.fullModelNames, 'Full Model Names'],
   ['artwork', SETTING_IDS.appearance.artwork, 'Background artwork']
 ]
 

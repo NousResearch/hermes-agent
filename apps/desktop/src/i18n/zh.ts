@@ -825,6 +825,8 @@ export const zhOverrides = {
       introSplashDesc: '空白对话中显示的标志和提示语。',
       modelPricingTitle: '模型价格',
       modelPricingDesc: '在模型选择器中显示每百万 token 的输入、输出和缓存读取价格。',
+      fullModelNamesTitle: '完整模型名',
+      fullModelNamesDesc: '显示模型的完整 ID（含路由前缀）——显示“Group Claude Max”而不是“Max”。',
       reactionsTitle: '消息回应',
       reactionsDesc: 'iMessage 风格的表情回应 — 你可以给消息添加回应，Hermes 也能回应你的消息。',
       tipsTitle: '应用内提示',

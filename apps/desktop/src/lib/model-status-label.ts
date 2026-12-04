@@ -176,9 +176,36 @@ function splitTrailingTags(base: string): { base: string; variant: string; quant
   return { base, variant, quant }
 }
 
+/** Prettify one `/`-separated segment of a full model id, keeping the words the
+ *  short-name path strips: `claude-max` reads "Claude Max", not "Max". */
+function prettifySegment(segment: string): string {
+  // Keep the vendor's hyphenated spelling the short path already renders:
+  // `gpt-5.5` is "GPT-5.5", not "GPT 5.5".
+  if (/^gpt-/i.test(segment)) {
+    return `GPT-${segment.slice(4)}`
+  }
+
+  // Anthropic spells versions with hyphens (`opus-4-5`); dot them the way the
+  // short path does. Other vendors' numeric hyphens are separators
+  // (`Qwen3.6-27B`), so they stay spaces.
+  const versioned = /^claude-/i.test(segment) ? segment.replace(/(\d)-(?=\d)/g, '$1.') : segment
+
+  return applyVendorCasing(titleCase(versioned.replace(/-/g, ' '))).replace(/\bGpt\b/g, 'GPT')
+}
+
+/** `display.full_model_names`: turn the whole id — route prefix included — into a
+ *  name instead of dropping everything before the last `/` and the vendor
+ *  prefix. `group/claude-max` becomes "Group Claude Max". */
+function fullModelName(id: string): string {
+  return id.split('/').map(prettifySegment).filter(Boolean).join(' ')
+}
+
 /** Split a model id into a clean display name plus an optional grayed variant
- *  tag, so distinct ids (e.g. `…-4.8` vs `…-4.8-fast`) don't collapse. */
-export function modelDisplayParts(model: string): { name: string; tag: string } {
+ *  tag, so distinct ids (e.g. `…-4.8` vs `…-4.8-fast`) don't collapse.
+ *
+ *  `full` (`display.full_model_names`) keeps the route/vendor prefix that the
+ *  default short-name path strips. */
+export function modelDisplayParts(model: string, options?: { full?: boolean }): { name: string; tag: string } {
   let { base, variant, quant } = splitTrailingTags(modelBaseId(model))
 
   const tags = [variant, quant].filter(Boolean)
@@ -196,14 +223,17 @@ export function modelDisplayParts(model: string): { name: string; tag: string } 
   // Drop a trailing date-pin (`…-20251101`) — snapshot noise, not a name.
   base = base.replace(/-\d{8}$/, '')
 
-  return { name: prettifyBase(base) || model.trim() || 'No model', tag: tags.join(' ') }
+  const trimmed = model.trim()
+  const name = options?.full ? fullModelName(trimmed.slice(0, trimmed.lastIndexOf('/') + 1) + base) : prettifyBase(base)
+
+  return { name: name || trimmed || 'No model', tag: tags.join(' ') }
 }
 
 /** Friendly one-line model name for menus and the status bar. The variant
  *  tag is part of the name: `…-4.8` vs `…-4.8-thinking` must never collapse
  *  to the same label on any surface (#88597). */
-export function displayModelName(model: string): string {
-  const { name, tag } = modelDisplayParts(model)
+export function displayModelName(model: string, options?: { full?: boolean }): string {
+  const { name, tag } = modelDisplayParts(model, options)
 
   return tag ? `${name} ${tag}` : name
 }
@@ -249,13 +279,15 @@ export function formatModelPillLabel(
   model: string,
   options?: {
     fastMode?: boolean
+    /** `display.full_model_names` — keep the route/vendor prefix in the name. */
+    full?: boolean
     requireCapabilities?: boolean
     serviceTier?: string
     supportsFast?: boolean
     supportsUltrafast?: boolean
   }
 ): string {
-  const name = modelDisplayParts(model).name
+  const name = modelDisplayParts(model, { full: options?.full }).name
   const tag = model.trim() ? pillSpeedTag(options) || modelVariantTag(model) : ''
 
   return tag ? `${name} · ${tag}` : name

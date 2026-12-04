@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneLifecycleContext, PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import * as renderWeight from '@/lib/render-weight'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
 
@@ -343,6 +344,48 @@ describe('top-edge auto Show earlier', () => {
     rerender(pane(false))
 
     expect(await settledGroupCount(container)).toBeLessThan(held)
+  })
+
+  it('restores a reading position beyond the fixed page cap without holding hidden rows', async () => {
+    const weight = vi.spyOn(renderWeight, 'messagePaintWeight').mockReturnValue(400)
+    const { HistoricalHarness } = heavyNewerPage('hist-pin-deep-reveal')
+
+    const pane = (visible: boolean) => (
+      <PaneVisibleContext.Provider value={visible}>
+        <PaneLifecycleContext.Provider value={visible ? 'visible' : 'hot-hidden'}>
+          <HistoricalHarness />
+        </PaneLifecycleContext.Provider>
+      </PaneVisibleContext.Provider>
+    )
+
+    try {
+      const { container, getByText, rerender } = render(pane(true))
+      const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
+      await settledGroupCount(container)
+      act(() => getByText('Show newer messages').click())
+      const held = await settledGroupCount(container)
+      const readingTurn = () => turnOf(prompts(container)[Math.floor(viewport.scrollTop / GROUP_H)])
+      act(() => {
+        viewport.scrollTop = GROUP_H / 2
+        viewport.dispatchEvent(new Event('scroll'))
+      })
+      await settle()
+      const before = readingTurn()
+      expect(before).toBeLessThan(40)
+
+      rerender(pane(false))
+      expect(await settledGroupCount(container)).toBeLessThan(held)
+
+      rerender(pane(true))
+
+      for (let frame = 0; frame < 25 && readingTurn() !== before; frame += 1) {
+        await settle(10)
+      }
+
+      expect(readingTurn()).toBe(before)
+    } finally {
+      weight.mockRestore()
+    }
   })
 
   it('returns to latest when a touch reader swipes up from the bottom of the last historical page', async () => {

@@ -124,6 +124,50 @@ def test_alias_gap_cli_disable_preserves_other_plugin_key(colliding_alias_plugin
     assert _lists() == ({"foo"}, {"bar"})
 
 
+@pytest.mark.parametrize(("directory", "key", "other_directory"), [
+    ("x/foo", "x/foo", "foo"),
+    ("foo", "a", "x/foo"),
+])
+def test_alias_gap_cli_enable_preserves_shared_spelling(home, monkeypatch, directory, key, other_directory):
+    other = _write_plugin(home / "plugins", other_directory, "b")
+    _write_plugin(home / "plugins", directory, "a")
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": [], "disabled": ["foo"]}
+    save_config(cfg)
+    settled = set()
+    admit = plugins_admission.admit_plugin_set_change
+
+    def capture_admission(enabled, disabled, **kwargs):
+        settled.update(kwargs["settled"])
+        return admit(enabled, disabled, **kwargs)
+
+    monkeypatch.setattr(plugins_admission, "admit_plugin_set_change", capture_admission)
+    if other_directory == "foo":
+        assert read_plugin_choice().is_disabled(other, "foo")
+
+    plugins_cmd.cmd_enable("a")
+
+    assert (_lists(), settled) == (({key}, {"foo"}), {key, "a"})
+    if other_directory == "foo":
+        assert read_plugin_choice().is_disabled(other, "foo")
+
+
+@pytest.mark.parametrize(("directory", "key", "other_directory"), [
+    ("x/foo", "x/foo", "foo"),
+    ("foo", "a", "x/foo"),
+])
+def test_alias_gap_cli_disable_preserves_shared_spelling(home, directory, key, other_directory):
+    _write_plugin(home / "plugins", other_directory, "b")
+    _write_plugin(home / "plugins", directory, "a")
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": [key, "foo"], "disabled": []}
+    save_config(cfg)
+
+    plugins_cmd.cmd_disable("a")
+
+    assert _lists() == ({"foo"}, {key})
+
+
 def test_alias_gap_direct_enable_clears_and_settles_legacy_spellings(home, monkeypatch):
     cfg = load_config()
     cfg["plugins"] = {"enabled": [], "disabled": ["qqbot", "platforms/qqbot"]}

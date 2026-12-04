@@ -166,6 +166,10 @@ describe('A reviewed catalog pick', () => {
     fireEvent.keyDown(screen.getByRole('dialog', { name: 'Blender' }), { key: 'Escape' })
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    // Another pick while it runs shows the running install again instead of dropping it.
+    act(() => openPluginInstallRequest({ ...BLENDER, catalogName: 'other', repo: 'https://github.com/x/other' }))
+    expect(within(await screen.findByRole('dialog', { name: 'Blender' })).getByText('Installing…')).toBeTruthy()
     reply.resolve({ ok: true, plugin_name: 'blender', enabled: true })
 
     await waitFor(() => expect($pluginInstallRequest.get()).toBeNull())

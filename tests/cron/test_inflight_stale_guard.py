@@ -38,7 +38,7 @@ Design notes
 """
 
 import time
-from datetime import datetime, timezone, UTC
+from datetime import datetime, timedelta, timezone, UTC
 from unittest.mock import patch
 
 import pytest
@@ -500,3 +500,48 @@ class TestLedgerTerminalReconciliation:
         assert job_id not in sched.get_running_job_ids()
         assert sched.get_inflight_guard_stats()["forced_releases"] == 1
         mark.assert_not_called()  # authoritative ledger row, no synthetic failure
+
+
+class TestWedgedLiveFuture:
+    """#156160: a future whose thread stopped making progress must not hold the claim forever."""
+
+    def _seed(self, monkeypatch, tmp_path, job_id, *, silence_seconds):
+        import cron.executions as ex
+        from concurrent.futures import Future
+
+        monkeypatch.setattr(ex, "EXECUTIONS_FILE", tmp_path / "cron" / "executions.db")
+        monkeypatch.setattr(ex, "_live_owner_stale_after_seconds", lambda: 7200.0)
+        job = _job(job_id=job_id, minutes=60)
+        key = sched._inflight_key(job["id"], tmp_path)
+        started = time.time() - silence_seconds
+        sched._running_job_ids.add(key)
+        sched._running_since[key] = started
+        sched._running_futures[key] = Future()  # alive but never completes
+        row = ex.create_execution(job["id"], source="cron")
+        stamp = (ex._hermes_now() - timedelta(seconds=silence_seconds)).isoformat()
+        with ex._transaction() as conn:
+            conn.execute(
+                "UPDATE executions SET claimed_at=?, progress_at=? WHERE id=?",
+                (stamp, stamp, row["id"]),
+            )
+        return job, row, ex
+
+    def test_silent_live_future_is_settled_and_released(self, monkeypatch, tmp_path):
+        job, row, ex = self._seed(monkeypatch, tmp_path, "silent-live", silence_seconds=6 * 3600)
+
+        with patch.object(sched, "_get_hermes_home", return_value=tmp_path), \
+             patch.object(sched, "mark_job_run"):
+            released = sched.sweep_stale_inflight([job])
+
+        assert released == [job["id"]]
+        assert job["id"] not in sched.get_running_job_ids()
+
+    def test_recent_silence_is_still_healthy(self, monkeypatch, tmp_path):
+        job, row, ex = self._seed(monkeypatch, tmp_path, "busy-live", silence_seconds=600)
+
+        with patch.object(sched, "_get_hermes_home", return_value=tmp_path), \
+             patch.object(sched, "mark_job_run"):
+            released = sched.sweep_stale_inflight([job])
+
+        assert released == []
+        assert job["id"] in sched.get_running_job_ids()

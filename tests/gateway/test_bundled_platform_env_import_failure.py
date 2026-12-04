@@ -70,12 +70,11 @@ def test_a_bundled_env_module_that_raises_at_import_leaves_the_other_platforms_w
     home = tmp_path / ".hermes"
     home.mkdir()
     (home / "config.yaml").write_text("platforms:\n  staleplat:\n    enabled: true\n", encoding="utf-8")
-    (home / ".env").write_text("STALEPLAT_TOKEN=tok\nGOODCHAT_TOKEN=tok\n", encoding="utf-8")
     # A clean child: the suite process has imported adapters, and the developer's shell may carry platform env.
     child_env = {k: v for k, v in os.environ.items()
                  if k in {"PATH", "LANG", "TZ", "HERMES_RUNTIME_DIR", "TMPDIR", "SYSTEMROOT"}}
     child_env.update(HOME=str(tmp_path), HERMES_HOME=str(home), HERMES_BUNDLED_PLUGINS=str(bundled),
-                     PYTHONPATH=str(REPO))
+                     PYTHONPATH=str(REPO), STALEPLAT_TOKEN="tok", GOODCHAT_TOKEN="tok")
 
     out = subprocess.run([sys.executable, "-c", _PROBE], cwd=str(REPO), env=child_env,
                          capture_output=True, text=True, timeout=120, check=False)

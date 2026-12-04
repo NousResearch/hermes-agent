@@ -26,6 +26,8 @@ vi.mock('./canonical-group-labels', async () => {
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '@/components/assistant-ui/test-utils'
 import { setInterfaceMode } from '@/store/interface-mode'
+import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
+import { $activeSessionId } from '@/store/session'
 import { $portalShell, $shellChoice } from '@/store/shell-variant'
 
 import { CanonicalGroupHistory } from './canonical-group-history'
@@ -261,5 +263,25 @@ describe('a reply\'s tool record', () => {
     fireEvent.click(summary!)
     expect(toolRows(container)).toHaveLength(2)
   })
-})
 
+  it('keeps finished command rows visible while another chat waits for a command approval', () => {
+    $shellChoice.set(true)
+    const events = withTools([{ name: 'terminal', status: 'ok', duration_s: 0.5 }, { name: 'execute_code', status: 'ok', duration_s: 0.7 }])
+    const idle = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
+    const html = idle.container.innerHTML
+    idle.unmount()
+
+    $activeSessionId.set('one-to-one-chat')
+    setApprovalRequest({ command: 'ls', description: 'list files', sessionId: 'one-to-one-chat' })
+    try {
+      const { container } = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
+      expect(container.innerHTML).toBe(html)
+      expect(container.querySelector('[data-room-message] [data-tool-group][inert]')).toBeNull()
+      fireEvent.click(summaryOf(container)!)
+      expect(toolRows(container)).toHaveLength(2)
+    } finally {
+      clearAllPrompts()
+      $activeSessionId.set(null)
+    }
+  })
+})

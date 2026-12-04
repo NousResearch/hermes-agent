@@ -105,7 +105,8 @@ const ToolRunDisclosureContext = createContext<string | null>(null)
 
 /** `true` under a finished tool record shown outside a chat (a group reply's tool rows): it holds only
  *  each call's name, outcome and duration, so every call is one plain row in one counted run, an edit
- *  included (it has no diff to draw by design). The chat's own transcript never sets it. */
+ *  included (it has no diff to draw by design), and no live chat's approval stands in for it. The chat's
+ *  own transcript never sets it. */
 export const ToolRecordViewContext = createContext(false)
 
 // A search hit's title is result *content* inside an expanded row, not one of
@@ -1275,11 +1276,13 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   // or site card leaves them as they are.
   const approval = useStore(useMemo(() => sessionCommandApprovalPending(sessionId), [sessionId]))
   const currentTurn = useAuiState(state => isCurrentTurnMessage(state.thread.messages, state.message.id))
+  // A finished record shown outside a chat is never the active chat's turn, whatever that chat awaits.
+  const recordView = useContext(ToolRecordViewContext)
   const disclosureId = `tool-run:${key}`
   const persistedOpen = useStore($toolDisclosureOpen(disclosureId))
   const rowOpen = useStore(useMemo(() => $anyToolDisclosureOpen(entryIds), [entryIds]))
   const enterRef = useEnterAnimation(messageRunning, `tool-run:${key}`)
-  const representedByApproval = approval && currentTurn && approvalActivity
+  const representedByApproval = !recordView && approval && currentTurn && approvalActivity
   const expanded = count < 2 || (persistedOpen ?? rowOpen)
   const collapsed = representedByApproval && !rowOpen && !persistedOpen
   const reduced = useReducedMotion()

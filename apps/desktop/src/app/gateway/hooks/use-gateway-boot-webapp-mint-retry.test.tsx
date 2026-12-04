@@ -98,6 +98,9 @@ beforeEach(() => {
   $activeGatewayProfile.set('default')
   $connection.set(null)
   vi.useFakeTimers()
+  // Boot retries use full-jitter backoff: an unpinned Math.random near 0 schedules the retry at
+  // ~0ms, so it fires inside the first flush() and every "one attempt so far" check sees two.
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
   FakeWebSocket.mode = 'open'
   FakeWebSocket.instances = []
   FakeWebSocket.pingMode = 'pong'
@@ -134,7 +137,6 @@ describe('useGatewayBoot Webapp ticket-mint retries', () => {
   ])(
     'retries transient %i/%i ticket-mint failures on browser-hosted Webapp boot until ready',
     async (first, second) => {
-      vi.spyOn(Math, 'random').mockReturnValue(0.5)
       let mintAttempts = 0
 
       vi.stubGlobal(

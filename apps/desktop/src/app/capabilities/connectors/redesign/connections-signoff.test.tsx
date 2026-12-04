@@ -50,7 +50,6 @@ function pluginCard(localOverrides: Partial<NonNullable<ConnectorCardModel['ways
       hosted: null,
       local: {
         authType: 'none',
-        installed: true,
         plugin: 'meshy',
         serverEnabled: true,
         serverName: 'meshy',
@@ -81,12 +80,10 @@ const sheetElement = (props: Partial<ConnectionSheetProps>) => (
         card={pluginCard()}
         controller={makeController()}
         hosted={HOSTED}
-        installing={false}
         onClose={vi.fn()}
         onConnect={ok}
         onDisconnectApp={ok}
         onGiveUp={vi.fn()}
-        onInstall={vi.fn()}
         onOpenToolsPage={vi.fn()}
         onReconnect={vi.fn()}
         onRemoveAccount={fail}

@@ -51,7 +51,7 @@ async def test_reload_mcp_only_touches_requesting_profile(
     from gateway.run import GatewayRunner
     from tools.mcp import client as mcp_tool
     from tools.mcp import discovery as _mcp_discovery
-    from tools.mcp import lifecycle as _mcp_lifecycle
+    from tools.mcp import runtime as _mcp_lifecycle
 
     worker_home = tmp_path / "profiles" / "worker"
     worker_home.mkdir(parents=True)
@@ -110,7 +110,7 @@ async def test_reload_mcp_formats_scoped_connection_keys_before_refreshing_cache
     from gateway.run import GatewayRunner
     from tools.mcp import client as mcp_tool
     from tools.mcp import discovery as _mcp_discovery
-    from tools.mcp import lifecycle as _mcp_lifecycle
+    from tools.mcp import runtime as _mcp_lifecycle
 
     launch_scope = hermes_home_key(tmp_path / "default")
     worker_home = tmp_path / "profiles" / "worker"
@@ -147,7 +147,9 @@ async def test_reload_mcp_formats_scoped_connection_keys_before_refreshing_cache
     assert "MCP reload failed" not in result
     assert "worker-srv" in result
     assert "default-srv" not in result
-    runner._mcp_reload_refresh_cached_agents.assert_called_once_with(True, "worker")
+    runner._mcp_reload_refresh_cached_agents.assert_called_once()
+    assert runner._mcp_reload_refresh_cached_agents.call_args.args == (True, "worker")
+    assert "<system-reminder>" in runner._mcp_reload_refresh_cached_agents.call_args.kwargs.get("notice", "")
 
 
 @pytest.mark.asyncio
@@ -158,7 +160,7 @@ async def test_reload_mcp_reports_a_shared_server_to_a_non_owner_profile(
     from gateway.run import GatewayRunner
     from tools.mcp import client as mcp_tool
     from tools.mcp import discovery as _mcp_discovery
-    from tools.mcp import lifecycle as _mcp_lifecycle
+    from tools.mcp import runtime as _mcp_lifecycle
 
     worker_home = tmp_path / "profiles" / "worker"
     worker_home.mkdir(parents=True)

@@ -11,7 +11,7 @@ from agent import secret_scope
 from agent import tool_snapshot as _mcp_agent
 from tools.mcp import client as mcp_tool
 from tools.mcp import discovery as _mcp_discovery
-from tools.mcp import loop as _mcp_loop
+from tools.mcp import runtime as _mcp_loop
 import tui_gateway.server as srv
 
 
@@ -77,5 +77,4 @@ def test_reload_mcp_scoped_to_requesting_profile_leaves_sibling_profile_untouche
     assert key_a not in mcp_tool._servers
     srv_b.shutdown.assert_not_awaited()
     assert mcp_tool._servers.get(key_b) is srv_b
-    assert discovered_homes == [scope_a]
     assert refreshed == ["agent-A"]

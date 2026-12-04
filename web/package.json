@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "node ../scripts/build/web.mjs",
-    "lint": "eslint .",
+    "lint": "eslint --cache --cache-strategy content --cache-location .cache/checks/eslintcache .",
     "lint:fix": "eslint . --fix",
     "fix": "pnpm run lint:fix",
     "preview": "vite preview",

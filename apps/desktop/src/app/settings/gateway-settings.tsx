@@ -38,6 +38,7 @@ import {
 import { managedUpdatesSupported } from '@/store/managed-updates'
 import { notify, notifyError, readableError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
+import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
 import { cloudTeamChanged, reconnectMovedCloudAgent } from './cloud-team-change'
 import { ConnectionsRegistrySection } from './connections-registry'
@@ -46,7 +47,7 @@ import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
 import { KeychainEncryptionSetting, useKeychainEncryption } from './keychain-encryption-setting'
 import { ManagedUpdatesSection } from './managed-updates-section'
 import { EmptyState, ListRow, Pill, SettingsContent, SettingsSkeleton } from './primitives'
-import { SettingsCard, SettingsPageDescription } from './settings-card'
+import { SettingsCard, SettingsOverview, SettingsPageDescription } from './settings-card'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 import { useSettingsPagesCopy } from './settings-pages-copy'
 import { enrichSelectedSshHost, selectSshHost } from './ssh-host-selection'
@@ -136,7 +137,9 @@ export function GatewaySettings({ embedded = false, subpage }: GatewaySettingsPr
   if (!embedded && subpage === 'devices') {
     return (
       <SettingsContent>
-        <ConnectionsRegistrySection />
+        <SettingsOverview>
+          <ConnectionsRegistrySection />
+        </SettingsOverview>
       </SettingsContent>
     )
   }
@@ -762,6 +765,8 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
 
     try {
       await desktop.cloud.logout()
+      // Signing out of the portal invalidates every cached sidebar page.
+      clearAllSidebarSnapshots()
 
       if (seq !== signingSeq.current) {
         return
@@ -1442,7 +1447,7 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
         <GatewayDiagnosticsRows keychain={keychain} />
       </SettingsCard>
     ) : (
-      <div className="mt-9">
+      <SettingsOverview className="mt-9">
         {/* Redesign (856:5142): keychain, diagnostics and managed SSH updates sit under the saved
           connections' Advanced disclosure. */}
         <ConnectionsRegistrySection
@@ -1456,7 +1461,7 @@ function GatewayPageTail({ keychain, standalone }: GatewayPageTailProps) {
           }
           advancedCount={2}
         />
-      </div>
+      </SettingsOverview>
     )
   ) : (
     <>

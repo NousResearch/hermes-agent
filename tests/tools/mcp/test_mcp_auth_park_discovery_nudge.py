@@ -12,7 +12,7 @@ import pytest
 def test_auth_parked_oauth_server_ignores_discovery_until_credentials_change(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     from tools.mcp import client as mcp_tool
-    from tools.mcp.oauth import HermesTokenStorage, OAuthNonInteractiveError
+    from tools.mcp.auth import HermesTokenStorage, OAuthNonInteractiveError
     from tools.mcp.client import MCPServerTask
     from tools.mcp.discovery import _select_new_servers
 

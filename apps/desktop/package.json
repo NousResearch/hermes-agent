@@ -61,7 +61,7 @@
     "test:desktop:fresh": "node scripts/test-desktop.mjs fresh",
     "test:desktop:lifecycle": "node scripts/test-desktop.mjs lifecycle",
     "typecheck": "node scripts/typecheck.mjs",
-    "lint": "eslint src/ electron/",
+    "lint": "eslint --cache --cache-strategy content --cache-location .cache/checks/eslintcache src/ electron/",
     "lint:fix": "eslint src/ electron/ --fix",
     "fmt": "prettier --write 'src/**/*.{ts,tsx}' 'electron/**/*.ts' 'vite.config.ts'",
     "fix": "pnpm run lint:fix && pnpm run fmt",

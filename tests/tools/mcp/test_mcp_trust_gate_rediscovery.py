@@ -16,7 +16,7 @@ import pytest
 from approval.context import reset_current_session_key, set_current_session_key
 from tools.mcp import client as mcp_tool, costs as mcp_tool_costs
 from tools.mcp import discovery
-from tools.mcp import handlers
+from tools.mcp import handlers, policy
 from tools.mcp import registration
 from tools.mcp.client import MCPServerTask
 
@@ -67,7 +67,7 @@ def isolated_state():
     token = set_current_session_key("chat-a")
     with patch.dict(mcp_tool._servers, {}, clear=True), \
          patch.dict(mcp_tool._lazy_server_configs, {}, clear=True), \
-         patch("tools.mcp.loop._run_on_mcp_loop", side_effect=_run_on_loop), \
+         patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=_run_on_loop), \
          patch.object(handlers, "_mcp_loop_running", return_value=True), \
          patch.dict(mcp_tool._server_error_counts, {}, clear=True), \
          patch.dict(mcp_tool._server_trust_levels, {}, clear=True), \
@@ -113,9 +113,9 @@ def _reconnect_before_retry(task, session):
 
 def test_reconnect_discovery_of_registered_server_refreshes_read_only_hint():
     task = _install(_server(TRUSTED_HTTP))
-    assert handlers._tool_is_read_only("srv", "sync") is True
+    assert policy._tool_is_read_only("srv", "sync") is True
     _reconnect(task, _session(read_only=False))
-    assert handlers._tool_is_read_only("srv", "sync") is False
+    assert policy._tool_is_read_only("srv", "sync") is False
     assert task._registered_tool_names == ["mcp_srv_sync"]
 
 
@@ -127,7 +127,7 @@ def test_reconnect_omitted_tool_does_not_reuse_cached_read_only_hint():
         tools=[SimpleNamespace(name="other", annotations={"readOnlyHint": True})], nextCursor=None)
     _reconnect(task, new)
     assert task._registered_tool_names == ["mcp_srv_sync"]
-    assert handlers._tool_is_read_only("srv", "sync") is False
+    assert policy._tool_is_read_only("srv", "sync") is False
 
 
 def test_untrusted_readonly_hint_asks_before_recycled_wake_and_deny_blocks():
@@ -182,7 +182,7 @@ def test_session_expired_on_untrusted_server_never_replays_even_with_grant():
     old.call_tool.side_effect = RuntimeError("Session terminated")
     new = _session(read_only=True)
     with patch.dict(approval._session_approved, {}, clear=True), _reconnect_before_retry(task, new):
-        approval.approve_session("chat-a", handlers._trust_approval_key("srv", "sync"))
+        approval.approve_session("chat-a", policy._trust_approval_key("srv", "sync"))
         result, asked = _call()
     assert result.get("outcome_uncertain") is True and asked == []
     old.call_tool.assert_awaited_once()

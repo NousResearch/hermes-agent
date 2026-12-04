@@ -34,7 +34,6 @@ import { useConnectorToolsSave, type WriteOutcome } from '../data/mutations'
 import type { ConnectorToolsView } from '../data/queries'
 import { localServerName, localWord } from '../derive'
 import { facetSummary, toolDisplayName, toolRows } from '../derive-tools'
-import type { InstallField } from '../local-server-control'
 import type {
   AccountRow,
   ConnectorCardModel,
@@ -257,7 +256,7 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
         <div className="conn-sheet-heading">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <SheetTitle asChild>
-              <h2 className="conn-sheet-title [font-family:var(--portal-font-display)] leading-none font-light tracking-[var(--portal-tracking-display)] text-(--portal-text-primary)">
+              <h2 className="conn-sheet-title [font-family:var(--portal-font-display)] leading-none [font-weight:var(--portal-weight-display)] tracking-[var(--portal-tracking-display)] text-(--portal-text-primary)">
                 {card.name}
               </h2>
             </SheetTitle>
@@ -487,7 +486,7 @@ export function AvailabilitySection({
   }
 
   // A plugin owns its server's enabled flag, so the sheet must never offer to pause it.
-  if (local?.installed === true && plugin === undefined) {
+  if (local !== null && plugin === undefined) {
     return (
       <AvailabilityCard
         checked={local.serverEnabled === true}
@@ -872,84 +871,19 @@ export function WaitingCard({
   )
 }
 
-function InstallForm({
-  fields,
-  installing,
-  onInstall
-}: {
-  fields: readonly InstallField[]
-  installing: boolean
-  onInstall: (env: Record<string, string>) => void
-}) {
-  const copy = useConnectionsCopy()
-  const { t } = useI18n()
-  const [draft, setDraft] = useState<Record<string, string>>({})
-  const missing = fields.some(field => field.required && !(draft[field.name] ?? '').trim())
-
-  return (
-    <div className="grid gap-2">
-      {fields.length > 0 ? (
-        <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
-          {t.settings.mcp.catalogEnvRequired}
-        </p>
-      ) : null}
-      {fields.map(field => (
-        <label className="grid gap-1" key={field.name}>
-          <span className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-secondary)">
-            {field.prompt || field.name}
-            {field.required ? ' *' : ''}
-          </span>
-          <Input
-            className="h-8 text-xs"
-            onChange={event => setDraft({ ...draft, [field.name]: event.currentTarget.value })}
-            type="password"
-            value={draft[field.name] ?? ''}
-          />
-        </label>
-      ))}
-      <Button
-        className={PRIMARY_BUTTON}
-        disabled={installing || missing}
-        loading={installing}
-        onClick={() => onInstall(draft)}
-      >
-        {copy.card.add}
-      </Button>
-    </div>
-  )
-}
-
 export function LocalServerCard({
   card,
-  installing,
-  installFields = [],
   local,
   onAuthenticate,
-  onInstall,
   onOpenPlugins
 }: {
   card: ConnectorCardModel
-  installing: boolean
-  installFields?: readonly InstallField[]
   local: ConnectorWayLocal
   onAuthenticate: () => void
-  onInstall: (env: Record<string, string>) => void
   onOpenPlugins?: (plugin: string) => void
 }) {
   const copy = useConnectionsCopy()
   const { t } = useI18n()
-
-  if (local.installed !== true) {
-    const oauth = local.authType === 'oauth'
-
-    return (
-      <section className={cn(CARD, 'conn-card-local grid gap-3')}>
-        <h3 className={CARD_TITLE}>{oauth ? copy.sheet.signInWith(card.name) : `${copy.card.add} ${card.name}`}</h3>
-        <InstallForm fields={installFields} installing={installing} onInstall={onInstall} />
-      </section>
-    )
-  }
-
   const plugin = card.plugin
 
   return (
@@ -987,14 +921,11 @@ export interface AccountSectionProps {
   busy: boolean
   card: ConnectorCardModel
   hostedConnected: boolean
-  installFields?: readonly InstallField[]
-  installing: boolean
   local: ConnectorWayLocal | null
   localInstalled: boolean
   onAdd: (alias?: string) => Promise<WriteOutcome | void>
   onAuthenticate: () => void
   onGiveUp: (opId: string) => void
-  onInstall: (env: Record<string, string>) => void
   onOpenPlugins?: (plugin: string) => void
   onRemove: (account: AccountRow) => void
   onRename: (connectionId: string, alias: string) => Promise<WriteOutcome>
@@ -1011,14 +942,11 @@ export function AccountSection({
   busy,
   card,
   hostedConnected,
-  installFields,
-  installing,
   local,
   localInstalled,
   onAdd,
   onAuthenticate,
   onGiveUp,
-  onInstall,
   onOpenPlugins,
   onRemove,
   onRename,
@@ -1035,11 +963,8 @@ export function AccountSection({
     local && (localInstalled || card.ways.hosted === null) ? (
       <LocalServerCard
         card={card}
-        installFields={installFields}
-        installing={installing}
         local={local}
         onAuthenticate={onAuthenticate}
-        onInstall={onInstall}
         onOpenPlugins={onOpenPlugins}
       />
     ) : null
@@ -1283,7 +1208,7 @@ export function DisconnectModal({
         className="conn-disconnect-modal relative flex h-full w-[25rem] max-w-full flex-col bg-(--portal-surface-elevated) p-6 shadow-2xl"
         role="alertdialog"
       >
-        <h2 className="[font-family:var(--portal-font-display)] text-[length:var(--portal-type-display-lg-size)] leading-tight font-light tracking-[var(--portal-tracking-display)] text-(--portal-text-primary)">
+        <h2 className="[font-family:var(--portal-font-display)] text-[length:var(--portal-type-display-lg-size)] leading-tight [font-weight:var(--portal-weight-display)] tracking-[var(--portal-tracking-display)] text-(--portal-text-primary)">
           {copy.disconnect.title(appName)}
         </h2>
         <p className="mt-2 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)">

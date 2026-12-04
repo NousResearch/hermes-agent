@@ -41,7 +41,7 @@
   },
   "types": "./src/index.ts",
   "scripts": {
-    "lint": "eslint src/",
+    "lint": "eslint --cache --cache-strategy content --cache-location .cache/checks/eslintcache src/",
     "lint:fix": "eslint src/ --fix",
     "fix": "pnpm run lint:fix",
     "typecheck": "node ../../scripts/build/run-tsrs.mjs -p . --noEmit && node ../../scripts/build/run-tsrs.mjs -p tsconfig.node.json --noEmit",

@@ -258,8 +258,8 @@ async def test_a_server_that_fails_to_start_is_unavailable_on_every_reload(tmp_p
     task registered (it self-probes), yet it serves nothing. ``reload.mcp`` names it unavailable, never as
     added or among the chat's ``session_servers``, on the first reload and on the next."""
     from tools.mcp import client as mcp_tool
-    from tools.mcp.lifecycle import shutdown_mcp_servers
-    from tools.mcp.scope import _server_key
+    from tools.mcp.runtime import shutdown_mcp_servers
+    from tools.mcp.state import _server_key
     home = _home(monkeypatch)
     (home / 'config.yaml').write_text(CONFIG.replace('mcp_servers: {old: {command: old-mcp}}\n', ''))
     monkeypatch.setattr('gateway.session_policy.launch_key', lambda authority, policy: None)
@@ -326,8 +326,8 @@ def test_a_lazy_server_whose_first_connect_failed_is_not_ready(tmp_path, monkeyp
     task, and a server that never answers its handshake times out and leaves no task at all."""
     import sys
     from tools.mcp import client as mcp_tool, discovery
-    from tools.mcp.lifecycle import shutdown_mcp_servers
-    from tools.mcp.scope import _server_key
+    from tools.mcp.runtime import shutdown_mcp_servers
+    from tools.mcp.state import _server_key
     lazy = {'missing': {'command': str(tmp_path / 'no-such-mcp'), 'lazy': True, 'connect_timeout': 5},
             'silent': {'command': sys.executable, 'args': ['-c', 'import sys; sys.stdin.read()'], 'lazy': True,
                        'connect_timeout': 1}}
@@ -431,7 +431,7 @@ async def test_a_removed_pick_keeps_later_refreshes_following_config_after_a_res
 
 def test_not_connected_names_a_configured_server_in_cooldown(monkeypatch):
     from tools.mcp import client as mcp_tool, discovery
-    from tools.mcp.scope import _server_key
+    from tools.mcp.state import _server_key
     monkeypatch.setattr(discovery._config, '_load_mcp_config', lambda: {**OLD, 'fixt': {'command': 'x'}})
     monkeypatch.setattr(discovery, '_connect_cooldown_active', lambda name: True)
     monkeypatch.setitem(mcp_tool._servers, _server_key('old'), object())
@@ -483,7 +483,7 @@ def test_messaging_reload_names_a_server_that_did_not_connect():
     from unittest.mock import patch
     from tests.gateway.test_mcp_reload_refreshes_cached_agents import _make_event, _make_runner_with_cached_agents
     runner = _make_runner_with_cached_agents(num_agents=0)
-    with (patch('tools.mcp.lifecycle.shutdown_mcp_servers'),
+    with (patch('tools.mcp.runtime.shutdown_mcp_servers'),
           patch('tools.mcp.discovery.discover_mcp_tools', return_value=[]),
           patch('tools.mcp.discovery.mcp_servers_not_connected', return_value=['fixt']),
           patch.dict('tools.mcp.client._servers', {}, clear=True)):

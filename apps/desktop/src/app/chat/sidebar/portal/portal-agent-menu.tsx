@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -8,8 +9,18 @@ import { FigmaAgentIcon } from '@/components/ui/figma-agent-icon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { Check, Eye, EyeOff, Info, MoreVertical } from '@/lib/icons'
-import { setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
-import { openPortalCreateProjectDialog } from '@/store/portal-projects'
+import { agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
+import {
+  $portalAgentProjects,
+  $portalProjectBackendSupport,
+  $portalProjectImportDismissed,
+  agentPortalProjectsFor,
+  legacyPortalProjectImportCandidates,
+  openPortalCreateProjectDialog,
+  ownerSupportsProjectMembership,
+  resetPortalProjectImportDismissed
+} from '@/store/portal-projects'
+import { importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
 import { runExportProfileFlow } from '@/store/profile-share'
 import { canOpenNewWindow, openNewWindow } from '@/store/windows'
 
@@ -23,6 +34,7 @@ import {
   DROPDOWN_AGENT_MENU_KIT,
   PortalBotAgentItems
 } from './portal-bot-agent-items'
+import { usePortalProjectsCopy } from './portal-projects-copy'
 function HiddenAgentExplanation() {
   const c = useHiddenAgentCopy()
 
@@ -69,6 +81,16 @@ function PortalAgentMenuItems({
   const { t } = useI18n()
   const c = useHiddenAgentCopy()
   const owner = agentOwner(agent)
+  const ownerKey = agentSidebarKey(owner)
+  const projectsCopy = usePortalProjectsCopy()
+  const allProjects = useStore($portalAgentProjects)
+  const backendSupport = useStore($portalProjectBackendSupport)
+  const importDismissed = useStore($portalProjectImportDismissed)
+  const legacyCount = legacyPortalProjectImportCandidates(
+    agentPortalProjectsFor(allProjects, owner),
+    ownerSupportsProjectMembership(owner, undefined, backendSupport)
+  ).length
+  const showRetryImport = legacyCount > 0 && Boolean(importDismissed[ownerKey])
   const botMode = useBotModeLoaded()
 
   return (
@@ -82,6 +104,17 @@ function PortalAgentMenuItems({
         <Codicon aria-hidden name="folder" size="1rem" />
         New project
       </kit.Item>
+      {showRetryImport && (
+        <kit.Item
+          onSelect={() => {
+            resetPortalProjectImportDismissed(owner)
+            void importLegacyPortalProjectMemberships(owner)
+          }}
+        >
+          <Codicon aria-hidden name="sync" size="1rem" />
+          {projectsCopy.importRetry(legacyCount)}
+        </kit.Item>
+      )}
       {canOpenNewWindow() && (
         <kit.Item onSelect={() => void openNewWindow({ connectionId: owner.connectionId, profile: owner.profile })}>
           <Codicon aria-hidden name="empty-window" size="1rem" />

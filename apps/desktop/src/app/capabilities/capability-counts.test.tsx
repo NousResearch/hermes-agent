@@ -89,7 +89,7 @@ it('connectors settle as failed when either read fails, not as an endless skelet
   expect(result.current).toMatchObject({ failed: false, value: 1 })
 })
 
-it('connectors count includes plugin servers, deduplicates hosted+local twins, and includes disabled installed locals', () => {
+it('connectors count includes plugin servers, separate hosted/local cards, and disabled installed locals', () => {
   connectors.current = {
     data: {
       available: true,
@@ -104,7 +104,7 @@ it('connectors count includes plugin servers, deduplicates hosted+local twins, a
   config.current = {
     data: {
       mcp_servers: {
-        // Twin of hosted 'notion' — must merge into 1 card, not count as 2.
+        // Same name as hosted 'notion' — separate local card once catalog pairing is gone.
         notion: { url: 'https://mcp.notion.com/mcp' },
         // Disabled installed local server — still listed under Connected.
         'paused-local': { command: 'npx', args: ['paused'], enabled: false }
@@ -118,6 +118,6 @@ it('connectors count includes plugin servers, deduplicates hosted+local twins, a
   ]
   const { result } = renderHook(() => useConnectorsCount('ops'))
 
-  // notion (1 merged twin) + paused-local (1) + meshy plugin (1) = 3
-  expect(result.current).toMatchObject({ failed: false, value: 3 })
+  // hosted notion (1) + local notion (1) + paused-local (1) + meshy plugin (1) = 4
+  expect(result.current).toMatchObject({ failed: false, value: 4 })
 })

@@ -133,7 +133,7 @@ def test_rejected_header_credentials_park_until_they_change(guarded_server, monk
                                                             extra):
     from tools.mcp.config import _load_mcp_config
     from tools.mcp.discovery import _select_new_servers
-    from tools.mcp.loop import _signal_reconnect
+    from tools.mcp.runtime import _signal_reconnect
 
     url, journal = guarded_server(variant, status)
     _write_config({"url": url, "headers": {"Authorization": f"Bearer {_EXPIRED}"}, **extra})

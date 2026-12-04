@@ -95,6 +95,13 @@
   color: var(--portal-text-primary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-display);
+}
+
+/* A version pill with an update waiting carries the classic bar's `text-primary` signal: it keeps
+   brand ink so the waiting update still stands out among the primary-ink chips. */
+:root[data-shell='portal'] [data-slot='portal-status-bar-items'] > .text-primary {
+  color: var(--portal-text-brand);
 }
 
 /* The workspace is the one chip that gives way when the window is narrow. */

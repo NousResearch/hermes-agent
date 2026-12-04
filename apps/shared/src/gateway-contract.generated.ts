@@ -2806,6 +2806,7 @@ export interface ProjectTreeSession {
   cwd?: string | null
   git_branch?: string | null
   git_repo_root?: string | null
+  project_id?: string | null
   parent_session_id?: string | null
   pinned?: boolean | null
   unread?: boolean | null
@@ -4509,7 +4510,7 @@ export interface McpServerRuntimeRow {
   needs_auth?: boolean
 }
 export type McpRuntimeStatus = 'connected' | 'disabled' | 'connecting' | 'failed' | 'lazy' | 'configured'
-/** ``preset`` (catalog id) and/or ``config`` (url/command/args/env/headers/auth/tools); a ``bearer_token`` is written to the profile's .env, only the header template persists. */
+/** ``preset`` (a CLI preset name) and/or ``config`` (url/command/args/env/headers/auth/tools); a ``bearer_token`` is written to the profile's .env, only the header template persists. */
 export interface McpServersAddParams {
   profile?: string | null
   name: string
@@ -5329,6 +5330,7 @@ export interface CanonicalCreateParams {
   source?: 'cli' | 'tui' | 'gui' | 'acp' | 'tool' | 'oneshot'
   cwd?: string | null
   row_cwd?: string | null
+  project_id?: string | null
   model?: string | null
   provider?: string | null
   base_url?: string | null
@@ -5565,6 +5567,7 @@ export interface CanonicalSubmitParams {
   attachments?: CanonicalAttachment[] | null
   finite?: boolean
   unattended?: boolean
+  hermes_launched?: boolean
   surface?: string | null
   voice_context?: string | null
   interrupted?: boolean
@@ -6712,9 +6715,9 @@ export interface RpcMethods {
   'llm.oneshot': { params: LlmOneshotParams; result: LlmOneshotResult }
   /** Facts about the machine running this backend and its OS account, for the desktop first run. */
   'machine.facts': { params: Params; result: MachineFactsResult }
-  /** Curated MCP presets with per-profile installed/enabled state and the env keys each needs. */
+  /** Deprecated: always ``{servers: []}`` (the bundled MCP catalog is gone); removed next release. */
   'mcp.catalog': { params: ProfileParams; result: McpCatalogResult }
-  /** Add a server to the profile's config from a catalog preset and/or an explicit config. */
+  /** Add a server to the profile's config from a CLI preset and/or an explicit config. */
   'mcp.servers.add': { params: McpServersAddParams; result: McpServersAddResult }
   /** Configured MCP servers for the (scoped) profile, secrets redacted to env-key names. */
   'mcp.servers.list': { params: ProfileParams; result: McpServersListResult }

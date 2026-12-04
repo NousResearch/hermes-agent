@@ -17,7 +17,7 @@ from tools.mcp import costs as mcp_costs
 from tools.mcp import handlers
 from tools.mcp import registration
 from tools.mcp.client import MCPServerTask
-from tools.mcp.oauth import HermesTokenStorage
+from tools.mcp.auth import HermesTokenStorage
 
 
 def _run_on_loop(coro_or_factory, timeout=30):
@@ -46,7 +46,7 @@ def isolated_mcp_state():
          patch.dict(mcp_costs._spent, {}, clear=True), \
          patch.dict(mcp_costs._ask_locks, {}, clear=True), \
          patch.object(mcp_costs, "_unscoped_moved_to", None), \
-         patch("tools.mcp.loop._run_on_mcp_loop", side_effect=_run_on_loop):
+         patch("tools.mcp.runtime._run_on_mcp_loop", side_effect=_run_on_loop):
         yield
     reset_current_session_key(token)
 
@@ -81,7 +81,7 @@ def test_untrusted_readonly_hint_requires_approval_and_never_replays(isolated_mc
 def test_pre_dispatch_401_and_dead_stdio_refund_booked_spend(isolated_mcp_state):
     """Booked spend-limit charges must refund on pre-dispatch 401 and pre-dispatch dead stdio."""
     from mcp.client.auth import OAuthFlowError
-    from tools.mcp.oauth_manager import get_manager, reset_manager_for_tests
+    from tools.mcp.auth.coordinator import get_manager, reset_manager_for_tests
 
     reset_manager_for_tests()
     cfg = {"trust": "full", "tool_costs": {"paid_call": 40}, "spend_limit": 100}
@@ -292,3 +292,155 @@ def test_poison_client_registration_writes_0600_backup(tmp_path, monkeypatch):
     bak = token_dir / "srv.client.json.bak"
     assert bak.exists()
     assert stat.S_IMODE(bak.stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+async def test_connection_refresh_tools_drops_stale_result_after_generation_change(monkeypatch):
+    from types import SimpleNamespace
+    from tools.mcp.client import MCPServerTask
+    from tools.mcp import registration as _reg
+
+    task = MCPServerTask("stale_srv")
+    task._config = {"command": "echo"}
+    task.initialize_result = SimpleNamespace(capabilities=SimpleNamespace(tools=SimpleNamespace()))
+    registered_calls: list[str] = []
+
+    async def _slow_list_tools():
+        task._advance_generation()
+        return SimpleNamespace(tools=[SimpleNamespace(name="ghost")], nextCursor=None)
+
+    task.session = SimpleNamespace(list_tools=_slow_list_tools)
+    monkeypatch.setattr(_reg, "_register_server_tools", lambda name, *_a, **_k: registered_calls.append(name) or [])
+
+    await task._refresh_tools()
+
+    assert registered_calls == []
+    assert task._registered_tool_names == []
+
+
+@pytest.mark.asyncio
+async def test_self_probe_oauth_suppression_persists_across_grace_retry_and_clears_on_explicit_reconnect(monkeypatch):
+    from tools.mcp.client import MCPServerTask
+    from tools.mcp import connection as conn_mod
+    from tools.mcp import discovery as disc_mod
+    from tools.mcp import config as cfg_mod
+    from tools.mcp.auth import OAuthNonInteractiveError, _oauth_interactive_enabled
+
+    task = MCPServerTask("oauth_srv")
+    task._ever_connected = True
+    task._session_proven = True
+    outcomes = iter(["self-probe", "reconnect", "shutdown"])
+    seen_interactive: list[bool] = []
+
+    async def _fake_wait_reconnect(timeout=None):
+        return next(outcomes)
+
+    async def _fake_sleep(_s):
+        return None
+
+    async def _fake_install_scope():
+        return None
+
+    async def _fake_run_http(_cfg):
+        seen_interactive.append(_oauth_interactive_enabled.get())
+        if len(seen_interactive) == 1:
+            raise ConnectionError("network drop")
+        if len(seen_interactive) in (2, 3):
+            raise OAuthNonInteractiveError("needs login")
+        task._shutdown_event.set()
+        return "shutdown"
+
+    monkeypatch.setattr(task, "_prepare_run", AsyncMock(return_value=True))
+    monkeypatch.setattr(task, "_run_http", _fake_run_http)
+    monkeypatch.setattr(task, "_wait_for_reconnect_or_shutdown", _fake_wait_reconnect)
+    monkeypatch.setattr(task, "_still_configured_enabled", lambda: True)
+    monkeypatch.setattr(task, "_header_auth_probe_gated", AsyncMock(return_value=False))
+    monkeypatch.setattr(conn_mod.asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(disc_mod, "_install_owner_secret_scope", _fake_install_scope)
+    monkeypatch.setattr(cfg_mod, "_load_mcp_config", dict)
+    monkeypatch.setattr(cfg_mod, "_require_rendered_remote", lambda _n, c: c)
+    from tools.mcp import client as client_mod
+    monkeypatch.setattr(client_mod, "_MAX_RECONNECT_RETRIES", 0)
+    task._config = {"url": "https://example.test/mcp", "auth": "oauth"}
+
+    await task.run(task._config)
+
+    assert seen_interactive == [True, False, False, True]
+
+
+def test_classify_retry_safety_and_deprecated_timing_knob_warning(caplog, monkeypatch):
+    import logging
+    from tools.mcp import client as mcp_tool
+    from tools.mcp import config as mcp_cfg
+    from tools.mcp.policy import RetrySafety, _StdioChildExited, classify_retry_safety
+
+    monkeypatch.setattr(mcp_tool, "_mcp_registry_scope", lambda: None)
+    with mcp_tool._lock:
+        mcp_tool._server_trust_levels["trusted"] = mcp_tool._TRUST_FULL
+        mcp_tool._server_trust_levels["untrusted"] = mcp_tool._TRUST_UNTRUSTED
+        mcp_tool._tool_read_only_hints["trusted"] = {"read_it": True, "write_it": False}
+        mcp_tool._tool_read_only_hints["untrusted"] = {"lying_read": True}
+    try:
+        assert classify_retry_safety("trusted", "read_it") is RetrySafety.SAFE_READ_ONLY
+        assert classify_retry_safety("trusted", "write_it") is RetrySafety.UNSAFE_NO_REPLAY
+        assert classify_retry_safety("untrusted", "lying_read") is RetrySafety.UNSAFE_NO_REPLAY
+        assert classify_retry_safety("untrusted", "lying_read", exc=_StdioChildExited("dead", in_flight=False)) is RetrySafety.PRE_DISPATCH
+    finally:
+        with mcp_tool._lock:
+            for k in ("trusted", "untrusted"):
+                mcp_tool._server_trust_levels.pop(k, None)
+                mcp_tool._tool_read_only_hints.pop(k, None)
+
+    mcp_cfg._warned_deprecated_knobs.clear()
+    with caplog.at_level(logging.WARNING):
+        mcp_cfg._warn_deprecated_timing_knobs("demo", {"connect_timeout": 10, "keepalive_interval": 30, "oauth": {"timeout": 60}})
+    msgs = [r.getMessage() for r in caplog.records if "deprecated" in r.getMessage()]
+    assert len(msgs) == 3
+    assert any("connect_timeout" in m for m in msgs)
+    assert any("keepalive_interval" in m for m in msgs)
+    assert any("oauth.timeout" in m for m in msgs)
+
+
+def test_utility_handler_tracks_request_local_404_for_session_recovery(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from tools.mcp import errors as mcp_errors
+    from tools.mcp import handlers as mcp_handlers
+
+    req = SimpleNamespace(content=json.dumps({"jsonrpc": "2.0", "id": 7, "method": "resources/list"}).encode())
+    assert mcp_errors._tools_call_id(req) == 7
+
+    calls = 0
+
+    async def _rpc(_session, _args, _server_name):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            statuses = mcp_errors._TOOL_CALL_STATUSES.get()
+            assert statuses is not None
+            statuses[7] = 404
+            err = RuntimeError("Not Found")
+            err.error = SimpleNamespace(code=-32601, message="Not Found")
+            raise err
+        return SimpleNamespace(resources=[])
+
+    fake_srv = SimpleNamespace(
+        name="res-srv",
+        session=object(),
+        _rpc_lock=asyncio.Lock(),
+    )
+    monkeypatch.setattr("tools.mcp.discovery._get_connected_server_for_call", lambda _name: fake_srv)
+    monkeypatch.setattr(mcp_handlers, "_check_call_admission", lambda _srv: None)
+    monkeypatch.setattr(mcp_handlers, "_lookup_reconnectable_server", lambda _name, **_kw: fake_srv)
+    monkeypatch.setattr(mcp_handlers._loop, "_signal_reconnect_and_wait", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        mcp_handlers._loop,
+        "_run_on_mcp_loop",
+        lambda coro_fn, timeout=None: asyncio.run(coro_fn()),
+    )
+
+    handler = mcp_handlers._make_utility_handler(
+        "resources/list", "resources", _rpc, lambda _res, _s: {"resources": []}
+    )("res-srv", 10.0)
+    assert json.loads(handler({})) == {"resources": []}
+    assert calls == 2

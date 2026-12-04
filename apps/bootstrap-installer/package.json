@@ -17,7 +17,7 @@
     "tauri:build:debug": "tauri build --debug",
     "typecheck": "node ../../scripts/build/run-tsrs.mjs -p . --noEmit",
     "check": "pnpm run typecheck && pnpm run lint",
-    "lint": "eslint src/",
+    "lint": "eslint --cache --cache-strategy content --cache-location .cache/checks/eslintcache src/",
     "lint:fix": "eslint src/ --fix",
     "fix": "pnpm run lint:fix"
   },

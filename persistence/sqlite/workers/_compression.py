@@ -7,7 +7,8 @@ producer and no handler.
 """
 from typing import Any, Optional
 import json
-from contextlib import nullcontext
+import sqlite3
+from contextlib import AbstractContextManager, nullcontext
 from functools import partial
 import math
 import time
@@ -118,10 +119,10 @@ class _ReceiptView:
     drains the accounting queue.
     """
 
-    def __init__(self, conn):
+    def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
 
-    def _read_ctx(self, *, reopen: bool = True, pooled_only: bool = False):
+    def _read_ctx(self, *, reopen: bool = True, pooled_only: bool = False) -> AbstractContextManager[sqlite3.Connection]:
         return nullcontext(self.conn)
 
     def _read_one(self, sql, params=()):

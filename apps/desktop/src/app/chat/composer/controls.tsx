@@ -63,7 +63,6 @@ export function ComposerControls({
   foldVoice = false,
   hasComposerPayload,
   hideModelPill = false,
-  keepModelPicker = false,
   minimal = false,
   redesigned = false,
   sendWhileDisabled,
@@ -86,8 +85,6 @@ export function ComposerControls({
   foldVoice?: boolean
   hasComposerPayload: boolean
   hideModelPill?: boolean
-  /** Height-only touch collapse keeps model access while folding voice controls away. */
-  keepModelPicker?: boolean
   minimal?: boolean
   redesigned?: boolean
   /** Send stays usable while `disabled`: a send now is held in the queue (a reply paused for its continuation). */
@@ -154,7 +151,7 @@ export function ComposerControls({
       data-slot={redesigned ? 'composer-footer-controls' : undefined}
       style={{ flexWrap: browserHost && minimal ? 'wrap' : undefined }}
     >
-      {minimal && !(keepModelPicker || redesigned) ? null : (
+      {minimal && !redesigned ? null : (
         <>
           {/* The redesign lifts the model to its own row; the HUD is one bar, so it stays here. */}
           {(redesigned && !hudMode) || hideModelPill ? null : (
@@ -163,7 +160,7 @@ export function ComposerControls({
               {compactModelPill ? null : <ReasoningPill disabled={disabled} model={state.model} />}
             </>
           )}
-          {minimal && !redesigned ? null : voiceControls}
+          {voiceControls}
           {redesigned && <span className="min-w-0 flex-1" />}
         </>
       )}

@@ -89,7 +89,8 @@ export function ModelPill({
   const touchPointer = useStore($touchPointer)
   const short = useShortViewport()
   // The phone footer may yield its model label to quota values. Keep the
-  // current choice readable normally; keyboard-height collapse keeps its chevron.
+  // current choice readable at normal height; if a short viewport keeps an
+  // already-open compact pill mounted, drop back to the chevron.
   const iconOnly = compact && (!touchPointer || short)
   // Two return branches below, one handle: only ever one of them mounts.
   const tourMarker = useTourMarker('model-pill')

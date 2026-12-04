@@ -1147,12 +1147,9 @@ export function ChatBar({
       foldVoice={foldVoice}
       hasComposerPayload={hasComposerPayload}
       hideModelPill={guidedChat}
-      keepModelPicker={touchPointer && shortViewport && !minimal && !chatOnboardingSolo}
-      // Touch keyboard: keep a compact model trigger even after its menu closes,
-      // without bringing the voice row back. Genuine narrow-width minimal still wins.
-      // Non-touch retains the open-menu exception so a search field's keyboard
-      // does not unmount the menu mid-pick.
-      minimal={minimal || chatOnboardingSolo || shortHeightCollapse(shortViewport, touchPointer, modelMenuOpen)}
+      // Fold the control row on short viewports when closed, but keep THIS composer's
+      // already-open model menu mounted so a raised keyboard does not unmount it mid-pick.
+      minimal={minimal || chatOnboardingSolo || shortHeightCollapse(shortViewport, modelMenuOpen)}
       onDictate={dictate}
       onQueue={() => {
         // Queueing clears the draft too, so the list over it closes with it.

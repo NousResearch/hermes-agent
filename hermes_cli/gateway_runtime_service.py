@@ -251,13 +251,14 @@ def refresh_ready_owner_launcher(home: Path, observed) -> None:
     if observed.state != "ready" or sys.platform != "win32":
         return
     from hermes_cli.gateway_runtime import control_home_for
-    from hermes_cli.gateway_windows import refresh_dead_launcher
+    from hermes_cli.gateway_windows_store import refresh_dead_launcher
     owner = control_home_for(home, observed.endpoint)
     refresh_dead_launcher(owner, _windows_task_name(owner))
 
 
 def _windows(home: Path, deadline: float) -> ExistingService | None:
-    from hermes_cli.gateway_windows import _decode_schtasks_output, refresh_dead_launcher
+    from hermes_cli.gateway_windows import _decode_schtasks_output
+    from hermes_cli.gateway_windows_store import refresh_dead_launcher
     name = _windows_task_name(home)
     # Before the task runs it, and for the next logon: a Store update deletes the launcher's interpreter.
     refresh_dead_launcher(home, name)

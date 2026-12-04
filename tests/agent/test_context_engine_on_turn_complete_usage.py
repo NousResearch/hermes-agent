@@ -20,6 +20,12 @@ real ``finalize_turn`` call site (the path that previously passed
 from __future__ import annotations
 
 from typing import Any, Dict, List
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import httpx
+import openai
+import pytest
 
 from agent.context_engine import ContextEngine
 
@@ -34,6 +40,7 @@ class _CapturingEngine(ContextEngine):
 
     def __init__(self) -> None:
         self.captured: dict[str, Any] = {}
+        self.observations: list[dict[str, Any]] = []
 
     @property
     def name(self) -> str:
@@ -54,6 +61,7 @@ class _CapturingEngine(ContextEngine):
         return messages
 
     def on_turn_complete(self, messages, usage=None, **kwargs):
+        self.observations.append({"messages": messages, "usage": usage, **kwargs})
         self.captured["seen"] = True
         self.captured["usage"] = usage
         self.captured["kwargs"] = kwargs
@@ -103,12 +111,7 @@ def test_finalization_seam_observes_interrupted_turn_with_none_usage():
     (e.g. interrupt), forwarding the ``interrupted`` flag. This is the testable
     (positive) half of the contract.
 
-    The negative half — abnormal early-return paths in ``run_conversation``
-    (content-policy block, provider terminal failure, etc.) bypass finalization
-    and therefore do NOT emit the hook — is documented as best-effort coverage.
-    It is intentionally not pinned here: exercising those inline early returns
-    requires a full ``run_conversation`` harness, and unifying all terminal
-    paths behind one seam is a separate follow-up.
+    Terminal retry-loop returns have separate runtime regressions below.
     """
     from agent.turn_finalizer import finalize_turn
 
@@ -140,3 +143,83 @@ def test_finalization_seam_observes_interrupted_turn_with_none_usage():
     assert captured["usage"] is None
     assert captured["kwargs"]["interrupted"] is True
     assert captured["kwargs"]["turn_id"] == "turn-int"
+
+
+def _runtime_agent():
+    from run_agent import AIAgent
+
+    with (
+        patch("model_tools.get_tool_definitions", return_value=[]),
+        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("agent.process_bootstrap.OpenAI"),
+    ):
+        agent = AIAgent(
+            model="test-model", provider="openai", api_mode="chat_completions",
+            api_key="test-key", base_url="http://127.0.0.1:9/v1", quiet_mode=True,
+            skip_context_files=True, skip_memory=True,
+        )
+    agent.client = MagicMock()
+    agent._cached_system_prompt = "Test system prompt."
+    agent._use_prompt_caching = False
+    agent.compression_enabled = False
+    agent.save_trajectories = False
+    agent.context_compressor = _CapturingEngine()
+    return agent
+
+
+def _terminal_response(kind):
+    if kind == "provider":
+        return openai.AuthenticationError(
+            "Invalid API key",
+            response=httpx.Response(401, request=httpx.Request("POST", "http://127.0.0.1:9/v1")),
+            body=None,
+        )
+    return SimpleNamespace(
+        choices=[SimpleNamespace(
+            finish_reason="content_filter" if kind == "policy" else "stop",
+            message=SimpleNamespace(content="response", tool_calls=None, reasoning_content=None),
+        )],
+        usage=None,
+    )
+
+
+def _runtime_turn(agent, response, history):
+    if isinstance(response, BaseException):
+        agent.client.chat.completions.create.side_effect = response
+    else:
+        agent.client.chat.completions.create.side_effect = None
+        agent.client.chat.completions.create.return_value = response
+    with (
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        return agent.run_conversation("hello", conversation_history=history, task_id="task-observation")
+
+
+@pytest.mark.parametrize("kind", ["policy", "provider"])
+def test_retry_terminal_observes_returned_history_once(kind):
+    agent = _runtime_agent()
+    history = [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "done"}]
+    result = _runtime_turn(agent, _terminal_response(kind), history)
+
+    assert result["completed"] is False
+    assert len(agent.context_compressor.observations) == 1
+    observed = agent.context_compressor.observations[0]
+    assert observed["messages"] == result["messages"]
+    assert observed["task_id"] == "task-observation"
+    assert observed["failed"] is True
+    if kind == "policy":
+        assert result["failure_reason"] == "content_policy_blocked"
+        assert observed["messages"] == history
+
+
+def test_normal_and_terminal_turns_each_observe_once():
+    agent = _runtime_agent()
+    first = _runtime_turn(agent, _terminal_response("normal"), [])
+    assert first["completed"] is True
+    assert len(agent.context_compressor.observations) == 1
+
+    second = _runtime_turn(agent, _terminal_response("provider"), first["messages"])
+    assert second["completed"] is False
+    assert len(agent.context_compressor.observations) == 2

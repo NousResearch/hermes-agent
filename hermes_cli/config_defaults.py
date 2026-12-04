@@ -300,8 +300,7 @@ DEFAULT_CONFIG = {
         # Menlo, Consolas, monospace"). Lets users use a Nerd Font without patching the app.
         "font_family": "",
         "timeout": 180,
-        # Seconds between SIGTERM and escalated SIGKILL for host process trees (browser daemons). 0
-        # = SIGTERM only.
+        # Seconds between SIGTERM and escalated SIGKILL for host process trees (browser daemons). 0 = SIGTERM only.
         "daemon_term_grace_seconds": 2.0,
         # Max seconds a one-shot CLI run (-q/-Q/-z) lingers for tracked notify_on_complete
         # background processes to finish. The dying parent owns their stdout pipes, so exiting
@@ -310,6 +309,7 @@ DEFAULT_CONFIG = {
         # disables.
         "oneshot_completion_wait_seconds": 600.0,
         "process_wait_auto_notify": True,  # 2 unchanged wait/poll -> notify_on_complete + stop; False = old polling
+        "kernel_fault_guard": True,  # kernel oops/soft lockup since boot: host_warning on results, no new subagents
         # Env vars passed into sandboxed terminal/execute_code (plus skill-declared required_environment_variables).
         "env_passthrough": [],
         "client_env_passthrough": [],  # Extra non-secret toolchain names a CLI/TUI client sends for its tools

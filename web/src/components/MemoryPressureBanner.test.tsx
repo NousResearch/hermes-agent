@@ -304,6 +304,29 @@ describe("MemoryPressureBanner", () => {
     expect(banner()?.textContent).toContain("running low on memory");
   });
 
+  it("a host kernel fault outranks disk and memory warnings", async () => {
+    await render(
+      <MemoryPressureBanner
+        status={
+          {
+            kernel: { fault: true },
+            disk: { pressure: "critical", free_mb: 150 },
+            memory: { pressure: "critical" },
+          } as StatusResponse
+        }
+      />,
+    );
+    expect(banner()?.textContent).toContain(
+      "Kernel fault since boot: reboot this machine",
+    );
+    await rerender(
+      <MemoryPressureBanner
+        status={{ kernel: { fault: false } } as StatusResponse}
+      />,
+    );
+    expect(banner()).toBeNull();
+  });
+
   it("disk escalation to critical re-opens a dismissed disk banner", async () => {
     await render(
       <MemoryPressureBanner

@@ -17,6 +17,7 @@ import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agent.host_fault_guard import spawn_refusal
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -609,6 +610,17 @@ def _oneshot_spawn_budget(parent_agent: Any, requested: int) -> Optional[str]:
     return None
 
 
+def _new_spawn_refusal() -> Optional[str]:
+    """Why no NEW subagent may start right now, or None. Running subagents and the control
+    actions (list / steer / stop / continue) are never held by these."""
+    # Operator kill switch (TUI / delegation.pause RPC).
+    if is_spawn_paused():
+        return ("Delegation spawning is paused. Clear the pause via the TUI "
+                "(`p` in /agents) or the `delegation.pause` RPC before retrying.")
+    # A faulted kernel hangs processes unkillably; each new child adds more of them.
+    return spawn_refusal()
+
+
 def delegate_task(
     goal: Optional[str] = None, context: Optional[str] = None, tasks: Optional[list[dict[str, Any]]] = None,
     max_iterations: Optional[int] = None, role: Optional[str] = None, background: Optional[bool] = None,
@@ -635,12 +647,8 @@ def delegate_task(
     if normalized_action and normalized_action != "spawn":
         return tool_error(f"Unknown action '{action}'. Use spawn (default), list, steer, stop, or continue.")
 
-    # Operator kill switch (TUI / delegation.pause RPC): blocks NEW spawns only.
-    if is_spawn_paused():
-        return tool_error(
-            "Delegation spawning is paused. Clear the pause via the TUI "
-            "(`p` in /agents) or the `delegation.pause` RPC before retrying."
-        )
+    if refusal := _new_spawn_refusal():
+        return tool_error(refusal)
 
     top_role = _normalize_role(role)
     # background applies to single tasks AND batches: a batch is ONE async unit

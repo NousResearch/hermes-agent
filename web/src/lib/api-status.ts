@@ -68,8 +68,16 @@ export interface StatusResponse {
   /** NS-656: disk-usage rollup for the HERMES_HOME volume. Absent on
    * older gateways. */
   disk?: DiskPressureStatus;
+  /** Kernel-fault rollup for the host. Absent on older gateways. */
+  kernel?: KernelFaultStatus;
   release_date: string;
   version: string;
+}
+
+/** The host's Linux kernel has oopsed or soft-locked since boot (its taint
+ * mask, sampled live). Only a reboot clears it. */
+export interface KernelFaultStatus {
+  fault: boolean;
 }
 
 /** NS-656: coarse memory telemetry served by /api/status. */

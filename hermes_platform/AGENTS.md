@@ -6,7 +6,9 @@ Applies on top of the root `AGENTS.md`.
 one answer for OS family, native architecture (`IsWow64Process2` → `platform.machine()`; never
 `PROCESSOR_ARCHITECTURE` alone, it reads AMD64 under x64-on-ARM64 emulation), CPU identity, and
 WSL/container/Termux. Facts are cached per process and take **no environment-variable input**, so
-a hardware recognizer (`host/products.py`) cannot be set from a shell. Distinguish the control
+a hardware recognizer (`host/products.py`) cannot be set from a shell. The one uncached fact is
+`host/kernel_fault.py` (the kernel taint mask's fault bits): it flips while the process runs, so
+it is read on every call. Distinguish the control
 host (where this Python runs) from the terminal execution target (SSH/container) and the Desktop
 client (another machine): `host.*` answers only the first. A new bare `shutil.which` or a
 hand-written known-path table outside `hermes_platform/` fails

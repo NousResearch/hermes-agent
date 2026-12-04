@@ -13,6 +13,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.host_fault_guard import host_warning
+
 logger = logging.getLogger("tools.terminal_tool")
 
 
@@ -273,6 +275,7 @@ def finalize_foreground_result(
     # Optional fields in observable JSON key order; None means "omit". Spill
     # metadata is present only when output overflowed the capture window.
     optional_fields: list[tuple[str, Any]] = [
+        ("host_warning", host_warning(env_type)),  # first: it outranks everything else in the result
         ("cwd", changed_cwd),
         ("environment_recreated", _ENV_RECREATED_NOTE if result.get("environment_recreated") else None),
         ("cwd_fallback", _cwd_fallback_note(result.get("cwd_fallback"))),

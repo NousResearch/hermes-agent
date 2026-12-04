@@ -10,6 +10,8 @@ import logging
 import sys
 from typing import Any, List, Optional
 
+from agent.host_fault_guard import host_warning
+
 logger = logging.getLogger("tools.terminal_tool")
 
 # A silent background process (no notify_on_complete / watch_patterns) is right
@@ -188,6 +190,8 @@ def spawn_background_process(
         )
         result_data = {"output": "Background process started", "session_id": proc_session.id,
                        "pid": proc_session.pid, "exit_code": 0, "error": None}
+        if warning := host_warning(env_type):
+            result_data["host_warning"] = warning
         if persist_on_release:
             result_data["persist_on_release"] = True
         if effective_cwd:

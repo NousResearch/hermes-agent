@@ -373,15 +373,16 @@ def test_the_budget_bounds_every_child_and_the_status_wait(tmp_path, monkeypatch
     starts get no more time than is left."""
     timeouts = []
     assert mig._run_json(tmp_path, ("x",), 0, "the dry run")[1].startswith("the update's time")
+    monkeypatch.setattr(mig, "time", _Clock())  # the budget and the polls on a clock the test drives
+    budget = mig.Budget(10.0)
 
     def run_json(home, args, timeout, what):
-        timeouts.append(timeout)
+        timeouts.append((timeout, budget.left()))
         return {"state": "running"}, ""
     monkeypatch.setattr(mig, "_run_json", run_json)
-    monkeypatch.setattr(mig, "_POLL_SECONDS", 0.01)
-    budget = mig.Budget(0.2)
     assert mig._follow(tmp_path, budget) == {"state": "running"}
-    assert budget.left() <= 0.2 and all(t <= 0.2 for t in timeouts) and len(timeouts) >= 2
+    assert budget.left() <= mig._POLL_SECONDS and len(timeouts) >= 2
+    assert all(t == min(mig._STATUS_TIMEOUT_SECONDS, left) for t, left in timeouts)
 
 
 _REAL_FOLLOW = mig._follow
@@ -427,9 +428,9 @@ def test_an_earlier_attempts_refusal_is_not_this_moves_result(tmp_path, monkeypa
     status = _EngineStatus(tmp_path, stages)
     monkeypatch.setattr(mig, "_follow", _REAL_FOLLOW)
     monkeypatch.setattr(mig, "_run_json", status.run_json)
-    monkeypatch.setattr(mig, "_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(mig, "time", _Clock())  # the polls and the budget on a clock the test drives
     monkeypatch.setattr(mig, "_now", lambda: status.clock)
-    mig.move_one(tmp_path, NOTICE, mig.Budget(0.5))
+    mig.move_one(tmp_path, NOTICE, mig.Budget(mig.BUDGET_SECONDS))
     out = capsys.readouterr().out
     assert says in out and "did not start" not in out and "Not moved" not in out
     assert _record(tmp_path)["outcome"] == outcome
@@ -616,6 +617,8 @@ class _Clock:
 
     def monotonic(self):
         return self.now
+
+    time = monotonic  # write_record's timestamp
 
     def sleep(self, seconds):
         self.now += seconds

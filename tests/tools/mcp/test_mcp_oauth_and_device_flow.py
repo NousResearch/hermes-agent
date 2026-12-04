@@ -110,6 +110,20 @@ def test_oauth_token_storage_roundtrip_corrupt_recovery_issuer_binding_and_fence
     assert asyncio.run(HermesTokenStorage("billing", hermes_home=hermes_home.path).get_tokens()) is None
 
 
+def test_unreadable_oauth_state_raises_instead_of_reading_as_signed_out(hermes_home) -> None:
+    # Reading an existing-but-unreadable file as "absent" made the SDK register a new client over
+    # the stored one and ask for a fresh sign-in although the saved grant was fine.
+    storage = HermesTokenStorage("billing", hermes_home=hermes_home.path)
+    for path, load in ((storage._client_info_path(), storage.get_client_info),
+                       (storage._tokens_path(), storage.get_tokens)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.mkdir()  # exists, but any read fails with an OSError on every OS
+        with pytest.raises(OSError):
+            asyncio.run(load())
+        path.rmdir()
+        assert asyncio.run(load()) is None  # a genuinely absent file still reads as absent
+
+
 def test_oauth_callback_server_and_query_parsing() -> None:
     parsed = _parse_redirect_query("code=c1&state=s1&iss=https%3A%2F%2Fas.example")
     assert parsed["code"] == "c1"

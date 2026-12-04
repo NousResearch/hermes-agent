@@ -91,6 +91,29 @@ function captureActiveEditorSelection(): (() => void) | null {
   }
 }
 
+/** What closing the sheet hands focus back to: the editor and its caret when the sheet opened
+ *  mid-typing, otherwise the control that opened it. The triggers are not Radix SheetTriggers, so
+ *  Radix has no trigger of its own to return focus to and would leave it on the document. */
+function captureFocusRestore(): (() => void) | null {
+  const restoreEditor = captureActiveEditorSelection()
+
+  if (restoreEditor) {
+    return restoreEditor
+  }
+
+  const opener = document.activeElement
+
+  if (!(opener instanceof HTMLElement) || opener === document.body) {
+    return null
+  }
+
+  return () => {
+    if (opener.isConnected && !isElementInHiddenPane(opener)) {
+      opener.focus({ preventScroll: true })
+    }
+  }
+}
+
 export interface CompactControlsSheetState {
   enabled: boolean
   handleCloseAutoFocus: (event: Event) => void
@@ -99,8 +122,8 @@ export interface CompactControlsSheetState {
   setOpen: (open: boolean) => void
 }
 
-/** Coordinates the compact controls bottom sheet's open state, responsive gate,
- *  and composer editor focus + caret preservation when opened mid-typing. */
+/** Coordinates the compact controls bottom sheet's open state, responsive gate, and where focus
+ *  goes on close (the editor's caret when opened mid-typing, else the opener). */
 export function useCompactControlsSheet(redesigned = true, hudMode = false): CompactControlsSheetState {
   const compactWidth = useStore($widthClass) === 'compact'
   const signUpRequired = useStore($signUpRequired)
@@ -109,7 +132,7 @@ export function useCompactControlsSheet(redesigned = true, hudMode = false): Com
   const enabled = redesigned && !hudMode && compactWidth && !signUpRequired
 
   const openSheet = useCallback(() => {
-    restoreFocusRef.current = captureActiveEditorSelection()
+    restoreFocusRef.current = captureFocusRestore()
     setOpen(true)
   }, [])
 

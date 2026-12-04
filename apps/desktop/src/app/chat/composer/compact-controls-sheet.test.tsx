@@ -234,6 +234,19 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     expect(window.document.activeElement).not.toBe(editor)
   })
 
+  it('returns focus to the control that opened the sheet when it was not opened mid-typing', async () => {
+    render(<Harness compactControls />)
+
+    const trigger = screen.getByTestId('composer-compact-controls-trigger')
+    trigger.focus()
+    fireEvent.click(trigger)
+    await screen.findByRole('dialog', { name: 'Session controls' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
+    expect(window.document.activeElement).toBe(trigger)
+  })
+
   it('answers the model-menu request (hotkey, Switch provider) by opening the closed sheet, then hands it to the pill', async () => {
     render(<Harness compactControls />)
 

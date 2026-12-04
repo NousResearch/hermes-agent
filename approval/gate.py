@@ -1038,7 +1038,7 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
         if logger.isEnabledFor(logging.DEBUG):
             try:
                 preview = redact_approval_display(command[:60])
-            except Exception:
+            except Exception:  # health: allow BLE001 -- skip the preview, never log the text redaction failed on
                 preview = "<unavailable>"
             logger.debug(spec.smart_log.format(command=preview, description=description, session_key=session_key))
         return {"approved": True, "message": None, "smart_approved": True, "description": description}, False

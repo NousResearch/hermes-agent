@@ -422,6 +422,7 @@ def _build_gateway_cmd_script(python_path: str, working_dir: str, hermes_home: s
         # VIRTUAL_ENV lets the gateway's own python detection find the venv.
         f'set "VIRTUAL_ENV={_preserve_hermes_home_path(venv_dir)}"',
         f'set "PYTHONPATH={pythonpath}"',
+        *program.cmd_guard(),
         " ".join(_quote_cmd_script_arg(a) for a in _gateway_run_argv(python_exe_path, profile_arg, program.argv)),
         "exit /b 0",
     ]
@@ -468,6 +469,7 @@ def _build_gateway_vbs_script(python_path: str, working_dir: str, hermes_home: s
         f"  env.Item({q('PYTHONPATH')}) = {q(static_pythonpath)}",
         "End If",
         f"sh.CurrentDirectory = {q(working_dir)}",
+        *program.vbs_guard(),
         # Window style 0 = hidden; bWaitOnReturn True: wscript lives as long as the gateway and exits
         # with its code, so the task's RestartOnFailure sees a gateway that died (#146976). A launcher
         # that returned at once ended the task "successfully" before the gateway could ever fail.

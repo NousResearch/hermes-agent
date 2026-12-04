@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli import gateway_windows, gateway_windows_store
+from hermes_cli import gateway, gateway_windows, gateway_windows_store
 from hermes_cli.gateway_runtime_service_identity import _vbs_identity
 
 pytestmark = pytest.mark.platforms("any")
@@ -24,6 +24,7 @@ def _package_task(monkeypatch, alias_is_file):
         gateway_windows, "_resolve_detached_python",
         lambda executable: (_PACKAGE_PYTHON, Path(r"C:\Program Files\WindowsApps\bundle"), []),
     )
+    monkeypatch.setattr(gateway, "get_python_path", lambda: _PACKAGE_PYTHON)
     monkeypatch.setattr(gateway_windows_store, "_alias_name", lambda: "hermes")
     monkeypatch.setattr(gateway_windows_store, "alias_present", lambda path: alias_is_file and path == _ALIAS)
     monkeypatch.setattr(gateway_windows_store, "alias_starts_package", lambda path, family: True)

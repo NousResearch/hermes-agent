@@ -376,6 +376,17 @@ def launcher_pid_file(hermes_home: str) -> str:
     return hermes_home.rstrip("\\/") + "\\gateway.pid"
 
 
+def launcher_alias_guard(program: str) -> str:
+    """The line a Microsoft Store install's launcher runs just before its Run line (#154335).
+
+    Nothing removes the task or the Startup entry when the package is uninstalled, and its alias goes
+    with it: the launcher then ends quietly with 0 instead of a script error and a task restart every
+    minute. ``_vbs_identity`` accepts this one line beyond the template, naming the program it runs.
+    """
+    quoted = program.replace('"', '""')
+    return f'If Not CreateObject("Scripting.FileSystemObject").FileExists("{quoted}") Then WScript.Quit 0'
+
+
 def _tail_mismatch(tail: list[str], waits: bool = False) -> int | None:
     """Offset of the first tail line that breaks the template's shape, or None when it holds."""
     shape = _WAITING_LAUNCHER_TAIL if waits else _LAUNCHER_TAIL
@@ -410,9 +421,14 @@ def _vbs_identity(script: str) -> tuple[str, list[str]]:
         env[match[1]] = match[2][1:-1].replace('""', '"')
         index += 1
     tail = lines[index:]
+    # A Store install's launcher checks for its alias right before the Run line (launcher_alias_guard).
+    guard = re.fullmatch(r'If Not CreateObject\("Scripting\.FileSystemObject"\)\.FileExists\((' + literal
+                         + r')\) Then WScript\.Quit 0', tail[7]) if waits and len(tail) > 7 else None
+    if guard:
+        tail = tail[:7] + tail[8:]
     mismatch = _tail_mismatch(tail, waits)
     if mismatch is not None:
-        index += mismatch
+        index += mismatch + (1 if guard and mismatch >= 7 else 0)
         line = _masked_literals(lines[index]) if index < len(lines) else "<end of file>"
         _unverified(f"launcher line {index + 1} is not the installer's: {line[:120]!r}")
     if not re.fullmatch(r'  env.Item\("PYTHONPATH"\) = ' + literal + r' & existing_pp', tail[2]) or not re.fullmatch(r'  env.Item\("PYTHONPATH"\) = ' + literal, tail[4]):
@@ -434,6 +450,13 @@ def _vbs_identity(script: str) -> tuple[str, list[str]]:
         _unverified("the launcher command or HERMES_HOME contains %")
     # The template uses list2cmdline, with no embedded executable quote escapes.
     argv = [part.strip('"') for part in shlex.split(command, posix=False)]
+    if guard and guard[1][1:-1].replace('""', '"') != argv[0]:
+        _unverified("the launcher checks for another program than the one it runs")
+    if guard:
+        from hermes_cli.gateway_windows_store import is_own_alias
+
+        if not is_own_alias(argv[0]):  # only a Store install's launcher carries the line, naming its alias
+            _unverified("the launcher checks for a program that is not this install's app execution alias")
     return env.get("HERMES_HOME", ""), argv
 
 

@@ -666,10 +666,12 @@ For `format: json` / `srt` / `vtt`, Hermes returns the raw file content as the `
 | `language`      | `en`    | Forwarded to `{language}`; follows [STT language resolution](../configuration.md#speech-to-text-stt), with a final `en` fallback. |
 | `model`         | empty   | Forwarded to `{model}`. The `model=` argument to `transcribe_audio()` overrides this.                |
 | `normalize`     | `false` | Transcode the input to 16 kHz mono m4a (ffmpeg) before the command runs; `{input_path}` then points at the normalized file. |
+| `fallback_provider` / `fallback` | empty | Set to `local` or `faster-whisper` to retry a failed command transcription with faster-whisper. |
 
 #### STT command-provider behavior notes
 
 - **Built-ins always win.** Declaring `stt.providers.openai: type: command` does NOT override the real OpenAI Whisper handler. The built-in name is short-circuited before the command-provider resolver runs.
+- **Command-provider fallback.** Set `fallback_provider: local` (or `fallback: local`) under `stt.providers.<name>`. If the command transcription fails, Hermes tries faster-whisper once for the whole recording using `stt.local.model` (or the local default), not the command's model override. When gateway transcript echoes are enabled, the echo identifies the fallback. The model and conversation history get the transcript without fallback details or command diagnostics.
 - **Process-tree cleanup.** A command running over `timeout` has its entire process tree killed, not just the shell wrapper. Long-running ASR pipelines that fork model-loading subprocesses are reaped reliably.
 - **Shell-quoting is automatic.** Placeholders inside `'…'` get single-quote-safe escaping; inside `"…"` get `$`/`` ` ``/`"` escaping; outside quotes get `shlex.quote`. Don't pre-quote placeholder values.
 

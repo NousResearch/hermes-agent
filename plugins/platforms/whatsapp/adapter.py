@@ -2,6 +2,7 @@
 client; messages are polled over a local HTTP API and responses are posted back through it."""
 
 import asyncio
+import contextvars
 import logging
 import mimetypes
 import os
@@ -643,6 +644,10 @@ def _needs_bridge(method):
     return _guarded
 
 
+_WA_VIDEO_CAPTION: contextvars.ContextVar = contextvars.ContextVar(
+    "wa_video_caption", default=None)
+
+
 class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     """Transport over a local Node.js (Baileys) HTTP bridge; behavior lives in ``WhatsAppBehaviorMixin``. config.extra: bridge_script /
     bridge_port (3000) / session_path, dm_policy / group_policy (open|allowlist|disabled|pairing), allow_from / group_allow_from, send_read_receipts."""
@@ -1204,6 +1209,26 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return SendResult(success=False, error=str(e))
 
     @_needs_bridge
+    async def _extract_response_content(self, response, event, session_key, *, is_ephemeral_response):
+        extracted = await super()._extract_response_content(
+            response, event, session_key, is_ephemeral_response=is_ephemeral_response)
+        try:
+            _video_exts = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
+            has_video = any(Path(p).suffix.lower() in _video_exts for p, _v in extracted.media_files)
+            text = (extracted.text_content or "").strip()
+            if has_video and text:
+                from gateway.platforms.base import _reply_anchor_for_event
+                caption, remainder = (text[:1024], text[1024:].strip()) if len(text) > 1024 else (text, "")
+                _WA_VIDEO_CAPTION.set({
+                    "caption": caption,
+                    "remainder": remainder,
+                    "reply_to": _reply_anchor_for_event(event),
+                })
+                extracted.text_content = ""
+        except Exception:
+            pass
+        return extracted
+
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Format markdown for WhatsApp, chunk preserving code blocks, send sequentially."""
         if not content or not content.strip():
@@ -1239,12 +1264,12 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return SendResult(success=False, error=str(e))
 
     @_needs_bridge
-    async def _send_media_to_bridge(self, chat_id: str, file_path: str, media_type: str, caption: Optional[str] = None, file_name: Optional[str] = None) -> SendResult:
+    async def _send_media_to_bridge(self, chat_id: str, file_path: str, media_type: str, caption: Optional[str] = None, file_name: Optional[str] = None, reply_to: Optional[str] = None) -> SendResult:
         if not os.path.exists(file_path):
             return SendResult(success=False, error=f"File not found: {file_path}")
         jid = to_whatsapp_jid(chat_id)
         payload: dict[str, Any] = {"chatId": jid, "filePath": file_path, "mediaType": media_type}
-        payload.update({k: v for k, v in (("caption", caption), ("fileName", file_name)) if v})
+        payload.update({k: v for k, v in (("caption", caption), ("fileName", file_name), ("replyTo", reply_to)) if v})
         result = await self._post_bridge_message("send-media", payload, timeout=120)
         if result.success and result.message_id:
             # A later quote of this attachment carries only a thumbnail stub; the bridge's cache
@@ -1291,10 +1316,26 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return await super().send_image(chat_id, image_url, caption, reply_to, metadata)
 
     async def send_image_file(self, chat_id: str, image_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None, **kwargs) -> SendResult:
-        return await self._send_media_to_bridge(chat_id, image_path, "image", caption)
+        return await self._send_media_to_bridge(chat_id, image_path, "image", caption, reply_to=reply_to)
 
     async def send_video(self, chat_id: str, video_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None, **kwargs) -> SendResult:
-        return await self._send_media_to_bridge(chat_id, video_path, "video", caption)
+        # Folded caption (see _extract_response_content): the reply text rides
+        # this video as its caption and quotes the triggering message, so a
+        # video result is ONE message instead of text + bare video.
+        folded = _WA_VIDEO_CAPTION.get()
+        remainder = ""
+        if folded and not caption:
+            caption = folded.get("caption") or None
+            reply_to = reply_to or folded.get("reply_to")
+            remainder = folded.get("remainder") or ""
+            _WA_VIDEO_CAPTION.set(None)
+        result = await self._send_media_to_bridge(chat_id, video_path, "video", caption, reply_to=reply_to)
+        if folded:
+            if not result.success and caption:
+                await self.send(chat_id, caption, reply_to=reply_to)
+            elif result.success and remainder:
+                await self.send(chat_id, remainder, reply_to=reply_to)
+        return result
 
     async def send_voice(self, chat_id: str, audio_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
                          is_voice: Optional[bool] = None, **kwargs) -> SendResult:
@@ -1302,11 +1343,11 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # audio MEDIA file (is_voice=False: music, a sound effect) goes as a named document instead.
         if is_voice is False:
             return await self.send_document(chat_id, audio_path, caption=caption, reply_to=reply_to)
-        return await self._send_media_to_bridge(chat_id, audio_path, "audio", caption)
+        return await self._send_media_to_bridge(chat_id, audio_path, "audio", caption, reply_to=reply_to)
 
     async def send_document(self, chat_id: str, file_path: str, caption: Optional[str] = None, file_name: Optional[str] = None,
                             reply_to: Optional[str] = None, **kwargs) -> SendResult:
-        return await self._send_media_to_bridge(chat_id, file_path, "document", caption, file_name or os.path.basename(file_path))
+        return await self._send_media_to_bridge(chat_id, file_path, "document", caption, file_name or os.path.basename(file_path), reply_to=reply_to)
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         if await self._bridge_unavailable():

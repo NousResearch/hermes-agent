@@ -17,7 +17,7 @@ from tools.mcp.errors import _MCP_HTTP_MAX_BODY_BYTES, NonMcpEndpointError, McpC
 from tools.mcp.runtime import _filter_mcp_children, _leader_start_time, _orphan_stdio_pid_servers, _orphan_stdio_pids, _stdio_pgids, _stdio_pids, _stdio_starttimes
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
 from tools.mcp.state import _core, _resolve_tool_timeout
-from tools.mcp.node_abi import node_abi_error
+from tools.mcp.errors import node_abi_error
 from tools.mcp import config as _config
 from tools.mcp import events as _events
 from tools.mcp import runtime as _lifecycle

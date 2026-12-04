@@ -3,12 +3,12 @@
 Lazy PEP 562 facade: importing ``tools.mcp`` loads nothing eagerly so the ``mcp`` SDK stays off CLI startup.
 
 Modules:
-- ``state``: shared pure helpers, profile-scope keys, admission guards.
-- ``runtime``: background event loop, process-tree orphan reaping, shutdown, and differential reconciliation.
+- ``models``: frozen domain specs (ServerSpec, TransportIdentity, ViewPolicy, TimeoutPolicy, CallOutcome).
+- ``manager``: per-profile ``MCPManager`` keyed by canonical ``HERMES_HOME``.
+- ``state`` / ``runtime`` / ``policy``: scope keys, background loop, process-tree reaping, reconcile, trust & retry safety.
 - ``auth/``: OAuth 2.1 token storage, callback server, provider customizations, coordinator, device flow, and dashboard flow.
-- ``client`` / ``connection`` / ``transport``: server task lifecycle, SDK loading, stdio/HTTP transports.
-- ``config`` / ``discovery`` / ``registration`` / ``handlers``: config loading, discovery, tool registration, call execution.
-- ``schema`` / ``content`` / ``errors`` / ``costs`` / ``liveness`` / ``events`` / ``sampling`` / ``elicitation_form`` / ``node_abi`` / ``osv_check``.
+- ``client`` / ``connection`` / ``transport`` / ``config`` / ``discovery`` / ``registration`` / ``handlers``.
+- ``schema`` / ``content`` / ``errors`` / ``costs`` / ``liveness`` / ``events`` / ``sampling`` / ``elicitation_form`` / ``osv_check``.
 """
 
 from __future__ import annotations
@@ -16,6 +16,18 @@ from __future__ import annotations
 import importlib
 
 _EXPORTS: dict[str, str] = {
+    "CallOutcome": "tools.mcp.models",
+    "CallOutcomeKind": "tools.mcp.models",
+    "ServerLifecyclePhase": "tools.mcp.models",
+    "ServerSpec": "tools.mcp.models",
+    "TimeoutPolicy": "tools.mcp.models",
+    "ToolFilterMode": "tools.mcp.models",
+    "ToolFilterPolicy": "tools.mcp.models",
+    "TransportIdentity": "tools.mcp.models",
+    "ViewPolicy": "tools.mcp.models",
+    "MCPManager": "tools.mcp.manager",
+    "get_mcp_manager": "tools.mcp.manager",
+    "shutdown_all_managers": "tools.mcp.manager",
     "current_registry_scope": "tools.mcp.state",
     "drop_legacy_disabled_for_key": "tools.mcp.state",
     "exact_mcp_identifier": "tools.mcp.state",

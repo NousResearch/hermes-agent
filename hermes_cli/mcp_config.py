@@ -1175,7 +1175,7 @@ def probe_failure_class(exc: BaseException) -> str:
     if tagged := tagged_failure_class(exc):
         return tagged
     from tools.mcp.errors import InvalidMcpUrlError, _is_auth_error, _iter_exception_nodes, _unwrap_exception_group
-    from tools.mcp.node_abi import NodeAbiMismatchError
+    from tools.mcp.errors import NodeAbiMismatchError
     try:
         root = _unwrap_exception_group(exc)
         if isinstance(root, InvalidMcpUrlError):  # the configured URL is not http(s)://host
@@ -1193,7 +1193,7 @@ def probe_failure_class(exc: BaseException) -> str:
 def _probe_failure_next_step(name: str, exc: BaseException) -> str:
     """The one command that fixes the common probe failures (sign-in, missing command, everything else)."""
     from tools.mcp.errors import _format_connect_error, _is_auth_error, _unwrap_exception_group
-    from tools.mcp.node_abi import NodeAbiMismatchError
+    from tools.mcp.errors import NodeAbiMismatchError
     root = _unwrap_exception_group(exc)
     if _is_auth_error(root) or getattr(getattr(root, "response", None), "status_code", None) in (401, 403):
         return f"The server rejected the sign-in. Run: hermes mcp login {name}"

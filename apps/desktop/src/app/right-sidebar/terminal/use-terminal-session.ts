@@ -80,6 +80,12 @@ export function useTerminalSession({
   reviveBuffer,
   onShell
 }: UseTerminalSessionOptions) {
+  const bootMark = (window as Window & { __TERMINAL_BOOT__?: Record<string, number> }).__TERMINAL_BOOT__
+
+  if (bootMark && bootMark.hook === undefined) {
+    bootMark.hook = performance.now()
+  }
+
   // Key off renderedMode (the painted surface type), not resolvedMode (the
   // clicked switch) — a skin can keep a light surface in "dark" mode, and we
   // must match the surface or the ANSI palette inverts against it. themeName
@@ -116,6 +122,10 @@ export function useTerminalSession({
   // Re-fit on activation: a tab hidden via display:none has a 0×0 host, so its
   // last fit is stale by the time it's shown again.
   const fitRef = useRef<(() => void) | null>(null)
+  // The deferred WebGL attach lives inside the mount effect. A reveal that
+  // hides the pane before that frame runs has to resume it from here.
+  const scheduleWebglRef = useRef<(() => void) | null>(null)
+  const webglPendingRef = useRef(false)
   const { latestFontFamilyRef, mountedRef } = useTerminalFontController({ fitRef, termRef, webglRef })
   const [status, setStatus] = useState<TerminalStatus>('starting')
   const [selection, setSelection] = useState('')
@@ -203,6 +213,12 @@ export function useTerminalSession({
       setStatus('closed')
 
       return
+    }
+
+    const boot = ((window as Window & { __TERMINAL_BOOT__?: Record<string, number> }).__TERMINAL_BOOT__ ??= {})
+
+    if (boot.session === undefined) {
+      boot.session = performance.now()
     }
 
     let disposed = false
@@ -353,6 +369,133 @@ export function useTerminalSession({
 
     fitRef.current = fitAndResize
 
+    // One live id: the outer callback replaces it with the attach id, and
+    // dispose cancels whichever is still pending.
+    let webglFrame: number | null = null
+
+    const cancelWebglFrame = () => {
+      if (webglFrame !== null) {
+        window.cancelAnimationFrame(webglFrame)
+        webglFrame = null
+      }
+    }
+
+    let webglPending = false
+
+    const attachWebgl = () => {
+      webglFrame = null
+
+      if (disposed || !host.isConnected || webglRef.current) {
+        return
+      }
+
+      // A hidden pane is display:none, so this frame would compile shaders
+      // into a host the user has already left. That compile was landing on
+      // the chat-return frame. Resume when the pane has a box again.
+      if (host.clientWidth <= 0 || host.clientHeight <= 0) {
+        webglPending = true
+        webglPendingRef.current = true
+
+        return
+      }
+
+      webglPending = false
+      webglPendingRef.current = false
+
+      // WebGL matches the dashboard terminal. The DOM renderer paints SGR with
+      // CSS classes that mute against our skins, so it is only the first frame.
+      // Context creation and shader compile are the long task on first reveal;
+      // they run here, after that frame has painted. The canvas is transparent
+      // until xterm draws, so the DOM rows stay visible underneath — then a
+      // full refresh queues that draw and the viewport is not left black.
+      try {
+        const webgl = new WebglAddon()
+        webgl.onContextLoss(() => {
+          webgl.dispose()
+          webglRef.current = null
+
+          // The DOM renderer takes over, but the lost WebGL frame can leave
+          // the viewport black while the buffer stays intact: force a fit +
+          // full-row repaint so the buffered output shows again (#98273).
+          try {
+            fitAndResize()
+            term.refresh(0, term.rows - 1)
+          } catch {
+            // Best-effort repaint; the next resize repaints anyway.
+          }
+        })
+        term.loadAddon(webgl)
+        webglRef.current = webgl
+      } catch (err) {
+        console.warn('[hermes-terminal] WebGL unavailable; falling back to DOM', err)
+
+        return
+      }
+
+      // The grid was fitted on the DOM renderer before the PTY started. Fit
+      // again now that the canvas is in the host, and queue the buffer onto it.
+      fitAndResize()
+
+      try {
+        term.refresh(0, term.rows - 1)
+      } catch {
+        // Best-effort; the next resize repaints anyway.
+      }
+    }
+
+    // A single rAF still runs before the paint of the task that opened the
+    // terminal, so the compile would land in the same reveal frame as open.
+    // The outer frame only schedules; the inner one is the next paint.
+    const scheduleWebgl = () => {
+      cancelWebglFrame()
+      webglFrame = window.requestAnimationFrame(() => {
+        webglFrame = null
+
+        if (disposed || !host.isConnected) {
+          return
+        }
+
+        webglFrame = window.requestAnimationFrame(attachWebgl)
+      })
+    }
+
+    scheduleWebglRef.current = scheduleWebgl
+
+    // The PTY starts only after the host has a real box. A 0×0 spawn comes up
+    // at 80×24 and opens a visible conhost window on Windows.
+    let shellStarted = false
+    let shellWait = 0
+    let shellFrame = 0
+
+    const startShell = () => {
+      shellFrame = 0
+
+      if (shellStarted || disposed || !host.isConnected) {
+        return
+      }
+
+      if (host.clientWidth <= 0 || host.clientHeight <= 0) {
+        if (shellWait++ < 30) {
+          shellFrame = window.requestAnimationFrame(startShell)
+        }
+
+        return
+      }
+
+      shellStarted = true
+      fitAndResize()
+      void (terminalApi.detach ? Promise.resolve() : history.ready).then(() => {
+        if (disposed || !host.isConnected || host.clientWidth <= 0 || host.clientHeight <= 0) {
+          shellStarted = false
+
+          return
+        }
+
+        session.start()
+      })
+      scheduleWebgl()
+    }
+
     // Coalesce ResizeObserver bursts through rAF — running fit.fit()
     // synchronously while sibling panes are mid-transition (e.g. file browser
     // collapsing to 0px) crashes the WebGL renderer mid texture-atlas rebuild.
@@ -366,8 +509,18 @@ export function useTerminalSession({
       pendingFrame = window.requestAnimationFrame(() => {
         pendingFrame = 0
 
-        if (!disposed) {
+        if (disposed) {
+          return
+        }
+
+        if (!shellStarted) {
+          startShell()
+        } else {
           fitAndResize()
+        }
+
+        if (webglPending && webglFrame === null && host.clientWidth > 0 && host.clientHeight > 0) {
+          scheduleWebgl()
         }
       })
     }
@@ -424,52 +577,42 @@ export function useTerminalSession({
       }
 
       term.options.fontSize = scaledTerminalFontSize()
+
+      if (boot.open === undefined) {
+        boot.open = performance.now()
+      }
+
       term.open(host)
+
+      if (boot.opened === undefined) {
+        boot.opened = performance.now()
+      }
+
       mountedRef.current = true
       mounted = true
       term.focus()
 
-      // WebGL renderer matches the dashboard ChatPage path; xterm's default DOM
-      // renderer paints SGR via CSS classes that visibly mute against our skins.
-      try {
-        const webgl = new WebglAddon()
-        webgl.onContextLoss(() => {
-          webgl.dispose()
-          webglRef.current = null
-
-          // The DOM renderer takes over, but the lost WebGL frame can leave
-          // the viewport black while the buffer stays intact: force a fit +
-          // full-row repaint so the buffered output shows again (#98273).
-          try {
-            fitAndResize()
-            term.refresh(0, term.rows - 1)
-          } catch {
-            // Best-effort repaint; the next resize repaints anyway.
-          }
-        })
-        term.loadAddon(webgl)
-        webglRef.current = webgl
-      } catch (err) {
-        console.warn('[hermes-terminal] WebGL unavailable; falling back to DOM', err)
-      }
-
-      // Join the shared-atlas refresh fan-out: this terminal's atlas-clear
-      // callers mutate a texture the siblings draw from, so they must rebuild
-      // their models too (see redrawAllTerminals in terminals.ts).
+      // Join the shared-atlas refresh fan-out before WebGL exists. The getter
+      // reads webglRef, so a sibling clear in the gap is a no-op and the DOM
+      // rows still refresh (see redrawAllTerminals in terminals.ts).
       cleanup.push(registerWebglRefresh(term, () => webglRef.current))
 
-      fitAndResize()
-      void (terminalApi.detach ? Promise.resolve() : history.ready).then(() => {
-        if (!disposed && host.isConnected) {
-          session.start()
-        }
-      })
+      shellFrame = window.requestAnimationFrame(startShell)
+      cleanup.push(() => window.cancelAnimationFrame(shellFrame))
+    }
+
+    if (boot.font === undefined) {
+      boot.font = performance.now()
     }
 
     void prepareTerminalFontFamily(
       () => latestFontFamilyRef.current,
       () => !disposed && host.isConnected
     ).then(fontFamily => {
+      if (boot.fontDone === undefined) {
+        boot.fontDone = performance.now()
+      }
+
       if (!fontFamily) {
         // The pane shell can render this host before it's connected to the
         // document (inactive keep-alive tab, a remount race, a reload
@@ -512,7 +655,10 @@ export function useTerminalSession({
     return () => {
       disposed = true
       mountedRef.current = false
+      scheduleWebglRef.current = null
+      webglPendingRef.current = false
       cancelMountWatch()
+      cancelWebglFrame()
       session.release()
       cleanup.forEach(run => run())
       fitRef.current = null
@@ -581,6 +727,11 @@ export function useTerminalSession({
       const term = termRef.current
 
       fitRef.current?.()
+
+      if (webglPendingRef.current) {
+        scheduleWebglRef.current?.()
+      }
+
       redrawAllTerminals()
       term?.focus()
     })

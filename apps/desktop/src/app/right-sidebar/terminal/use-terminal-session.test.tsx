@@ -16,7 +16,13 @@ const emulator = vi.hoisted(() => ({
   input: (_data: string) => {},
   output: '',
   latestFontFamilyRef: { current: 'monospace' },
-  mountedRef: { current: false }
+  mountedRef: { current: false },
+  opens: 0,
+  fits: 0,
+  webgl: 0,
+  webglLoaded: 0,
+  fitsAtWebgl: 0,
+  refreshedWithWebgl: 0
 }))
 
 vi.mock('@xterm/xterm', () => ({
@@ -31,11 +37,21 @@ vi.mock('@xterm/xterm', () => ({
     constructor(options: Record<string, unknown>) {
       this.options = options
     }
-    loadAddon() {}
-    open() {}
+    loadAddon(addon?: { onContextLoss?: () => void }) {
+      if (typeof addon?.onContextLoss === 'function') {
+        emulator.webglLoaded += 1
+      }
+    }
+    open() {
+      emulator.opens += 1
+    }
     focus() {}
     dispose() {}
-    refresh() {}
+    refresh() {
+      if (emulator.webgl > 0) {
+        emulator.refreshedWithWebgl += 1
+      }
+    }
     clearSelection() {}
     getSelection() {
       return ''
@@ -69,7 +85,9 @@ vi.mock('@xterm/xterm', () => ({
 }))
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: class {
-    fit() {}
+    fit() {
+      emulator.fits += 1
+    }
   }
 }))
 vi.mock('@xterm/addon-serialize', () => ({
@@ -82,8 +100,13 @@ vi.mock('@xterm/addon-serialize', () => ({
 vi.mock('@xterm/addon-unicode11', () => ({ Unicode11Addon: class {} }))
 vi.mock('@xterm/addon-webgl', () => ({
   WebglAddon: class {
+    constructor() {
+      emulator.webgl += 1
+      emulator.fitsAtWebgl = emulator.fits
+    }
     onContextLoss() {}
     clearTextureAtlas() {}
+    dispose() {}
   }
 }))
 vi.mock('./links', () => ({ terminalLinkHandler: {}, terminalWebLinksAddon: () => ({}) }))
@@ -139,11 +162,11 @@ class Socket {
 // Real scrollback (a command and its output): main's idle-prompt heuristic would clear a lone line.
 const SAVED_HISTORY = '$ echo saved history\r\nsaved history'
 
-function Harness({ id }: { id: string }) {
+function Harness({ active = false, id }: { active?: boolean; id: string }) {
   const { hostRef, status } = useTerminalSession({
     id,
     cwd: '/work',
-    active: false,
+    active,
     reviveBuffer: SAVED_HISTORY,
     onAddSelectionToChat: () => {}
   })
@@ -159,6 +182,8 @@ function Harness({ id }: { id: string }) {
 beforeEach(() => {
   window.dispatchEvent(new PageTransitionEvent('pageshow'))
   localStorage.clear()
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
   // A Webapp tab dials each host terminal with a one-use ticket from the ticket route.
   const realFetch = globalThis.fetch
   let minted = 0
@@ -185,6 +210,12 @@ afterEach(() => {
   Socket.persistent = false
   Socket.refusal = null
   emulator.output = ''
+  emulator.opens = 0
+  emulator.fits = 0
+  emulator.webgl = 0
+  emulator.webglLoaded = 0
+  emulator.fitsAtWebgl = 0
+  emulator.refreshedWithWebgl = 0
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -576,4 +607,155 @@ it('native Desktop: a removed gateway shows the exited state and never attaches'
   expect(screen.getByText('closed')).toBeTruthy()
   expect(attach).not.toHaveBeenCalled()
   expect($terminals.get().some(tab => tab.id === id)).toBe(true)
+})
+
+// Hold animation frames so the test can see the gap between the DOM mount and WebGL.
+function installManualFrames(): () => void {
+  let nextId = 1
+  const pending = new Map<number, FrameRequestCallback>()
+
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    const id = nextId
+    nextId += 1
+    pending.set(id, callback)
+
+    return id
+  })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+    pending.delete(id)
+  })
+
+  return () => {
+    for (const id of [...pending.keys()]) {
+      const callback = pending.get(id)
+
+      if (!callback) {
+        continue
+      }
+
+      pending.delete(id)
+      callback(0)
+    }
+  }
+}
+
+// First reveal used to compile WebGL in the same turn as open+fit (p100 892–1133ms).
+// The PTY has to be fitted and accepting input before that compile runs.
+it('fits and accepts input before WebGL attaches on a later frame', async () => {
+  const flush = installManualFrames()
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
+
+  const write = vi.fn(async () => true)
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+
+  delete window.document.documentElement.dataset.hermesDesktopHost
+  ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+    terminal: {
+      attach: vi.fn(async () => true),
+      cwd: vi.fn(async () => null),
+      dispose: vi.fn(async () => true),
+      onData: vi.fn(() => () => {}),
+      onExit: vi.fn(() => () => {}),
+      resize: vi.fn(async () => true),
+      start,
+      write
+    }
+  }
+
+  const id = createTerminal('/work')
+  render(<Harness id={id} />)
+
+  await waitFor(() => {
+    act(() => {
+      flush()
+    })
+    expect(screen.getByText('open')).toBeTruthy()
+  })
+  expect(emulator.opens).toBe(1)
+  expect(emulator.fits).toBeGreaterThan(0)
+  expect(emulator.webgl).toBe(0)
+  expect(emulator.webglLoaded).toBe(0)
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ cols: 80, rows: 24 }))
+
+  act(() => emulator.input('ls\r'))
+  expect(write).toHaveBeenCalledWith('pty-1', 'ls\r')
+  expect(emulator.webgl).toBe(0)
+
+  act(() => {
+    for (let frame = 0; frame < 6 && emulator.webgl === 0; frame += 1) {
+      flush()
+    }
+  })
+
+  expect(emulator.webgl).toBe(1)
+  expect(emulator.webglLoaded).toBe(1)
+  expect(emulator.fits).toBeGreaterThan(emulator.fitsAtWebgl)
+  expect(emulator.refreshedWithWebgl).toBeGreaterThan(0)
+})
+
+it('does not attach WebGL when the terminal closes before the next frame', async () => {
+  const flush = installManualFrames()
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  const view = render(<Harness id={id} />)
+
+  await waitFor(() => expect(emulator.opens).toBe(1))
+  expect(emulator.webgl).toBe(0)
+  view.unmount()
+
+  act(() => {
+    for (let frame = 0; frame < 6; frame += 1) {
+      flush()
+    }
+  })
+
+  expect(emulator.webgl).toBe(0)
+  expect(emulator.webglLoaded).toBe(0)
+})
+
+it('does not compile WebGL while the host has no box, then attaches once it is shown', async () => {
+  const flush = installManualFrames()
+  const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(0)
+  const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(0)
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  const view = render(<Harness id={id} />)
+
+  try {
+    await waitFor(() => {
+      act(() => {
+        flush()
+      })
+      expect(emulator.opens).toBe(1)
+    })
+
+    act(() => {
+      for (let frame = 0; frame < 6; frame += 1) {
+        flush()
+      }
+    })
+
+    expect(emulator.webgl).toBe(0)
+    expect(emulator.webglLoaded).toBe(0)
+    expect(start).not.toHaveBeenCalled()
+
+    width.mockReturnValue(640)
+    height.mockReturnValue(480)
+    view.rerender(<Harness active id={id} />)
+
+    act(() => {
+      for (let frame = 0; frame < 8; frame += 1) {
+        flush()
+      }
+    })
+
+    expect(emulator.webgl).toBe(1)
+    expect(emulator.webglLoaded).toBe(1)
+  } finally {
+    width.mockRestore()
+    height.mockRestore()
+  }
 })

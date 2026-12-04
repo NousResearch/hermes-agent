@@ -64,13 +64,54 @@ export function setTerminalFontFamilyFromConfig(value: unknown): void {
   $terminalFontFamily.set(normalizeTerminalFontFamily(value))
 }
 
-type FontFaceLoader = Pick<FontFaceSet, 'load'>
+let terminalFontPrewarmStarted = false
+
+/** Start warming the configured terminal face as soon as the shell is up.
+ *
+ *  The open path awaits the same faces, so a face that is not ready yet cannot
+ *  mount on fallback metrics. The load is only the first family and the bundled
+ *  face, not the system fallbacks in the stack. */
+export function startTerminalFontPrewarm(): void {
+  if (terminalFontPrewarmStarted) {
+    return
+  }
+
+  terminalFontPrewarmStarted = true
+
+  const warmCurrent = () => {
+    void warmTerminalFontFamily(resolveTerminalFontFamily($terminalFontFamily.get()))
+  }
+
+  warmCurrent()
+  $terminalFontFamily.subscribe(warmCurrent)
+}
+
+type FontFaceLoader = Pick<FontFaceSet, 'load'> & { check?: FontFaceSet['check'] }
 
 function browserFontSet(): FontFaceLoader | undefined {
   return typeof document === 'undefined' ? undefined : document.fonts
 }
 
-/** Warm every face xterm uses before WebGL builds its glyph texture atlas. */
+const BUNDLED_TERMINAL_FACE = "'JetBrains Mono'"
+
+/** The face xterm will use, plus the bundled face when a custom first choice is not that. */
+function facesToWarm(fontFamily: string): string[] {
+  const first = fontFamily.split(',')[0]?.trim() || BUNDLED_TERMINAL_FACE
+  const bare = first.replace(/^['"]|['"]$/g, '')
+
+  if (bare === 'JetBrains Mono') {
+    return [first]
+  }
+
+  return [first, BUNDLED_TERMINAL_FACE]
+}
+
+/** Warm the faces xterm will measure before WebGL builds its glyph texture atlas.
+ *
+ *  The stack passed to xterm still lists system fallbacks, but `fonts.load` of
+ *  that whole list waits on faces that are not installed (Cascadia, SF Mono,
+ *  Menlo). The first reveal was that wait. Only the first family and the
+ *  bundled face decide the metrics. */
 export async function warmTerminalFontFamily(
   fontFamily: string,
   fontSet: FontFaceLoader | undefined = browserFontSet()
@@ -79,11 +120,25 @@ export async function warmTerminalFontFamily(
     return
   }
 
-  await Promise.allSettled(
-    ['400', '700', 'italic 400'].map(descriptor =>
-      Promise.resolve().then(() => fontSet.load(`${descriptor} 11px ${fontFamily}`))
-    )
-  )
+  const specs: string[] = []
+
+  for (const face of facesToWarm(fontFamily)) {
+    for (const descriptor of ['400', '700', 'italic 400']) {
+      const spec = `${descriptor} 11px ${face}`
+
+      if (fontSet.check?.(spec)) {
+        continue
+      }
+
+      specs.push(spec)
+    }
+  }
+
+  if (specs.length === 0) {
+    return
+  }
+
+  await Promise.allSettled(specs.map(spec => Promise.resolve().then(() => fontSet.load(spec))))
 }
 
 /**

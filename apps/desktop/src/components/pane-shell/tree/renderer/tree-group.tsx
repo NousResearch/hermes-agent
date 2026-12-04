@@ -523,10 +523,6 @@ function orderPinnedFirst(shown: string[], pinFirstPaneId?: string): string[] {
     : shown
 }
 
-function portalTabTooltip(portal: boolean, conversationBar: boolean, title: string): string | undefined {
-  return portal && conversationBar ? title : undefined
-}
-
 function tabCursorStyle(pinned: boolean): CSSProperties {
   return { cursor: pinned ? 'pointer' : 'grab' }
 }
@@ -1048,7 +1044,6 @@ export function TreeGroup({
                       role="tab"
                       selected={isSelected}
                       style={tabCursorStyle(isPinnedFirst)}
-                      title={portalTabTooltip(portal, conversationBar, title)}
                     >
                       {chrome.tabLead ? (
                         <span className="ml-2 -mr-1 flex shrink-0 items-center">

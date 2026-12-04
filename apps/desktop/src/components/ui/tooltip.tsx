@@ -83,16 +83,27 @@ export function suppressNonKeyboardFocusOpen(
   event: React.FocusEvent<HTMLElement>,
   modality: InputModality = lastInputModality()
 ): void {
-  let keyboardFocus = modality === 'keyboard'
+  if (!isKeyboardFocusVisible(event.currentTarget, modality)) {
+    event.preventDefault()
+  }
+}
 
-  try {
-    keyboardFocus &&= event.currentTarget.matches(':focus-visible')
-  } catch {
-    // Selector unsupported (older jsdom) — fall back to the modality alone.
+/** True when `el` holds a keyboard-driven focus ring: the last real interaction
+ *  came from the keyboard AND Chromium agrees the element matches
+ *  `:focus-visible`. Both halves matter — a menu/dialog restoring focus after a
+ *  mouse pick leaves Chromium in keyboard modality, and `:focus-visible` alone
+ *  would re-open a tip over the fresh selection (see the note above). jsdom
+ *  lacks the selector's heuristics, so an unsupported selector falls back to
+ *  the modality alone. */
+function isKeyboardFocusVisible(el: Element, modality: InputModality = lastInputModality()): boolean {
+  if (modality !== 'keyboard') {
+    return false
   }
 
-  if (!keyboardFocus) {
-    event.preventDefault()
+  try {
+    return el.matches(':focus-visible')
+  } catch {
+    return true
   }
 }
 
@@ -345,10 +356,14 @@ const OVERFLOW_TIP_DELAY_MS = 350
  *  "overflow" on a title that fully fits. */
 const OVERFLOW_TIP_EPSILON = 2
 
-/** True when the element's rendered content is wider than its content box: the
- *  same test the title's own ellipsis makes. */
+/** True when the element's rendered content overflows its content box on
+ *  either axis: the same test the label's own ellipsis makes. Vertical rails
+ *  clip on the block axis, horizontal strips on the inline axis. */
 function isTruncated(el: HTMLElement): boolean {
-  return el.scrollWidth - el.clientWidth > OVERFLOW_TIP_EPSILON
+  return (
+    el.scrollWidth - el.clientWidth > OVERFLOW_TIP_EPSILON ||
+    el.scrollHeight - el.clientHeight > OVERFLOW_TIP_EPSILON
+  )
 }
 
 /**
@@ -380,6 +395,7 @@ function OverflowTip({
   const [open, setOpen] = React.useState(false)
   const timer = React.useRef<number | undefined>(undefined)
   const triggerRef = React.useRef<HTMLButtonElement | null>(null)
+  const hasLabel = Boolean(label)
 
   const cancel = React.useCallback(() => {
     if (timer.current !== undefined) {
@@ -388,6 +404,11 @@ function OverflowTip({
     }
   }, [])
 
+  const close = React.useCallback(() => {
+    cancel()
+    setOpen(false)
+  }, [cancel])
+
   // A row unmounting mid-hover (list refresh, filter) must not fire a stale
   // timer into a torn-down tooltip.
   React.useEffect(() => cancel, [cancel])
@@ -395,22 +416,38 @@ function OverflowTip({
   // A title span inside a row button (or a tab) cannot see that button's focus:
   // `focusin` bubbles up, not down. Watch the nearest focusable ancestor and
   // open the full title immediately for a sighted keyboard user, then close it
-  // when focus leaves. Mouse-driven focus is suppressed by the modality check.
+  // when focus leaves. `:focus-visible` keeps a programmatic focus (a menu
+  // restoring focus after a mouse choice) from opening it.
+  //
+  // The label can arrive after the first render (a lazily resolved title): the
+  // effect re-binds when that flips, and a label that disappears closes and
+  // cancels everything instead of leaving a stale observer on the old node.
   React.useEffect(() => {
+    if (!hasLabel) {
+      cancel()
+      setOpen(false)
+
+      return
+    }
+
     const trigger = triggerRef.current
-    const focusable = trigger?.closest<HTMLElement>('button, [role="button"], [role="tab"], [tabindex]')
+    const focusable = trigger?.closest('button, [role="button"], [role="tab"], [tabindex]')
 
     if (!trigger || !focusable || focusable === trigger) {
       return
     }
 
     const onFocus = () => {
-      if (lastInputModality() === 'keyboard' && isTruncated(trigger)) {
+      if (isKeyboardFocusVisible(focusable) && isTruncated(trigger)) {
+        cancel()
         setOpen(true)
       }
     }
 
-    const onBlur = () => setOpen(false)
+    const onBlur = () => {
+      cancel()
+      setOpen(false)
+    }
 
     focusable.addEventListener('focus', onFocus)
     focusable.addEventListener('blur', onBlur)
@@ -419,29 +456,43 @@ function OverflowTip({
       focusable.removeEventListener('focus', onFocus)
       focusable.removeEventListener('blur', onBlur)
     }
-  }, [])
+  }, [hasLabel, cancel])
+
+  // A hoverable bubble can be stranded by the pointer leaving the window over a
+  // `-webkit-app-region: drag` titlebar, where Chromium stops delivering the
+  // trigger's own pointerleave. Leaving the document (or the window) always
+  // dismisses it.
+  React.useEffect(() => {
+    if (!open) {
+      return
+    }
+
+    document.documentElement.addEventListener('pointerleave', close)
+    window.addEventListener('blur', close)
+
+    return () => {
+      document.documentElement.removeEventListener('pointerleave', close)
+      window.removeEventListener('blur', close)
+    }
+  }, [open, close])
 
   if (!label) {
     return <>{children}</>
   }
 
-  const close = () => {
-    cancel()
-    setOpen(false)
-  }
-
   const tip = (
     // Controlled: only closes are honored from Radix (Escape, pointer-down,
     // leaving the grace area); opens are ours, gated on the measured overflow.
-    <Tooltip disableHoverableContent={!hoverable} onOpenChange={next => !next && close()} open={open}>
+    <Tooltip disableHoverableContent={!hoverable} onOpenChange={next => !next && close} open={open}>
       <TooltipTrigger
         asChild
         onBlur={close}
         onFocus={event => {
           // Keyboard focus only: a pointer pick that restores focus to the row
-          // must not pop its title tip. `onFocus` is `focusin`, so this fires
-          // when a focusable row button or tab around the label is focused.
-          if (lastInputModality() === 'keyboard' && isTruncated(event.currentTarget)) {
+          // must not pop its title tip. `onFocus` is `focusin`, so a directly
+          // focusable trigger also lands here; a title inside a row button is
+          // handled by the ancestor listener above.
+          if (isKeyboardFocusVisible(event.currentTarget) && isTruncated(event.currentTarget)) {
             cancel()
             setOpen(true)
           }

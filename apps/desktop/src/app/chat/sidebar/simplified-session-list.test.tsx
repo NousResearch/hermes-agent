@@ -916,11 +916,20 @@ describe('the full-title tooltip on truncated chat rows', () => {
     setWidths(title, 480, 140)
 
     // A real Tab puts the document in keyboard modality before focus lands on
-    // the row button; `focusin` then bubbles into the title span.
+    // the row button; `focusin` then bubbles into the title span. jsdom never
+    // matches `:focus-visible`, so state the ring Chromium would paint.
     fireEvent.keyDown(title, { key: 'Tab' })
 
+    const rowButton = screen.getByRole('button', { name: longTitle })
+    const nativeMatches = rowButton.matches.bind(rowButton)
+
+    Object.defineProperty(rowButton, 'matches', {
+      configurable: true,
+      value: (selector: string) => (selector === ':focus-visible' ? true : nativeMatches(selector))
+    })
+
     act(() => {
-      screen.getByRole('button', { name: longTitle }).focus()
+      rowButton.focus()
     })
 
     expect(screen.getByRole('tooltip').textContent).toContain(longTitle)

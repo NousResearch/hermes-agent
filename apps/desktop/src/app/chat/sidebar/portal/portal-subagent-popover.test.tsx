@@ -684,8 +684,15 @@ describe('the full-title tooltip on a truncated subagent task', () => {
       vi.advanceTimersByTime(400)
     })
 
-    // The popover itself is also a `tooltip` role; the title tip is the extra one.
-    expect(screen.getAllByRole('tooltip').some(tip => tip.textContent?.includes(goal))).toBe(true)
+    // The popover itself is a `tooltip` role; the title tip is the distinct
+    // Radix bubble. Assert both exist and the bubble carries the full label.
+    const tips = screen.getAllByRole('tooltip')
+
+    expect(tips).toHaveLength(2)
+
+    const titleTip = tips.find(tip => tip.getAttribute('data-slot') === 'tooltip-content')
+
+    expect(titleTip?.textContent).toContain(goal)
   })
 
   it('adds no redundant tip when the task label already fits', () => {

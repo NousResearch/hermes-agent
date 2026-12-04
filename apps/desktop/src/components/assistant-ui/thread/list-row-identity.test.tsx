@@ -1,5 +1,5 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, fireEvent, render, within } from '@testing-library/react'
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { $reasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
@@ -206,12 +206,11 @@ describe('transcript row identity', () => {
     // jumps, and the clamp reads as a scroll-up that stops the follow.
     const { container, rerender } = render(<Harness messages={storedTurns(0)} />)
 
-    await act(async () => {
-      await new Promise<void>(resolve => window.setTimeout(resolve, 0))
-    })
+    // The remount commit paints the newest turns and backfill mounts the older
+    // ones on the next frames: compare identities once all four are in.
+    await waitFor(() => expect(turnRows(container)).toHaveLength(4))
 
     const before = turnRows(container)
-    expect(before).toHaveLength(4)
 
     rerender(<Harness messages={storedTurns(12)} />)
 

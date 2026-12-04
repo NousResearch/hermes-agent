@@ -241,10 +241,19 @@ describe('the version rule (probe)', () => {
 
 describe('attach', () => {
   test('commands: profile pinned as a slug, --start only when asked', () => {
-    expect(attachCommand('hermes', '', true)).toMatch(/^hermes gateway attach --start --json --timeout \d+ 2>\/dev\/null; echo "__HERMES_DESKTOP_EXIT=\$\?"$/)
+    expect(attachCommand('hermes', '', true)).toMatch(/^hermes --profile default gateway attach --start --json --timeout \d+ 2>\/dev\/null; echo "__HERMES_DESKTOP_EXIT=\$\?"$/)
     expect(attachCommand('hermes', 'Work', false)).toMatch(/^hermes --profile work gateway attach --json /)
     expect(attachCommand('hermes', 'bad name;rm', true)).toMatch(/^hermes gateway attach --start/)
     expect(ticketsServeCommand('hermes', 'work')).toBe('hermes --profile work gateway tickets --serve --json')
+  })
+
+  test('the default profile is named explicitly, so a saved active_profile on the host is not followed', () => {
+    // connection-config resolves `default` (and an unset profile) to ''; `gateway attach` and
+    // `tickets --serve` would otherwise run against the CLI's sticky active profile.
+    for (const profile of ['', 'default', 'Default']) {
+      expect(attachCommand('hermes', profile, true), profile).toMatch(/^hermes --profile default gateway attach --start /)
+      expect(ticketsServeCommand('hermes', profile), profile).toBe('hermes --profile default gateway tickets --serve --json')
+    }
   })
 
   test('a ready gateway resolves its endpoint, marked as another host\'s', async () => {

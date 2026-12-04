@@ -47,6 +47,14 @@ def test_live_voice_keeps_its_own_contract(voice_config):
     assert "delegation from a live spoken conversation" in note
 
 
+def test_hud_voice_turn_gets_both_notes(voice_config):
+    voice_config["spoken_reply"] = True
+    tools = {"read_window_below"}
+    note = surface_note({"surface": "hud", "voice_turn": True}, tools)
+    assert note.endswith(SPOKEN_REPLY_NOTE) and note != SPOKEN_REPLY_NOTE
+    assert "<spoken>" not in surface_note({"surface": "hud"}, tools)
+
+
 def test_barge_in_note_comes_first(voice_config):
     from speech.synthesis.streaming import SPEECH_INTERRUPTED_NOTE
     voice_config["spoken_reply"] = True

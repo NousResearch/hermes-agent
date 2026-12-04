@@ -128,6 +128,15 @@ function preprocessWithTailRepair(text: string): string {
   }
 }
 
+// Same, for a settled message: a spoken-only or unclosed block still shows.
+function preprocessSettledWithTailRepair(text: string): string {
+  try {
+    return tailBoundedRemend(preprocessMarkdown(text, true))
+  } catch {
+    return text
+  }
+}
+
 function useOpenMediaFile(path: string) {
   const view = useSessionView()
   const storedId = useStore(view.$storedId)
@@ -895,7 +904,7 @@ function MarkdownTextSurface({
               isStreaming ? parseMarkdownIntoBlocksCached : parseSettledMarkdownIntoBlocksCached
             }
             plugins={plugins}
-            preprocess={preprocessWithTailRepair}
+            preprocess={isStreaming ? preprocessWithTailRepair : preprocessSettledWithTailRepair}
             remarkPlugins={REMARK_PLUGINS}
           />
         </TextMessagePartProvider>

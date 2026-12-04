@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { preprocessMarkdown } from './markdown-preprocess'
-import { hasSpokenBlock, speakableReplyText, stripSpokenBlock } from './spoken-block'
+import { hasSpokenBlock, speakableReplyText, spokenBlockClosed, stripSpokenBlock } from './spoken-block'
 
 const REPLY = '<spoken>Listo, te lo dejé en pantalla.</spoken>\n\n1. Uno\n2. Dos\n\nPendiente tuyo: ninguno'
 
@@ -57,5 +57,36 @@ describe('spoken block', () => {
     expect(out).not.toContain('spoken')
     expect(out).not.toContain('Listo, te lo dejé')
     expect(out).toContain('Pendiente tuyo')
+  })
+
+  it('never leaves a settled reply blank (block only, or never closed)', () => {
+    expect(stripSpokenBlock('<spoken>Listo.</spoken>')).toBe('')
+    expect(stripSpokenBlock('<spoken>Listo.</spoken>', true)).toBe('Listo.')
+    expect(stripSpokenBlock('<spoken>Me corté', true)).toBe('Me corté')
+    expect(stripSpokenBlock('<spoken>Me corté')).toBe('')
+    expect(stripSpokenBlock('<spo', true)).toBe('<spo')
+    expect(preprocessMarkdown('<spoken>Listo.</spoken>', true)).toContain('Listo.')
+    expect(preprocessMarkdown(REPLY, true)).not.toContain('Listo, te lo dejé')
+  })
+
+  it('strips reasoning before the spoken block', () => {
+    const out = preprocessMarkdown('<think>pienso</think>\n<spoken>Hola.</spoken>\nDetalle')
+    expect(out).not.toContain('spoken')
+    expect(out).not.toContain('pienso')
+    expect(out).not.toContain('Hola.')
+    expect(out).toContain('Detalle')
+  })
+
+  it('reports when the block is complete', () => {
+    expect(spokenBlockClosed('<spoken>Hola')).toBe(false)
+    expect(spokenBlockClosed('<spoken>Hola.</SPOKEN>')).toBe(true)
+    expect(spokenBlockClosed('Hola.</spoken>')).toBe(false)
+  })
+
+  it('keeps offsets right with characters that change length when lowercased', () => {
+    const text = '<spoken>İstanbul está lejos.</spoken>\nDetalle'
+    expect(speakableReplyText(text)).toBe('İstanbul está lejos.')
+    expect(stripSpokenBlock(text)).toBe('Detalle')
+    expect(speakableReplyText('<spoken>İ</spok')).toBe('İ')
   })
 })

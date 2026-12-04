@@ -961,7 +961,11 @@ def _hud_surface_note(session: dict, voice_turn: bool = False) -> str:
             # tool_call bridge, so the HUD note must count them and name the bridge (main 312f6bc2fd6).
             from agent.prompt_builder import hud_surface_note
             from agent.tool_executor import _tool_search_scoped_names
-            return hud_surface_note(direct, _tool_search_scoped_names(agent))
+            note = hud_surface_note(direct, _tool_search_scoped_names(agent))
+            if voice_turn:
+                from speech.voice.spoken_reply import spoken_reply_note
+                note = "\n\n".join(n for n in (note, spoken_reply_note()) if n)
+            return note
     committed = {"surface": surface, "voice_context": session.get("voice_live_context"), "voice_turn": voice_turn}
     return surface_note(committed, direct)
 

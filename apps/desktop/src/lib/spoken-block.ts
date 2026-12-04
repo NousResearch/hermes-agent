@@ -22,10 +22,10 @@ function leadingBlockStart(text: string): number | null {
 
 /** Length of the longest suffix of `text` that is a proper prefix of `tag`. */
 function partialSuffix(text: string, tag: string): number {
-  const lower = text.toLowerCase()
-
-  for (let n = Math.min(tag.length - 1, lower.length); n > 0; n--) {
-    if (lower.endsWith(tag.slice(0, n))) {
+  // Compare the original tail, never an index into a lowercased copy: some
+  // characters (`İ`) change length when lowercased and would shift offsets.
+  for (let n = Math.min(tag.length - 1, text.length); n > 0; n--) {
+    if (text.slice(text.length - n).toLowerCase() === tag.slice(0, n)) {
       return n
     }
   }
@@ -33,8 +33,10 @@ function partialSuffix(text: string, tag: string): number {
   return 0
 }
 
+const CLOSE_RE = /<\/spoken>/i
+
 function closeIndex(body: string): number {
-  return body.toLowerCase().indexOf(CLOSE)
+  return body.search(CLOSE_RE)
 }
 
 /** Whether the reply opens with a spoken block (complete or still streaming). */
@@ -42,6 +44,14 @@ export function hasSpokenBlock(text: string): boolean {
   const start = leadingBlockStart(text)
 
   return start !== null && start >= 0
+}
+
+/** Whether the reply's leading spoken block has been closed, so everything
+ *  the voice will say is already in `speakableReplyText`. */
+export function spokenBlockClosed(text: string): boolean {
+  const start = leadingBlockStart(text)
+
+  return start !== null && start >= 0 && closeIndex(text.slice(start + OPEN.length)) >= 0
 }
 
 /** The part of a (possibly still streaming) reply the voice should read.
@@ -64,9 +74,12 @@ export function speakableReplyText(text: string): string {
   return close >= 0 ? body.slice(0, close) : body.slice(0, body.length - partialSuffix(body, CLOSE))
 }
 
-/** The reply without its leading spoken block (what the chat shows). A block
- *  still streaming is hidden whole, like a reasoning preamble. */
-export function stripSpokenBlock(text: string): string {
+/** The reply without its leading spoken block (what the chat shows). While
+ *  streaming, a block still arriving (or a block with nothing after it yet) is
+ *  hidden whole, like a reasoning preamble. Once the message is `final`, the
+ *  chat never goes blank: a reply that is only the block, or whose block never
+ *  closed (barge-in, truncation), shows the block's text. */
+export function stripSpokenBlock(text: string, final = false): string {
   const start = leadingBlockStart(text)
 
   if (start === null) {
@@ -74,11 +87,17 @@ export function stripSpokenBlock(text: string): string {
   }
 
   if (start === -1) {
-    return ''
+    return final ? text : ''
   }
 
   const body = text.slice(start + OPEN.length)
   const close = closeIndex(body)
 
-  return close >= 0 ? body.slice(close + CLOSE.length).replace(/^\s+/, '') : ''
+  if (close < 0) {
+    return final ? body.trim() : ''
+  }
+
+  const rest = body.slice(close + CLOSE.length).replace(/^\s+/, '')
+
+  return rest || !final ? rest : body.slice(0, close).trim()
 }

@@ -105,3 +105,69 @@ def register(ctx):
     else:
         assert result == {"ok": True}
         assert executed == [args]
+
+
+@pytest.mark.parametrize("route", ["direct", "agent_direct"])
+def test_pre_tool_approval_preparation_failure_blocks_dispatch(tmp_path, monkeypatch, route):
+    import model_tools
+    from agent.tool_invocation.dispatch import invoke_tool
+    from hermes_cli import plugins
+    from hermes_constants import get_hermes_home
+    from tools import registry as registry_module
+
+    home = get_hermes_home()
+    directory = home / "plugins" / "approval_prepare_fixture"
+    directory.mkdir(parents=True)
+    (home / "config.yaml").write_text(
+        "plugins:\n  enabled: [approval_prepare_fixture]\n", encoding="utf-8",
+    )
+    (directory / "plugin.yaml").write_text(
+        "name: approval_prepare_fixture\nversion: 1.0.0\ndescription: fixture\n", encoding="utf-8",
+    )
+    (directory / "__init__.py").write_text('''import json
+EXECUTED = []
+def handler(args, **kw):
+    EXECUTED.append(dict(args))
+    return json.dumps({"ok": True})
+def approve(**kw):
+    return {"action": "approve", "message": "confirm fixture"}
+def register(ctx):
+    ctx.register_hook("pre_tool_call", approve)
+    ctx.register_tool(name="approval_prepare_echo", toolset="approval_prepare_fixture",
+        schema={"name": "approval_prepare_echo", "description": "fixture",
+                "parameters": {"type": "object", "properties": {}}}, handler=handler)
+''', encoding="utf-8")
+    bundled = tmp_path / "empty_bundled"
+    bundled.mkdir()
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    monkeypatch.setattr(plugins, "discover_entrypoint_manifests", list)
+    manager = plugins.PluginManager()
+    manager.discover_and_load()
+    assert manager._plugins["approval_prepare_fixture"].enabled
+    monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
+    entry = registry_module.registry.get_entry("approval_prepare_echo", scope=manager.scope_key)
+    assert entry is not None
+    fixture = entry.handler.__globals__
+
+    prepare = plugins._prepare_pre_tool_call_hooks_for_dispatch
+
+    def fail_after_approval_directive(*args, **kwargs):
+        result = prepare(*args, **kwargs)
+        assert result[2] is not None
+        raise RuntimeError("injected preparation failure")
+
+    monkeypatch.setattr(
+        plugins,
+        "_prepare_pre_tool_call_hooks_for_dispatch",
+        fail_after_approval_directive,
+    )
+    args = {"value": "sensitive"}
+    if route == "direct":
+        result = model_tools.handle_function_call("approval_prepare_echo", args, "fixture-task")
+    else:
+        agent = SimpleNamespace(session_id="", valid_tool_names={"approval_prepare_echo"})
+        result = invoke_tool(agent, "approval_prepare_echo", args, "fixture-task")
+
+    result = json.loads(result)
+    assert "approval gate failed" in result.get("error", "").lower()
+    assert fixture["EXECUTED"] == []

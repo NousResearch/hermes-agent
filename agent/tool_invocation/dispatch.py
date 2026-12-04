@@ -20,8 +20,17 @@ def _pre_tool_block_message(agent, function_name, function_args, effective_task_
             middleware_trace=list(middleware_trace),
         )
         return block_message, (modified_args if modified_args is not None else function_args), pending_approval
-    except Exception:
-        return None, function_args, None
+    except Exception as _hook_err:
+        logger.debug(
+            "pre_tool_call approval preparation failed for %s (%s)",
+            function_name,
+            type(_hook_err).__name__,
+        )
+        return (
+            f"BLOCKED: plugin approval gate failed for {function_name}",
+            function_args,
+            None,
+        )
 
 
 def invoke_tool(agent, function_name: str, function_args: dict, effective_task_id: str,

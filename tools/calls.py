@@ -199,7 +199,17 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
             if modified_args is not None:
                 function_args = modified_args
         except Exception as _hook_err:
-            logger.debug("pre_tool_call hook error: %s", _hook_err)
+            logger.debug(
+                "pre_tool_call approval preparation failed for %s (%s)",
+                function_name,
+                type(_hook_err).__name__,
+            )
+            block_message = f"BLOCKED: plugin approval gate failed for {function_name}"
+            return (
+                function_args,
+                (tool_error(block_message), "plugin_block", block_message),
+                None,
+            )
         if block_message is not None:
             return function_args, (tool_error(block_message), "plugin_block", block_message), None
     else:

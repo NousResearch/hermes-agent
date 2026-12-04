@@ -193,6 +193,67 @@ def test_a_hand_started_backend_beside_a_status_task_is_moved_and_the_task_left_
     assert schtasks == [] and respawned == [_BY_HAND]
 
 
+@pytest.mark.parametrize(("name", "line"), [
+    ("Dashboard.cmd", f'"{_EXE}" dashboard --no-open & rem check with hermes dashboard --status'),
+    ("Dashboard.cmd", f'"{_EXE}" dashboard --no-open&rem hermes dashboard --stop'),
+    ("Dashboard.cmd", f'"{_EXE}" dashboard --no-open && echo see hermes dashboard --help'),
+    ("Dashboard.cmd", f'"{_EXE}" dashboard --no-open || "{_EXE}" dashboard --status'),
+    ("Dashboard.cmd", f'"{_EXE}" dashboard --no-open | findstr /v --status'),
+    ("Dashboard.cmd", f'"{_EXE}" dashboard --no-open >> dashboard.log 2>&1 --status'),
+    ("Dashboard.ps1", f'{_EXE} dashboard --no-open # check with hermes dashboard --status'),
+    ("Dashboard.ps1", f'{_EXE} dashboard --no-open; {_EXE} dashboard --status'),
+    ("Dashboard.cmd", f'"{_EXE}" dashboard --stop & "{_EXE}" dashboard --no-open'),  # stops the old one, then serves
+], ids=lambda v: v.split("hermes.exe", 1)[-1].strip('" ').replace(" ", "_") if "hermes.exe" in v else v)
+def test_only_the_hermes_commands_own_arguments_decide_whether_a_startup_entry_serves(system, name, line):
+    """Words after a shell operator, a redirection or a comment belong to no ``hermes`` argument: the entry
+    still starts the backend at sign-in, so the move must park it."""
+    entry = system["startup"] / name
+    entry.write_text(line + "\r\n")
+    assert gw.supervisor(6248, list(_BY_HAND)) == ("startup-folder", name, str(entry))
+
+
+@pytest.mark.parametrize("line", [
+    f'"{_EXE}" dashboard --status>>dashboard.log',  # the redirection is attached to the option
+    f'"{_EXE}" dashboard --stop 2>nul',
+    f'"{_EXE}" dashboard --status&rem "{_EXE}" dashboard --no-open',  # the serving command is only a comment
+    f'"{_EXE}" dashboard --status & "{_EXE}" gateway run',  # the second command is no dashboard
+], ids=lambda v: v.split("hermes.exe", 1)[-1].strip('" ').replace(" ", "_"))
+def test_a_startup_entry_whose_hermes_command_only_reports_is_no_starter_whatever_follows_it(system, line):
+    (system["startup"] / "Dashboard.cmd").write_text(line + "\r\n")
+    assert gw.supervisor(6248, list(_BY_HAND)) == ("manual", None, None)
+
+
+def test_a_script_with_a_line_that_serves_and_a_line_that_reports_is_the_starter(system):
+    entry = system["startup"] / "Dashboard.cmd"
+    entry.write_text(f'@echo off\r\n"{_EXE}" dashboard --status\r\n"{_EXE}" dashboard --no-open\r\n')
+    assert gw.supervisor(6248, list(_BY_HAND)) == ("startup-folder", entry.name, str(entry))
+
+
+@pytest.mark.parametrize("arguments", [
+    "dashboard -p register --isolated",  # a profile named like a sub-action
+    "dashboard --profile password",
+    "-p register dashboard --no-open",
+    "dashboard --host password",  # a host named like one
+    "dashboard --ho password",  # argparse reads the abbreviation as --host
+    "serve --open-profile register",
+], ids=lambda a: a.replace(" ", "_"))
+def test_an_options_value_is_not_read_as_an_option_or_a_sub_action(system, arguments):
+    system["tasks"] = [_task(r"\Hermes Dashboard", _EXE, arguments)]
+    assert gw.supervisor(6248, [_EXE, *arguments.split()]) == ("scheduled-task", "Hermes Dashboard", None)
+    assert not gw._exits_without_serving(arguments.split())
+
+
+@pytest.mark.parametrize("arguments", [
+    "dashboard --host localhost register",  # the sub-action after an option and its value
+    "dashboard -p work --status",
+    "-p status dashboard --stop",
+    "dashboard --host=password password",
+    "serve --ssh-owner-nonce --status",  # argparse takes no option for a value: it refuses the line
+], ids=lambda a: a.replace(" ", "_"))
+def test_a_filtered_word_after_an_options_value_still_counts(arguments):
+    assert gw._exits_without_serving(arguments.split())
+
+
 def _server_parsers():
     """The ``dashboard`` and ``serve`` parsers as ``hermes`` builds them."""
     import argparse
@@ -221,6 +282,13 @@ def test_every_dashboard_and_serve_option_is_known_to_serve_or_to_exit():
     assert options == _SERVING_OPTIONS | set(gw._EXITS_WITHOUT_SERVING)
     assert not _SERVING_OPTIONS & set(gw._EXITS_WITHOUT_SERVING)
     assert actions == set(gw._ACTIONS_WITHOUT_SERVING)
+    # an option that takes a value is filed as one, so its value is never read as an option or a sub-action;
+    # the profile flag is the top-level parser's (hermes strips it wherever it sits)
+    from hermes_cli._parser import scan_profile_flag
+    takes_value = {o for parser in _server_parsers() for action in parser._actions if action.nargs != 0
+                   for o in action.option_strings}
+    profile = {flag for flag in ("-p", "--profile") if scan_profile_flag(["dashboard", flag, "work"])[2] == 1}
+    assert takes_value | profile == set(gw._OPTIONS_WITH_VALUE) and profile == {"-p", "--profile"}
     # an abbreviation of an exiting option is read as that option, so no serving option may be one
     assert not [o for o in _SERVING_OPTIONS for e in gw._EXITS_WITHOUT_SERVING if e.startswith(o)]
 

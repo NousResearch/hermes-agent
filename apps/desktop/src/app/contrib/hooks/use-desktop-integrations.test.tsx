@@ -126,8 +126,20 @@ describe('useDesktopIntegrations', () => {
     document.body.replaceChildren()
   })
 
+  type RenderProps = {
+    activeProfile: string
+    creatingSessionRef?: { current: boolean }
+    locationPathname: string
+    profileReady: boolean
+    resumeExhaustedSessionId: string | null
+    resumeLastSession: boolean | null
+    routedSessionId: string | null
+    sessions: readonly SessionInfo[]
+  }
+
   function render({
     activeProfile = 'default',
+    creatingSessionRef,
     locationPathname = '/',
     profileReady = false,
     resumeExhaustedSessionId = null as string | null,
@@ -135,28 +147,22 @@ describe('useDesktopIntegrations', () => {
     resumeLastSession = true as boolean | null,
     routedSessionId = null as string | null,
     sessions = [] as readonly SessionInfo[]
-  } = {}) {
-    return renderHook(
+  }: Partial<RenderProps> = {}) {
+    return renderHook<void, RenderProps>(
       ({
         activeProfile,
+        creatingSessionRef,
         locationPathname,
         profileReady,
         resumeExhaustedSessionId,
         resumeLastSession,
         routedSessionId,
         sessions
-      }: {
-        activeProfile: string
-        locationPathname: string
-        profileReady: boolean
-        resumeExhaustedSessionId: string | null
-        resumeLastSession: boolean | null
-        routedSessionId: string | null
-        sessions: readonly SessionInfo[]
       }) =>
         useDesktopIntegrations({
           activeProfile,
           chatOpen: false,
+          creatingSessionRef,
           hasPreview: false,
           locationPathname,
           navigate,
@@ -171,6 +177,7 @@ describe('useDesktopIntegrations', () => {
       {
         initialProps: {
           activeProfile,
+          creatingSessionRef,
           locationPathname,
           profileReady,
           resumeExhaustedSessionId,
@@ -238,6 +245,7 @@ describe('useDesktopIntegrations', () => {
 
       result.rerender({
         activeProfile: 'default',
+        creatingSessionRef: { current: false },
         locationPathname: '/',
         profileReady: true,
         resumeExhaustedSessionId: null,
@@ -247,6 +255,96 @@ describe('useDesktopIntegrations', () => {
       })
 
       expect(navigate).toHaveBeenCalledWith('/remembered-session', { replace: true })
+    })
+
+    it('does not hijack an in-flight new-session create when profileReady arrives mid-submit', () => {
+      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'remembered-session')
+      const creatingSessionRef = { current: false }
+      const sessions = [session({ id: 'remembered-session', profile: 'default' })]
+
+      const result = render({ creatingSessionRef, profileReady: false, sessions })
+
+      // User submits on `/` before boot publishes renderer.ready.
+      creatingSessionRef.current = true
+      result.rerender({
+        activeProfile: 'default',
+        creatingSessionRef,
+        locationPathname: '/',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions
+      })
+
+      expect(navigate).not.toHaveBeenCalled()
+
+      // Even after session.create finishes or re-renders, the cold-start latch stays closed.
+      creatingSessionRef.current = false
+      result.rerender({
+        activeProfile: 'default',
+        creatingSessionRef,
+        locationPathname: '/',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions
+      })
+
+      expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('does not hijack an in-flight create or navigation when async remembered-session lookup resolves late', async () => {
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'unlisted-session')
+      let resolveLookup!: (value: unknown) => void
+      vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveLookup = resolve
+          })
+      )
+      const creatingSessionRef = { current: false }
+      const sessions = [session({ id: 'other-session', profile: 'default' })]
+
+      render({ creatingSessionRef, profileReady: true, sessions })
+
+      creatingSessionRef.current = true
+      resolveLookup(session({ id: 'unlisted-session', profile: 'default', source: 'desktop' }))
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('does not hijack when the user navigates away from `/` while async remembered-session lookup is in flight', async () => {
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'unlisted-session')
+      let resolveLookup!: (value: unknown) => void
+      vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolveLookup = resolve
+          })
+      )
+      const sessions = [session({ id: 'other-session', profile: 'default' })]
+      const result = render({ profileReady: true, sessions })
+
+      result.rerender({
+        activeProfile: 'default',
+        locationPathname: '/other-session',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: 'other-session',
+        sessions
+      })
+
+      resolveLookup(session({ id: 'unlisted-session', profile: 'default', source: 'desktop' }))
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(navigate).not.toHaveBeenCalled()
     })
   })
 

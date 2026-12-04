@@ -2,9 +2,10 @@
 
 Profile-scoped, model-blind credential store. Metadata (kind, label, origin,
 timestamps) lives alongside an encrypted secret payload; the payload is
-encrypted at rest with a locally generated Fernet key. The model only ever
-sees opaque handles + metadata — secret values are resolved server-side by
-the browser fill path and never enter tool results, logs, or the session DB.
+encrypted at rest with AES-256-GCM under a locally generated key. The model
+only ever sees opaque handles + metadata — secret values are resolved
+server-side by the browser fill path and never enter tool results, logs, or
+the session DB.
 
 Design notes:
 - Follows the repo's "default frictionless, 0600 files OK" policy: the key
@@ -19,6 +20,7 @@ Design notes:
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -58,6 +60,15 @@ REQUIRED_FIELDS = {"payment": ("card_number", "exp_month", "exp_year", "cvc"),
                    "address": ("address_line1", "city", "postal_code", "country")}
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+
+# Blob envelopes. The vault now seals AES-256-GCM blobs with a one-byte magic
+# (0x81 + 12-byte nonce). Blobs written before the move are Fernet base64
+# tokens (AES-128-CBC + HMAC, "gA..." in text) and decrypt only under the
+# legacy branch; Fernet validates the token, so no second magic is needed.
+# The KEY format is unchanged: 32 random bytes, urlsafe-base64 — existing
+# vault.key files and keychain entries open the upgraded vault as-is.
+_V2_MAGIC = b"\x81"
+_NONCE_LEN = 12
 
 _LOCK = threading.Lock()
 
@@ -293,10 +304,28 @@ class VaultStore:
                             fd.seek(0)
                             msvcrt.locking(fd.fileno(), msvcrt.LK_UNLCK, 1)
 
-    def _fernet(self):
+    @staticmethod
+    def _raw_key(key: bytes) -> bytes:
+        # The key file / keychain entry holds a Fernet-format key: 32 random
+        # bytes, urlsafe-base64. Raw AES needs the bytes, not the encoding.
+        return base64.urlsafe_b64decode(key + b"=" * (-len(key) % 4))
+
+    def _encrypt_blob(self, key: bytes, plaintext: bytes) -> bytes:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        nonce = os.urandom(_NONCE_LEN)
+        return _V2_MAGIC + nonce + AESGCM(self._raw_key(key)).encrypt(nonce, plaintext, None)
+
+    def _decrypt_blob(self, key: bytes, blob: bytes) -> bytes:
+        """Decrypt either envelope; InvalidTag / InvalidToken / ValueError on mismatch."""
+        if blob[:1] == _V2_MAGIC:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+            return AESGCM(self._raw_key(key)).decrypt(blob[1:1 + _NONCE_LEN], blob[1 + _NONCE_LEN:], None)
+        # Anything else predates the envelope move: a Fernet token (base64 text).
         from cryptography.fernet import Fernet
 
-        return Fernet(self._key())
+        return Fernet(key).decrypt(blob)
 
     def _has_ciphertext(self) -> bool:
         return self._vault_path.exists() and self._vault_path.stat().st_size > 0
@@ -343,11 +372,11 @@ class VaultStore:
                 "`hermes vault key` again.")
 
     def _create_key(self) -> bytes:
-        from cryptography.fernet import Fernet
-
         from agent import vault_keychain as kc
 
-        key = Fernet.generate_key()
+        # Fernet's key format (32 random bytes, urlsafe-base64) is kept so a
+        # vault.key written before the AES-256-GCM move stays valid as-is.
+        key = base64.urlsafe_b64encode(os.urandom(32))
         if configured_key_storage() == "keychain":
             ref = kc.new_ref(self._base)
             try:
@@ -425,15 +454,16 @@ class VaultStore:
         return mine
 
     def _decrypts(self, key: Optional[bytes]) -> bool:
-        from cryptography.fernet import Fernet, InvalidToken
+        from cryptography.fernet import InvalidToken
+        from cryptography.exceptions import InvalidTag
 
         if not key:
             return False
         if not self._has_ciphertext():
             return True
         try:
-            Fernet(key).decrypt(self._vault_path.read_bytes())
-        except (InvalidToken, ValueError):
+            self._decrypt_blob(key, self._vault_path.read_bytes())
+        except (InvalidTag, InvalidToken, ValueError):
             return False
         return True
 
@@ -547,14 +577,17 @@ class VaultStore:
         blob = self._vault_path.read_bytes()
         if not blob:
             return []
+        from cryptography.exceptions import InvalidTag
         from cryptography.fernet import InvalidToken
 
         try:
-            raw = self._fernet().decrypt(blob)
-        except InvalidToken as exc:
+            raw = self._decrypt_blob(self._key(), blob)
+        except (InvalidTag, InvalidToken, ValueError) as exc:
             raise VaultError(
                 "vault file could not be decrypted (key mismatch or corruption)"
             ) from exc
+        if blob[:1] != _V2_MAGIC:
+            self._reencrypt(raw)
         try:
             data = json.loads(raw.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -566,10 +599,20 @@ class VaultStore:
         items = data.get("items", [])
         return items if isinstance(items, list) else []
 
+    def _reencrypt(self, raw: bytes) -> None:
+        """Legacy Fernet envelope on disk: rewrite it under AES-256-GCM with the same key.
+        A failed rewrite leaves the 0600 file as it was; writes upgrade it anyway."""
+        try:
+            atomic_write_bytes(self._vault_path, self._encrypt_blob(self._key(), raw),
+                               mode=0o600, fsync_dir=True)
+        except OSError:
+            logger.warning("could not upgrade the vault file to AES-256-GCM; it stays on Fernet",
+                           exc_info=True)
+
     def _write_all(self, items: list[dict[str, Any]]) -> None:
         self._ensure_dir()
         payload = json.dumps({"version": 1, "items": items}).encode("utf-8")
-        blob = self._fernet().encrypt(payload)
+        blob = self._encrypt_blob(self._key(), payload)
         # fsync_dir: the directory entry must be durable too (power loss between rename and next sync).
         atomic_write_bytes(self._vault_path, blob, mode=0o600, fsync_dir=True)
 

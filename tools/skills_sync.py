@@ -186,13 +186,13 @@ def _compute_relative_dest(skill_dir: Path, bundled_dir: Path) -> Path:
     return _skills_dir() / skill_dir.relative_to(bundled_dir)
 
 
-def dir_hash(directory: Path, *, include_runtime_cache: bool = False) -> str:
-    """MD5 of package paths/content, excluding generated runtime state.
+def dir_hash(directory: Path, *, include_runtime_cache: bool = False, algorithm: str = "sha256") -> str:
+    """SHA-256 of package paths/content, excluding generated runtime state.
 
     The legacy option is only for proving an exact pre-filter origin match.
     Keep the original path encoding so clean existing manifests remain valid.
     """
-    hasher = hashlib.md5()
+    hasher = hashlib.sha256() if algorithm == "sha256" else hashlib.md5()
     with suppress(OSError):
         for fpath in sorted(directory.rglob("*")):
             if (include_runtime_cache or not _is_runtime_cache(fpath, directory)) and fpath.is_file():
@@ -211,7 +211,12 @@ def _matches_origin_hash(directory: Path, origin_hash: str, user_hash: Optional[
     if not origin_hash:
         return False
     current = dir_hash(directory) if user_hash is None else user_hash
-    return current == origin_hash or dir_hash(directory, include_runtime_cache=True) == origin_hash
+    if current == origin_hash or dir_hash(directory, include_runtime_cache=True) == origin_hash:
+        return True
+    if len(origin_hash) == 32:  # manifest written before the SHA-256 move: still compare MD5
+        return (dir_hash(directory, algorithm="md5") == origin_hash
+                or dir_hash(directory, include_runtime_cache=True, algorithm="md5") == origin_hash)
+    return False
 
 
 def _move_dir(src: Path, dest: Path) -> None:

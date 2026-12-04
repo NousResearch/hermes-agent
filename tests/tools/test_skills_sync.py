@@ -15,6 +15,7 @@ from tools.skills_sync import (
     _write_manifest,
     _discover_bundled_skills,
     dir_hash,
+    _matches_origin_hash,
     sync_skills,
 )
 from tools.skills_sync_bundled_ops import reset_bundled_skill
@@ -77,9 +78,27 @@ class TestDirHash:
 
         empty = tmp_path / "empty"
         empty.mkdir()
-        assert isinstance(dir_hash(empty), str) and len(dir_hash(empty)) == 32
+        assert isinstance(dir_hash(empty), str) and len(dir_hash(empty)) == 64
         # A nonexistent dir hashes as empty content rather than raising.
         assert isinstance(dir_hash(tmp_path / "nope"), str)
+
+    def test_matches_origin_hash_accepts_legacy_md5_manifest(self, tmp_path):
+        """Manifests written before the SHA-256 move hold 32-char MD5 hashes; a
+        package whose owner matches under MD5 must still count as unchanged so
+        existing installs are not misread as user-edited on the next sync."""
+        import hashlib
+
+        pkg = tmp_path / "pkg"
+        pkg.mkdir()
+        (pkg / "SKILL.md").write_text("# Skill")
+
+        legacy_hash = hashlib.md5()
+        legacy_hash.update(b"SKILL.md")
+        legacy_hash.update((pkg / "SKILL.md").read_bytes())
+        assert len(legacy_hash.hexdigest()) == 32
+
+        assert _matches_origin_hash(pkg, legacy_hash.hexdigest())
+        assert not _matches_origin_hash(pkg, "0" * 32)  # a wrong legacy hash still refuses
 
 
 class TestDiscoverBundledSkills:
@@ -450,9 +469,9 @@ class TestSyncSkills:
         assert (skills_dir / "category" / "new-skill" / "SKILL.md").exists()
         assert (skills_dir / "old-skill" / "SKILL.md").exists()
         assert (skills_dir / "category" / "DESCRIPTION.md").exists()
-        # v2 manifest: non-empty MD5 hashes for both skills.
-        assert len(manifest["new-skill"]) == 32
-        assert len(manifest["old-skill"]) == 32
+        # v2 manifest: non-empty sha256 origin hashes for both skills.
+        assert len(manifest["new-skill"]) == 64
+        assert len(manifest["old-skill"]) == 64
 
     def test_user_deleted_skill_not_re_added_and_stale_entries_cleaned(self, tmp_path):
         """In manifest but not on disk = user deleted it; don't re-add. And a

@@ -240,6 +240,15 @@ tree is then kept: exit **Archive** and the subagent result say so. A
 branch that exists on a remote (an open PR) is kept; otherwise the archive
 holds its commits and the local branch is deleted.
 
+The sweep also deletes local `hermes/hermes-*` and `pr-*` branches that no
+worktree uses. A branch whose commits are on no remote is archived first under
+the same name (restore brings it back as a tree); if that archive cannot be
+written the branch is kept. A tree whose directory is missing (for example
+because the disk holding `.worktrees/` is not mounted) is not treated as deleted
+by the automatic sweep: its registration and branch are left alone, and creating
+a tree under its name is refused until the directory is back or you remove the
+registration with `git worktree remove`.
+
 ```bash
 hermes worktree list                 # trees plus archives (name, age, branch, reason)
 hermes worktree prune --dry-run      # every archive/remove/skip decision and why; changes nothing

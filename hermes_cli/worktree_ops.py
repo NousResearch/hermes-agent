@@ -1234,7 +1234,7 @@ def _branches_holding_unique_commits(repo_root: str, tips: dict, held_by: list) 
     try:
         out = _git_out(["rev-list", *tips.values(), "--not", "--remotes", f"--glob={ARCHIVE_PREFIX}*", *held_by],
                        repo_root, timeout=60, stdin=subprocess.DEVNULL, env=noninteractive_git_env())
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return None
     if out is None:
         return None

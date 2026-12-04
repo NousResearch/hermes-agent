@@ -54,7 +54,8 @@ import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
 import { $sidebarOpen, setSidebarOpen, toggleSidebarOpen } from '@/store/layout'
 import { openRouteTile } from '@/store/route-tiles'
-import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
+import { $selectedStoredSessionId } from '@/store/session'
+import { $focusedSessionIsTile } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
 import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
@@ -68,6 +69,7 @@ import {
   CAPABILITIES_ROUTE,
   CONNECTIONS_ROUTE,
   CRON_ROUTE,
+  isOverlayView,
   NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
   sessionRoute,
@@ -787,8 +789,10 @@ function useGlobalNavResize() {
 export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: SimplifiedGlobalNavProps) {
   const { t } = useI18n()
   const { pathname, search } = useLocation()
-  const sessionId = useStore($focusedStoredSessionId)
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
+  // Chats goes to the main chat's route, never a tile's: the route names the main chat, so a focused
+  // tile returns to the layout it sits in instead of being pulled into the main pane.
+  const sessionId = useStore($selectedStoredSessionId)
   const panelFor = usePanelToggle()
   const connCopy = useConnectionsCopy()
   const {
@@ -816,7 +820,9 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
     pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
       ? 'profiles'
       : appViewForPath(pathname)
-  const view = focusedSessionIsTile ? 'chat' : routeView
+  // A focused tile makes the rail follow the chat, except under an overlay (Settings): that covers
+  // the whole tree, so Chats must navigate back instead of folding a sidebar nobody can see.
+  const view = focusedSessionIsTile && !isOverlayView(routeView) ? 'chat' : routeView
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
   const routinesAlert = useRoutinesAlert()

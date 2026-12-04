@@ -131,9 +131,22 @@ except ImportError as _import_exc:
     # Not installed is a normal optional state (debug); installed-but-broken logs its traceback (#87455).
     logger.log(logging.DEBUG if _import_exc.name == "telegram" else logging.WARNING, "[Telegram] python-telegram-bot import failed: %s", _import_exc, exc_info=True)
     TELEGRAM_AVAILABLE = False
-    Update = Bot = Message = InlineKeyboardButton = InlineKeyboardMarkup = Application = Any
-    CommandHandler = CallbackQueryHandler = InlineQueryHandler = TypeHandler = TelegramMessageHandler = HTTPXRequest = Any
-    LinkPreviewOptions = filters = ParseMode = ChatType = None
+    Update: Any = None
+    Bot: Any = None
+    Message: Any = None
+    InlineKeyboardButton: Any = None
+    InlineKeyboardMarkup: Any = None
+    Application: Any = None
+    CommandHandler: Any = None
+    CallbackQueryHandler: Any = None
+    InlineQueryHandler: Any = None
+    TypeHandler: Any = None
+    TelegramMessageHandler: Any = None
+    HTTPXRequest: Any = None
+    LinkPreviewOptions: Any = None
+    filters: Any = None
+    ParseMode: Any = None
+    ChatType: Any = None
 
     # Mock so ContextTypes.DEFAULT_TYPE annotations don't crash class definition without the lib.
     ContextTypes = type("_MockContextTypes", (), {"DEFAULT_TYPE": Any})

@@ -121,7 +121,8 @@ class MCPServerTask:
         self._tools: list = []
         self._registered_tool_names: list[str] = []
         self._config: dict = {}
-        self._error: Optional[Exception] = None
+        self._error: Optional[BaseException] = None
+        self._editor_frozen_manifest: Optional[str] = None
         self._sampling: Optional[SamplingHandler] = None
         self._elicitation: Optional[ElicitationHandler] = None
         self._reconnect_retries: int = 0
@@ -312,12 +313,16 @@ class MCPServerTask:
                 )
 
     async def _keepalive_probe(self) -> None:
+        session = self.session
+        if session is None:
+            raise RuntimeError(f"MCP server '{self.name}' has no active session")
+
         async def list_tools():
-            await asyncio.wait_for(self.session.list_tools(), timeout=_KEEPALIVE_RPC_TIMEOUT)
+            await asyncio.wait_for(session.list_tools(), timeout=_KEEPALIVE_RPC_TIMEOUT)
 
         if not self._ping_unsupported:
             try:
-                await asyncio.wait_for(self.session.send_ping(), timeout=_KEEPALIVE_RPC_TIMEOUT)
+                await asyncio.wait_for(session.send_ping(), timeout=_KEEPALIVE_RPC_TIMEOUT)
                 return
             except Exception as exc:
                 if _is_method_not_found_error(exc):
@@ -394,7 +399,7 @@ class MCPServerTask:
             await asyncio.sleep(0.25)
 
     @staticmethod
-    async def _cancel_waiters(*tasks: asyncio.Task) -> None:
+    async def _cancel_waiters(*tasks: asyncio.Future[Any]) -> None:
         pending = [t for t in tasks if not t.done()]
         for t in pending:
             t.cancel()
@@ -1020,8 +1025,9 @@ class MCPServerTask:
         capabilities = build_caps(offered) if callable(build_caps) else types.ClientCapabilities()
         client_info = getattr(session, "_client_info", None) or types.Implementation(name="hermes-agent", version="0")
         result = await session.send_request(
-            types.InitializeRequest(params=types.InitializeRequestParams(
-                protocolVersion=offered, capabilities=capabilities, clientInfo=client_info)),
+            types.InitializeRequest(params=types.InitializeRequestParams.model_validate({
+                "protocolVersion": offered, "capabilities": capabilities, "clientInfo": client_info,
+            })),
             types.InitializeResult,
         )
         session.adopt(result.model_copy(update={"protocol_version": offered}))

@@ -1,7 +1,7 @@
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
-import { newSessionInAgent, newSessionInProfile } from '@/store/profile'
+import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
 
 import { agentKey, sessionAgentKey, type SimplifiedAgent } from './use-simplified-agents'
 
@@ -23,6 +23,29 @@ export function startSimplifiedAgentSession(
     })
   } else {
     newSessionInProfile(agent.profile)
+  }
+}
+
+/** The owner a split-opened new chat gets: the agent the New chat button would start (`openNewSessionTile`
+ *  options). No agent leaves the tile on its ordinary new-chat owner. */
+export function newSessionSplitTarget(
+  agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'> | undefined
+): { profile?: string; route?: AgentProfileRoute } {
+  if (!agent) {
+    return {}
+  }
+
+  if (!agent.connectionId) {
+    return { profile: agent.profile }
+  }
+
+  return {
+    profile: agent.profile,
+    route: {
+      connectionId: agent.connectionId,
+      profile: agent.profile,
+      ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
+    }
   }
 }
 

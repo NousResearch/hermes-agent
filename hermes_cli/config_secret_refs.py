@@ -267,7 +267,7 @@ def _literal_path(parts: list[str], user_config: dict) -> list[str]:
             continue
         key, consumed = match
         out.append(key)
-        node = node[key]
+        node = node[key] if isinstance(node, dict) else None
         i += consumed
     return out
 

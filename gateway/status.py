@@ -868,7 +868,7 @@ def _read_gateway_lock_record(lock_path: Optional[Path] = None) -> Optional[dict
 
 def _pid_from_record(record: Optional[dict[str, Any]], key: str = "pid") -> Optional[int]:
     try:
-        return int(record[key])
+        return int(record[key]) if record is not None else None
     except (KeyError, TypeError, ValueError):
         return None
 

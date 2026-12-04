@@ -384,6 +384,7 @@ class PlatformRegistry:
             # we waited for; resolve that predecessor instead of a one-shot false negative.
             self._resolve(name, active_scope)
             return
+        assert loader is not None
         token = self._loading.set(self._loading.get() | {load_key})
         try:
             loader()

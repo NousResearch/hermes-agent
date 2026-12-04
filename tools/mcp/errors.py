@@ -281,7 +281,7 @@ def _unwrap_exception_group(exc: BaseException) -> BaseException:
     ``KeyboardInterrupt``/``SystemExit`` leaf anywhere is re-raised, never flattened into a loggable
     error; a non-cancellation leaf is preferred over the ``CancelledError`` noise anyio sprays on siblings."""
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
-        leaf: BaseException = exc.split((KeyboardInterrupt, SystemExit))[0]
+        leaf = exc.split((KeyboardInterrupt, SystemExit))[0]
         if leaf is not None:
             while isinstance(leaf, BaseExceptionGroup) and leaf.exceptions:
                 leaf = leaf.exceptions[0]
@@ -455,6 +455,11 @@ def _make_redirect_header_stripper(httpx_mod, original_url, *, strict: bool = Fa
     def _build_client(**kwargs):
         client = httpx_mod.AsyncClient(**kwargs)
         base_build = getattr(type(client), "_build_redirect_request", None)
+        if base_build is None:
+            raise RuntimeError(
+                "httpx AsyncClient has no _build_redirect_request hook; "
+                "refusing to return client without redirect credential stripping"
+            )
 
         def _build_redirect_request(request, response):
             next_request = base_build(client, request, response)

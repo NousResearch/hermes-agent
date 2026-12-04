@@ -25,9 +25,9 @@ try:
     SLACK_AVAILABLE = True
 except ImportError:
     SLACK_AVAILABLE = False
-    AsyncApp = Any
-    AsyncSocketModeHandler = Any
-    AsyncWebClient = Any
+    AsyncApp: Any = None
+    AsyncSocketModeHandler: Any = None
+    AsyncWebClient: Any = None
 
 import sys
 from pathlib import Path as _Path

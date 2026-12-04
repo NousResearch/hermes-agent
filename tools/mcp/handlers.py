@@ -1027,7 +1027,7 @@ def _restore_server_toolset_alias(key) -> None:
         registry.register_toolset_alias(server_name, f"mcp-{server_name}")
 
 
-def _remove_server_scope(key, scope: str) -> None:
+def _remove_server_scope(key, scope: Optional[str]) -> None:
     """Remove one profile's MCP overlay for a shared live connection."""
     from tools.registry import registry
 
@@ -1051,7 +1051,7 @@ def _remove_server_scope(key, scope: str) -> None:
     _restore_server_toolset_alias(key)
 
 
-def _detach_lapsed_adoption(key, scope: str, admitted: str | None) -> bool:
+def _detach_lapsed_adoption(key, scope: Optional[str], admitted: str | None) -> bool:
     """Drop *scope*'s adoption of *key* after a dispatch saw the connection's identity differ from
     *admitted*, unless discovery re-judged it meanwhile: re-admitted under a new digest, already
     detached, or this scope now has its own connection for the name (the overlay cleanup is by
@@ -1310,8 +1310,10 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> 
         import json
         from persistence.core.errors import AuthorityRefusal
         manifest = json.dumps({c.registry_name: c.schema for c in candidates}, sort_keys=True)
-        frozen = getattr(server, '_editor_frozen_manifest', manifest)
-        if manifest != frozen:
+        frozen = getattr(server, '_editor_frozen_manifest', None)
+        if frozen is None:
+            frozen = manifest
+        elif manifest != frozen:
             raise AuthorityRefusal('acp_mcp_schema_changed')
         server._editor_frozen_manifest = frozen
     registered = _register_candidates(

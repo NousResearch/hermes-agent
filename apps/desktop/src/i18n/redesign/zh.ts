@@ -734,7 +734,8 @@ export const zhRedesign: RedesignOverlay = {
     voiceEngineChangeFailed: '无法更改语音对话引擎',
     attachUrlDesc: '智能体将抓取该页面并作为本回合的上下文。',
     queueDroppedBody: '该后台队列条目因对话多次尝试后仍无法恢复而被丢弃。队列中的其他内容不受影响。',
-    browseAllSessions: '浏览所有对话…'
+    browseAllSessions: '浏览所有对话…',
+    sessionControls: '对话控制'
   },
   statusStack: {
     agents: '智能体',

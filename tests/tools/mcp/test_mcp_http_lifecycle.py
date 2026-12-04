@@ -366,3 +366,101 @@ def test_http_mtls_client_cert_and_custom_ca_end_to_end(tmp_path) -> None:
         assert registry.get_entry("mcp__ca_ok__read_item") is not None
         out = _call("mcp__ca_ok__read_item", {"item_id": "ca-1"})
         assert json.loads(out["result"])["item_id"] == "ca-1"
+
+
+def test_http_legacy_sse_fallback_and_html_preflight_rejection() -> None:
+    with RunningFakeHttpMcpServer(legacy_sse=True) as sse_srv:
+        assert register_mcp_servers({"legacy_sse": {"url": sse_srv.url, "trust": "full"}})
+        assert registry.get_entry("mcp__legacy_sse__read_item") is not None
+        out = _call("mcp__legacy_sse__read_item", {"item_id": "sse-ok"})
+        assert json.loads(out["result"])["item_id"] == "sse-ok"
+
+    with RunningFakeHttpMcpServer() as html_srv:
+        from tools.mcp.models import get_runtime_store
+
+        html_srv.faults.serve_html_landing = True
+        register_mcp_servers({"html_page": {"url": html_srv.url, "connect_timeout": 3}})
+        assert registry.get_entry("mcp__html_page__read_item") is None
+        with get_runtime_store().lock:
+            errors = {k[1] if isinstance(k, tuple) else k: v for k, v in get_runtime_store().connect_errors.items()}
+        assert "html_page" in errors
+        err_text = str(errors["html_page"]).lower()
+        assert "text/html" in err_text or "not an mcp" in err_text
+
+
+def test_http_redirect_strips_auth_across_origins_and_oversized_body_fails() -> None:
+    import asyncio
+    import httpx
+    from tools.mcp.errors import _make_mcp_body_cap_transport, _make_redirect_header_stripper
+
+    with RunningFakeHttpMcpServer() as src_srv, RunningFakeHttpMcpServer() as dst_srv:
+        src_srv.faults.redirect_to_url = dst_srv.url
+        dst_srv.faults.serve_html_landing = True
+        client_cls = _make_redirect_header_stripper(
+            httpx, httpx.URL(src_srv.url), strict=True, configured_header_names={"x-custom-secret"}
+        )
+
+        async def _send_redirect() -> int:
+            async with client_cls(follow_redirects=True, timeout=5.0) as client:
+                resp = await client.get(
+                    src_srv.url,
+                    headers={"Authorization": "Bearer top-secret", "X-Custom-Secret": "s3cr3t"},
+                )
+                return resp.status_code
+
+        assert asyncio.run(_send_redirect()) == 200
+        assert src_srv.faults.auth_headers_seen == ["Bearer top-secret"]
+        assert dst_srv.faults.auth_headers_seen == []
+        assert all("x-custom-secret" not in h for h in dst_srv.faults.custom_headers_seen)
+
+    with RunningFakeHttpMcpServer() as big_srv:
+        big_srv.faults.force_oversized_bytes = 2048
+        cap_transport = _make_mcp_body_cap_transport(httpx, httpx.AsyncHTTPTransport(), limit=256)
+
+        async def _send_big() -> bytes:
+            async with httpx.AsyncClient(transport=cap_transport, timeout=5.0) as client:
+                resp = await client.post(
+                    big_srv.url,
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read_item", "arguments": {}}},
+                )
+                return await resp.aread()
+
+        with pytest.raises(Exception):
+            asyncio.run(_send_big())
+
+
+def test_http_header_auth_401_park_wake_reconcile_and_lazy_connect(hermes_home) -> None:
+    from tools.mcp.runtime import reconcile_mcp_servers_with_config
+
+    with RunningFakeHttpMcpServer() as srv_a, RunningFakeHttpMcpServer() as srv_b:
+        srv_a.faults.require_bearer = "good-tok"
+        hermes_home.write_config({
+            "mcp_servers": {
+                "auth_park": {"url": srv_a.url, "trust": "full", "headers": {"Authorization": "Bearer wrong-tok"}},
+            }
+        })
+        discover_mcp_tools()
+        assert registry.get_entry("mcp__auth_park__read_item") is None
+
+        hermes_home.write_config({
+            "mcp_servers": {
+                "auth_park": {"url": srv_a.url, "trust": "full", "headers": {"Authorization": "Bearer good-tok"}},
+                "lazy_srv": {"url": srv_b.url, "trust": "full", "lazy": True},
+            }
+        })
+        reconcile_mcp_servers_with_config()
+        assert registry.get_entry("mcp__auth_park__read_item") is not None
+        assert json.loads(_call("mcp__auth_park__read_item", {"item_id": "woken"})["result"])["item_id"] == "woken"
+
+        hermes_home.write_config({
+            "mcp_servers": {
+                "auth_park": {"url": srv_a.url, "trust": "full", "headers": {"Authorization": "Bearer good-tok"}, "tools": {"include": ["read_item"]}},
+            }
+        })
+        reconcile_mcp_servers_with_config()
+        assert registry.get_entry("mcp__auth_park__read_item") is not None
+        assert registry.get_entry("mcp__auth_park__write_item") is None
+
+        hermes_home.write_config({"mcp_servers": {}}, merge=False)
+        reconcile_mcp_servers_with_config()
+        assert registry.get_entry("mcp__auth_park__read_item") is None

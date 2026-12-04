@@ -74,9 +74,10 @@ class TicketBridge {
   private closed = false
 
   constructor(command: string, cwd: string, env: NodeJS.ProcessEnv, private key: string) {
+    // SAFETY: stdio is explicitly ['pipe', 'pipe', 'pipe'], so stdin/stdout/stderr are non-null streams.
     this.child = spawn(command, ['-P', '-u', '-c', TICKET_SCRIPT], hiddenWindowsChildOptions({
       cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe']
-    }))
+    })) as ChildProcessWithoutNullStreams
     this.child.stderr.resume()
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', data => this.receive(String(data)))
@@ -175,7 +176,7 @@ export function closeGatewayTicketBridges(): void {
 }
 
 interface ResolvedTicketBackend {
-  command: string
+  command: string | null
   kind: string
   shell?: boolean
   env?: NodeJS.ProcessEnv
@@ -191,6 +192,10 @@ const RUNTIME_COMMAND_TIMEOUT_MS = 30_000
 function launcherRuntimePython(backend: ResolvedTicketBackend & { root: string }): Promise<string> {
   return new Promise((resolve, reject) => {
     const fail = (detail: string) => reject(new Error(`Gateway ticket bootstrap could not resolve the installed Hermes Python runtime: ${detail}`))
+
+    if (!backend.command) {
+      return fail('missing launcher command')
+    }
 
     // A .cmd override is a shell backend: quote it as the backend spawn does, or cmd.exe
     // splits a launcher path with a space at the first one (#74064).
@@ -242,12 +247,16 @@ function isFile(candidate: string): boolean {
  * launcher backend names its own. The helper is stdlib-only, so the checkout on
  * PYTHONPATH is its whole import closure (-P still keeps the cwd out).
  */
+function hasBackendCommand(backend: ResolvedTicketBackend): backend is ResolvedTicketBackend & { command: string } {
+  return Boolean(backend.command)
+}
+
 export async function ticketRuntimeFor(backend: ResolvedTicketBackend): Promise<{ command: string; env?: NodeJS.ProcessEnv }> {
   if (backend.ticketCommand) {
     return { command: backend.ticketCommand, env: { ...backend.env, ...backend.ticketEnv } }
   }
 
-  if (backend.kind === 'python' && !backend.shell) {
+  if (backend.kind === 'python' && !backend.shell && hasBackendCommand(backend)) {
     return backend
   }
 

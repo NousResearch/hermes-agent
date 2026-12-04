@@ -8,7 +8,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
+from typing import Any, Dict, Generator, List, Mapping, Optional, Set, Tuple
 
 from agent.runtime_scope import bind_profile_scope
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -870,7 +870,7 @@ def probe_mcp_server_tools() -> dict[str, list[tuple]]:
                  for name, cfg in enabled.items()]
         outcomes = await asyncio.gather(*coros, return_exceptions=True)
         for name, outcome in zip(enabled, outcomes):
-            if isinstance(outcome, Exception):
+            if isinstance(outcome, BaseException):
                 logger.debug("Probe: failed to connect to '%s': %s", name, outcome)
                 continue
             probed_servers.append(outcome)
@@ -912,7 +912,7 @@ class MCPManager:
         self.store: MCPRuntimeStore = _store
 
     @contextmanager
-    def _bound_home(self) -> Iterator[None]:
+    def _bound_home(self) -> Generator[None, None, None]:
         if hermes_home_key(get_hermes_home()) == self.scope_key:
             yield
             return

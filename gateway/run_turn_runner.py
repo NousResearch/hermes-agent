@@ -1054,7 +1054,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 "history contains pending tool outputs from an interrupted turn. "
                 "IGNORE those pending results. Address the user's NEW message "
                 "below FIRST. Do NOT re-execute old tool calls from the history.]\n\n"
-                + ctx.message
+                + (ctx.message or "")
             )
         self._prepend_pending_note("_pending_skills_reload_notes")
         if api_text is not None:

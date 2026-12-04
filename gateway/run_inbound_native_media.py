@@ -256,8 +256,8 @@ def queue_local_file_ref_native_media(
     text: str,
     cwd: str,
 ) -> tuple[list[dict[str, str]], set[tuple[int, int]]]:
-    """Resolve eligible ``@file:`` audio/video/PDF refs for a local canonical-gateway turn."""
-    if not isinstance(text, str) or "@file:" not in text:
+    """Resolve eligible ``@file:`` media and ``@url:`` YouTube refs for a local canonical-gateway turn."""
+    if not isinstance(text, str) or ("@file:" not in text and "@url:" not in text):
         return [], set()
     try:
         turn_model, runtime_kwargs = _resolve_runtime_readonly(

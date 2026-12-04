@@ -77,7 +77,7 @@ async def turn_references(runner, event, source, session_key, text):
     if source.platform == Platform.LOCAL:
         queued: list[dict[str, str]] = []
         handled_spans: set[tuple[int, int]] = set()
-        if "@file:" in target:
+        if "@file:" in target or "@url:" in target:
             queued, handled_spans = await asyncio.to_thread(
                 queue_local_file_ref_native_media,
                 runner,

@@ -792,7 +792,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     native_media_parts: list[dict[str, Any]] = []
     native_media_notes: list[str] = []
     handled_media_spans: set[tuple[int, int]] = set()
-    if isinstance(prompt, str) and "@file:" in prompt:
+    if isinstance(prompt, str) and ("@file:" in prompt or "@url:" in prompt):
         native_media_parts, native_media_notes, handled_media_spans = collect_turn_native_media(
             agent, session, prompt, cwd)
     if isinstance(prompt, str) and "@" in prompt:

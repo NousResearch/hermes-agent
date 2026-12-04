@@ -141,3 +141,39 @@ def test_direct_workspace_media_ref_works_and_blocks_traversal(tmp_path: Path):
     assert len(handled_in) == 1
     assert parts_out == []
     assert handled_out == set()
+
+
+def test_youtube_url_ref_attaches_natively_and_masks_only_youtube(tmp_path: Path):
+    session = _make_session()
+    agent = _make_agent("gemini", "gemini-2.5-flash")
+    prompt = "Watch @url:https://youtu.be/OZ_oCpKYQJ0 and @url:https://example.com"
+    with patch("hermes_cli.config.load_config", return_value={}), \
+         patch("tools.context.host_feature_enabled", return_value=True), \
+         patch("tools.website_policy.check_website_access", return_value=None):
+        parts, notes, handled = collect_turn_native_media(agent, session, prompt, tmp_path)
+
+    assert parts == [{"type": "video_url", "video_url": {"url": "https://www.youtube.com/watch?v=OZ_oCpKYQJ0"}}]
+    assert len(notes) == 1
+    assert "Attached video natively: https://www.youtube.com/watch?v=OZ_oCpKYQJ0" in notes[0]
+    assert len(handled) == 1
+    masked = mask_handled_file_refs(prompt, handled)
+    assert "youtu.be" not in masked
+    assert "@url:https://example.com" in masked
+
+
+def test_youtube_url_ref_skips_when_auxiliary_or_policy_blocked(tmp_path: Path):
+    session = _make_session()
+    agent = _make_agent("gemini", "gemini-2.5-flash")
+    prompt = "Watch @url:https://www.youtube.com/watch?v=OZ_oCpKYQJ0"
+
+    with patch("hermes_cli.config.load_config", return_value={"agent": {"video_input_mode": "auxiliary"}}):
+        parts_aux, _, handled_aux = collect_turn_native_media(agent, session, prompt, tmp_path)
+    assert parts_aux == []
+    assert handled_aux == set()
+
+    with patch("hermes_cli.config.load_config", return_value={}), \
+         patch("tools.context.host_feature_enabled", return_value=True), \
+         patch("tools.website_policy.check_website_access", return_value={"message": "blocked"}):
+        parts_blk, _, handled_blk = collect_turn_native_media(agent, session, prompt, tmp_path)
+    assert parts_blk == []
+    assert handled_blk == set()

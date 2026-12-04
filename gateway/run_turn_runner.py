@@ -1098,13 +1098,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from gateway.run_inbound_native_media import materialize_native_media_parts_with_skipped
             media_parts, skipped_media = materialize_native_media_parts_with_skipped(native_media)
             if skipped_media:
-                skipped_paths = [str(item.get("path") or "") for item in skipped_media]
+                skipped_paths = [str(item.get("path") or item.get("url") or "") for item in skipped_media]
                 logger.warning(
                     "Native media attachment: skipped %d unreadable/invalid path(s): %s",
                     len(skipped_media), skipped_paths,
                 )
                 fallback_notes = "\n".join(
-                    f"[Attached {item.get('kind') or 'media'}: {item.get('filename') or os.path.basename(str(item.get('path') or ''))} ({item.get('path') or ''})]"
+                    f"[Attached {item.get('kind') or 'media'}: {item.get('filename') or os.path.basename(str(item.get('path') or ''))} ({item.get('path') or item.get('url') or ''})]"
                     for item in skipped_media
                 )
                 fallback_message = f"{fallback_notes}\n\n{fallback_message}" if str(fallback_message or "").strip() else fallback_notes

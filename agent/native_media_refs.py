@@ -12,6 +12,7 @@ from agent.context_references import (
     _resolve_path,
     parse_context_references,
 )
+from agent.gemini_urls import normalize_youtube_url
 from agent.image_routing import (
     decide_audio_input_mode,
     decide_pdf_input_mode,
@@ -199,6 +200,33 @@ def _resolve_untracked_media_ref(ref_target: str, cwd: str | Path) -> dict[str, 
     }
 
 
+def has_native_media_ref_syntax(prompt: str) -> bool:
+    """Fast pre-check before parsing ``@file:`` or ``@url:`` native media references."""
+    return isinstance(prompt, str) and ("@file:" in prompt or "@url:" in prompt)
+
+
+def _resolve_youtube_url_ref(ref_target: str, flags: dict[str, bool]) -> dict[str, str] | None:
+    """Resolve a ``@url:`` YouTube link into a native video record if policy and model allow."""
+    if not flags.get("video", False):
+        return None
+    yt_url = normalize_youtube_url(ref_target)
+    if not yt_url:
+        return None
+    from tools.context import host_feature_enabled
+    from tools.website_policy import check_website_access
+
+    if not host_feature_enabled("media_processing"):
+        return None
+    if check_website_access(ref_target) or check_website_access(yt_url):
+        return None
+    return {
+        "kind": "video",
+        "url": yt_url,
+        "mime_type": "video/mp4",
+        "filename": yt_url,
+    }
+
+
 def resolve_native_media_file_refs(
     prompt: str,
     cwd: str | Path,
@@ -207,24 +235,36 @@ def resolve_native_media_file_refs(
     staged_entries: dict[str, dict[str, str]] | None = None,
     max_attachments: int = _MAX_NATIVE_ATTACHMENTS_PER_TURN,
 ) -> tuple[list[dict[str, str]], set[tuple[int, int]]]:
-    """Resolve eligible ``@file:`` audio/video/PDF refs in *prompt* without encoding bodies."""
-    if not isinstance(prompt, str) or "@file:" not in prompt or not any(flags.values()):
+    """Resolve eligible ``@file:`` media and ``@url:`` YouTube refs in *prompt* without encoding bodies."""
+    if not has_native_media_ref_syntax(prompt) or not any(flags.values()):
         return [], set()
 
     refs = [
         ref for ref in parse_context_references(prompt, plugins=False)
-        if ref.kind == "file" and ref.line_start is None
+        if (ref.kind == "file" and ref.line_start is None) or ref.kind == "url"
     ]
     if not refs:
         return [], set()
 
     queued: list[dict[str, str]] = []
     handled_spans: set[tuple[int, int]] = set()
-    seen_paths: set[str] = set()
+    seen_targets: set[str] = set()
 
     for ref in refs:
         if len(queued) >= max_attachments:
             break
+        if ref.kind == "url":
+            yt_entry = _resolve_youtube_url_ref(ref.target, flags)
+            if yt_entry is None:
+                continue
+            yt_url = yt_entry["url"]
+            if yt_url in seen_targets:
+                handled_spans.add((ref.start, ref.end))
+                continue
+            seen_targets.add(yt_url)
+            handled_spans.add((ref.start, ref.end))
+            queued.append(yt_entry)
+            continue
         entry = (staged_entries.get(ref.target) if staged_entries else None) or _resolve_untracked_media_ref(
             ref.target, cwd
         )
@@ -237,7 +277,7 @@ def resolve_native_media_file_refs(
         raw_path = entry.get("path", "")
         if not raw_path:
             continue
-        if raw_path in seen_paths:
+        if raw_path in seen_targets:
             handled_spans.add((ref.start, ref.end))
             continue
         head = peek_file_header_nofollow(
@@ -247,7 +287,7 @@ def resolve_native_media_file_refs(
             continue
         filename = entry.get("filename") or Path(raw_path).name
         mime_type = entry.get("mime_type") or spec.default_mime
-        seen_paths.add(raw_path)
+        seen_targets.add(raw_path)
         handled_spans.add((ref.start, ref.end))
         queued.append({
             "kind": kind,
@@ -266,7 +306,7 @@ def native_media_guidance_notes(queued_records: list[dict[str, str]]) -> list[st
         kind = str(record.get("kind") or "")
         spec = NATIVE_MEDIA_SPECS.get(kind)
         label = spec.label if spec is not None else (kind or "media")
-        filename = str(record.get("filename") or Path(str(record.get("path") or "")).name)
+        filename = str(record.get("filename") or record.get("url") or Path(str(record.get("path") or "")).name)
         notes.append(
             f"[Attached {label} natively: {filename} — already included directly in this message; "
             "inspect it directly without calling media/file tools unless further processing is needed.]"
@@ -303,8 +343,16 @@ def materialize_native_media_records(
     parts: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
     for item in records:
-        raw_path = str(item.get("path") or "")
         kind = str(item.get("kind") or "")
+        raw_url = str(item.get("url") or "")
+        if kind == "video" and raw_url:
+            yt_url = normalize_youtube_url(raw_url)
+            if not yt_url:
+                skipped.append(item)
+                continue
+            parts.append({"type": "video_url", "video_url": {"url": yt_url}})
+            continue
+        raw_path = str(item.get("path") or "")
         mime_type = str(item.get("mime_type") or "")
         filename = str(item.get("filename") or Path(raw_path).name)
         spec = NATIVE_MEDIA_SPECS.get(kind)
@@ -379,13 +427,13 @@ def collect_turn_native_media(
     prompt: Any,
     cwd: str | Path,
 ) -> tuple[list[dict[str, Any]], list[str], set[tuple[int, int]]]:
-    """Build native multimodal parts for ``@file:`` audio/video/PDF references in *prompt*."""
-    if not isinstance(prompt, str) or "@file:" not in prompt:
+    """Build native multimodal parts for ``@file:`` media and ``@url:`` YouTube refs in *prompt*."""
+    if not has_native_media_ref_syntax(prompt):
         return [], [], set()
 
     refs = [
         ref for ref in parse_context_references(prompt, plugins=False)
-        if ref.kind == "file" and ref.line_start is None
+        if (ref.kind == "file" and ref.line_start is None) or ref.kind == "url"
     ]
     if not refs:
         return [], [], set()
@@ -395,7 +443,7 @@ def collect_turn_native_media(
         staged = session.get("staged_native_media")
         if isinstance(staged, dict) and staged:
             for ref in refs:
-                if ref.target in staged:
+                if ref.kind == "file" and ref.target in staged:
                     staged_hits[ref.target] = staged.pop(ref.target)
 
     flags = _agent_native_flags(agent)
@@ -412,6 +460,6 @@ def collect_turn_native_media(
     if not parts:
         return [], [], set()
     if skipped:
-        skipped_paths = {item.get("path") for item in skipped}
-        queued = [item for item in queued if item.get("path") not in skipped_paths]
+        skipped_keys = {item.get("path") or item.get("url") for item in skipped}
+        queued = [item for item in queued if (item.get("path") or item.get("url")) not in skipped_keys]
     return parts, native_media_guidance_notes(queued), handled_spans

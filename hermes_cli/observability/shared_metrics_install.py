@@ -212,8 +212,12 @@ def install_hosting() -> str:
 
 
 def _root_release_channel() -> str:
-    from hermes_cli.update_channel import read_channel_config
+    from hermes_cli.config_backend import supports_file_tooling
+    from hermes_cli.update_channel import channel_config_path, read_channel_config
+    from hermes_constants import get_hermes_home
 
+    if not supports_file_tooling() and channel_config_path().parent.resolve() != get_hermes_home().resolve():
+        return "unknown"  # another profile's remote config is a network fetch, here under the session lock
     return release_channel(read_channel_config())
 
 

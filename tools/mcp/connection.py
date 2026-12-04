@@ -1343,7 +1343,7 @@ async def _preflight_stdio_command(server_name: str, command: str, args: list) -
     return command, args
 
 
-_MCP_AVAILABLE = _MCP_HTTP_AVAILABLE = False
+_MCP_AVAILABLE = False
 _MCP_SAMPLING_TYPES = _MCP_NOTIFICATION_TYPES = _MCP_ELICITATION_TYPES = False
 sse_client: Any = None
 ClientSession: Any = None
@@ -1361,7 +1361,6 @@ except Exception:
 _MCP_SDK_IMPORT_ATTEMPTED = False
 _MCP_SDK_IMPORT_LOCK = threading.Lock()
 _MCP_SDK_PROBED_SESSION: Any = None
-_MCP_HTTP_IMPORT_ERROR: Optional[str] = None
 _MCP_SDK_IMPORT_ERROR: Optional[str] = None
 _DeadlockError = getattr(getattr(importlib, "_bootstrap", None), "_DeadlockError", RuntimeError)
 _SDK_HTTPX_MOD: Any = None
@@ -1409,11 +1408,11 @@ def _import_with_deadlock_retry(module_name: str):
 
 def _ensure_mcp_sdk() -> bool:
     """Lazily import pinned mcp 2.x SDK on first use (keeps CLI startup import free)."""
-    global _MCP_SDK_IMPORT_ATTEMPTED, _MCP_AVAILABLE, _MCP_HTTP_AVAILABLE
+    global _MCP_SDK_IMPORT_ATTEMPTED, _MCP_AVAILABLE
     global _MCP_SAMPLING_TYPES, _MCP_NOTIFICATION_TYPES, _MCP_ELICITATION_TYPES
     global ClientSession, StdioServerParameters, stdio_client, streamable_http_client, sse_client
     global LATEST_PROTOCOL_VERSION, LATEST_HANDSHAKE_VERSION, _JSONRPC_METHOD_NOT_FOUND
-    global _MCP_HTTP_IMPORT_ERROR, _MCP_SDK_IMPORT_ERROR, _MCP_SDK_PROBED_SESSION
+    global _MCP_SDK_IMPORT_ERROR, _MCP_SDK_PROBED_SESSION
 
     if not _MCP_AVAILABLE:
         return False
@@ -1457,8 +1456,6 @@ def _ensure_mcp_sdk() -> bool:
         for sym in _MCP_TYPE_EXPORTS:
             if hasattr(types_mod, sym):
                 globals()[sym] = getattr(types_mod, sym)
-        _MCP_HTTP_AVAILABLE = True
-        _MCP_HTTP_IMPORT_ERROR = None
         _MCP_SAMPLING_TYPES = _MCP_ELICITATION_TYPES = _MCP_NOTIFICATION_TYPES = True
         _MCP_SDK_IMPORT_ERROR = None
         _MCP_SDK_IMPORT_ATTEMPTED = True

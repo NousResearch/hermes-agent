@@ -12,8 +12,12 @@ Resolution order:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tomllib
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
@@ -362,6 +366,43 @@ def get_code_identity(refresh: bool = False) -> dict:
     }
 
 
+# ``root -> HEAD`` answers held by an enclosing :func:`shared_head_reads` block, else None.
+_head_reads: ContextVar[dict[str, str] | None] = ContextVar("hermes_head_reads", default=None)
+
+
+@contextmanager
+def shared_head_reads() -> Iterator[None]:
+    """Answer every HEAD read of one checkout inside the block with the first read's answer.
+
+    A CLI start asks ``git rev-parse HEAD`` three times within a few hundred milliseconds: the
+    pending-restart check, boot maintenance and its default-plugin step. A git process is ~10 ms
+    on Linux but 55-110 ms on Windows, where two of the three are spared on every command.
+    The block is the caller's statement that the checkout does not move while it runs; outside
+    one, every read still asks git (a long-lived process must see an update's new HEAD).
+    Only an answer is shared: the readers do not run the same git (PATH's, PM's pinned one), so
+    one reader's failure says nothing about the next and each still makes its own attempt.
+    """
+    token = _head_reads.set({})
+    try:
+        yield
+    finally:
+        _head_reads.reset(token)
+
+
+def scoped_head(root: Path, read: Callable[[], str | None]) -> str | None:
+    """``read()``, or what an enclosing :func:`shared_head_reads` block already holds for ``root``."""
+    held = _head_reads.get()
+    if held is None:
+        return read()
+    key = os.path.normcase(os.path.abspath(root))
+    if key in held:
+        return held[key]
+    head = read()
+    if head:
+        held[key] = head
+    return head
+
+
 def read_checkout_sha() -> str | None:
     """The running install's commit, re-read now: the stamp's, else ``git rev-parse HEAD``.
 
@@ -384,4 +425,6 @@ def installed_commit_sha() -> str | None:
     if stamp is not None:
         return stamp.commit
     repo_dir = _resolve_repo_dir()
-    return _run_git(repo_dir, "rev-parse", "HEAD") if repo_dir is not None else None
+    if repo_dir is None:
+        return None
+    return scoped_head(repo_dir, lambda: _run_git(repo_dir, "rev-parse", "HEAD"))

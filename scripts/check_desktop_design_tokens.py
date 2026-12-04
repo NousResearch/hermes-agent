@@ -70,12 +70,17 @@ BASELINE = REPO / "scripts" / "desktop_design_tokens_baseline.json"
 # The rail pages' one column and the only file outside tokens/ that may lay it out.
 PAGE_COLUMN = "--portal-column-page"
 PAGE_STAGE_CONTRACT = "app/redesign/portal-pages.css"
-# Global Settings' one 640px column and surface bleed: only portal-layout.css lays the column, and
-# only portal-layout.css + global-overviews.css may bleed surfaces over --portal-settings-inset.
+# Global Settings' one 640px column and shared card bleed (HADESK-379): only portal-layout.css lays
+# the settings column, and only the shared surface contracts (portal-layout.css, global-overviews.css,
+# and page-section.css) may bleed surfaces over --portal-settings-inset.
 SETTINGS_COLUMN = "--portal-settings-column"
 SETTINGS_INSET = "--portal-settings-inset"
 SETTINGS_LAYOUT_CONTRACT = "app/redesign/portal-layout.css"
-SETTINGS_SURFACE_CONTRACTS = (SETTINGS_LAYOUT_CONTRACT, "app/settings/global-overviews.css")
+SETTINGS_SURFACE_CONTRACTS = (
+    SETTINGS_LAYOUT_CONTRACT,
+    "app/redesign/page-section.css",
+    "app/settings/global-overviews.css",
+)
 # Stylesheets whose rules only redesign markup can match: their classes and hooks
 # (``[data-page-surface]``, ``.onboarding-v2``, …) are emitted only on the redesign's branch of the
 # TSX. Which branch emits a class is not visible from the CSS, so the set is named, not derived.

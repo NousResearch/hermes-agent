@@ -12,36 +12,23 @@
   margin-top: calc(0.75rem - var(--settings-section-gap));
 }
 
-/* ── Grouped rows card (1036:7576): the card role (2% fill, 5% hairline, r4), 64px rows, dividers ── */
-
-.global-settings-card {
-  overflow: hidden;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
-  background: var(--portal-surface-card);
-}
+/* ── Grouped rows card (HADESK-379): inherits borderless bleeding PageCard fill/padding, 12px rows ── */
 
 .global-settings-card > div {
   margin-bottom: 0;
 }
 
-/* Rows sit on the card's 16px inset; inside a disclosure they align with its title (738:4900). */
-.global-settings-card [data-slot='settings-row'] {
-  padding-inline: 1rem;
-}
-
-.global-settings-disclosure-body [data-slot='settings-row'] {
+/* Rows supply vertical padding only; the card supplies --portal-settings-inset on both sides. */
+.global-settings-card [data-slot='settings-row'],
+.global-settings-disclosure-body [data-slot='settings-row'],
+.global-settings-disclosure-body .global-settings-card [data-slot='settings-row'] {
   padding-inline: 0;
 }
 
-.global-settings-disclosure-body .global-settings-card [data-slot='settings-row'] {
-  padding-inline: 1rem;
-}
-
 :is(.global-settings-card, .global-settings-disclosure-body) [data-slot='settings-row'] > div {
-  min-height: 4rem;
+  min-height: 0;
   gap: 0.75rem 1.5rem;
-  padding-block: 0.75rem;
+  padding-block: var(--portal-settings-row-pad);
 }
 
 :is(.global-settings-card, .global-settings-disclosure-body)
@@ -120,46 +107,28 @@
   outline-offset: calc(var(--portal-focus-ring-offset) * -1);
 }
 
-/* Section head (856:3409): 15 Medium title, 12px to its card, optional right-aligned meta. */
+/* Section head: inherits shared .portal-section-head geometry (flush on left and right text edges). */
 .global-settings-section {
   display: grid;
   gap: 0.75rem;
 }
 
-.global-settings-section-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.global-settings-section-head h3 {
-  font-size: var(--portal-type-section-size);
-  font-weight: var(--portal-weight-medium);
-  line-height: 1.1;
-}
-
-.global-settings-section-head > span {
-  color: var(--ui-text-secondary);
-  font-size: var(--portal-type-ui-size);
-  line-height: 1.4;
-}
-
-/* ── Advanced disclosure (856:3467): a card (1036:7576) with a count badge and chevron ── */
+/* ── Advanced disclosure (HADESK-379): borderless bleeding card with count badge and chevron ── */
 
 .global-settings-disclosure {
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
-  background: var(--portal-surface-card);
+  margin-inline: calc(-1 * var(--portal-settings-inset));
+  border: 0;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--ui-bg-card);
+  overflow: clip;
 }
 
 .global-settings-disclosure > summary {
   display: flex;
-  min-height: 4.375rem;
+  min-height: 0;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.875rem 1rem;
+  padding: var(--portal-settings-row-pad) var(--portal-settings-inset);
   border-radius: inherit;
   list-style: none;
   cursor: pointer;
@@ -225,18 +194,18 @@
 .global-settings-disclosure-body {
   display: grid;
   gap: 1rem;
-  padding: 0 1rem 1rem;
+  padding: 0 var(--portal-settings-inset) var(--portal-card-pad-block);
 }
 
 .global-settings-disclosure-body [data-slot='settings-row'] + [data-slot='settings-row'] {
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
-/* A disclosure body that holds whole rows lets them run to the card's edges. Every depth flattens
-   (SettingsGroup wrappers included) so Agent Settings' nested cards start from the disclosure
-   surface, not a second border, tint or radius. */
+/* A nested card inside a disclosure body (at any depth, SettingsGroup wrappers included) yields
+   its bleed, padding, border, radius and fill to the outer disclosure card. */
 .global-settings-disclosure-body .global-settings-card {
-  margin-inline: -1rem;
+  margin-inline: 0;
+  padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -273,19 +242,20 @@
   gap: var(--portal-page-rhythm);
 }
 
-/* Machines' connection panels (18563:12326): cloud agent picker / remote address / SSH form. */
+/* Machines' connection panels (18563:12326): PageCard supplies the horizontal inset. */
 .portal-connection-panel > div:not([data-slot='settings-row']) {
-  padding-inline: 1rem;
+  padding-inline: 0;
 }
 
-/* Rows already carry the inset inside the card; a padded sub-container owns their inline edge. */
 .portal-connection-panel > div:not([data-slot='settings-row']) [data-slot='settings-row'] {
   padding-inline: 0;
 }
 
-/* Providers ▸ Accounts (895:21016): the onboarding rows seated on the one card. */
+/* Providers ▸ Accounts (895:21016): the onboarding rows seated on the one PageCard (which supplies
+   the horizontal inset). */
 .portal-provider-list > .portal-provider-row {
-  padding: 0.25rem;
+  padding-block: 0.25rem;
+  padding-inline: 0;
 }
 
 .portal-provider-list > .portal-provider-row + .portal-provider-row {
@@ -298,7 +268,7 @@
 }
 
 .portal-provider-list > .portal-provider-row-label {
-  padding: 0.5rem 1rem 0.25rem;
+  padding: 0.5rem 0 0.25rem;
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-medium);
@@ -306,12 +276,13 @@
 }
 
 .portal-provider-list > .portal-provider-row-action {
-  padding: 0.5rem 1rem;
+  padding: 0.5rem 0;
 }
 
 .global-shortcut-primary > div {
-  min-height: 4rem;
-  padding-inline: 1rem;
+  min-height: 0;
+  padding-block: var(--portal-settings-row-pad);
+  padding-inline: 0;
 }
 
 /* Settings rail → Agent settings (856:2764): a card with icon, label, description and chevron. */
@@ -365,45 +336,61 @@
   line-height: 1.4;
 }
 
-/* A loading card's rows (SettingsCardSkeleton) at the loaded rows' heights: a 64px setting row, a
-   48px add row. */
+/* A loading card's rows (SettingsCardSkeleton): card supplies the horizontal inset. */
 .global-settings-skeleton-row {
   display: grid;
-  min-height: 4rem;
+  min-height: 0;
   align-content: center;
   gap: 0.375rem;
-  padding: 0.75rem 1rem;
+  padding-block: var(--portal-settings-row-pad);
+  padding-inline: 0;
 }
 
 .global-settings-skeleton-row[data-add-row] {
   min-height: 3rem;
 }
 
-/* A list card with nothing in it yet: one quiet line on the card's 16px inset. */
+/* A list card with nothing in it yet: one quiet line on the card's text edge. */
 .global-settings-empty-row {
-  padding: 0.875rem 1rem;
+  padding-block: var(--portal-settings-row-pad);
+  padding-inline: 0;
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-ui-size);
   line-height: 1.4;
 }
 
-/* A list card row that opens something: 64px, 14 Medium label over a 13px tertiary line, chevron. */
+/* A list card row that opens something: label over tertiary line, chevron; text sits on the card's
+   exact text edge while hover bleeds cleanly to the card edges. */
 .global-settings-link-row {
+  position: relative;
+  isolation: isolate;
   display: flex;
   width: 100%;
-  min-height: 4rem;
+  min-height: 0;
   align-items: center;
   gap: 1rem;
-  padding: 0.75rem 1rem;
+  padding-block: var(--portal-settings-row-pad);
+  padding-inline: 0;
   color: var(--ui-text-primary);
   text-align: start;
+}
+
+.global-settings-link-row::before,
+.global-settings-add-row::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  inset-inline: calc(-1 * var(--portal-settings-inset));
+  background: transparent;
+  pointer-events: none;
 }
 
 .global-settings-card > * + .global-settings-link-row {
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
-.global-settings-link-row:hover {
+.global-settings-link-row:hover::before {
   background: var(--portal-surface-row-hover);
 }
 
@@ -437,14 +424,17 @@
   color: var(--ui-text-quaternary);
 }
 
-/* "+ Add …" closing row of a list card (856:5142): 48px, 14px label, hover tint, hairline above. */
+/* "+ Add …" closing row of a list card (856:5142): label sits on text edge, hover bleeds to card edges. */
 .global-settings-add-row {
+  position: relative;
+  isolation: isolate;
   display: flex;
   width: 100%;
-  min-height: 3rem;
+  min-height: 0;
   align-items: center;
   gap: 0.625rem;
-  padding: 0 1rem;
+  padding-block: var(--portal-settings-row-pad);
+  padding-inline: 0;
   color: var(--ui-text-primary);
   font-size: var(--portal-type-body-size);
   text-align: start;
@@ -454,7 +444,7 @@
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
-.global-settings-add-row:hover:not(:disabled) {
+.global-settings-add-row:hover:not(:disabled)::before {
   background: var(--portal-surface-row-hover);
 }
 
@@ -476,7 +466,7 @@
 .gateway-connection-editor {
   display: grid;
   gap: 0.75rem;
-  padding: 1rem;
+  padding-block: 1rem;
 }
 
 /* A saved connection's status (18563:12578): the shared status-label pairs, at the label's 12px
@@ -538,11 +528,11 @@
 }
 
 [data-slot='overlay-main'] .gateway-connections-card > .global-settings-add-row {
-  padding-inline: var(--portal-settings-inset);
+  padding-inline: 0;
 }
 
-.gateway-connections-card > .global-settings-add-row:hover:not(:disabled) {
-  background: none;
+.gateway-connections-card > .global-settings-add-row:hover:not(:disabled)::before {
+  background: transparent;
 }
 
 .gateway-connections-card
@@ -672,11 +662,12 @@
 
 /* Account & Plan (856:1835): usage rows keep classic's label | gauge | value columns at card width. */
 .billing-usage-card > div > div {
-  min-height: 4rem;
+  min-height: 0;
   grid-template-columns: minmax(0, 10rem) minmax(0, 1fr) auto;
   align-items: center;
   gap: 1rem;
-  padding-inline: 1rem;
+  padding-block: var(--portal-settings-row-pad);
+  padding-inline: 0;
 }
 
 .billing-usage-card > div > div > :last-child {
@@ -704,18 +695,19 @@
   line-height: 1.4;
 }
 
-/* Agent › Model fallbacks (895:10560): numbered rows of provider + model selects on the card inset. */
+/* Agent › Model fallbacks (895:10560): numbered rows of provider + model selects on the text edge. */
 .fallback-models-card > div:not(.global-settings-add-row) {
-  min-height: 3.5rem;
-  padding: 0.625rem 1rem;
+  min-height: 0;
+  padding-block: var(--portal-settings-row-pad);
+  padding-inline: 0;
 }
 
-/* Key lists (895:21016 API keys, 895:23456 tool keys): credential rows sit flush in the list card,
-   divided by hairlines, label beside its field at the card's 640px width. */
+/* Key lists (895:21016 API keys, 895:23456 tool keys): credential rows sit on the text edge inside
+   the shared bleeding card, divided by hairlines. */
 :is(.provider-keys-card, .credential-keys-card) > div:not(.global-settings-add-row) > div,
 .provider-keys-card > button:first-child {
   border-radius: 0;
-  padding-inline: 1rem;
+  padding-inline: 0;
 }
 
 @container (min-width: 32rem) {
@@ -812,7 +804,7 @@
   :is(.global-settings-card, .global-settings-disclosure, .appearance-make-it-yours .discovery-theme-controls) {
   border: 0;
   border-radius: var(--portal-radius-settings-card);
-  background: var(--portal-settings-card);
+  background: var(--ui-bg-card);
 }
 
 :root[data-shell='portal']
@@ -820,16 +812,7 @@
   [data-slot='overlay-main']
   .appearance-make-it-yours
   .discovery-theme-controls {
-  padding: var(--portal-settings-card-pad) var(--portal-settings-inset);
-}
-
-:root[data-shell='portal'] [data-page-surface] [data-slot='overlay-main'] .global-settings-card {
-  padding-block: var(--portal-settings-card-pad);
-}
-
-:root[data-shell='portal'] [data-page-surface] [data-slot='overlay-main'] .global-settings-card [data-slot='settings-row'],
-:root[data-shell='portal'] [data-page-surface] [data-slot='overlay-main'] .global-settings-disclosure > summary {
-  padding-inline: var(--portal-settings-inset);
+  padding: var(--portal-card-pad-block) var(--portal-settings-inset);
 }
 
 :root[data-shell='portal']
@@ -951,42 +934,15 @@
 }
 
 /* ── LB-08: one text edge per page ──
-   Every top-level settings surface bleeds out by --portal-settings-inset (above), so its text pads
-   back in by the same inset. Cards of grouped rows already do it through [data-slot='settings-row'];
-   the row shapes that draw their own grid — usage, fallback models, key lists, link/add/empty rows
-   and the gateway editor — take the same inset here. Only the card, banner and hover/selected fills
-   extend past the edge; every line of text starts and ends on it. */
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  :is(
-    .billing-usage-card > div > div,
-    .fallback-models-card > div:not(.global-settings-add-row),
-    :is(.provider-keys-card, .credential-keys-card) > div:not(.global-settings-add-row) > div,
-    .provider-keys-card > button:first-child,
-    .gateway-connection-editor
-  ):not(:is(.global-settings-disclosure-body *)) {
-  padding-inline: var(--portal-settings-inset);
-}
-
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  :is(.global-settings-card, .global-settings-disclosure):not(:is(.global-settings-disclosure-body *))
-  > :is(
-    .global-settings-link-row,
-    .global-settings-add-row,
-    .global-settings-empty-row,
-    .global-settings-skeleton-row
-  ) {
-  padding-inline: var(--portal-settings-inset);
-}
+   Cards and disclosures supply --portal-settings-inset themselves via PageCard / page-section.css,
+   so rows keep padding-inline: 0 everywhere (both Global Settings and Agent Settings). */
 
 /* Descriptions are the 12px secondary line, never the 14px row label. */
 :root[data-shell='portal']
   [data-page-surface]
   [data-slot='overlay-main']
   :is(
+    .portal-section-description,
     .global-settings-section-description,
     .global-settings-link-row-description,
     .global-settings-link-row-meta,
@@ -995,60 +951,9 @@
   font-size: var(--portal-type-meta-size);
 }
 
-/* A disclosure body sits on the same text edge as its summary and the page: its card is pulled to
-   the card's edges and its rows pad back in by the inset (LB-08). */
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  .global-settings-disclosure-body {
-  padding-inline: var(--portal-settings-inset);
-}
-
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  .global-settings-disclosure-body
-  > .global-settings-card {
-  margin-inline: calc(-1 * var(--portal-settings-inset));
-}
-
-/* A card nested inside a disclosure is the disclosure surface, not a second card: flatten every
-   depth (SettingsGroup wrappers included) so no hairline, tint or radius paints again. Rows then
-   pad back to the page edge exactly once. */
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  .global-settings-disclosure-body
-  .global-settings-card {
-  margin-inline: calc(-1 * var(--portal-settings-inset));
-  padding-block: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-/* Non-row card content (intro copy, search fields, editors) keeps the card rows' inline edge:
-   2rem on the settings page, 1rem in tighter embeds. Rows inside it own no extra inset. */
+/* Non-row card content (intro copy, search fields, editors) inherits PageCard's horizontal inset
+   without doubling it; inside a disclosure body, preserve row vertical spacing. */
 .global-settings-card-body {
-  padding-inline: 0;
-}
-
-:root[data-shell='portal'] .global-settings-card-body {
-  padding-inline: 1rem;
-}
-
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  .global-settings-card-body {
-  padding-inline: var(--portal-settings-inset);
-}
-
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  .global-settings-card-body
-  [data-slot='settings-row'] {
   padding-inline: 0;
 }
 
@@ -1060,45 +965,7 @@
   padding-block: var(--portal-settings-row-pad);
 }
 
-/* Providers ▸ Accounts rows start on the page's one text edge (LB-08), and the onboarding
-   featured row's outset arc frame never double-frames a settings card. */
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  .portal-provider-list
-  > .portal-provider-row,
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  .portal-provider-list
-  > .portal-provider-row-label,
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  .portal-provider-list
-  > .portal-provider-row-action {
-  padding-inline: var(--portal-settings-inset);
-}
-
+/* The onboarding featured row's outset arc frame never double-frames a settings card. */
 :root[data-shell='portal'] .portal-provider-list .arc-border {
   display: none;
-}
-
-/* Connection panels: a padded sub-container owns its rows' inline edge, so their inset is not
-   added a second time on top of the card's inset. */
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  .portal-connection-panel
-  > div:not([data-slot='settings-row']) {
-  padding-inline: var(--portal-settings-inset);
-}
-
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  .portal-connection-panel
-  > div:not([data-slot='settings-row'])
-  [data-slot='settings-row'] {
-  padding-inline: 0;
 }

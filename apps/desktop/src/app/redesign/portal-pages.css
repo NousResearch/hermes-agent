@@ -21,8 +21,10 @@
 :where(:root[data-shell='portal']) [data-page-surface] :is(.page-stage, .management-panel.page-stage) {
   --page-stage-nav: 0px;
   --page-stage-scrollbar: 0px;
+  /* Reserve the scrollbar width on top of the floor inset so a scrolling stage's padding box never
+     shrinks below --page-content-inset (which cards bleed across via --portal-settings-inset). */
   --page-stage-gutter: max(
-    var(--page-content-inset),
+    calc(var(--page-content-inset) + var(--page-stage-scrollbar)),
     (100% - var(--page-stage-nav) - var(--portal-column-page)) / 2
   );
   /* The column's two paddings. They ride the box that scrolls — the stage itself, or the scroller
@@ -579,14 +581,14 @@
 :root[data-shell='portal'] :is([data-page-surface], [data-slot='dialog-content']) [data-slot='empty-state'] {
   min-height: 0;
   padding: 1.5rem 1rem;
-  border: 1px solid var(--ui-stroke-tertiary);
-  border-radius: var(--portal-radius-card);
+  border: 0;
+  border-radius: var(--portal-radius-settings-card);
   background: var(--ui-bg-card);
 }
 
 :root[data-shell='portal']
   :is([data-page-surface], [data-slot='dialog-content'])
-  :is(.global-settings-card, .agent-settings-card)
+  :is(.portal-card, .global-settings-card, .agent-settings-card)
   [data-slot='empty-state'] {
   padding-block: 1.25rem;
   border: 0;

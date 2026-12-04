@@ -64,10 +64,16 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
     <SettingsContent>
       <SettingsPageDescription className="appearance-overview-intro">{copy.intro}</SettingsPageDescription>
       <div className="appearance-overview" data-slot="appearance-overview">
-        <section aria-label={t.settings.appearance.themeTitle} className="appearance-mode-section appearance-make-it-yours" id={settingElementId(ids.theme)}>
-          <div className="global-settings-section-head">
+        <section
+          aria-label={t.settings.appearance.themeTitle}
+          className="appearance-mode-section appearance-make-it-yours"
+          id={settingElementId(ids.theme)}
+        >
+          <div className="portal-section-head global-settings-section-head">
             <h3>{t.settings.appearance.themeTitle}</h3>
-            <span>{forHost(pages.savedHere)}</span>
+            <div className="portal-section-trailing">
+              <span className="portal-section-meta">{forHost(pages.savedHere)}</span>
+            </div>
           </div>
           <MakeItYours />
         </section>

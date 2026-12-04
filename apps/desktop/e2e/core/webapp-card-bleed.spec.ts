@@ -1,0 +1,419 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { expect, type Page, test } from '@playwright/test'
+
+import { seedUiPreferences } from '../ui-preferences-seed'
+
+import { composer, send, webappLaunchLink, withWebapp } from './harness'
+
+const GUIDANCE = {
+  checkIn: 'dismissed',
+  firstTimeSplash: 'seen',
+  renameSplash: 'not_applicable',
+  usageStatsOffer: 'cleared'
+} as const
+
+interface SurfaceMeasurement {
+  page: string
+  width: number
+  mode: 'dark' | 'light'
+  expectedBleed: number
+  textEdge: { left: number; right: number } | null
+  sectionHeads: Array<{ text: string; left: number; right: number; leftDelta: number | null }>
+  cards: Array<{
+    selector: string
+    left: number
+    right: number
+    bleedLeft: number | null
+    bleedRight: number | null
+    borderWidths: string[]
+    background: string
+    firstRowLeft: number | null
+    rowLeftDelta: number | null
+  }>
+  borderedContainers: Array<{ selector: string; border: string }>
+  borderedControlsCount: number
+  headerClipped: boolean
+  horizontalOverflow: boolean
+}
+
+async function measureSurface(
+  page: Page,
+  label: string,
+  width: number,
+  mode: 'dark' | 'light'
+): Promise<SurfaceMeasurement> {
+  const expectedBleed = width < 640 ? 16 : 24
+
+  return page.evaluate(
+    ({ expectedBleed, label, mode, width }) => {
+      const round = (n: number) => Math.round(n * 10) / 10
+      const visible = (el: Element | null): el is HTMLElement => {
+        if (!(el instanceof HTMLElement)) {
+          return false
+        }
+
+        const r = el.getBoundingClientRect()
+        const cs = getComputedStyle(el)
+
+        return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'
+      }
+
+      // Compute the inner content box of the page header (excluding any outer padding-inline on
+      // .portal-page-header itself on PageSearchShell & Global Settings pages).
+      const contentEdges = (el: HTMLElement) => {
+        const r = el.getBoundingClientRect()
+        const cs = getComputedStyle(el)
+
+        return {
+          left: r.left + parseFloat(cs.paddingLeft || '0'),
+          right: r.left + el.clientWidth - parseFloat(cs.paddingRight || '0')
+        }
+      }
+
+      const subpageHeader = document.querySelector('.agent-settings-body > header h2')
+      const agentBody = document.querySelector('.agent-settings-body')
+      const pageHeader = document.querySelector('.portal-page-header')
+
+      let textEdge: { left: number; right: number } | null = null
+
+      if (visible(subpageHeader) && visible(agentBody)) {
+        const edges = contentEdges(agentBody)
+        textEdge = { left: round(edges.left), right: round(edges.right) }
+      } else if (visible(pageHeader)) {
+        const edges = contentEdges(pageHeader)
+        textEdge = { left: round(edges.left), right: round(edges.right) }
+      }
+
+      const sectionHeads = [...document.querySelectorAll('[data-slot="portal-section-head"], .catalog-section-heading')]
+        .filter(visible)
+        .map(el => {
+          const r = el.getBoundingClientRect()
+
+          return {
+            left: round(r.left),
+            leftDelta: textEdge ? round(r.left - textEdge.left) : null,
+            right: round(r.right),
+            text: (el.textContent ?? '').trim().slice(0, 40)
+          }
+        })
+
+      const cardSelectors = [
+        '[data-slot="portal-card"]',
+        '.global-settings-disclosure',
+        '.catalog-featured-track',
+        '[data-catalog-section="featured"] > [data-catalog-card]',
+        '.catalog-bento',
+        '.catalog-developer'
+      ].join(', ')
+
+      const cards = [...document.querySelectorAll(cardSelectors)]
+        .filter(visible)
+        .filter(el => !el.parentElement?.closest('[data-slot="portal-card"], .global-settings-disclosure-body'))
+        .map(el => {
+          const r = el.getBoundingClientRect()
+          const cs = getComputedStyle(el)
+          const borderWidths = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth]
+
+          const row = el.querySelector(
+            '[data-slot="settings-row"] > div, .agent-directory-card, .agent-directory-shared-row, .agent-overview-row, .agent-instructions-preview, .routines-row, .conn-app-row, .library-table, .portal-safety-mode, .global-settings-link-row, .global-settings-add-row, .global-settings-empty-row, summary, [data-catalog-card] .catalog-card-topline, [data-catalog-card] .catalog-card-copy'
+          )
+          const rowContent = visible(row) ? contentEdges(row) : null
+          const colParent = el.closest('.agent-overview-column')
+          const refEdges = visible(colParent) ? contentEdges(colParent) : textEdge
+
+          return {
+            background: cs.backgroundColor,
+            bleedLeft: refEdges ? round(refEdges.left - r.left) : null,
+            bleedRight: refEdges ? round(r.right - refEdges.right) : null,
+            borderWidths,
+            firstRowLeft: rowContent ? round(rowContent.left) : null,
+            left: round(r.left),
+            right: round(r.right),
+            rowLeftDelta: rowContent && refEdges ? round(rowContent.left - refEdges.left) : null,
+            selector: el.className || el.tagName
+          }
+        })
+
+      const containerSelectors = [
+        '[data-slot="portal-card"]',
+        '.global-settings-card',
+        '.global-settings-disclosure',
+        '[data-catalog-card]',
+        '.library-table-card',
+        '.library-card',
+        '[data-slot="empty-state"]',
+        '[data-testid^="relay-link-"]'
+      ].join(', ')
+
+      const borderedContainers = [...document.querySelectorAll(containerSelectors)].filter(visible).flatMap(el => {
+        const cs = getComputedStyle(el)
+        const widths = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth]
+        const hasBorder = widths.some(w => parseFloat(w) > 0)
+
+        return hasBorder ? [{ border: widths.join(' '), selector: `${el.tagName}.${el.className}` }] : []
+      })
+
+      // Verify form fields keep visible borders / rings.
+      const controls = [
+        ...document.querySelectorAll(
+          'input:not([type="radio"]):not([type="checkbox"]), [data-slot="select-trigger"], button[data-variant="outline"]'
+        )
+      ].filter(visible)
+      const borderedControlsCount = controls.filter(el => {
+        const cs = getComputedStyle(el)
+
+        return (
+          parseFloat(cs.borderTopWidth) > 0 ||
+          parseFloat(cs.borderBottomWidth) > 0 ||
+          (cs.boxShadow !== 'none' && cs.boxShadow.includes('inset'))
+        )
+      }).length
+
+      const headerStyle = visible(pageHeader) ? getComputedStyle(pageHeader) : null
+      const headerClipped =
+        visible(pageHeader) &&
+        headerStyle !== null &&
+        headerStyle.overflowY !== 'visible' &&
+        pageHeader.scrollHeight > pageHeader.clientHeight + 2
+
+      return {
+        borderedContainers,
+        borderedControlsCount,
+        cards,
+        expectedBleed,
+        headerClipped,
+        horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+        mode,
+        page: label,
+        sectionHeads,
+        textEdge,
+        width
+      }
+    },
+    { expectedBleed, label, mode, width }
+  )
+}
+
+test('HADESK-379: shared bleeding borderless cards and one text edge across widths and modes', async () => {
+  test.setTimeout(180_000)
+  const shotDir = process.env.HADESK_379_SHOTS || ''
+
+  if (shotDir) {
+    mkdirSync(shotDir, { recursive: true })
+  }
+
+  await withWebapp('webapp-card-bleed', async (sandbox, provider, browser) => {
+    seedUiPreferences(sandbox.hermesHome, { 'hermes.desktop.guidance.v1': JSON.stringify(GUIDANCE) })
+
+    // Seed a second agent profile so Agents renders 2 cards in its 2-column grid.
+    const secondProfile = join(sandbox.hermesHome, 'profiles', 'research')
+    mkdirSync(secondProfile, { recursive: true })
+    writeFileSync(join(secondProfile, 'config.yaml'), 'model:\n  default: mock-model\n')
+    writeFileSync(join(secondProfile, 'SOUL.md'), 'You are a focused research assistant.\n')
+    writeFileSync(join(sandbox.hermesHome, 'SOUL.md'), 'You are Hermes, a careful engineering partner.\n')
+
+    // Seed two cron routines (one active, one paused) so Routines & Agent Settings › Routines have real rows.
+    const cronDir = join(sandbox.hermesHome, 'cron')
+    mkdirSync(cronDir, { recursive: true })
+    writeFileSync(
+      join(cronDir, 'jobs.json'),
+      JSON.stringify(
+        {
+          jobs: [
+            {
+              created_at: '2026-12-01T08:00:00Z',
+              deliver: 'local',
+              enabled: true,
+              id: 'routine-morning-brief',
+              name: 'Morning engineering brief',
+              next_run_at: '2026-12-05T08:00:00Z',
+              prompt: 'Summarize open pull requests and failing checks.',
+              schedule: { expr: '0 8 * * 1-5', kind: 'cron' },
+              schedule_display: 'Weekdays at 8:00 AM',
+              state: 'active'
+            },
+            {
+              created_at: '2026-12-01T09:00:00Z',
+              deliver: 'local',
+              enabled: false,
+              id: 'routine-weekly-audit',
+              name: 'Weekly dependency audit',
+              prompt: 'Check outdated workspace packages.',
+              schedule: { expr: '0 10 * * 1', kind: 'cron' },
+              schedule_display: 'Mondays at 10:00 AM',
+              state: 'paused'
+            }
+          ]
+        },
+        null,
+        2
+      )
+    )
+
+    provider.script('U1-lib', [
+      { text: ['LIBRARY_SEED_OK see https://hermes-agent.nousresearch.com/docs and `/tmp/notes.md`.'] }
+    ])
+
+    const context = await browser.newContext({ colorScheme: 'dark', viewport: { width: 1440, height: 900 } })
+
+    await context.addInitScript(() => {
+      localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
+    })
+
+    const page = await context.newPage()
+    page.setDefaultTimeout(20_000)
+
+    await page.goto(webappLaunchLink(sandbox))
+    await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+
+    // Create one real assistant reply with a link + file path so Library and Agent Overview › Recent populate.
+    await send(page, 'U1-lib')
+    await expect(page.getByText('LIBRARY_SEED_OK')).toBeVisible({ timeout: 30_000 })
+
+    const routes: Array<{ label: string; hash: string; waitFor: string; checkBleed: boolean }> = [
+      { checkBleed: true, hash: '#/profiles', label: 'agents', waitFor: '[data-slot="portal-card"]' },
+      {
+        checkBleed: true,
+        hash: '#/settings?agentProfile=default',
+        label: 'agent-overview',
+        waitFor: '.agent-overview-grid'
+      },
+      {
+        checkBleed: true,
+        hash: '#/settings?agentProfile=default&panel=settings&tab=agent:general',
+        label: 'agent-settings-general',
+        waitFor: '.agent-settings-body [data-slot="portal-card"]'
+      },
+      {
+        checkBleed: true,
+        hash: '#/settings?agentProfile=default&panel=settings&tab=config:model',
+        label: 'agent-settings-model',
+        waitFor: '.agent-settings-main-model'
+      },
+      {
+        checkBleed: true,
+        hash: '#/settings?agentProfile=default&panel=settings&tab=config:safety',
+        label: 'agent-settings-safety',
+        waitFor: '.portal-safety-options'
+      },
+      {
+        checkBleed: true,
+        hash: '#/settings?agentProfile=default&panel=settings&tab=agent:schedules',
+        label: 'agent-settings-routines',
+        waitFor: '.agent-settings-body [data-slot="portal-card"]'
+      },
+      { checkBleed: true, hash: '#/cron', label: 'routines', waitFor: '.routines-row' },
+      {
+        checkBleed: true,
+        hash: '#/connections?tab=connectors',
+        label: 'connections-apps',
+        waitFor: '.conn-page [data-slot="portal-card"]'
+      },
+      {
+        checkBleed: false,
+        hash: '#/connections?tab=messaging',
+        label: 'connections-messaging',
+        waitFor: '.master-detail input'
+      },
+      { checkBleed: true, hash: '#/artifacts', label: 'library', waitFor: '.library-table-card' },
+      {
+        checkBleed: true,
+        hash: '#/capabilities?tab=plugins',
+        label: 'market',
+        waitFor: '.catalog-featured-track, .catalog-bento'
+      },
+      {
+        checkBleed: true,
+        hash: '#/settings?tab=config:appearance',
+        label: 'global-settings',
+        waitFor: '.global-settings-card'
+      }
+    ]
+
+    const results: SurfaceMeasurement[] = []
+    const darkWidths = [1280, 1440, 1600, 1920, 600] as const
+    const lightWidths = [1440, 600] as const
+
+    for (const mode of ['dark', 'light'] as const) {
+      await page.emulateMedia({ colorScheme: mode })
+      await page.evaluate(() => {
+        window.location.hash = '#/settings?tab=config:appearance'
+      })
+      await expect(page.locator('.discovery-theme-controls')).toBeVisible({ timeout: 15_000 })
+      await page.locator(`label.discovery-theme-mode:has(input[value="${mode}"])`).click()
+
+      if (mode === 'dark') {
+        await expect(page.locator('html')).toHaveClass(/\bdark\b/)
+      } else {
+        await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
+      }
+
+      const modeWidths = mode === 'dark' ? darkWidths : lightWidths
+
+      for (const width of modeWidths) {
+        await page.setViewportSize({ height: 900, width })
+
+        for (const route of routes) {
+          await page.evaluate(hash => {
+            window.location.hash = hash
+          }, route.hash)
+          await page
+            .locator(route.waitFor)
+            .first()
+            .waitFor({ state: 'visible', timeout: 15_000 })
+            .catch(() => undefined)
+          await page.waitForTimeout(200)
+
+          const m = await measureSurface(page, route.label, width, mode)
+          results.push(m)
+
+          if (shotDir && (width === 1440 || (width === 600 && mode === 'dark'))) {
+            await page.screenshot({ path: join(shotDir, `${route.label}-${mode}-${width}.png`) })
+          }
+
+          // Strict behavioral assertions per surface & width.
+          expect(m.borderedContainers, `${route.label} ${mode}@${width} has bordered container`).toEqual([])
+          expect(m.headerClipped, `${route.label} ${mode}@${width} page header clipped`).toBe(false)
+          expect(m.horizontalOverflow, `${route.label} ${mode}@${width} horizontal overflow`).toBe(false)
+
+          if (route.checkBleed) {
+            expect(m.cards.length, `${route.label} ${mode}@${width} renders cards`).toBeGreaterThan(0)
+
+            for (const card of m.cards) {
+              expect(
+                Math.abs((card.bleedLeft ?? -999) - m.expectedBleed),
+                `${route.label} ${mode}@${width} ${card.selector} left bleed=${card.bleedLeft} expected=${m.expectedBleed}`
+              ).toBeLessThanOrEqual(1.5)
+              expect(
+                Math.abs((card.bleedRight ?? -999) - m.expectedBleed),
+                `${route.label} ${mode}@${width} ${card.selector} right bleed=${card.bleedRight} expected=${m.expectedBleed}`
+              ).toBeLessThanOrEqual(1.5)
+
+              if (card.rowLeftDelta !== null) {
+                expect(
+                  Math.abs(card.rowLeftDelta),
+                  `${route.label} ${mode}@${width} ${card.selector} row left delta=${card.rowLeftDelta}`
+                ).toBeLessThanOrEqual(1.5)
+              }
+            }
+          }
+
+          if (route.label === 'connections-messaging' || route.label === 'agent-settings-model') {
+            expect(
+              m.borderedControlsCount,
+              `${route.label} ${mode}@${width} form controls keep borders`
+            ).toBeGreaterThan(0)
+          }
+        }
+      }
+    }
+
+    if (shotDir) {
+      writeFileSync(join(shotDir, 'measurements.json'), JSON.stringify(results, null, 2))
+    }
+
+    await context.close()
+  })
+})

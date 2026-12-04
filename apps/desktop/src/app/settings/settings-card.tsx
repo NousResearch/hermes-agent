@@ -8,6 +8,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { PageCard, PageSection } from '../redesign/page-section'
+
 // Layout blocks for the redesigned settings pages (Figma 856:*): a page stack, grouped-row cards and
 // collapsible "Advanced"-style disclosures. Classic renders the pre-redesign wrapper each call site
 // already had — none by default — so classic layout stays byte-identical.
@@ -34,7 +36,7 @@ interface SettingsGroupProps {
   id?: string
 }
 
-/** A titled section (856:3409): 15px Medium heading, 12px to its cards. Classic shows no heading. */
+/** A titled section (856:3409): shared section header flush on the text edge, 12px to its cards. Classic shows no heading. */
 export function SettingsGroup({ children, description, id, meta, title }: SettingsGroupProps) {
   const redesign = usePortalShell()
 
@@ -43,14 +45,17 @@ export function SettingsGroup({ children, description, id, meta, title }: Settin
   }
 
   return (
-    <section className="global-settings-section" id={id}>
-      <div className="global-settings-section-head">
-        <h3>{title}</h3>
-        {meta && <span>{meta}</span>}
-        {description && <p className="global-settings-section-description">{description}</p>}
-      </div>
+    <PageSection
+      className="global-settings-section"
+      description={description}
+      headerClassName="global-settings-section-head"
+      heading="h3"
+      id={id}
+      meta={meta}
+      title={title}
+    >
       {children}
-    </section>
+    </PageSection>
   )
 }
 
@@ -88,12 +93,12 @@ interface SettingsCardProps extends Omit<ComponentProps<'div'>, 'className'> {
   classicClassName?: string
 }
 
-/** Grouped rows on one r8 card with hairline dividers between them. */
+/** Grouped rows on the shared borderless bleeding Portal card with hairline dividers between them. */
 export function SettingsCard({ className, classicClassName, ...props }: SettingsCardProps) {
   const redesign = usePortalShell()
 
   if (redesign) {
-    return <div className={cn('global-settings-card', className)} {...props} />
+    return <PageCard className={cn('global-settings-card', className)} {...props} />
   }
 
   return classicClassName === undefined ? (
@@ -114,7 +119,7 @@ interface SettingsCardSkeletonProps {
  *  replaces it lands where the placeholder stood and nothing under it moves. */
 export function SettingsCardSkeleton({ addRow = false, rows }: SettingsCardSkeletonProps) {
   return (
-    <div aria-hidden className="global-settings-card">
+    <PageCard aria-hidden className="global-settings-card">
       {Array.from({ length: rows }, (_, index) => (
         <div className="global-settings-skeleton-row" key={index}>
           <Skeleton className="h-3.5 w-40 max-w-full" />
@@ -126,7 +131,7 @@ export function SettingsCardSkeleton({ addRow = false, rows }: SettingsCardSkele
           <Skeleton className="h-3.5 w-24" />
         </div>
       )}
-    </div>
+    </PageCard>
   )
 }
 

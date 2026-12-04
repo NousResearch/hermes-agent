@@ -87,9 +87,24 @@ def _quant_label(filename: str) -> str:
     return m.group(0).upper() if m else filename
 
 
+def is_complete_gguf_selection(paths: list[str]) -> bool:
+    """One standalone GGUF, or every shard of one split in load order."""
+    if not paths:
+        return False
+    first = _SPLIT_RE.search(paths[0])
+    if first is None:
+        return len(paths) == 1
+    stem, total = paths[0][:first.start()], int(first.group(2))
+    return len(paths) == total and all(
+        path[:-len(".gguf")] == f"{stem}-{index:05d}-of-{total:05d}"
+        for index, path in enumerate(paths, 1)
+    )
+
+
 def repo_files(repo: str) -> list[HFFileGroup]:
     """The servable GGUFs in a repo, grouped: split parts collapse into one entry (first part is
-    what llama.cpp loads); mmproj/draft/MTP-head companions are excluded. Largest quant first."""
+    what llama.cpp loads); incomplete splits and mmproj/draft/MTP-head companions are excluded.
+    Largest quant first."""
     url = f"{_HF}/api/models/{urllib.parse.quote(repo)}/tree/main?recursive=true"
     files = _get_json(url)
 
@@ -114,7 +129,10 @@ def repo_files(repo: str) -> list[HFFileGroup]:
               for path, size in singles]
     for stem, parts in splits.items():
         parts.sort()
-        groups.append(HFFileGroup(label=_quant_label(stem), paths=tuple(p for _, p, _ in parts),
+        paths = [path for _, path, _ in parts]
+        if not is_complete_gguf_selection(paths):
+            continue
+        groups.append(HFFileGroup(label=_quant_label(stem), paths=tuple(paths),
                                   total_bytes=sum(s for _, _, s in parts)))
     groups.sort(key=lambda g: g.total_bytes, reverse=True)
     return groups

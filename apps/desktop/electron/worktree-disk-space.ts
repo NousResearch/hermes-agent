@@ -4,13 +4,17 @@
 // profile's `worktree_min_free_gb` (default 2 GB, 0 turns the check off) and
 // the checkout size is the sum of the HEAD tree's blob sizes. A disk whose free
 // space cannot be read passes: the check guards against a full disk, it must
-// never block work on its own failure.
+// never block work on its own failure. Sizing never fetches: `lsTree` runs with
+// lazy fetch off, so a blob a partial clone lacks prints "BAD" instead of being
+// downloaded onto the disk being measured, and counts at the mean known size.
 import fs from 'node:fs'
 import path from 'node:path'
 
 import { readLocalConfigRecord } from './local-skin'
 
 const GB = 1024 ** 3
+// A blob a partial clone lacks, when no present blob gives a mean.
+const UNKNOWN_BLOB_BYTES = 64 * 1024
 export const DEFAULT_WORKTREE_MIN_FREE_GB = 2
 
 /** The refusal, field for field the REST 507 `detail`. */
@@ -27,24 +31,36 @@ export interface WorktreeLowDisk {
 export interface WorktreeSpaceProbe {
   /** Free bytes on the disk that holds `dir`, null when unreadable. */
   freeBytes: (dir: string) => Promise<null | number>
-  /** Output of `git ls-tree -r -l HEAD` in the repo. */
+  /** Output of `git --no-lazy-fetch ls-tree -r -l HEAD` in the repo. */
   lsTree: () => Promise<string>
 }
 
-/** The HEAD tree's blob bytes; 0 when git could not list it. */
+/** The HEAD tree's blob bytes; 0 when git could not list it. A blob without a
+ *  size ("BAD": not in this partial clone) counts at the mean known size. */
 export function checkoutBytesFromLsTree(out: string): number {
-  let total = 0
+  let known = 0
+  let count = 0
+  let unknown = 0
 
   for (const line of out.split('\n')) {
-    // "<mode> <type> <sha> <size>\t<path>"; a submodule's size is "-".
-    const size = Number(line.split('\t', 1)[0].trim().split(/\s+/)[3])
+    // "<mode> <type> <sha> <size>\t<path>"; a submodule's type is "commit".
+    const fields = line.split('\t', 1)[0].trim().split(/\s+/)
+
+    if (fields[1] !== 'blob') {
+      continue
+    }
+
+    const size = Number(fields[3])
 
     if (Number.isFinite(size)) {
-      total += size
+      known += size
+      count += 1
+    } else {
+      unknown += 1
     }
   }
 
-  return total
+  return known + unknown * (count ? Math.floor(known / count) : UNKNOWN_BLOB_BYTES)
 }
 
 /** The refusal for these numbers, or null when the disk has room (or the check is off). */
@@ -88,7 +104,9 @@ export async function checkWorktreeSpace(
   }
 
   const free = await probe.freeBytes(path.join(repoRoot, '.worktrees'))
-  const checkout = free === null ? 0 : checkoutBytesFromLsTree(await probe.lsTree().catch(() => ''))
+  // Below the floor alone the answer is no: refuse without sizing.
+  const sized = free !== null && free >= Math.max(0, minFreeGb) * GB
+  const checkout = sized ? checkoutBytesFromLsTree(await probe.lsTree().catch(() => '')) : 0
 
   return worktreeSpaceShortfall(repoRoot, free, checkout, minFreeGb)
 }

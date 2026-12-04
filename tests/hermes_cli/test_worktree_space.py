@@ -56,3 +56,28 @@ def test_shortfall_boundary_off_switch_and_fail_open(tmp_path, monkeypatch):
     _margin(0.001)
     free["bytes"] = None
     assert worktree_space.worktree_space_shortfall(str(repo)) is None
+
+
+def _objects(repo) -> int:
+    out = subprocess.run(["git", "count-objects", "-v"], cwd=repo, capture_output=True, text=True, check=True).stdout
+    return sum(int(line.split(":")[1]) for line in out.splitlines() if line.split(":")[0] in ("count", "in-pack"))
+
+
+def test_measuring_a_blobless_clone_fetches_nothing(tmp_path, monkeypatch):
+    """Sizing reads blob sizes; in a partial clone a missing blob is fetched to say its size, which
+    writes to the very disk the gate protects. Missing sizes are estimated instead."""
+    src = _repo(tmp_path)
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(src), str(bare)], check=True, capture_output=True)
+    subprocess.run(["git", "config", "uploadpack.allowFilter", "true"], cwd=bare, check=True)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", "--filter=blob:none", "--no-checkout", f"file://{bare}", str(clone)],
+                   check=True, capture_output=True)
+    before = _objects(clone)
+    floor = int(0.001 * 1024 ** 3)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: _Usage(10 * floor, 0, floor + 1))
+    _margin(0.001)
+
+    short = worktree_space.worktree_space_shortfall(str(clone))
+    assert _objects(clone) == before
+    assert short is not None and short.checkout_bytes > 0  # two blobs of unknown size still count

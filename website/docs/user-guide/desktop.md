@@ -476,15 +476,18 @@ When `hermes gui` runs inside WSL2 with `/dev/dxg` present and Mesa's `d3d12_dri
 
 #### Launch flags and the renderer heap ceiling
 
-Two `desktop.*` keys reach Chromium at launch on every path — `hermes desktop`, the Start-menu shortcut and the Linux `.desktop` entry alike (the app reads them from `config.yaml` before its first window opens):
+Several `desktop.*` keys reach Chromium at launch on every path — `hermes desktop`, the Start-menu shortcut and the Linux `.desktop` entry alike (the app reads them from `config.yaml` before its first window opens):
 
 ```yaml
 desktop:
   electron_flags: ["--ozone-platform=x11"]   # extra Chromium switches; a single string is split on spaces
   renderer_max_old_space_mb: 2048            # V8 heap ceiling for the chat renderer; 0 = Chromium default
+  disable_gpu: false                         # auto | true (always software) | false (always keep the GPU)
 ```
 
 `renderer_max_old_space_mb` is applied as `--js-flags=--max-old-space-size=N` and merged with any `--js-flags` you already pass, so neither overwrites the other. Set it when a very long, tool-heavy session drives the renderer past what the machine can spare: the renderer then hits its own limit and reloads (bounded to three reloads per minute) instead of freezing the whole machine.
+
+Over a remote display (RDP, VNC, SSH X11 forwarding) Hermes falls back to software rendering so the GPU compositor cannot flicker over the wire. Software compositing is CPU-bound, and on a long chat it measurably slows typing (about 5× higher composer keystroke latency in an RDP session). `desktop.disable_gpu` controls this: `auto` (default) disables the GPU only on remote displays, `true` always forces software rendering (for no-GPU VMs where the GPU path hangs), and `false` always keeps the GPU compositor on — the setting to try when the flicker does not bother you but the typing lag does. `HERMES_DESKTOP_DISABLE_GPU` in the environment still wins if set (`0` keeps the GPU, `1` forces software rendering).
 
 Both keys must be written exactly as shown — two spaces of indentation under a top-level `desktop:` key, and four spaces before the `-` of a block list:
 

@@ -137,7 +137,9 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     """Recreate the recorded tree a session's missing *cwd* names -> its path, or None.
 
     Reuses the branch when it survived (its commits come back), else makes it again from the repo's
-    current HEAD. The tree is locked for the session so the stale-tree prune keeps it. Never raises.
+    current HEAD. Like a ``-w`` launch it first checks the disk has room (``resolve_shortfall``:
+    asks on a terminal, else prints the refusal and the commands past it). The tree is locked for
+    the session so the stale-tree prune keeps it. Never raises.
     """
     if not cwd or os.path.isdir(cwd):
         return None
@@ -191,12 +193,16 @@ def _add_tree(repo_root: str, tree: Path, branch: str, git: str, env) -> Optiona
     another tree) -> the branch used, or None. The checkout is made beside *tree* and moved into
     place, so another chat in the same folder never sees a half-written one."""
     from hermes_cli.worktree_ops import _copy_worktree_includes, _git, _git_quiet
+    from hermes_cli.worktree_space import resolve_shortfall
     staging = tree.with_name(f".{tree.name}.recreate-{os.urandom(3).hex()}")
     tree.parent.mkdir(parents=True, exist_ok=True)
     attempts = [(branch, [branch])] if _branch_exists(repo_root, branch) else [(branch, ["-b", branch, "HEAD"])]
     fresh = f"{branch}-{os.urandom(3).hex()}"
     attempts.append((fresh, ["-b", fresh, "HEAD"]))
     for name, args in attempts:
+        if not resolve_shortfall(repo_root, args[-1],
+                                 anyway=f"recreate it yourself: git -C {repo_root} worktree add {tree} {' '.join(args)}"):
+            return None
         result = _git(["worktree", "add", str(staging), *args], repo_root, timeout=120,
                       stdin=subprocess.DEVNULL, env=env, executable=git)
         if result.returncode == 0:

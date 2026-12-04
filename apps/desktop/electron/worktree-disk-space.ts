@@ -2,7 +2,7 @@
 // REST path (hermes_cli/web_git.py::worktree_add): a checkout needs
 // `floor + 2 x checkout size` free on the repo's disk, where the floor is the
 // profile's `worktree_min_free_gb` (default 2 GB, 0 turns the check off) and
-// the checkout size is the sum of the HEAD tree's blob sizes. A disk whose free
+// the checkout size is the sum of the blob sizes of the ref git will check out. A disk whose free
 // space cannot be read passes: the check guards against a full disk, it must
 // never block work on its own failure. Sizing never fetches: `lsTree` runs with
 // lazy fetch off, so a blob a partial clone lacks prints "BAD" instead of being
@@ -31,11 +31,11 @@ export interface WorktreeLowDisk {
 export interface WorktreeSpaceProbe {
   /** Free bytes on the disk that holds `dir`, null when unreadable. */
   freeBytes: (dir: string) => Promise<null | number>
-  /** Output of `git --no-lazy-fetch ls-tree -r -l HEAD` in the repo. */
+  /** Output of `git --no-lazy-fetch ls-tree -r -l <ref>` for the ref the new tree checks out. */
   lsTree: () => Promise<string>
 }
 
-/** The HEAD tree's blob bytes; 0 when git could not list it. A blob without a
+/** The listed tree's blob bytes; 0 when git could not list it. A blob without a
  *  size ("BAD": not in this partial clone) counts at the mean known size. */
 export function checkoutBytesFromLsTree(out: string): number {
   let known = 0

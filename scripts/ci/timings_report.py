@@ -62,11 +62,11 @@ class TimingsUnavailable(Exception):
 def _retry_wait_s(headers, attempt: int) -> float:
     """Seconds to wait before the next attempt, honoring server hints."""
     retry_after = (headers.get("Retry-After") or "").strip() if headers else ""
-    if retry_after.isdigit():
+    if retry_after.isascii() and retry_after.isdecimal():
         return min(float(retry_after), _MAX_RETRY_WAIT_S)
     reset = (headers.get("X-RateLimit-Reset") or "").strip() if headers else ""
     remaining = (headers.get("X-RateLimit-Remaining") or "").strip() if headers else ""
-    if remaining == "0" and reset.isdigit():
+    if remaining == "0" and reset.isascii() and reset.isdecimal():
         return min(max(float(reset) - time.time(), 1.0), _MAX_RETRY_WAIT_S)
     return min(2.0 ** attempt * 2.0, _MAX_RETRY_WAIT_S)  # 4s, 8s, 16s, 32s
 

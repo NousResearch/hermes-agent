@@ -752,7 +752,9 @@ def stop_backend(host, rec: dict) -> None:
     pid, started = rec.get("pid"), rec.get("start_time")
     if rec["supervisor"] == "scheduled-task" and rec.get("unit"):
         code, out, err = _schtasks(["/End", "/TN", rec["unit"]])
-        if code != 0 and "not running" not in f"{out} {err}".lower():
+        # the message is in the display language: a backend that exited meanwhile is no failure
+        gone = pid is not None and not host.same_process(pid, started)
+        if code != 0 and not gone and "not running" not in f"{out} {err}".lower():
             raise RuntimeError(f"could not end the task {rec['unit']}: {(err or out).strip()}")
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and host.same_process(pid, started):

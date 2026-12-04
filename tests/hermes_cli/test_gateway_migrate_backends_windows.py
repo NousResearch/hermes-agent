@@ -570,6 +570,25 @@ def test_a_failed_verify_puts_the_task_back_and_runs_it(home, capsys):
     assert host.old == {"enabled": True, "active": True}
 
 
+def test_a_startup_folder_backend_is_started_again_from_its_recorded_command_line(home, capsys):
+    """Explorer opens a Startup-folder entry only at sign-in: a rollback moves the entry back and starts the
+    backend again from the command line and environment the move recorded, as for a hand-started one."""
+    host = WindowsHost(home)
+    host.supervisor_name = "startup-folder"
+    host.gateway_lies = True  # /api/status never answers 200
+    started = []
+
+    def old_start(rec, launcher_env, argv=None):
+        started.append((argv, (launcher_env or {}).get("HERMES_DASHBOARD_BASIC_AUTH_USERNAME")))
+        return FakeHost.old_start(host, rec, launcher_env, argv)
+
+    host.old_start = old_start
+    code, out = _moved(host, home, capsys)
+
+    assert code == engine.EXIT_ROLLED_BACK, out
+    assert host.calls[-2:] == ["old_enable", "old_start"] and started == [(_BACKEND, "spike")]
+
+
 def test_restore_puts_a_disabled_task_back_disabled(home, capsys):
     """A task that was disabled (started by hand once) stays disabled after --restore."""
     host = WindowsHost(home)

@@ -73,7 +73,7 @@ import {
   REAP_PROBE_TIMEOUT_MS
 } from './backend-claim'
 import { createBackendConnectionState } from './backend-connection-state'
-import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
+import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
 import { BackendDialClaims } from './backend-dial-claim'
 import { buildDesktopBackendEnv, POSIX_SANE_PATH_ENTRIES, profileBackendParentEnv } from './backend-env'
 import { isReauthRequiredError, waitForHermesReady } from './backend-health'
@@ -9934,8 +9934,10 @@ async function forgetLocalGatewayDescriptor(profile, request?: { method?: string
 // The stale descriptor of another host's gateway: its pool entry when it is cached there, else the
 // primary when the registry handed out the primary's descriptor (reuseMatchingPrimarySshBackend).
 // Matched by identity; a descriptor that has already been replaced is left alone.
-async function forgetRemoteGatewayDescriptor(key: string, failed?: unknown) {
-  if (await forgetStaleDescriptor(backendPool, key, failed)) {
+async function forgetRemoteGatewayDescriptor(connectionId, profile, failed?: unknown) {
+  const key = await forgetStaleConnectionDescriptor(backendPool, p => backendScopeKey(connectionId, p), profile, failed)
+
+  if (key) {
     rememberLog(`[gateway] forgot stale remote gateway descriptor "${key}"; re-attaching`)
 
     return
@@ -9961,7 +9963,7 @@ async function forgetRegistryLocalGatewayDescriptor(connectionId, profile, faile
   // Any other connection (an SSH host attached to its own gateway) caches its descriptor under its
   // own key, or rides the primary: retire exactly the one that failed. This machine's route stays.
   if (backendScopeKey(connectionId, profile) !== profileKey) {
-    return forgetRemoteGatewayDescriptor(backendScopeKey(connectionId, profile), failed)
+    return forgetRemoteGatewayDescriptor(connectionId, profile, failed)
   }
 
   const localRoute = resolveRegistryLocalRoute(profileKey, {

@@ -103,6 +103,7 @@ class BackendPlan:
     # Other profiles' dashboards the move retires once it verified (gateway_migrate_backends_secondary).
     secondaries: list[dict] = field(default_factory=list)
     same_home: list[BackendItem] = field(default_factory=list)  # other backends of this home, beside the primary
+    retire_only: bool = False  # another home's gateway serves this profile: only its dashboard is retired
 
     @property
     def nothing_to_do(self) -> bool:
@@ -133,6 +134,8 @@ class BackendPlan:
 
     def step_titles(self) -> list[dict]:
         """The steps a migration runs, in order, each with its name and a one-line title."""
+        if self.retire_only:
+            return _secondary().retire_steps(self)
         manual = self.rec.get("supervisor") == "manual"
         stop = {"scheduled-task": "end the old backend's task and disable it (the task is kept)",
                 "startup-folder": "stop the old backend and move its Startup-folder entry into the home's "
@@ -1277,14 +1280,21 @@ def _owner_problem(host) -> Optional[str]:
     name = profile_name_for_home(str(host.home))
     if kind == "other":
         return (f"Profile {name} is served by another home's gateway ({owner}), whose Webapp settings are that "
-                f"home's, so this dry run does not plan the move. Stop the old backend through its supervisor "
-                f"and turn on the Webapp in the profile that runs that gateway. Nothing changed.")
+                f"home's, so this dry run does not plan the move. Turn on the Webapp in the profile that runs that "
+                f"gateway first ({_owner_command(host)}), then run this again to retire this profile's "
+                f"dashboard. Nothing changed.")
     if kind == "unknown":
         return (f"Cannot tell which gateway serves profile {name}: it has no gateway service of its own and no "
                 f"running gateway serves it. Identify which gateway serves this profile "
                 f"({hermes_command(str(host.home), powershell=host.os_family() == 'win32')} gateway status), then "
                 f"re-run. Nothing changed.")
     return None
+
+
+def _owner_command(host) -> str:
+    owner = host.owner_gateway_home()
+    where = hermes_command(str(owner), powershell=host.os_family() == "win32") if owner else "hermes -p <that profile>"
+    return f"{where} gateway migrate --backends --apply"
 
 
 def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False) -> BackendPlan:
@@ -1308,6 +1318,8 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         plan.unsupported, plan.candidates = [], []
         return plan
     if (plan.unsupported or plan.candidates) and (problem := _owner_problem(host)):
+        if plan.candidates and _secondary().plan_retire_only(plan, host, force_interrupt):
+            return plan
         plan.blockers.append(problem)
         plan.unsupported = [(item, why, []) for item, why, _steps in plan.unsupported]
         plan.candidates = []
@@ -1384,7 +1396,7 @@ def format_plan(plan: BackendPlan, *, dry_run: bool) -> list[str]:
                   "    Steps, in this order (one command per line):"]
         lines += [f"      {s}" for s in steps]
     if plan.rec:
-        lines += _plan_body(plan)
+        lines += _secondary().retire_body(plan) if plan.retire_only else _plan_body(plan)
     if plan.takes_over:
         lines += ["", "  The move also:", *[f"    • {t}" for t in plan.takes_over]]
     if plan.blockers:

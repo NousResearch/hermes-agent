@@ -347,3 +347,120 @@ def test_a_single_backend_plan_has_no_secondaries_key_and_the_same_token(home, c
     assert code == engine.EXIT_OK and "secondaries" not in out["plan"]
     assert out["expect_token"] == engine.plan_token(engine.build_plan(FakeHost(home)))
     assert _BACKEND_PID == out["plan"]["old_backend"]["pid"]
+
+
+
+# --------------------------------------------------------------------------- B2 after the owner moved (rule 8)
+
+
+class ServedProfileHost(FakeHost):
+    """Profile ``work``'s own home with its ``--isolated`` dashboard (FakeHost's unit on 0.0.0.0:9119); the
+    default profile's gateway serves the profile, with its Webapp on 0.0.0.0:9200 once ``owner_up``."""
+
+    owner_up = True
+    owner_serves = True
+
+    def __init__(self, home, owner_home, **kw):
+        super().__init__(home, **kw)
+        self.owner_home = owner_home
+
+    def for_home(self, home):
+        view = copy.copy(self)
+        view.home = Path(home)
+        return view
+
+    def gateway_owner(self):
+        return "other", "PID 42 (launched by profile 'default'; serves: default, work)"
+
+    def owner_gateway_home(self):
+        return self.owner_home
+
+    def gateway_environment(self):
+        return {}, None
+
+    def gateway_serves_profile(self, name):
+        return self.owner_up and self.owner_serves and name == "work"
+
+    def gateway_status(self, host, port):
+        if port == 9200:
+            return {"gateway_state": "running", **_SIGNED_IN} if self.owner_up else None
+        return super().gateway_status(host, port)
+
+
+def _served_profile(home, *, owner_password=_PASSWORD) -> ServedProfileHost:
+    with open(home / "config.yaml", "a", encoding="utf-8") as fh:
+        fh.write("webapp:\n  enabled: true\n  host: 0.0.0.0\n  port: 9200\n")
+    with open(home / ".env", "a", encoding="utf-8") as fh:  # what the owner's own move carried over
+        fh.write(f"HERMES_DASHBOARD_BASIC_AUTH_USERNAME=spike\nHERMES_DASHBOARD_BASIC_AUTH_PASSWORD={owner_password}\n")
+    return ServedProfileHost(_work_home(home), home)
+
+
+def test_rule8_a_served_profile_gets_a_plan_that_only_retires_its_dashboard(home, capsys):
+    host = _served_profile(home)
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_OK, out["plan"]["blockers"]
+    plan = out["plan"]
+    assert [s["name"] for s in plan["steps"]] == ["preflight", "manifest", "stop_old_backend", "verify"]
+    assert plan["old_address"] == "0.0.0.0:9119" and plan["new_address"] == "0.0.0.0:9200"
+    assert any("Retires profile work's dashboard on 0.0.0.0:9119" in t and "0.0.0.0:9200" in t
+               for t in plan["takes_over"])
+    assert out["expect_token"]
+
+
+def test_rule8_apply_retires_it_records_it_here_and_restore_brings_it_back(home, capsys):
+    host = _served_profile(home)
+    work = host.home
+    files = {p: (work / p).read_bytes() for p in ("config.yaml", ".env")}
+    owner_files = _config_files(home)
+
+    code, out = _apply(host, capsys)
+
+    assert code == engine.EXIT_OK, out
+    assert host.old == {"enabled": False, "active": False}
+    assert host.calls == ["old_stop", "old_disable", "daemon_reload_user"]  # no gateway start, no config write
+    assert {p: (work / p).read_bytes() for p in files} == files and _config_files(home) == owner_files
+    m = engine.read_manifest(work)
+    assert m["state"] == "done" and m["mode"] == "retire" and m["secondaries"][0]["state"] == "retired"
+    assert not engine.manifest_path(home).exists()
+    assert "opens on 0.0.0.0:9200" in out and "hermes -p work gateway migrate --backends --restore" in out
+
+    code = engine.restore(host, yes=True)
+
+    out = capsys.readouterr().out
+    assert code == engine.EXIT_OK, out
+    assert host.old == {"enabled": True, "active": True}
+    assert engine.read_manifest(work)["state"] == "restored"
+    assert not Path(m["secondaries"][0]["dropin"]).exists()
+
+
+def test_rule8_a_failed_check_puts_the_dashboard_back(home, capsys):
+    host = _served_profile(home)
+    host.owner_serves = False
+
+    code, out = _apply(host, capsys)
+
+    assert code == engine.EXIT_ROLLED_BACK, out
+    assert host.old == {"enabled": True, "active": True}
+    assert engine.read_manifest(host.home)["state"] == "rolled_back"
+
+
+def test_rule8_another_sign_in_keeps_the_dashboard_and_changes_nothing(home, capsys):
+    host = _served_profile(home, owner_password="the-owners-other-password")
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_BLOCKED
+    assert any("left running" in b and "sign-in settings differ" in b for b in out["plan"]["blockers"])
+
+
+def test_rule8_while_the_owners_webapp_is_off_the_refusal_names_the_owners_command(home, capsys):
+    host = _served_profile(home)
+    host.owner_up = False
+
+    code, out = _plan(host, capsys)
+
+    assert code == engine.EXIT_BLOCKED
+    assert any("served by another home's gateway" in b and "hermes -p default gateway migrate --backends --apply" in b
+               for b in out["plan"]["blockers"])

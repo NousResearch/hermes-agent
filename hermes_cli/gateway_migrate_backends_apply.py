@@ -563,6 +563,9 @@ def _legacy_manual_steps(m: dict) -> list[str]:
 
 
 def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: bool = False) -> int:
+    if plan.retire_only:  # another home's gateway serves this profile: only its dashboard is retired
+        from hermes_cli.gateway_migrate_backends_secondary import retire_only_apply
+        return retire_only_apply(host, plan)
     m = new_manifest(plan, host)
     if (missing := _snapshot_problem(m)) is not None:
         # Read back before anything changes: a hand-started backend is retired only when it can be
@@ -1265,6 +1268,9 @@ def _manual_rollback_steps(m: dict, *, home: Optional[Path] = None) -> list[str]
     """The numbered-by-the-caller steps that finish a rollback by hand, from the recorded state. Every
     ``hermes`` command names this run's profile (``hermes -p NAME``), so it acts on this home."""
     from hermes_cli.gateway_migrate_backends_plan import hermes_command
+    if m.get("mode") == "retire":
+        from hermes_cli.gateway_migrate_backends_secondary import retire_manual_steps
+        return retire_manual_steps(m)
     rec = m["old_backend"]
     raw_home = m.get("home") or (str(home) if home is not None else None)
     home_text = raw_home or "the Hermes home"
@@ -1443,6 +1449,8 @@ def restore(host, *, yes: bool, detached: bool = False) -> int:
         if detached:
             record_refusal(host, mode="restore", reason=f"nothing to restore: {state}", exit_code=EXIT_BLOCKED)
         return EXIT_BLOCKED
+    if m.get("mode") == "retire":  # a profile dashboard retired on its own: nothing else to put back
+        return secondary.retire_only_restore(host, m, yes=yes)
     if (refused := _restore_refused(host, m, detached)) is not None:
         return refused
     clear_refusal(host.home)
@@ -1472,6 +1480,9 @@ def recover_interrupted(host, m: dict) -> int:
     print(f"↻ An earlier backend migration was interrupted at step '{m.get('step')}' "
           f"(pid {m.get('pid')} is gone; manifest {manifest_path(host.home)}). Rolling it back first...")
     clear_refusal(host.home)
+    if m.get("mode") == "retire":
+        from hermes_cli.gateway_migrate_backends_secondary import retire_only_recover
+        return retire_only_recover(host, m)
     run = Run(host, m)
     code = rollback(host, run, reason=f"interrupted at {m.get('step')}")
     return EXIT_ROLLBACK_INCOMPLETE if code == EXIT_ROLLBACK_INCOMPLETE else EXIT_ROLLED_BACK
@@ -1677,6 +1688,8 @@ def _gateway_service_blockers(host, plan: BackendPlan) -> None:
 
 def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -> None:
     """Refusals the apply path adds to the plan before anything changes (shown by the dry run too)."""
+    if plan.retire_only:  # nothing of this home but its dashboard changes: the plan made its own checks
+        return
     from hermes_cli import gateway_migrate_backends_secondary as secondary
     from hermes_cli.gateway_migrate_backends_plan import _NEVER_TOUCHED, _for_this_home
     rec, item = plan.rec, plan.item

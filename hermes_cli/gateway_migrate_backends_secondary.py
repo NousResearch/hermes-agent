@@ -428,3 +428,169 @@ def owner_restore_hint(host) -> Optional[str]:
         return None
     return (f"  This profile's dashboard was retired by the default profile's move; bring it back (with that move) "
             f"with: {hermes_command(str(root), powershell=host.os_family() == 'win32')} gateway migrate --backends --restore")
+
+
+
+# --------------------------------------------------------------------------- a profile another home's gateway serves
+
+RETIRE_STEPS = ("preflight", "manifest", "stop_old_backend", "verify")
+
+
+def plan_retire_only(plan, host, force_interrupt: bool) -> bool:
+    """A profile (B2) whose dashboard runs while another home's gateway already serves it with the Webapp on:
+    plan only that dashboard's retirement, recorded in this home. False (the owner refusal stays) when the
+    owner gateway's home or Webapp cannot be read, or its Webapp is not on."""
+    owner_home = host.owner_gateway_home()
+    if owner_home is None or len(plan.candidates) != 1:
+        return False
+    owner = host.for_home(owner_home)
+    settings = owner.webapp_settings()
+    status = owner.gateway_status(probe_host(settings.host), settings.port) if settings.enabled else None
+    if status is None:
+        return False
+    item = plan.item = plan.candidates[0]
+    plan.retire_only, plan.old_argv = True, _argv_of(item, host)
+    plan.rec, env = _record(item, host)
+    plan.gateway = {"kind": None, "owner_home": str(owner_home)}
+    address = _address_of(item, host)
+    if address is None:
+        plan.blockers.append("This profile's dashboard command line cannot be read, so the address it serves is "
+                             "unknown. Nothing changed.")
+        return True
+    (plan.old_host, plan.old_port), (plan.new_host, plan.new_port) = address, (settings.host, settings.port)
+    plan.keep_webapp = True  # the owner's Webapp stays where it is; nothing is written in either home
+    signature = signin_signature(owner, owner.gateway_environment()[0], status)
+    name = Path(plan.home).name
+    if reason := _problem(plan, host, item, _supervisor_kind(item, host), plan.rec, env, address, None, signature,
+                          force_interrupt, standalone=False, elsewhere=False):
+        plan.blockers.append(f"Profile {name}'s dashboard on {format_address(*address)} is left running: {reason}. "
+                             f"Nothing changed.")
+    else:
+        plan.running_turns = 0
+        plan.takes_over.append(f"Retires profile {name}'s dashboard on {format_address(*address)} ({_who_item(item)}): "
+                               f"the gateway of {owner_home} already serves this profile; it then opens on "
+                               f"{format_address(settings.host, settings.port)} with the profile switcher.")
+    return True
+
+
+def _who_item(item) -> str:
+    return f"{item.supervisor} {item.unit}" if item.unit else f"pid {item.pid}"
+
+
+def retire_steps(plan) -> list[dict]:
+    titles = {"preflight": "check that the dashboard can be retired (nothing changed yet)",
+              "manifest": "record it in backend_migration.json (this home's config.yaml and .env are not changed)",
+              "stop_old_backend": "stop the dashboard and disable it (its unit file is kept)",
+              "verify": f"verify its address no longer answers and the gateway serving "
+                        f"{format_address(plan.new_host, plan.new_port)} serves this profile"}
+    return [{"name": n, "title": titles[n]} for n in RETIRE_STEPS]
+
+
+def retire_body(plan) -> list[str]:
+    old = format_address(plan.old_host, plan.old_port) if plan.old_host is not None else "an unknown address"
+    new = format_address(plan.new_host, plan.new_port) if plan.new_host is not None else "the owner's Webapp"
+    lines = [f"  dashboard:     {_who(dict(supervisor=plan.rec.get('supervisor'), unit=plan.rec.get('unit'), pid=plan.rec.get('pid')))} on {old}",
+             f"  served by:     the gateway of {plan.gateway.get('owner_home')} (its Webapp on {new})"]
+    if plan.shows_steps:
+        lines += ["", "  Steps:", *[f"    {n}. {s['title']}" for n, s in enumerate(retire_steps(plan)[1:], 1)]]
+    return lines
+
+
+def _retire_manifest(host, plan, entry: dict) -> dict:
+    import os
+    from gateway.status import get_process_start_time
+    new = format_address(plan.new_host, plan.new_port)
+    return {"version": 1, "kind": "apply", "mode": "retire", "state": "running", "step": "manifest", "message": "",
+            "steps": [{"name": n, "state": "done" if n == "preflight" else "pending"} for n in RETIRE_STEPS],
+            "entered": [], "old_address": entry["address"], "new_address": new, "home": str(host.home),
+            "dial": {"host": entry["dial"]["host"], "old_host": entry["dial"]["host"], "old_port": plan.old_port,
+                     "verify_hosts": [probe_host(plan.new_host)], "new_port": plan.new_port},
+            "started_at": host.now(), "finished_at": None, "pid": os.getpid(),
+            "pid_start_time": get_process_start_time(os.getpid()),
+            "backups": {"config": None, "env": None, **entry["backups"]}, "old_backend": plan.rec,
+            "old_backend_enabled": entry["enabled_before"], "gateway": dict(plan.gateway), "webapp_before": None,
+            "auth_before": None, "copied_env_keys": [], "keep_webapp_address": True, "secondaries": [entry]}
+
+
+def retire_only_apply(host, plan) -> int:
+    """``--apply`` of a retire-only plan: stop and disable this profile's dashboard, check it, record it here."""
+    from hermes_cli import gateway_migrate_backends_apply as engine
+    from hermes_cli.gateway_migrate_backends_detach import clear_refusal
+    clear_refusal(host.home)
+    sec = {"profile": Path(plan.home).name, "home": plan.home, "shape": "own-home",
+           "address": format_address(plan.old_host, plan.old_port), "supervisor": plan.rec["supervisor"],
+           "unit": plan.rec.get("unit"), "pid": plan.rec.get("pid"), "rec": plan.rec,
+           "dial": {"host": plan.old_probe_host, "port": plan.old_port}, "_argv": plan.old_argv,
+           "_env": _record(plan.item, host)[1]}
+    entry = {k: v for k, v in sec.items() if not k.startswith("_")}
+    entry.update(state="stopping", stopped=False, disabled=False, enabled_before=_enabled(plan.rec),
+                 backups=_snapshot(host, 0, sec) if entry["supervisor"] in _RESPAWNED else {})
+    run = engine.Run(host, _retire_manifest(host, plan, entry))
+    entry = run.data["secondaries"][0]
+    run.save()
+    print(f"  ✓ recorded the current state in {engine.manifest_path(host.home)}")
+    run.step("manifest", "done")
+    run.step("stop_old_backend")
+    try:
+        _stop(run, host, entry)
+        run.step("stop_old_backend", "done")
+        run.step("verify")
+        if not engine._wait(host, engine.VERIFY_SECONDS, lambda: _gone(host, entry) and _served(host, entry)):
+            raise RuntimeError("its address still answers" if not _gone(host, entry) else
+                               f"the gateway does not serve profile {entry['profile']}")
+    except Exception as exc:
+        logger.warning("retiring this profile's dashboard failed; putting it back", exc_info=True)
+        run.step(run.data["step"], "failed", f"{run.data['step']} failed: {exc}")
+        print(f"  ✗ {exc}\n  ↩ Putting it back...")
+        return _finish_put_back(run, host, entry, reason=f"{run.data['step']} failed: {exc}")
+    run.step("verify", "done")
+    entry["state"] = "retired"
+    run.finish("done", f"retired: profile {entry['profile']} opens on {run.data['new_address']}")
+    print(f"\n✓ Retired profile {entry['profile']}'s dashboard on {entry['address']}. It opens on "
+          f"{run.data['new_address']} now: pick it in the profile switcher.\n  Undo with: "
+          f"{hermes_command(str(host.home), powershell=host.os_family() == 'win32')} gateway migrate --backends --restore")
+    return engine.EXIT_OK
+
+
+def _finish_put_back(run, host, entry: dict, *, reason: str, final: str = "rolled_back") -> int:
+    from hermes_cli import gateway_migrate_backends_apply as engine
+    why = _put_back(host, entry)
+    entry["state"] = "put_back" if why is None else "put_back_failed"
+    if why is None:
+        run.finish(final, f"{reason}; {final.replace('_', ' ')}, the dashboard answers on {entry['address']}")
+        print(f"\n↩ {final.replace('_', ' ').capitalize()}: profile {entry['profile']}'s dashboard answers on "
+              f"{entry['address']} again.")
+        return engine.EXIT_ROLLED_BACK if final == "rolled_back" else engine.EXIT_OK
+    run.finish("failed", f"{reason}; not put back: {why}")
+    print(f"\n✗ Not put back ({why}). By hand: {_restore_step(entry)}")
+    return engine.EXIT_ROLLBACK_INCOMPLETE
+
+
+def retire_only_restore(host, m: dict, *, yes: bool) -> int:
+    """``--restore`` of a retire-only record: bring the dashboard back in its recorded shape."""
+    from hermes_cli import gateway_migrate_backends_apply as engine
+    if not engine._confirm(f"Start profile {Path(str(host.home)).name}'s dashboard on {m['old_address']} again?", yes):
+        print("Aborted; nothing changed.")
+        return engine.EXIT_OK
+    m.update(kind="restore", state="running", step="start_old_backend", started_at=host.now(),
+             steps=[{"name": "start_old_backend", "state": "running"}, {"name": "verify_old_backend", "state": "pending"}])
+    run = engine.Run(host, m)
+    run.save()
+    entry = m["secondaries"][0]
+    entry["state"] = "retired"  # what it is until it answers again
+    return _finish_put_back(run, host, entry, reason="restore requested", final="restored")
+
+
+def retire_only_recover(host, m: dict) -> int:
+    """An interrupted retire-only run: put the dashboard back (never continued forward)."""
+    from hermes_cli import gateway_migrate_backends_apply as engine
+    print(f"↻ An earlier run that retired this profile's dashboard was interrupted at step '{m.get('step')}'. "
+          f"Putting it back first...")
+    code = _finish_put_back(engine.Run(host, m), host, m["secondaries"][0], reason=f"interrupted at {m.get('step')}")
+    return engine.EXIT_ROLLBACK_INCOMPLETE if code == engine.EXIT_ROLLBACK_INCOMPLETE else engine.EXIT_ROLLED_BACK
+
+
+def retire_manual_steps(m: dict) -> list[str]:
+    entry = (m.get("secondaries") or [{}])[0]
+    return [_restore_step(entry), f"# once it answers on {m.get('old_address')}, move "
+                                  f"{Path(str(m.get('home') or '.')) / 'backend_migration.json'} aside"]

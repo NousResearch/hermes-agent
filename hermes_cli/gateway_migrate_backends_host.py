@@ -454,6 +454,22 @@ class SystemHost:
             return False
         return served is not None and (self.gateway_pid() in (None, served.pid))
 
+    def owner_gateway_home(self) -> Optional[Path]:
+        """The home of another home's live gateway that serves this profile (its host record names it; a record
+        that names none is the default root's), else None."""
+        from hermes_cli import gateway as gw
+        from hermes_constants import profile_name_for_home
+        try:
+            other = gw._served_by_another_host_gateway(profile_name_for_home(self.home))
+        except Exception:  # an unreadable host record: not known
+            logger.debug("host gateway owner could not be read", exc_info=True)
+            return None
+        if other is None or not hasattr(other, "home"):
+            return None
+        if other.home is not None:
+            return Path(other.home)
+        return self.home.parent.parent if self.home.parent.name == "profiles" else None
+
     def os_family(self) -> str:
         from hermes_platform.host.facts import os_family
         return os_family()

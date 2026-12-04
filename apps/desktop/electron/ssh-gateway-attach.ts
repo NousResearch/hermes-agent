@@ -132,8 +132,13 @@ function profileArgs(profile: string): string {
   // `tickets --serve` follow the CLI's saved active_profile, so the default is named explicitly.
   const pinned = String(profile || '').trim() ? backendProfileArg(profile) : 'default'
 
+  // Leaving `--profile` off would also follow the saved active_profile: refuse a name that is not one.
+  if (!pinned) {
+    throw attachError(`The remote Hermes profile '${String(profile).trim()}' is not a valid profile name. Select an existing remote profile.`, 'gateway-attach-refused')
+  }
+
   // backendProfileArg only passes a profile slug, so it needs no quoting.
-  return pinned ? ` --profile ${pinned}` : ''
+  return ` --profile ${pinned}`
 }
 
 /** How a probe ended. Only `unsupported` is an answer that selects the private serve path. */
@@ -309,10 +314,11 @@ export async function attachSshGateway(
   hermes: RemoteHermesCommand,
   { profile = '', start = true, timeoutMs = ATTACH_TIMEOUT_MS }: { profile?: string; start?: boolean; timeoutMs?: number } = {}
 ): Promise<{ endpoint: GatewayEndpoint; payload: any }> {
+  const command = attachCommand(hermes, profile, start, timeoutMs)
   let stdout: string
 
   try {
-    stdout = await ssh.exec(attachCommand(hermes, profile, start, timeoutMs), { timeoutMs })
+    stdout = await ssh.exec(command, { timeoutMs })
   } catch (cause: any) {
     throw attachError(`Could not run hermes gateway attach: ${cause?.message || cause}`, 'gateway-attach-retry', { cause })
   }
@@ -450,6 +456,8 @@ export interface ConnectSshGatewayDeps {
 export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<null | SshGatewayConnection> {
   const log = (message: string) => deps.rememberLog?.(`[ssh-gateway] ${message}`)
   const now = deps.now ?? Date.now
+  // An invalid profile is refused before anything runs on the host.
+  profileArgs(deps.profile ?? '')
   const deadlineAt = deps.deadlineAt ?? now() + SSH_GATEWAY_CONNECT_DEADLINE_MS
 
   const probe =

@@ -42,6 +42,7 @@ import { $projects, $projectTree, refreshProjectTree } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
+import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
 
 import type { ChatSidebar } from '../index'
 import { SidebarLoadMoreRow } from '../load-more-row'
@@ -452,6 +453,7 @@ function useSyncPortalBackendProjects(
 
 export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const gatewayState = useStore($gatewayState)
+  const snapshotRefreshing = useStore($sidebarSnapshotRefreshing)
 
   // Warm registered Projects once connected so the composer project picker, Cmd+K,
   // and Move-to-project menu show real projects on first click without blocking boot.
@@ -690,7 +692,13 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             {t.sidebar.noMatch(query)}
           </p>
         )}
-        <div className="portal-sidebar-sections" hidden={nothingFound} onKeyDown={moveRowFocus} ref={setSectionsEl}>
+        <div
+          aria-busy={snapshotRefreshing || undefined}
+          className="portal-sidebar-sections"
+          hidden={nothingFound}
+          onKeyDown={moveRowFocus}
+          ref={setSectionsEl}
+        >
           {pinned.length > 0 ? (
             <SimplifiedPinnedSessions
               {...shared}

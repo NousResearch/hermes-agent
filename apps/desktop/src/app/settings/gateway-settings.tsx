@@ -38,6 +38,7 @@ import {
 import { managedUpdatesSupported } from '@/store/managed-updates'
 import { notify, notifyError, readableError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
+import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
 import { cloudTeamChanged, reconnectMovedCloudAgent } from './cloud-team-change'
 import { ConnectionsRegistrySection } from './connections-registry'
@@ -762,6 +763,8 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
 
     try {
       await desktop.cloud.logout()
+      // Signing out of the portal invalidates every cached sidebar page.
+      clearAllSidebarSnapshots()
 
       if (seq !== signingSeq.current) {
         return

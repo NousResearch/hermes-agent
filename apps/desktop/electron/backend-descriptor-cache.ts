@@ -81,3 +81,27 @@ export async function forgetStaleDescriptor<TEntry extends BackendDescriptorEntr
 
   return true
 }
+
+/**
+ * Retire the stale descriptor a non-local connection handed out for `profile`: its own entry, else
+ * the connection's default entry. A named profile on an SSH host rides that default backend
+ * (`resolveSharedSshProfileBackend` returns a copy of it, cached under no key of its own), so the
+ * dead descriptor lives there. Matched by identity, as `forgetStaleDescriptor`; without `failed`
+ * only the profile's own entry is retired. Returns the key retired, or null.
+ */
+export async function forgetStaleConnectionDescriptor<TEntry extends BackendDescriptorEntry>(
+  cache: Map<string, TEntry>,
+  scopeKey: (profile: string) => string,
+  profile: unknown,
+  failed?: unknown
+): Promise<null | string> {
+  const own = scopeKey(String(profile ?? '').trim() || 'default')
+
+  for (const key of failed === undefined ? [own] : new Set([own, scopeKey('default')])) {
+    if (await forgetStaleDescriptor(cache, key, failed)) {
+      return key
+    }
+  }
+
+  return null
+}

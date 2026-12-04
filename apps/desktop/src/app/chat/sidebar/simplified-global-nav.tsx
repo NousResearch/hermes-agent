@@ -1,5 +1,12 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 import { useLocation } from 'react-router'
 
 import catalogWingRetro from '@/assets/catalog-wing-retro.svg'
@@ -170,7 +177,15 @@ function RailButton({
   if (collapsed) {
     return (
       <Tip
-        label={panel ? <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} /> : alert ? `${label} · ${alert}` : label}
+        label={
+          panel ? (
+            <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} />
+          ) : alert ? (
+            `${label} · ${alert}`
+          ) : (
+            label
+          )
+        }
         placement="left-rail"
       >
         <Button
@@ -330,7 +345,9 @@ function useGlobalNavResize() {
       }
 
       if (
-        document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]') !== null
+        document.querySelector(
+          '[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]'
+        ) !== null
       ) {
         return
       }
@@ -426,6 +443,7 @@ function useGlobalNavResize() {
   }
 
   const collapsingPreview = !collapsed && dragWidth !== null && dragWidth < GLOBAL_NAV_COLLAPSE_SNAP_PX
+
   const resizeHint = collapsingPreview
     ? 'Release to collapse'
     : dragging && dragWidth !== null
@@ -446,16 +464,20 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
   const panelFor = usePanelToggle()
   const connCopy = useConnectionsCopy()
-  const { collapsed, collapsingPreview, dragging, effectiveWidth, onResizePointerDown, resizeHint } = useGlobalNavResize()
+  const { collapsed, collapsingPreview, dragging, effectiveWidth, onResizePointerDown, resizeHint } =
+    useGlobalNavResize()
+
   const routeView =
     pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
       ? 'profiles'
       : appViewForPath(pathname)
+
   const view = focusedSessionIsTile ? 'chat' : routeView
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
   const routinesAlert = useRoutinesAlert()
   useIaNavigationMetrics(view)
+
   // (the session list, the profile switcher), so a nav preference never moves or hides them, just as
   // Settings stays at the foot. The rest are classic's nav rows by the same ids, and plugin pages.
   const anchored = [
@@ -592,6 +614,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
     if (item.area === 'chat') {
       return button
     }
+
     const settingsRoute = 'settingsRoute' in item ? item.settingsRoute : undefined
 
     return (
@@ -645,10 +668,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
         )}
       </div>
       <div
-        className={cn(
-          'portal-rail-group',
-          pluginItems.length > 0 ? 'shrink-0' : 'min-h-0 flex-1 overflow-y-auto'
-        )}
+        className={cn('portal-rail-group', pluginItems.length > 0 ? 'shrink-0' : 'min-h-0 flex-1 overflow-y-auto')}
         data-slot="rail-core"
       >
         {primaryItems.map(renderRailItem)}
@@ -665,7 +685,9 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
         {footer}
         <PortalSettingsMenu active={view === 'settings'} renderStatus={renderStatus} />
       </div>
-      {collapsingPreview && <div aria-hidden className="portal-nav-collapse-outline" data-slot="global-nav-collapse-outline" />}
+      {collapsingPreview && (
+        <div aria-hidden className="portal-nav-collapse-outline" data-slot="global-nav-collapse-outline" />
+      )}
       <Tip label={resizeHint} placement="left-rail">
         <div
           aria-label={collapsed ? 'Expand sidebar' : 'Resize or collapse sidebar'}

@@ -617,6 +617,7 @@ export function useSessionActions({
         // different socket than the one that minted the runtime.
         const capturedRoute = resolveNewChatOwnerRoute()
         const capturedProfile = $newChatProfile.get() || normalizeProfileKey($activeGatewayProfile.get())
+
         const { params, pendingProject } = await buildSendSessionCreate(
           cwd,
           capturedRoute,
@@ -624,6 +625,7 @@ export function useSessionActions({
           isLegacyNewChatProfile(capturedProfile),
           createIntent
         )
+
         const releaseCreateLease = capturedRoute
           ? await retainGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, {
               spawnPriority: 'foreground'
@@ -2041,7 +2043,12 @@ export function useSessionActions({
             : viewMessagesForReconcile()
 
           // Tail page + previously backfilled prefix (same-session re-resume).
-          prefetchedPage = await graftTranscriptPage(prefetchedResult, previousMessages, storedSessionId, sessionRestScope)
+          prefetchedPage = await graftTranscriptPage(
+            prefetchedResult,
+            previousMessages,
+            storedSessionId,
+            sessionRestScope
+          )
           prefetchedTranscriptMessages = prefetchedPage.transcript
           localSnapshot = prefetchedPage.snapshot
           prefetchApplied = true

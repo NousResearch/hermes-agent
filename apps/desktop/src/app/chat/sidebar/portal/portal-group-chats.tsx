@@ -73,14 +73,16 @@ function useSeenGatewayRooms(): GatewayGroupRoom[] {
 
   // Read as the section renders and never subscribed to, here or anywhere: the write below runs on
   // every render, and a subscriber would turn it into a loop.
-  const earlier = $seenGroupRooms.get().filter(
-    room =>
-      room.binding.connectionId === connectionId &&
-      room.binding.profile !== profile &&
-      (!agents.size || agents.has(room.binding.profile)) &&
-      !ids.has(room.room.room_id) &&
-      !disbanded.has(room.key)
-  )
+  const earlier = $seenGroupRooms
+    .get()
+    .filter(
+      room =>
+        room.binding.connectionId === connectionId &&
+        room.binding.profile !== profile &&
+        (!agents.size || agents.has(room.binding.profile)) &&
+        !ids.has(room.room.room_id) &&
+        !disbanded.has(room.key)
+    )
 
   // Newest first, whichever agent is active: opening another agent does not reorder the rows.
   const rooms = [...earlier, ...current].sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key))
@@ -149,9 +151,7 @@ export function PortalNewGroupChatAction({ variant = 'plus' }: PortalNewGroupCha
           {variant === 'chat-plus' ? <MessageSquarePlus aria-hidden /> : <Plus aria-hidden />}
         </Button>
       </Tip>
-      {creating && (
-        <CreateGroupChatDialog onClose={closeDialog} onCreated={onCreated} open roster={roster} />
-      )}
+      {creating && <CreateGroupChatDialog onClose={closeDialog} onCreated={onCreated} open roster={roster} />}
     </>
   )
 }
@@ -207,11 +207,7 @@ function LegacyGroupChatRow({ active, group, label, members, onDisband, onOpen }
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div className="portal-session-item" data-actions="">
-          <RowButton
-            aria-current={active ? 'page' : undefined}
-            className="portal-session-row"
-            onClick={onOpen}
-          >
+          <RowButton aria-current={active ? 'page' : undefined} className="portal-session-row" onClick={onOpen}>
             <Codicon className="portal-group-icon" name="organization" />
             <span className="portal-session-title">{group}</span>
             <span className="portal-session-meta">{b.group.memberCount(members.length)}</span>
@@ -231,8 +227,7 @@ function LegacyGroupChatRow({ active, group, label, members, onDisband, onOpen }
 }
 
 type GroupChatDisbandTarget =
-  | { kind: 'canonical'; room: GatewayGroupRoom }
-  | { kind: 'legacy'; members: RosterRow[]; name: string }
+  { kind: 'canonical'; room: GatewayGroupRoom } | { kind: 'legacy'; members: RosterRow[]; name: string }
 
 /** Group rooms sit outside gateway buckets: Desktop-driven rooms may span gateways. Bot Mode owns
  *  them, so the sidebar mounts this only while that plugin is loaded. Nothing to list — no room and
@@ -253,7 +248,8 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
   }
 
   const disbandName = disband?.kind === 'canonical' ? disband.room.name : disband?.name
-  const disbandMemberCount = disband?.kind === 'canonical' ? disband.room.members.length : disband?.members.length ?? 0
+  const disbandMemberCount =
+    disband?.kind === 'canonical' ? disband.room.members.length : (disband?.members.length ?? 0)
 
   const confirmDisband = async () => {
     if (!disband) {
@@ -269,7 +265,12 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
   }
 
   return (
-    <section aria-label={b.roster.groupChats} className="portal-section" data-open={open} data-slot="group-chats-section">
+    <section
+      aria-label={b.roster.groupChats}
+      className="portal-section"
+      data-open={open}
+      data-slot="group-chats-section"
+    >
       <PortalSectionHeader
         action={<PortalNewGroupChatAction />}
         label={b.roster.groupChats}

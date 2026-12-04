@@ -50,9 +50,8 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
   const editorCopy = useAgentSettingsEditorCopy()
 
   const currentTab =
-    pathname === SETTINGS_ROUTE
-      ? (new URLSearchParams(search).get('tab') ?? REDESIGN_SETTINGS_SECTIONS[0])
-      : null
+    pathname === SETTINGS_ROUTE ? (new URLSearchParams(search).get('tab') ?? REDESIGN_SETTINGS_SECTIONS[0]) : null
+
   // Providers & Keys is an agent page however it is reached: the menu opens the active agent's.
   const providersActive = currentTab === 'providers' || currentTab === 'agent:providers'
 
@@ -62,6 +61,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
   }, [pathname, search])
 
   useEffect(() => () => $globalSettingsMenuOpen.set(false), [])
+
   const setOpen = (next: boolean) => {
     $globalSettingsMenuOpen.set(next)
 
@@ -213,7 +213,9 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
               className="portal-settings-menu-item"
               onClick={() => {
                 setOpen(false)
-                void navigate(agentPageHref({ connectionId: activeConnectionId || 'local', profile: activeProfile || 'default' }))
+                void navigate(
+                  agentPageHref({ connectionId: activeConnectionId || 'local', profile: activeProfile || 'default' })
+                )
               }}
               role="menuitem"
               type="button"

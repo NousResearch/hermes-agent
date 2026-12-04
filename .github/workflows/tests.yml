@@ -37,20 +37,22 @@ concurrency:
 
 jobs:
   test:
-    # Three 32-core slices instead of one box: on one runner the suite is ~10 min of
+    # Six 16-core slices instead of one box: on one runner the suite is ~10 min of
     # nearly fully packed work, and a single bigger runner (96-core) scaled ~1.8x for
     # 3x the price because files contend for the shared machine. Separate machines
-    # scale linearly. run_tests_parallel.py partitions from the checkout alone, so
-    # every slice agrees on the split without a planning job.
-    name: Run tests (${{ matrix.slice }}/3)
-    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-24.04' || 'blacksmith-32vcpu-ubuntu-2404' }}
+    # scale linearly: six 16-core slices finish as fast as three 32-core ones (slowest
+    # job 338-378 s vs 365-397 s) for ~6% fewer billed vCPU-minutes.
+    # run_tests_parallel.py partitions from the checkout alone, so every slice agrees
+    # on the split without a planning job.
+    name: Run tests (${{ matrix.slice }}/6)
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-24.04' || 'blacksmith-16vcpu-ubuntu-2404' }}
     # Standard 4-vCPU runner on PR/push gets a 75 min budget (shard 3 ran 59.6 min and was still
-    # progressing at 92%); dispatch/release keep 30 on the 32-vCPU runner.
+    # progressing at 92%); dispatch/release keep 30 on the 16-vCPU runner.
     timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 75 || 30 }}
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3]
+        slice: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Checkout code
         if: ${{ !(github.event_name == 'pull_request' || github.event_name == 'push') }}
@@ -121,10 +123,10 @@ jobs:
         # set is identical to the list the removed matrix job used to pass in.
         run: just test-all
         env:
-          HERMES_TEST_SLICE: ${{ matrix.slice }}/3
+          HERMES_TEST_SLICE: ${{ matrix.slice }}/6
           HERMES_TEST_FORKSERVER: "1"
-          # 4 workers on the 4-vCPU PR/push runner (32 oversubscribed it 8x); 32 elsewhere.
-          HERMES_TEST_WORKERS: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 4 || 32 }}
+          # 4 workers on the 4-vCPU PR/push runner (16 oversubscribed it 4x); 16 elsewhere.
+          HERMES_TEST_WORKERS: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 4 || 16 }}
           HERMES_TEST_FILE_TIMEOUT: 600
           # Ensure tests don't accidentally call real APIs
           OPENROUTER_API_KEY: ""

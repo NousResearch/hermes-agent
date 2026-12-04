@@ -15,6 +15,7 @@ import codecs
 import os
 import threading
 from collections import OrderedDict
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Callable, Dict, Mapping, Optional, Tuple
@@ -87,13 +88,54 @@ def serves_routed_profile() -> bool:
     mirror cannot flip this predicate."""
     if is_multiplex_active():
         return True
-    from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home, hermes_home_key
-    own = hermes_home_key(get_routing_process_hermes_home())
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
     bound = _bound_secrets()
-    if bound is not None and bound.profile_home and hermes_home_key(bound.profile_home) != own:
+    if bound is not None and bound.profile_home and (
+            hermes_home_key(bound.profile_home) != hermes_home_key(get_routing_process_hermes_home())):
         return True
+    return override_names_routed_home()
+
+
+def override_names_routed_home() -> bool:
+    """True when a HERMES_HOME override names a home other than the process's launch home."""
+    from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home, hermes_home_key
     override = get_hermes_home_override()
-    return override is not None and hermes_home_key(override) != own
+    return override is not None and hermes_home_key(override) != hermes_home_key(get_routing_process_hermes_home())
+
+
+def override_home_secret(name: str) -> Optional[str]:
+    """*name* as the HERMES_HOME override's own scope would hold it (its ``.env``, secret sources,
+    managed ``.env`` last), for a read that runs under that override with no scope bound; None when
+    that profile does not hold it, never the launch profile's ``os.environ`` value."""
+    from hermes_constants import get_hermes_home_override, hermes_home_key
+    override = get_hermes_home_override()
+    if not override:
+        return None
+    memo = _OVERRIDE_SCOPE_MEMO.get()
+    if memo is None:
+        return build_profile_secret_scope(Path(override)).get(name)
+    key = hermes_home_key(override)
+    if key not in memo:
+        memo[key] = build_profile_secret_scope(Path(override))
+    return memo[key].get(name)
+
+
+# One config read (expansion, its env snapshot, a cache-hit check) resolves many refs; building the
+# override home's scope per ref re-read its .env and secret sources once per reference.
+_OVERRIDE_SCOPE_MEMO: ContextVar[Optional[dict[str, dict[str, str]]]] = ContextVar(
+    "_OVERRIDE_SCOPE_MEMO", default=None)
+
+
+@contextmanager
+def override_scope_read():
+    """Within this block (also usable as a decorator) ``override_home_secret`` builds each override
+    home's scope at most once; nested blocks share the outermost memo."""
+    token = _OVERRIDE_SCOPE_MEMO.set({}) if _OVERRIDE_SCOPE_MEMO.get() is None else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _OVERRIDE_SCOPE_MEMO.reset(token)
 
 
 def _bound_secrets():
@@ -327,11 +369,20 @@ def _parse_env_value(raw_value: str) -> str:
 _ENV_FILE_CACHE: OrderedDict[str, tuple[bytes, dict[str, str]]] = OrderedDict()
 _ENV_FILE_CACHE_LOCK = threading.Lock()
 _ENV_FILE_CACHE_MAX = 64  # one entry per profile home in practice
+# Bumped by every invalidation: a scope prepared before a Hermes ``.env`` write is stale after it.
+_ENV_FILE_GENERATION = 0
+
+
+def env_file_generation() -> int:
+    """How many times a ``.env`` writer invalidated the memo (``invalidate_env_file_cache``)."""
+    return _ENV_FILE_GENERATION
 
 
 def invalidate_env_file_cache(env_path: Optional[Path] = None) -> None:
     """Drop one path from the ``load_env_file()`` memo, or all of them."""
+    global _ENV_FILE_GENERATION
     with _ENV_FILE_CACHE_LOCK:
+        _ENV_FILE_GENERATION += 1
         if env_path is None:
             _ENV_FILE_CACHE.clear()
         else:
@@ -383,8 +434,10 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
         with open(env_path, "rb") as handle:
             raw = handle.read()
     except OSError:
-        # Gone or unreadable: drop any entry so a stale map cannot outlive the file.
-        invalidate_env_file_cache(env_path)
+        # Gone or unreadable: drop any entry so a stale map cannot outlive the file. A read is no
+        # write, so the invalidation generation stays (a home without .env would bump it per read).
+        with _ENV_FILE_CACHE_LOCK:
+            _ENV_FILE_CACHE.pop(key, None)
         return {}
 
     with _ENV_FILE_CACHE_LOCK:

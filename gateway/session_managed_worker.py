@@ -73,9 +73,13 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     # This turn's facts ride the per-turn hydrated request (the bootstrap field set is closed):
     # the admission's one-shot flags, the route's YOLO as of now (never the frozen launch flag) and
     # the committed surface (HUD / live voice / voice turn) when admission recorded one.
+    # A Kanban card's turn is the dispatcher's: finite (a card admitted before cards were finite keeps
+    # its committed payload) and never a person's; a `chat -q` a Hermes turn ran says so itself.
+    card = policy.kanban_json is not None
     request = dict(json.loads(policy.request_json), turn_v1={
-        'finite': row['payload'].get('finite', False), 'unattended': row['payload'].get('unattended') is True,
+        'finite': row['payload'].get('finite', False) or card, 'unattended': row['payload'].get('unattended') is True,
         'yolo': _session_yolo(authority, live.route, policy),
+        **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
         **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
     from gateway.session_worker_construct import construct_inputs
@@ -138,8 +142,9 @@ def worker_turn_scope(frame):
         yield
         return
     flags = {k: v for k, v in turn.items() if k not in ('surface_v1', 'display_v1')} if isinstance(turn, dict) else None
-    if (flags is None or set(flags) != {'finite', 'unattended', 'yolo'}
-            or any(type(v) is not bool for v in flags.values()) or (turn['unattended'] and not turn['finite'])):
+    if (flags is None or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched'}
+            or any(type(v) is not bool for v in flags.values()) or (turn['unattended'] and not turn['finite'])
+            or flags.get('hermes_launched') is False):
         raise ValueError('invalid_managed_worker_bootstrap')
     try:
         surface = restore_surface(turn['surface_v1']) if 'surface_v1' in turn else None
@@ -149,7 +154,8 @@ def worker_turn_scope(frame):
     if turn['yolo']:
         from approval.gate import enable_session_yolo
         enable_session_yolo(frame['route'])
-    with finite_turn_scope(turn['finite'], turn['unattended']), surface_turn_scope(surface), \
+    with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \
+            surface_turn_scope(surface), \
             display_turn_scope(frame['scope']['execution_id'], display):
         yield
 

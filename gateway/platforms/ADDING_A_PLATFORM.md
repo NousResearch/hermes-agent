@@ -155,6 +155,10 @@ def check_<platform>_requirements() -> bool:
   `build_session_key()` — the seam keys in the owning profile's namespace under a multiplexed
   gateway; the advisory lint (`scripts/check_profile_scope_patterns.py`, pattern P32) flags both
 - Call `self.handle_message(event)` to dispatch inbound messages to the gateway
+- Hold inbound in your own buffer before `handle_message` (an album, a photo burst)? Define
+  `holds_unadmitted_input()` returning True while anything is buffered: a gateway restarting
+  itself when idle (the container's dependency-generation restart) waits on it, so an update the
+  platform already confirmed is not lost. The base adapter's text batches are already counted
 - Use `MessageEvent`, `MessageType` from `gateway.platforms.event` and `SendResult` from base
 - Use `cache_image_from_bytes`, `cache_audio_from_bytes`, `cache_document_from_bytes` for attachments
 - Filter self-messages (prevent reply loops)

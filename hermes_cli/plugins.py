@@ -240,6 +240,10 @@ class LoadedPlugin:
     load_failed: bool = False  # its import or register() raised or overran its deadline
     # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
     deferred: bool = False
+    # Declared requirements this process cannot import, as the turn-start notice last read them
+    # (agent_init_plugin_deps); None until then, () once satisfied. A rediscovery builds fresh entries.
+    missing_dependencies: Optional[tuple[str, ...]] = None
+    dependencies_read_on: Optional[tuple[str, ...]] = None  # the sys.path that verdict was read under
 
 
 def _resolve_hook_callback_timeout() -> float:
@@ -776,6 +780,16 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
 
     def get_portable_mcp_server_plugins(self) -> dict[str, str]:
         return dict(self._portable_mcp_server_plugins)
+
+    def get_portable_mcp_server_descriptions(self) -> dict[str, str]:
+        """Map each portable MCP server name to its owning plugin manifest description."""
+        out: dict[str, str] = {}
+        for server_name, plugin_key in self._portable_mcp_server_plugins.items():
+            loaded = self._plugins.get(plugin_key)
+            desc = (getattr(getattr(loaded, "manifest", None), "description", "") or "").strip()
+            if desc:
+                out[server_name] = desc
+        return out
 
     def remove_plugin_skill(self, qualified_name: str) -> None:
         """Remove a stale registry entry (silently ignores missing keys)."""

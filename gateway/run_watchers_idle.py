@@ -24,22 +24,43 @@ def idle_policy_seconds(agent: Any) -> int:
     return max(0, seconds)
 
 
+_BUFFERS = ("_pending_messages", "_active_sessions")
+
+
+def _adapters(runner: Any) -> list:
+    groups = (getattr(runner, "adapters", None) or {}, *(getattr(runner, "_profile_adapters", None) or {}).values())
+    return [adapter for group in groups for adapter in list(group.values())]
+
+
 def has_buffered_input(runner: Any, key: str) -> bool:
     """An adapter holds input for *key* that no turn has admitted yet (a pending message, an unflushed
     text batch, an in-flight dispatch) or the runner queued it: summarising now would race that turn."""
-    groups = (getattr(runner, "adapters", None) or {}, *(getattr(runner, "_profile_adapters", None) or {}).values())
-    for group in groups:
-        for adapter in list(group.values()):
-            if any(key in (getattr(adapter, name, None) or {}) for name in ("_pending_messages", "_active_sessions")):
-                return True
-            # Text batches are keyed by each adapter's own batch key (a sender or topic suffix, or the
-            # bare chat id), not the session key: match the buffered event's session instead.
-            batches = list((getattr(adapter, "_pending_text_batches", None) or {}).values())
-            if any(getattr(event, "source", None) is not None and runner._session_key_for_source(event.source) == key
-                   for event in batches):
-                return True
+    for adapter in _adapters(runner):
+        if any(key in (getattr(adapter, name, None) or {}) for name in _BUFFERS):
+            return True
+        # Text batches are keyed by each adapter's own batch key (a sender or topic suffix, or the
+        # bare chat id), not the session key: match the buffered event's session instead.
+        batches = list((getattr(adapter, "_pending_text_batches", None) or {}).values())
+        if any(getattr(event, "source", None) is not None and runner._session_key_for_source(event.source) == key
+               for event in batches):
+            return True
     state = (runner.__dict__.get("_sessions") or {}).get(key)
     return bool(state is not None and state.conversation.queued_events)
+
+
+def any_buffered_input(runner: Any, *, admitted: frozenset | set = frozenset()) -> bool:
+    """:func:`has_buffered_input` for every chat at once: a process stop now would drop that input. The
+    base adapter's buffers are read here; an adapter with buffers of its own (Telegram's albums, photo
+    bursts and held updates) answers ``holds_unadmitted_input()`` for them. Session-keyed input of an
+    ``admitted`` key (its turn already runs) is the caller's to judge by that turn, so it is skipped."""
+    held = ("_pending_text_batches", "_pending_text_batch_tasks", "_text_debounce")
+    for adapter in _adapters(runner):
+        own = getattr(adapter, "holds_unadmitted_input", None)
+        keyed = any(key not in admitted for name in _BUFFERS for key in (getattr(adapter, name, None) or ()))
+        if keyed or any(getattr(adapter, name, None) for name in held) or (own is not None and own()):
+            return True
+    return any(state.conversation.queued_events for key, state in list((runner.__dict__.get("_sessions") or {}).items())
+               if key not in admitted)
 
 
 def idle_due(runner: Any, key: str, agent: Any, now: float) -> bool:

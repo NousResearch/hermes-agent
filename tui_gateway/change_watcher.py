@@ -302,11 +302,19 @@ def _projects_sig():
     """Per-file stat signature of projects.db (+ WAL) for the watcher home and every served
     sibling profile. The CLI and other windows write projects.db directly — nothing in
     their process touches this gateway's transports — so the file is the only shared
-    signal, exactly like state.db (#53046, #56757)."""
-    return _files_sig(
-        root / name
-        for root in _watched_homes()
-        for name in ("projects.db", "projects.db-wal"))
+    signal, exactly like state.db (#53046, #56757).
+
+    An empty WAL is skipped: every WAL-mode reader creates one and the last close deletes it, so
+    counting it turned each projects.tree read into a projects.changed that triggered more reads.
+    A commit still moves the signature, as WAL frames and then as the checkpointed DB file."""
+    paths = []
+    for root in _watched_homes():
+        paths.append(root / "projects.db")
+        wal = root / "projects.db-wal"
+        with contextlib.suppress(OSError):
+            if wal.stat().st_size:
+                paths.append(wal)
+    return _files_sig(paths)
 
 
 def _pairing_sig():

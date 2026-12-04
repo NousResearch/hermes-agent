@@ -786,15 +786,15 @@
 /* Live run line under a collapsed multi-step summary. `.tool-ticker` is a
    one-line clip window: its height is `--conversation-line-height` and the
    reel is translated by the same token (styles.css), so the inset has to be
-   horizontal padding plus a bottom margin. Padding-block would shrink the
-   window under border-box and slice the sliding row. */
+   horizontal padding plus symmetric vertical margin. Padding-block would
+   shrink the window under border-box and slice the sliding row. */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group]:not([data-tool-count='1'])
   > [data-tool-ticker] {
   --conversation-tool-font-size: var(--portal-type-meta-size);
   --conversation-line-height: 1rem;
-  margin-block-end: 0.625rem;
+  margin-block: 0.5rem;
   padding-inline: 1rem;
   color: var(--portal-text-secondary);
   letter-spacing: var(--portal-tracking-ui);

@@ -8,7 +8,10 @@ no longer the one named on the run (#161501).
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +20,8 @@ from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
@@ -165,3 +170,46 @@ def test_reopened_task_can_defer_and_reap_again_on_second_completion(conn):
         "workspace_cleanup_deferred_worker",
         "workspace_cleanup_finished",
     ]
+
+
+_BIND_AND_WAIT = (
+    "import sys\n"
+    "from gateway.session_kanban import bind_worker_context\n"
+    "bind_worker_context({'policy': {'source': 'kanban', 'kanban_json': sys.argv[1]}})\n"
+    "print('bound', flush=True)\n"
+    "input()\n"
+)
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_scratch_waits_for_the_bound_interpreter_after_the_submitter_exits(conn):
+    """A managed run's agent is the interpreter ``bind_worker_context`` moved into the
+    scratch dir, not the submitter on the run row. It can outlive the submitter."""
+    tid = kb.create_task(conn, title="managed card", assignee="coder")
+    claim = kb.claim_task(conn, tid, claimer=kb._claimer_id())
+    run_id = kb._current_run_id(conn, tid)
+    kbd._set_worker_pid(conn, tid, os.getpid())
+    ws = _scratch(conn, tid)
+    context = dict(
+        db=str(kb.kanban_db_path(board="default")), board="default", task_id=tid, run_id=run_id,
+        claim_lock=claim.claim_lock, workspace=str(ws), workspaces_root=str(ws.parent),
+        profile="coder", tenant=None, branch=None, goal_mode=False, max_runtime_seconds=None,
+    )
+    bound = subprocess.Popen(
+        [sys.executable, "-c", _BIND_AND_WAIT, json.dumps(context)], cwd=REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT) + os.pathsep + os.environ.get("PYTHONPATH", "")},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert bound.stdout.readline().strip() == "bound"
+        assert kb.complete_task(conn, tid, result="done", expected_run_id=run_id) is True
+        # The submitter exits and the reaper clears it from the run row.
+        conn.execute("UPDATE task_runs SET worker_pid=NULL, worker_started_at=NULL WHERE id=?", (run_id,))
+        kbd.reap_terminal_workers(conn)
+        assert (ws / "note.txt").read_text(encoding="utf-8") == "in progress"
+    finally:
+        bound.communicate(input="\n", timeout=30)
+
+    kbd.reap_terminal_workers(conn)
+    assert not ws.exists()
+    assert "workspace_cleanup_finished" in _kinds(conn, tid)

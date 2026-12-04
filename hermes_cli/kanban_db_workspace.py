@@ -7,6 +7,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -372,19 +373,32 @@ def _latest_run_worker_alive(conn: sqlite3.Connection, task_id: str) -> bool:
     """True when the task's newest run still names a live worker process.
 
     ``complete_task`` clears ``tasks.worker_pid`` and leaves the pid and spawn
-    fingerprint on the closed ``task_runs`` row. That row is what says the
-    process which just finished the card is still inside the scratch directory.
+    fingerprint on the closed ``task_runs`` row. A managed run also records, as
+    ``worker_bound``, the interpreter that ``bind_worker_context`` moved into the
+    scratch directory. It can outlive that submitter, so either one being alive
+    keeps the directory.
     """
     row = conn.execute(
-        "SELECT worker_pid, worker_started_at FROM task_runs "
+        "SELECT id, worker_pid, worker_started_at FROM task_runs "
         "WHERE task_id = ? ORDER BY id DESC LIMIT 1",
         (task_id,),
     ).fetchone()
-    if row is None or not row["worker_pid"]:
+    if row is None:
         return False
     # kanban_db_dispatch imports this module at load time; import lazily to avoid a cycle.
     from hermes_cli.kanban_db_dispatch import _worker_alive
-    return _worker_alive(int(row["worker_pid"]), row["worker_started_at"])
+    if row["worker_pid"] and _worker_alive(int(row["worker_pid"]), row["worker_started_at"]):
+        return True
+    bound = conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND run_id = ? "
+        "AND kind = 'worker_bound' ORDER BY id DESC LIMIT 1",
+        (task_id, row["id"]),
+    ).fetchone()
+    try:
+        payload = json.loads(bound["payload"]) if bound else {}
+    except (ValueError, TypeError):
+        payload = {}
+    return isinstance(payload, dict) and _worker_alive(payload.get("pid"), payload.get("started_at"))
 
 
 def _discard_scratch_dir(

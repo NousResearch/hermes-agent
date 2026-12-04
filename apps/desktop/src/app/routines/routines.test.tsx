@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -103,8 +104,8 @@ function LocationProbe() {
   return <span data-testid="location">{`${location.pathname}${location.search}`}</span>
 }
 
-function renderPage(path = '/cron') {
-  return render(
+function renderPage(path = '/cron', { strict = false } = {}) {
+  const page = (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[path]}>
         <RoutinesPage onClose={vi.fn()} />
@@ -112,6 +113,8 @@ function renderPage(path = '/cron') {
       </MemoryRouter>
     </QueryClientProvider>
   )
+
+  return render(strict ? <StrictMode>{page}</StrictMode> : page)
 }
 
 const heading = () => screen.getByRole('heading', { level: 1 })
@@ -201,11 +204,13 @@ describe('the Routines page', () => {
     expect(heading().textContent).toContain(en.cron.title)
   })
 
-  it('lands on the list again when Routines is left with a routine open and visited later', () => {
-    const { unmount } = renderPage()
-    fireEvent.click(screen.getByRole('button', { name: /Flight price monitor/ }))
-    expect(heading().textContent).toContain('Flight price monitor')
+  it('opens the routine a link picked, and lands on the list when Routines is visited again later', async () => {
+    // A link selects its routine before navigating; React's development remount check keeps it.
+    selectRoutine({ id: brief.id, profile: 'default' })
+    const { unmount } = renderPage('/cron', { strict: true })
+    expect(heading().textContent).toContain('Daily brief')
     unmount()
+    await act(() => new Promise(resolve => setTimeout(resolve)))
 
     renderPage()
 

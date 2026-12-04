@@ -197,34 +197,24 @@ def _tool_completed_result(result: Any, redact_sensitive_text: Callable[..., str
             parsed = json.loads(result)
             if isinstance(parsed, (dict, list)):
                 result = parsed
+    limit = _TOOL_COMPLETED_RESULT_MAX_CHARS
     if isinstance(result, str):
         text = redact_sensitive_text(result, force=True)
     else:
-        text = json.dumps(_redacted_tool_args(result, redact_sensitive_text), ensure_ascii=False)
-    limit = _TOOL_COMPLETED_RESULT_MAX_CHARS
+        # Budgeted walk: a huge dict/list stops at the cap instead of redacting every entry first.
+        text = json.dumps(_bounded_tool_args(result, redact_sensitive_text, [limit - 64]), ensure_ascii=False)
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def _redacted_tool_args(value: Any, redact_sensitive_text: Callable[..., str]) -> Any:
-    # Redact every string leaf so the structure stays valid JSON.
-    if isinstance(value, str):
-        return redact_sensitive_text(value, force=True)
-    if isinstance(value, dict):
-        # Keys can hold secrets too; suffix keys that redact to the same text so no entry is dropped.
-        out: dict[str, Any] = {}
-        for k, v in value.items():
-            key = base = redact_sensitive_text(str(k), force=True)
-            n = 1
-            while key in out:
-                n += 1
-                key = f"{base}#{n}"
-            out[key] = _redacted_tool_args(v, redact_sensitive_text)
-        return out
-    if isinstance(value, (list, tuple)):
-        return [_redacted_tool_args(v, redact_sensitive_text) for v in value]
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    return redact_sensitive_text(str(value), force=True)
+def _dedup_key(out: dict[str, Any], seen: dict[str, int], base: str) -> str:
+    """Suffix ``base`` with #2, #3, ... until unused; ``seen`` resumes the count so N collisions cost O(N)."""
+    n = seen.get(base, 1)
+    key = base if n == 1 else f"{base}#{n}"
+    while key in out:
+        n += 1
+        key = f"{base}#{n}"
+    seen[base] = n
+    return key
 
 
 # tool.started args share the result bound: the serialized args never exceed this many chars.
@@ -232,7 +222,7 @@ _TOOL_STARTED_ARGS_MAX_CHARS = _TOOL_COMPLETED_RESULT_MAX_CHARS
 
 
 def _bounded_tool_args(value: Any, redact_sensitive_text: Callable[..., str], budget: list[int]) -> Any:
-    """Redact like _redacted_tool_args, spending at most ``budget[0]`` serialized chars.
+    """Redact every key and leaf, spending at most ``budget[0]`` serialized chars.
 
     Strings are redacted in full BEFORE the cut (a terminator-anchored secret such as a PEM
     block only matches whole), then cut and suffixed with "..."; dict entries / list items
@@ -250,17 +240,14 @@ def _bounded_tool_args(value: Any, redact_sensitive_text: Callable[..., str], bu
         budget[0] -= len(json.dumps(red, ensure_ascii=False))
         return red
     if isinstance(value, dict):
+        # Keys can hold secrets too; keys that redact to the same text are suffixed, never dropped.
         out: dict[str, Any] = {}
-        items = list(value.items())
-        for i, (k, v) in enumerate(items):
-            key = base = _bounded_tool_args(str(k), redact_sensitive_text, [64])
-            n = 1
-            while key in out:
-                n += 1
-                key = f"{base}#{n}"
-            cost = len(json.dumps(key, ensure_ascii=False)) + 2
+        seen: dict[str, int] = {}
+        for i, (k, v) in enumerate(value.items()):
+            key = _dedup_key(out, seen, _bounded_tool_args(str(k), redact_sensitive_text, [64]))
+            cost = len(json.dumps(key, ensure_ascii=False)) + 4  # quoted key + ": " + ", "
             if budget[0] - cost < 64:
-                out["..."] = f"{len(items) - i} more entries omitted"
+                out["..."] = f"{len(value) - i} more entries omitted"
                 budget[0] -= 40
                 break
             budget[0] -= cost

@@ -158,3 +158,34 @@ async def test_tool_started_normal_args_unchanged(adapter):
     event = await _emit(adapter, "tool.started", "terminal", "p", args)
 
     assert event["args"] == args
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_type", ["tool.started", "tool.completed"])
+async def test_tool_payload_many_colliding_keys_stay_linear_and_bounded(adapter, event_type):
+    # 30k distinct keys that all redact to the same text: a linear #n probe per key was O(N^2).
+    big = {f"sk-proj-{i:06d}{SECRET}": 1 for i in range(30_000)}
+    big["k#2"], big["k"] = "literal", "plain"
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    if event_type == "tool.started":
+        payload = (await _emit(adapter, event_type, "t", "p", big))["args"]
+    else:
+        event = await _emit(adapter, event_type, "t", None, None, is_error=False, result=big)
+        assert len(event["result"]) <= ARGS_CAP
+        payload = json.loads(event["result"])
+    elapsed = loop.time() - start
+
+    assert elapsed < 5, elapsed
+    assert len(json.dumps(payload, ensure_ascii=False)) <= ARGS_CAP and SECRET not in json.dumps(payload)
+    keys = [k for k in payload if k != "..."]
+    assert len(keys) == len(set(keys)) > 100 and keys[1].endswith("#2") and keys[2].endswith("#3")
+    assert "more entries omitted" in payload["..."]
+
+
+def test_dedup_key_never_clobbers_literal_suffix():
+    from gateway.platforms.api_server_runs import _dedup_key
+    out, seen = {"a#2": 0}, {}
+    for _ in range(3):
+        out[_dedup_key(out, seen, "a")] = 1
+    assert list(out) == ["a#2", "a", "a#3", "a#4"]

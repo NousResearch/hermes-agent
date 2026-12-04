@@ -27,7 +27,7 @@ const RETRY_DELAYS_MS = [2_000, 8_000, 30_000]
 const inFlight = new Map<string, Promise<void>>()
 /** Failed lookups awaiting their next try, by `failureKeyFor`: how many failed and when the next may run. */
 const transientFailures = new Map<string, { failures: number; retryAt: number }>()
-const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const retryTimers = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>()
 
 /** The fetched rows a project view merges: the backend list for a backend project, the by-id reads
  *  for a local-only one. A read chat no longer filed to the project (detached, moved) is left out:
@@ -88,18 +88,34 @@ function isGoneLookup(error: unknown): boolean {
 
 const failureKeyFor = (key: string, sessionId: string) => `${key}\0${sessionId}`
 
-function scheduleRetry(owner: AgentSidebarOwner, projectId: string, key: string, delayMs: number): void {
-  if (retryTimers.has(key)) {
+/** Arm one timer for the project's earliest pending retry, so every failed id gets its try. */
+function scheduleNextRetry(owner: AgentSidebarOwner, projectId: string, key: string): void {
+  const prefix = failureKeyFor(key, '')
+  const now = Date.now()
+  let next = Number.POSITIVE_INFINITY
+
+  for (const [failureKey, { retryAt }] of transientFailures) {
+    if (failureKey.startsWith(prefix) && retryAt > now) {
+      next = Math.min(next, retryAt)
+    }
+  }
+
+  const pending = retryTimers.get(key)
+
+  if (next === Number.POSITIVE_INFINITY || (pending && pending.at <= next)) {
     return
   }
 
-  retryTimers.set(
-    key,
-    setTimeout(() => {
-      retryTimers.delete(key)
-      void (inFlight.get(key) ?? Promise.resolve()).then(() => fetchLocalPortalProjectSessions(owner, projectId))
-    }, delayMs)
-  )
+  if (pending) {
+    clearTimeout(pending.timer)
+  }
+
+  const timer = setTimeout(() => {
+    retryTimers.delete(key)
+    void (inFlight.get(key) ?? Promise.resolve()).then(() => fetchLocalPortalProjectSessions(owner, projectId))
+  }, next - now)
+
+  retryTimers.set(key, { at: next, timer })
 }
 
 /** Read this local-only project's filed chats that are not loaded yet; a no-op once every filed id
@@ -128,6 +144,8 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
   )
 
   if (missing.length === 0) {
+    scheduleNextRetry(owner, projectId, key)
+
     return Promise.resolve()
   }
 
@@ -138,7 +156,6 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
       const current = $portalLocalProjectSessions.get()[key]
       const rows = new Map((current?.rows ?? []).map(entry => [entry.filedId, entry]))
       const settled = new Set(current?.sessionIds ?? [])
-      let retryDelay: number | undefined
 
       results.forEach((result, index) => {
         const filedId = missing[index]
@@ -150,9 +167,7 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
           const failures = (transientFailures.get(failureKey)?.failures ?? 0) + 1
 
           if (failures <= RETRY_DELAYS_MS.length) {
-            const delay = RETRY_DELAYS_MS[failures - 1]
-            transientFailures.set(failureKey, { failures, retryAt: Date.now() + delay })
-            retryDelay = Math.max(retryDelay ?? 0, delay)
+            transientFailures.set(failureKey, { failures, retryAt: Date.now() + RETRY_DELAYS_MS[failures - 1] })
 
             return
           }
@@ -167,9 +182,7 @@ export function fetchLocalPortalProjectSessions(owner: AgentSidebarOwner, projec
         [key]: { rows: [...rows.values()], sessionIds: [...settled] }
       })
 
-      if (retryDelay !== undefined) {
-        scheduleRetry(owner, projectId, key, retryDelay)
-      }
+      scheduleNextRetry(owner, projectId, key)
     })
     .finally(() => {
       inFlight.delete(key)

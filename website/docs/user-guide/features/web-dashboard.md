@@ -583,7 +583,7 @@ When `hermes update` carries out the move by itself, or prints why it did not, i
 #### Keeping or restoring the dashboard {#keeping-or-restoring-the-dashboard}
 
 - **To keep the Web Dashboard at its address, turn the automatic move off** before you update:
-  `hermes config set gateway.auto_old_backend_migration false` on the default profile. Otherwise the move runs
+  `hermes -p default config set gateway.auto_old_backend_migration false`. Otherwise the move runs
   when you run `--apply`, confirm the **Move** card, or when `hermes update` finds a backend whose move
   nothing blocks (see [Moving it during `hermes update`](#moving-it-during-hermes-update)).
 - **To undo a finished move**, run `hermes gateway migrate --backends --restore`. It puts back
@@ -676,9 +676,13 @@ no blocker and nothing that must be moved by hand, the update starts the move it
 never `--force-interrupt`) and prints the result: the address now served by the gateway's Webapp, how to open or
 sign in (a local-only address with no sign-in opens through `hermes webapp`, a one-use link; a signed-in address
 prompts each browser to sign in again), and the `--restore` command that undoes it. The move runs in the background, outside
-the updater's process group and service unit, so an update started by Hermes Desktop, the gateway's `/update`
-or the dashboard's **Update now** button moves it too. The whole step waits at most 6 minutes; a move still
-running then keeps running, the update says so and `--status` follows it.
+the updater's process group and service unit, so an update started by Hermes Desktop or the gateway's `/update`
+moves it too. An update started with the dashboard's **Update now** button runs inside the dashboard's own
+service, and the update's restart of that service can end it before this step; the next `hermes update` from a
+terminal, or `hermes gateway migrate --backends --apply`, then carries out the move. The whole step waits at
+most 6 minutes; a move still running then keeps running, the update says so and `--status` follows it. If the
+background run's process is gone before the move finished, the update says so at once and prints the command
+that rolls it back.
 
 Otherwise it prints its notice, the reason, and the command to run:
 
@@ -689,8 +693,9 @@ Otherwise it prints its notice, the reason, and the command to run:
 - an earlier move of this profile was rolled back, failed, or was undone with `--restore`, or its
   `backend_migration.json` cannot be read: the update does not try again by itself;
 - the update did not finish (a gateway restart or another follow-up is owed), or the dry run or the start did
-  not finish in time: the next update tries again;
-- `gateway.auto_old_backend_migration` is `false` in the default profile's config (`hermes config set
+  not finish in time: the printed command moves it now, and a later update that reaches this step tries again
+  (one that has no new code and skips its restart ends before it);
+- `gateway.auto_old_backend_migration` is `false` in the default profile's config (`hermes -p default config set
   gateway.auto_old_backend_migration false`). Only the automatic path reads it; `--apply` proceeds.
 
 Each profile's outcome is kept in `logs/backend-migration-update.json` in its home. The update itself never

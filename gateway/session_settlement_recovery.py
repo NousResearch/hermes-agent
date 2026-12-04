@@ -1,11 +1,11 @@
 """Fence an unsettled claim in a live owner without inventing a terminal result."""
 import asyncio
-import errno
 import logging
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
-from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, DiskFull
+from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
+from storage_errors import is_disk_full_error
 
 logger = logging.getLogger(__name__)
 
@@ -198,11 +198,6 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
 _SETTLE_RETRY_DELAYS_S = (0.5, 2.0)
 # The pace of the settlement retry while the disk stays full: how soon a freed disk lets the FIFO move on.
 _FULL_DISK_RETRY_S = 2.0
-_FULL_DISK_ERRNOS = frozenset({errno.ENOSPC, getattr(errno, 'EDQUOT', errno.ENOSPC)})
-
-
-def _disk_full(exc):
-    return isinstance(exc, DiskFull) or (isinstance(exc, OSError) and exc.errno in _FULL_DISK_ERRNOS)
 
 
 def _attempt(authority, live, ref, row, response, outcome, captured, settlement):
@@ -222,7 +217,7 @@ async def settle_with_retry(authority, live, ref, row, response, outcome, captur
         try:
             return await _attempt(authority, live, ref, row, response, outcome, captured, settlement)
         except (OSError, *STORE_FAILURES) as exc:
-            if 'settled' in settlement or (delay is None and not _disk_full(exc)):
+            if 'settled' in settlement or (delay is None and not is_disk_full_error(exc)):
                 raise
             if delay is None:
                 break
@@ -258,7 +253,7 @@ async def _settle_when_space_returns(authority, live, ref, row, response, outcom
         try:
             return await _attempt(authority, live, ref, row, response, outcome, captured, settlement)
         except (OSError, *STORE_FAILURES) as exc:
-            if 'settled' in settlement or not _disk_full(exc):
+            if 'settled' in settlement or not is_disk_full_error(exc):
                 raise
 
 

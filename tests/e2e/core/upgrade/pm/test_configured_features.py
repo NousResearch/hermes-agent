@@ -51,7 +51,10 @@ MANAGED = ("telegram", "discord", "mcp.client.streamable_http")
 
 
 def _mcp_handshake_count(server: HttpMcpServer) -> int:
-    """Count completed MCP session handshakes logged by *server* (v1 ``initialize`` or v2 ``server/discover``)."""
+    """Count MCP handshake requests logged by *server* (v1 ``initialize`` or v2 ``server/discover``).
+
+    A logged request is not a completed handshake: ``_mcp_test`` takes that from the CLI's exit
+    status and ``Connected`` output, and uses this count only to show the request reached *server*."""
     return sum(
         1 for msg in inbound(server.log)
         if isinstance(msg, dict) and msg.get("method") in ("initialize", "server/discover")
@@ -64,7 +67,7 @@ def _mcp_test(sb: I.Sandbox, server: HttpMcpServer) -> str:
     cp = sb.cli("mcp", "test", MCP_NAME, timeout=180)
     after = _mcp_handshake_count(server)
     if cp.returncode != 0 or "Connected" not in cp.stdout or after <= before:
-        return f"`hermes mcp test {MCP_NAME}` did not connect (server saw {after - before} handshake)\n{I.describe(cp)}"
+        return f"`hermes mcp test {MCP_NAME}` did not connect (server saw {after - before} handshake requests)\n{I.describe(cp)}"
     return ""
 
 

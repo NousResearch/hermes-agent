@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -332,15 +333,35 @@ def _run_for_diff(
 
 
 def _judge_commit_snapshot(repo: Path, local_sha: str) -> int:
-    """Fall back to scripts/check --commit <sha> when pushing non-HEAD or a dirty checkout."""
-    proc = subprocess.run(
-        [sys.executable, str(repo / "scripts/check"), "--commit", local_sha],
-        cwd=repo,
-        stdin=subprocess.DEVNULL,
-        timeout=900,
-        check=False,
-    )
-    return proc.returncode
+    """Materialize ``local_sha`` and run its own committed ``scripts/check --commit``."""
+    git_dir = gitio.git(repo, "rev-parse", "--absolute-git-dir").strip()
+    with tempfile.TemporaryDirectory(prefix="hermes-prepush-snap-") as tmp:
+        tree_dir = Path(tmp) / "tree"
+        tree_dir.mkdir()
+        index_file = Path(tmp) / "index"
+        snap_env = {**os.environ, "GIT_DIR": git_dir, "GIT_INDEX_FILE": str(index_file)}
+        for git_args in (
+            ["git", "read-tree", local_sha],
+            ["git", "checkout-index", "-a", "-f", f"--prefix={tree_dir.as_posix()}/"],
+        ):
+            step = subprocess.run(
+                git_args, cwd=repo, env=snap_env, capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=300, check=False,
+            )
+            if step.returncode != 0:
+                print(f"pre-push: {' '.join(git_args)} failed: {step.stderr.strip()}", file=sys.stderr)
+                return 2
+        run_env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "GIT_WORK_TREE")}
+        run_env["GIT_DIR"] = git_dir
+        proc = subprocess.run(
+            [sys.executable, str(tree_dir / "scripts" / "check"), "--commit", local_sha],
+            cwd=tree_dir,
+            env=run_env,
+            stdin=subprocess.DEVNULL,
+            timeout=900,
+            check=False,
+        )
+        return proc.returncode
 
 
 def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run: bool = False) -> int:

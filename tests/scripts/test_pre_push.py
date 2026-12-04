@@ -158,3 +158,20 @@ def test_from_stdin_uses_snapshot_for_non_head_or_dirty_tree(tmp_path, monkeypat
     monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/main {main_sha} refs/heads/main {'0'*40}\n"))
     assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
     assert snapped == [main_sha]
+
+
+def test_judge_commit_snapshot_runs_pushed_commits_own_checker(tmp_path):
+    repo = _init_repo(tmp_path)
+    marker = tmp_path / "committed_ran.txt"
+    (repo / "scripts/check").write_text(
+        f"#!/usr/bin/env python3\nimport pathlib, sys\npathlib.Path({str(marker)!r}).write_text(' '.join(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "scripts/check")
+    _git(repo, "commit", "-q", "-m", "committed checker")
+    pushed_sha = _git(repo, "rev-parse", "HEAD")
+
+    # Break the working copy of scripts/check; the snapshot fallback must still run pushed_sha's copy.
+    (repo / "scripts/check").write_text("syntax error (((\n", encoding="utf-8")
+    assert pre_push._judge_commit_snapshot(repo, pushed_sha) == 0
+    assert marker.read_text(encoding="utf-8") == f"--commit {pushed_sha}"

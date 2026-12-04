@@ -625,6 +625,20 @@ def test_failed_sync_of_a_completed_tree_counts_toward_the_cap(source_launch, mo
 
 
 @pytest.mark.platforms("posix")
+def test_successful_sync_of_the_same_inputs_retires_their_failed_sync_record(source_launch, capsys):
+    """Once a sync (a repair, an update) commits an environment for the inputs that failed, the
+    failure record must stop making every launch announce an unfinished repair."""
+    root, _store_python, _ = source_launch
+    for _ in range(venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS):
+        venv_sync.record_failed_sync(root)
+    venv_sync._sync_source_dependencies(root, arm=False)
+    assert not venv_sync._completion_attempts_path(root).exists()
+    capsys.readouterr()
+    venv_sync.prepare_launch(root, [])
+    assert "could not be finished automatically" not in capsys.readouterr().err
+
+
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize(("supervised", "attempts", "code"), [
     ("1", venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS, GATEWAY_FATAL_CONFIG_EXIT_CODE), ("1", 1, 1), ("", venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS, 1),
 ])

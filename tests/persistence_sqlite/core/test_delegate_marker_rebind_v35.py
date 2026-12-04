@@ -29,43 +29,52 @@ class _History:
         self.first: dict[str, str] = {}
         self.continues: dict[str, str] = {}
         create_session(db, "chat", source="cli")
-        self.agents = [{"tip": "chat", "config": {}, "owners": [], "source": "cli"}]
+        self.agents = [{"tip": "chat", "config": {}, "owners": [], "source": "cli", "adopted": False}]
 
     def _row(self, kind: str) -> str:
         self.count += 1
         return f"{kind}-{self.count}"
 
-    def spawn(self, parent: dict, stores_id: bool) -> None:
+    def spawn(self, parent: dict, stores: str) -> None:
         row = self._row("worker")
         config = {"_delegate_from": parent["tip"], "_subagent_id": f"sa-{self.count}"}
-        # An older reserved row lost its constructor markers; v33 put back only the delegate one.
-        stored = config if stores_id else {"_delegate_from": parent["tip"]}
+        # An older reserved row lost its constructor markers; v33 put the delegate one back, except on a
+        # row a chat had been switched onto (relabelled, and from before ``created_source`` if old enough).
+        stored = {"all": config, "marker": {"_delegate_from": parent["tip"]}, "nothing": None}[stores]
         create_session(self.db, row, source="subagent", parent_session_id=parent["tip"], model_config=stored)
+        if stored is None:
+            self.db._conn.execute("UPDATE sessions SET source = 'telegram', created_source = NULL WHERE id = ?", (row,))
         self.first[row] = parent["tip"]
-        self.agents.append({"tip": row, "config": dict(config), "owners": [parent, *parent["owners"]], "source": "subagent"})
+        self.agents.append({"tip": row, "config": dict(config), "owners": [parent, *parent["owners"]],
+                            "source": "subagent" if stored else "telegram", "adopted": stored is None})
 
     def rotate(self, agent: dict) -> None:
-        row = self._row("segment")
+        row, config = self._row("segment"), agent["config"]
         end_session(self.db, agent["tip"], "compression")
+        # The chat a row was switched onto rotates it with the conversation keys only; the worker's own run
+        # carries its whole config.
+        if agent["adopted"] and self.rng.random() < 0.5:
+            config = {key: config[key] for key in ("_chat_adopted",) if key in config}
         create_session(self.db, row, source=agent["source"], parent_session_id=agent["tip"],
-                       model_config=dict(agent["config"]) or None)
+                       model_config=dict(config) or None)
         self.continues[row], agent["tip"] = agent["tip"], row
 
     def continue_as_before_the_fix(self, worker: dict, owner: dict) -> None:
         worker["config"]["_delegate_from"] = owner["tip"]  # the first turn's config merge wrote it to the row
-        self.db._conn.execute("UPDATE sessions SET model_config = json_patch(model_config, ?) WHERE id = ?",
-                              (json.dumps(worker["config"]), worker["tip"]))
+        self.db._conn.execute("UPDATE sessions SET model_config = json_patch(COALESCE(model_config, '{}'), ?) "
+                              "WHERE id = ?", (json.dumps(worker["config"]), worker["tip"]))
 
     def adopt(self, worker: dict) -> None:
-        worker["config"]["_chat_adopted"], worker["source"] = True, "telegram"  # the peer stamp relabels the row
-        self.db._conn.execute("UPDATE sessions SET source = 'telegram', model_config = "
-                              "json_set(model_config, '$._chat_adopted', json('true')) WHERE id = ?", (worker["tip"],))
+        worker["config"]["_chat_adopted"], worker["source"], worker["adopted"] = True, "telegram", True
+        self.db._conn.execute(  # the peer stamp relabels the row
+            "UPDATE sessions SET source = 'telegram', model_config = "
+            "json_set(COALESCE(model_config, '{}'), '$._chat_adopted', json('true')) WHERE id = ?", (worker["tip"],))
 
     def play(self, steps: int) -> None:
         for _ in range(steps):
             workers, roll = [agent for agent in self.agents if agent["owners"]], self.rng.random()
             if roll < 0.3 or not workers:
-                self.spawn(self.rng.choice(self.agents), stores_id=self.rng.random() < 0.7)
+                self.spawn(self.rng.choice(self.agents), self.rng.choices(("all", "marker", "nothing"), (6, 3, 2))[0])
             elif roll < 0.55:
                 self.rotate(self.rng.choice(self.agents))
             elif roll < 0.93:
@@ -105,7 +114,6 @@ def test_v35_gives_every_continued_subagent_its_own_marker_and_lease_back(tmp_pa
         history = _History(old, random.Random(seed))
         history.play(150)
         before, keys_before = _configs(old), _lease_keys(old)
-        workers = {row for row, source in old._conn.execute("SELECT id, source FROM sessions") if source != "cli"}
         old._conn.execute("UPDATE schema_version SET version = 34")
         old._conn.commit()
         old.close()
@@ -115,29 +123,32 @@ def test_v35_gives_every_continued_subagent_its_own_marker_and_lease_back(tmp_pa
             after, keys = _configs(migrated), _lease_keys(migrated)
         finally:
             migrated.close()
-        unprovable = set()
+        left = set()  # first segments v35 has nothing to repair on, or cannot tell from a continuation
         for row, parent in history.first.items():
-            marker = before[row]["_delegate_from"]
-            # The one shape v35 cannot tell from a continuation: the parent is a worker's row that never stored
-            # its id, and the marker is not one of that parent's later segments.
-            if marker != parent and parent in workers and "_subagent_id" not in before[parent] \
-                    and not history.is_later_segment(marker, parent):
-                unprovable.add(row)
-                seen["left: parent is a worker's row without an id"] += 1
+            marker = before[row].get("_delegate_from")
+            later = marker is not None and history.is_later_segment(marker, parent)
+            if marker is None:
+                left.add(row)
+            elif marker != parent and not later and "_subagent_id" not in before[parent]:
+                left.add(row)
+                seen["left: its parent stores no id"] += 1
             elif marker != parent:
-                seen["re-bound: " + ("a later segment of the parent" if history.is_later_segment(marker, parent)
-                                     else "an ancestor further up") + (" (relabelled row)" if before[row].get("_chat_adopted") else "")] += 1
-            assert after[row]["_delegate_from"] == (marker if row in unprovable else parent), (seed, row)
-        for row in history.continues:
+                seen["re-bound: " + ("a later segment of the parent" if later else "an ancestor further up")
+                     + (" (relabelled row)" if before[row].get("_chat_adopted") else "")] += 1
+            # A row in ``left`` is a first segment all the same, so re-binding it would not be wrong.
+            assert after[row].get("_delegate_from") in ((marker, parent) if row in left else (parent,)), (seed, row)
+        for row, earlier in history.continues.items():
             assert after[row] == before[row], (seed, row)
-            if row in workers:
-                seen["continuation kept" + ("" if "_subagent_id" in before[history.continues[row]] else ", first segment without an id")] += 1
+            if before[row].get("_delegate_from") is not None:
+                seen["continuation kept" + ("" if "_subagent_id" in before[earlier] else
+                                            ", earlier segment without an id" if "_delegate_from" in before[earlier] else
+                                            ", earlier segment without a marker or an id")] += 1
         for row, key in keys.items():
-            if history.first_segment_of(row) not in unprovable:
+            if history.first_segment_of(row) not in left:
                 assert key == history.first_segment_of(row), (seed, row)
             seen["lease key repaired"] += keys_before[row] != key
     assert all(seen[shape] for shape in (
         "re-bound: a later segment of the parent", "re-bound: an ancestor further up",
         "re-bound: a later segment of the parent (relabelled row)", "re-bound: an ancestor further up (relabelled row)",
-        "left: parent is a worker's row without an id", "continuation kept",
-        "continuation kept, first segment without an id", "lease key repaired")), seen
+        "left: its parent stores no id", "continuation kept", "continuation kept, earlier segment without an id",
+        "continuation kept, earlier segment without a marker or an id", "lease key repaired")), seen

@@ -90,29 +90,23 @@ def _first_segments_not_marked_with_their_parent(cursor: sqlite3.Cursor) -> list
     session: what a continue wrote, since it stamped whichever owner continued the child (its delegator's
     newer segment once that rotated, or an ancestor further up) over the session that delegated it
     (#162922). A first segment's marker belongs on its parent; a worker's own compression continuation
-    copies the marker and must keep it, so a row is returned only when it is PROVABLY a first segment:
+    copies the marker and must keep it, so a row is returned only on a proof no continuation can meet:
 
-    - its parent stores a different ``_subagent_id`` (another worker delegated it), or stores none and is
-      not a worker's row at all (a chat delegated it); a continued row always stores its own id; or
-    - its marker names a later compression segment of its parent, which no continuation's marker does.
+    - it and its parent store two different ``_subagent_id``s (the parent is another worker's row); or
+    - its marker names a later compression segment of its parent.
 
-    A parent that is a worker's row with no stored id (a first segment from before the id was kept) may be
-    the same worker's earlier segment, so its child is left alone unless the second proof holds. No
-    ``source`` test: the peer stamp relabels a row a chat was switched onto, and its owners can still
-    continue it. The worker test is ``_WORKER_PARENT_SQL``'s without the adoption clause (an adopted row
-    can still be an earlier segment)."""
-    marker, own, parent_marker, parent_own = (
-        _sql_json_extract(f"{row}.model_config", f"$.{key}")
-        for row in ("s", "p") for key in ("_delegate_from", "_subagent_id"))
+    Everything else keeps its marker, damaged or not: a parent that stores no id may be the same worker's
+    earlier segment (a row from before the id was kept, or one a chat was switched onto), and neither
+    ``source`` nor ``created_source`` says otherwise once the peer stamp has relabelled the row."""
+    marker, own, parent_own = (_sql_json_extract(f"{row}.model_config", f"$.{key}")
+                               for row, key in (("s", "_delegate_from"), ("s", "_subagent_id"), ("p", "_subagent_id")))
     rows = cursor.execute(
-        f"SELECT s.id, s.parent_session_id, {marker}, {own}, {parent_own}, p.id IS NOT NULL, "
-        "COALESCE(p.created_source, '') = 'subagent' OR COALESCE(p.source, '') = 'subagent' "
-        f"OR COALESCE({parent_marker}, '') <> '' FROM sessions s LEFT JOIN sessions p ON p.id = s.parent_session_id "
+        f"SELECT s.id, s.parent_session_id, {marker}, {own}, {parent_own} FROM sessions s "
+        "LEFT JOIN sessions p ON p.id = s.parent_session_id "
         f"WHERE s.parent_session_id IS NOT NULL AND COALESCE({marker}, '') NOT IN ('', s.parent_session_id)").fetchall()
 
-    def first_segment(parent_id, named, subagent, parent_subagent, parent_stored, parent_is_worker) -> bool:
-        if subagent is not None and parent_stored and (
-                parent_subagent != subagent if parent_subagent is not None else not parent_is_worker):
+    def first_segment(parent_id, named, subagent, parent_subagent) -> bool:
+        if subagent != parent_subagent and all(isinstance(i, str) and i for i in (subagent, parent_subagent)):
             return True
         return cursor.execute(_SEGMENT_OF_SQL, (named, parent_id)).fetchone() is not None
 

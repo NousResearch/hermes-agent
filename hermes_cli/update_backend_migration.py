@@ -373,6 +373,19 @@ def _not_moved(home: Path, notice: str, reason: str, command: Optional[str], out
     write_record(home, outcome, reason)
 
 
+#: ``_run_json`` reasons that prove no child ran (so nothing was started); any other failure of the start call
+#: (it timed out, it printed no result) may have handed off to the background run before it ended.
+_NOT_STARTED = ("the update's time for this step ran out before", "starting the move could not start")
+
+
+def _unknown(home: Path, why: str) -> None:
+    """The start or its status did not confirm an outcome: the background run may be moving the backend. Say so,
+    point to ``--status``, and leave it alone; the engine's manifest settles what the next update does."""
+    print(f"  ? The move's outcome is not known yet ({why}); it may still be running in the background. "
+          f"Check it with: {status_command(home)}")
+    write_record(home, "unknown", why)
+
+
 def _moved(home: Path, status: dict, link_only: bool) -> None:
     old = status.get("old_address") or "its address"
     new = status.get("new_address") or old
@@ -412,6 +425,8 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
     print(f"→ Moving it to the gateway now (gateway.{OPT_OUT_KEY}: false on the default profile keeps "
           f"`hermes update` from doing this)...")
     started, why = _start(home, str(data["expect_token"]), budget)
+    if started is None and not why.startswith(_NOT_STARTED):
+        return _unknown(home, why)  # the start may have handed off to its background run before it was cut
     if started is None or not started.get("detached"):
         reason = str((started or {}).get("message") or why or "the move did not start").rstrip(".")
         print(f"  Not moved: {reason}. Nothing changed; the next `hermes update` tries again.")
@@ -420,10 +435,13 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
     state = (status or {}).get("state")
     if status is not None and state == "done":
         return _moved(home, status, launch_link_only(plan))
-    if state == "running" or status is None:
+    if state == "running":
         print(f"  … The move is still running in the background (log: {started.get('log')}); the update stopped "
               f"waiting. Check it with: {status_command(home)}")
         return write_record(home, "running", "still running when the update's time for this step ran out")
+    if status is None or (state not in ("rolled_back", "failed") and not status.get("refused")):
+        return _unknown(home, "its status did not say how the move ended" if status is not None
+                        else "its status could not be read")
     message = str(status.get("message") or "").rstrip(".")
     if status.get("refused"):
         print(f"  Not moved: {message}. To move it yourself: {apply_command(home)}")

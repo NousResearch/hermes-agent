@@ -1449,7 +1449,7 @@ export function ChatBar({
                     readLiveText={syncDraftFromEditor}
                   />
                   <VoiceActivity state={voiceActivityState} />
-                  <VoicePlaybackActivity />
+                  <VoicePlaybackActivity sessionId={sessionId} />
                   {queueEdit && editingQueuedPrompt && <QueuedEditBanner onExit={exitQueuedEdit} />}
                   <ComposerModelRow
                     busy={busy}

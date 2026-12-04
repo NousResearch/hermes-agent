@@ -55,7 +55,7 @@ import type { IaAction } from '@/store/ia-metrics-contract'
 import { $sidebarOpen, setSidebarOpen, toggleSidebarOpen } from '@/store/layout'
 import { openRouteTile } from '@/store/route-tiles'
 import { $selectedStoredSessionId } from '@/store/session'
-import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
+import { $focusedSessionIsTile } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
 import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
@@ -790,8 +790,9 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
   const { t } = useI18n()
   const { pathname, search } = useLocation()
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
-  // The route names the main chat, never a tile's, so a focused tile returns to the layout it sits in.
-  const sessionId = useStore(focusedSessionIsTile ? $selectedStoredSessionId : $focusedStoredSessionId)
+  // Chats goes to the main chat's route, never a tile's: the route names the main chat, so a focused
+  // tile returns to the layout it sits in instead of being pulled into the main pane.
+  const sessionId = useStore($selectedStoredSessionId)
   const panelFor = usePanelToggle()
   const connCopy = useConnectionsCopy()
   const {

@@ -13,7 +13,7 @@ rejects a level fix its declared set, never a predicate.
 from __future__ import annotations
 
 import re
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 #: Matches ``k3`` as a delimited token (``k3``, ``k3-256k``, ``kimi-k3-cot``), never K2-era names (``kimi-k2.6``).
 # From #76427 by @ruizanthony.
@@ -200,19 +200,106 @@ def clamp_effort(
     return max(below, key=EFFORT_LADDER.index) if below else min(candidates, key=EFFORT_LADDER.index)
 
 
+def _normalize_declared_efforts(raw: Any) -> tuple[str, ...]:
+    """Declared levels normalized onto the canonical ladder: lowercase, deduped, order kept.
+
+    Entries outside :data:`EFFORT_LADDER` are ignored: a typo must never become a wire level.
+    """
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    seen: set[str] = set()
+    levels: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        level = item.strip().lower()
+        if level and level in EFFORT_LADDER and level not in seen:
+            seen.add(level)
+            levels.append(level)
+    return tuple(levels)
+
+
+def _declared_model_efforts(entry: dict[str, Any], model: str) -> tuple[str, ...]:
+    """``models.<model>.reasoning_efforts`` of one normalized provider entry, or ``()``."""
+    models = entry.get("models")
+    if not isinstance(models, dict):
+        return ()
+    model_cfg = models.get(model)
+    if not isinstance(model_cfg, dict):
+        target = model.strip().lower()
+        model_cfg = next(
+            (cfg for key, cfg in models.items()
+             if str(key).strip().lower() == target and isinstance(cfg, dict)),
+            None,
+        )
+    if not isinstance(model_cfg, dict):
+        return ()
+    return _normalize_declared_efforts(model_cfg.get("reasoning_efforts"))
+
+
+def declared_reasoning_efforts(
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> tuple[str, ...]:
+    """User-declared per-model effort vocabulary from config.yaml, or ``()`` when unset.
+
+    Mirrors ``agent.image_routing._supports_vision_override``: the live route (``base_url``)
+    wins, else the named route (``provider``), then ``providers.<name>.models.<model>`` and the
+    legacy ``custom_providers[].models.<model>`` are one normalized list. An explicit
+    ``reasoning_efforts: [...]`` is the only source here; absent/unreadable config stays ``()``
+    so every caller keeps its current behavior.
+    """
+    model = str(model or "").strip()
+    if not model:
+        return ()
+    try:
+        from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+
+        cfg = load_config_readonly()
+        entries = get_compatible_custom_providers(cfg)
+        if base_url:
+            from hermes_cli.config_providers import _entries_for_route
+
+            entries = list(_entries_for_route(base_url, entries, cfg))
+        elif provider and provider.strip().lower() != "custom":
+            from hermes_cli.providers import custom_provider_aliases
+
+            wanted = custom_provider_aliases(provider, "")
+            entries = [
+                e for e in entries
+                if custom_provider_aliases(e.get("name"), e.get("provider_key")) & wanted
+            ]
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            levels = _declared_model_efforts(entry, model)
+            if levels:
+                return levels
+    except Exception:
+        return ()
+    return ()
+
+
+
+
 def route_supported_efforts(
     provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None,
     base_url: Optional[str] = None,
 ) -> tuple[str, ...]:
-    """Levels the (provider, model) route's ENTRY clamp accepts: the Codex/OpenAI Responses set per
-    model generation, the levels a managed local model's chat template accepts, else the widest
-    OpenAI-compatible vocabulary (narrower providers clamp again downstream, never upward). On the
-    Codex app-server runtime ``ultra`` is codex's own harness mode, accepted wherever the model's
-    ladder reaches ``max`` (codex runs it at ``max``; a model without ``max`` rejects it), so it is
-    sent verbatim there."""
+    """Levels the (provider, model) route's ENTRY clamp accepts: a user-declared per-model
+    ``reasoning_efforts`` list, else the Codex/OpenAI Responses set per model generation, the
+    levels a managed local model's chat template accepts, else the widest OpenAI-compatible
+    vocabulary (narrower providers clamp again downstream, never upward). On the Codex app-server
+    runtime ``ultra`` is codex's own harness mode, accepted wherever the model's ladder reaches
+    ``max`` (codex runs it at ``max``; a model without ``max`` rejects it), so it is sent verbatim
+    there."""
     if (provider or "").strip().lower() == "openai-codex":
         supported = codex_supported_efforts(model)
         return (*supported, "ultra") if api_mode == "codex_app_server" and "max" in supported else supported
+    declared = declared_reasoning_efforts(provider, model, base_url)
+    if declared:
+        return declared
     from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts
     local = managed_reasoning_efforts(provider or "", base_url or "", model or "")
     # llama-server turns thinking off for ``none`` itself, so a chat template never sees that level.

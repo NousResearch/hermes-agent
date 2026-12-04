@@ -1068,13 +1068,13 @@ def _stray_gateway(plan: BackendPlan, host, pid: int, force_interrupt: bool) -> 
         return  # the legacy unit's own gateway: replaced, not stopped by hand
     if idle_gateway(stray):
         who = "started by the old backend for its chats" if relay_gateway_of(plan.rec, stray) else "started by a chat window"
-        plan.takes_over.append(f"Stops the gateway outside its service (pid {pid}, {who}; no chat is running on it): "
+        plan.takes_over.append(f"Stops the gateway outside its service (pid {pid}, {who}; nothing is running on it): "
                                f"stopped with the old backend; the gateway service takes over.")
         plan.stray_gateway = stray
         return
     what = ("started by a chat window; it ends by itself when idle" if stray["idle_exit"]
             else "started by hand or by another program")
-    chats = {None: "; its chats cannot be read", 0: ""}.get(stray["chats"], f"; {stray['chats']} chat(s) running on it")
+    chats = {None: "; its chats cannot be read", 0: ""}.get(stray["chats"], f"; {running_on(stray)} running on it")
     stop = f"{hermes_command(plan.home, powershell=plan.powershell)} gateway stop"
     _forceable(plan, f"A gateway for this home runs outside its service (pid {pid}, {what}{chats}). The move stops "
                      f"it and runs the gateway as a service in its place; re-run with --force-interrupt to allow that "
@@ -1087,8 +1087,15 @@ def _stray_gateway(plan: BackendPlan, host, pid: int, force_interrupt: bool) -> 
 
 def idle_gateway(stray: dict) -> bool:
     """May the move stop this gateway outside its service without consent? It was started to end itself when
-    idle and its own runtime record names no running work. Unreadable work (``chats`` None) is not idle."""
+    idle and it says, live, that it is running nothing: no chat, cron job or background work. Unreadable work
+    (``chats`` None) is not idle."""
     return bool(stray.get("idle_exit")) and stray.get("chats") == 0
+
+
+def running_on(stray: dict) -> str:
+    """``N chat(s)``, or ``N task(s) (cron, ...)`` when some of what the gateway runs is not a chat."""
+    kinds = stray.get("kinds") or []
+    return f"{stray['chats']} task(s) ({', '.join(kinds)})" if kinds else f"{stray['chats']} chat(s)"
 
 
 def relay_gateway_of(rec: Optional[dict], stray: dict) -> bool:

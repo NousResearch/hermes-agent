@@ -6,6 +6,9 @@ the gateway service takes over. One with work running, one whose work cannot be 
 
 from __future__ import annotations
 
+import json
+import os
+
 import pytest
 
 from hermes_cli import gateway_migrate_backends_apply as engine
@@ -27,8 +30,10 @@ _BY = {"relay": ({"parent": _BACKEND_PID}, "started by the old backend for its c
        "pid-reused": ({"parent": _BACKEND_PID, "start_time": 1}, "started by a chat window")}
 _OLD_TEXT = {True: "started by a chat window; it ends by itself when idle", False: "started by hand or by another program"}
 _BUSY = [({"chats": 1}, "; 1 chat(s) running on it"), ({"chats": None}, "; its chats cannot be read"),
+         ({"chats": 1, "kinds": ["cron"]}, "; 1 task(s) (cron) running on it"),
+         ({"chats": 3, "kinds": ["cron", "delegation"]}, "; 3 task(s) (cron, delegation) running on it"),
          ({"idle_exit": False}, ""), ({"idle_exit": False, "parent": _BACKEND_PID, "chats": 2}, "; 2 chat(s) running on it")]
-_BUSY_IDS = ["running-turn", "unreadable", "no-idle-exit", "no-idle-exit-busy"]
+_BUSY_IDS = ["running-turn", "unreadable", "cron-job", "mixed-work", "no-idle-exit", "no-idle-exit-busy"]
 
 
 def _host(home, **stray):
@@ -56,7 +61,7 @@ def test_an_idle_gateway_that_ends_itself_is_no_blocker_and_is_stopped_with_the_
     code, out = _plan(host, capsys)
     plan = out["plan"]
     assert code == engine.EXIT_OK and plan["blockers"] == [] and plan["forceable_blockers"] == []
-    assert plan["takes_over"] == [f"Stops the gateway outside its service (pid {_GW}, {started}; no chat is running "
+    assert plan["takes_over"] == [f"Stops the gateway outside its service (pid {_GW}, {started}; nothing is running "
                                   f"on it): stopped with the old backend; the gateway service takes over."]
 
     assert engine.cmd_apply(host, _args()) == engine.EXIT_OK  # no --force-interrupt
@@ -76,7 +81,7 @@ def test_an_on_demand_gateway_the_update_restarted_is_stopped_with_the_move(home
 
     assert code == engine.EXIT_OK and out["plan"]["blockers"] == [] and out["plan"]["forceable_blockers"] == []
     assert out["plan"]["takes_over"] == [f"Stops the gateway outside its service (pid {_GW}, started by a chat "
-                                         f"window; no chat is running on it): stopped with the old backend; the "
+                                         f"window; nothing is running on it): stopped with the old backend; the "
                                          f"gateway service takes over."]
 
 
@@ -161,6 +166,24 @@ def test_a_chat_that_starts_while_the_old_backend_is_being_stopped_is_not_cut_of
             f"being stopped") in engine.status_payload(host)["message"]
 
 
+def test_a_cron_job_that_starts_while_the_old_backend_is_being_stopped_keeps_its_gateway(home):
+    """A one-shot cron job cut off by the stop ends in error with nothing to retry it."""
+    host = _host(home)
+    real = host.old_stop
+
+    def stop_then_job(rec):
+        real(rec)
+        host.stray[_GW].update(chats=1, kinds=["cron"])
+    host.old_stop = stop_then_job
+
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_ROLLED_BACK
+
+    assert "stop_stray_gateway" not in host.calls and "gateway_start" not in host.calls and host.stray_pid == _GW
+    assert host.old == {"enabled": True, "active": True}
+    assert (f"1 task(s) (cron) started on this home's gateway outside its service (pid {_GW}) while the old backend "
+            f"was being stopped") in engine.status_payload(host)["message"]
+
+
 def test_a_rollback_after_the_idle_gateway_was_stopped_starts_only_the_old_backend(home):
     """Nothing is recorded to put that gateway back: a relaying backend or a chat window starts one when needed."""
     host = _host(home)
@@ -183,3 +206,59 @@ def test_a_restore_after_such_a_move_starts_the_old_backend_again(home):
 
     assert host.old == {"enabled": True, "active": True} and host.gw["active"] is False
     assert engine.read_manifest(home)["stopped_gateway"] == {"pid": _GW}
+
+
+# --- what the real host reads: the gateway's work, live, and only when the answer is that process's
+
+
+def _record(home, pid, *, age_s=0, **fields):
+    """A ``gateway_state.json`` as a gateway *pid* writes it, last refreshed *age_s* ago."""
+    from datetime import UTC, datetime, timedelta
+
+    from gateway import status
+    record = {**status._build_runtime_status_record(), "pid": pid, "gateway_state": "running", **fields,
+              "updated_at": (datetime.now(UTC) - timedelta(seconds=age_s)).isoformat()}
+    (home / "gateway_state.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def _socket(monkeypatch, answers):
+    """The control socket of this home's gateway: *answers* by verb (a missing verb or None: no answer)."""
+    from gateway import control_socket
+    monkeypatch.setattr(control_socket, "query_gateway_control", lambda home, verb, **kw: answers.get(verb))
+
+
+_ME = os.getpid()
+_CRON = {"active_agents": 1, "active_work": [{"kind": "cron", "job_id": "j1", "elapsed_s": 3}]}
+_IDLE = {"active_agents": 0, "active_work": []}
+
+
+@pytest.mark.parametrize(("socket", "record", "expected"), [
+    # A cron job's script runs: the socket lists it, the disk record still says 0 (it lags, and never counted it).
+    ({"identify": {"pid": _ME}, "active-work": _CRON}, {"active_agents": 0}, (1, ["cron"])),
+    ({"identify": {"pid": _ME}, "active-work": {"active_agents": 2, "active_work": [
+        {"kind": "chat", "session": "s"}, {"kind": "delegation", "delegation_id": "d"}]}}, {"active_agents": 0},
+     (2, ["delegation"])),
+    ({"identify": {"pid": _ME}, "active-work": {"active_agents": 1, "active_work": [{"kind": "chat", "session": "s"}]}},
+     None, (1, [])),
+    ({"identify": {"pid": _ME}, "active-work": _IDLE}, {"active_agents": 0}, (0, [])),
+    # An older gateway: no socket, or one that does not know the verb. Its fresh record answers.
+    ({}, {"active_agents": 0}, (0, [])),
+    ({"identify": {"pid": _ME}}, {"active_agents": 0}, (0, [])),
+    ({}, {"active_agents": 2}, (2, [])),
+    # No live answer that is this process's: unreadable.
+    ({"identify": {"pid": _ME + 1}, "active-work": _IDLE}, {"active_agents": 0}, (None, [])),
+    ({}, {"active_agents": 0, "age_s": 3600}, (None, [])),
+    ({}, None, (None, [])),
+    ({}, {"active_agents": 0, "pid": 1}, (None, [])),
+], ids=["cron-live-disk-zero", "chat-and-delegation", "chat", "idle-live", "no-socket-fresh-record",
+        "socket-without-the-verb", "no-socket-busy-record", "answer-from-another-pid", "no-answer-stale-record",
+        "no-answer-no-record", "record-of-another-pid"])
+def test_the_host_reads_the_gateways_work_live_and_only_from_that_process(home, monkeypatch, socket, record, expected):
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    _socket(monkeypatch, socket)
+    if record is not None:
+        _record(home, record.pop("pid", _ME), **record)
+
+    stray = SystemHost(home).stray_gateway(_ME)
+
+    assert (stray["chats"], stray["kinds"]) == expected

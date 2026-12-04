@@ -693,12 +693,13 @@ backend:
   rollback or `--restore` removes the drop-in and puts the unit back, enabled and running as it was.
 - **A gateway of this home running outside its service** is stopped right after the old backend, and the
   gateway service takes over its chats and bots. One that was started to end itself when idle (the gateway a
-  dashboard or `hermes serve` starts for its own chats, or a chat window's) and has no chat running needs no
-  consent: stopping it interrupts nobody, and an open chat window reconnects to the gateway service. One with
-  a chat running, one whose activity cannot be read, and one started by hand need consent like a running
-  turn: without `--force-interrupt` it blocks (exit 3), and one that starts, or a chat that starts on an idle
-  one, after the check holds the old backend's stop (exit 4, nothing stopped). A chat that starts while the
-  old backend is being stopped keeps its gateway: the move is rolled back.
+  dashboard or `hermes serve` starts for its own chats, or a chat window's) and has nothing running (no chat,
+  cron job or background work; the gateway is asked, not its state file) needs no consent: stopping it
+  interrupts nobody, and an open chat window reconnects to the gateway service. One with a chat or other work
+  running, one whose activity cannot be read, and one started by hand need consent like a running turn:
+  without `--force-interrupt` it blocks (exit 3), and one that starts, or work that starts on an idle one,
+  after the check holds the old backend's stop (exit 4, nothing stopped). Work that starts while the old
+  backend is being stopped keeps its gateway: the move is rolled back.
 
 The dashboard's **Move** button is not held by what consent clears (running turns, unreadable turn
 activity, a gateway outside its service that is not idle): its confirmation lists what is stopped, and confirming sends the

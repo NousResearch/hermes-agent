@@ -256,12 +256,34 @@ def _profile_of(args: list[str]) -> Optional[str]:
     return None
 
 
+#: The ``hermes dashboard`` / ``hermes serve`` options and sub-actions that print or act and exit (their
+#: parsers: ``hermes_cli/subcommands/dashboard.py``). A command line with one starts no server.
+_EXITS_WITHOUT_SERVING = ("--status", "--stop", "--help", "-h")
+_ACTIONS_WITHOUT_SERVING = ("register", "password")
+
+
+def _exits_without_serving(args: list[str]) -> bool:
+    """*args* (what follows the ``hermes`` entry) make ``dashboard`` / ``serve`` exit without starting a
+    server: one of the options above (or an abbreviation of it, which argparse reads as that option or
+    refuses as ambiguous), or a sub-action after the subcommand."""
+    words = [a.strip("\"'") for a in args]
+    for word in words:
+        option = word.partition("=")[0]
+        if option in _EXITS_WITHOUT_SERVING:
+            return True
+        if len(option) > 2 and option.startswith("--") and any(e.startswith(option) for e in _EXITS_WITHOUT_SERVING):
+            return True
+    at = next((i for i, word in enumerate(words) if word in ("dashboard", "serve")), len(words))
+    return any(word in _ACTIONS_WITHOUT_SERVING for word in words[at + 1:])
+
+
 def _starts_backend(command: list[str], argv: list[str]) -> bool:
     """*command* (a task action, a Startup entry's command line) runs the backend *argv* runs: exactly its
     arguments, or the same subcommand, profile and listen address (the defaults when it names none), so a
-    backend relaunched with its options in another order or another form is still tied to its starter."""
+    backend relaunched with its options in another order or another form is still tied to its starter. A
+    command that exits without starting a server (``dashboard --status``) starts no backend."""
     want = _hermes_args(argv)
-    if not _runs_hermes(command):
+    if not _runs_hermes(command) or _exits_without_serving(_hermes_args(command)):
         return False
     if _hermes_args(command) == want:
         return True

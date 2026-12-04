@@ -5,6 +5,9 @@ import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { markSelectionRestore } from '@/store/session-states'
 
+import { useResumeReattach } from './use-resume-reattach'
+import { MAX_RESUME_RETRIES, type ResumeAttemptOptions, resumeRetryDelayMs } from './use-session-actions/resume-latches'
+
 interface RouteResumeOptions {
   activeSessionId: string | null
   activeSessionIdRef: MutableRefObject<string | null>
@@ -17,7 +20,7 @@ interface RouteResumeOptions {
     sessionId: string,
     focus: boolean,
     ownerRoute?: SessionProfileRoute,
-    options?: { authoritativeSnapshot?: boolean }
+    options?: ResumeAttemptOptions
   ) => Promise<unknown>
   // Stored-session id whose most recent resume failed terminally (set by
   // useSessionActions, mirrored from $resumeFailedSessionId). While this equals
@@ -42,14 +45,8 @@ interface RouteResumeOptions {
 // (gateway RPC reject + REST fallback failure) on a transiently wedged backend —
 // dead provider key, a runaway turn hogging the dispatcher, flaky DNS. Without a
 // retry the loader latches forever. We retry with backoff, capped, so a
-// genuinely dead backend doesn't hot-loop the resume.
-const MAX_RESUME_RETRIES = 4
-const RESUME_RETRY_BASE_MS = 1_000
-const RESUME_RETRY_MAX_MS = 8_000
-
-function resumeRetryDelayMs(attempt: number): number {
-  return Math.min(RESUME_RETRY_MAX_MS, RESUME_RETRY_BASE_MS * 2 ** attempt)
-}
+// genuinely dead backend doesn't hot-loop the resume (MAX_RESUME_RETRIES /
+// resumeRetryDelayMs, shared with useResumeReattach).
 
 // Resume the routed session with the owner route / snapshot mode carried by an
 // explicit resume request for that same session.
@@ -131,7 +128,7 @@ export function useRouteResume({
   const prevResumeExhaustedRef = useRef<string | null>(null)
   const handledResumeRequestRef = useRef(0)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const gatewayOpen = gatewayState === 'open'
     const pathnameChanged = lastPathnameRef.current !== locationPathname
@@ -273,7 +270,7 @@ export function useRouteResume({
   // again. resumeSession clears resumeFailedSessionId on its next attempt; a
   // success keeps it clear (the effect's guard then no-ops), a repeat failure
   // re-arms it and we back off further, capped at MAX_RESUME_RETRIES.
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     // Detect the exhausted-latch armed->cleared edge for the current route. Only
     // resumeSession clears $resumeExhaustedSessionId (manual Retry / reconnect /
@@ -369,4 +366,15 @@ export function useRouteResume({
     routedSessionId,
     selectedStoredSessionIdRef
   ])
+
+  useResumeReattach({
+    activeSessionId,
+    activeSessionIdRef,
+    creatingSessionRef,
+    currentView,
+    gatewayState,
+    resumeSession,
+    routedSessionId,
+    selectedStoredSessionIdRef
+  })
 }

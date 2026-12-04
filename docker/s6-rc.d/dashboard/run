@@ -48,7 +48,10 @@ case "${HERMES_DASHBOARD_INSECURE:-}" in
         ;;
 esac
 
+# --external-supervisor: s6 restarts this service whenever it exits (see ./finish), so the
+# dashboard may retire itself, between sessions, once a dependency rebuild leaves it pinning a
+# generation the install no longer selects. A foreground `hermes dashboard` never does.
 # Skip the drop when already non-root.
-[ "$(id -u)" = 0 ] || exec hermes dashboard --host "$dash_host" --port "$dash_port" --no-open
+[ "$(id -u)" = 0 ] || exec hermes dashboard --host "$dash_host" --port "$dash_port" --no-open --external-supervisor
 exec s6-setuidgid hermes hermes dashboard \
-    --host "$dash_host" --port "$dash_port" --no-open
+    --host "$dash_host" --port "$dash_port" --no-open --external-supervisor

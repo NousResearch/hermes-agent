@@ -9,10 +9,10 @@ import pytest
 from agent.account_usage import (
     AccountUsageSnapshot,
     AccountUsageWindow,
-    _fetch_portal_account,
     fetch_account_usage,
     render_account_usage_lines,
 )
+from agent.account_usage_nous import _fetch_portal_account
 from agent.billing_usage import fetch_nous_account as _billing_fetch_nous_account
 from providers.base import ProviderProfile
 
@@ -123,6 +123,7 @@ def _register_profile(monkeypatch, profile):
 
     monkeypatch.setattr(providers, "_REGISTRY", dict(providers._REGISTRY))
     monkeypatch.setattr(providers, "_ALIASES", dict(providers._ALIASES))
+    monkeypatch.setattr(providers, "_PROVIDER_LIST_CACHE", None)  # else the fixture profile outlives the test
     providers.register_provider(profile)
 
 
@@ -142,6 +143,29 @@ def test_fetch_account_usage_reaches_registered_plugin_profile_and_fails_open(mo
     assert profile.calls == 1
     assert fetch_account_usage("plugin-silent") is None
     assert fetch_account_usage("plugin-broken") is None
+
+
+class _OpaqueError(Exception):
+    pass
+
+
+@pytest.mark.parametrize("error_type", [_OpaqueError, OSError])
+def test_fetch_account_usage_reports_the_failure_without_its_opaque_text(monkeypatch, caplog, error_type):
+    """#154150: a raising fetch still fails open, but the cause reaches the caller and the log. A
+    non-httpx exception keeps only its class name: an opaque credential in its message must reach
+    neither surface (review on #154173)."""
+    from agent import account_usage
+
+    def raising(_base_url, _api_key):
+        raise error_type("opaque-SECRET-marker")
+
+    monkeypatch.setitem(account_usage._USAGE_FETCHERS, "openrouter", raising)
+    failures = []
+    with caplog.at_level("WARNING", logger="agent.account_usage"):
+        assert account_usage.fetch_account_usage("openrouter", on_error=failures.append) is None
+    assert [type(exc) for exc in failures] == [error_type]
+    assert any(error_type.__name__ in record.getMessage() for record in caplog.records)
+    assert all("opaque-SECRET-marker" not in record.getMessage() for record in caplog.records)
 
 
 def test_fetch_account_usage_prefers_builtin_fetcher_over_profile(monkeypatch):
@@ -339,3 +363,14 @@ def test_fetch_portal_account_returns_value_and_keeps_caller_context(monkeypatch
     finally:
         marker.reset(token)
     assert seen == {"force_fresh": True, "marker": "profile-scope"}
+
+
+@pytest.mark.parametrize("exc_type", ["ConnectError", "ReadTimeout", "TransportError", "HTTPError"])
+def test_fetch_error_cause_carries_no_free_text_from_a_non_status_httpx_error(exc_type):
+    """A transport/plugin can put anything in an httpx error's message; only the class is named."""
+    import httpx
+
+    from agent.account_usage import describe_fetch_error
+
+    opaque = "opaque-credential-7f3a9c"
+    assert describe_fetch_error(getattr(httpx, exc_type)(f"proxy said {opaque}")) == exc_type

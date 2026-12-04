@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -45,6 +46,9 @@ API_BASE = "https://api.github.com"
 _RETRY_STATUSES = {403, 429, 500, 502, 503, 504}
 _MAX_ATTEMPTS = 5
 _MAX_RETRY_WAIT_S = 120.0
+# Concurrent job-log downloads for the cache report; a run has ~20-30 jobs.
+_LOG_FETCH_WORKERS = 8
+_LOG_RETRY_WAIT_S = 1.0
 
 
 class TimingsUnavailable(Exception):
@@ -58,11 +62,11 @@ class TimingsUnavailable(Exception):
 def _retry_wait_s(headers, attempt: int) -> float:
     """Seconds to wait before the next attempt, honoring server hints."""
     retry_after = (headers.get("Retry-After") or "").strip() if headers else ""
-    if retry_after.isdigit():
+    if retry_after.isascii() and retry_after.isdecimal():
         return min(float(retry_after), _MAX_RETRY_WAIT_S)
     reset = (headers.get("X-RateLimit-Reset") or "").strip() if headers else ""
     remaining = (headers.get("X-RateLimit-Remaining") or "").strip() if headers else ""
-    if remaining == "0" and reset.isdigit():
+    if remaining == "0" and reset.isascii() and reset.isdecimal():
         return min(max(float(reset) - time.time(), 1.0), _MAX_RETRY_WAIT_S)
     return min(2.0 ** attempt * 2.0, _MAX_RETRY_WAIT_S)  # 4s, 8s, 16s, 32s
 
@@ -150,31 +154,59 @@ def api_get(path: str, token: str, params: dict | None = None,
 
 
 def _job_log(job_id: int, repo: str, token: str) -> str:
+    # One retry, at most ~1 s later: concurrent downloads can hit a rate-limit or 5xx blip together,
+    # and a lost log becomes a gap in the main-push baseline. Waiting out a long limit is not worth
+    # holding the required gate job open, so the job falls back to "unavailable" instead.
+    # HTTP errors become a bare status: the signed blob URL must not reach the public report.
+    try:
+        return _job_log_once(job_id, repo, token)
+    except urllib.error.HTTPError as error:
+        if error.code not in _RETRY_STATUSES:
+            raise OSError(f"job log HTTP {error.code}") from error
+        wait = _retry_wait_s(error.headers, 0)
+    except OSError:
+        wait = _LOG_RETRY_WAIT_S
+    time.sleep(min(wait, _LOG_RETRY_WAIT_S))
+    try:
+        return _job_log_once(job_id, repo, token)
+    except urllib.error.HTTPError as error:
+        raise OSError(f"job log HTTP {error.code}") from error
+
+
+def _job_log_once(job_id: int, repo: str, token: str) -> str:
     request = urllib.request.Request(f"{API_BASE}/repos/{repo}/actions/jobs/{job_id}/logs", headers={
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "ci-timings-report",
     })
     request.add_unredirected_header("Authorization", f"Bearer {token}")
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.read().decode("utf-8-sig", errors="replace")
-    except urllib.error.HTTPError as error:
-        # Do not retain signed blob URLs in the public report.
-        raise OSError(f"job log HTTP {error.code}") from error
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return response.read().decode("utf-8-sig", errors="replace")
+
+
+def _job_cache_entries(job_id: int, steps: list[dict], repo: str, token: str) -> list[dict]:
+    return parse_cache_log(_job_log(job_id, repo, token), steps)
 
 
 def _collect_cache_data(jobs: list[dict], repo: str, token: str) -> dict:
-    entries, unavailable = [], []
-    seen: set[int] = set()
+    wanted: dict[int, dict] = {}
     for job in jobs:
         job_id = job.get("job_id")
-        if is_skipped(job) or not job_id or job_id in seen:
-            continue
-        seen.add(job_id)
+        if not is_skipped(job) and job_id and job_id not in wanted:
+            wanted[job_id] = job
+    # The report runs inside the required gate job, so its wall time holds the merge check open.
+    # Downloading ~20 logs one after another was most of it (~10 s); they are independent.
+    # Each worker parses its own log, so only the small parsed entries outlive a download.
+    with ThreadPoolExecutor(max_workers=_LOG_FETCH_WORKERS) as pool:
+        parsed_logs = {
+            job_id: pool.submit(_job_cache_entries, job_id, job["steps"], repo, token)
+            for job_id, job in wanted.items()
+        }
+    entries, unavailable = [], []
+    for job_id, job in wanted.items():
         name = " / ".join(part for part in (job["workflow_name"], job["name"]) if part)
         try:
-            parsed = parse_cache_log(_job_log(job_id, repo, token), job["steps"])
+            parsed = parsed_logs[job_id].result()
         except OSError as error:
             print(f"Cache data unavailable for {name}: {error}", file=sys.stderr)
             unavailable.append(name)
@@ -270,7 +302,33 @@ def _annotate_wait_times(jobs: list[dict]) -> None:
         j["wait_s"] = (started - latest_dep_end).total_seconds() if latest_dep_end else 0.0
 
 
-def collect_timings(token: str, repo: str, run_id: str, head_sha: str) -> dict:
+def close_running_job(raw: dict, last_step: str = "") -> dict | None:
+    """The job this report runs in, as completed at its last finished step.
+
+    The report runs as trailing steps of the gate job, which the API still
+    lists as ``in_progress``. Dropping it like other unfinished jobs would
+    leave the gate out of every report and baseline. Its finished steps (the
+    verdict) are the work it did before the report started; the report's own
+    steps are excluded, as they were when the report was a job of its own.
+
+    ``last_step`` names the job's final own step. Report steps that finish
+    before collection (the PR-only baseline restore) come after it and are
+    cut, so a PR's gate time compares like for like with main's baseline.
+    """
+    done = [s for s in (raw.get("steps") or []) if s.get("status") == "completed" and s.get("completed_at")]
+    names = [s.get("name") for s in done]
+    if last_step in names:
+        done = done[:names.index(last_step) + 1]
+    if not raw.get("started_at") or not done:
+        return None
+    failed = any(s.get("conclusion") == "failure" for s in done)
+    return {**raw, "steps": done, "status": "completed",
+            "conclusion": "failure" if failed else "success",
+            "completed_at": max(s["completed_at"] for s in done)}
+
+
+def collect_timings(token: str, repo: str, run_id: str, head_sha: str,
+                    current_runner: str = "", last_step: str = "") -> dict:
     """Collect job/step timings from the GitHub API.
 
     1. Get orchestrator run's direct jobs (detect, all-checks-pass, etc.).
@@ -290,12 +348,19 @@ def collect_timings(token: str, repo: str, run_id: str, head_sha: str) -> dict:
                         token, list_key="jobs")
 
     direct = []
+    running_ids = set()  # this report's own job: no log until it finishes
     for job in orch_jobs:
         steps = job.get("steps") or []
         if any(s.get("name", "").startswith("Run ./.github/workflows/") for s in steps):
             continue  # workflow-call placeholder
         if job.get("status") in ("in_progress", "queued"):
-            continue  # skip self / unfinished
+            # This job (matched by runner) counts up to its last own step.
+            closed = (close_running_job(job, last_step)
+                      if current_runner and job.get("runner_name") == current_runner else None)
+            if closed is not None:
+                direct.append(closed)
+                running_ids.add(closed.get("id"))
+            continue
         direct.append(job)
 
     # Sub-workflow runs
@@ -331,7 +396,8 @@ def collect_timings(token: str, repo: str, run_id: str, head_sha: str) -> dict:
                     and bool(run_info.get("event"))
                     and run_info["event"] not in ("pull_request", "pull_request_target")),
         "jobs": all_jobs,
-        "cache_data": _collect_cache_data(all_jobs, repo, token),
+        "cache_data": _collect_cache_data([j for j in all_jobs if j["job_id"] not in running_ids],
+                                          repo, token),
     }
 
 
@@ -1042,6 +1108,9 @@ def main():
                         help="Markdown summary output path (default: ci-timings-summary.md)")
     parser.add_argument("--review-status-out", default="",
                         help="If set, write a review-status JSON for the unified PR comment.")
+    parser.add_argument("--own-job-last-step", default="",
+                        help="Name of the last step of the job this report runs in that is not report work; "
+                             "the job's timing ends there.")
     parser.add_argument("--review-status-only", action="store_true",
                         help="Write review status from existing timings without regenerating the report.")
     args = parser.parse_args()
@@ -1062,7 +1131,9 @@ def main():
             token = os.environ.get("GITHUB_TOKEN")
             if not token:
                 raise TimingsUnavailable("GITHUB_TOKEN is empty")
-            timings = collect_timings(token, repo, run_id, head_sha)
+            timings = collect_timings(token, repo, run_id, head_sha,
+                                      current_runner=os.environ.get("RUNNER_NAME", ""),
+                                      last_step=args.own_job_last_step)
         except TimingsUnavailable as e:
             # Observability job: a missing report must never redden the PR.
             # Emit a degraded summary + placeholder artifact and exit 0.

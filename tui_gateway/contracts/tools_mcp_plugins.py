@@ -249,7 +249,7 @@ class SkillsReloadResult(Result):
 
 
 method("skills.reload", params=SkillsReloadParams, result=SkillsReloadResult,
-       doc="Re-scan skill dirs; the pre-rendered ``output`` is what /reload-skills prints.")
+       doc="Re-scan skill dirs; the pre-rendered ``output`` is what /reload skills prints.")
 
 
 # ── learning graph (/journey) ─────────────────────────────────────────────────────────────────
@@ -354,7 +354,7 @@ method("learning.edit", params=LearningEditParams, result=LearningMutationResult
        doc="Rewrite a node's content (SKILL.md or memory chunk).")
 
 
-# ── MCP catalog + per-profile server lifecycle ────────────────────────────────────────────────
+# ── per-profile MCP server lifecycle ──────────────────────────────────────────────────────────
 
 
 class McpCatalogEntry(Result):
@@ -372,7 +372,7 @@ class McpCatalogResult(Result):
 
 
 method("mcp.catalog", params=ProfileParams, result=McpCatalogResult,
-       doc="Curated MCP presets with per-profile installed/enabled state and the env keys each needs.")
+       doc="Deprecated: always ``{servers: []}`` (the bundled MCP catalog is gone); removed next release.")
 
 
 class McpServerSource(WireEnum):
@@ -395,6 +395,7 @@ class McpServerSummary(Result):
     tools: JsonValue | None = None
     source: McpServerSource
     plugin: str | None = None
+    description: str | None = None
 
 
 class McpServersListResult(Result):
@@ -415,7 +416,7 @@ class McpRuntimeStatus(WireEnum):
 
 
 class McpServerRuntimeRow(Result):
-    """Safe projection of ``tools.mcp_tool_discovery.get_mcp_status`` rows."""
+    """Safe projection of ``tools.mcp.manager.get_mcp_status`` rows."""
 
     name: str
     transport: str
@@ -425,6 +426,8 @@ class McpServerRuntimeRow(Result):
     status: McpRuntimeStatus
     source: McpServerSource
     plugin: str | None = None
+    # Parked on a rejected OAuth credential (older backends omit it).
+    needs_auth: bool = False
 
 
 class McpServersStatusResult(Result):
@@ -441,7 +444,7 @@ class McpServerNameParams(ProfileParams):
 
 
 class McpServersAddParams(McpServerNameParams):
-    """``preset`` (catalog id) and/or ``config`` (url/command/args/env/headers/auth/tools); a
+    """``preset`` (a CLI preset name) and/or ``config`` (url/command/args/env/headers/auth/tools); a
     ``bearer_token`` is written to the profile's .env, only the header template persists."""
 
     preset: str | None = None
@@ -456,7 +459,7 @@ class McpServersAddResult(Result):
 
 
 method("mcp.servers.add", params=McpServersAddParams, result=McpServersAddResult,
-       doc="Add a server to the profile's config from a catalog preset and/or an explicit config.")
+       doc="Add a server to the profile's config from a CLI preset and/or an explicit config.")
 
 
 class McpServersSetApiKeyParams(McpServerNameParams):
@@ -475,9 +478,22 @@ method("mcp.servers.set_api_key", params=McpServersSetApiKeyParams, result=McpSe
        doc="Store a credential in the profile's .env and reference it from the server config (header or env).")
 
 
+class McpToolAnnotations(Result):
+    readOnlyHint: bool | None = None
+    destructiveHint: bool | None = None
+    idempotentHint: bool | None = None
+    openWorldHint: bool | None = None
+
+
 class McpProbeTool(Result):
     name: str
     description: str
+    schema_chars: int | None = None
+    annotations: McpToolAnnotations | None = None
+
+
+class McpServersTestParams(McpServerNameParams):
+    refresh: bool = False
 
 
 class McpServersTestResult(Result):
@@ -492,8 +508,8 @@ class McpServersTestResult(Result):
     oauth_tokens_present: bool | None = None
 
 
-method("mcp.servers.test", params=McpServerNameParams, result=McpServersTestResult,
-       doc="Connect, list tools, disconnect — an OAuth server with no token on disk is reported as not ok.")
+method("mcp.servers.test", params=McpServersTestParams, result=McpServersTestResult,
+       doc="Return live server tools when connected (unless refresh=true), else probe; OAuth without token is not ok.")
 
 
 class McpServersRemoveResult(Result):
@@ -599,6 +615,8 @@ class PluginToolsetRow(Result):
     key: str
     label: str
     description: str
+    # Platforms the toolset defaults on for (``register_tool(default_platforms=...)``); empty = every platform.
+    default_platforms: list[str] | None = None
 
 
 class PluginsListResult(Result):
@@ -616,20 +634,32 @@ class PluginsAction(WireEnum):
     list = "list"
     toggle = "toggle"
     install = "install"
+    inspect = "inspect"
+    install_desktop = "install_desktop"
+    remove_desktop = "remove_desktop"
     update = "update"
     remove = "remove"
     settings = "settings"
     onboarding = "onboarding"
     presence = "presence"
+    update_all = "update_all"
+    auto_update = "auto_update"
+    check = "check"
 
 
 class PluginsManageParams(ProfileParams):
     """``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``
-    (+ ``force``, ``enable``, ``ref``); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin
+    (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no
+    ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;
+    ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always
+    with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto
+    the host that serves this client; ``remove_desktop``: ``name``
+    (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin
     that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose
     security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);
     ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);
-    ``presence``: ``names`` (catalog names, answered in that order)."""
+    ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;
+    ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields."""
 
     action: PluginsAction = PluginsAction.list
     key: str | None = None
@@ -640,6 +670,7 @@ class PluginsManageParams(ProfileParams):
     catalog_name: str | None = None
     force: bool | None = None
     ref: str | None = None
+    inspected_sha: str | None = None
     accept_capabilities: bool | None = None
     values: dict[str, JsonValue] | None = None
     names: list[str] | None = None
@@ -754,7 +785,9 @@ class PluginActivation(Result):
     note listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)
     apply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a
     running process cannot import (installed after it booted, or never); ``missing_in`` names which
-    processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them."""
+    processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them.
+    ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a
+    model-provider plugin's updated tree failed to import (the previous version keeps serving)."""
 
     name: str
     key: str
@@ -763,6 +796,7 @@ class PluginActivation(Result):
     deferred: dict[str, list[str]] = Field(default_factory=dict)
     missing_dependencies: list[str] = Field(default_factory=list)
     missing_in: list[PluginRestartTarget] = Field(default_factory=list)
+    load_error: str | None = None
 
 
 class OnboardingCatalogPlugin(Result):
@@ -792,7 +826,7 @@ class CatalogPluginPresence(Result):
 
 
 class PluginScanFinding(Result):
-    """One security-scan finding (``tools.plugin_guard``) on a plugin tree the scan blocked."""
+    """One security-scan finding (``hermes_cli.plugins_install_scan``) on a plugin tree the scan blocked."""
 
     pattern_id: str
     severity: str
@@ -802,10 +836,46 @@ class PluginScanFinding(Result):
     description: str
 
 
+class PluginUpdateAllStatus(WireEnum):
+    updated = "updated"
+    current = "current"
+    failed = "failed"
+    needs_review = "needs_review"
+
+
+class PluginUpdateAllRow(Result):
+    """One plugin ``update_all`` tried. ``needs_review``: nothing changed because the update widens the
+    plugin or its scan returned caution; the plugin's own ``update`` walks that review."""
+
+    name: str
+    status: PluginUpdateAllStatus
+    detail: str = ""
+
+
+class PluginUpdateAllSkip(Result):
+    name: str
+    reason: str
+
+
+class PluginCheckRow(Result):
+    """``hermes_cli.plugins_updates.CheckResult.to_json()`` — one plugin's read-only update check
+    (``plugins.manage check``); ``update_available`` is None when the check could not tell."""
+
+    name: str
+    klass: str = Field(alias="class")  # ``class`` is a keyword
+    current: str | None = None
+    latest: str | None = None
+    update_available: bool | None = None
+    needs_fixing: str | None = None
+    min_hermes: str | None = None
+    reason: str = ""
+
+
 class PluginsManageResult(Result):
     """``list`` → ``plugins`` + counts; ``toggle`` → ``ok``/``unchanged``/``restart_required``/``name``
     (the canonical key written)/``plugin``; ``install`` → ``hermes_cli.plugins_cmd.dashboard_install_plugin``'s
-    ok payload; ``toggle``/``install``/``update`` that loaded a plugin also carry ``gateway_reloaded`` (the
+    ok payload; ``inspect`` → ``ok``/``agent``/``desktop``/``agent_name``/``desktop_name``/``sha`` (the commit
+    read)/``warnings``/``insecure`` or ``ok=false`` + ``error``; ``toggle``/``install``/``update`` that loaded a plugin also carry ``gateway_reloaded`` (the
     running gateway picked it up and re-wired its handlers) and ``activation`` — the honest split of what is
     live now vs deferred, so ``restart_required`` is True only when no gateway answered or the running
     gateway/backend cannot import the plugin's Python dependencies (``activation.missing_dependencies``); ``update`` → ``ok``/``unchanged``/``sha``, or ``ok=false`` + ``consent_required`` with the
@@ -849,6 +919,31 @@ class PluginsManageResult(Result):
     onboarding: list[OnboardingCatalogPlugin] | None = None
     # ``presence`` → the named catalog plugins this OS runs, in the order asked; unknown names dropped.
     presence: list[CatalogPluginPresence] | None = None
+    # ``inspect`` → which halves the source ships (``ok`` + ``warnings``, or ``ok=false`` + ``error``),
+    # the commit it read (``sha``) and whether its URL scheme is insecure; nothing was installed
+    # (``hermes_cli.plugins_cmd_inspect``).
+    agent: bool | None = None
+    desktop: bool | None = None
+    agent_name: str | None = None
+    desktop_name: str | None = None
+    insecure: bool | None = None
+    # ``install_desktop`` → the folder it published on the host that serves this client (``plugin_name``,
+    # ``path``, the cloned ``sha``) and whether that folder is the desktop half of a package
+    # (``paired_with_agent``); ``remove_desktop`` → the same ``plugin_name``/``path`` gone, with
+    # ``unpaired_from`` naming the package whose half it was.
+    path: str | None = None
+    paired_with_agent: bool | None = None
+    unpaired_from: str | None = None
+    # ``update_all`` → one row per plugin it tried, the ones it could not move (with why) and how many
+    # were already current.
+    results: list[PluginUpdateAllRow] | None = None
+    skipped: list[PluginUpdateAllSkip] | None = None
+    current: int | None = None
+    # ``check`` → one read-only check row per installed plugin; nothing was installed or applied.
+    check_results: list[PluginCheckRow] | None = None
+    # ``auto_update`` → the profile's ``plugins.auto_apply`` and ``plugins.auto_update_check_hours``.
+    auto_apply: bool | None = None
+    check_hours: float | None = None
 
 
 method("plugins.manage", params=PluginsManageParams, result=PluginsManageResult,

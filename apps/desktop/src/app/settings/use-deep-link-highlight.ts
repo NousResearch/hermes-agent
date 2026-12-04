@@ -17,9 +17,21 @@ interface DeepLinkHighlightOptions {
 // try/catch never changes the hook count between renders (rules-of-hooks safe).
 function useOptionalSearchParams(): ReturnType<typeof useSearchParams> {
   try {
+    // oxlint-disable-next-line react-hooks/rules-of-hooks
     return useSearchParams()
   } catch {
     return [new URLSearchParams(), () => undefined]
+  }
+}
+
+/** Native disclosures keep their children mounted while closed: reveal every
+ *  `<details>` enclosing a deep-link target before focusing it. */
+export function openEnclosingDisclosures(element: HTMLElement): void {
+  let disclosure = element.parentElement?.closest('details')
+
+  while (disclosure) {
+    disclosure.open = true
+    disclosure = disclosure.parentElement?.closest('details')
   }
 }
 
@@ -60,6 +72,7 @@ export function useDeepLinkHighlight({
       const element = document.getElementById(elementId(target))
 
       if (element) {
+        openEnclosingDisclosures(element)
         element.scrollIntoView({ behavior: 'smooth', block })
 
         if (!element.hasAttribute('tabindex')) {

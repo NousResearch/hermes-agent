@@ -1,25 +1,36 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
+import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { notifyError } from '@/store/notifications'
 import type * as SessionStore from '@/store/session'
 import { $connection } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import type * as UpdatesStore from '@/store/updates'
 import {
   $backendUpdateStatus,
   $desktopVersion,
+  $prestageUpdates,
   $updateStatus,
   checkBackendUpdates,
   checkUpdates,
+  openUpdateOverlayFor,
   refreshDesktopVersion,
+  refreshPrestagePreference,
+  setPrestagePreference,
   setUpdateChannel,
   startActiveUpdate,
   type UpdateApplyState
 } from '@/store/updates'
 
 import { AboutSettings } from './about-settings'
+import { settingsPagesCopy } from './settings-pages-copy'
+
+vi.mock('@/store/notifications', () => ({
+  notifyError: vi.fn()
+}))
 
 vi.mock('@/store/session', async (importOriginal): Promise<Record<string, unknown>> => {
   const actual = await importOriginal<typeof SessionStore>()
@@ -43,6 +54,7 @@ vi.mock('@/store/updates', async (): Promise<Record<string, unknown>> => {
 
   return {
     $desktopVersion: atom<DesktopVersionInfo | null>(null),
+    $prestageUpdates: atom<DesktopUpdatePrestagePreference | null>(null),
     $backendUpdateApply: atom<UpdateApplyState>(idle),
     $backendUpdateChecking: atom<boolean>(false),
     $backendUpdateStatus: atom<DesktopUpdateStatus | null>(null),
@@ -52,6 +64,8 @@ vi.mock('@/store/updates', async (): Promise<Record<string, unknown>> => {
     checkBackendUpdates: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     checkUpdates: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     refreshDesktopVersion: vi.fn<() => Promise<DesktopVersionInfo | null>>().mockResolvedValue(null),
+    refreshPrestagePreference: vi.fn<() => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
+    setPrestagePreference: vi.fn<(enabled: boolean) => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
     setUpdateChannel: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
     sourceUpdateChannel: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).sourceUpdateChannel,
     sourceUpdateTrack: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).sourceUpdateTrack,
@@ -76,6 +90,8 @@ function connection(mode: 'local' | 'remote'): HermesConnection {
 
 describe('AboutSettings', (): void => {
   beforeEach((): void => {
+    // The classic page; the redesign's Version rows are covered below.
+    $shellChoice.set(false)
     vi.clearAllMocks()
     $connection.set(connection('local'))
     $desktopVersion.set({
@@ -92,6 +108,7 @@ describe('AboutSettings', (): void => {
 
   afterEach((): void => {
     cleanup()
+    $shellChoice.set(null)
   })
 
   it('shows shared version details and refreshes each remote gateway independently', (): void => {
@@ -116,6 +133,15 @@ describe('AboutSettings', (): void => {
 
     expect(refreshDesktopVersion).toHaveBeenCalledTimes(3)
     expect(checkBackendUpdates).toHaveBeenCalledTimes(2)
+  })
+
+  it('hides the Hermes Cloud backend update card and never checks it', (): void => {
+    $connection.set({ ...connection('remote'), baseUrl: 'https://lab.agents.nousresearch.com', remoteKind: 'cloud' })
+    render(<AboutSettings />)
+
+    expect(screen.getByText(en.updates.latestBody)).toBeTruthy()
+    expect(screen.queryByText(en.updates.latestBodyBackend)).toBeNull()
+    expect(checkBackendUpdates).not.toHaveBeenCalled()
   })
 
   it('shows the fixed package channel with no selector', (): void => {
@@ -200,5 +226,78 @@ describe('AboutSettings', (): void => {
       expect(checkBackendUpdates).toHaveBeenCalledWith({ force: true })
     })
     expect(checkUpdates).toHaveBeenCalledTimes(1)
+  })
+
+  describe('in the redesign', (): void => {
+    const pages = settingsPagesCopy('en')
+
+    beforeEach((): void => {
+      $shellChoice.set(true)
+    })
+
+    afterEach((): void => {
+      $shellChoice.set(null)
+    })
+
+    it('folds each target into a Version row: the app opens What’s new, the gateway checks itself', async () => {
+      $connection.set(connection('remote'))
+      render(<AboutSettings />)
+
+      expect(screen.getByRole('heading', { name: pages.version })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: pages.about.whatsNew }))
+      expect(openUpdateOverlayFor).toHaveBeenCalledWith('client')
+
+      // A remote gateway carries the only re-check; the app row leaves it to that row.
+      const checks = screen.getAllByRole('button', { name: pages.about.checkForUpdates })
+      expect(checks).toHaveLength(1)
+      fireEvent.click(checks[0])
+      await waitFor((): void => {
+        expect(checkBackendUpdates).toHaveBeenCalledWith({ force: true })
+      })
+      expect(checkUpdates).not.toHaveBeenCalled()
+    })
+
+    it('offers Update now on the row whose target has one waiting', (): void => {
+      $updateStatus.set({ supported: true, behind: 2 })
+      render(<AboutSettings />)
+
+      fireEvent.click(screen.getByRole('button', { name: en.updates.updateNow }))
+      expect(startActiveUpdate).toHaveBeenCalledWith('client')
+    })
+
+    it('flips the action to Restart to update when pre-staged and shows the background-prepare toggle when supported', (): void => {
+      $prestageUpdates.set({ enabled: true, supported: true })
+      $updateStatus.set({
+        supported: true,
+        updateAvailable: true,
+        preparedVersion: '0.24.0',
+        prestageStatus: 'ready',
+        prestageSupported: true
+      })
+      render(<AboutSettings />)
+
+      expect(refreshPrestagePreference).toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: en.updates.restartToUpdate }))
+      expect(startActiveUpdate).toHaveBeenCalledWith('client')
+
+      const toggle = screen.getByRole('switch', { name: en.settings.about.prestageTitle })
+      fireEvent.click(toggle)
+      expect(setPrestagePreference).toHaveBeenCalledWith(false)
+    })
+
+    it('surfaces an error notification and re-reads preference when saving the pre-stage toggle fails', async (): Promise<void> => {
+      $prestageUpdates.set({ enabled: true, supported: true })
+      const diskError = new Error('EACCES: read-only updates.json')
+      vi.mocked(setPrestagePreference).mockRejectedValueOnce(diskError)
+      render(<AboutSettings />)
+      vi.mocked(refreshPrestagePreference).mockClear()
+
+      fireEvent.click(screen.getByRole('switch', { name: en.settings.about.prestageTitle }))
+
+      await waitFor((): void => {
+        expect(notifyError).toHaveBeenCalledWith(diskError, en.settings.about.prestageFailed)
+        expect(refreshPrestagePreference).toHaveBeenCalledTimes(1)
+      })
+    })
   })
 })

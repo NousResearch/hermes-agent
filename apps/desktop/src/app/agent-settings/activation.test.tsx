@@ -223,7 +223,9 @@ it('follows a renamed agent the window was only viewing without activating it', 
   fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Rename' }))
   await waitFor(() =>
-    expect(screen.getByTestId('route').textContent).toBe(destination.replace('agentProfile=research', 'agentProfile=renamed'))
+    expect(screen.getByTestId('route').textContent).toBe(
+      destination.replace('agentProfile=research', 'agentProfile=renamed')
+    )
   )
   expect(selectConnection).not.toHaveBeenCalled()
   expect($activeGatewayProfile.get()).toBe('default')

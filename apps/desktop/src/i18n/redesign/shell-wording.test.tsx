@@ -36,7 +36,9 @@ describe('per-shell wording', () => {
     const classic = resolveTranslations('en', 'classic').connectorsPage
     const redesign = resolveTranslations('en', 'redesign').connectorsPage
 
-    expect(classic.dialog.disconnectBody).toBe('Hermes stops acting as this account. You can connect again at any time.')
+    expect(classic.dialog.disconnectBody).toBe(
+      'Hermes stops acting as this account. You can connect again at any time.'
+    )
     expect(classic.accounts.removeBody).toBe('Hermes stops acting as this account. Your other accounts stay connected.')
     expect(redesign.dialog.disconnectBody).toMatch(/for all agents using the same Nous account/)
     expect(redesign.accounts.removeBody).toMatch(/for all agents using the same Nous account/)

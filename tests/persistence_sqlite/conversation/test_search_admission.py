@@ -153,3 +153,27 @@ def test_read_only_search_does_not_wait_for_admission(tmp_path):
         workers.shutdown(wait=True)
         reader.close()
         writer.close()
+
+
+@pytest.mark.requires_wal
+def test_slow_search_line_times_the_search_not_the_admission_wait(tmp_path, monkeypatch, caplog):
+    """A fast search that waited for admission is not logged as a slow query."""
+    import logging
+
+    monkeypatch.setenv("HERMES_SEARCH_SLOW_MS", "200")
+    holder = StoreHolder(tmp_path / "state.db")
+    create_session(holder, "s1", "cli", model="m")
+    append_message(holder, "s1", role="user", content="needle")
+    permits = holder._read_budget.search_permits
+    taken = 0
+    while permits.acquire(blocking=False):
+        taken += 1
+    release = threading.Timer(0.4, lambda: [permits.release() for _ in range(taken)])
+    try:
+        with caplog.at_level(logging.INFO):
+            release.start()
+            assert search_messages(holder, "needle")[0]["session_id"] == "s1"
+        assert not any("slow session search" in r.getMessage() for r in caplog.records)
+    finally:
+        release.join()
+        holder.close()

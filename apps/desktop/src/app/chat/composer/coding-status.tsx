@@ -33,9 +33,11 @@ export function ComposerCodingStatus({
 }: ComposerCodingStatusProps) {
   const scope = useComposerScope()
   const showsAdvancedChrome = useStore($showsAdvancedChrome)
+
   const botChat = useStoresSelector([$botChatSessionIds, $sessionStates, $sessionTiles], () =>
     isBotChatSession(sessionId)
   )
+
   const { handleBranchOff, handleConvertBranch, handleListBranches, handleSwitchBranch, openInWorktree } =
     useComposerBranch({ clearDraft, cwd, draftRef })
 

@@ -4086,6 +4086,8 @@
     "settings.model.moaDescription",
     "settings.model.moaEnabled",
     "settings.model.moaNewPresetPlaceholder",
+    "settings.model.moaNotConnected",
+    "settings.model.moaOpenProviders",
     "settings.model.moaPreset",
     "settings.model.moaReferenceHint",
     "settings.model.moaReferenceTitle",

@@ -111,6 +111,7 @@ def test_two_matching_startup_entries_name_none_and_the_steps_ask_the_operator(t
         (tmp_path / name).write_bytes(_lnk(_EXE, _ARGS))
     monkeypatch.setattr(gw, "startup_dirs", lambda: [tmp_path])
     monkeypatch.setattr(gw, "_schedule_service_pid", lambda: None)
+    monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "")
 
     sup, unit, path = gw.supervisor(42, list(_BACKEND))
     steps = gw.manual_steps("0.0.0.0", 9119, _item(supervisor=sup, unit=unit, unit_path=path, pid=42))
@@ -855,3 +856,20 @@ def test_hidden_listeners_lists_only_unreadable_processes_inside_the_install(mon
 
     assert [(r["pid"], r["port"], r["session"]) for r in rows] == [(1, 9231, 0)]
     assert gw.hidden_listener_blocker([]) is None
+
+
+@pytest.mark.parametrize(("tasks", "expected"), [
+    ([("Hermes Dashboard", True)], ("scheduled-task", "Hermes Dashboard", None)),
+    ([("Hermes Dashboard", False)], ("manual", None, None)),  # a disabled task does not start it again
+    ([("A", True), ("B", True)], ("scheduled-task", None, None)),  # which to disable: printed steps
+    ([], ("manual", None, None)),
+])
+def test_a_backend_relaunched_outside_its_task_still_names_the_task(monkeypatch, tasks, expected):
+    """``hermes update`` stops a task-started backend and relaunches it from its argv: Task Scheduler is no
+    longer its ancestor, but the task still starts it at the next sign-in, so the move must disable it."""
+    monkeypatch.setattr(gw, "_schedule_service_pid", lambda: 700)
+    monkeypatch.setattr(gw, "_ancestors", lambda pid: [(10, "python.exe")])
+    monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "<xml/>")
+    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv: list(tasks))
+    monkeypatch.setattr(gw, "startup_entries_running", lambda argv, **kw: [])
+    assert gw.supervisor(42, list(_BACKEND)) == expected

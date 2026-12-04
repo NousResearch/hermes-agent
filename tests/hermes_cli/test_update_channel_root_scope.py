@@ -445,6 +445,27 @@ def test_root_config_outage_leaves_update_status_reports_unknown(official_checko
     assert response.json()["behind"] is None
 
 
+def test_metrics_never_fetch_another_profiles_remote_root_config(official_checkout, monkeypatch):
+    """Without config files the root's config is a network fetch, and the snapshot runs under the
+    metrics session lock: a named profile reports `unknown`; the root reads its own loaded config."""
+    from hermes_cli import config_backend, update_channel
+    from hermes_cli.observability import shared_metrics_install
+
+    env = official_checkout
+    reads = []
+    monkeypatch.setattr(config_backend, "supports_file_tooling", lambda: False)
+    monkeypatch.setattr(update_channel, "read_channel_config",
+                        lambda home=None: reads.append(home) or _install_config(env.repo, "stable"))
+    monkeypatch.setattr(shared_metrics_install, "_project_root", lambda: env.repo)
+
+    assert shared_metrics_install.install_v4_snapshot_fields({})["release_channel"] == "unknown"
+    assert reads == []
+
+    monkeypatch.setenv("HERMES_HOME", str(env.root))
+    assert shared_metrics_install.install_v4_snapshot_fields({})["release_channel"] == "stable"
+    assert reads == [None]
+
+
 def test_banner_and_shared_metrics_read_root_channel_from_named_profile(official_checkout, monkeypatch):
     from hermes_cli import banner
     from hermes_cli.observability import shared_metrics_install

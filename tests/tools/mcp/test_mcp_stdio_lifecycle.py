@@ -392,6 +392,16 @@ def test_osv_preflight_batch_swr_singleflight_and_negative_cache(hermes_home, fa
         fake_clock.advance(61.0)
         assert mcp_transport.check_package_for_malware("npx", ["-y", "offline-pkg"]) is None
         assert state["query_calls"] == calls_before + 2
+
+        fake_clock.advance(7200.0)
+        gate_prefetch = threading.Event()
+        state["gate"] = gate_prefetch
+        state["in_query"].clear()
+        mcp_transport.prefetch_packages_for_malware([("npx", ["-y", "offline-pkg"])])
+        assert state["in_query"].wait(timeout=5.0)
+        gate_prefetch.set()
+        state["gate"] = None
+        wait_until(lambda: not mcp_transport._osv_inflight, timeout=5.0, what="async SWR prefetch released claim")
     finally:
         server.shutdown()
         server.server_close()

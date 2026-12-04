@@ -100,7 +100,6 @@ def _mcp_server_summary(
         "env": _redact_mcp_env(cfg.get("env") or {}),
         "auth": auth,
         "enabled": mcp_server_enabled(cfg),
-        # Tool selection: list of enabled tool names, or None = all.
         "tools": cfg.get("tools"),
         "source": "plugin" if plugin is not None else "config",
         "plugin": plugin,

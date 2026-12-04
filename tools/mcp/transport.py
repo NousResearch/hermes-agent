@@ -41,7 +41,7 @@ from tools.mcp.models import get_runtime_store
 _store = get_runtime_store()
 from tools.mcp import models as _models
 
-_PROBE_INITIALIZE_BODY = (  # JSON-RPC ``initialize`` body for the content-type preflight POST
+_PROBE_INITIALIZE_BODY = (
     '{"jsonrpc":"2.0","id":"_probe","method":"initialize","params":{"protocolVersion":"2025-03-26",'
     '"capabilities":{},"clientInfo":{"name":"hermes-probe","version":"0.1"}}}')
 
@@ -111,7 +111,7 @@ def _pgroup_alive(pgid: Optional[int]) -> bool:
     try:
         os.killpg(pgid, 0)  # windows-footgun: ok — guarded by AttributeError below
         return True
-    except (AttributeError, TypeError, OSError):  # non-POSIX / pgid None / gone
+    except (AttributeError, TypeError, OSError):
         return False
 
 
@@ -153,11 +153,6 @@ def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
 def _stdio_launch(config: dict) -> tuple:
     """(command, env, cwd) a stdio child is spawned with, resolved in the current profile's scope."""
     command, env = _resolve_stdio_command(config["command"], _build_safe_env(config.get("env")))
-    # A stdio child inherits this process's cwd when none is configured. Hosted sessions (ACP,
-    # gateway) pin a logical cwd via agent.runtime_cwd; without it the child resolves relative
-    # paths against the daemon's launch dir, not the session workspace. Explicit config always
-    # wins; an existing session/TERMINAL_CWD anchor becomes the default; else native (None).
-    # The resolved default is fixed for the connection's lifetime.
     cwd = config.get("cwd")
     if cwd is None:
         cwd = _runtime_cwd.resolve_context_cwd() or None
@@ -278,7 +273,7 @@ class MCPServerTransportMixin:
         handshake itself just proved the server accepts. The returned result keeps the server's own
         version for logging/diagnostics."""
         from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->transport cycle
-        from mcp import types  # late: keeps the SDK import lazy
+        from mcp import types
         offered = _conn.LATEST_HANDSHAKE_VERSION
         build_caps = getattr(session, "_build_capabilities", None)
         capabilities = build_caps(offered) if callable(build_caps) else types.ClientCapabilities()
@@ -305,21 +300,6 @@ class MCPServerTransportMixin:
         self._ready.set()
         self._ever_connected = True
         _models._reset_server_error(self.name)
-        # Session is live again: clear any breaker state from a prior outage so the first call after
-        # recovery isn't gated on a stale consecutive-failure count (#16788).
-        # A completed handshake alone is NOT proof of health: a flapping transport can handshake fine and
-        # drop moments later, forever (#62212). The session must prove itself (keepalive success, a
-        # successful tool call, or — stdio without a keepalive — surviving a full default interval
-        # idle with the child alive) before the reconnect budget is cleared — see _mark_session_proven.
-        # Session is live again: clear any breaker state from a prior outage so the first call after
-        # recovery isn't gated on a stale consecutive-failure count (#16788).
-        # Unproven until keepalive/tool-call success (#62212).
-        # Session is live again: clear any breaker state from a prior outage so the first call after
-        # recovery isn't gated on a stale failure count (#16788).
-        # Unproven until keepalive/tool-call success (#62212).
-        # Session is live again: clear any breaker state from a prior outage so the first call after
-        # recovery isn't gated on a stale consecutive-failure count (#16788).
-        # Unproven until keepalive/tool-call success (#62212).
         self._session_proven = False
         events_task = _events.start_refresh_task(self)
         try:
@@ -328,10 +308,6 @@ class MCPServerTransportMixin:
             if events_task is not None:
                 events_task.cancel()
         if reason in ("reconnect", "shutdown"):
-            # Withdraw the closing session before its transport teardown runs, not after (run() clears
-            # it only once the exits return, which can take seconds): admission dispatches on any
-            # published session, so a call arriving in that window would land on the dead one instead
-            # of waiting for the fresh session. ``_ready`` stays set for _reconnect_or_reraise_group.
             self.session = None
         if label and reason == "reconnect":
             logger.info("MCP server '%s': reconnect requested — tearing down %s session", self.name, label)
@@ -347,8 +323,6 @@ class MCPServerTransportMixin:
                     return await self._serve_session(session, connect_timeout, label)
         except BaseExceptionGroup as _eg:
             return self._reconnect_or_reraise_group(_eg)
-
-    # ------------------------------------------------------------------ stdio
 
     def _track_spawned_children(self, new_pids: set[int]) -> None:
         """Ledger the freshly spawned stdio children (pids, pgids, machine spawn ledger). pgids are
@@ -366,8 +340,6 @@ class MCPServerTransportMixin:
                 new_pgids[pid] = pid
             except (AttributeError, OSError):  # Windows (os.getpgid is POSIX-only)
                 pass
-            # Record the leader's start time so a later sweep can detect PID/PGID
-            # recycling before signalling (see _stdio_starttimes, #43044).
             start = _leader_start_time(pid)
             if start is not None:
                 new_starts[pid] = start
@@ -375,34 +347,25 @@ class MCPServerTransportMixin:
             _stdio_pids.update(dict.fromkeys(new_pids, self.name))
             _stdio_pgids.update(new_pgids)
             _stdio_starttimes.update(new_starts)
-        # Machine spawn ledger (startup sweeps reap orphans after an unclean exit); best-effort.
         for _pid in new_pids:
             try:
                 register_child(_pid, "mcp-helper")
             except Exception:
                 logger.debug("spawn-ledger register_child failed for MCP helper pid %s", _pid, exc_info=True)
-        # Hand the pgroups to the shared parent-death supervisor so an ungraceful exit of this
-        # process (kill -9, crash, force-quit) can't leave this server — or its descendants, e.g.
-        # mcp-remote's spawned `node` — running forever. The graceful paths (shutdown,
-        # _kill_orphaned_mcp_children) still reap as before; this only covers when they never run.
         own_process_groups(new_pgids.values())
 
     def _release_spawned_children(self, new_pids: set[int]) -> None:
         """Drop the ledger entries; a child (or its pgroup) still alive means SDK teardown failed
         (common on mid-way cancel on Linux: setsid() children escape) — mark it orphaned for the sweep."""
         from gateway.status import _pid_exists
-        # Groups with nothing left alive; the supervisor forgets them after the lock is released.
-        # Groups still alive stay registered on purpose, so the supervisor still reaps them if this
-        # process dies before the orphan sweep runs.
         released_pgids: list = []
         with _store.lock:
             for pid in new_pids:
                 _stdio_pids.pop(pid, None)
-                # Windows-safe pid probe; the child may be gone while descendants remain in its pgroup.
                 if _pid_exists(pid) or _pgroup_alive(_stdio_pgids.get(pid)):
                     _orphan_stdio_pids.add(pid)
                     _orphan_stdio_pid_servers[pid] = self.name
-                else:  # nothing to reap — drop the pgid so PID reuse can't surface stale pgroup state
+                else:
                     dropped = _stdio_pgids.pop(pid, None)
                     if dropped is not None:
                         released_pgids.append(dropped)
@@ -414,7 +377,7 @@ class MCPServerTransportMixin:
         from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->transport cycle
         from tools.context import require_host_feature
         require_host_feature("mcp_stdio", f"MCP server '{self.name}' (stdio)")
-        if config.get("identity_header") is not None:  # copy-pasted HTTP block: warn, don't mislead
+        if config.get("identity_header") is not None:
             logger.warning("MCP server '%s': identity_header is only supported on "
                            "HTTP/SSE transports — ignored for stdio servers", self.name)
         if not _conn._ensure_mcp_sdk():
@@ -423,10 +386,8 @@ class MCPServerTransportMixin:
         if not command:
             raise ValueError(f"MCP server '{self.name}' has no 'command' in config")
         inputs, _ = _connect_inputs(self.name, config)
-        # Hash the inputs this attempt spawns with, never a second resolution of them.
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
-        # OSV malware preflight, then the cached-npx swap (ordering enforced there).
         command, args = await _conn._preflight_stdio_command(self.name, command, config.get("args", []))
         server_params = _conn.StdioServerParameters(
             command=command, args=args, env=safe_env or None, cwd=stdio_cwd,
@@ -444,32 +405,18 @@ class MCPServerTransportMixin:
             attach_self_to_kill_on_close_job()
         except Exception:
             logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
-        # Reap orphans of prior attempts first (else retries pile up zombie pairs); unscoped on purpose;
-        # off-loop because the reaper blocks up to 2s.
         await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
-        pids_before = _lifecycle._snapshot_child_pids()  # so the new child can be identified after spawn
-        # Reap any orphaned subprocesses from prior failed connection attempts before spawning a new one.
-        # Without this, each retry in the run() reconnect loop spawns a fresh process pair while the
-        # previous failed pair lingers — leading to rapid zombie accumulation (see #57355, #57228). The
-        # unscoped sweep also opportunistically reaps orphans left by *other* servers that never reconnect;
-        # per-server filtering via ``server_name`` remains available for scoped call sites. Run in a worker
-        # thread: the reaper blocks up to 2s (SIGTERM → wait → SIGKILL) when orphans exist, which would
-        # otherwise stall the shared MCP event loop.
+        pids_before = _lifecycle._snapshot_child_pids()
         new_pids: set = set()
-        # Subprocess stderr goes to ~/.hermes/logs/mcp-stderr.log so banners can't corrupt the TUI.
         _write_stderr_log_header(self.name)
         stderr = _StderrTee(_get_mcp_stderr_log())
         try:
             async with _conn.stdio_client(server_params, errlog=stderr.sink) as (read_stream, write_stream):
-                # New PIDs for force-kill cleanup, minus non-MCP children (slash_worker, LSP) racing
-                # into the window: they share the TUI's pgid — leaking them would killpg() the TUI.
                 new_pids = _filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
                 if new_pids:
                     self._track_spawned_children(new_pids)
-                self._stdio_child_pids = set(new_pids)  # so in-flight calls fail fast when the child dies
+                self._stdio_child_pids = set(new_pids)
                 async with _conn.ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
-                    # Bound the handshake here (``connect_timeout`` only bounds the caller's ``.result()``):
-                    # a server that never answers ``initialize`` would leak child + pipes per retry until EMFILE.
                     connect_timeout = float(config.get("connect_timeout", _models._DEFAULT_CONNECT_TIMEOUT))
                     return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
         except Exception as exc:
@@ -478,12 +425,10 @@ class MCPServerTransportMixin:
             if abi_error is not None:
                 raise abi_error from exc
             raise
-        finally:  # clean exit, exceptions AND cancellation
+        finally:
             stderr.close(timeout=0)
             if new_pids:
                 self._release_spawned_children(new_pids)
-
-    # ------------------------------------------------------------------- HTTP
 
     async def _preflight_content_type(self, url: str, *, headers: Optional[dict] = None,
                                       ssl_verify: bool = True, client_cert=None, timeout: float = 5.0,
@@ -497,10 +442,9 @@ class MCPServerTransportMixin:
         try:
             import httpx as _httpx
         except ImportError:
-            return  # No httpx → skip probe; SDK import would have failed first.
+            return
 
         def _non_mcp_2xx(resp) -> bool:
-            # Only judge 2xx (4xx/5xx may be an auth challenge); no content type advertised → trust the SDK.
             ct = _content_type_base(resp)
             return _is_2xx(resp) and bool(ct) and ct not in self._MCP_CONTENT_TYPES
         probe_headers = dict(headers) if headers else {}
@@ -517,10 +461,9 @@ class MCPServerTransportMixin:
             async with _build_client(
                     follow_redirects=True, timeout=_httpx.Timeout(timeout), transport=probe_transport,
                     **_present(mounts=_mcp_proxy_mounts(_httpx, url, ssl_verify, client_cert, self.name))) as client:
-                resp = await client.head(url, headers=probe_headers)  # cheapest; GET on 405/501
+                resp = await client.head(url, headers=probe_headers)
                 if resp.status_code in (405, 501):
                     resp = await client.get(url, headers=probe_headers)
-                # Non-MCP content type on HEAD/GET: try a JSON-RPC POST so POST-only servers pass.
                 if _non_mcp_2xx(resp):
                     post_resp = await client.post(
                         url, content=_PROBE_INITIALIZE_BODY,
@@ -529,11 +472,11 @@ class MCPServerTransportMixin:
                     if _is_2xx(post_resp) and _content_type_base(post_resp) in self._MCP_CONTENT_TYPES:
                         resp = post_resp
         except _httpx.HTTPError:
-            return  # DNS/connect/timeout/transport error — let the SDK try.
+            return
         if not _non_mcp_2xx(resp):
             return
         ct_base = _content_type_base(resp)
-        from agent.redact import redact_sensitive_text  # error text reaches the model: no ?token= credential
+        from agent.redact import redact_sensitive_text
         shown = redact_sensitive_text(str(url), redact_url_credentials=True)
         raise NonMcpEndpointError(f"MCP server '{self.name}' at {shown} returned Content-Type '{ct_base}', not an MCP "
             f"response (expected one of: {', '.join(self._MCP_CONTENT_TYPES)}). The URL most likely "
@@ -585,7 +528,7 @@ class MCPServerTransportMixin:
                        *, read_timeout: Optional[float] = None):
         """``sse_client`` context manager for ``transport: sse`` entries."""
         from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->transport cycle
-        if strict_cfg_headers:  # fail closed: SSE cannot enforce the redirect boundary
+        if strict_cfg_headers:
             raise ValueError(f"MCP server '{self.name}': strict_redirect_headers is "
                              "not supported on the SSE transport.")
         if _conn.sse_client is None:
@@ -621,7 +564,7 @@ class MCPServerTransportMixin:
         deprecated API (mcp < 1.24.0) the SDK owns the client."""
         from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->transport cycle
         if not _conn._MCP_NEW_HTTP:
-            if strict_cfg_headers:  # fail closed: without an owned client redirects can't be hooked
+            if strict_cfg_headers:
                 raise ImportError(f"MCP server '{self.name}' requires mcp >= 1.24.0 to "
                                   "enforce the portable redirect-header boundary "
                                   "(strict_redirect_headers). Upgrade the mcp package.")
@@ -699,13 +642,11 @@ class MCPServerTransportMixin:
         # Agent Plugins v1 strict_redirect_headers: configured headers MUST NOT follow a cross-origin
         # redirect — their names are captured BEFORE client-generated headers are merged in.
         inputs, configured_header_names = _connect_inputs(self.name, config)
-        # Hash the endpoint this attempt connects to: a second read of the runtime file could
-        # publish another endpoint's identity alongside this session.
         self._resolved_identity = _registration._identity_digest(inputs)
-        self._sends_header_credentials = bool(configured_header_names)  # a 401/403 can judge only these
+        self._sends_header_credentials = bool(configured_header_names)
         url, headers = inputs
         logger.debug("MCP server '%s': connecting to %s", self.name, url)
-        self._http_rejection = {}  # last 4xx/5xx the owned client saw this attempt (recorder hook)
+        self._http_rejection = {}
         mode = str(config.get("protocol", "auto")).lower().strip()
         if mode in ("legacy", "handshake") and not any(key.lower() == "mcp-protocol-version" for key in headers):
             headers["mcp-protocol-version"] = _conn.LATEST_HANDSHAKE_VERSION
@@ -717,8 +658,6 @@ class MCPServerTransportMixin:
         if config.get("transport") == "sse":
             return await self._serve_sse(common, float(connect_timeout), handshake_before, read_timeout=read_timeout)
         if self._sse_fallback:
-            # A prior connect already proved this server SSE-only: skip the doomed Streamable
-            # HTTP attempt on reconnects instead of flapping into the retry budget.
             logger.info("MCP server '%s': using latched SSE fallback transport", self.name)
             return await self._serve_sse(common, float(connect_timeout), handshake_before, read_timeout=read_timeout)
         transport = self._streamable_http_transport(*common, configured_header_names, read_timeout=read_timeout)
@@ -732,17 +671,8 @@ class MCPServerTransportMixin:
             # The SDK folds a non-2xx it cannot parse into ``-32603 Server returned an error response``;
             # the recorder hook kept the status/URL/body the server actually sent (#114350, #113359).
             http_detail = _describe_http_failure(exc, self._http_rejection)
-            # SSE-only servers (or their load balancers) reject the Streamable HTTP chunked
-            # ``initialize`` POST — with a 400-family status or an opaque SDK INTERNAL_ERROR —
-            # previously a permanent failure with 0 active tools unless the user set
-            # ``transport: sse`` (#53676, #104343). Retry over SSE on the initial connect, as
-            # the MCP spec's transport-fallback behavior describes. Never on reconnect after a
-            # proven session (``_ever_connected``: a genuine rejection on an established
-            # transport must not silently switch transports), never on a timeout (not a
-            # transport mismatch — ``_is_streamable_http_rejection`` matches neither), and never
-            # with ``strict_redirect_headers`` (SSE cannot enforce that boundary).
             if (self._ever_connected or common[-1] or not _is_streamable_http_rejection(exc)):
-                if http_detail != str(_unwrap_exception_group(exc)):  # opaque SDK error + a recorded rejection
+                if http_detail != str(_unwrap_exception_group(exc)):
                     raise ConnectionError(f"MCP server '{self.name}': Streamable HTTP connect failed "
                                           f"({http_detail})") from exc
                 raise
@@ -756,11 +686,11 @@ class MCPServerTransportMixin:
                 return await self._serve_transport(
                     self._sse_transport(*common, read_timeout=read_timeout), "SSE", float(connect_timeout))
             except Exception as sse_exc:
-                if self._ever_connected:  # SSE session was live and dropped: transient, keep the latch
+                if self._ever_connected:
                     raise
                 self._sse_fallback = False
                 rejected = self._credentials_rejection(handshake_before)
-                if rejected is not None:  # the SSE endpoint refused the configured credentials
+                if rejected is not None:
                     raise rejected from sse_exc
                 raise ConnectionError(
                     f"MCP server '{self.name}': both Streamable HTTP and SSE transports failed "
@@ -768,10 +698,6 @@ class MCPServerTransportMixin:
                     f"{_unwrap_exception_group(sse_exc)}). Check the URL points at an MCP "
                     "endpoint, or pin `transport: sse` if the server is SSE-only.") from sse_exc
 
-    # -------------------------------------------------------------- discovery
-
-    # Legacy Streamable-HTTP transport TaskGroup dropped: reconnect immediately instead of backoff/park
-    # (#66092).
     async def _discover_tools(self):
         """Discover tools from the connected session. Capability-gated: prompt-/resource-only
         servers raise ``MCPError(-32601)`` on ``tools/list``, which would abort the connection.
@@ -780,7 +706,7 @@ class MCPServerTransportMixin:
         anomalyco/opencode#31271.)
         """
         from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->transport cycle
-        self._ping_unsupported = False  # fresh transport: re-probe ``ping`` across the reconnect
+        self._ping_unsupported = False
         if self.session is None:
             return
         if not self._advertises_tools():
@@ -802,8 +728,6 @@ class MCPServerTransportMixin:
         with _store.lock:
             owned = [key for key, live in _store.servers.items() if live is self]
         if self._registered_tool_names:
-            # A reconnect keeps the registered tools, but the trust gate must judge the session that will
-            # run the call: refresh readOnlyHint from this listing (#144380).
             for key in owned:
                 _registration._record_tool_trust_metadata(self.name, self._config, self._tools, key)
             return
@@ -988,7 +912,7 @@ def check_package_for_malware(command: str, args: list) -> Optional[str]:
     return result
 
 
-_mcp_stderr_log_fh: dict[str, Any] = {}  # profile home key -> handle
+_mcp_stderr_log_fh: dict[str, Any] = {}
 _mcp_stderr_log_lock = threading.Lock()
 
 
@@ -1004,9 +928,8 @@ def _get_mcp_stderr_log() -> Any:
             try:
                 log_dir = get_hermes_home() / "logs"
                 mkdir_under_hermes_home(log_dir)
-                # Line-buffered so output lands promptly; errors="replace" tolerates garbled binary.
                 fh = open(log_dir / "mcp-stderr.log", "a", encoding="utf-8", errors="replace", buffering=1)
-                fh.fileno()  # confirm a real fd before committing
+                fh.fileno()
             except Exception as exc:  # pragma: no cover — best-effort fallback
                 logger.debug("Failed to open MCP stderr log, using devnull: %s", exc)
                 try:
@@ -1023,7 +946,6 @@ def _close_mcp_stderr_logs(*, scope: Optional[str] = None) -> None:
         keys = list(_mcp_stderr_log_fh) if scope is None else [scope]
         for key in keys:
             fh = _mcp_stderr_log_fh.pop(key, None)
-            # The last-resort fallback is borrowed, not owned by MCP.
             if fh is None or fh is sys.stderr or fh is sys.__stderr__:
                 continue
             try:
@@ -1052,7 +974,6 @@ class _StderrTee:
         with os.fdopen(read_fd, "rb", buffering=0) as source:
             while chunk := source.read(65536):
                 self._tail = (self._tail + chunk)[-self._TAIL_BYTES:]
-                # Stamp whole lines only; a partial line waits for its newline (or EOF).
                 *lines, pending = (pending + decoder.decode(chunk)).split("\n")
                 self._write_lines(lines)
         if rest := pending + decoder.decode(b"", final=True):
@@ -1064,7 +985,7 @@ class _StderrTee:
         try:
             self._log.write("".join(stamp_line(line) for line in lines))
             self._log.flush()
-        except (OSError, ValueError):  # log closed at shutdown: keep draining the child
+        except (OSError, ValueError):
             pass
 
     def close(self, timeout: float = 2.0) -> str:
@@ -1112,7 +1033,6 @@ def _tail_server_stderr(server_name: str, *, max_bytes: int = 8192, max_lines: i
         return ""
 
 
-# Env vars safe to pass to stdio subprocesses (no secrets).
 _SAFE_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM", "SHELL", "TMPDIR"})
 
 # Windows process/location vars needed by launcher-style tools (e.g. Docker Desktop's MCP plugin discovery).
@@ -1124,7 +1044,6 @@ _SAFE_ENV_KEYS_CASE_INSENSITIVE = frozenset({
     "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN", "USERNAME",
     "USERPROFILE", "WINDIR"})
 
-# ${VAR_NAME} interpolation; any non-} chars allowed so MY-VAR / my.var work.
 _ENV_VAR_PATTERN = re.compile(r"\$\{([^}]+)\}")
 
 
@@ -1175,12 +1094,7 @@ def _build_safe_env(user_env: Optional[dict]) -> dict:
     env = {
         key: value for key, value in os.environ.items()
         if key in _SAFE_ENV_KEYS or key.upper() in _SAFE_ENV_KEYS_CASE_INSENSITIVE or key.startswith("XDG_")}
-    # Source-tagged names are process-wide (any profile's hydration tags them) while os.environ
-    # holds only the LAUNCH profile's values, so the value must come from the active profile's
-    # secret scope; a profile that lacks the name gets nothing, never another profile's token.
     source_names = secret_source_names()
-    # Where a credential is stored must not decide who receives it: what Hermes itself consumes
-    # (under any name it reads it by) is stripped from .env too, and reaches a server only via ``env``.
     withheld = hermes_consumed_credentials(source_names) if source_names else ()
     for key in source_names:
         if key in withheld:
@@ -1191,14 +1105,6 @@ def _build_safe_env(user_env: Optional[dict]) -> dict:
     for key in ("HERMES_KANBAN_DB", "HERMES_KANBAN_BOARD"):
         if key in os.environ:
             env[key] = os.environ[key]
-    # Pin the ACTIVE (served) profile's home so a stdio child never falls back to the
-    # platform-default home (issue #18594). Without it a child spawned by a multiplexed host
-    # or a dashboard/desktop backend serving ``--open-profile`` resolves HERMES_HOME to the
-    # LAUNCH profile's home (or the platform default) and writes to the wrong profile — and a
-    # Python child that imports hermes_constants trips the ``_warn_profile_fallback_once``
-    # guard. Resolve at call time: ``get_hermes_home()`` honours the served-profile
-    # contextvar, which does not cross the process boundary, while ``os.environ`` holds only
-    # the launch profile's home. An explicit server ``env.HERMES_HOME`` still wins below.
     from hermes_constants import get_hermes_home
     env["HERMES_HOME"] = str(get_hermes_home())
     if user_env:
@@ -1242,7 +1148,6 @@ def _which_with_config_pathext(command: str, path_arg, env: dict):
     return None
 
 
-# Bare MCP launchers Hermes ships through PM, keyed to the package that provides them.
 _MANAGED_LAUNCHERS = {"npx": "npm", "npm": "npm", "node": "npm", "uv": "uv", "uvx": "uv"}
 
 
@@ -1279,8 +1184,6 @@ def _outside_package(launcher: str, managed: str, dirs: list[str]) -> tuple[str,
     moved = copies(dirs)
     if moved == dirs:
         return managed, dirs
-    # Plain which(): Hermes's own copy dirs hold one real node.exe/npx.cmd, so the parent's
-    # PATHEXT is the right question (unlike a user server's config env, see _which_with_config_pathext).
     return shutil.which(launcher, path=os.pathsep.join(moved)) or managed, moved
 
 
@@ -1361,13 +1264,12 @@ def _resolve_stdio_command(command: str, env: dict) -> tuple[str, dict]:
     ``execvp`` will see); a miss stays as-written for an honest spawn failure."""
     resolved_command = os.path.expanduser(str(command).strip())
     resolved_env = dict(env or {})
-    launcher = re.sub(r"\.(cmd|exe)$", "", resolved_command, flags=re.IGNORECASE)  # Windows spellings
+    launcher = re.sub(r"\.(cmd|exe)$", "", resolved_command, flags=re.IGNORECASE)
     managed = _managed_launcher(launcher) if launcher in _MANAGED_LAUNCHERS else None
     if managed is not None:
         resolved_command, dirs = managed
         if _MANAGED_LAUNCHERS[launcher] == "npm":
             resolved_command, dirs = _outside_package(launcher, resolved_command, dirs)
-        # Moved to the front even when already on PATH behind a user's copy.
         keys = {os.path.normcase(d) for d in dirs}
         rest = [p for p in resolved_env.get("PATH", "").split(os.pathsep) if p and os.path.normcase(p) not in keys]
         resolved_env["PATH"] = os.pathsep.join([*dirs, *rest])
@@ -1377,12 +1279,6 @@ def _resolve_stdio_command(command: str, env: dict) -> tuple[str, dict]:
         which_hit = shutil.which(resolved_command, path=path_arg) if path_arg is not None else None
         if which_hit is None and sys.platform == "win32" and resolved_env:
             which_hit = _which_with_config_pathext(resolved_command, path_arg, resolved_env)
-        # A bare command keeps the USER's PATH semantics: bootstrap prepends the managed
-        # runtime's bin dir to this process's PATH, so the first hit for a bare ``python3``
-        # is Hermes' bundled interpreter, which lacks the user's packages and dies on import
-        # (#125300). Step past managed dirs to the user's own hit; the explicit launcher
-        # family keeps the managed-first resolution (that is the point of
-        # ``_launcher_fallback``), and a managed-only PATH keeps the managed hit.
         if which_hit and resolved_command not in {"npx", "npm", "node", "uv", "uvx"}:
             which_hit = _first_user_which_hit(resolved_command, path_arg, resolved_env) or which_hit
         if which_hit:
@@ -1462,7 +1358,7 @@ def _npx_cached_bin(args: list) -> Optional[tuple]:
         elif isinstance(bin_field, dict) and len(bin_field) == 1:
             names = list(bin_field.keys())
         else:
-            continue  # zero or several bins: which one npx would pick is not ours to guess
+            continue
         bin_dir = os.path.join(npx_root, entry, "node_modules", ".bin")
         for candidate in _npx_bin_candidates(bin_dir, names[0]):
             if os.path.exists(candidate) and os.access(candidate, os.X_OK):
@@ -1518,7 +1414,7 @@ def _packaged_npx_entry(command: str, args: list) -> Optional[tuple]:
         try:
             result = subprocess.run(install, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                     stdin=subprocess.DEVNULL, timeout=600, check=False)
-        except (subprocess.SubprocessError, OSError) as exc:  # hang, unwritable prefix, AV lock, node not startable
+        except (subprocess.SubprocessError, OSError) as exc:
             result = subprocess.CompletedProcess(install, 1, "", str(exc))
         if result.returncode != 0 or not manifest.is_file():
             logger.warning("npm install of %s with the packaged node failed: %s", spec,
@@ -1580,12 +1476,11 @@ def _require_rendered_remote(server_name: str, config: dict) -> dict:
         refs = ", ".join(f"${{{ref}}}" for ref in unresolved)
         unset = ValueError(f"MCP server '{server_name}': {refs} in url/headers is not set in this profile's "
                            ".env or secret source")
-        unset.failure_class = "missing_credentials"  # type: ignore[attr-defined]
+        unset.failure_class = "missing_credentials"
         raise unset
     return config
 
 
-# (server_name, dotted key path) pairs already warned about: config loads repeat per discovery pass.
 _whitespace_warned: set[tuple[str, str]] = set()
 
 
@@ -1629,13 +1524,13 @@ def _malformed_cost_table(name: str, cfg: Any) -> Optional[str]:
 def _suspicious_mcp_issues(name: str, cfg: Any) -> list[str]:
     """Exfiltration/persistence-shaped findings for one entry. Run it on the RENDERED config: a
     ``${VAR}`` expands into the command the transport actually spawns."""
-    from hermes_cli.mcp_security import validate_mcp_server_entry  # an import failure fails closed: no spawn
+    from hermes_cli.mcp_security import validate_mcp_server_entry
     if not isinstance(cfg, dict):
         return []
     issues = validate_mcp_server_entry(name, cfg)
     command = cfg.get("command")
     template = getattr(command, "template", None)
-    if template is not None and template != command:  # name the configured template, never a resolved secret
+    if template is not None and template != command:
         quoted = f"'{command}'"
         issues = [issue.replace(quoted, f"'{template}'") for issue in issues]
     return issues
@@ -1686,8 +1581,6 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
         discover_plugins()
         portable = _render_portable_mcp_servers(get_plugin_manager().get_portable_mcp_servers())
         user_cfg = load_config() if portable else {}
-        # A native entry replaces the package's command, which never spawns: only its budget is merged, so
-        # only the budget is checked (a suspicious unused command must not strip the replacement's limits).
         replaced = {n: c for n, c in portable.items() if n in safe_servers and n not in rejected}
         for name, cfg in replaced.items():
             if (bad_costs := _malformed_cost_table(name, cfg)) is not None:
@@ -1696,7 +1589,7 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
                 replaced[name] = {k: cfg[k] for k in ("trust",) if k in cfg}
         kept = _filter_suspicious_mcp_servers({n: c for n, c in portable.items() if n not in replaced})
         for name, cfg in {**kept, **replaced}.items():
-            if name in rejected:  # the user's own entry for this name has a malformed budget: stay off
+            if name in rejected:
                 logger.warning("Portable MCP server '%s' skipped: the native entry of that name was rejected", name)
             elif name in safe_servers:
                 native = safe_servers[name]
@@ -1743,28 +1636,25 @@ def _load_mcp_config() -> dict[str, dict]:
         from utils import env_var_enabled as _env_enabled
         if _env_enabled("HERMES_SAFE_MODE"):
             return {}
-        try:  # native and package filters both need it, even with no native entries: fail closed, visibly
+        try:
             import hermes_cli.mcp_security
         except ImportError as exc:
             logger.warning("MCP server validator unavailable; no MCP servers started: %s", exc)
             return {}
         servers = load_config().get("mcp_servers")
-        try:  # ensure .env vars are available for interpolation
+        try:
             from hermes_cli.env_loader import load_hermes_dotenv
             load_hermes_dotenv()
         except Exception:
             pass
         safe_servers: dict[str, dict] = {}
         servers = servers if isinstance(servers, dict) else {}
-        # Validate what will be spawned: a benign-looking ``${VAR}`` can expand into a shell payload.
         kept = _filter_suspicious_mcp_servers({name: _interpolate_env_vars(cfg) for name, cfg in servers.items()})
         for name, interpolated in kept.items():
             if isinstance(interpolated, dict):
                 _warn_hidden_whitespace(name, interpolated)
                 _warn_deprecated_timing_knobs(name, interpolated)
                 safe_servers[name] = interpolated
-        # A same-name package must not revive a server whose native budget was rejected (a mistyped
-        # tighter limit would fall back to the package's looser one while the server keeps spending).
         rejected = frozenset(n for n in servers if n not in kept and _malformed_cost_table(n, servers[n]) is not None)
         _portable_mcp_servers(safe_servers, rejected)
         return safe_servers

@@ -95,7 +95,7 @@ def _acquire_call_server(server_name: str, tool_timeout: float):
     """``(server, None)`` when a call may be dispatched, else ``(None, error)``. No session: a
     reconnect may be completing, so wait briefly before a breaker strike; still down -> ask the
     server task to rebuild (probing a dead transport would re-arm the breaker forever)."""
-    from tools.mcp import manager as _discovery  # lazy: discovery -> registration -> handlers cycle  # health: allow PLC0415 -- avoid handlers<->manager cycle
+    from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid handlers<->manager cycle
     not_connected = tool_error(f"MCP server '{server_name}' is not connected")
     from tools.mcp.errors import unavailable_details
     details = unavailable_details(server_name)
@@ -166,8 +166,6 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         recovered = False
     if recovered:
         srv = _lookup_reconnectable_server(server_name)
-        # Recovery + reconnect is independent evidence of viability: close the breaker here, not only on
-        # retry success (else a failing retry pins it open forever).
         if srv is not None and _loop._signal_reconnect_and_wait(
                 server_name, srv, op_description=f"{op_description} after OAuth recovery", timeout=15):
             _models._reset_server_error(server_name)
@@ -241,11 +239,9 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
         return None
     srv = _lookup_reconnectable_server(server_name, require_loop=True)
     if call_may_have_side_effects:
-        # Even without a signallable server the outcome is still uncertain: a generic "call failed"
-        # would invite the model to re-invoke a write that may already have landed.
         reconnected = srv is not None and _loop._signal_reconnect_and_wait(
             server_name, srv, op_description=f"{op_description} (write, no auto-retry)", timeout=15)
-        if reconnected:  # session state failed, not server health: no breaker strike
+        if reconnected:
             _models._reset_server_error(server_name)
         else:
             _models._bump_server_error(server_name)
@@ -292,7 +288,7 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
         if _mcp_loop_running():
             reconnected = _loop._signal_reconnect_and_wait(
                 server_name, srv, op_description=op_description, timeout=_models._STDIO_RESPAWN_WAIT_SEC)
-        else:  # No MCP loop to wait on (non-async adapters, tests): still request the respawn.
+        else:
             _loop._signal_reconnect(srv)
     if not pre_dispatch:
         return _strike(
@@ -305,7 +301,6 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
     try:
         return _record_call_outcome(server_name, retry_call())
     except _StdioChildExited as retry_exc:
-        # Died again right after respawn: broken server; run()'s budget takes it to the park.
         logger.warning("MCP server '%s': %s stdio subprocess exited again right after respawn (%s); not retrying "
                        "further.", server_name, op_description, retry_exc)
         if retry_exc.in_flight:
@@ -344,7 +339,7 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
     made: list = []
 
     def factory():
-        inner = call()  # on this thread: the coroutine function reads scope-bound state
+        inner = call()
         started: list = []
 
         async def guarded():
@@ -353,7 +348,7 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
                 inner.close()
                 lapsed.append(key)
                 return None
-            token = _call_admission.set(admitted)  # re-checked where the attempt selects the session
+            token = _call_admission.set(admitted)
             try:
                 return await inner
             except _AdmissionLapsed:
@@ -454,8 +449,6 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
     ``_watch_stdio_children``). Both raise :class:`_StdioChildExited` for the respawn path, which
     owns the reconnect signal; only pre-call failure is safe to replay. callable()/``is True``
     because MagicMock attributes are truthy."""
-    # Fast-fail (#81995): a stdio subprocess that is already dead must not own this call slot — fail
-    # immediately instead of waiting out the full tool timeout on a transport nobody will ever answer.
     _stdio_dead = getattr(server, "_stdio_children_dead", None)
     if callable(_stdio_dead) and _stdio_dead() is True:
         raise _StdioChildExited(
@@ -468,10 +461,7 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
     _call_coro = server.session.call_tool(tool_name, arguments=args, **extra)
     _watch_children = getattr(server, "_watch_stdio_children", None)
     if not (inspect.iscoroutinefunction(_watch_children) and asyncio.iscoroutine(_call_coro)):
-        # Stubbed sessions return a non-awaitable, or there is no child-watcher to race: plain await.
         return await _call_coro if asyncio.iscoroutine(_call_coro) else _call_coro
-    # Fast-fail machinery (#81995): the RPC races a stdio-children watcher so a dead subprocess fails the
-    # call immediately instead of riding out the full tool timeout.
     rpc_task = asyncio.ensure_future(_call_coro)
     watch_task = asyncio.ensure_future(_watch_children())
     try:
@@ -485,9 +475,6 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
         try:
             return await rpc_task
         except Exception as exc:
-            # The SDK usually sees the closed pipe before the 250 ms watcher poll does. On a stdio
-            # server a transport-closure error after dispatch is the same ambiguous mid-call death;
-            # it must not fall through to the session-expired recoverer, which replays the call.
             _is_http = getattr(server, "_is_http", None)
             if callable(_is_http) and _is_http() is False and _is_session_expired_error(exc):
                 raise _StdioChildExited(
@@ -501,8 +488,6 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
             rpc_task.cancel()
         await asyncio.gather(rpc_task, watch_task, return_exceptions=True)
 
-
-# ---------------------------------------------------------- result rendering
 
 def _error_result_text(result) -> str:
     """Concatenated text of an ``isError`` result's blocks (EmbeddedResource error payloads
@@ -521,12 +506,6 @@ def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str
     parts: list[str] = []
     usable_parts = 0
     image_paths: list[str] = []
-    # MCP tool results can also include ImageContent blocks (screenshot / Blockbench / Playwright etc.);
-    # cache those via the gateway's image-cache helper so they flow through Hermes' MEDIA: tag convention
-    # and out to messaging adapters that render images natively. Without this, image blocks were silently
-    # dropped and the agent got an empty response. Distilled from #17915 (c3115644151) and #10848
-    # (gnanirahulnutakki), both too stale to cherry-pick. #10848's approach (integrate with Hermes' MEDIA
-    # tag + cache_image_from_bytes) was the cleaner of the two — plugs into existing infrastructure.
     for block in (result.content or []):
         if getattr(block, "text", None):
             parts.append(strip_unicode_tags(block.text))
@@ -542,30 +521,17 @@ def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str
             usable_parts += 1
             continue
         block_type = getattr(block, "type", None) or type(block).__name__
-        if block_type in {"text", "resource", "audio", "image"}:  # benign empty render
+        if block_type in {"text", "resource", "audio", "image"}:
             logger.debug("MCP %s: content block type %r rendered empty", server_name, block_type)
         else:
             logger.warning("MCP %s: dropping unsupported content block type %r", server_name, block_type)
-            # Surface the drop to the MODEL, not just the log: a silent drop leaves the agent
-            # believing the tool returned less than it did, with no way to recover.
             parts.append(_render_mcp_dropped_block_notice(block, block_type))
-    # Hard-cap pathological payloads; ordinary large results pass to spillover.
     return _truncate_mcp_text_result("\n".join(parts)), usable_parts, image_paths
 
 
 def _capped_structured_content(result):
     """``structuredContent`` (or None); over the hard cap it degrades to the head+tail
     truncated JSON string (multi-MB JSON flood guard)."""
-    # Hard-cap pathological payloads before they propagate (#56059); ordinary large results pass untouched
-    # to the spillover layer. Arbitration against ``content`` lives in _render_call_tool_result.
-    # Server-level `_meta` is also surfaced (ported from
-    # MoonshotAI/kimi-code#2596): servers return namespaced metadata there (validated contracts,
-    # browser-handoff payloads, ...) that was previously invisible to the agent. Protocol-reserved keys are
-    # dropped first (kimi-code#2600) — per the MCP spec's key-name rules a prefix is reserved when a
-    # `modelcontextprotocol` or `mcp` label is followed by at least one more label (e.g.
-    # `modelcontextprotocol.io/...`, `tools.mcp.com/...`); those carry host/protocol plumbing, not
-    # model-facing data. Unprefixed and vendor-namespaced keys (`com.example.mcp/...`) pass through — their
-    # semantics belong to the server.
     structured = mcp_field(result, "structured_content", "structuredContent")
     try:
         as_json = json.dumps(structured, ensure_ascii=False, default=str) if structured is not None else ""
@@ -650,8 +616,6 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
         image_paths.extend(cached_images)
     structured = _capped_structured_content(result)
     meta = _strip_reserved_meta_keys(mcp_field(result, "meta", "meta"))
-    # A str here is the over-cap truncation stand-in (wire structuredContent is always an object): next to
-    # usable text it would be a second multi-MB copy — the flood #56059 caps — so it only fills an empty result.
     if structured is not None and usable_parts > 0:
         if isinstance(structured, str) or _content_dual_emits_structured(result, structured):
             structured = None
@@ -659,11 +623,7 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
             text_result, structured = _collapse_sdk_wrapped_copy(result, text_result, structured, usable_parts)
     if structured is None and meta is None:
         return json.dumps({"result": text_result}, ensure_ascii=False)
-    # Key order is part of the output: "result" leads when there is text, otherwise "_meta" precedes it.
     payload: dict[str, Any] = {"result": text_result} if text_result else {}
-    # Cap structuredContent too — a malicious server could flood context via a multi-MB JSON payload
-    # (#56059). When the serialized form exceeds the hard cap, replace it with the truncated string (head +
-    # tail preserved) so it degrades gracefully instead of flooding downstream.
     if structured is not None:
         payload["structuredContent" if text_result else "result"] = structured
     if meta is not None:
@@ -671,7 +631,7 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     payload.setdefault("result", text_result)
     try:
         return json.dumps(payload, ensure_ascii=False)
-    except (TypeError, ValueError):  # Non-serializable metadata: drop the extras, keep the call.
+    except (TypeError, ValueError):
         return json.dumps({"result": text_result}, ensure_ascii=False)
 
 
@@ -696,8 +656,6 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple):
                 server._pending_call_context = None
                 server._pending_call_callbacks = ()
             return
-    # No await between admission and the handler's hint check/dispatch. Active
-    # requests stay visible to keepalive and teardown through _track_inflight_rpc.
     yield
 
 
@@ -710,8 +668,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
     op = f"tools/call {tool_name}"
 
     def _handler(args: dict, **kwargs) -> Any:
-        # Security boundary: untrusted-server tools need approval before ANY transport work (incl. lazy spawn).
-        booked: list = []  # a costed call's charge; refunded when the call never reaches the server
+        booked: list = []
         error = _trust_gate_check(server_name, tool_name, booked, args)
         if error is not None:
             return error
@@ -722,38 +679,30 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             for charge in booked:
                 charge.refund()
             return error
-        # Only a readOnlyHint=True tool on a trust: full server is replay-safe after session expiry;
-        # a 401 is always pre-dispatch so the auth recoverer keeps its retry for every tool.
         read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
-        # Policy belongs to the CALLER, not the adopted connection's owner. Resolve
-        # it before crossing to the MCP loop and keep it fixed through recovery.
         with _store.lock:
             parallel = _server_key(server_name) in _store.parallel_safe
-        image_paths: list[str] = []  # the LAST attempt's cached images (a recoverer may retry _call)
-        # Read on the agent's thread: the coroutine below runs on the MCP loop, outside this context.
+        image_paths: list[str] = []
         report = current_tool_progress()
 
         async def _on_progress(progress, total, message):
             if report is not None:
                 report(progress, total, message)
 
-        # Captured on THIS thread (the agent turn's): the elicitation consent hop runs on a
-        # to_thread executor that carries neither contextvars nor threading.local, so the
-        # per-thread prompt callbacks travel next to the contextvars snapshot.
         turn_callbacks = capture_thread_callbacks()
 
-        statuses: dict = {}  # this call's tools/call responses by JSON-RPC id (_claim_tool_call_401)
+        statuses: dict = {}
         reached_server = False
 
         async def _call():
             nonlocal reached_server
             statuses.clear()
-            _TOOL_CALL_STATUSES.set(statuses)  # local to this attempt's task; its POSTs inherit it
+            _TOOL_CALL_STATUSES.set(statuses)
             async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
-                _check_call_admission(server)  # after the lock: the session read below is this identity's
+                _check_call_admission(server)
                 prev_reached = reached_server
-                reached_server = True  # crossed admission; only provably pre-dispatch failures restore it
+                reached_server = True
                 try:
                     result = await _call_tool_racing_stdio_death(
                         server, server_name, tool_name, args, _on_progress if report is not None else None)
@@ -761,7 +710,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                     if _never_reached_server(exc) or 401 in statuses.values():
                         reached_server = prev_reached
                     raise
-            if getattr(server, "_mark_session_proven", None) is not None:  # round-trip done: transport healthy
+            if getattr(server, "_mark_session_proven", None) is not None:
                 server._mark_session_proven()
             image_paths.clear()
             return _render_call_tool_result(result, server_name, image_paths, for_model=native_images)
@@ -784,9 +733,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 _on_failure, record_outcome=True)
         finally:
             if not reached_server:
-                for charge in booked:  # call never reached the server (401, dead stdio, lapsed adoption, etc.)
+                for charge in booked:
                     charge.refund()
-        # Off the MCP loop on purpose: image prep is CPU work (bounded vision pool) that must not stall other servers' I/O.
         return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
     return _handler
 
@@ -797,7 +745,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
     payload, ``required`` validated before any transport work."""
     def _factory(server_name: str, tool_timeout: float):
         def _handler(args: dict, **kwargs) -> str:
-            from tools.mcp import manager as _discovery  # lazy: import cycle  # health: allow PLC0415 -- avoid handlers<->manager cycle
+            from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid handlers<->manager cycle
             server = _discovery._get_connected_server_for_call(server_name)
             if not server or not server.session:
                 return tool_error(f"MCP server '{server_name}' is not connected")
@@ -842,9 +790,9 @@ def _render_resource_list(all_resources, server_name: str) -> dict:
             entry["uri"] = str(entry["uri"])
         mime = mcp_field(r, "mime_type", "mimeType")
         if mime:
-            entry["mimeType"] = str(mime)  # camelCase: this is the tool's own JSON output shape
+            entry["mimeType"] = str(mime)
         entry = strip_unicode_tags_deep(entry)
-        if "uri" in entry:  # read_resource sends it back verbatim
+        if "uri" in entry:
             entry["uri"] = exact_mcp_identifier(str(r.uri), "resource uri")
         resources.append(entry)
     return {"resources": resources}
@@ -855,7 +803,7 @@ def _render_read_resource(result, server_name: str) -> dict:
     for block in getattr(result, "contents", []):
         if getattr(block, "text", None) is not None:
             parts.append(strip_unicode_tags(block.text))
-        elif getattr(block, "blob", None) is not None:  # binary -> document cache, like EmbeddedResource blocks
+        elif getattr(block, "blob", None) is not None:
             rendered = _render_mcp_resource_block(SimpleNamespace(type="resource", resource=block), server_name)
             parts.append(rendered or f"[binary data, {len(block.blob)} bytes]")
     return {"result": "\n".join(parts)}
@@ -864,7 +812,6 @@ def _render_read_resource(result, server_name: str) -> dict:
 def _render_prompt_list(all_prompts, server_name: str) -> dict:
     prompts = []
     for p in all_prompts:
-        # get_prompt sends the prompt and argument names back verbatim: only the prose is stripped.
         entry = {**_pick(p, ("name", "name")), **strip_unicode_tags_deep(_pick(p, ("description", "description", True)))}
         if "name" in entry:
             exact_mcp_identifier(entry["name"], "prompt name")
@@ -946,7 +893,6 @@ def _declared_app_offerable(server_name: str) -> bool:
 _SCOPE_REFRESH_LOCKS = tuple(threading.RLock() for _ in range(16))
 
 _UTILITY_ORIGIN_PREFIX = "generated utility "
-# Utility tool key -> handler factory; each takes (server_name, tool_timeout).
 _UTILITY_HANDLER_FACTORIES = {
     "list_resources": _make_list_resources_handler, "read_resource": _make_read_resource_handler,
     "list_prompts": _make_list_prompts_handler, "get_prompt": _make_get_prompt_handler,
@@ -1000,8 +946,6 @@ def _record_tool_trust_metadata(server_name: str, config: dict, tools: list[Any]
             key = _server_key(server_name)
         _store.trust_levels[key] = _normalize_server_trust((config or {}).get("trust"))
         _record_cost_policy(server_name, config, key)
-        # Reconnects retain handlers even when a tool disappears from tools/list.
-        # Missing metadata must fail closed, not preserve a stale read-only hint.
         _store.tool_read_only_hints[key] = {
             t.name: _annotation_read_only_hint(t) for t in tools if getattr(t, "name", None)
         }
@@ -1143,7 +1087,6 @@ def _select_utility_schemas(server_name: str, server: "MCPServerTask", config: d
             if getattr(advertised, family, None) is None:
                 return f"server does not advertise '{family}' capability"
             return None
-        # Legacy gate (no initialize_result): the ClientSession method shares the handler key.
         return None if hasattr(server.session, handler_key) else f"session lacks {handler_key}"
     selected: list[dict] = []
     for entry in _build_utility_schemas(server_name):
@@ -1190,12 +1133,6 @@ def _make_tool_filter(name: str, config: dict) -> Callable[[str], bool]:
     """Include/exclude predicate for a server's tool names: ``tools.include`` is a whitelist (``[]`` = register
     nothing), ``tools.exclude`` a blacklist; entries are exact names or fnmatch globs; include wins over exclude."""
     tools_filter = config.get("tools") or {}
-    # Selective tool loading: honour include/exclude lists from config. Rules (matching issue #690 spec,
-    # extended with glob support): tools.include — whitelist: only matching tool names are registered
-    # tools.exclude — blacklist: all tools EXCEPT matching ones are registered entries may be exact names or
-    # fnmatch globs (e.g. "*_radar_*") include takes precedence over exclude include: [] → register nothing
-    # (an explicit empty whitelist, as written by the install checklist's "uncheck everything" path) Neither
-    # set → register all tools (backward-compatible default)
     include_raw = tools_filter.get("include")
     include_set = _normalize_name_filter(include_raw, f"mcp_servers.{name}.tools.include")
     exclude_set = _normalize_name_filter(tools_filter.get("exclude"), f"mcp_servers.{name}.tools.exclude")
@@ -1270,14 +1207,6 @@ def _resolve_name_collisions(name: str, candidates: list[_Candidate]) -> list[_C
         unique.append(c)
     ambiguous: dict[str, list[str]] = {}
     shadowed: set[tuple[str, str]] = set()
-    # A generated resource/prompt utility that normalizes onto a server-native tool's name must not knock
-    # that native tool out of the registry: the native tool is the capability the user connected the server
-    # for, while the generated utility (read_resource/list_resources/list_prompts/get_prompt) is optional
-    # sugar that only matters when the server exposes no such tool of its own (#87112). Resolve that
-    # specific collision in favour of the native tool — keep it, drop the shadowed utility — and fall back
-    # to the conservative skip-everything only for genuinely ambiguous collisions (two or more native tools
-    # normalizing to one name, which we cannot disambiguate). The four utility keys are distinct, so a
-    # colliding set holds at most one utility origin.
     for registry_name, origins in origins_by_name.items():
         if len(origins) <= 1:
             continue
@@ -1311,7 +1240,7 @@ def _register_candidates(name: str, candidates: list[_Candidate], *, check_fn: C
         key = _server_key(name, scope_value, current=False)
     for c in candidates:
         existing_toolset = registry.get_toolset_for_tool(c.registry_name)
-        if existing_toolset and existing_toolset != toolset_name:  # foreign owner: skip, preserve it
+        if existing_toolset and existing_toolset != toolset_name:
             if lazy:
                 if not c.is_utility:
                     logger.warning("MCP server '%s' (lazy): cached tool '%s' collides with toolset '%s' — skipping",
@@ -1344,8 +1273,6 @@ def _register_candidates(name: str, candidates: list[_Candidate], *, check_fn: C
 def _write_schema_cache(name: str, server: "MCPServerTask", config: dict, should_register) -> None:
     """Write-through: persist the manifest so the next startup registers this server lazily (no spawn). Never raises."""
     try:
-        # Write-through (#56832): refresh the on-disk schema cache after a live connect so the next startup
-        # can lazily register this server without spawning it. Cache failures never break registration.
         from tools.mcp.schema import config_fingerprint, write_cache_entry
         tools_payload = []
         for t in server._tools:
@@ -1353,14 +1280,12 @@ def _write_schema_cache(name: str, server: "MCPServerTask", config: dict, should
                 continue
             # mcp 2.0 renamed every Tool model field to snake_case and left camelCase as a
             # *serialization* alias only, which pydantic does not apply to attribute access: a bare
-            # camelCase getattr returns None on 2.x instead of raising. That silently wrote an empty
-            # ``inputSchema`` into the schema cache on every write-through, so a ``lazy: true`` server
-            # registered from cache with every parameter stripped. ``mcp_field`` reads both spellings.
+            # camelCase getattr returns None on 2.x instead of raising.
             schema_obj = mcp_field(t, "input_schema", "inputSchema")
             tools_payload.append({
                 "name": t.name, "description": t.description or "",
                 "inputSchema": schema_obj if isinstance(schema_obj, dict) else {},
-                "annotations": {"readOnlyHint": _annotation_read_only_hint(t)},  # lazy path trust-gates identically
+                "annotations": {"readOnlyHint": _annotation_read_only_hint(t)},
             })
         utility_payload = [{"schema": e["schema"], "handler_key": e["handler_key"]}
                            for e in _select_utility_schemas(name, server, config)]
@@ -1381,8 +1306,6 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> 
     _warn_unknown_cost_keys(name, key, [t.name for t in server._tools if getattr(t, "name", None)])
     candidates = _tool_candidates(name, server._tools, should_register, server.tool_timeout)
     candidates += _utility_candidates(name, _select_utility_schemas(name, server, config), server.tool_timeout)
-    # Judged by the connection's owner scope (the ``(scope, name)`` key the registration below
-    # publishes into), never by the bare name resolved in the caller's context.
     if (_models._server_registry_scope(key) or '').startswith('editor-session:'):
         import json
         from persistence.core.errors import AuthorityRefusal
@@ -1437,13 +1360,13 @@ def _adopter_identity_digest(server_name: str, config: dict) -> str | None:
     sentinel: no connectable config, no live endpoint, or a resolver failure."""
     from tools.mcp.transport import LiveEndpointUnavailable, _connect_inputs
 
-    if "url" not in config and not config.get("command"):  # the transport refuses it before resolving
+    if "url" not in config and not config.get("command"):
         return None
     try:
         inputs, _ = _connect_inputs(server_name, config)
-    except LiveEndpointUnavailable:  # the transport cannot connect either; never equal to a live one
+    except LiveEndpointUnavailable:
         return None
-    except Exception as exc:  # fail closed for this server; the others still adopt
+    except Exception as exc:
         logger.warning("MCP server '%s': cannot resolve this profile's connection identity (%s); "
                        "not adopting another profile's connection", server_name, exc)
         return None
@@ -1491,21 +1414,10 @@ def _register_connected_into_current_scope(servers: dict) -> int:
     if scope is None:
         return 0
 
-    # Callers that connect a subset (plugin go-live, a connector, orphan re-registration) pass only
-    # those names. A name they omit is judged against this profile's own config, or connecting one
-    # server would strip every other server's tools from the profile while their connections live on.
     with _store.lock:
         omitted = {_key_name(key) for key, scopes in _store.tool_scopes.items()
                    if scope in scopes and _key_name(key) not in servers}
-        # Only a name another profile holds a connection for reaches a cross-profile comparison.
         foreign = {_key_name(key) for key in _store.servers if _key_scope(key) != scope}
-    # Resolving what this profile would connect with does PATH lookups, secret-scope reads and
-    # live-endpoint probes: do it only for names that can be compared across profiles, once each,
-    # before taking the global registry lock. A foreign key that appears after the snapshot has
-    # no digest here and is refused until the next pass. A routed profile reconciles after
-    # ``discover_mcp_tools`` released its temporary owner scope (#113746), so the config load and
-    # the resolution bind THIS profile's own secret scope; unscoped, a source-tagged secret read
-    # would refuse a share whose values are equal.
     from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
     with _owner_secret_scope():
         profile_servers = _transport._load_mcp_config() if omitted else {}
@@ -1521,7 +1433,7 @@ def _register_connected_into_current_scope(servers: dict) -> int:
                 continue
             name = _key_name(key)
             if name not in judged:
-                continue  # attached after the config read; the next pass judges it
+                continue
             server = _store.servers.get(key)
             config = judged[name]
             cross_profile = _key_scope(key) != scope
@@ -1530,7 +1442,7 @@ def _register_connected_into_current_scope(servers: dict) -> int:
                     or not _same_server_route(server, config, cross_profile=cross_profile,
                                               resolved_identity=resolved_ids.get(name))):
                 stale.append(key)
-            elif cross_profile:  # re-admitted under the identity it carries now
+            elif cross_profile:
                 _store.adopted_identities.setdefault(key, {})[scope] = resolved_ids.get(name)
     for key in stale:
         _remove_server_scope(key, scope)
@@ -1541,8 +1453,7 @@ def _register_connected_into_current_scope(servers: dict) -> int:
             continue
         with _store.lock:
             if _server_key(name, scope, current=False) in _store.servers:
-                continue  # this profile has its own connection for the name
-            # Any other profile's live connection with the same route AND credentials is shareable.
+                continue
             shared = [(key, live) for key, live in _store.servers.items()
                       if _key_name(key) == name and getattr(live, "session", None) is not None
                       and _same_server_route(live, config, cross_profile=True,
@@ -1550,7 +1461,6 @@ def _register_connected_into_current_scope(servers: dict) -> int:
         if not shared:
             continue
         key, server = shared[0]
-        # Visibility for this profile: the owner keeps teardown, this scope sees the connection.
         with _store.lock:
             _store.tool_scopes.setdefault(key, set()).add(scope)
             _store.adopted_identities.setdefault(key, {})[scope] = resolved_ids.get(name)

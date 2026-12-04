@@ -31,12 +31,6 @@ logger = logging.getLogger(__name__)
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-# MCP test/dashboard surfaces must not fingerprint credential header values
-# (firstN/lastN is a reusable fragment). Redact by field identity: once a
-# recognized credential header key is found, replace its complete associated
-# value regardless of scheme, quoting, parameter order, or wire/JSON/Python
-# mapping serialization. Header names come from agent.redact so the lists
-# cannot drift. The generic redactor then runs with force=True.
 _AUTH_SCHEME_PREFIX_RE = re.compile(
     r"^(?:Bearer|Basic|Token|Digest)\s+",
     re.IGNORECASE,
@@ -62,7 +56,6 @@ def _probe_redaction_res() -> tuple[re.Pattern[str], ...]:
     if _PROBE_REDACTION_RES is not None:
         return _PROBE_REDACTION_RES
     header = _credential_header_names()
-    # Quoted-key mapping/JSON: {'X-Api-Key': '…'} / {"Authorization": "…"}
     mapping = re.compile(
         rf"""(['\"])({header})\1(\s*:\s*)(['\"])((?:\\.|(?!\4).)*)\4""",
         re.IGNORECASE,
@@ -71,7 +64,6 @@ def _probe_redaction_res() -> tuple[re.Pattern[str], ...]:
         rf"""(['\"])({header})\1(\s*:\s*)(?!['\"])([^\s,}}\]]+)""",
         re.IGNORECASE,
     )
-    # Bare wire header: Authorization: Digest … / X-Api-Key: token
     wire = re.compile(
         rf"({header})(\s*:\s*)([^\n\r]+)",
         re.IGNORECASE,
@@ -163,8 +155,6 @@ def redact_mcp_header_display(name: str, value: object) -> str:
     raw = "" if value is None else str(value)
     if raw and _header_value_is_only_env_refs(raw):
         return raw
-    # Pair name+value for the generic redactor, then still fail closed — an
-    # opaque token with no recognized scheme must not print.
     redact_mcp_probe_text(f"{name}: {raw}")
     return "***"
 
@@ -434,14 +424,12 @@ def _probe_single_server(
     Returns ``(tool_name, description)`` tuples; raises on connection failure. ``details`` is an
     out-param filled with ``schema_chars``/``prompts``/``resources`` so the return shape stays stable.
     """
-    # A profile a plugin runs elsewhere: that backend connects its MCP servers, and it writes the entry
-    # this probe would start (stdio) or call (HTTP). Refuse before either, for every caller of the probe.
     from hermes_cli.profiles_run_elsewhere import require_home_runs_here
     require_home_runs_here()
     issues = validate_mcp_server_entry(name, config)
     if issues:
         rejected = ValueError("; ".join(issues))
-        rejected.failure_class = "config_rejected"  # type: ignore[attr-defined]
+        rejected.failure_class = "config_rejected"
         raise rejected
 
     from tools.mcp.runtime import _ensure_mcp_loop, _run_on_mcp_loop
@@ -455,12 +443,6 @@ def _probe_single_server(
             connect_timeout = max(1.0, float(config.get("connect_timeout", 30)))
         except (TypeError, ValueError):
             connect_timeout = 30.0
-    # Deep transport code (tools/mcp/transport.py::_negotiate_session) reads its OWN
-    # session.initialize() bound straight off config["connect_timeout"], independent of the
-    # `connect_timeout` param above. Callers that extend the param to give a user time to finish
-    # an OAuth browser flow (e.g. `hermes mcp login`'s 315s) left that inner bound at the
-    # (unrelated) 60s default, so the still-pending OAuth callback wait got cancelled mid-flow —
-    # surfacing as a retry that re-opens a second authorization against the same callback port.
     config["connect_timeout"] = connect_timeout
 
     _ensure_mcp_loop()
@@ -490,8 +472,6 @@ def _probe_single_server(
                     desc = desc[:77] + "..."
                 tools_found.append((t.name, desc))
             if details is not None:
-                # Per-tool registry-schema sizes (the SAME converted schema the agent registers) so
-                # the desktop can estimate per-call token cost. Best-effort, absent on failure.
                 try:
                     import json as _json
                     from tools.mcp.schema import _convert_mcp_schema
@@ -510,19 +490,14 @@ def _probe_single_server(
                 }
                 if annotations:
                     details["annotations"] = annotations
-                # Gate capability probes like runtime registration (_select_utility_schemas):
-                # honour tools.prompts / tools.resources config AND only call a family the server
-                # advertises — some servers hard-error on unknown prompts/list.
                 tools_filter = config.get("tools") or {}
                 advertised_caps = getattr(getattr(server, "initialize_result", None), "capabilities", None)
 
                 def _wanted(cap: str) -> bool:
-                    # No capability info captured (legacy fixtures / older servers) => always try.
                     if not _parse_boolish(tools_filter.get(cap), default=True):
                         return False
                     return advertised_caps is None or getattr(advertised_caps, cap, None) is not None
 
-                # Best-effort: servers without the capability raise, which just means "0".
                 if _wanted("prompts"):
                     try:
                         details["prompts"] = len((await server.session.list_prompts()).prompts)
@@ -540,9 +515,8 @@ def _probe_single_server(
         _run_on_mcp_loop(_probe(), timeout=connect_timeout + 10)
     except BaseException as exc:
         redacted = _redact_probe_exception(exc)
-        # Classified from the ORIGINAL exception: redaction may rebuild it as a RuntimeError.
         with contextlib.suppress(Exception):
-            redacted.failure_class = probe_failure_class(exc)  # type: ignore[attr-defined]
+            redacted.failure_class = probe_failure_class(exc)
         raise redacted from None
     finally:
         _stop_mcp_loop_if_idle()
@@ -851,7 +825,7 @@ def _oauth_tokens_present(name: str) -> bool:
         return HermesTokenStorage(name).has_cached_tokens()
     except Exception as exc:  # pragma: no cover — defensive
         logger.debug("Could not check OAuth tokens for '%s': %s", name, exc)
-        return True  # permissive: don't block a real success
+        return True
 
 
 def _unwrap_exception_group(exc: BaseException) -> Exception:
@@ -997,7 +971,6 @@ def cmd_mcp_add(args):
         _info('  hermes mcp add myserver --preset mypreset')
         return
 
-    # Overwriting an existing server is a re-add, not an install; cancels are not recorded either.
     fresh = name not in _get_mcp_servers()
     if not fresh and not _confirm(
         f"Server '{name}' already exists. Overwrite?", default=False
@@ -1006,7 +979,6 @@ def cmd_mcp_add(args):
         return
 
     def _record(saved: bool, failure_class: str = "config_rejected") -> None:
-        # A save only fails on a suspicious configuration (_save_mcp_server returns False).
         if fresh:
             record_mcp_install("url" if url else "local", None, "success" if saved else "failed",
                                failure_class=None if saved else failure_class)
@@ -1076,8 +1048,6 @@ def cmd_mcp_remove(args):
         return
     _remove_mcp_server(name)
     _success(f"Removed '{name}' from config")
-    # Route OAuth cleanup through MCPOAuthManager so any provider cached in this process (e.g. from
-    # an earlier `hermes mcp test`) is evicted too.
     try:
         from tools.mcp.auth.coordinator import get_manager
         get_manager().remove(name)
@@ -1178,14 +1148,13 @@ def probe_failure_class(exc: BaseException) -> str:
     from tools.mcp.errors import NodeAbiMismatchError
     try:
         root = _unwrap_exception_group(exc)
-        if isinstance(root, InvalidMcpUrlError):  # the configured URL is not http(s)://host
+        if isinstance(root, InvalidMcpUrlError):
             return "config_invalid"
         if _is_auth_error(root) or getattr(getattr(root, "response", None), "status_code", None) in (401, 403):
             return "auth_required"
-        # A missing stdio command (FileNotFoundError) or a native module built for another Node.
         if any(isinstance(node, (FileNotFoundError, NodeAbiMismatchError)) for node in _iter_exception_nodes(exc)):
             return "server_start_failed"
-    except Exception:  # a hook on the exception raised; the type tests could not finish
+    except Exception:
         logger.debug("MCP probe failure not classified", exc_info=True)
     return "connect_failed"
 
@@ -1219,7 +1188,7 @@ def cmd_mcp_test(args):
     print()
     print(color(f"  Testing '{name}'...", Colors.CYAN))
     if "url" in cfg:
-        from agent.redact import redact_sensitive_text  # the rendered URL can carry a ?token= credential
+        from agent.redact import redact_sensitive_text
         _info(f"Transport: HTTP → {redact_sensitive_text(cfg['url'], force=True, redact_url_credentials=True)}")
     else:
         _info(f"Transport: stdio → {cfg.get('command', '?')}")
@@ -1230,8 +1199,6 @@ def cmd_mcp_test(args):
     elif headers:
         for k, v in headers.items():
             if isinstance(v, str) and ("key" in k.lower() or "auth" in k.lower()):
-                # Keep header identity with the value. A ${ENV} substring is
-                # not proof the rest of the header is non-secret.
                 print(f"    {k}: {redact_mcp_header_display(k, v)}")
     else:
         _info("Auth: none")
@@ -1274,7 +1241,7 @@ def _reauth_oauth_server(
     """
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
     if (elsewhere := run_elsewhere_for_home(get_hermes_home())) is not None:
-        _error(elsewhere.message())  # before the stored tokens are dropped or the entry's server is called
+        _error(elsewhere.message())
         return False
     url = server_config.get("url")
     if not url:
@@ -1290,8 +1257,6 @@ def _reauth_oauth_server(
             _error(f"Server '{name}' gets its access token from its app at connect time — not an OAuth server")
             _info("Restart the app (or reconnect it in Hermes) to refresh that token.")
             return False
-        # Anonymous HTTP server that challenged a tool call with 401 (MCP runtime auth): adopt
-        # OAuth instead of sending the user through remove + add.
         adopt_oauth = True
         server_config = {**server_config, "auth": "oauth"}
         _info(f"Server '{name}' has no auth configured — setting up OAuth for it.")
@@ -1317,13 +1282,6 @@ def _reauth_oauth_server(
     print()
     _info(f"Starting OAuth flow for '{name}'...")
 
-    # The probe triggers the OAuth flow (browser redirect + callback capture). Its bound must outlast
-    # the oauth.timeout callback window (plus headroom for the token exchange), or a user who raised
-    # oauth.timeout still gets cut off at the old fixed floor — matching the GUI re-auth path in
-    # web_server_mcp.py and tui_gateway/mcp_oauth_sessions.py, which share this login mode
-    # (oauth_provider.interactive_login). Interactive: `hermes mcp
-    # login` is explicitly user-initiated even when stdin isn't a TTY (desktop / agent-spawned
-    # terminals), where _is_interactive() alone would refuse to open a browser.
     try:
         from tools.mcp.auth import login_connect_timeout
         from tools.mcp.auth.coordinator import interactive_login
@@ -1332,15 +1290,10 @@ def _reauth_oauth_server(
             from tools.mcp.auth.flows import login_device
             asyncio.run(login_device(name, url, oauth_cfg))
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
-        # interactive_login: a server that serves initialize + tools/list anonymously never
-        # challenges the probe, so the login must start the authorization itself (#89412).
         with interactive_login():
             tools = _probe_single_server(
                 name, probe_config, connect_timeout=login_connect_timeout(probe_config)
             )
-        # A clean probe is NOT proof of authentication: some servers (e.g. Google Drive) serve
-        # initialize + tools/list without auth, so the flow may have failed (e.g. DCR 400 for
-        # providers without RFC 7591) while the probe still lists tools. Verify a token landed.
         if not _oauth_tokens_present(name):
             _warning("Server responded, but no OAuth token was obtained — authentication did not complete.")
             print()
@@ -1443,8 +1396,6 @@ def _rebuild_exclude_list(
     checked = {tool_names[i] for i in chosen}
     new_literals = (literal_entries - checked) | {
         tn for tn in unchecked if not matches_name_filter(tn, set(old_exclude))}
-    # A re-checked tool still matched by a kept glob can't be enabled without dropping the glob —
-    # surface that instead of silently ignoring the click or silently freezing the config.
     glob_shadowed = sorted(
         tn for tn in checked if glob_entries and matches_name_filter(tn, set(glob_entries))
     )
@@ -1486,7 +1437,6 @@ def cmd_mcp_configure(args):
     tool_names = [t[0] for t in all_tools]
     total = len(all_tools)
 
-    # Same matching semantics as runtime registration (tools/mcp/client.py): exact names or globs.
     try:
         from tools.mcp.schema import matches_name_filter
     except ImportError:  # pragma: no cover — defensive fallback
@@ -1516,7 +1466,7 @@ def cmd_mcp_configure(args):
     exclude_mode = bool(exclude) and include is None
 
     if len(chosen) == total and not exclude_mode:
-        server_entry.pop("tools", None)  # all selected → register all
+        server_entry.pop("tools", None)
     elif exclude_mode:
         new_exclude = _rebuild_exclude_list(name, exclude, tool_names, chosen, matches_name_filter)
         if not new_exclude:

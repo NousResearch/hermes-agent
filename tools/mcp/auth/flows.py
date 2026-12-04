@@ -205,11 +205,10 @@ def get_dashboard_oauth_flow() -> DashboardOAuthFlow | None:
     return _current_dashboard_flow.get()
 
 
-
 try:
     from pydantic import AnyUrl
 except ImportError:
-    AnyUrl = None  # type: ignore[assignment, misc]
+    AnyUrl = None
 
 
 class OAuthNonInteractiveError(RuntimeError):
@@ -225,17 +224,10 @@ class OAuthNonInteractiveError(RuntimeError):
 _oauth_interactive_enabled = contextvars.ContextVar("_oauth_interactive_enabled", default=True)
 _oauth_interactive_forced = contextvars.ContextVar("_oauth_interactive_forced", default=False)
 
-# Paste-prompt tokens that exit OAuth without auth; the waiter maps the sentinel to
-# OAuthNonInteractiveError("user_skipped") so MCP setup continues without this server.
 _SKIP_TOKENS = frozenset({"skip", "cancel", "s", "n", "no", "q", "quit"})
 _USER_SKIPPED_SENTINEL = "__hermes_user_skipped__"
 
 
-# Callback-port reservation: bound-but-not-listening sockets keyed by port, held from selection
-# until the waiter adopts them (closes the select→bind TOCTOU window). Bounded so reconnect loops cannot leak fds.
-# Holding the socket from port-selection time until _wait_for_callback adopts it closes the TOCTOU window
-# where another process could grab the port between _find_free_port() closing its probe socket and
-# HTTPServer binding minutes later (#22161).
 _reserved_sockets: dict[int, socket.socket] = {}
 _MAX_RESERVED_SOCKETS = 8
 
@@ -256,7 +248,7 @@ def _bind_reserved(port: int) -> int | None:
     while len(_reserved_sockets) >= _MAX_RESERVED_SOCKETS:
         stale_port = next((p for p in _reserved_sockets if p not in _CIMD_PORTS), None)
         if stale_port is None:
-            break  # only pinned sockets remain — never evict those
+            break
         with contextlib.suppress(OSError):
             _reserved_sockets.pop(stale_port).close()
     _reserved_sockets[bound] = sock
@@ -265,7 +257,7 @@ def _bind_reserved(port: int) -> int | None:
 
 def _reserve_callback_port() -> int:
     """Pick an ephemeral callback port and keep its socket bound (parked)."""
-    return _bind_reserved(0)  # type: ignore[return-value]  # port 0 never returns None
+    return _bind_reserved(0)
 
 def _stdin_is_console() -> bool:
     """A human can type on stdin. ``isatty()`` alone is wrong on Windows: the CRT reports True for
@@ -335,7 +327,7 @@ def suppress_interactive_oauth():
 def _can_open_browser() -> bool:
     """True if opening a browser is likely to work."""
     if os.environ.get("SSH_CLIENT") or os.environ.get("SSH_TTY"):
-        return False  # explicit SSH session → no local display
+        return False
     if os.name == "nt" or (hasattr(os, "uname") and os.uname().sysname == "Darwin"):
         return True
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
@@ -378,8 +370,6 @@ def _make_callback_handler() -> tuple[type, dict]:
 
     class _Handler(BaseHTTPRequestHandler):
         result_lock = threading.Lock()
-        # Each connection has its own thread (_CallbackServer), so an idle browser preconnect never blocks
-        # the redirect; this only bounds how long a silent socket keeps its thread.
         timeout = 60
 
         def do_GET(self) -> None:
@@ -391,7 +381,6 @@ def _make_callback_handler() -> tuple[type, dict]:
                 status, body = 404, "<h2>Not Found</h2>"
             elif not _claim_result(result, self.result_lock, auth_code=parsed["code"], state=parsed["state"],
                                    error=parsed["error"], iss=parsed["iss"]):
-                # First terminal result (HTTP or paste) wins; a duplicate or refreshed callback never replaces it.
                 body = "<h2>Authorization already received</h2><p>You can close this tab and return to Hermes.</p>"
             else:
                 body = ("<h2>Authorization Successful</h2><p>You can close this tab and return to Hermes.</p>" if parsed["code"]
@@ -402,7 +391,7 @@ def _make_callback_handler() -> tuple[type, dict]:
             self.wfile.write(f"<html><body>{body}</body></html>".encode())
 
         def log_request(self, code: str = "-", size: str = "-") -> None:
-            logger.debug("OAuth callback: %s %s", self.command, urlparse(self.path).path)  # never the query (carries the code)
+            logger.debug("OAuth callback: %s %s", self.command, urlparse(self.path).path)
 
         def log_message(self, fmt: str, *args: Any) -> None:
             logger.debug("OAuth callback: %s", fmt % args)
@@ -410,7 +399,6 @@ def _make_callback_handler() -> tuple[type, dict]:
     return _Handler, result
 
 
-# Quoted: before 3.13 threading.Lock is a function, not a type, so on 3.11/3.12 an eager ``|`` raises on import.
 def _paste_callback_reader(result: dict, lock: threading.Lock | None = None) -> None:
     """Read one stdin line as an OAuth redirect (full URL, bare query, or a ``_SKIP_TOKENS`` word that
     exits without auth) into *result*. Parse failures, EOF and interrupts are swallowed — best-effort
@@ -422,7 +410,7 @@ def _paste_callback_reader(result: dict, lock: threading.Lock | None = None) -> 
         return
     line = (line or "").strip()
     if not line or _result_taken(result):
-        return  # EOF / blank, or the HTTP listener already won
+        return
     if line.lower() in _SKIP_TOKENS:
         if not _claim_result(result, lock, error=_USER_SKIPPED_SENTINEL):
             return
@@ -431,7 +419,6 @@ def _paste_callback_reader(result: dict, lock: threading.Lock | None = None) -> 
             "or set ``enabled: false`` on that server in config.yaml to disable persistently.",
             file=sys.stderr)
         return
-    # Full URL or "?code=...": take everything after the first "?".
     query = line.split("?", 1)[1] if "?" in line else line
     try:
         parsed = _parse_redirect_query(query.removeprefix("?"))
@@ -448,8 +435,6 @@ def _paste_callback_reader(result: dict, lock: threading.Lock | None = None) -> 
         print("  Got authorization code from paste — completing flow.", file=sys.stderr)
 
 
-# Remote-session hints printed under the authorization URL: a proxy callback forwards the redirect
-# here (no tunnel needed); on loopback it misses this machine, so the user pastes the URL back or SSH-forwards the port.
 _SSH_HINT_PROXY = (
     "  Remote session detected. After you authorize, the provider redirects to\n"
     "    {redirect_uri}\n"
@@ -505,14 +490,6 @@ def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_
         if dashboard_flow is not None:
             await dashboard_flow.publish_authorization_url(authorization_url)
             return
-        # Fail fast when non-interactive: a cached-but-unusable token makes the SDK fall through to the
-        # authorization-code flow past the token-file guard, and the waiter would block for the full timeout.
-        # Fail fast at the authorization boundary in non-interactive contexts (systemd gateway, cron,
-        # background MCP discovery). Without this check we would print a URL and launch a browser flow no
-        # operator can complete, then block in _wait_for_callback for the full timeout. Raise before
-        # launching so gateway adapters start promptly and the caller can skip this server with an
-        # actionable warning. This intentionally re-checks interactivity here rather than trusting the
-        # token-file existence guard alone. See #57836.
         _raise_if_non_interactive(
             "MCP OAuth requires browser authorization but no interactive session is available (non-interactive/background context)."
         )
@@ -543,7 +520,7 @@ def _start_callback_server(port: int, handler_cls: type) -> HTTPServer:
             server.allow_reuse_address = True
             server.server_bind()
         server.server_activate()
-    except OSError as exc:  # genuinely in use (concurrent flow / leftover listener / colliding redirect_port): say so, not "timed out"
+    except OSError as exc:
         raise OAuthNonInteractiveError(
             f"OAuth callback port {port} is already in use ({exc}). Close any other in-progress login, "
             "or set a free `oauth.redirect_port` in the server config, then retry."
@@ -587,13 +564,13 @@ async def _close_callback_server(server: HTTPServer) -> None:
             try:
                 server.shutdown()
             finally:
-                server.server_close()  # even when shutdown() failed: the port must be released
+                server.server_close()
         except Exception:
             logger.debug("OAuth callback listener cleanup failed", exc_info=True)
         finally:
-            try:  # always settle, or the waiter would wait forever
+            try:
                 loop.call_soon_threadsafe(settle)
-            except RuntimeError:  # the loop already closed; nobody is waiting any more
+            except RuntimeError:
                 pass
 
     threading.Thread(target=close, daemon=True, name="mcp-oauth-cb-close").start()
@@ -602,7 +579,7 @@ async def _close_callback_server(server: HTTPServer) -> None:
         try:
             await asyncio.shield(closed)
         except asyncio.CancelledError as exc:
-            cancelled = exc  # keep waiting: returning now would leave the port bound
+            cancelled = exc
     if cancelled is not None:
         raise cancelled
 
@@ -620,19 +597,7 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
     async def _wait():
         dashboard_flow = get_dashboard_oauth_flow()
         if dashboard_flow is not None and not port:
-            # Dashboard flow speaks the legacy tuple; normalize to one shape. A pinned loopback port
-            # (pre-registered client) listens locally instead; the dashboard only shows the URL.
             return _authorization_code_result(*await dashboard_flow.wait_for_callback())
-        # The SDK entered the authorization-code flow, so any cached token is unusable. Reject BEFORE
-        # binding: binding would block for the full timeout and collide with the TIME_WAIT port on retry.
-        # Reject before binding the callback listener in non-interactive contexts. Reaching here means the
-        # SDK entered the authorization-code flow (a valid or refreshable token would never call the
-        # callback handler), so a cached token file is present but unusable. Binding the listener here would
-        # block for the full 300s timeout and — on the next connection retry — collide with the
-        # still-bound/TIME_WAIT port, surfacing as ``OSError: [Errno 98] Address already in use``. Failing
-        # fast keeps gateway startup independent of an unusable optional MCP server. This guard holds
-        # "regardless of whether a token file exists" — the point the provider-build token-file guard
-        # cannot cover. See #57836.
         _raise_if_non_interactive(
             "OAuth callback requires an interactive session but none is available (non-interactive/background "
             "context); skipping browser authorization without binding a callback listener.")
@@ -643,8 +608,6 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
         # the duration of the poll), so a cancelled flow — e.g. the handshake timeout firing mid-login —
         # left the port bound and the retry on the same pinned/cached port died with EADDRINUSE (#113771).
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.25}, daemon=True).start()
-        # Paste fallback races the HTTP listener; whichever fills result first wins (no stdin reader
-        # under a dashboard flow — the gateway's stdin is not the user's).
         if _is_interactive() and dashboard_flow is None:
             print(
                 "\n  Or paste the redirect URL here (or the ``?code=...&state=...`` portion) and press Enter. "
@@ -684,10 +647,6 @@ def _is_valid_cimd_url(url: str) -> bool:
     return not (has_userinfo or parsed.fragment or any(seg in {".", ".."} for seg in parsed.path.split("/")))
 
 
-# Pinned ports this process committed to (never released: a provider keeps its port for the process
-# lifetime), including ports restored from a cached registration.
-# Includes a port restored from a cached client registration, so a sibling server is never handed a port
-# another one is already registered on (#34260).
 _assigned_cimd_ports: list[int] = []
 
 
@@ -727,15 +686,11 @@ def _maybe_use_cimd(cfg: dict, storage: HermesTokenStorage | None = None) -> tup
     ineligible = (
         cfg.get("cimd") is False
         or not _is_valid_cimd_url(url)
-        # pinned client = explicit choice; a secret = confidential client, which the document forbids
         or cfg.get("client_id") or cfg.get("client_secret")
-        # the document supplies name + auth method; setting either asks for an identity CIMD can't present
         or cfg.get("client_name") or (cfg.get("token_endpoint_auth_method") or "none") != "none"
-        # dashboard/desktop flows redirect to a deployment-specific URL no static document declares
         or get_dashboard_oauth_flow() is not None
         or cfg.get("redirect_uri") or cfg.get("redirect_port")
         or (cfg.get("redirect_host") or "127.0.0.1") not in _CIMD_REDIRECT_HOSTS
-        # an existing registration is bound to its redirect URI; swapping client_id would drop tokens
         or _cached_client_info(storage) is not None
         or (storage is not None and storage.cimd_rejected())
         or _server_declined_cimd(storage))
@@ -797,15 +752,8 @@ def _configure_callback_port(cfg: dict, storage: HermesTokenStorage | None = Non
         cfg["_cimd_url"], port = cimd
     else:
         port = int(cfg.get("redirect_port", 0)) or cached_port or _reserve_callback_port()
-        # A cached port may be a pinned CIMD port from an earlier login; claim it from siblings.
         if port in _CIMD_PORTS and port not in _assigned_cimd_ports:
             _assigned_cimd_ports.append(port)
-    # Precedence: explicit config port → cached client-registration port → fresh ephemeral port. The cached
-    # port keeps re-auth consistent with the redirect URI pinned at dynamic client registration (providers
-    # reject a mismatched URI). Only a truly fresh ephemeral pick goes through _reserve_callback_port(),
-    # which keeps the socket bound until _wait_for_callback adopts it — closing the select→bind TOCTOU race
-    # (#22161). Explicit and cached ports are fixed, known values and bind via the reuse_address path
-    # instead.
     cfg["_resolved_port"] = port
     return port
 
@@ -829,7 +777,6 @@ def _is_figma_remote_mcp(server_name: str | None = None, server_url: str | None 
     url = (server_url or "").lower()
     if base_url_host_matches(url, "mcp.figma.com") or (base_url_host_matches(url, "figma.com") and "/mcp" in url):
         return True
-    # Name-only match only when the URL isn't some other host called figma-*.
     return "figma" in (server_name or "").lower() and (not url or "figma" in base_url_hostname(url))
 
 
@@ -856,7 +803,6 @@ def _build_client_metadata(cfg: dict) -> OAuthClientMetadata:
     if port is None:
         raise ValueError("_configure_callback_port() must be called before _build_client_metadata()")
     metadata_cls = _sdk_class("OAuthClientMetadata")
-    # Public client by default; confidential only with a known secret or a provider (Figma) needing confidential-style token posts.
     auth_method = cfg.get("token_endpoint_auth_method") or ("client_secret_post" if cfg.get("client_secret") else "none")
     metadata_kwargs: dict[str, Any] = {
         "client_name": cfg.get("client_name", "Hermes Agent"),
@@ -897,7 +843,7 @@ def _invalidate_tokens_on_client_change(
         try:
             path.unlink()
             removed = True
-        except OSError as exc:  # non-fatal — stale tokens fail later anyway
+        except OSError as exc:
             logger.warning("MCP OAuth '%s': could not remove stale %s after client change: %s", storage._server_name, path.name, exc)
     if removed:
         logger.warning(
@@ -932,7 +878,7 @@ def humanize_oauth_registration_error(
     msg = str(exc)
     lowered = msg.lower()
     from tools.mcp.auth.coordinator import _DISCOVERY_CONTEXT_LEAD
-    if msg.startswith(_DISCOVERY_CONTEXT_LEAD):  # the 403 there is the metadata fetch, not a DCR refusal
+    if msg.startswith(_DISCOVERY_CONTEXT_LEAD):
         return None
     # A 404 on registration (Google's hosted Gmail/Drive MCP servers answer the SDK's guessed /register with
     # one) is the same permanent "no RFC 7591 DCR" class as a 403 refusal (#78190).
@@ -960,7 +906,6 @@ def humanize_oauth_registration_error(
         "browser flow can start. Options: set oauth.client_name to a name the provider allowlists, add a "
         "pre-registered client (oauth: {client_id: ..., client_secret: ...}), or use the provider's stdio / "
         "API-key / local server instead.")
-
 
 
 _DEVICE_OAUTH_METADATA_CLS = None

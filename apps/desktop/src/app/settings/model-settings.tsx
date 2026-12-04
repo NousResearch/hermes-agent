@@ -1,6 +1,7 @@
 import type { ModelOptionProvider } from '@hermes/shared'
 import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { useLocation, useNavigate } from 'react-router'
@@ -17,6 +18,7 @@ import {
   getGlobalModelOptions,
   getMoaModels,
   getRecommendedDefaultModel,
+  profileScopeKey,
   saveHermesConfig,
   saveMoaModels,
   setEnvVar,
@@ -136,31 +138,33 @@ function slotNotConnected(rows: readonly ModelOptionProvider[] | null, provider:
   return !!row && !isProviderReady(row) && connectableInProviders(row)
 }
 
-// The verdict source: a second, read-only catalog request that also lists the providers that are
+// The status source: a second, read-only catalog request that also lists the providers that are
 // not connected (the page's own request lists connected ones only, so a fresh install's stock
-// providers are absent from it). Null from the start of every read until it succeeds, so a pending,
-// failed or stale answer never yields a label.
+// providers are absent from it). It lives in the `model-options` query family, so connecting a
+// provider anywhere (the setup overlay, Providers, a profile switch) re-reads it. No rows while a
+// read is in flight or after it failed, so a pending, failed or stale answer never yields a mark.
 function useMoaProviderStatus(enabled: boolean, scopeProfile: ProfileScope | undefined) {
-  const [rows, setRows] = useState<ModelOptionProvider[] | null>(null)
-  const generation = useRef(0)
+  const queryClient = useQueryClient()
+  const queryKey = useMemo(() => ['model-options', 'moa-status', profileScopeKey(scopeProfile)], [scopeProfile])
 
+  const query = useQuery({
+    enabled,
+    queryFn: () => getGlobalModelOptions({ includeUnconfigured: true }, scopeProfile),
+    queryKey,
+    retry: false,
+    // Re-read on every mount, as the page re-reads its own catalog.
+    staleTime: 0
+  })
+
+  // The page's own re-read points (profile switch, key activation) re-read it too; a read already
+  // started by the app-wide invalidation is joined, not restarted.
   const reload = useCallback(
-    () => {
-      const current = ++generation.current
-      setRows(null)
-
-      if (enabled) {
-        getGlobalModelOptions({ includeUnconfigured: true }, scopeProfile)
-          .then(options => generation.current === current && setRows(options.providers ?? []))
-          .catch(() => generation.current === current && setRows(null))
-      }
-    },
-    [enabled, scopeProfile]
+    () => void queryClient.invalidateQueries({ exact: true, queryKey }, { cancelRefetch: false }),
+    [queryClient, queryKey]
   )
+  const settled = query.isSuccess && !query.isFetching
 
-  useEffect(() => reload(), [reload])
-
-  return { rows, reload }
+  return { reload, rows: enabled && settled ? (query.data.providers ?? []) : null }
 }
 
 // Redesign only: a MoA preset names its providers whether or not they are set up (the stock preset

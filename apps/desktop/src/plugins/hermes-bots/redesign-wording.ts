@@ -139,7 +139,6 @@ const en: BotsWording = {
     freshProfile: 'Fresh agent (bundled skills)',
     fullConfigHint: 'Full configuration needs a newer Hermes version (update Hermes, then restart it).',
     gatewayDefault: 'machine default',
-    inheritLaunch: 'Inherit (launch agent)',
     inheritedModel: 'inherited from launch agent',
     mcpHint:
       'Configured servers copy from the main agent; catalog entries are the bundled MCP menu. Entries needing API keys route through setup first (credentials follow the shared keys setting).',
@@ -373,7 +372,6 @@ const ja: BotsWording = {
     fullConfigHint:
       'すべての設定を使うには新しいバージョンの Hermes が必要です（Hermes を更新して再起動してください）。',
     gatewayDefault: 'マシンの既定値',
-    inheritLaunch: '継承（起動エージェント）',
     inheritedModel: '起動時のエージェントから継承',
     mcpHint:
       '設定済みサーバーはメインエージェントからコピーされます。カタログは同梱 MCP メニューです。API キーが必要な項目は先に設定を行います（認証情報はキー共有設定に従います）。',
@@ -597,7 +595,6 @@ const zh: BotsWording = {
     freshProfile: '新智能体（内置技能）',
     fullConfigHint: '完整配置需要更新版本的 Hermes（请更新 Hermes，然后重启 Hermes）。',
     gatewayDefault: '机器默认值',
-    inheritLaunch: '继承（启动智能体）',
     inheritedModel: '继承启动时的智能体',
     mcpHint:
       '已配置的服务器从主智能体复制；目录条目来自内置 MCP 菜单。需要 API 密钥的条目先进行设置（凭据遵循共享密钥设置）。',
@@ -804,7 +801,6 @@ const zhHant: BotsWording = {
     freshProfile: '新智慧體（內建技能）',
     fullConfigHint: '完整設定需要更新版本的 Hermes（請更新 Hermes，然後重新啟動 Hermes）。',
     gatewayDefault: '機器預設值',
-    inheritLaunch: '繼承（啟動智慧體）',
     inheritedModel: '繼承啟動時的智慧體',
     mcpHint:
       '已設定的伺服器從主要智慧體複製；目錄項目來自內建 MCP 選單。需要 API 金鑰的項目先進行設定（憑證遵循共用金鑰設定）。',

@@ -286,7 +286,7 @@ export function ModelPicker({ bot = null, value, onChange, placeholderModel }: M
     setTypedProvider(null)
 
     if (!typed) {
-      onChange({ provider: '' })
+      onChange({ provider: '', model: '' })
 
       return
     }

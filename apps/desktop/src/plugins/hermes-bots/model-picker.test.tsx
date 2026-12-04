@@ -197,6 +197,20 @@ describe('the catalog read', () => {
     expect(changes.at(-1)).toEqual({ provider: 'prov-two', model: 'a1' })
   })
 
+  it('clears the model when the provider field is cleared', async () => {
+    hostMock.requestProfile.mockResolvedValue({
+      providers: [{ models: ['m1'], name: 'Provider One', slug: 'prov-one' }]
+    })
+
+    const { changes } = mountStateful(remoteBot, { model: 'm1', provider: 'prov-one' })
+
+    const field = await screen.findByLabelText('Provider')
+    fireEvent.change(field, { target: { value: '' } })
+    fireEvent.blur(field)
+
+    expect(changes.at(-1)).toEqual({ provider: '', model: '' })
+  })
+
   it('keeps the field mounted while a provider is typed, so no keystroke is lost', async () => {
     hostMock.requestProfile.mockResolvedValue({
       providers: [{ models: ['m1'], name: 'Provider One', slug: 'prov-one' }]

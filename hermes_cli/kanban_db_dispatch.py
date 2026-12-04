@@ -2072,7 +2072,7 @@ def _tick_spawn_budget(
         if spawn_budget is None or spawn_budget > remaining:
             spawn_budget = remaining
 
-    # Host kernel fault: a new worker can hang unkillably. Nothing is claimed, the cards stay queued.
+    # Kernel fault with the guard on hold: a new worker can hang unkillably. Nothing is claimed, cards stay queued.
     if holds_new_work("kanban workers"):
         return False, None
     # Memory-pressure guard: a static cap can't see the host's actual state.

@@ -1,18 +1,22 @@
-"""Once the host kernel has faulted, Hermes must stop piling work onto the machine: every local
-terminal result warns the agent and nothing new is started (subagents, continues, auto-resumes,
-kanban workers, cron agent jobs). The host fact (the kernel taint mask) is the only thing faked."""
+"""Once the host kernel has faulted, every local terminal result warns the agent. With
+``terminal.kernel_fault_guard: hold`` Hermes also stops piling work onto the machine: nothing new is
+started (subagents, continues, auto-resumes, kanban workers, cron agent jobs). The host fact (the
+kernel taint mask) is the only thing faked."""
 
 import json
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import hermes_yaml as yaml
 import pytest
 
 import agent.host_fault_guard as guard
 from agent.subagents.spawn import delegate_task
+from hermes_constants import get_hermes_home
 from terminal_backends.process_registry import process_registry
 from tests.tools.test_delegate_auto_resume_route import _limited_child_of_session, _runner, _start
+from tests.tools.test_delegate_continue import _completion, _parent, _ScriptedModel
 from tests.tools.test_delegate_resumable import _db_rows
 from tools.terminal_tool import terminal_tool
 
@@ -31,9 +35,23 @@ def faulted_home(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(guard, "_held_logged", set())
+    monkeypatch.setattr(guard, "_logged_once", set())
     _fault(monkeypatch, True)
     return home
+
+
+def _hold() -> None:
+    """Set ``terminal.kernel_fault_guard: hold`` in this test's config.yaml, keeping what it holds."""
+    path = get_hermes_home() / "config.yaml"
+    config = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+    path.write_text(yaml.safe_dump({**config, "terminal": {"kernel_fault_guard": "hold"}}), encoding="utf-8")
+
+
+@pytest.fixture
+def holding_home(faulted_home):
+    """The faulted machine's home with the guard set to hold new agent work."""
+    _hold()
+    return faulted_home
 
 
 def _run_foreground_and_background(task_id: str) -> tuple[dict, dict]:
@@ -44,14 +62,28 @@ def _run_foreground_and_background(task_id: str) -> tuple[dict, dict]:
 
 
 @pytest.mark.platforms("linux")
-def test_local_terminal_results_warn_while_the_kernel_is_faulted(faulted_home):
+def test_by_default_a_faulted_kernel_warns_and_a_subagent_still_starts(faulted_home):
+    """No config: warning is the default, holding new agent work is opt-in."""
+    foreground, _background = _run_foreground_and_background("kfault-default")
+    model = _ScriptedModel()
+    with patch("run_agent.AIAgent", side_effect=model):
+        spawned = json.loads(delegate_task(tasks=[{"goal": "inspect the repo"}], background=True,
+                                           parent_agent=_parent()))
+        assert spawned.get("status") == "dispatched", spawned
+        _completion(spawned["delegation_id"])
+    assert foreground["host_warning"] == guard.HOST_WARNING
+    assert [turn["message"] for turn in model.turns] == ["inspect the repo"]
+
+
+@pytest.mark.platforms("linux")
+def test_local_terminal_results_warn_while_the_kernel_is_faulted(holding_home):
     foreground, background = _run_foreground_and_background("kfault-on")
     assert foreground["output"] == "hello" and foreground["exit_code"] == 0
     assert background["output"] == "Background process started"
     assert foreground["host_warning"] == background["host_warning"] == guard.HOST_WARNING
 
 
-def test_delegate_task_starts_no_subagent_while_the_kernel_is_faulted(faulted_home):
+def test_delegate_task_starts_no_subagent_while_the_kernel_is_faulted(holding_home):
     refused = json.loads(delegate_task(goal="inspect the repo", parent_agent=_Parent()))
     assert refused == {"error": guard.SPAWN_REFUSAL}
     # Running subagents are left alone: the control actions still answer.
@@ -59,8 +91,9 @@ def test_delegate_task_starts_no_subagent_while_the_kernel_is_faulted(faulted_ho
 
 
 @pytest.mark.platforms("linux")
-def test_kernel_fault_guard_false_turns_the_reaction_off(faulted_home):
-    (faulted_home / "config.yaml").write_text("terminal:\n  kernel_fault_guard: false\n", encoding="utf-8")
+def test_kernel_fault_guard_off_turns_the_reaction_off(faulted_home):
+    # Bare, as a user writes it: YAML hands the reader a boolean false for it.
+    (faulted_home / "config.yaml").write_text("terminal:\n  kernel_fault_guard: off\n", encoding="utf-8")
     foreground, background = _run_foreground_and_background("kfault-off")
     assert "host_warning" not in foreground and "host_warning" not in background
     assert guard.spawn_refusal() is None and not guard.holds_new_work("cron agent jobs")
@@ -72,6 +105,7 @@ def test_a_finished_child_is_neither_continued_nor_auto_resumed_while_the_kernel
     parent, model, sid = _limited_child_of_session(tmp_path)
     built = []
     factory, start = _start(_runner(), model, built)
+    _hold()
     _fault(monkeypatch, True)
     with patch("run_agent.AIAgent", side_effect=factory):
         continued = json.loads(delegate_task(action="continue", subagent_id=sid, message="go on", parent_agent=parent))
@@ -84,7 +118,7 @@ def test_a_finished_child_is_neither_continued_nor_auto_resumed_while_the_kernel
         assert tick(start, capacity=3) == [sid]
 
 
-def test_kanban_cards_stay_queued_while_the_kernel_is_faulted(faulted_home, tmp_path, monkeypatch):
+def test_kanban_cards_stay_queued_while_the_kernel_is_faulted(holding_home, tmp_path, monkeypatch):
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
     from hermes_cli import kanban_db_dispatch as kbd
@@ -109,11 +143,11 @@ def test_kanban_cards_stay_queued_while_the_kernel_is_faulted(faulted_home, tmp_
     assert spawns == [task]
 
 
-def test_cron_holds_agent_jobs_due_and_still_runs_script_jobs(faulted_home, monkeypatch, caplog):
+def test_cron_holds_agent_jobs_due_and_still_runs_script_jobs(holding_home, monkeypatch, caplog):
     import cron.jobs as J
     import cron.scheduler as S
     from cron import scheduler_authority
-    home = faulted_home
+    home = holding_home
     (home / "cron").mkdir()
     (home / "scripts").mkdir()
     for name, value in (("HERMES_DIR", home), ("CRON_DIR", home / "cron"),

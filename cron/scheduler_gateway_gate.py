@@ -13,8 +13,9 @@ control socket does not answer) would otherwise send the tick into ``ensure_gate
 30 s wait and book the deadline as a FAILED run, consuming the slot — the crontab minute is the
 budget, and a slot lost to a restart window is a missed fire, not a job failure.
 
-A host kernel fault holds agent jobs the same way on every tick, gateway or not
-(:func:`hold_agent_jobs_on_kernel_fault`): each one would start an agent on a dying machine.
+With ``terminal.kernel_fault_guard: hold`` a host kernel fault holds agent jobs the same way on
+every tick, gateway or not (:func:`hold_agent_jobs_on_kernel_fault`): each one would start an
+agent on a machine that may be dying.
 """
 import logging
 import os
@@ -89,11 +90,11 @@ def refuse_agent_jobs_without_gateway(due_jobs: list) -> list:
 
 
 def hold_agent_jobs_on_kernel_fault(due_jobs: list) -> list:
-    """Return the due jobs a tick may dispatch while the host kernel is faulted: agent jobs are
-    held back (skipped, not failed, still due), script-only jobs run."""
+    """Return the due jobs a tick may dispatch: while the guard holds new work on a faulted host
+    kernel, agent jobs are held back (skipped, not failed, still due) and script-only jobs run."""
     agent_ids = [str(job["id"]) for job in due_jobs if not job.get("no_agent")]
     if not agent_ids or not holds_new_work("cron agent jobs"):
         return due_jobs
-    _note_fire_refused(agent_ids, "Skipped: host kernel fault since boot; agent jobs fire at the "
-                                  "next tick after this machine is rebooted.")
+    _note_fire_refused(agent_ids, "Skipped: host kernel fault since boot (terminal.kernel_fault_guard: hold); "
+                                  "agent jobs fire at the next tick after this machine is rebooted.")
     return [job for job in due_jobs if job.get("no_agent")]

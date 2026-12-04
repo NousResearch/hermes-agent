@@ -602,6 +602,52 @@ def test_apply_pricing_uses_custom_row_endpoint_identity(monkeypatch):
     ]
 
 
+def test_user_defined_rows_are_priced_as_their_custom_endpoint(monkeypatch):
+    """A ``providers:`` row carries its bare config key as slug. It is priced as ``custom:<key>`` plus
+    its URL, so a known upstream host still gets its catalog; canonical rows are left untouched."""
+    calls = []
+
+    def pricing(provider, **kwargs):
+        calls.append((provider, kwargs))
+        return {}
+
+    monkeypatch.setattr(models_pricing, "get_pricing_for_provider", pricing)
+    rows = [
+        {"slug": "my-gateway", "is_user_defined": True, "api_url": "https://openrouter.ai/api/v1", "models": ["vendor/model"]},
+        {"slug": "openrouter", "is_user_defined": True, "api_url": "https://proxy.example/v1", "models": ["vendor/model"]},
+        {"slug": "custom:already", "is_user_defined": True, "api_url": "https://llm.example.com/v1", "models": ["m"]},
+        {"slug": "openrouter", "is_user_defined": False, "models": ["vendor/model"]},
+    ]
+
+    inv._apply_pricing(rows, cached_only=True)
+
+    assert calls == [
+        ("custom:my-gateway", {"base_url": "https://openrouter.ai/api/v1", "cached_only": True}),
+        ("custom:openrouter", {"base_url": "https://proxy.example/v1", "cached_only": True}),
+        ("custom:already", {"base_url": "https://llm.example.com/v1", "cached_only": True}),
+        ("openrouter", {"cached_only": True}),
+    ]
+
+
+def test_user_defined_row_on_known_host_gets_that_hosts_pricing(monkeypatch):
+    """End to end through the real resolver: a renamed entry pointing at OpenRouter is priced from the
+    OpenRouter catalog, while an entry that shadows the canonical name on a proxy stays unpriced."""
+    expected = {"vendor/model": {"prompt": "0.000003", "completion": "0.000015"}}
+    monkeypatch.setattr(models_pricing, "_cached_only_pricing",
+                        lambda provider: expected if provider == "openrouter" else {})
+    rows = [
+        {"slug": "my-gateway", "is_user_defined": True, "api_url": "https://openrouter.ai/api/v1", "models": ["vendor/model"]},
+        {"slug": "openrouter", "is_user_defined": True, "api_url": "https://proxy.example/v1", "models": ["vendor/model"]},
+    ]
+
+    inv._apply_pricing(rows, cached_only=True)
+
+    assert rows[0]["pricing"]["vendor/model"] == {
+        "input": "$3.00", "output": "$15.00", "cache": None, "free": False,
+    }
+    assert "pricing" not in rows[1]
+
+
 def test_prewarm_cache_scope_uses_custom_row_endpoint_identity(monkeypatch):
     """Prewarm resolves a custom row with the same endpoint evidence as pricing lookup."""
     observed = []

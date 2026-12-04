@@ -19,6 +19,7 @@ import {
   CHAT_EMPTY_AREA,
   COMPOSER_AREAS,
   host,
+  isNewSessionSlashCommand,
   LocalizedTabTitle,
   PALETTE_AREA,
   SIDEBAR_PROFILE_GROUP_HEADER_AREA,
@@ -830,13 +831,17 @@ export default {
         handler: async (draft: ComposerDraftPayload): Promise<ComposerDraftPayload> => {
           const text = draft.text || ''
 
-          // /new inside a bot's canonical forever-chat would fork the
-          // relationship into a scratch session — the one thing Bots mode
-          // promises never happens. Reroute to /compact (same felt effect:
-          // fresh working context, SAME conversation) and say so. Only
-          // guards the canonical chat: Sessions-mode scratchpads on the
-          // same profile keep full /new freedom.
-          const slashNew = /^\/(new|reset)\s*$/.exec(text.trim())
+          // /new (and every alias such as /reset, /clear) inside a bot's
+          // canonical forever-chat would fork the relationship into a scratch
+          // session — the one thing Bots mode promises never happens. Reroute
+          // to /compact (same felt effect: fresh working context, SAME
+          // conversation) and say so. Only guards the canonical chat:
+          // Sessions-mode scratchpads on the same profile keep full /new
+          // freedom.
+          const slashNew =
+            typeof isNewSessionSlashCommand === 'function'
+              ? isNewSessionSlashCommand(text)
+              : /^\/(new|reset|clear)(?:\s|$)/i.test(text.trim())
 
           if (slashNew) {
             const activeBot = $selectedBot.get()

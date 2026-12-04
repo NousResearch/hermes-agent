@@ -6,6 +6,7 @@ import {
   canonicalDesktopSlashCommand,
   type CommandCatalogMeta,
   type CommandsCatalogLike,
+  desktopActionSlashCommands,
   desktopRetiredSlashNotice,
   desktopSkinSlashCompletions,
   type DesktopSlashArgumentMode,
@@ -19,7 +20,9 @@ import {
   isDesktopSlashSuggestion,
   isDesktopSlashSuggestionWithOptions,
   isModelPickerCommand,
+  isNewSessionSlashCommand,
   isPickerCommand,
+  isSideTaskSlashCommand,
   rankSkillCommands,
   rememberDesktopCommandsCatalog,
   resolveDesktopCommand,
@@ -377,6 +380,32 @@ describe('desktop slash command curation', () => {
     expect(desktopSlashUnavailableMessage('/clear')).toBeNull()
     // Skill / quick commands aren't in the registry.
     expect(resolveDesktopCommand('/gif-search')).toBeNull()
+  })
+
+  it('recognizes /new and every declared or catalog alias via isNewSessionSlashCommand', () => {
+    const newCommands = desktopActionSlashCommands('new')
+
+    expect(newCommands).toEqual(expect.arrayContaining(['/new', '/reset', '/clear']))
+
+    for (const cmd of newCommands) {
+      expect(isNewSessionSlashCommand(cmd)).toBe(true)
+      expect(isNewSessionSlashCommand(`  ${cmd.toUpperCase()}  `)).toBe(true)
+      expect(isNewSessionSlashCommand(`${cmd} focus`)).toBe(true)
+    }
+
+    // Catalog-only alias pointing at /new resolves identically.
+    rememberDesktopCommandsCatalog(registryCatalog({ '/new': null }, { '/fresh': '/new' }))
+    expect(isNewSessionSlashCommand('/fresh')).toBe(true)
+
+    // Non-slash text, paths, and unrelated commands stay untouched.
+    for (const other of ['new', 'clear', '/clear-cache', '/etc/clear', '//clear', '/compact', '/btw hi']) {
+      expect(isNewSessionSlashCommand(other)).toBe(false)
+    }
+
+    // Side-task action detection shares the same slash-shape guard.
+    expect(isSideTaskSlashCommand('/btw question')).toBe(true)
+    expect(isSideTaskSlashCommand('/bg task')).toBe(true)
+    expect(isSideTaskSlashCommand('btw question')).toBe(false)
   })
 
   // The desktop has no surface for these: $EDITOR compose, status-bar toggles, the CLI's tool

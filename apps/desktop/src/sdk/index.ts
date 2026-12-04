@@ -1761,6 +1761,10 @@ export { CHAT_EMPTY_AREA, type ChatEmptyContribution, type ChatEmptyProps } from
  *  selection copy where an insecure origin has no Clipboard API. Never call
  *  `navigator.clipboard.writeText` directly. */
 export { writeClipboardText } from '@/lib/clipboard'
+/** True when a composer draft invokes the desktop's `new` action (`/new`,
+ *  `/reset`, `/clear`, or any catalog alias), so plugins guarding session
+ *  resets match the exact command set the dispatcher routes. */
+export { isNewSessionSlashCommand } from '@/lib/desktop-slash-commands'
 /** THE confirm flow for guarded model switches — when a gateway model-switch
  *  RPC answers `confirm_required` (data-policy / expensive-model guard),
  *  route it through this shared applier instead of forking a per-surface

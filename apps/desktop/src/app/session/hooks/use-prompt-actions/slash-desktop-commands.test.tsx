@@ -454,6 +454,7 @@ describe('/save writes on the Electron side', () => {
     const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
     const clicks: string[] = []
     const origCreate = document.createElement.bind(document)
+
     const createElement = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
       const el = origCreate(tag)
 
@@ -468,6 +469,7 @@ describe('/save writes on the Electron side', () => {
       const requestGateway = gateway(method =>
         method === 'session.export' ? { format: 'md', filename: 'chat.md', content: '# transcript' } : undefined
       )
+
       const handle = await mount(requestGateway)
 
       await handle.submitText('/save md')

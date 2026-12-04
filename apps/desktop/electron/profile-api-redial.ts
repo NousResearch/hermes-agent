@@ -49,10 +49,7 @@ export function invalidateLocalGatewayRoute(deps: {
  * stale-ticket error (B2-15). Preserves the original request's routing inputs
  * (`method`, `rawPath`, `passive`) and payload (`body`, `upload`, `timeoutMs`).
  */
-export async function sendProfileApiRequest<
-  TDescriptor extends { gatewayEndpoint?: unknown },
-  TResponse
->(deps: {
+export async function sendProfileApiRequest<TDescriptor extends { gatewayEndpoint?: unknown }, TResponse>(deps: {
   body?: unknown
   ensure: (profile: string, opts: ProfileEnsureOptions) => Promise<TDescriptor>
   fetch: (connection: TDescriptor, requestPath: string, opts: ProfileApiFetchOptions) => Promise<TResponse>

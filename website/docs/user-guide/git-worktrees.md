@@ -187,7 +187,10 @@ For parallel agents, open multiple terminals and run `hermes -w` in each — eve
 
 Hermes does not create a new worktree when the disk holding `.worktrees/` would be left with less
 than `worktree_min_free_gb` (default 2 GB) free plus twice the checkout's size. It says how much is
-free and what a new tree needs, then lists the ways past it:
+free and what a new tree needs, then lists the ways past it. Measuring downloads nothing: in a
+partial clone (`--filter=blob:none`) a file whose contents were never fetched is counted at the
+average size of the files that were. Below `worktree_min_free_gb` alone it refuses without
+measuring.
 
 - `hermes -w` and `hermes --tui -w` on a terminal ask what to do: **[1] Free space now** runs
   `hermes worktree prune --emergency` (below) and measures again, **[2] Create the worktree anyway**

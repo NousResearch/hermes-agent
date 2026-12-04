@@ -11,7 +11,7 @@ const check = (free: null | number, minFreeGb = 2) =>
   checkWorktreeSpace('/repo', minFreeGb, { freeBytes: async () => free, lsTree: async () => lsTree })
 
 describe('checkWorktreeSpace', () => {
-  it('needs floor + 2 x the HEAD checkout, passes when free space is unknown or the floor is 0', async () => {
+  it('needs floor + 2 x the HEAD checkout without fetching, passes when free space is unknown or the floor is 0', async () => {
     const need = 2 * GB + 2 * 3000
 
     expect(await check(need)).toBeNull()
@@ -26,5 +26,22 @@ describe('checkWorktreeSpace', () => {
     })
     expect(await check(null)).toBeNull()
     expect(await check(0, 0)).toBeNull()
+
+    // Sizing never fetches: below the floor it does not list, a blob a partial clone lacks counts at the mean.
+    const listed: string[] = []
+    const partial = `${lsTree}100644 blob ddd     BAD\tlazy.bin\n`
+
+    const probe = (free: number) => ({
+      freeBytes: async () => free,
+      lsTree: async () => {
+        listed.push('ls-tree')
+
+        return partial
+      }
+    })
+
+    expect((await checkWorktreeSpace('/repo', 2, probe(2 * GB - 1)))?.checkout_bytes).toBe(0)
+    expect(listed).toEqual([])
+    expect((await checkWorktreeSpace('/repo', 2, probe(2 * GB)))?.checkout_bytes).toBe(3000 + 1500)
   })
 })

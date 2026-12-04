@@ -264,7 +264,8 @@ async function assertWorktreeSpace(gitBin, root, ignoreDiskSpace, minFreeGb) {
 
   const shortfall = await checkWorktreeSpace(root, minFreeGb, {
     freeBytes: statfsFreeBytes,
-    lsTree: () => runGit(gitBin, ['ls-tree', '-r', '-l', 'HEAD'], root)
+    // --no-lazy-fetch: a partial clone would download every missing blob to size it.
+    lsTree: () => runGit(gitBin, ['--no-lazy-fetch', 'ls-tree', '-r', '-l', 'HEAD'], root)
   })
 
   if (shortfall) {

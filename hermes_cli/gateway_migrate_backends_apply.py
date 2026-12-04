@@ -1312,8 +1312,9 @@ def _file_step(m: dict, home: str, key: str, name: str) -> str:
         source = backup or "nothing (it did not exist before the migration)"
         return (f"keep {target} as it is (it was edited after the migration wrote it): merge the lines you need "
                 f"from {source} into it by hand before you start the old backend")
-    if os.name == "nt":  # Command Prompt and PowerShell both run these; Windows has no file modes to put back
-        return f'del "{target}"' if not backup else f'copy /Y "{backup}" "{target}"'
+    if os.name == "nt":  # Command Prompt and PowerShell both run these (PowerShell's copy
+        # refuses /Y and overwrites without it); Windows has no file modes to put back
+        return f'del "{target}"' if not backup else f'copy "{backup}" "{target}"'
     if not backup:
         return f"rm {target}"
     return f"cp {backup} {target}" + (f" && chmod {b.get('env_mode') or 0o600:o} {target}" if key == "env" else "")

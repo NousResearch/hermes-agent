@@ -252,6 +252,8 @@ class CredentialPoolSelectionMixin:
                 if synced.last_status != STATUS_EXHAUSTED or not _codex_probe_refresh_due(
                         synced.access_token, synced.refresh_token):
                     return  # a peer rotated (or lifted) it, or the throttle holds
+                if not self._store_can_save_rotation(synced):
+                    return  # never spend a single-use token the owning store can't save (#162931)
 
                 def post() -> Optional[PooledCredential]:
                     fresh = auth_mod._refresh_expired_codex_probe_token(synced.access_token, synced.refresh_token)

@@ -6,6 +6,7 @@ process table are fakes passed in as data; nothing here changes the machine.
 from __future__ import annotations
 
 import dataclasses
+from types import SimpleNamespace
 
 import pytest
 
@@ -153,3 +154,19 @@ def test_a_stale_parked_startup_entry_is_refused_before_anything_stops(home, cap
     out = " ".join(capsys.readouterr().out.split())
     assert code == engine.EXIT_BLOCKED and host.calls == [] and stale.read_bytes() == b"stale", out
     assert f"{stale} already exists" in out
+
+
+@pytest.mark.parametrize("alive", [False, True])
+def test_a_task_end_refused_in_another_language_is_judged_by_the_process(monkeypatch, alive):
+    """``schtasks /End`` says "not running" in the display language: a backend that exited just before is
+    told apart from a real failure by its recorded process, not by English text."""
+    monkeypatch.setattr(gw, "_schtasks", lambda args: (1, "", "FEHLER: Die Aufgabe wird nicht ausgeführt."))
+    monkeypatch.setattr(gw, "terminate_tree", lambda host, pid, started: None)
+    monkeypatch.setattr(gw.time, "sleep", lambda s: None)
+    host = SimpleNamespace(same_process=lambda pid, started: alive)
+    rec = {"supervisor": "scheduled-task", "unit": "Dash", "pid": 42, "start_time": 1.0}
+    if alive:
+        with pytest.raises(RuntimeError, match="could not end the task Dash"):
+            gw.stop_backend(host, rec)
+    else:
+        gw.stop_backend(host, rec)  # gone already: nothing to end

@@ -13,7 +13,6 @@ import ctypes
 import json
 import locale
 import logging
-import ntpath
 import os
 import re
 import shlex
@@ -35,6 +34,7 @@ from hermes_cli._subprocess_compat import (
     windows_hide_flags,
 )
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.gateway_windows_store import AliasUnavailable, logon_program
 
 logger = logging.getLogger(__name__)
 
@@ -370,27 +370,10 @@ def _stable_gateway_working_dir(project_root: Path, home: Path | None = None) ->
 
 # ── Script rendering
 
-def _msix_gateway_alias(python_exe: str) -> str | None:
-    """Use the packaged CLI's execution alias outside the MSIX process identity (#154335)."""
-    path = ntpath.normcase(ntpath.normpath(python_exe))
-    roots = (os.environ.get("ProgramW6432"), os.environ.get("ProgramFiles"))
-    if not any(path.startswith(ntpath.normcase(ntpath.join(root, "WindowsApps")) + "\\")
-               for root in roots if root):
-        return None
-    local = os.environ.get("LOCALAPPDATA")
-    if not local:
-        raise RuntimeError("MSIX gateway autostart needs LOCALAPPDATA to locate its execution alias")
-    alias = ntpath.join(local, "Microsoft", "WindowsApps", "hermes.exe")
-    if not Path(alias).is_file():
-        raise RuntimeError("Hermes MSIX execution alias is missing; enable 'hermes' under "
-                           "Windows Settings > App execution aliases before gateway install")
-    return alias
-
-
-def _gateway_run_argv(python_exe: str, profile_arg: str) -> list[str]:
-    """``python -m hermes_cli.main [--profile X] gateway run`` — shared by every launcher renderer."""
-    alias = _msix_gateway_alias(python_exe)
-    argv = [alias] if alias else [python_exe, "-m", "hermes_cli.main"]
+def _gateway_run_argv(python_exe: str, profile_arg: str, program: tuple[str, ...] = ()) -> list[str]:
+    """``python -m hermes_cli.main [--profile X] gateway run`` — shared by every launcher renderer.
+    ``program`` replaces ``python -m hermes_cli.main`` (a sign-in launcher's ``logon_program``)."""
+    argv = list(program or (python_exe, "-m", "hermes_cli.main"))
     if profile_arg:
         argv.extend(profile_arg.split())
     argv.extend(["gateway", "run"])
@@ -424,6 +407,7 @@ def _build_gateway_cmd_script(python_path: str, working_dir: str, hermes_home: s
     ``--replace`` (repeated /Run calls must be idempotent, not takeover loops)."""
     python_exe_path, venv_dir, extra_pythonpath = _resolve_detached_python(python_path)
     pythonpath = ";".join([*_launcher_pythonpath_entries(extra_pythonpath), "%PYTHONPATH%"])
+    program = logon_program(python_exe_path)
     lines = [
         "@echo off",
         f"rem {_TASK_DESCRIPTION}",
@@ -433,7 +417,7 @@ def _build_gateway_cmd_script(python_path: str, working_dir: str, hermes_home: s
         # VIRTUAL_ENV lets the gateway's own python detection find the venv.
         f'set "VIRTUAL_ENV={_preserve_hermes_home_path(venv_dir)}"',
         f'set "PYTHONPATH={pythonpath}"',
-        " ".join(_quote_cmd_script_arg(a) for a in _gateway_run_argv(python_exe_path, profile_arg)),
+        " ".join(_quote_cmd_script_arg(a) for a in _gateway_run_argv(python_exe_path, profile_arg, program.argv)),
         "exit /b 0",
     ]
     return "\r\n".join(lines) + "\r\n"
@@ -458,7 +442,8 @@ def _build_gateway_vbs_script(python_path: str, working_dir: str, hermes_home: s
     """
     python_exe_path, venv_dir, extra_pythonpath = _resolve_detached_python(python_path)
     # list2cmdline gives CreateProcess-correct quoting for WScript.Shell.Run.
-    command_line = subprocess.list2cmdline(_gateway_run_argv(python_exe_path, profile_arg))
+    program = logon_program(python_exe_path)
+    command_line = subprocess.list2cmdline(_gateway_run_argv(python_exe_path, profile_arg, program.argv))
     static_pythonpath = os.pathsep.join(_launcher_pythonpath_entries(extra_pythonpath))
     q = _quote_vbs_string
     lines = [
@@ -539,7 +524,11 @@ def launcher_script_drift() -> list[str]:
     """Names of the launcher scripts whose bytes differ from what this install generates."""
     _assert_windows()
     drift = []
-    for path, content, encoding in _launcher_scripts():
+    try:
+        scripts = _launcher_scripts()
+    except AliasUnavailable:  # nothing that could run to compare with; status reports why
+        return drift
+    for path, content, encoding in scripts:
         try:
             current = path.read_bytes() == content.encode(encoding)
         except OSError:
@@ -730,7 +719,10 @@ def reconcile_autostart_launchers() -> tuple[list[str], list[str]]:
         return _remove_startup_entries()
     legacy = _legacy_startup_entry_path()
     if legacy.exists():
-        entry = _install_startup_entry(_write_task_script())
+        try:
+            entry = _install_startup_entry(_write_task_script())
+        except AliasUnavailable as exc:
+            return [], [str(exc)]
         if legacy.exists():  # _install_startup_entry swallows the unlink failure; both would fire at logon
             return [], [f"Could not remove legacy Windows login item: {legacy} (locked or access denied; it still fires at logon beside {entry})"]
         return [f"Migrated legacy Windows login item to: {entry}"], []
@@ -1020,7 +1012,13 @@ def install(
         return
 
     task_name = get_task_name()
-    script_path = _write_task_script()
+    try:
+        script_path = _write_task_script()
+    except AliasUnavailable as exc:  # no launcher that cannot run: nothing is written or registered
+        print(f"✗ Gateway auto-start not installed. {exc}")
+        if start_now:
+            _start_or_report_running()
+        sys.exit(1)
     # A pre-fix install that failed its Startup-folder swap left `Hermes_Gateway.tmp` there, and the
     # Scheduled Task path below never touches that folder — sweep it so a re-run clears the debris.
     try:
@@ -1572,7 +1570,12 @@ def reconcile_scheduled_task(task_name: str) -> bool:
     if not drift:
         return False
     print(f"↻ Repairing outdated Scheduled Task registration ({'; '.join(drift)})")
-    ok, detail = _install_scheduled_task(task_name, _write_task_script())
+    try:
+        script = _write_task_script()
+    except AliasUnavailable as exc:
+        print(f"⚠ {exc}")
+        return False
+    ok, detail = _install_scheduled_task(task_name, script)
     print(f"{'✓' if ok else '⚠'} {detail}")
     if not ok:
         print("  Repair manually: hermes gateway install")

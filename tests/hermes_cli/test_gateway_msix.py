@@ -4,9 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli import gateway_windows
+from hermes_cli import gateway_windows, gateway_windows_store
 from hermes_cli.gateway_runtime_service_identity import _vbs_identity
 
+pytestmark = pytest.mark.platforms("any")
 
 _PACKAGE_PYTHON = (
     r"C:\Program Files\WindowsApps\NousResearchInc.HermesAgent_2026.7512.1650.0_x64__sznbd6dv1j3v4"
@@ -23,7 +24,9 @@ def _package_task(monkeypatch, alias_is_file):
         gateway_windows, "_resolve_detached_python",
         lambda executable: (_PACKAGE_PYTHON, Path(r"C:\Program Files\WindowsApps\bundle"), []),
     )
-    monkeypatch.setattr(Path, "is_file", lambda path: alias_is_file)
+    monkeypatch.setattr(gateway_windows_store, "_alias_name", lambda: "hermes")
+    monkeypatch.setattr(gateway_windows_store, "alias_present", lambda path: alias_is_file and path == _ALIAS)
+    monkeypatch.setattr(gateway_windows_store, "alias_starts_package", lambda path, family: True)
     return gateway_windows._build_gateway_vbs_script(
         _PACKAGE_PYTHON, _HOME, _HOME, "--profile work",
     )
@@ -40,5 +43,5 @@ def test_msix_login_gateway_activates_through_package_alias(monkeypatch):
 
 def test_msix_login_gateway_refuses_missing_alias(monkeypatch):
     """An absent/disabled execution alias cannot silently register a dead task."""
-    with pytest.raises(RuntimeError, match="MSIX execution alias is missing"):
+    with pytest.raises(RuntimeError, match="App execution aliases"):
         _package_task(monkeypatch, alias_is_file=False)

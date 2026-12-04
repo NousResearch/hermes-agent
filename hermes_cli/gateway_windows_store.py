@@ -115,11 +115,16 @@ def refresh_dead_launcher(home: Path, task_name: str) -> bool:
             return False
     except OSError:  # Path.exists() raises on access denied before Python 3.13: not provably dead
         return False
+    try:
+        # The installed spelling, which the gate proved is ``home``: ensure passes a resolved, normcased home.
+        rendered = w._render_launchers(w._launcher_settings(Path(configured)), vbs.with_suffix(".cmd"))
+    except AliasUnavailable as exc:  # nothing could replace it with a launcher that runs
+        logger.warning("Kept the gateway launcher %s: %s", vbs, exc)
+        return False
     rewritten = False
     # One file at a time: the task and the Startup entry run the .vbs, so a broken .cmd helper must not
     # hold its repair back, and no failure here may stop discovery from querying the task.
-    # The installed spelling, which the gate proved is ``home``: ensure passes a resolved, normcased home.
-    for path, content, encoding in w._render_launchers(w._launcher_settings(Path(configured)), vbs.with_suffix(".cmd")):
+    for path, content, encoding in rendered:
         try:
             if not path.exists() or path.read_bytes() != content.encode(encoding):
                 w._write_launcher_scripts([(path, content, encoding)])

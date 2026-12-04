@@ -30,6 +30,7 @@ import {
   setVisibleModels
 } from '@/store/model-visibility'
 import { $defaultReasoningEffort } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { ModelCatalogMenu, ModelMenuCloseContext, type ModelMenuController } from './model-catalog-menu'
@@ -86,6 +87,7 @@ afterEach(() => {
   // disappears so an in-flight app-level poll cannot schedule another tick.
   queryClient.setQueryData(localModelsKey(localModelsOwner(), 'jobs'), [])
   $defaultReasoningEffort.set('')
+  $shellChoice.set(null)
   vi.clearAllMocks()
 })
 
@@ -424,6 +426,26 @@ describe('the catalog owns favorite models', () => {
     const googleHeading = screen.getByText('Google')
 
     expect(label.compareDocumentPosition(googleHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  // The star's promise is visible at a glance: a favorite is a solid glyph, an
+  // unfavorite an outline. The redesign's pixel set ships only the outline, so
+  // the favorite must paint a distinct filled twin (#HADESK-385).
+  it('draws a filled star for a favorite and the outline for the rest under the portal shell', async () => {
+    $shellChoice.set(true)
+    toggleFavoriteModel('google', 'gemini-2.5-flash')
+
+    renderMenu()
+
+    await screen.findByText('Favorites')
+
+    const favorite = screen.getByRole('button', { name: 'Remove from favorites' }).querySelector('svg')!
+    const plain = screen.getAllByRole('button', { name: 'Add to favorites' })[0].querySelector('svg')!
+
+    expect(favorite.dataset.pixelIcon).toBe('star-filled')
+    expect(plain.dataset.pixelIcon).toBe('star')
+    // Different geometry, not merely a different class: the favorite is solid.
+    expect(favorite.querySelector('path')?.getAttribute('d')).not.toBe(plain.querySelector('path')?.getAttribute('d'))
   })
 
   it('names each provider once over its favorites when the section mixes providers', async () => {

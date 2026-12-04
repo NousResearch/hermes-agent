@@ -225,6 +225,24 @@ const PxMessagePlus: ComponentType<SVGProps<SVGSVGElement>> = props =>
     })
   )
 
+/** A solid star: the set ships only the outline `star`, so an active favorite draws its own filled
+ *  twin on the same 24×24 2px grid (Tabler/codicon `star-full`, e.g. the model picker's favorite). */
+const PxStarFilled: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M10 0h4v2h-4Zm-2 2h8v2h-8Zm-2 2h12v2H6Zm-2 2h16v2H4ZM0 8h24v4H0Zm2 4h20v2H2Zm2 2h16v4H4Zm0 4h6v2H4Zm10 0h6v2h-6Zm-12 2h4v2H2Zm16 0h4v2h-4ZM0 22h4v2H0Zm20 0h4v2h-4Z'
+    })
+  )
+
 export const PIXEL_ICONS = {
   'a-arrow-up': PxAArrowUp,
   algorithm: PxAlgorithm,
@@ -393,6 +411,7 @@ export const PIXEL_ICONS = {
   'square-alert': PxSquareAlert,
   'square-cursor': PxSquareCursor,
   star: PxStar,
+  'star-filled': PxStarFilled,
   stop: PxStop,
   'stop-solid': PxStopSolid,
   sun: PxSun,

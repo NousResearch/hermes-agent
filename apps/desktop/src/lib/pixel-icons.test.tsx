@@ -105,6 +105,22 @@ describe('shell-aware icons', () => {
     expect(container.querySelector('i.codicon-python')).not.toBeNull()
   })
 
+  it('gives star-full its own filled pixel glyph, leaving star-empty the outline', () => {
+    $shellChoice.set(true)
+    const { container } = render(
+      <>
+        <Codicon name="star-full" />
+        <Codicon name="star-empty" />
+      </>
+    )
+
+    const [filled, outline] = container.querySelectorAll('svg')
+
+    expect(filled.dataset.pixelIcon).toBe('star-filled')
+    expect(outline.dataset.pixelIcon).toBe('star')
+    expect(filled.innerHTML).not.toBe(outline.innerHTML)
+  })
+
   it('swaps Tabler aliases with the shell and carries size through', () => {
     $shellChoice.set(false)
     const { container } = render(<Plus size={18} />)

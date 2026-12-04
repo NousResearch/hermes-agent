@@ -392,7 +392,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   sparkle: 'sparkle', // capability banners (895:14662)
   'split-horizontal': 'proportions',
   'star-empty': 'star',
-  'star-full': 'star',
+  'star-full': 'star-filled', // the set's `star` is outline-only; an active star reads solid
   stop: 'stop',
   'stop-circle': 'stop',
   'symbol-color': 'colors-swatch',

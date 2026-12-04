@@ -132,7 +132,8 @@ export const fr: ConnectionsCopy = {
     addAnotherAccount: '+ Ajouter un autre compte',
     availableLocalSubtitle: 'Désactivé, cet agent ne voit plus les outils du serveur. Il reste installé et configuré.',
     availableLocalTitle: 'Disponible pour cet agent',
-    availableSubtitle: "Désactivé, les agents connectés à ce compte ne voient plus les outils de l'app. Le compte reste connecté.",
+    availableSubtitle:
+      "Désactivé, les agents connectés à ce compte ne voient plus les outils de l'app. Le compte reste connecté.",
     availableToAgents: 'Disponible pour les agents',
     cancelConnection: 'Annuler la connexion',
     changeAfterConnect: 'Vous pourrez les modifier après la connexion.',
@@ -151,7 +152,8 @@ export const fr: ConnectionsCopy = {
     permissionsTooltip: app =>
       `${app} définit si chaque outil est en Lecture, Écriture ou Destructif. Vous choisissez ceux qui sont activés.`,
     previewAll: count => `Aperçu des ${count}`,
-    removeAccountBody: app => `Les agents ne peuvent plus utiliser ce compte ${app}. Les autres comptes restent connectés.`,
+    removeAccountBody: app =>
+      `Les agents ne peuvent plus utiliser ce compte ${app}. Les autres comptes restent connectés.`,
     removeAccountTitle: alias => `Supprimer « ${alias} » ?`,
     removeFailed: alias => `Impossible de supprimer « ${alias} ». Vérifiez votre connexion et `,
     removedSuccess: alias => `« ${alias} » a bien été supprimé`,
@@ -242,7 +244,6 @@ export const fr: ConnectionsCopy = {
     whatItDoesHint: 'Choisissez-en un ou plusieurs. « Tout » efface les autres choix.'
   }
 }
-
 
 export const de: ConnectionsCopy = {
   badges: { destructive: 'Destruktiv', off: 'Aus', read: 'Lesen', write: 'Schreiben' },
@@ -374,9 +375,11 @@ export const de: ConnectionsCopy = {
     accounts: 'Konten',
     addAnAccount: '+ Konto hinzufügen',
     addAnotherAccount: '+ Weiteres Konto hinzufügen',
-    availableLocalSubtitle: 'Wenn aus, sieht dieser Agent die Tools des Servers nicht mehr. Er bleibt installiert und konfiguriert.',
+    availableLocalSubtitle:
+      'Wenn aus, sieht dieser Agent die Tools des Servers nicht mehr. Er bleibt installiert und konfiguriert.',
     availableLocalTitle: 'Für diesen Agenten verfügbar',
-    availableSubtitle: 'Wenn aus, sehen Agenten mit diesem Konto die Tools der App nicht mehr. Das Konto bleibt verbunden.',
+    availableSubtitle:
+      'Wenn aus, sehen Agenten mit diesem Konto die Tools der App nicht mehr. Das Konto bleibt verbunden.',
     availableToAgents: 'Für Agenten verfügbar',
     cancelConnection: 'Verbindung abbrechen',
     changeAfterConnect: 'Du kannst dies nach dem Verbinden ändern.',
@@ -396,8 +399,7 @@ export const de: ConnectionsCopy = {
     permissionsTooltip: app =>
       `${app} legt fest, ob ein Werkzeug Lesen, Schreiben oder Destruktiv ist. Du wählst, welche an sind.`,
     previewAll: count => `Alle ${count} ansehen`,
-    removeAccountBody: app =>
-      `Agenten können dieses ${app}-Konto nicht mehr nutzen. Andere Konten bleiben verbunden.`,
+    removeAccountBody: app => `Agenten können dieses ${app}-Konto nicht mehr nutzen. Andere Konten bleiben verbunden.`,
     removeAccountTitle: alias => `„${alias}“ entfernen?`,
     removeFailed: alias => `„${alias}“ konnte nicht entfernt werden. Prüfe deine Verbindung und `,
     removedSuccess: alias => `„${alias}“ wurde entfernt`,
@@ -488,7 +490,6 @@ export const de: ConnectionsCopy = {
     whatItDoesHint: 'Wähle eines oder mehrere. „Alle“ löscht andere Auswahl.'
   }
 }
-
 
 export const es: ConnectionsCopy = {
   badges: { destructive: 'Destructiva', off: 'Desactivada', read: 'Lectura', write: 'Escritura' },
@@ -620,9 +621,11 @@ export const es: ConnectionsCopy = {
     accounts: 'Cuentas',
     addAnAccount: '+ Añadir una cuenta',
     addAnotherAccount: '+ Añadir otra cuenta',
-    availableLocalSubtitle: 'Si está desactivado, este agente deja de ver las herramientas del servidor. Sigue instalado y configurado.',
+    availableLocalSubtitle:
+      'Si está desactivado, este agente deja de ver las herramientas del servidor. Sigue instalado y configurado.',
     availableLocalTitle: 'Disponible para este agente',
-    availableSubtitle: 'Si está desactivado, los agentes con esta cuenta dejan de ver las herramientas de la app. La cuenta sigue conectada.',
+    availableSubtitle:
+      'Si está desactivado, los agentes con esta cuenta dejan de ver las herramientas de la app. La cuenta sigue conectada.',
     availableToAgents: 'Disponible para los agentes',
     cancelConnection: 'Cancelar conexión',
     changeAfterConnect: 'Puedes cambiarlas después de conectar.',
@@ -636,8 +639,7 @@ export const es: ConnectionsCopy = {
       write: 'Crear y editar'
     },
     finishSignIn: 'Terminar de iniciar sesión',
-    finishSignInBody: app =>
-      `Aprueba el acceso en la página de ${app} en tu navegador y luego vuelve aquí.`,
+    finishSignInBody: app => `Aprueba el acceso en la página de ${app} en tu navegador y luego vuelve aquí.`,
     notConnected: 'No conectada',
     permissionsTooltip: app =>
       `${app} decide si cada herramienta es de Lectura, Escritura o Destructiva. Tú eliges cuáles están activas.`,
@@ -734,4 +736,3 @@ export const es: ConnectionsCopy = {
     whatItDoesHint: 'Elige una o varias. «Todas» borra las demás opciones.'
   }
 }
-

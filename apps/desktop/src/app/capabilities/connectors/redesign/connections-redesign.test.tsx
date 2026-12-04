@@ -419,6 +419,7 @@ describe('ConnectionSheet', () => {
         local: { serverEnabled: true, serverName: 'everything', state: 'connected', target: 'npx -y server' }
       }
     }
+
     renderSheet({ card: local, hosted: hostedView() })
 
     const toggle = screen.getByRole('switch', { name: 'Available to this agent' })
@@ -471,6 +472,7 @@ describe('ConnectionSheet', () => {
       setTimeout(tick.resolve, 10)
       await tick.promise
     }
+
     const onClose = vi.fn()
     renderSheet({ onClose })
 
@@ -496,9 +498,7 @@ describe('ConnectionSheet', () => {
       /\[data-connection-sheet\][^{]*\[data-slot='sheet-overlay'\][^{]*\{[^}]*z-index: var\(--z-modal-backdrop\);/
     )
     // …and the band's clusters hidden while the drawer is open, so no tool can sit over it.
-    expect(SHEET_CSS).toMatch(
-      /\[data-connection-sheet\][^{]*\[data-titlebar-cluster\][^{]*\{[^}]*visibility: hidden;/
-    )
+    expect(SHEET_CSS).toMatch(/\[data-connection-sheet\][^{]*\[data-titlebar-cluster\][^{]*\{[^}]*visibility: hidden;/)
   })
 
   it('removes an account inline and reports success in a banner', async () => {

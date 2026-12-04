@@ -48,6 +48,7 @@ export function AgentOrb({
   const storedAvatars = useStore($portalAgentAvatars)
   useStore($portalAgentPhotos)
   const profileColors = useStore($profileColors)
+
   const resolved = resolvePortalAgentAvatar(
     profile,
     storedAvatars,
@@ -66,6 +67,7 @@ export function AgentOrb({
   const col = resolved.index % PORTAL_AVATAR_GRID
   const posX = `${(col / (PORTAL_AVATAR_GRID - 1)) * 100}%`
   const posY = `${(row / (PORTAL_AVATAR_GRID - 1)) * 100}%`
+
   const style: CSSProperties = {
     ...(size ? { height: size, width: size } : {}),
     ['--agent-orb-mask' as string]: resolved.mask.token

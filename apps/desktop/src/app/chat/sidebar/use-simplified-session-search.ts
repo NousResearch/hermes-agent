@@ -16,6 +16,7 @@ export function useSimplifiedSessionSearch(query: string) {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
   const owner = useSimplifiedOwner()
+
   const [state, setState] = useState({
     rows: [] as SessionInfo[],
     // Activity each hit explicitly reported, by row key; excludes the mapper's start-time/clock fallback.
@@ -23,6 +24,7 @@ export function useSimplifiedSessionSearch(query: string) {
     pending: false,
     failed: false
   })
+
   const scopes = new Map<string, { connectionId?: string; profile: string }>()
   const connectionId = owner ?? undefined
 

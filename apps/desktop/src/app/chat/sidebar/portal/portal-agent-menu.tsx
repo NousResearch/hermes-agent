@@ -35,6 +35,7 @@ import {
   PortalBotAgentItems
 } from './portal-bot-agent-items'
 import { usePortalProjectsCopy } from './portal-projects-copy'
+
 function HiddenAgentExplanation() {
   const c = useHiddenAgentCopy()
 
@@ -86,10 +87,12 @@ function PortalAgentMenuItems({
   const allProjects = useStore($portalAgentProjects)
   const backendSupport = useStore($portalProjectBackendSupport)
   const importDismissed = useStore($portalProjectImportDismissed)
+
   const legacyCount = legacyPortalProjectImportCandidates(
     agentPortalProjectsFor(allProjects, owner),
     ownerSupportsProjectMembership(owner, undefined, backendSupport)
   ).length
+
   const showRetryImport = legacyCount > 0 && Boolean(importDismissed[ownerKey])
   const botMode = useBotModeLoaded()
 

@@ -7,12 +7,7 @@ import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { MESSAGING_SESSION_SOURCE_IDS, normalizeSessionSource } from '@/lib/session-source'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
-import {
-  $pinnedSessionIds,
-  $sidebarOrdering,
-  $sidebarShowArchived,
-  $sidebarStatusFilter
-} from '@/store/layout'
+import { $pinnedSessionIds, $sidebarOrdering, $sidebarShowArchived, $sidebarStatusFilter } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import {
   $portalCarriedSessions,
@@ -88,6 +83,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       void loadArchivedSessions()
     }
   }, [showArchived])
+
   const pageableMessaging = useMemo(
     () =>
       MESSAGING_SESSION_SOURCE_IDS.filter(platform => {
@@ -153,6 +149,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const search = useSimplifiedSessionSearch(trimmedQuery)
   const restingPool = showArchived ? archivedCandidates : all
+
   const searchRows = useMemo(
     () =>
       isSearching
@@ -196,6 +193,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     return filterPortalSessions(visible, statusFilter, dotStates)
   }, [dotStates, isSearching, removed, searchRows, showArchived, statusFilter])
+
   useIaSearchMetrics(trimmedQuery, search.pending, search.failed, rows.length)
   const agents = useSimplifiedAgents(rows)
 
@@ -208,8 +206,10 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         : filterPortalSessions(simplifiedPins(all, pinIds, unconfirmed, pinWrites.value), statusFilter, dotStates),
     [all, dotStates, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
   )
+
   const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
   const ambiguousIds = useMemo(() => ambiguousSessionIds([...all, ...rows]), [all, rows])
+
   const shared = {
     searching: Boolean(query.trim()),
     activeSessionId,

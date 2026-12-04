@@ -3,7 +3,14 @@ import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { PathText } from '@/components/ui/path-text'
 import { useI18n } from '@/i18n'
@@ -25,6 +32,7 @@ import { pickProjectFolder } from '@/store/projects'
 import { $sessions } from '@/store/session'
 
 import { usePortalProjectsCopy } from './portal-projects-copy'
+
 /**
  * "Create a new project" modal (Figma 1713:101964, 1713:102008, 1715:9972).
  * Flow A (opened from a chat's Move to project submenu): creates the project and moves that chat.
@@ -56,11 +64,13 @@ export function PortalCreateProjectDialog() {
 
   const trimmed = name.trim()
   const tooLong = name.length > PORTAL_PROJECT_NAME_MAX
+
   const duplicateName =
     Boolean(request && trimmed) &&
     agentPortalProjectsFor(allProjects, request!.owner).projects.some(
       project => project.name.trim().toLowerCase() === trimmed.toLowerCase()
     )
+
   const hasError = tooLong || duplicateName
   const canSubmit = trimmed.length > 0 && !hasError && !submitting
 
@@ -99,20 +109,24 @@ export function PortalCreateProjectDialog() {
     const sessionId = activeRequest.session?.id
     const { owner } = activeRequest
     const currentEntry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
+
     const previousProject = sessionId
       ? currentEntry.projects.find(project => project.id === currentEntry.sessionProject[sessionId])
       : undefined
+
     const priorSession = sessionId
       ? portalSessionRowFor($sessions.get(), $portalProjectSessions.get(), owner, sessionId, {
           carried: visiblePortalCarriedRows($portalCarriedSessions.get()),
           unrouted: activeRequest.unrouted
         })
       : undefined
+
     const backendSupported = ownerSupportsProjectMembership(
       owner,
       priorSession ? [priorSession] : undefined,
       $portalProjectBackendSupport.get()
     )
+
     const created = await createPortalProjectSynced(owner, trimmed, {
       folder,
       moveSessionId: sessionId
@@ -123,6 +137,7 @@ export function PortalCreateProjectDialog() {
     }
 
     setSubmitting(false)
+
     if (!created) {
       return
     }
@@ -244,9 +259,7 @@ export function PortalCreateProjectDialog() {
                   {pickingFolder ? copy.choosingFolder : copy.attachFolder}
                 </Button>
               )}
-              <p className="portal-create-project-hint">
-                {copy.folderHint}
-              </p>
+              <p className="portal-create-project-hint">{copy.folderHint}</p>
             </div>
 
             <DialogFooter>

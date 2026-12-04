@@ -89,6 +89,7 @@ describe('createGatewaySession', () => {
       .fn()
       .mockRejectedValueOnce(rejection('project_id', OUT_OF_SYNC))
       .mockResolvedValueOnce({ session_id: 's4' })
+
     await expect(
       createGatewaySession(null, withProject, gwLegacy, { onFieldDropped: f => dropped.push(f) })
     ).resolves.toEqual({ session_id: 's4' })
@@ -97,14 +98,14 @@ describe('createGatewaySession', () => {
 
     // Canonical 4001 invalid_params naming project_id as unknown create field also drops cleanly.
     dropped.length = 0
+
     const canonicalUnknown = Object.assign(new Error('invalid_params'), {
       code: 4001,
       data: { fields: { project_id: 'unknown create field' }, reason: 'invalid_params' }
     })
-    const gwCanonical = vi
-      .fn()
-      .mockRejectedValueOnce(canonicalUnknown)
-      .mockResolvedValueOnce({ session_id: 's5' })
+
+    const gwCanonical = vi.fn().mockRejectedValueOnce(canonicalUnknown).mockResolvedValueOnce({ session_id: 's5' })
+
     await expect(
       createGatewaySession(null, withProject, gwCanonical, { onFieldDropped: f => dropped.push(f) })
     ).resolves.toEqual({ session_id: 's5' })
@@ -112,10 +113,12 @@ describe('createGatewaySession', () => {
 
     // Capable backend refusing an archived/deleted project with invalid_project NEVER drops project_id.
     dropped.length = 0
+
     const invalidProjectErr = Object.assign(new Error('invalid_project: unknown or archived project: p_bundles'), {
       code: 4001,
       data: { field: 'project_id', reason: 'invalid_project' }
     })
+
     const gwCapable = vi.fn().mockRejectedValueOnce(invalidProjectErr)
     await expect(
       createGatewaySession(null, withProject, gwCapable, { onFieldDropped: f => dropped.push(f) })

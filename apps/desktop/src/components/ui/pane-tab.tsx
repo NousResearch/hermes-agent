@@ -324,6 +324,7 @@ function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>
     if (!el) {
       return
     }
+
     const onWheel = (event: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth + OVERFLOW_EPSILON) {
         return

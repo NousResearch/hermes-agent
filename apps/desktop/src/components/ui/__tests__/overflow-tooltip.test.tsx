@@ -7,10 +7,10 @@ const TITLE = 'A session title that is definitely wider than its row'
 
 afterEach(cleanup)
 
-function Harness({ label }: { label?: string }) {
+function Harness({ hoverable, label }: { hoverable?: boolean; label?: string }) {
   return (
     <button data-testid="row">
-      <OverflowTip label={label}>
+      <OverflowTip hoverable={hoverable} label={label}>
         <span data-testid="title">{TITLE}</span>
       </OverflowTip>
     </button>
@@ -118,6 +118,42 @@ describe('OverflowTip truncation on both axes', () => {
     expect(screen.getByRole('tooltip')).toBeTruthy()
 
     act(() => void fireEvent.pointerLeave(window.document.documentElement))
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+})
+
+describe('OverflowTip dismissal', () => {
+  /** Opens the tip the fast, deterministic way: keyboard focus on the row. */
+  function openTip() {
+    const title = screen.getByTestId('title')
+    const row = screen.getByTestId('row')
+
+    measure(title, { clientWidth: 120, scrollWidth: 420 })
+    stubFocusVisible(row, true)
+    fireEvent.keyDown(title, { key: 'Tab' })
+
+    act(() => row.focus())
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+
+    return title
+  }
+
+  it('closes on Escape', () => {
+    render(<Harness label={TITLE} />)
+    openTip()
+
+    act(() => void fireEvent.keyDown(window.document.body, { code: 'Escape', key: 'Escape' }))
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('closes when the pointer leaves a non-hoverable tab label', () => {
+    render(<Harness hoverable={false} label={TITLE} />)
+
+    const title = openTip()
+
+    act(() => void fireEvent.pointerLeave(title))
 
     expect(screen.queryByRole('tooltip')).toBeNull()
   })

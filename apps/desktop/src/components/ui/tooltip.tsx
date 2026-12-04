@@ -483,7 +483,7 @@ function OverflowTip({
   const tip = (
     // Controlled: only closes are honored from Radix (Escape, pointer-down,
     // leaving the grace area); opens are ours, gated on the measured overflow.
-    <Tooltip disableHoverableContent={!hoverable} onOpenChange={next => !next && close} open={open}>
+    <Tooltip disableHoverableContent={!hoverable} onOpenChange={next => !next && close()} open={open}>
       <TooltipTrigger
         asChild
         onBlur={close}

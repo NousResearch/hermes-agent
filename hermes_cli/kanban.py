@@ -211,7 +211,7 @@ _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "schedule", "unblock", "promote", "archive", "dispatch", "daemon", "repair",
     "heartbeat", "notify-subscribe", "notify-unsubscribe", "specify", "decompose",
     "request-review", "request-changes", "reopen-review",
-    "gc",
+    "answer", "gc",
 })
 
 _DELEGATED_CHILD_DENIED_BOARD_ACTIONS: frozenset[str] = frozenset({
@@ -758,7 +758,36 @@ def _cmd_comment(args: argparse.Namespace) -> int:
     author = args.author or _profile_author()
     with kbc.connect_closing() as conn:
         kb.add_comment(conn, args.task_id, author, body)
+        warning = kb.needs_input_comment_warning(conn, args.task_id)
     print(f"Comment added to {args.task_id}")
+    if warning:
+        print(f"WARNING: {warning}", file=sys.stderr)
+    return 0
+
+
+def _cmd_answer(args: argparse.Namespace) -> int:
+    """Answer a ``needs_input`` block: comment + unblock in one transaction."""
+    if os.environ.get("HERMES_KANBAN_TASK"):
+        return _err("kanban answer is orchestrator-only; workers must hand off their assigned task")
+    positional = " ".join(args.text).strip()
+    flagged = (args.body or "").strip()
+    if positional and flagged:
+        return _err("kanban answer: give the answer as text OR --body, not both", 2)
+    body = positional or flagged
+    if not body:
+        return _err("kanban answer: an answer body is required (text or --body)", 2)
+    invoker = _profile_author()
+    author = args.author or invoker
+    try:
+        with kbc.connect_closing() as conn:
+            result = kb.answer_blocked_task(
+                conn, args.task_id, answerer=author, body=body, acting_as=invoker,
+                confirm_human_action=args.confirm_human_action,
+            )
+    except kb.AnswerRefused as exc:
+        return _err(f"kanban answer: refused ({exc.code}): {exc}")
+    print(f"Answered {result['task_id']}: comment #{result['comment_id']} by {author}; "
+          f"card -> {result['status']}")
     return 0
 
 
@@ -1345,7 +1374,7 @@ _HANDLERS = {
     "reclaim": _cmd_reclaim, "reassign": _cmd_reassign,
     "diagnostics": _cmd_diagnostics, "diag": _cmd_diagnostics,
     "link": _cmd_link, "unlink": _cmd_unlink, "claim": _cmd_claim,
-    "comment": _cmd_comment, "attach": _cmd_attach,
+    "comment": _cmd_comment, "answer": _cmd_answer, "attach": _cmd_attach,
     "attachments": _cmd_attachments, "attach-rm": _cmd_attach_rm,
     "complete": _cmd_complete, "edit": _cmd_edit, "block": _cmd_block,
     "schedule": _cmd_schedule, "unblock": _cmd_unblock,

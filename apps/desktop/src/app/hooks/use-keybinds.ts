@@ -674,12 +674,11 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
           return
         }
 
-        event.preventDefault()
-
         if (handler() === false && keybindAction(actionId)?.passthrough) {
           continue
         }
 
+        event.preventDefault()
         markKeybindHandled(event)
         recordAction(actionId, 'shortcut')
 

@@ -125,11 +125,35 @@ function comboForSlot(slot: number): string {
   return slot <= 9 ? `mod+${slot}` : `mod+alt+${slot - 9}`
 }
 
-const PROFILE_SWITCH_ACTIONS: KeybindActionMeta[] = Array.from({ length: PROFILE_SLOT_COUNT }, (_, i) => ({
-  id: `profile.switch.${i + 1}`,
-  category: 'profiles' as const,
-  defaults: [comboForSlot(i + 1)]
-}))
+// Browsers do not reserve Ctrl/Cmd+1..9 (or Alt+1..9 on Linux) ahead of page JS, so claiming
+// them in a browser tab cancels tab switching; an installed Chromium app window has no tab strip.
+function browserTabUnboundAction(
+  id: string,
+  category: KeybindCategory,
+  native: readonly string[],
+  options: { macBrowserTabKeepsNative?: boolean; passthrough?: true } = {}
+): KeybindActionMeta {
+  const yieldsToBrowserTab =
+    hostHas('browserShortcutDefaults') && !(options.macBrowserTabKeepsNative && isMacPlatform())
+
+  return {
+    id,
+    category,
+    get defaults() {
+      return yieldsToBrowserTab && !inChromiumAppWindow() ? [] : native
+    },
+    ...(options.passthrough ? { passthrough: true as const } : {})
+  }
+}
+
+const PROFILE_SWITCH_ACTIONS: KeybindActionMeta[] = Array.from({ length: PROFILE_SLOT_COUNT }, (_, i) => {
+  const slot = i + 1
+  const combo = comboForSlot(slot)
+
+  return slot <= 9
+    ? browserTabUnboundAction(`profile.switch.${slot}`, 'profiles', [combo])
+    : { id: `profile.switch.${slot}`, category: 'profiles' as const, defaults: [combo] }
+})
 
 // Positional tab-slot jumps — activate the Nth visible tab of the zone under
 // the pointer (else the focused zone, else the workspace's). They share
@@ -139,21 +163,16 @@ const PROFILE_SWITCH_ACTIONS: KeybindActionMeta[] = Array.from({ length: PROFILE
 // changes only that one).
 export const TAB_SLOT_COUNT = 9
 
-const TAB_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: TAB_SLOT_COUNT }, (_, i) => ({
-  id: `view.tabSlot.${i + 1}`,
-  category: 'view' as const,
-  defaults: [comboForSlot(i + 1)],
-  passthrough: true
-}))
+const TAB_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: TAB_SLOT_COUNT }, (_, i) =>
+  browserTabUnboundAction(`view.tabSlot.${i + 1}`, 'view', [comboForSlot(i + 1)], { passthrough: true })
+)
 
 // Positional jumps — ^1…^9, mirroring profiles' ⌘1…⌘9.
 export const SESSION_SLOT_COUNT = 9
 
-const SESSION_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: SESSION_SLOT_COUNT }, (_, i) => ({
-  id: `session.slot.${i + 1}`,
-  category: 'session' as const,
-  defaults: [`ctrl+${i + 1}`]
-}))
+const SESSION_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: SESSION_SLOT_COUNT }, (_, i) =>
+  browserTabUnboundAction(`session.slot.${i + 1}`, 'session', [`ctrl+${i + 1}`], { macBrowserTabKeepsNative: true })
+)
 
 export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // ── Composer ─────────────────────────────────────────────────────────────

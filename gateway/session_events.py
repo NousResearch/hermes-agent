@@ -10,6 +10,9 @@ import weakref
 from tui_gateway import event_replay
 from tui_gateway.transport import FanoutTransport
 
+# Finished tool calls kept per execution for a hosted room's record; the room bounds it again on publication.
+_MAX_TOOL_RECORDS = 32
+
 
 class SessionEvents:
     def __init__(self):
@@ -33,20 +36,31 @@ class SessionEvents:
         self.on_overflow = None
         # The running execution's open tool calls and its last frame time; a hosted room's info
         # poll reports them so the room shows which tool a member is in (``progress_for``).
-        self._progress = None
+        self._progress: dict[str, Any] | None = None
 
     def note_progress(self, generation, event_type, payload):
         """Record one execution frame (the caller holds ``lock`` and passed the generation fence)."""
-        progress = self._progress
+        progress: dict[str, Any] | None = self._progress
         if progress is None or progress['generation'] != generation:
-            progress = self._progress = {'generation': generation, 'tools': {}}
+            progress = self._progress = {'generation': generation, 'tools': {}, 'started': {}, 'done': []}
         payload = payload if isinstance(payload, dict) else {}
         tool_id = str(payload.get('tool_id') or '')
+        now = time.time()
         if event_type == 'tool.start':
             progress['tools'][tool_id] = str(payload.get('name') or '') or 'tool'
+            progress['started'][tool_id] = now
         elif event_type == 'tool.complete':
             progress['tools'].pop(tool_id, None)
-        progress['at'] = time.time()
+            started = progress['started'].pop(tool_id, None)
+            if len(progress['done']) < _MAX_TOOL_RECORDS:
+                # Which tool ran, its verdict and how long it took: a room's log reaches every member's
+                # gateway, so nothing derived from the call's arguments or result is kept.
+                record: dict[str, Any] = {
+                    'name': str(payload.get('name') or '') or 'tool', 'status': 'error' if payload.get('is_error') else 'ok'}
+                if started is not None:
+                    record['duration_s'] = round(max(0.0, now - started), 3)
+                progress['done'].append(record)
+        progress['at'] = now
 
     def progress_for(self, generation):
         """``{"tool", "progress_at"}`` for *generation*'s execution: the newest open tool call
@@ -57,6 +71,15 @@ class SessionEvents:
                 return {}
             tools = list(progress['tools'].values())
             return {'progress_at': progress['at'], **({'tool': tools[-1]} if tools else {})}
+
+    def tool_records_for(self, generation):
+        """The finished tool calls of *generation*'s execution, oldest first (``[]`` for another one): what a
+        hosted room keeps under the member's reply once the turn ends."""
+        with self.lock:
+            progress = self._progress
+            if progress is None or progress['generation'] != generation:
+                return []
+            return [dict(record) for record in progress['done']]
 
     def release(self):
         """The session ended with no viewer left (it may stay resumable): free its replay frames

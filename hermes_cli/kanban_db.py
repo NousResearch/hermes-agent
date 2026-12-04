@@ -3009,18 +3009,48 @@ def edit_task(
     body: Optional[str] = None, priority: Optional[int] = None,
     result: Optional[str] = None, summary: Optional[str] = None,
     metadata: Optional[dict] = None, board: Optional[str] = None,
+    completion_contract: Optional[str] = None,
 ) -> bool:
-    """Edit task fields, optionally backfilling a completed task's result."""
+    """Edit task fields, optionally backfilling a completed task's result.
+
+    ``completion_contract`` rebinds the task's contract through the same
+    :func:`validate_contract` that ``create_task`` uses, so a placeholder such as
+    ``OWNER/REPO`` can be replaced but never reintroduced. Raises ``ValueError``
+    for an invalid value or a task whose state forbids rebinding.
+    """
     changed_fields = [
         field for field, value in (("title", title), ("body", body), ("priority", priority))
         if value is not None
     ]
+    if completion_contract is not None:
+        from hermes_cli.kanban_pr_acceptance import validate_contract
+        completion_contract = validate_contract(completion_contract)
     with write_txn(conn):
         status = _task_status(conn, task_id)
         if status is None or (result is not None and status != "done"):
             return False
+        old_contract = None
+        if completion_contract is not None:
+            row = conn.execute(
+                "SELECT completion_contract, current_run_id FROM tasks WHERE id = ?", (task_id,),
+            ).fetchone()
+            old_contract = row[0]
+            if status in {"running", "done", "archived"} or row[1] is not None:
+                raise ValueError(
+                    f"cannot rebind completion_contract of a {status} task; "
+                    "only a task with no live run that is not done or archived may be rebound"
+                )
+            if old_contract and old_contract.startswith("https://github.com/"):
+                raise ValueError(
+                    "completion_contract is already bound to a pull request "
+                    f"({old_contract}); publication binds once and cannot be replaced"
+                )
         assignments = []
         params = []
+        if completion_contract is not None:
+            assignments.append("completion_contract = ?")
+            params.append(completion_contract)
+            changed_fields.append("completion_contract")
         for field, value in (("title", title), ("body", body), ("priority", priority)):
             if value is not None:
                 assignments.append(f"{field} = ?")
@@ -3040,7 +3070,10 @@ def edit_task(
         if result is None:
             non_priority_fields = [field for field in changed_fields if field != "priority"]
             if non_priority_fields:
-                _append_event(conn, task_id, "edited", {"fields": non_priority_fields})
+                payload = {"fields": non_priority_fields}
+                if completion_contract is not None:
+                    payload["completion_contract"] = {"old": old_contract, "new": completion_contract}
+                _append_event(conn, task_id, "edited", payload)
         else:
             handoff_summary = summary if summary is not None else result
             changed_fields.append("summary")

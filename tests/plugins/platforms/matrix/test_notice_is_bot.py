@@ -91,7 +91,7 @@ async def test_media_content_is_not_over_flagged():
         {"msgtype": "m.image", "body": "photo.jpg", "url": "mxc://example.org/abc"}, {})
 
     assert ctx is not None
-    assert ctx[5].is_bot is False
+    assert ctx[-1].is_bot is False
 
 
 @pytest.mark.parametrize("allow_bots", ["mentions", "all"])

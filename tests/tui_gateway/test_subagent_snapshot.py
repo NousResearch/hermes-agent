@@ -93,8 +93,7 @@ def test_progress_updates_registry_replaced_after_progress_module_import(monkeyp
     Tests and profile lifecycles replace the registry map; importing the dict
     by value leaves snapshots with a stale ``last_tool`` record.
     """
-    from tools import delegate_tool_progress as progress_module
-    from tools import delegate_tool_registry as registry
+    from agent.subagents import progress as progress_module, registry
 
     active = {}
     monkeypatch.setattr(registry, "_active_subagents", active)

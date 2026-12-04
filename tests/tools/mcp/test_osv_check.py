@@ -13,6 +13,7 @@ from tools.mcp.osv_check import (
     _parse_package_from_args,
     _parse_npm_package,
     _parse_pypi_package,
+    _query_osv,
 )
 
 class TestInferEcosystem:
@@ -273,3 +274,133 @@ class TestCheckPackageForMalware:
             osv_check._load_disk_cache()
             assert osv_check._disk_cache_loaded is True
             assert ("PyPI", "mcp-server-retry", None) in osv_check._cache
+
+    def test_unparseable_package_returns_none(self):
+        """When the launcher has no package argument, there is nothing to scan."""
+        assert check_package_for_malware("npx", []) is None
+
+    def test_malware_without_summary_uses_id(self):
+        """The details field uses the advisory ID when its summary is missing."""
+        mock_response = MagicMock()
+        mock_response.read.return_value = json.dumps({
+            "vulns": [{"id": "MAL-2024-0001"}],
+        }).encode()
+        mock_response.__enter__ = lambda response: response
+        mock_response.__exit__ = MagicMock(return_value=False)
+
+        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response):
+            result = check_package_for_malware("npx", ["evil-pkg"])
+        assert result is not None
+        assert result.endswith("Details: MAL-2024-0001")
+
+    def test_multiple_malware_capped_at_three(self):
+        """Only the first three advisory IDs and summaries are shown."""
+        mock_response = MagicMock()
+        mock_response.read.return_value = json.dumps({
+            "vulns": [
+                {"id": f"MAL-2024-{index:04d}", "summary": f"malware {index}"}
+                for index in range(5)
+            ],
+        }).encode()
+        mock_response.__enter__ = lambda response: response
+        mock_response.__exit__ = MagicMock(return_value=False)
+
+        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response):
+            result = check_package_for_malware("npx", ["evil-pkg"])
+        assert result is not None
+        assert result.endswith(
+            "advisories: MAL-2024-0000, MAL-2024-0001, MAL-2024-0002. "
+            "Details: malware 0; malware 1; malware 2"
+        )
+
+
+# ── Additional coverage for uncovered paths ────────────────────────────
+
+
+class TestInferEcosystemExtra:
+    def test_uvx_cmd_windows(self):
+        assert _infer_ecosystem("uvx.cmd") == "PyPI"
+
+    def test_empty_command(self):
+        assert _infer_ecosystem("") is None
+
+
+class TestParseNpmPackageEdgeCases:
+    def test_scoped_no_match_returns_token(self):
+        """A scoped token that doesn't match the regex returns (token, None)."""
+        # @invalid (no slash) doesn't match the scoped regex
+        result = _parse_npm_package("@invalid")
+        assert result == ("@invalid", None)
+
+    def test_unscoped_no_at_returns_token(self):
+        result = _parse_npm_package("plain-name")
+        assert result == ("plain-name", None)
+
+
+class TestParsePypiPackageEdgeCases:
+    def test_no_match_returns_token(self):
+        """A token that doesn't match the PyPI regex returns (token, None)."""
+        result = _parse_pypi_package("++invalid++")
+        assert result == ("++invalid++", None)
+
+
+class TestParsePackageFromArgsEdgeCases:
+    def test_non_string_arg_skipped(self):
+        """Non-string args (e.g. numbers) are skipped."""
+        name, ver = _parse_package_from_args([42, "react@1.0"], "npm")
+        assert name == "react"
+        assert ver == "1.0"
+
+    def test_unknown_ecosystem_returns_token_without_version(self):
+        """Unknown ecosystem returns (package_token, None)."""
+        name, ver = _parse_package_from_args(["some-pkg@1.0"], "unknown")
+        assert name == "some-pkg@1.0"
+        assert ver is None
+
+    def test_all_non_string_args(self):
+        """All non-string args returns (None, None)."""
+        assert _parse_package_from_args([42, 3.14], "npm") == (None, None)
+
+
+class TestQueryOsvWithVersion:
+    def test_version_included_in_payload(self):
+        """When version is provided, it's included in the OSV query payload."""
+        mock_response = MagicMock()
+        mock_response.read.return_value = json.dumps({"vulns": []}).encode()
+        mock_response.__enter__ = lambda s: s
+        mock_response.__exit__ = MagicMock(return_value=False)
+
+        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response) as mock_url:
+            _query_osv("some-pkg", "npm", "1.2.3")
+            call_data = json.loads(mock_url.call_args[0][0].data)
+            assert call_data["version"] == "1.2.3"
+
+    def test_no_version_omitted_from_payload(self):
+        """When version is None, it's not in the payload."""
+        mock_response = MagicMock()
+        mock_response.read.return_value = json.dumps({"vulns": []}).encode()
+        mock_response.__enter__ = lambda s: s
+        mock_response.__exit__ = MagicMock(return_value=False)
+
+        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response) as mock_url:
+            _query_osv("some-pkg", "npm")
+            call_data = json.loads(mock_url.call_args[0][0].data)
+            assert "version" not in call_data
+
+    def test_only_mal_advisories_returned(self):
+        """Non-MAL advisories are filtered out."""
+        mock_response = MagicMock()
+        mock_response.read.return_value = json.dumps({
+            "vulns": [
+                {"id": "MAL-2024-0001", "summary": "malware"},
+                {"id": "CVE-2024-1234", "summary": "regular vuln"},
+                {"id": "GHSA-1234", "summary": "github advisory"},
+            ]
+        }).encode()
+        mock_response.__enter__ = lambda s: s
+        mock_response.__exit__ = MagicMock(return_value=False)
+
+        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response):
+            result = _query_osv("some-pkg", "npm")
+        assert len(result) == 1
+        assert result[0]["id"] == "MAL-2024-0001"

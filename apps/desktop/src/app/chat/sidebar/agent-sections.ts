@@ -11,6 +11,32 @@ import { agentOwner, type SimplifiedAgent, useSimplifiedOwner } from './use-simp
 
 export type AgentSectionBlock = SectionBlock<SimplifiedAgent>
 
+/** The roster row an agent's Bot Mode membership lives on: the one the lists group by and the agent
+ *  menu files under. `owner` is the machine that supplies the profile list. */
+export function agentRosterRow(agent: SimplifiedAgent, roster: RosterRow[], owner: null | string): RosterRow {
+  const route = agentOwner(agent)
+  const row = screenBotOwnFirst(route, roster)
+
+  if (roster.includes(row) || route.connectionId !== owner) {
+    return row
+  }
+
+  // Without the fleet union the machine that supplies the profile list answers with unscoped rows
+  // (no connection on them): those are its agents, and only its. Another machine never borrows a
+  // row by name.
+  return (
+    roster.find(bot => !bot.connectionId && !bot.sourceScoped && !bot.remoteSource && bot.name === route.profile) ?? row
+  )
+}
+
+/** `agentRosterRow` for one agent, live. */
+export function useAgentRosterRow(agent: SimplifiedAgent): RosterRow {
+  const roster = useStore($lastRoster)
+  const owner = useSimplifiedOwner()
+
+  return useMemo(() => agentRosterRow(agent, roster, owner), [agent, owner, roster])
+}
+
 /** Bot Mode's roster sections (the folders the classic Bots pane files bots into) for a redesign
  *  agent list: the same section list and the same per-bot membership, split the same way (sections
  *  in their stored order, then everything unfiled). Null while Bot Mode is off or no section exists,
@@ -27,23 +53,9 @@ export function useAgentSections(): ((agents: readonly SimplifiedAgent[]) => Age
       return null
     }
 
-    const botOf = (agent: SimplifiedAgent): RosterRow => {
-      const route = agentOwner(agent)
-      const row = screenBotOwnFirst(route, roster)
-
-      if (roster.includes(row) || route.connectionId !== owner) {
-        return row
-      }
-
-      // Without the fleet union the machine that supplies the profile list answers with unscoped
-      // rows (no connection on them): those are its agents, and only its. Another machine never
-      // borrows a row by name.
-      return roster.find(bot => !bot.connectionId && !bot.sourceScoped && !bot.remoteSource && bot.name === route.profile) ?? row
-    }
-
     return agents =>
       groupRowsBySection(
-        agents.map(agent => ({ agent, bot: botOf(agent) })),
+        agents.map(agent => ({ agent, bot: agentRosterRow(agent, roster, owner) })),
         sections,
         meta
       ).map(block => ({ ...block, rows: block.rows.map(row => row.agent) }))

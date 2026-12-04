@@ -13,6 +13,8 @@ import { SearchField } from '@/components/ui/search-field'
 import { useI18n } from '@/i18n'
 import { ChevronDown } from '@/lib/icons'
 import { useBots } from '@/plugins/hermes-bots/i18n'
+import { createBotSection } from '@/plugins/hermes-bots/user-sections'
+import { SectionNameDialog } from '@/plugins/hermes-bots/user-sections-ui'
 import { $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
@@ -20,6 +22,7 @@ import { refreshFleetRoster } from '@/store/fleet-roster'
 import { $profiles, refreshProfiles } from '@/store/profile'
 
 import { type AgentSectionBlock, useAgentSections } from '../chat/sidebar/agent-sections'
+import { useBotModeLoaded } from '../chat/sidebar/simplified-bot-chat-row'
 import { useFleetRoster } from '../chat/sidebar/use-fleet-roster'
 import { type SimplifiedAgent, useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
 import { usePageFrameCopy } from '../overlays/page-frame-copy'
@@ -250,6 +253,34 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
     })
 }
 
+/** Bot Mode's New section, from the Bots pane's own dialog and action: an empty section the agents'
+ *  menus then file into. Offered only while Bot Mode is loaded. */
+function NewSectionButton() {
+  const b = useBots()
+  const botMode = useBotModeLoaded()
+  const [open, setOpen] = useState(false)
+
+  if (!botMode) {
+    return null
+  }
+
+  return (
+    <>
+      <Button onClick={() => setOpen(true)} variant="secondary">
+        <Codicon name="new-folder" />
+        {b.sections.newSection}
+      </Button>
+      <SectionNameDialog
+        initialName=""
+        mode="create"
+        onOpenChange={setOpen}
+        onSubmit={name => createBotSection(name)}
+        open={open}
+      />
+    </>
+  )
+}
+
 /** The Agents destination (HADESK-265 §6 / Figma 2663:15013): lands directly on the full-page
  *  2-column Agents surface; selecting an agent opens its full-page view with an Agents / breadcrumb. */
 export function AgentDirectory({ onClose }: { onClose: () => void }) {
@@ -262,6 +293,7 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
 
   const headerActions = (
     <div className="flex items-center gap-3">
+      <NewSectionButton />
       <Button
         onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())}
         variant="secondary"

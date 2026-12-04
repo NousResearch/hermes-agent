@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -21,13 +21,19 @@ import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { useNewAgentOffers } from './new-agent-offers'
 import { PortalAgentGroups } from './portal-agent-groups'
+import type * as AgentScreen from './portal-agent-screen'
 
 // Bot Mode loaded; its Screen row stands in as a marker, so mounting it (which reads a status) shows.
+const botMode = vi.hoisted(() => ({ loaded: true }))
+vi.mock('@/plugins/hermes-bots/i18n', async original =>
+  (await import('@/test/bots-screen-mocks')).botsI18nMock(original)
+)
 vi.mock('../simplified-bot-chat-row', async original => ({
   ...(await original<typeof BotChatRow>()),
-  useBotModeLoaded: () => true
+  useBotModeLoaded: () => botMode.loaded
 }))
-vi.mock('./portal-agent-screen', () => ({
+vi.mock('./portal-agent-screen', async original => ({
+  ...(await original<typeof AgentScreen>()),
   AgentScreenRow: ({ agent }: { agent: SimplifiedAgent }) => <i data-agent={agent.profile} data-testid="screen-row" />
 }))
 
@@ -133,7 +139,11 @@ it('borrows only an installed agent of the machine, and waits where it knows non
 
 it('passes over an agent the machine lists but does not serve', () => {
   $fleetRoster.set({
-    agents: [{ ...installed('lab', 'default'), reachable: false }, installed('lab', 'ops'), installed('studio', 'default')],
+    agents: [
+      { ...installed('lab', 'default'), reachable: false },
+      installed('lab', 'ops'),
+      installed('studio', 'default')
+    ],
     sources: [source('studio'), source('lab')]
   } as never)
   mount([agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')])
@@ -175,9 +185,8 @@ it('reads no Screen for an agent whose card is folded', () => {
 })
 
 it('HADESK-234: shows Loading… instead of No chats yet while a secondary gateway is hydrating its sessions', async () => {
-  const { clearSecondaryConnectionsHydrating, markSecondaryConnectionsHydrating } = await import(
-    '@/store/gateway-kept-routes'
-  )
+  const { clearSecondaryConnectionsHydrating, markSecondaryConnectionsHydrating } =
+    await import('@/store/gateway-kept-routes')
   markSecondaryConnectionsHydrating(['lab'])
 
   try {
@@ -266,7 +275,11 @@ describe('Bot Mode roster sections', () => {
       )
     ).toEqual([['drafts'], ['default']])
     classic.unmount()
-    mount([agent('studio', 'default', 'Studio'), agent('studio', 'drafts', 'Studio'), agent('lab', 'drafts', 'Lab box')])
+    mount([
+      agent('studio', 'default', 'Studio'),
+      agent('studio', 'drafts', 'Studio'),
+      agent('lab', 'drafts', 'Lab box')
+    ])
 
     expect(sectionsShown()).toEqual([
       ['Writing', 'drafts · Studio'],
@@ -277,11 +290,100 @@ describe('Bot Mode roster sections', () => {
     $lastRoster.set([])
   })
 
-  it('renders the flat list, as before sections, while no section exists', () => {
-    $botMeta.set(filed('studio', 'drafts', 'w'))
+  it('files under the row the list groups by on a single named connection: menu and list agree', async () => {
+    $apiRequestScope.set({ connectionId: 'studio', profile: 'default' })
+    $lastRoster.set([{ name: 'drafts' }, { name: 'default' }])
+    $botMeta.set({ drafts: { sectionId: 'w' } })
+    $botSections.set([
+      { id: 'w', name: 'Writing' },
+      { id: 'o', name: 'Ops' }
+    ])
     mount([agent('studio', 'default', 'Studio'), agent('studio', 'drafts', 'Studio')])
+    expect(sectionsShown()[0]).toEqual(['Writing', 'drafts · Studio'])
 
-    expect(document.querySelector('.portal-agent-section')).toBeNull()
-    expect(screen.getAllByRole('group', { name: / · Studio$/ })).toHaveLength(2)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Agent actions: drafts · Studio' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /move to section/i }))
+    // The menu knows where the list shows the agent: that section is marked, and it can be left.
+    expect((await screen.findByRole('menuitem', { name: 'Writing' })).hasAttribute('data-disabled')).toBe(true)
+    expect(screen.getByRole('menuitem', { name: /remove from section/i })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Ops' }))
+    await waitFor(() => expect(sectionsShown()).toContainEqual(['Ops', 'drafts · Studio']))
+    $lastRoster.set([])
+  })
+
+  /** The whole rendered list, with generated ids normalised, and the open agent menu's entries. */
+  const surfaceOf = (agents: SimplifiedAgent[]) => {
+    const view = mount(agents)
+    const html = view.container.innerHTML.replace(/_r_[a-z0-9]+_/g, '_id_').replace(/radix-[^" ]+/g, 'radix-id')
+    fireEvent.pointerDown(screen.getByRole('button', { name: /Agent actions: drafts · Studio/ }), {
+      button: 0,
+      ctrlKey: false
+    })
+    const menu = [...screen.getByRole('menu').querySelectorAll('[role^="menuitem"]')].map(item => item.textContent)
+    view.unmount()
+    cleanup()
+
+    return { html, menu }
+  }
+
+  it('changes nothing but the agent menu’s Move to section while Bot Mode is on and no section exists', () => {
+    const agents = [agent('studio', 'default', 'Studio'), agent('studio', 'drafts', 'Studio')]
+    const unfiled = surfaceOf(agents)
+
+    // Membership with no section to show: the list is the plain list, byte for byte.
+    $botMeta.set(filed('studio', 'drafts', 'w'))
+    const filedNoSections = surfaceOf(agents)
+
+    expect(filedNoSections.html).toBe(unfiled.html)
+    expect(filedNoSections.html).not.toContain('portal-agent-section')
+
+    // Against an independent baseline, Bot Mode off: the same list once the Screen rows (Bot Mode's
+    // own, on main too) are taken out, so a new Bot-Mode-only control in the list is noticed.
+    botMode.loaded = false
+    const off = surfaceOf(agents)
+    botMode.loaded = true
+    expect(filedNoSections.html.replace(/<i data-agent="[^"]*" data-testid="screen-row"><\/i>/g, '')).toBe(off.html)
+    // The whole menu. The one entry main does not have is Move to section: with Bot Mode on it is how
+    // a first section gets made, so it stays while no section exists.
+    expect(filedNoSections.menu).toEqual([
+      'View and manage agent',
+      'New project',
+      'Export profile…',
+      'Open in new tab',
+      'Open recent session',
+      'Pin to top',
+      'Edit…',
+      'Manage groups…',
+      'Move to section',
+      'Open Screen',
+      'Open Screen when the bot uses it',
+      'Activity notifications',
+      'Move up',
+      'Move down',
+      'Hide from chat list'
+    ])
+    expect(filedNoSections.menu).toEqual(unfiled.menu)
+  })
+
+  it('shows nothing new with Bot Mode off, even with stale section data', () => {
+    botMode.loaded = false
+    const agents = [agent('studio', 'default', 'Studio'), agent('studio', 'drafts', 'Studio')]
+
+    try {
+      const clean = surfaceOf(agents)
+      $botSections.set([{ id: 'w', name: 'Writing' }])
+      $botMeta.set(filed('studio', 'drafts', 'w'))
+      const stale = surfaceOf(agents)
+
+      expect(stale).toEqual(clean)
+      expect(stale.html).not.toContain('portal-agent-section')
+      expect(stale.menu).not.toContain('Move to section')
+    } finally {
+      botMode.loaded = true
+    }
   })
 })

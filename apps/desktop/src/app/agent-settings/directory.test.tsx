@@ -33,6 +33,7 @@ let botMode = false
 vi.mock('@/hooks/use-media-query', () => ({ matchesQuery: () => false, useMediaQuery: () => narrow }))
 vi.mock('../chat/sidebar/use-fleet-roster', () => ({ useFleetRoster: () => {} }))
 vi.mock('../chat/sidebar/simplified-bot-chat-row', () => ({ useBotModeLoaded: () => botMode }))
+vi.mock('@/plugins/hermes-bots/i18n', async original => (await import('@/test/bots-screen-mocks')).botsI18nMock(original))
 const roster: { agents: SimplifiedAgent[]; owner: string | null } = { agents: [], owner: 'alpha' }
 
 const twoAgents: SimplifiedAgent[] = [
@@ -456,10 +457,63 @@ describe('Bot Mode roster sections on the Agents page', () => {
     $lastRoster.set([])
   })
 
-  it('renders the one flat grid, as before sections, while no section exists', () => {
-    mountDirectory()
+  /** The whole rendered page with generated ids normalised; `without` drops one named button first. */
+  const surfaceOf = (without?: string) => {
+    const view = mountDirectory()
+    const page = view.container.cloneNode(true) as HTMLElement
 
+    if (without) {
+      const button = within(page).getByRole('button', { name: without })
+      button.remove()
+    }
+
+    view.unmount()
+
+    return page.innerHTML.replace(/_r_[a-z0-9]+_/g, '_id_').replace(/radix-[^" ]+/g, 'radix-id')
+  }
+
+  it('changes nothing but the New section button while Bot Mode is on and no section exists', () => {
+    botMode = false
+    const off = surfaceOf()
+
+    botMode = true
+    // Membership is filed (beforeEach) but no section exists: the one difference from Bot Mode off is
+    // New section, the way a first section gets made; take it out and the page is the same, byte for byte.
+    expect(surfaceOf('New section')).toBe(off)
     expect(document.querySelector('.agent-directory-group')).toBeNull()
-    expect(document.querySelectorAll('.agent-directory-card')).toHaveLength(3)
   })
+
+  it('shows nothing new with Bot Mode off, even with stale section data', () => {
+    botMode = false
+    $botMeta.set({})
+    const clean = surfaceOf()
+
+    $botSections.set([{ id: 'w', name: 'Writing' }])
+    $botMeta.set({ 'alpha::drafts': { sectionId: 'w' } })
+    const stale = surfaceOf()
+
+    expect(stale).toBe(clean)
+    expect(stale).not.toContain('agent-directory-group')
+    expect(stale).not.toContain('New section')
+  })
+})
+
+it('makes an empty section from the Agents page with Bot Mode’s New section', async () => {
+  botMode = true
+  render(
+    <MemoryRouter>
+      <AgentDirectory onClose={vi.fn()} />
+    </MemoryRouter>,
+    { wrapper: withQueries }
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: /new section/i }))
+  fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Clients' } })
+  fireEvent.click(screen.getByRole('button', { name: /create/i }))
+
+  expect($botSections.get().map(section => section.name)).toEqual(['Clients'])
+  // The new section is a heading of its own straight away, ready for the agents' Move to.
+  expect(await screen.findByRole('group', { name: 'Clients' })).toBeTruthy()
+  botMode = false
+  $botSections.set([])
 })

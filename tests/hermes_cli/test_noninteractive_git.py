@@ -283,14 +283,6 @@ def test_git_clone_against_auth_remote_fails_fast(tmp_path: Path):
         server.server_close()
 
 
-def test_hardened_env_keeps_the_git_for_windows_directory_cache():
-    # Git for Windows turns core.fscache on in the system config this env nulls; without it a hardened
-    # ``git status`` lstat()s the work tree file by file (2.5x slower on the hermes-agent checkout).
-    env = noninteractive_git_env({})
-    injected = {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))}
-    assert injected["core.fscache"] == "true"
-
-
 @pytest.mark.real_safe_directory
 def test_a_git_probe_walks_path_for_git_once(monkeypatch):
     # Locating git stats every PATH directory (~35 ms on a long Windows PATH); a probe did it three times.

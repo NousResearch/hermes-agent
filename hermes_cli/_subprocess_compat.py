@@ -319,10 +319,6 @@ _GIT_CONFIG_OVERRIDES = {
     "core.askPass": "",
     "core.fsmonitor": "false",
     "core.untrackedCache": "false",
-    # Git for Windows enables its in-memory directory cache in the *system* config, which the
-    # isolation below nulls: without it every hardened ``git status`` lstat()s the tree one file
-    # at a time (360 ms vs 140 ms on this checkout). Windows-only key; other gits ignore it.
-    "core.fscache": "true",
     "core.hooksPath": os.devnull,
     "core.pager": "cat",
     "core.editor": "true",

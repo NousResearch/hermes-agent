@@ -278,7 +278,7 @@ function ConfigSettingsInner({
 
   // Keep the seed, baseline and write owner together across presentation changes.
   // Refetches must not replace unsaved fields or redirect their eventual write.
-  // eslint-disable-next-line no-restricted-syntax -- scoped editor draft, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- scoped editor draft, not an atom mirror
   useEffect(() => {
     if (loadedConfig && !draft.current) {
       draft.current = {
@@ -332,7 +332,7 @@ function ConfigSettingsInner({
     // scopeProfile is constant per mount (the inner component is keyed on it).
   }, [requestScope])
 
-  // eslint-disable-next-line no-restricted-syntax -- autosave bookkeeping refs, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- autosave bookkeeping refs, not an atom mirror
   useEffect(() => {
     const pending = draft.current
 

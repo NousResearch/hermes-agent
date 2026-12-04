@@ -1893,7 +1893,7 @@ describe('discontinued retirement notice', () => {
 
   it('dismissal persists per channel revision: a re-check stays quiet, a new retirement re-notifies', async () => {
     await checkUpdates({ force: true })
-    ;(notifySpy.mock.calls[0]?.[0] as { onDismiss: () => void }).onDismiss()
+    ;(notifySpy.mock.calls[0]?.[0] as { onDismiss: () => void } | undefined)?.onDismiss()
     notifySpy.mockClear()
 
     // Plain re-check of the same retired revision: no nag.

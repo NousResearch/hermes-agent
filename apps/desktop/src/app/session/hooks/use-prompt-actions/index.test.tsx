@@ -2977,7 +2977,7 @@ describe('usePromptActions redirectPrompt', () => {
       text: 'nudge the run'
     })
     expect(requestGateway).not.toHaveBeenCalledWith('prompt.submit', expect.anything())
-    expect((capturedStates.at(-1)?.messages as unknown[]).at(-1)).toMatchObject({
+    expect((capturedStates.at(-1)?.messages as unknown[] | undefined)?.at(-1)).toMatchObject({
       role: 'user',
       parts: [{ type: 'text', text: 'nudge the run' }]
     })
@@ -3116,7 +3116,7 @@ describe('usePromptActions redirectPrompt', () => {
       text: 'build-window nudge'
     })
     expect(requestGateway).not.toHaveBeenCalledWith('prompt.submit', expect.anything())
-    expect((capturedStates.at(-1)?.messages as unknown[]).at(-1)).toMatchObject({
+    expect((capturedStates.at(-1)?.messages as unknown[] | undefined)?.at(-1)).toMatchObject({
       role: 'user',
       parts: [{ type: 'text', text: 'build-window nudge' }]
     })
@@ -5571,7 +5571,7 @@ describe('usePromptActions live-owner refusal (#106217)', () => {
 
     expect(await handle!.submitText('continue here')).toBe(false)
 
-    const bubble = (latest?.messages as { error?: string; errorSurface?: Record<string, unknown> }[]).at(-1)
+    const bubble = (latest?.messages as { error?: string; errorSurface?: Record<string, unknown> }[] | undefined)?.at(-1)
 
     expect(bubble?.error).toBeTruthy()
     expect(bubble?.errorSurface).toEqual({ layer: 'gateway', code: 'SESSION_NOT_OWNED', retryable: false })

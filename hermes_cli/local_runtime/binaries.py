@@ -64,14 +64,58 @@ def select_backend(gpu_vendor: str | None, os_name: str | None = None) -> str:
     return "cpu"
 
 
-def _candidates(requested: str, gpu_vendor: str | None, target: str) -> tuple[str, ...]:
+_LOGGED_SHORTFALLS: set[str] = set()
+
+
+def _cuda_label(encoded: int) -> str:
+    return f"{encoded // 1000}.{encoded % 1000 // 10}"
+
+
+def _cuda_driver_shortfall(version: str, cuda_driver: int | None) -> str | None:
+    """Why the CUDA build of llama.cpp tag ``version`` cannot be trusted on a driver that supports
+    CUDA ``cuda_driver`` (cuDriverGetVersion's encoding), or None when it can or the driver is
+    unknown. A GPU the build has no native code for JIT-compiles its kernels at load, which fails
+    on a driver older than the toolkit, so auto mode does not bet on the card being covered."""
+    if cuda_driver is None:
+        return None
+    needed = pm.get_package(BACKEND_PACKAGES["cuda"]).minimum_driver_cuda(version)
+    if cuda_driver >= needed:
+        return None
+    return (f"the NVIDIA driver supports CUDA {_cuda_label(cuda_driver)}, but llama.cpp b{version}'s "
+            f"CUDA build needs {_cuda_label(needed)}; update the driver, or set "
+            f"local_runtime.backend: cuda if this GPU is one the build compiles for")
+
+
+def _probe_cuda_driver(gpu_vendor: str | None) -> int | None:
+    if "nvidia" not in (gpu_vendor or "").lower():
+        return None
+    from hermes_cli.local_runtime.hardware import cuda_driver_version
+
+    return cuda_driver_version()
+
+
+def _candidates(requested: str, gpu_vendor: str | None, target: str,
+                cuda_driver: int | None = None) -> tuple[str, ...]:
+    """Backends to try, best first. Auto drops CUDA when ``cuda_driver`` is too old for the pinned
+    CUDA build; an explicit backend is the user's call and is never second-guessed."""
     if requested != "auto":
         if requested not in BACKEND_PACKAGES:
             raise BinaryResolutionError(f"unknown backend {requested}")
         return (requested,)
     preferred = select_backend(gpu_vendor, "macos" if target.startswith("darwin-") else "other")
     fallback = ("vulkan", "cpu") if gpu_vendor else ("cpu",)
-    return tuple(dict.fromkeys((preferred, *fallback)))
+    order = tuple(dict.fromkeys((preferred, *fallback)))
+    if order[0] != "cuda":
+        return order
+    pinned = pm.Lockfile(pm.paths.lockfile_path()).version(BACKEND_PACKAGES["cuda"])
+    shortfall = _cuda_driver_shortfall(pinned, cuda_driver) if pinned else None
+    if shortfall is None:
+        return order
+    # Status panes poll this every few seconds: say it once per process, not once per poll.
+    if shortfall not in _LOGGED_SHORTFALLS:
+        _LOGGED_SHORTFALLS.add(shortfall)
+        logger.warning("local runtime: using %s instead of CUDA: %s", order[1], shortfall)
+    return order[1:]
 
 
 def unavailable_reason(backend: str, target: str | None = None) -> str | None:
@@ -92,13 +136,15 @@ def unavailable_reason(backend: str, target: str | None = None) -> str | None:
 def resolve_backend(requested: str = "auto", *, gpu_vendor: str | None = None,
                     target: str | None = None) -> str:
     """Explicit choices are strict. Auto only falls back to compatible pinned builds."""
+    cuda_driver = None
     if requested == "auto" and target is None and gpu_vendor is None:
         from hermes_cli.local_runtime.bootstrap import _detect_gpu_vendor
 
         gpu_vendor = _detect_gpu_vendor()
+        cuda_driver = _probe_cuda_driver(gpu_vendor)
     target = target or pm.current_target()
     reasons = []
-    for backend in _candidates(requested, gpu_vendor, target):
+    for backend in _candidates(requested, gpu_vendor, target, cuda_driver):
         reason = unavailable_reason(backend, target)
         if reason is None:
             return backend
@@ -116,12 +162,13 @@ def _installed(candidates: tuple[str, ...], allow_outdated: bool) -> Engine | No
 
 def installed_engine(backend: str = "auto", *, allow_outdated: bool = True) -> Engine | None:
     """Boot may retain a prior PM pin and moves a pre-PM engine into PM's store once; it never downloads."""
-    vendor = None
+    vendor = cuda_driver = None
     if backend == "auto":
         from hermes_cli.local_runtime.bootstrap import _detect_gpu_vendor
 
         vendor = _detect_gpu_vendor()
-    candidates = _candidates(backend, vendor, pm.current_target())
+        cuda_driver = _probe_cuda_driver(vendor)
+    candidates = _candidates(backend, vendor, pm.current_target(), cuda_driver)
     engine = _installed(candidates, allow_outdated)
     if engine is None and any(adopt_legacy_engine(candidate) for candidate in candidates):
         engine = _installed(candidates, allow_outdated)

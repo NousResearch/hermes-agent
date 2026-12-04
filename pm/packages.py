@@ -1869,11 +1869,22 @@ class LlamaCppCuda(LlamaCpp):
     # b12167's release notes name 13.5 files; the archives attached to it are 13.4 builds.
     _FIRST_CUDA_13_5 = 12170
 
+    def toolkit(self, version: str) -> str:
+        """The CUDA toolkit upstream built tag ``version`` with."""
+        return "13.5" if int(version) >= self._FIRST_CUDA_13_5 else "13.4"
+
+    def minimum_driver_cuda(self, version: str) -> int:
+        """The oldest driver, in cuDriverGetVersion's encoding (13050 = 13.5), that runs tag
+        ``version`` on every GPU: one the build has no native code for JIT-compiles its kernels
+        at load, which needs a driver at least as new as the toolkit."""
+        major, minor = self.toolkit(version).split(".")
+        return int(major) * 1000 + int(minor) * 10
+
     def _asset_names(self, version: str, target: str) -> list[str]:
         # An engine installed before the package manager is adopted by the archive names of its
         # own tag, so an older version keeps the toolkit upstream built it with. Upstream names
         # the Windows cudart zip without the build tag and the Linux one with it.
-        toolkit = "13.5" if int(version) >= self._FIRST_CUDA_13_5 else "13.4"
+        toolkit = self.toolkit(version)
         infix = self.assets[target].format(toolkit=toolkit)
         ext = "zip" if target.startswith("win32") else "tar.gz"
         cudart = (

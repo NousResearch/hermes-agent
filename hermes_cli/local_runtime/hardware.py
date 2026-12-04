@@ -281,6 +281,32 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
     return None
 
 
+def _cuda_driver_library():
+    """The CUDA driver's own DLL/SO via ctypes, or None when no NVIDIA driver is installed."""
+    import ctypes
+
+    for name in ("nvcuda.dll", "libcuda.so.1", "libcuda.so"):
+        with suppress(OSError):
+            return ctypes.CDLL(name)
+    return None
+
+
+def cuda_driver_version() -> int | None:
+    """The newest CUDA version the installed driver supports, as the driver API encodes it
+    (1000 * major + 10 * minor: 13050 is 13.5), or None when there is no readable driver.
+    cuDriverGetVersion needs no cuInit and no device, so it answers even with the GPU busy."""
+    import ctypes
+
+    cuda = _cuda_driver_library()
+    if cuda is None:
+        return None
+    version = ctypes.c_int()
+    with suppress(OSError, AttributeError):
+        if cuda.cuDriverGetVersion(ctypes.byref(version)) == 0 and version.value > 0:
+            return version.value
+    return None
+
+
 def _cuda_driver_pool() -> tuple[int, bool | None] | None:
     """(allocator_total_bytes, integrated_or_None) from the CUDA driver API via ctypes against the
     driver's own DLL/SO — no toolkit, no subprocess, ~ms. INTEGRATED is the vendor's own
@@ -288,13 +314,8 @@ def _cuda_driver_pool() -> tuple[int, bool | None] | None:
     carve-out devices, several times what nvidia-smi reports)."""
     import ctypes
 
-    for name in ("nvcuda.dll", "libcuda.so.1", "libcuda.so"):
-        try:
-            cuda = ctypes.CDLL(name)
-            break
-        except OSError:
-            continue
-    else:
+    cuda = _cuda_driver_library()
+    if cuda is None:
         return None
     with suppress(OSError, AttributeError):
         if cuda.cuInit(0) != 0:

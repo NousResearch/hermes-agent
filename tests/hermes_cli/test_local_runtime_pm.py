@@ -56,3 +56,20 @@ def test_missing_pin_is_refused_instead_of_constructing_download_url(tmp_path, m
     assert binaries.pinned_tag("cpu") == "b123"
     with pytest.raises(binaries.BinaryResolutionError, match="not pinned"):
         binaries.resolve_backend("cpu", target=pm.current_target())
+
+
+@pytest.mark.parametrize("driver,expected", [(13040, "vulkan"), (13050, "cuda"), (13060, "cuda"), (None, "cuda")])
+def test_auto_skips_a_cuda_build_newer_than_the_driver(driver, expected):
+    """A GPU the CUDA build carries no native code for JIT-compiles its kernels at load, which
+    fails on a driver older than the build's toolkit, so auto picks Vulkan there. An unreadable
+    driver keeps CUDA: the probe failing is no evidence the driver is old."""
+    pinned = Lockfile(paths.lockfile_path()).version("llamacpp-cuda")
+    assert pm.get_package("llamacpp-cuda").minimum_driver_cuda(pinned) == 13050
+    candidates = binaries._candidates("auto", "nvidia", "linux-x64", driver)
+    assert candidates[0] == expected
+    assert "cpu" in candidates
+
+
+def test_explicit_cuda_is_kept_on_an_old_driver():
+    """`local_runtime.backend: cuda` is the escape hatch for cards the build does compile for."""
+    assert binaries._candidates("cuda", "nvidia", "linux-x64", 13040) == ("cuda",)

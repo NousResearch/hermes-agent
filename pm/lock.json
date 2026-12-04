@@ -348,17 +348,17 @@
     "llamacpp-cpu": {
       "artifacts": {
         "darwin-arm64": {
-          "sha256": "2045e1d2dd7f06beed9a9a7594db1bb1c42e5b92bffcb3bd503679c8d7b6c8a9",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-macos-arm64.tar.gz"
+          "sha256": "1313088ed02871aaac3f7e565c147dcf32cc625dcdcfce4423b9b4814232cc26",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-macos-arm64.tar.gz"
         },
         "darwin-x64": {
-          "sha256": "aeed4abcae7e51a715a1e57b048e68647809bd52fef52c507317c990a55262f0",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-macos-x64.tar.gz"
+          "sha256": "07c84a02e8465c49dff1a9c2b5e4f94a674dee72605ac93e26ec02bf906baf34",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-macos-x64.tar.gz"
         },
         "linux-arm64": [
           {
-            "sha256": "5ee8d2be83f43c1de9a3e543d19cb56d59bbb7b4738d597bd561e44f47a5004f",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-ubuntu-arm64.tar.gz"
+            "sha256": "a9ba9977db127d279f6b607e08bb3c6724469c69e10040b3f1c45315a575a721",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-ubuntu-arm64.tar.gz"
           },
           {
             "sha256": "c1719335234ccdef7558e97b37b1f6baf069911ce2f26d2789336051a7c929cd",
@@ -367,8 +367,8 @@
         ],
         "linux-x64": [
           {
-            "sha256": "eb003cfeda7c9bf0163bc0c9da650c86bbc28e4f178a5f7d2685ea13536163de",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-ubuntu-x64.tar.gz"
+            "sha256": "32f9f921bfa13a5126b939f6e79ea773a8a41419131e53779439366053ac3200",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-ubuntu-x64.tar.gz"
           },
           {
             "sha256": "8627999dd5f3d38473774ce7924a62af9a2840b2238bc52611e38257bc140b5d",
@@ -377,8 +377,8 @@
         ],
         "win32-arm64": [
           {
-            "sha256": "5051209d216626da9e1424a649dd987328440f87d7669d7179982eac626b8523",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-win-cpu-arm64.zip"
+            "sha256": "3eb5922381a6a705657210d6f692b016cfa192ebded78ae5522c59de6a628d25",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-win-cpu-arm64.zip"
           },
           {
             "sha256": "4090d939c83e50ba36a3023bd46c7ea622082fadd88a42bd0a9bba445ff710c8",
@@ -387,8 +387,8 @@
         ],
         "win32-x64": [
           {
-            "sha256": "569990fcbacbe305aef41490f71df70088474a59d514ae3b1ee65c130ee74555",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-win-cpu-x64.zip"
+            "sha256": "885903c00645eac4498417566ee80541a08a99fa6a0d0c62fa50c02e18552c37",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-win-cpu-x64.zip"
           },
           {
             "sha256": "24a1c8dba0376d9b008ac2ba430d13c06664fc6f163511fd7866485030e289af",
@@ -396,18 +396,18 @@
           }
         ]
       },
-      "version": "12144"
+      "version": "12642"
     },
     "llamacpp-cuda": {
       "artifacts": {
         "linux-arm64": [
           {
-            "sha256": "6894870755b34274dc5cc787429c0f1cc7e56ae99e127bccbd71353b6c2f0830",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-ubuntu-cuda-13.4-arm64.tar.gz"
+            "sha256": "9c5ae4f3ce71ae099a9040a88a2845b2bd3324564c79a7631977b23821e2c8ca",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-ubuntu-cuda-13.5-arm64.tar.gz"
           },
           {
-            "sha256": "c885ddbcbd2ee44e4986ccbbf5fe1425ee409fbd207f7704431f4512468679f7",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/cudart-llama-b12144-bin-ubuntu-cuda-13.4-arm64.tar.gz"
+            "sha256": "91610513ca737ffdd83e77976240e819f674951e1a3f263dcbdd44a90ad69acb",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/cudart-llama-b12642-bin-ubuntu-cuda-13.5-arm64.tar.gz"
           },
           {
             "sha256": "c1719335234ccdef7558e97b37b1f6baf069911ce2f26d2789336051a7c929cd",
@@ -416,12 +416,12 @@
         ],
         "linux-x64": [
           {
-            "sha256": "29a74e1294466481b17e518248dd26b9f9567937ac610fb15dbddcde7c5f21c7",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-ubuntu-cuda-13.4-x64.tar.gz"
+            "sha256": "3dc3a165ce21132c3ca0f13469e285e3ff262a97c5e126f126e464e33c61a018",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-ubuntu-cuda-13.5-x64.tar.gz"
           },
           {
-            "sha256": "a2574a9fef58a34cd70b6c015b6f92d07bd783048157eed3da727c9d29779692",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/cudart-llama-b12144-bin-ubuntu-cuda-13.4-x64.tar.gz"
+            "sha256": "804e17b8432d2f9c79e2e680bc06312935f3df6a24fb64b6e1a04469bfaa4f5e",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/cudart-llama-b12642-bin-ubuntu-cuda-13.5-x64.tar.gz"
           },
           {
             "sha256": "8627999dd5f3d38473774ce7924a62af9a2840b2238bc52611e38257bc140b5d",
@@ -430,12 +430,12 @@
         ],
         "win32-arm64": [
           {
-            "sha256": "026e6645ce0980b8a3b9c73fed55a3c140d97a86838680b9e47022b04b4a92a6",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-win-cuda-13.4-arm64.zip"
+            "sha256": "a57f683230df9a1877c1e039703a845851a66fc66adeedcf34d3587fba882d72",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-win-cuda-13.5-arm64.zip"
           },
           {
-            "sha256": "642dcde8805b3e3165ca710a5443b3b4044b27d96bd3ee3132473988c9bcb774",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/cudart-llama-bin-win-cuda-13.4-arm64.zip"
+            "sha256": "f89e7b2457f627d052dd99f42205ddfd01964454809754cdc649cffc74320dca",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/cudart-llama-bin-win-cuda-13.5-arm64.zip"
           },
           {
             "sha256": "4090d939c83e50ba36a3023bd46c7ea622082fadd88a42bd0a9bba445ff710c8",
@@ -444,12 +444,12 @@
         ],
         "win32-x64": [
           {
-            "sha256": "19809fbc335671be6e964c874a19ce879b64ef0e1f9431a23ce9654bf71f44ce",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-win-cuda-13.4-x64.zip"
+            "sha256": "06fa2e09ddb913cb993f79b2d1ce32a157c5df0aae7e6bdc5a6bf08e872cc2e7",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-win-cuda-13.5-x64.zip"
           },
           {
-            "sha256": "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/cudart-llama-bin-win-cuda-13.4-x64.zip"
+            "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/cudart-llama-bin-win-cuda-13.5-x64.zip"
           },
           {
             "sha256": "24a1c8dba0376d9b008ac2ba430d13c06664fc6f163511fd7866485030e289af",
@@ -457,14 +457,14 @@
           }
         ]
       },
-      "version": "12144"
+      "version": "12642"
     },
     "llamacpp-hip": {
       "artifacts": {
         "linux-x64": [
           {
-            "sha256": "71c0039bb9b8c5fcb0d976e5437559f6b35168f7dab3686e4085df7cd6670bfc",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-ubuntu-rocm-10.0-x64.tar.gz"
+            "sha256": "131e4dd4b62fdd4e7af5d3c348e9f197a44b9d13d73c80bfea8faa770c179030",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-ubuntu-rocm-10.0-x64.tar.gz"
           },
           {
             "sha256": "8627999dd5f3d38473774ce7924a62af9a2840b2238bc52611e38257bc140b5d",
@@ -473,8 +473,8 @@
         ],
         "win32-x64": [
           {
-            "sha256": "349eaeab6e61279b4498fa02ee485298eb1a7dd204b92bc4e45ce9ef179a8486",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-win-rocm-10.0-x64.zip"
+            "sha256": "0ae0fcb8b3bdee82d40d473f8f26bec587c58f7b8fd6271bc9f4241d9a5e3547",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-win-rocm-10.0-x64.zip"
           },
           {
             "sha256": "24a1c8dba0376d9b008ac2ba430d13c06664fc6f163511fd7866485030e289af",
@@ -482,27 +482,27 @@
           }
         ]
       },
-      "version": "12144"
+      "version": "12642"
     },
     "llamacpp-metal": {
       "artifacts": {
         "darwin-arm64": {
-          "sha256": "2045e1d2dd7f06beed9a9a7594db1bb1c42e5b92bffcb3bd503679c8d7b6c8a9",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-macos-arm64.tar.gz"
+          "sha256": "1313088ed02871aaac3f7e565c147dcf32cc625dcdcfce4423b9b4814232cc26",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-macos-arm64.tar.gz"
         },
         "darwin-x64": {
-          "sha256": "aeed4abcae7e51a715a1e57b048e68647809bd52fef52c507317c990a55262f0",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-macos-x64.tar.gz"
+          "sha256": "07c84a02e8465c49dff1a9c2b5e4f94a674dee72605ac93e26ec02bf906baf34",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-macos-x64.tar.gz"
         }
       },
-      "version": "12144"
+      "version": "12642"
     },
     "llamacpp-vulkan": {
       "artifacts": {
         "linux-arm64": [
           {
-            "sha256": "ca0ed529df573037d1783f0f792e1132e1736f9abc5991db375ce15c32013469",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-ubuntu-vulkan-arm64.tar.gz"
+            "sha256": "c6ccd733fb04f05375f2fe09432ab5d91d6490b3b481d8375f1df70c011a335c",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-ubuntu-vulkan-arm64.tar.gz"
           },
           {
             "sha256": "c1719335234ccdef7558e97b37b1f6baf069911ce2f26d2789336051a7c929cd",
@@ -511,8 +511,8 @@
         ],
         "linux-x64": [
           {
-            "sha256": "07d0ce0d86c5c7962ba0072130b727ad80f6ea4a22e7d5f1d14df9a9601c390c",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-ubuntu-vulkan-x64.tar.gz"
+            "sha256": "d38276b7fee3334c6bb08026c75f4855eb25987b3c656dc965608615548806aa",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-ubuntu-vulkan-x64.tar.gz"
           },
           {
             "sha256": "8627999dd5f3d38473774ce7924a62af9a2840b2238bc52611e38257bc140b5d",
@@ -521,8 +521,8 @@
         ],
         "win32-x64": [
           {
-            "sha256": "4824892a8bf28726a2790c8c9041e146c4357c51f6fb22184f8ac58985ed6384",
-            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12144/llama-b12144-bin-win-vulkan-x64.zip"
+            "sha256": "c632e893ade8f6d26d82c6896a0b4a028d3e805dc4e9796eed4f9de421e28118",
+            "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12642/llama-b12642-bin-win-vulkan-x64.zip"
           },
           {
             "sha256": "24a1c8dba0376d9b008ac2ba430d13c06664fc6f163511fd7866485030e289af",
@@ -530,7 +530,7 @@
           }
         ]
       },
-      "version": "12144"
+      "version": "12642"
     },
     "node": {
       "artifacts": {

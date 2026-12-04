@@ -122,6 +122,27 @@ describe('touch user bubble clamp', () => {
     expect(screen.queryByRole('button', { name: 'Expand message' })).toBeNull()
   })
 
+  // Reading scrollHeight outside ResizeObserver timing forces a layout, and the
+  // observer delivers every bubble's size at once: a read per bubble between the
+  // style writes turns one delivery into a reflow cascade.
+  it('sizes the clamp from the observed height without reading scrollHeight', async () => {
+    renderTouchThread()
+    await screen.findByText(PROMPT)
+
+    const reads: Element[] = []
+
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      reads.push(this)
+
+      return 0
+    })
+
+    const body = layOutPrompt(400)
+
+    expect(body.dataset.clamped).toBe('true')
+    expect(reads.filter(element => body.contains(element))).toEqual([])
+  })
+
   it('re-measures the clamp when crossing between medium and compact width classes', async () => {
     $widthClass.set('medium')
     let clampMaxHeight = '92px'

@@ -1224,11 +1224,6 @@
     padding-inline: 1rem;
   }
 
-  :root[data-shell='portal'] .conn-dirty-bar,
-  :root[data-shell='portal'] .conn-save-bar {
-    padding-inline: 1rem;
-  }
-
   :root[data-shell='portal'] .conn-check-grid,
   :root[data-shell='portal'] .conn-filter-grid {
     grid-template-columns: minmax(0, 1fr);

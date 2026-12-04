@@ -1,0 +1,378 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { NotificationStack } from '@/components/notifications'
+import { I18nProvider } from '@/i18n'
+import { queryClient } from '@/lib/query-client'
+import { previewInterfaceMode } from '@/store/interface-mode'
+import { clearNotifications } from '@/store/notifications'
+import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
+
+import type { McpServersController } from '../../mcp/use-mcp-servers'
+import type { HostedConnectorsView } from '../data/queries'
+import { ConnectorRpcError } from '../data/rpc'
+import type * as ConnectorRpcModule from '../data/rpc'
+import type { AccountRow, ConnectorCardModel } from '../types'
+
+import { ConnectionToolsPage, type ConnectionToolsPageProps } from './connection-tools-page'
+
+const { TOOLS, connectorPolicy, setConnectorPolicy } = vi.hoisted(() => ({
+  TOOLS: [
+    {
+      categories: ['Issues'],
+      deprecated: false,
+      description: 'List every issue.',
+      facet: 'read',
+      hints: [],
+      name: 'list_issues',
+      slug: 'list_issues'
+    },
+    {
+      categories: ['Issues'],
+      deprecated: false,
+      description: 'Create an issue.',
+      facet: 'write',
+      hints: [],
+      name: 'create_issue',
+      slug: 'create_issue'
+    },
+    {
+      categories: ['Issues'],
+      deprecated: false,
+      description: 'Delete an issue.',
+      facet: 'destructive',
+      hints: [],
+      name: 'delete_issue',
+      slug: 'delete_issue'
+    },
+    {
+      categories: ['Admin'],
+      deprecated: false,
+      description: 'Old admin tool.',
+      facet: 'read',
+      hints: [],
+      name: 'old_tool',
+      slug: 'old_tool'
+    }
+  ],
+  connectorPolicy: vi.fn(),
+  setConnectorPolicy: vi.fn()
+}))
+
+vi.mock('../data/queries', () => ({
+  useConnectorTools: () => ({
+    refresh: () => undefined,
+    retry: () => undefined,
+    signedOut: false,
+    status: null,
+    tools: TOOLS
+  })
+}))
+
+vi.mock('../data/rpc', async importOriginal => {
+  const actual = await importOriginal<typeof ConnectorRpcModule>()
+
+  return {
+    ...actual,
+    connectorPolicy: (...args: unknown[]) => connectorPolicy(...args),
+    setConnectorPolicy: (...args: unknown[]) => setConnectorPolicy(...args)
+  }
+})
+
+const okSave = { revision: 'rev-2' }
+
+const WORK: AccountRow = {
+  active: true,
+  alias: 'Work',
+  connection_id: 'ca_work',
+  connector: 'gmail',
+  created_at: '2026-10-05T00:00:00Z',
+  label: 'Gmail account',
+  status: 'active',
+  updated_at: '2026-10-05T00:00:00Z'
+}
+
+function hostedView({
+  disabled = ['old_tool'],
+  revision = 'rev-1'
+}: { disabled?: string[]; revision?: string } = {}): HostedConnectorsView {
+  return {
+    accounts: [WORK],
+    accountsLoaded: true,
+    listSlugs: new Set(['gmail']),
+    phase: 'ready',
+    policy: {
+      member: {
+        allowed: null,
+        denied: new Set(),
+        revision,
+        tags: { disable: [], enable: [] },
+        tools: { gmail: disabled }
+      },
+      others: []
+    },
+    refetch: vi.fn(),
+    retryRules: vi.fn(),
+    rows: [],
+    rulesFailed: false,
+    rulesSignedOut: false,
+    titles: {}
+  }
+}
+
+const CARD: ConnectorCardModel = {
+  inCatalog: true,
+  name: 'Gmail',
+  residency: 'hosted',
+  slug: 'gmail',
+  state: 'connected',
+  stateWord: 'connected',
+  ways: {
+    hosted: {
+      accounts: [WORK],
+      connected: true,
+      retiredAccounts: [],
+      state: 'connected'
+    },
+    local: null
+  }
+}
+
+const CONTROLLER = {
+  authenticate: vi.fn(async () => undefined),
+  probes: {},
+  runProbe: vi.fn(async () => undefined),
+  servers: {},
+  setServerEnabled: vi.fn(async () => undefined),
+  setServerTools: vi.fn(async () => true)
+} as unknown as McpServersController
+
+function pageProps(overrides: Partial<ConnectionToolsPageProps> = {}): ConnectionToolsPageProps {
+  return {
+    agentControls: true,
+    card: CARD,
+    controller: CONTROLLER,
+    hosted: hostedView(),
+    onBack: vi.fn(),
+    onDisconnect: vi.fn(),
+    onReconnect: vi.fn(),
+    profile: 'default',
+    ...overrides
+  }
+}
+
+function elements(overrides: Partial<ConnectionToolsPageProps> = {}, toasts = false) {
+  return (
+    <I18nProvider>
+      <ConnectionToolsPage {...pageProps(overrides)} />
+      {toasts ? <NotificationStack /> : null}
+    </I18nProvider>
+  )
+}
+
+function renderTools(overrides: Partial<ConnectionToolsPageProps> = {}, toasts = false) {
+  return render(elements(overrides, toasts))
+}
+
+function policyCall(index: number): { change: { disabled_tools?: string[]; type?: string }; expected: string } {
+  const call = setConnectorPolicy.mock.calls[index] ?? []
+
+  return { change: call[1] as { disabled_tools?: string[]; type?: string }, expected: call[2] as string }
+}
+
+beforeAll(stubResizeObserver)
+
+beforeEach(() => {
+  stubMenuDomApis()
+  previewInterfaceMode('simple')
+  clearNotifications()
+  setConnectorPolicy.mockReset()
+  setConnectorPolicy.mockResolvedValue(okSave)
+  connectorPolicy.mockReset()
+})
+
+afterEach(() => {
+  cleanup()
+  clearNotifications()
+  previewInterfaceMode(null)
+  vi.restoreAllMocks()
+})
+
+describe('ConnectionToolsPage immediate saving', () => {
+  it('writes a flipped switch at once, disables every switch while the write is in flight, and keeps no save bar', async () => {
+    let finish: ((value: typeof okSave) => void) | undefined
+
+    setConnectorPolicy.mockImplementationOnce(() => {
+      const gate = Promise.withResolvers<typeof okSave>()
+
+      finish = gate.resolve
+
+      return gate.promise
+    })
+
+    renderTools()
+
+    const toggle = screen.getByRole('switch', { name: 'Turn list_issues off' })
+    const other = screen.getByRole('switch', { name: 'Turn create_issue off' })
+
+    fireEvent.click(toggle)
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(1))
+    expect(policyCall(0).change).toMatchObject({
+      connector: 'gmail',
+      disabled_tools: ['old_tool', 'list_issues'],
+      type: 'tools'
+    })
+    expect(toggle.hasAttribute('disabled')).toBe(true)
+    expect(other.hasAttribute('disabled')).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByText(/unsaved changes/i)).toBeNull()
+
+    await act(async () => finish?.(okSave))
+
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false))
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('turns an area off in one write and offers a keyboard-reachable Undo in a polite live region', async () => {
+    renderTools({}, true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn all off: Issues' }))
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(1))
+    expect(policyCall(0).change).toMatchObject({
+      connector: 'gmail',
+      disabled_tools: ['old_tool', 'list_issues', 'create_issue', 'delete_issue'],
+      type: 'tools'
+    })
+    expect(policyCall(0).expected).toBe('rev-1')
+
+    const undo = await screen.findByRole('button', { name: 'Undo' })
+    const live = undo.closest('[role="status"]')
+
+    expect(live?.getAttribute('aria-live')).toBe('polite')
+    expect(live?.textContent).toContain('3 tools turned off.')
+
+    undo.focus()
+    expect(undo.ownerDocument.activeElement).toBe(undo)
+
+    fireEvent.click(undo)
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(2))
+    expect(policyCall(1).change.disabled_tools).toEqual(['old_tool'])
+    expect(policyCall(1).expected).toBe('rev-2')
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull())
+  })
+
+  it('turns an area on in one write with the real changed count', async () => {
+    renderTools(
+      {
+        hosted: hostedView({ disabled: ['list_issues', 'create_issue', 'delete_issue', 'old_tool'] })
+      },
+      true
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn all on: Issues' }))
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(1))
+    expect(policyCall(0).change.disabled_tools).toEqual(['old_tool'])
+
+    expect(await screen.findByText('3 tools turned on.')).toBeTruthy()
+  })
+
+  it('keeps the bulk result when Undo fails, then retries the undo from Try again', async () => {
+    renderTools({}, true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn all off: Issues' }))
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(1))
+
+    const undo = await screen.findByRole('button', { name: 'Undo' })
+    const list = screen.getByRole('switch', { name: 'Turn list_issues on' })
+
+    setConnectorPolicy.mockRejectedValueOnce(new Error('undo failed'))
+    fireEvent.click(undo)
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(2))
+
+    const alerts = await screen.findAllByRole('alert')
+    const failed = alerts.find(alert => alert.querySelector('.conn-conflict-title')) as HTMLElement
+
+    expect(failed).toBeTruthy()
+    expect(list.getAttribute('aria-checked')).toBe('false')
+    expect(policyCall(1).change.disabled_tools).toEqual(['old_tool'])
+
+    setConnectorPolicy.mockResolvedValueOnce(okSave)
+    fireEvent.click(within(failed).getByRole('button', { name: 'Try again' }))
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(3))
+    expect(policyCall(2).change.disabled_tools).toEqual(['old_tool'])
+    expect(policyCall(2).expected).toBe('rev-2')
+
+    await waitFor(() => expect(list.getAttribute('aria-checked')).toBe('true'))
+    expect(failed.isConnected).toBe(false)
+  })
+
+  it('reverts a failed switch and retries the same write from Try again', async () => {
+    setConnectorPolicy.mockRejectedValueOnce(new Error('gateway down'))
+
+    renderTools()
+
+    const toggle = screen.getByRole('switch', { name: 'Turn list_issues off' })
+
+    fireEvent.click(toggle)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Those tool rules were not saved.')
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+
+    setConnectorPolicy.mockResolvedValueOnce(okSave)
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+
+    await waitFor(() => expect(setConnectorPolicy).toHaveBeenCalledTimes(2))
+    expect(policyCall(1).change.disabled_tools).toEqual(['old_tool', 'list_issues'])
+
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('reloads a conflicting list and shows the conflict notice', async () => {
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue()
+
+    setConnectorPolicy.mockRejectedValueOnce(new ConnectorRpcError('conflict', undefined, 'POLICY_CONFLICT'))
+    connectorPolicy.mockResolvedValueOnce({
+      layers: [
+        {
+          body: { mode: 'unrestricted', tools: { gmail: ['list_issues'] } },
+          kind: 'member',
+          revision: 'rev-2'
+        }
+      ]
+    })
+
+    const view = renderTools()
+    const toggle = screen.getByRole('switch', { name: 'Turn list_issues off' })
+
+    fireEvent.click(toggle)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Someone changed this rule while you were editing.')
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect(invalidate).toHaveBeenCalled()
+
+    view.rerender(elements({ hosted: hostedView({ disabled: ['list_issues'], revision: 'rev-2' }) }))
+
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
+  })
+
+  it('keeps the count sentence and drops the save-together wording', () => {
+    renderTools()
+
+    expect(screen.getByText('3 of 4 tools on. Changes apply to every agent that uses Gmail.')).toBeTruthy()
+    expect(screen.queryByText(/Changes save together/i)).toBeNull()
+    expect(screen.queryByText(/unsaved changes/i)).toBeNull()
+    expect(screen.queryByRole('region', { name: /unsaved/i })).toBeNull()
+  })
+})

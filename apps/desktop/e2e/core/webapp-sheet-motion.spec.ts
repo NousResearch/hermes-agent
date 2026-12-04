@@ -356,6 +356,25 @@ async function assertSingleFocusRingOnCloseButton(page: Page) {
   expect(focusStyle.boxShadow, 'close × button retires Tailwind focus-visible ring box-shadow').toBe('none')
 }
 
+async function openFirstRoutineDetail(page: Page) {
+  await page.evaluate(() => {
+    window.location.hash = '#/cron'
+  })
+
+  const editButton = page.getByRole('button', { name: 'Edit' })
+  const firstRoutineRow = page.locator('.routines-row').first()
+
+  await expect(editButton.or(firstRoutineRow)).toBeVisible({ timeout: 20_000 })
+
+  if (await firstRoutineRow.isVisible()) {
+    await firstRoutineRow.click()
+  }
+
+  await expect(editButton).toBeVisible({ timeout: 20_000 })
+
+  return editButton
+}
+
 test('HADESK-408: Routine and Connections sheets slide+fade, reveal line by line, sweep, draw/erase ×, interrupt smoothly, and respect reduced motion', async () => {
   test.setTimeout(180_000)
 
@@ -399,15 +418,8 @@ test('HADESK-408: Routine and Connections sheets slide+fade, reveal line by line
     await page.goto(webappLaunchLink(sandbox))
     await expect(composer(page)).toBeVisible({ timeout: 120_000 })
 
-    // Routine sheet (#/cron) — click the routine row to enter detail view, then open Edit sheet.
-    await page.evaluate(() => {
-      window.location.hash = '#/cron'
-    })
-    const firstRoutineRow = page.locator('.routines-row').first()
-    await expect(firstRoutineRow).toBeVisible({ timeout: 20_000 })
-    await firstRoutineRow.click()
-    const editButton = page.getByRole('button', { name: 'Edit' })
-    await expect(editButton).toBeVisible({ timeout: 20_000 })
+    // Routine sheet (#/cron) — enter detail view, then open Edit sheet.
+    const editButton = await openFirstRoutineDetail(page)
 
     await assertSheetEnterAndCloseFlows(page, () => editButton.click(), {
       expectFooter: true,
@@ -476,11 +488,8 @@ test('HADESK-408: Routine and Connections sheets slide+fade, reveal line by line
     await page.locator('[data-slot="sheet-close-button"]').first().click()
     await expect(page.locator('[data-slot="connection-sheet"]')).toHaveCount(0, { timeout: 500 })
 
-    await page.evaluate(() => {
-      window.location.hash = '#/cron'
-    })
-    await expect(page.getByRole('button', { name: 'Edit' })).toBeVisible({ timeout: 20_000 })
-    await page.getByRole('button', { name: 'Edit' }).click()
+    const rmEditButton = await openFirstRoutineDetail(page)
+    await rmEditButton.click()
     await expect(page.locator('[data-slot="sheet-content"]')).toBeVisible()
 
     const rmOpen = await page.evaluate(() => {

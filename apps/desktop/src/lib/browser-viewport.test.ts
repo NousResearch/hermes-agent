@@ -182,6 +182,37 @@ describe('browser visible viewport', () => {
     expect(editor.textContent).toBe('in-progress draft')
   })
 
+  it('recovers the resting height after a rotation with the keyboard up, so raising it again still signals (HADESK-368)', () => {
+    vi.stubGlobal('navigator', { ...navigator, maxTouchPoints: 5 })
+    vi.stubGlobal('innerWidth', 412)
+    vi.stubGlobal('innerHeight', 860)
+    viewport.height = 860
+    const editor = document.createElement('textarea')
+    root.append(editor)
+    dispose = installBrowserViewport()
+    editor.focus()
+
+    const show = (width: number, height: number) => {
+      vi.stubGlobal('innerWidth', width)
+      vi.stubGlobal('innerHeight', height)
+      resize(height)
+    }
+
+    show(412, 540)
+    expect(document.documentElement.getAttribute('data-virtual-keyboard')).toBe('open')
+
+    // Landscape and back with the keyboard still up and the editor focused throughout.
+    show(860, 200)
+    show(412, 540)
+
+    // The OS hide button closes the keyboard without blurring the editor; then it comes back up.
+    show(412, 860)
+    expect(document.documentElement.getAttribute('data-virtual-keyboard')).toBeNull()
+    show(412, 540)
+    expect(document.documentElement.getAttribute('data-virtual-keyboard')).toBe('open')
+    expect(document.activeElement).toBe(editor)
+  })
+
   it('signals short viewport and virtual keyboard on resizes-visual and iOS focus-zoom without triggering on pinch-zoom (HADESK-368)', () => {
     vi.stubGlobal('navigator', { ...navigator, maxTouchPoints: 5 })
     vi.stubGlobal('innerWidth', 390)

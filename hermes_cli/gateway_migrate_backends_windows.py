@@ -913,10 +913,12 @@ def gateway_state(home: Path) -> dict:
     task = w.is_task_registered()
     # A disabled task starts nothing at sign-in: not auto-start (the plan refuses, see _gateway).
     installed = task or w.is_startup_entry_installed()
-    enabled = task_state(w.get_task_name()) != "disabled" if task else installed
+    state = task_state(w.get_task_name()) if task else None
+    enabled = state != "disabled" if task else installed
     foreign = foreign_task(home) if task else foreign_startup_entry(home) if installed else None
     return {"kind": "windows", "installed": installed, "enabled": enabled, "active": pid is not None,
             "running_pid": pid, "unit": w.get_task_name(), "task": task, "foreign": foreign,
+            "state_unread": bool(task) and state is None,  # the plan refuses: disabled or not is unknown
             "launcher_files": [str(p) for p in _launcher_paths() if p.exists()]}
 
 

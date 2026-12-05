@@ -6,3 +6,10 @@ export const CONTEXT_VARIANT_SUFFIX = '-900k'
 export function contextBudgetLabel(tokens?: number | null): string {
   return tokens && Number.isSafeInteger(tokens) && tokens > 0 ? `${Math.round(tokens / 1000)}K` : '900K'
 }
+
+/** The base model a `…-900k` large-context pick runs, or null for any other id. */
+export function contextPickBase(model: string): null | string {
+  const trimmed = model.trim()
+
+  return trimmed.toLowerCase().endsWith(CONTEXT_VARIANT_SUFFIX) ? trimmed.slice(0, -CONTEXT_VARIANT_SUFFIX.length) : null
+}

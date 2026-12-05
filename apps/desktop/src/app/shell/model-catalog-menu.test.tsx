@@ -1101,4 +1101,19 @@ describe('large-context (-900k) siblings', () => {
 
     await waitFor(() => expect(rowNames().some(name => /6-sol/i.test(name))).toBe(true))
   })
+
+  it('folds a favourite saved on the -900k row onto its base row, where its star clears it', async () => {
+    $favoriteModels.set([favoriteModelKey('openai-codex', 'gpt-6-sol-900k')])
+    getGlobalModelOptions.mockResolvedValue({ providers: [codex] })
+    renderMenu()
+
+    await screen.findByText('Favorites')
+    const star = await screen.findByRole('button', { name: 'Remove from favorites' })
+
+    expect(star.closest('[data-slot="dropdown-menu-sub-trigger"]')?.textContent).toMatch(/6-sol/i)
+
+    fireEvent.click(star)
+
+    expect($favoriteModels.get()).toEqual([])
+  })
 })

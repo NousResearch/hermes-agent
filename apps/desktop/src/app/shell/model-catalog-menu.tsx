@@ -53,7 +53,7 @@ import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { foldIncludes, normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { $customModels, addCustomModel, customModelCandidate, withCustomModels } from '@/store/custom-models'
-import { $favoriteModels, favoriteModelKey, toggleFavoriteModel } from '@/store/favorite-models'
+import { $favoriteModels, favoriteModelKey, foldFavoriteKeys, toggleFavoriteModel } from '@/store/favorite-models'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import {
   type LocalModelsOwner,
@@ -291,10 +291,6 @@ export function ModelCatalogMenu({
   // and the composer would end up disagreeing about what "my models" means.
   const visibleModels = useStore($visibleModels)
   const customModels = useStore($customModels)
-  // Favorite models, same reasoning as the shortlist above: one global
-  // preference owned by the catalog, so the composer pill, session tiles and
-  // the kanban override all show the same Favorites section.
-  const favoriteKeys = useStore($favoriteModels)
 
   const modelOptions = useQuery({
     queryKey: modelOptionsQueryKey(profile, sessionId, ownerConnectionId),
@@ -386,6 +382,10 @@ export function ModelCatalogMenu({
   // Favorites ignore the Edit Models shortlist on purpose: a star IS an
   // explicit "always show me this one". A search turns the section off — a
   // query means "show me every match", listed in their provider's place.
+  // Favorite models, same reasoning as the shortlist above: one global preference owned by the catalog,
+  // so the composer pill, session tiles and the kanban override all show the same Favorites section.
+  const favoriteKeys = useFavoriteKeys(pickerProviders)
+
   const favoriteRows = useMemo(
     () => (q ? [] : resolveFavoriteRows(pickerProviders, favoriteKeys)),
     [pickerProviders, favoriteKeys, q]
@@ -614,7 +614,7 @@ export function ModelCatalogMenu({
 
     setKbOverride(row.key)
     triggerHaptic('selection')
-    toggleFavoriteModel(row.provider.slug, row.family.id)
+    toggleFavoriteModel(row.provider.slug, row.family.id, row.family.contextId ? [row.family.contextId] : [])
   }
 
   // ── Keyboard path into a row's edit submenu (#86966) ─────────────────────
@@ -1171,7 +1171,7 @@ function ModelFamilyRow({
 
   const toggleFavorite = () => {
     triggerHaptic('selection')
-    toggleFavoriteModel(provider.slug, family.id)
+    toggleFavoriteModel(provider.slug, family.id, family.contextId ? [family.contextId] : [])
   }
 
   const favoriteLabel = favorite ? copy.removeFavorite : copy.addFavorite
@@ -1562,6 +1562,13 @@ function sectionTitle(
 }
 
 // Small hooks kept at the bottom so the component reads top-down.
+// A star saved on a `…-900k` row before it folded into its base row is that row's star.
+function useFavoriteKeys(providers: readonly ModelOptionProvider[]): string[] {
+  const stored = useStore($favoriteModels)
+
+  return useMemo(() => foldFavoriteKeys(stored, providers), [stored, providers])
+}
+
 function useStoreCollapsed(): string[] {
   return useStore($collapsedProviders)
 }

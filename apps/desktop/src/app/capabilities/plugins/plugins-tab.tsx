@@ -920,9 +920,12 @@ export const PluginsTab = memo(function PluginsTab({
   const scope = profileParam(profile)
   const label = scopeLabel ?? scope ?? t.skills.plugins.defaultProfile
 
+  // Restart the gateway these toggles reached: an embedded owner's, on its connection; otherwise the
+  // active socket's, for the profile the requests named (unset → the active one). A classic scope
+  // selector's connection is not where `requestGateway` sent them.
   const triggerRestart = useCallback(() => {
-    void runGatewayRestart(profile)
-  }, [profile])
+    void runGatewayRestart(owner ?? scope ?? undefined)
+  }, [owner, scope])
 
   const notifyIfRestartRequired = useCallback(
     (key: string, name: string, result: AgentPluginToggleResult, enable: boolean) => {

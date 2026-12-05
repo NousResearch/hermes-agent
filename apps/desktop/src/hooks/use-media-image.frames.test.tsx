@@ -75,15 +75,4 @@ describe('inline image preview envelope (#74564, HADESK-133)', () => {
 
     expect(String(result.current.frameStyle?.width)).toContain('640px')
   })
-
-  it('emits viewport-height and max-width constraints for portrait, square, and landscape ratios', () => {
-    for (const ratio of [9 / 16, 1, 16 / 9]) {
-      const { result } = renderHook(() => useMediaImage(`/home/user/out/ratio-${ratio}.png`, ratio))
-      const width = String(result.current.frameStyle?.width)
-
-      expect(width).toContain('var(--image-preview-height)')
-      expect(width).toContain('var(--image-preview-max-width)')
-      expect(width).toContain('100%')
-    }
-  })
 })

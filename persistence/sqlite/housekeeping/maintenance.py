@@ -8,6 +8,8 @@ them over the ids ``prune_sessions`` and ``prune_empty_ghost_sessions`` return."
 from __future__ import annotations
 
 import hashlib
+import logging
+import sqlite3
 import os
 import time
 from dataclasses import asdict
@@ -49,33 +51,52 @@ _SQL_IN_CHUNK = 900
 # Sessions deleted per write transaction during bulk prunes: keeps each writer-mutex hold brief
 # (tens of milliseconds instead of minutes on multi-GB stores) so turn-lease refreshes, heartbeats,
 # and live session turns interleave without hitting SQLITE_BUSY / WriterMutexTimeout.
-_PRUNE_TX_BATCH = 50
+logger = logging.getLogger(__name__)
+_PRUNE_TX_BATCH = 200
 
 
-def _group_lineage_batches(session_ids: list[str], conversations: dict[str, tuple[str, ...]],
-                           batch_size: Optional[int] = None) -> list[list[str]]:
-    limit = _PRUNE_TX_BATCH if batch_size is None else batch_size
+def _group_lineage_batches(
+    session_ids: list[str],
+    conversations: dict[str, tuple[str, ...]],
+    parents: Optional[dict[str, Optional[str]]] = None,
+    batch_size: Optional[int] = None,
+) -> list[list[str]]:
     """Pack *session_ids* into write-transaction batches of up to *batch_size* without splitting
-    any local reset/compression conversation across two batches (``retire_prunable`` requires a
-    conversation's whole lineage to appear together in the same call)."""
-    seen: set[str] = set()
-    units: list[list[str]] = []
+    any local reset/compression conversation or ``parent_session_id`` compression chain across two
+    transactions. A single lineage larger than *batch_size* stays together in one batch."""
+    limit = _PRUNE_TX_BATCH if batch_size is None else batch_size
     candidate_set = set(session_ids)
+    uf: dict[str, str] = {sid: sid for sid in session_ids}
+
+    def find(x: str) -> str:
+        while uf[x] != x:
+            uf[x] = uf[uf[x]]
+            x = uf[x]
+        return x
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            uf[rb] = ra
+
     for sid in session_ids:
-        if sid in seen:
-            continue
         whole = conversations.get(sid)
         if whole is not None:
-            group = [x for x in whole if x in candidate_set and x not in seen]
-            if not group:
-                continue
-        else:
-            group = [sid]
-        seen.update(group)
-        units.append(group)
+            for member in whole:
+                if member in candidate_set:
+                    union(sid, member)
+        if parents:
+            parent_id = parents.get(sid)
+            if parent_id and parent_id in candidate_set:
+                union(sid, parent_id)
+
+    groups: dict[str, list[str]] = {}
+    for sid in session_ids:
+        groups.setdefault(find(sid), []).append(sid)
+
     batches: list[list[str]] = []
     current: list[str] = []
-    for unit in units:
+    for unit in groups.values():
         if current and len(current) + len(unit) > limit:
             batches.append(current)
             current = []
@@ -83,6 +104,22 @@ def _group_lineage_batches(session_ids: list[str], conversations: dict[str, tupl
     if current:
         batches.append(current)
     return batches
+
+
+def _select_matching_ids(conn, batch: list[str], sql_template: str, extra_params: tuple = ()) -> list[str]:
+    """Run a chunked ``IN (...)`` re-verification query so lineages larger than SQLite's variable
+    limit never abort a sweep."""
+    matched: list[str] = []
+    for chunk in _id_chunks(batch):
+        rows = conn.execute(sql_template.format(ph=_placeholders(chunk)), (*chunk, *extra_params)).fetchall()
+        matched.extend(row[0] for row in rows)
+    return matched
+
+
+_GHOST_PREDICATE = (
+    "source = 'tui' AND title IS NULL AND ended_at IS NOT NULL AND started_at < ? "
+    "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
+)
 
 
 def _id_chunks(ids, size: int = _SQL_IN_CHUNK):
@@ -291,42 +328,54 @@ class SQLiteSessionMaintenance(SessionPortability):
             holder = self._store.holder()
             # Phase 1: scan candidates and lineage map on a pooled read connection (no writer mutex).
             with holder._read_ctx() as rconn:
-                cursor = rconn.execute(f"SELECT s.id FROM sessions s WHERE {where}", where_params)
-                candidate_ids = sorted({row["id"] for row in cursor.fetchall()})
+                rows = rconn.execute(
+                    f"SELECT s.id, s.parent_session_id FROM sessions s WHERE {where}", where_params
+                ).fetchall()
+                parents = {row["id"]: row["parent_session_id"] for row in rows}
+                candidate_ids = sorted(parents)
                 conversations = _local_conversations(rconn)[0] if candidate_ids else {}
-            batches = _group_lineage_batches(candidate_ids, conversations)
+            batches = _group_lineage_batches(candidate_ids, conversations, parents=parents)
             # Phase 2: commit each batch in its own short write transaction so concurrent writers
             # (turn-lease refreshes, heartbeats, active turns) interleave between batches.
-            for batch in batches:
-                def _do_batch(conn, _batch=batch):
-                    # Re-verify the prune predicate inside the write transaction so a session
-                    # pinned, reopened, or updated since the read scan is never deleted.
-                    bph = _placeholders(_batch)
-                    still_matching = conn.execute(
-                        f"SELECT s.id FROM sessions s WHERE s.id IN ({bph}) AND ({where})",
-                        (*_batch, *where_params),
-                    ).fetchall()
-                    ids = {row["id"] for row in still_matching}
-                    if exclude_active_write_guards:
-                        ids -= _guarded_ids(holder, conn, ids)
-                    if not ids:
-                        return []
-                    retired = retire_prunable(conn, sorted(ids), media_root=media_root)
-                    if not retired:
-                        return []
-                    for chunk in _id_chunks(retired):
-                        ph = _placeholders(chunk)
-                        conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({ph})", chunk)
-                        conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
-                        conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
-                    return retired
-                removed_ids.extend(holder._execute_write(_do_batch))
+            try:
+                for batch in batches:
+                    def _do_batch(conn, _batch=batch):
+                        # Re-verify the prune predicate inside the write transaction so a session
+                        # pinned, reopened, or updated since the read scan is never deleted.
+                        ids = set(_select_matching_ids(
+                            conn, _batch,
+                            f"SELECT s.id FROM sessions s WHERE s.id IN ({{ph}}) AND ({where})",
+                            tuple(where_params),
+                        ))
+                        if exclude_active_write_guards:
+                            ids -= _guarded_ids(holder, conn, ids)
+                        if not ids:
+                            return []
+                        retired = retire_prunable(conn, sorted(ids), media_root=media_root)
+                        if not retired:
+                            return []
+                        for chunk in _id_chunks(retired):
+                            ph = _placeholders(chunk)
+                            conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({ph})", chunk)
+                            conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
+                            conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
+                        return retired
+                    removed_ids.extend(holder._execute_write(_do_batch))
+            except sqlite3.OperationalError:
+                if not removed_ids:
+                    raise
+                logger.warning("prune_sessions stopped early after %d committed deletes due to lock contention", len(removed_ids))
             # Phase 3: reclaim expired tombstones and any newly unreferenced system prompts.
             def _do_cleanup(conn):
                 prune_retired_tombstones(conn)
                 if removed_ids:
                     _delete_unreferenced_system_prompts(conn)
-            holder._execute_write(_do_cleanup)
+            try:
+                holder._execute_write(_do_cleanup)
+            except sqlite3.OperationalError:
+                if not removed_ids:
+                    raise
+                logger.warning("prune_sessions deferred post-delete cleanup after %d committed deletes", len(removed_ids))
         return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids))
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
@@ -335,36 +384,36 @@ class SQLiteSessionMaintenance(SessionPortability):
         with translated():
             holder = self._store.holder()
             with holder._read_ctx() as rconn:
-                candidate_ids = [r[0] for r in rconn.execute("""
-                    SELECT id FROM sessions
-                    WHERE source = 'tui'
-                      AND title IS NULL
-                      AND ended_at IS NOT NULL
-                      AND started_at < ?
-                      AND NOT EXISTS (
-                          SELECT 1 FROM messages WHERE messages.session_id = sessions.id
-                      )
-                """, (cutoff,)).fetchall()]
+                rows = rconn.execute(
+                    f"SELECT id, parent_session_id FROM sessions WHERE {_GHOST_PREDICATE}", (cutoff,)
+                ).fetchall()
+                parents = {r[0]: r[1] for r in rows}
+                candidate_ids = list(parents)
                 conversations = _local_conversations(rconn)[0] if candidate_ids else {}
-            for batch in _group_lineage_batches(candidate_ids, conversations):
-                def _do_batch(conn, _batch=batch):
-                    # Re-verify empty inside the write transaction in case a message arrived since scan.
-                    ph = _placeholders(_batch)
-                    still_empty = [r[0] for r in conn.execute(f"""
-                        SELECT id FROM sessions
-                        WHERE id IN ({ph})
-                          AND ended_at IS NOT NULL
-                          AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
-                    """, _batch).fetchall()]
-                    if not still_empty:
-                        return []
-                    retired = retire_prunable(conn, still_empty, media_root=media_root)
-                    for chunk in _id_chunks(retired):
-                        conn.execute(f"DELETE FROM sessions WHERE id IN ({_placeholders(chunk)})", chunk)
-                    return retired
-                removed_ids.extend(holder._execute_write(_do_batch))
+            try:
+                for batch in _group_lineage_batches(candidate_ids, conversations, parents=parents):
+                    def _do_batch(conn, _batch=batch):
+                        still_empty = _select_matching_ids(
+                            conn, _batch,
+                            f"SELECT id FROM sessions WHERE id IN ({{ph}}) AND {_GHOST_PREDICATE}",
+                            (cutoff,),
+                        )
+                        if not still_empty:
+                            return []
+                        retired = retire_prunable(conn, still_empty, media_root=media_root)
+                        for chunk in _id_chunks(retired):
+                            conn.execute(f"DELETE FROM sessions WHERE id IN ({_placeholders(chunk)})", chunk)
+                        return retired
+                    removed_ids.extend(holder._execute_write(_do_batch))
+            except sqlite3.OperationalError:
+                if not removed_ids:
+                    raise
+                logger.warning("prune_empty_ghost_sessions stopped early after %d committed deletes", len(removed_ids))
             if removed_ids:
-                holder._execute_write(_delete_unreferenced_system_prompts)
+                try:
+                    holder._execute_write(_delete_unreferenced_system_prompts)
+                except sqlite3.OperationalError:
+                    logger.warning("prune_empty_ghost_sessions deferred prompt cleanup after %d deletes", len(removed_ids))
         return tuple(SessionId(sid) for sid in removed_ids)
 
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
@@ -373,50 +422,52 @@ class SQLiteSessionMaintenance(SessionPortability):
         removed_ids: list[str] = []
         with translated():
             holder = self._store.holder()
+            stale_predicate = (
+                f"ended_at IS NULL AND {_not_pinned_sql('sessions')} AND title IS NULL "
+                f"AND source IN ({_placeholders(srcs)}) AND started_at < ? "
+                f"AND {_sql_session_last_active('sessions')} < ? "
+                "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
+            )
+            stale_params = (*srcs, cutoff, cutoff)
             with holder._read_ctx() as rconn:
-                candidate_ids = [r[0] for r in rconn.execute(f"""
-                    SELECT id FROM sessions
-                    WHERE ended_at IS NULL
-                      AND {_not_pinned_sql('sessions')}
-                      AND title IS NULL
-                      AND source IN ({_placeholders(srcs)})
-                      AND started_at < ?
-                      AND {_sql_session_last_active('sessions')} < ?
-                      AND NOT EXISTS (
-                          SELECT 1 FROM messages WHERE messages.session_id = sessions.id
-                      )
-                """, (*srcs, cutoff, cutoff)).fetchall()]
+                rows = rconn.execute(
+                    f"SELECT id, parent_session_id FROM sessions WHERE {stale_predicate}", stale_params
+                ).fetchall()
+                parents = {r[0]: r[1] for r in rows}
+                candidate_ids = list(parents)
                 conversations = _local_conversations(rconn)[0] if candidate_ids else {}
-            for batch in _group_lineage_batches(candidate_ids, conversations):
-                def _do_batch(conn, _batch=batch):
-                    # Re-verify still stale, unpinned, untitled, and empty inside the write tx.
-                    ph = _placeholders(_batch)
-                    still_stale = [r[0] for r in conn.execute(f"""
-                        SELECT id FROM sessions
-                        WHERE id IN ({ph})
-                          AND ended_at IS NULL
-                          AND {_not_pinned_sql('sessions')}
-                          AND title IS NULL
-                          AND {_sql_session_last_active('sessions')} < ?
-                          AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
-                    """, (*_batch, cutoff)).fetchall()]
-                    if not still_stale:
-                        return []
-                    # A live turn lease or compression lock means a process is acting in the row right
-                    # now; retire_prunable then skips any row whose ledger holds work (one busy row
-                    # cannot abort the sweep) and fences reset/compression conversations whole.
-                    ids = [sid for sid in still_stale if not _write_guards_reject(holder, conn, sid)]
-                    retired = retire_prunable(conn, ids, media_root=media_root)
-                    if not retired:
-                        return []
-                    for chunk in _id_chunks(retired):
-                        cph = _placeholders(chunk)
-                        conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
-                        conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
-                    return retired
-                removed_ids.extend(holder._execute_write(_do_batch))
+            try:
+                for batch in _group_lineage_batches(candidate_ids, conversations, parents=parents):
+                    def _do_batch(conn, _batch=batch):
+                        still_stale = _select_matching_ids(
+                            conn, _batch,
+                            f"SELECT id FROM sessions WHERE id IN ({{ph}}) AND {stale_predicate}",
+                            stale_params,
+                        )
+                        if not still_stale:
+                            return []
+                        # A live turn lease or compression lock means a process is acting in the row right
+                        # now; retire_prunable then skips any row whose ledger holds work (one busy row
+                        # cannot abort the sweep) and fences reset/compression conversations whole.
+                        ids = [sid for sid in still_stale if not _write_guards_reject(holder, conn, sid)]
+                        retired = retire_prunable(conn, ids, media_root=media_root)
+                        if not retired:
+                            return []
+                        for chunk in _id_chunks(retired):
+                            cph = _placeholders(chunk)
+                            conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
+                            conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
+                        return retired
+                    removed_ids.extend(holder._execute_write(_do_batch))
+            except sqlite3.OperationalError:
+                if not removed_ids:
+                    raise
+                logger.warning("prune_stale_open_empty_sessions stopped early after %d committed deletes", len(removed_ids))
             if removed_ids:
-                holder._execute_write(_delete_unreferenced_system_prompts)
+                try:
+                    holder._execute_write(_delete_unreferenced_system_prompts)
+                except sqlite3.OperationalError:
+                    logger.warning("prune_stale_open_empty_sessions deferred prompt cleanup after %d deletes", len(removed_ids))
         return tuple(SessionId(sid) for sid in removed_ids)
 
     def sweep_orphaned_sessions(

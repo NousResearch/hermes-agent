@@ -21,12 +21,21 @@ def db(tmp_path):
     handle.close()
 
 
-def test_overflow_reader_waits_for_pooled_slot_instead_of_taking_writer_lock(db, caplog):
+def test_overflow_reader_waits_for_pooled_slot_instead_of_taking_writer_lock(db, monkeypatch, caplog):
     """When all ``_READ_POOL_MAX`` connections are checked out AND the writer mutex is held,
     an arriving reader waits for a returned pooled connection instead of immediately falling
     back onto the locked writer connection."""
     held_conns = [db._checkout_read_conn() for _ in range(readpool_mod._READ_POOL_MAX)]
     assert all(c is not None for c in held_conns)
+
+    entered_wait = threading.Event()
+    real_wait = readpool_mod.wait_for_slot_since
+
+    def tracked_wait(seen_gen, timeout_s):
+        entered_wait.set()
+        return real_wait(seen_gen, timeout_s)
+
+    monkeypatch.setattr(readpool_mod, "wait_for_slot_since", tracked_wait)
 
     reader_done = threading.Event()
     reader_result = []
@@ -50,7 +59,7 @@ def test_overflow_reader_waits_for_pooled_slot_instead_of_taking_writer_lock(db,
             wt.start()
             assert writer_locked.wait(timeout=2.0)
             rt.start()
-            # Return one pooled connection after the overflow reader has entered wait_for_slot.
+            assert entered_wait.wait(timeout=2.0)
             conn = held_conns.pop()
             db._read_pool.put_nowait(conn)
             db._read_budget.notify_slot_returned()
@@ -122,3 +131,11 @@ def test_fallback_read_on_writer_lock_names_reader_in_writer_owner(db, monkeypat
     assert owner_logs
     assert "slow_fallback_reader" in owner_logs[0]
     assert "untracked holder" not in owner_logs[0]
+
+
+def test_returned_slot_before_wait_is_not_lost():
+    """Returning a slot after capturing ``slot_generation()`` and before calling
+    ``wait_for_slot_since()`` wakes immediately with zero lost wakeup."""
+    gen = readpool_mod.slot_generation()
+    readpool_mod.notify_slot_returned()
+    assert readpool_mod.wait_for_slot_since(gen, 0.0) is True

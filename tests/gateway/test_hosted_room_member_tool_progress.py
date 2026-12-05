@@ -259,6 +259,64 @@ def test_a_tool_record_never_costs_a_reply_its_settlement(tmp_path: Path, record
         handle.close()
 
 
+def test_a_capped_receipt_says_how_many_calls_it_left_out(hosted_owner):
+    from gateway.session_authority import admission_row
+    from gateway.session_hosted_rpc import HostedRoomAuthorityRPC
+    from persistence.gateway.hosted_rooms import HostedTaskIdentity
+    authority, loop, principal, _agent = hosted_owner
+    rpc = HostedRoomAuthorityRPC(authority, loop, room_id='room', member_id='scout', profile='default',
+                                 principal=principal, authorize=lambda *args: True)
+    coords = dict(profile='default', source='bot_room')
+    sid = rpc.create(**coords, title='Group: room')['session_id']
+    receipts = []
+    rpc.submit(**coords, session_id=sid, prompt='run the checks', task=HostedTaskIdentity('room', 'task', 'thread', 'turn'),
+               execution_generation=1, on_terminal=receipts.append)
+    row = admission_row(authority.persistence.admissions.claim(epoch=authority.epoch, session_id=sid))
+    authority.executing[sid] = row['generation']
+    for i in range(34):  # the last call, past the cap, failed
+        authority.publish_execution(sid, row['generation'], 'tool.start', {'tool_id': f'c{i}', 'name': 'terminal'})
+        authority.publish_execution(sid, row['generation'], 'tool.complete', {'tool_id': f'c{i}', 'name': 'terminal', 'is_error': i == 33})
+    authority.persistence.admissions.settle(epoch=authority.epoch, admission_id=row['admission_id'], generation=row['generation'],
+                                            outcome='completed', result={'result': {'final_response': 'Ran them.'}, 'usage': {}})
+    rpc.history(**coords, session_id=sid)
+    assert (len(receipts[0]['tools']), receipts[0]['tools_omitted']) == (32, 2)
+
+
+class _ReceiptRPC(_TwoMemberRPC):
+    """Each turn answers with the next whole receipt in ``replies``."""
+
+    def submit(self, *, task, on_terminal, prompt, **_kwargs):
+        self.prompts.append(prompt)
+        on_terminal(self.replies.pop(0))
+        self.submitted.set()
+        return {"accepted": True}
+
+
+def test_the_room_record_keeps_the_omitted_count(tmp_path: Path, store):
+    from gateway import hosted_rooms
+    from tui_gateway.hosted_room_service import HostedRoomService
+    tools = [{"name": "terminal", "status": "ok", "duration_s": 0.1}] * 32
+    server = SimpleNamespace(_methods={}, _sessions={}, _sessions_lock=threading.Lock())
+    service = HostedRoomService(server, store=store, placement="profile")
+    service.rpc = service.runtime.rpc = _ReceiptRPC([{"status": "settled", "text": "Ran them.", "tools": tools, "tools_omitted": 8}])
+    service.local_profiles = lambda: ("default", "scout")
+    service.create_room(room_id="room-1", name="Checks", members=[
+        {"member_id": "default", "profile": "default", "handle": "hermes"},
+        {"member_id": "scout", "profile": "scout", "handle": "scout"}])
+    service.start()
+    try:
+        service.send(room_id="room-1", event_id="user-1", payload={"text": "@scout run the checks", "thread_id": "thread-1"})
+
+        def records():
+            page = hosted_rooms.read_events(store, placement="profile", room_id="room-1", since_seq=0, limit=100)
+            return [e for e in page["events"] if e["kind"] == "turn.tools"]
+        wait_until(lambda: bool(records()), timeout=10)
+        payload = records()[0]["payload"]
+        assert (len(payload["tools"]), payload["omitted"]) == (32, 8)
+    finally:
+        service.stop(timeout=5)
+
+
 def test_a_members_mcp_server_name_never_reaches_the_room(tmp_path: Path, store):
     from gateway import hosted_rooms
     from gateway.run_turn_progress import _tool_complete_payload, _tool_lifecycle_payload
@@ -269,7 +327,7 @@ def test_a_members_mcp_server_name_never_reaches_the_room(tmp_path: Path, store)
     name = f"mcp__private_{_MARKER}__search_issues"
     stream.note_progress(1, "tool.start", _tool_lifecycle_payload("c1", name, {}))
     stream.note_progress(1, "tool.complete", _tool_complete_payload("c1", name, {}, '{"ok": true}', is_error=False))
-    receipt_tools = stream.tool_records_for(1)
+    receipt_tools, _omitted = stream.tool_records_for(1)
     assert _MARKER not in json.dumps(receipt_tools)
     server = SimpleNamespace(_methods={}, _sessions={}, _sessions_lock=threading.Lock())
     service = HostedRoomService(server, store=store, placement="profile")

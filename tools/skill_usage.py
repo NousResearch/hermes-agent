@@ -14,7 +14,7 @@ import threading
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
 from agent.skill_utils import is_excluded_skill_path, is_external_skill_path
@@ -279,12 +279,20 @@ def _external_read_only_message(skill_name: str) -> str:
     return f"skill '{skill_name}' lives in skills.external_dirs; external skills are read-only to the curator"
 
 
-def is_curation_eligible(skill_name: str, skill_path: Optional[Path] = None) -> bool:
+def is_curation_eligible(skill_name: str, skill_path: Optional[Path] = None, *,
+                         index: Optional[_ProvenanceIndex] = None) -> bool:
     """Agent-created: yes. Bundled: only with ``curator.prune_builtins``. Hub / external-dir / protected built-ins:
-    never (external owner)."""
+    never (external owner).
+
+    ``index`` is the per-report ``_provenance_index()``; without it the local/external check below re-walks
+    both trees, which is O(N) per name."""
     if ((skill_path is not None and is_external_skill_path(skill_path)) or is_protected_builtin(skill_name)
-            or is_hub_installed(skill_name)):
+            or (skill_name in index.hub if index is not None else is_hub_installed(skill_name))):
         return False
+    if index is not None:
+        if skill_name in index.bundled:
+            return _prune_builtins_enabled()
+        return skill_name in index.local or skill_name not in index.external
     if is_bundled(skill_name):
         return _prune_builtins_enabled()
     local_dir = _find_skill_dir(skill_name)
@@ -728,16 +736,52 @@ def _find_external_skill_dir(skill_name: str) -> Optional[Path]:
 
 
 # --- Reporting — for the curator CLI / slash command ---
+class _ProvenanceIndex(NamedTuple):
+    """The four lookups ``provenance()`` needs, resolved once for a whole report.
+
+    Every row asks the same four questions — hub-installed? bundled? in the local store? external-dir
+    only? — and each one used to fetch its own answer per call: ``is_hub_installed`` re-parsed
+    ``.hub/lock.json`` and re-read every recorded ``install_path`` SKILL.md, ``is_bundled`` re-read
+    ``.bundled_manifest``, ``is_external_only`` re-walked the local tree and every external dir. A
+    report over N skills was therefore O(N²) in directory walks and file reads — measured 18.5 s for
+    189 rows over a 194-skill library. Resolving the four sets once per report makes it O(N)."""
+
+    hub: frozenset
+    bundled: frozenset
+    local: frozenset
+    external: frozenset
+
+
+def _local_skill_names() -> frozenset:
+    """Frontmatter names of every local skill — one tree walk, the set form of ``_find_skill_dir``."""
+    from agent.skill_utils import iter_skill_index_files
+    base = _skills_dir()
+    if not base.exists():
+        return frozenset()
+    return frozenset(read_skill_name(p, fallback=p.parent.name)
+                     for p in iter_skill_index_files(base, "SKILL.md") if not is_external_skill_path(p))
+
+
+def _provenance_index() -> _ProvenanceIndex:
+    """Every lookup ``provenance()`` needs, resolved in one pass."""
+    return _ProvenanceIndex(hub=frozenset(_read_hub_installed_names()),
+                            bundled=frozenset(_read_bundled_names()),
+                            local=_local_skill_names(),
+                            external=frozenset(_external_skill_names()))
+
+
 def curated_report() -> list[dict[str, Any]]:
     """One backfilled row per curator-managed skill with ``provenance`` and ``_persisted`` (real record exists; fresh
     backfills get their inactivity clock seeded instead of counting as ancient)."""
     data = load_usage()
+    index = _provenance_index()
     names = set(list_agent_created_skill_names())
     # Pinned-but-unmanaged skills stay visible or their pin silently vanishes from `curator status`; the local-dir
     # guard keeps stale records for deleted dirs from rendering as ghost rows.
     names.update(name for name, rec in data.items()
-                 if rec.get("pinned") and is_curation_eligible(name) and _find_skill_dir(name) is not None)
-    return [_report_row(n, data.get(n), _persisted=n in data, provenance=provenance(n)) for n in sorted(names)]
+                 if rec.get("pinned") and is_curation_eligible(name, index=index) and name in index.local)
+    return [_report_row(n, data.get(n), _persisted=n in data, provenance=provenance(n, index=index))
+            for n in sorted(names)]
 
 
 def is_external_only(skill_name: str) -> bool:
@@ -761,14 +805,22 @@ def _external_skill_names() -> set:
     return names
 
 
-def provenance(skill_name: str) -> str:
+def provenance(skill_name: str, *, index: Optional[_ProvenanceIndex] = None) -> str:
     """'hub' | 'bundled' | 'external' | 'agent'.
 
     'external' covers skills mounted from ``skills.external_dirs`` and absent from the local
     store — externally authored, not learned from the user (#108032). 'agent' keeps covering
     agent-authored AND local hand-made skills — the ones the user may edit/delete from the UI
     (external skills stay foreground-editable in place by design, commit 8c8fc6c1ec; the label
-    split is about origin, not mutability)."""
+    split is about origin, not mutability).
+
+    Pass ``index`` (``_provenance_index()``) when labelling a whole report: without it each call
+    re-reads the hub lock, the bundled manifest and both trees."""
+    if index is not None:
+        return ("hub" if skill_name in index.hub
+                else "bundled" if skill_name in index.bundled
+                else "external" if (skill_name not in index.local and skill_name in index.external)
+                else "agent")
     return ("hub" if is_hub_installed(skill_name)
             else "bundled" if is_bundled(skill_name)
             else "external" if is_external_only(skill_name)
@@ -779,9 +831,11 @@ def usage_report() -> list[dict[str, Any]]:
     """Usage rows for EVERY skill on disk (built-ins and hub included) plus the enabled plugins' skills;
     ``curated_report()`` is the managed subset."""
     data = load_usage()
+    index = _provenance_index()
     names = ({name for name, _md in _iter_skill_mds(base, local_only=False)}
              if (base := _skills_dir()).exists() else set())
-    rows = [_report_row(n, data.get(n), provenance=provenance(n), _persisted=n in data) for n in names]
+    rows = [_report_row(n, data.get(n), provenance=provenance(n, index=index), _persisted=n in data)
+            for n in names]
     # Plugin skills live in the plugin's own directory and are counted under their qualified name
     # ("meshy:meshy-3d"), so a walk of the skills directory never sees them.
     from hermes_cli.plugins import discover_plugins, get_plugin_manager

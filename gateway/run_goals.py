@@ -546,6 +546,31 @@ class GatewayGoalsMixin:
             source = self._build_process_event_source({"session_key": session_key, **fields}) or source
         return source, session_key
 
+    def _orphaned_loop_route(self, sid: str) -> dict:
+        """The route of the open chat that owns ``sid``'s route-less loop, or ``{}`` while it is not the gateway's.
+
+        The classic CLI saves its ``/loop`` without a route (``GatewayLoopManager.set``) and fires it from its own
+        idle hook. Once that CLI is gone (a closed terminal, a reboot) nothing fired it again: every other viewer
+        showed it "due — waiting for idle" for good. The chat the routing index maps ``sid`` to owns it then, as
+        ``run_heartbeat_restore`` does for heartbeats; a viewer still driving it keeps it, and a session that has
+        ended (the CLI quit) keeps its loop dormant rather than waking a closed conversation.
+        """
+        from gateway.session_authorities import active_authority
+        from gateway.session_viewer_automation import viewer_driven
+        from hermes_cli.goals import _get_session_db
+        from persistence.core.identity import SessionId
+
+        store = getattr(self, "session_store", None)
+        entry = store.lookup_by_session_id(sid) if store is not None else None
+        if entry is None or entry.suspended:
+            return {}
+        if (source := self._restored_source(entry)) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return {}
+        row = (db := _get_session_db()) and db.sessions.get(SessionId(sid))
+        if row is None or row.ended_at is not None or viewer_driven(active_authority(self), source.chat_id):
+            return {}
+        return {k: v for k, v in source.to_dict().items() if isinstance(v, str) and v}
+
     def _loop_tick_event(self, source: Any, wakeup: str, claim: Optional[str], quiet_sid: Optional[str]) -> Any:
         """The adapter-path tick turn: internal, carrying its claim token, and heartbeat-quiet when asked."""
         event = self._synthetic_prompt_event(source, wakeup, internal=True)
@@ -565,14 +590,15 @@ class GatewayGoalsMixin:
         if not state.awaiting_response and now < state.next_due_at:
             return
         route = state.route or {}
-        platform_name = route.get("platform", "")
-        chat_id = route.get("chat_id", "")
-        if not platform_name or not chat_id:
-            return  # CLI / TUI-owned loop — their own schedulers drive it.
-        profile = route.get("profile") or profile
-        source, session_key = self._loop_route_source(route, profile)
+        if not (route.get("platform") and route.get("chat_id")):
+            route = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                self._orphaned_loop_route, sid)
+        if not (route.get("platform") and route.get("chat_id")):
+            return  # a viewer still drives it (the classic CLI's idle hook), or no open chat owns it
+        source, session_key = self._loop_route_source(route, route.get("profile") or profile)
         if source is None:
             return
+        platform_name = route["platform"]
         if state.awaiting_response:
             # A claimed tick: its turn is queued or running. Once the chat is idle, a claim whose turn
             # left the queue without running is released (a turn running now completes it itself).

@@ -17,3 +17,5 @@ capabilities:
   provides_middleware: []
   requires_env:
     - SAVESLOT_TOKEN
+known_issues:
+  - On Hermes v0.23.6, the `mcp_servers.saveslot` entry that `hermes mcp add saveslot` writes replaces the package's ask-before-writing setting. Run the setup's `hermes config set mcp_servers.saveslot.trust untrusted` step too, so write tools still ask first; the next Hermes release keeps it automatically.

@@ -271,6 +271,10 @@ _SPECS = [
         _arg("--task", help="Only show diagnostics for one task id"),
         _json_flag(help="Emit JSON (structured) instead of the default human table"),
     ], aliases=["diag"], help="List active diagnostics on the current board"),
+    _cmd("preflight", [
+        _arg("profiles", nargs="*", help="Profiles to judge (default: every live profile)"),
+        _json_flag(help="Emit JSON instead of one line per fault"),
+    ], help="Judge every profile's provider config the way a dispatch would (exit 1 on a fault)"),
     _cmd("link", [_arg("parent_id"), _arg("child_id")], help="Add a parent->child dependency"),
     _cmd("unlink", [_arg("parent_id"), _arg("child_id")], help="Remove a parent->child dependency"),
     _cmd("claim", [

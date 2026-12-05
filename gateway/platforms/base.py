@@ -431,6 +431,7 @@ from gateway.platforms.helpers import (
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
     typing_refresh_wanted)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback
+from gateway.platforms.base_session_command import dispatch_active_session_command, dispatch_command_without_batching
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation)
 from gateway.platforms.base_exec_approval import (
@@ -2427,7 +2428,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _enqueue_text_event(self, event: MessageEvent) -> None:
         """Buffer a text event (merging into a pending one) and restart the flush timer."""
-        if self._drop_unresolved(event):
+        if self._drop_unresolved(event) or dispatch_command_without_batching(self, event):
             return
         key = self._text_batch_key(event)
         existing = self._pending_text_batches.get(key)
@@ -3845,7 +3846,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _dispatch_active_session_command(self, event: MessageEvent, session_key: str, cmd: str) -> None:
         """/stop, /new, /reset on a busy session: cancel only on the runner's verdict (#136759)."""
-        from gateway.platforms.base_session_command import dispatch_active_session_command
         await dispatch_active_session_command(self, event, session_key, cmd)
 
     async def handle_message(self, event: MessageEvent) -> None:

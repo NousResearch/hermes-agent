@@ -68,6 +68,7 @@ import {
 import {
   applySessionsChangeDelta,
   batchTouchesSession,
+  type DeltaWriteInvalidationScope,
   invalidateSessionDeltaWrites,
   matchingBatchEntries,
   visibleListConnectionIds
@@ -1109,6 +1110,29 @@ function noticeRelevantToWindow(
   return false
 }
 
+function invalidationScopesForFullRefreshBatch(
+  batch: MergedSessionsChangeBatch,
+  visibleConnections: ReadonlySet<null | string>,
+  entries: readonly { connectionId: null | string; fullRefresh: boolean; profile: string }[],
+  activeConnectionId: null | string
+): DeltaWriteInvalidationScope[] {
+  const scopes: DeltaWriteInvalidationScope[] = []
+
+  for (const conn of visibleConnections) {
+    if (batch.unscopedConnections.has(conn)) {
+      scopes.push({ connectionId: conn, kind: 'connection' })
+    }
+  }
+
+  for (const entry of entries) {
+    if (entry.fullRefresh) {
+      scopes.push({ connectionId: entry.connectionId, kind: 'owner', profile: entry.profile })
+    }
+  }
+
+  return scopes.length > 0 ? scopes : [{ connectionId: activeConnectionId, kind: 'connection' }]
+}
+
 function executeScopedSessionsChangeBatch(
   batch: MergedSessionsChangeBatch,
   ctx: {
@@ -1125,8 +1149,8 @@ function executeScopedSessionsChangeBatch(
     updateSessionState: BackgroundSyncParams['updateSessionState']
   }
 ): void {
-  const runFullListRefresh = () => {
-    invalidateSessionDeltaWrites()
+  const runFullListRefresh = (scopes: readonly DeltaWriteInvalidationScope[]) => {
+    invalidateSessionDeltaWrites(scopes)
     void ctx.refreshSessions()
     void ctx.refreshMessagingSessions()
 
@@ -1136,7 +1160,7 @@ function executeScopedSessionsChangeBatch(
   }
 
   if (batch.unscoped) {
-    runFullListRefresh()
+    runFullListRefresh([{ kind: 'all' }])
     void refreshProjectTree()
     ctx.requestActiveTranscriptRefresh(true)
     void reconcileTileTranscripts({
@@ -1151,14 +1175,33 @@ function executeScopedSessionsChangeBatch(
 
   const listScope = sidebarFetchProfile($sessionListProfileScope.get())
   const treeScope = $profileScope.get() === ALL_PROFILES ? 'all' : ctx.activeGatewayProfile
-  const listMatch = matchingBatchEntries(batch, visibleListConnectionIds(ctx.activeConnectionId), listScope)
+  const visibleConnections = visibleListConnectionIds(ctx.activeConnectionId)
+  const listMatch = matchingBatchEntries(batch, visibleConnections, listScope)
 
   if (listMatch.fullRefresh) {
-    runFullListRefresh()
+    runFullListRefresh(
+      invalidationScopesForFullRefreshBatch(batch, visibleConnections, listMatch.entries, ctx.activeConnectionId)
+    )
+
+    // Preserve steady-state deltas for sibling owners (e.g. secondary Portal connections)
+    // that arrived in the same coalesced batch as a scoped full refresh on another owner.
+    const siblingDeltas = listMatch.entries.filter(
+      entry => !entry.fullRefresh && !batch.unscopedConnections.has(normalizeChangeConnectionId(entry.connectionId))
+    )
+
+    if (siblingDeltas.length > 0) {
+      void applySessionsChangeDelta(siblingDeltas, ctx.activeConnectionId)
+    }
   } else if (listMatch.entries.length > 0) {
     void applySessionsChangeDelta(listMatch.entries, ctx.activeConnectionId).then(result => {
       if (result.fallbackToFullRefresh) {
-        runFullListRefresh()
+        runFullListRefresh(
+          listMatch.entries.map(entry => ({
+            connectionId: entry.connectionId,
+            kind: 'owner' as const,
+            profile: entry.profile
+          }))
+        )
       } else if (result.touchedArchived && $sidebarShowArchived.get()) {
         void loadArchivedSessions()
       }
@@ -1451,7 +1494,7 @@ export function useBackgroundSync({
 
     void refreshCurrentModel()
     void refreshActiveProfile()
-    invalidateSessionDeltaWrites()
+    invalidateSessionDeltaWrites([{ connectionId: activeConnectionId, kind: 'connection' }])
     void refreshSessions()
 
     // A RELATIVE workspace cwd (config `terminal.cwd: .`) renders as "." in the

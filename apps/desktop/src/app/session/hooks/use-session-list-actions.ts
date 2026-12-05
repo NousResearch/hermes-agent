@@ -23,7 +23,7 @@ import {
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
-import { messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
+import { ALL_PROFILES, messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
 import {
   $messagingSessions,
   $selectedStoredSessionId,
@@ -49,6 +49,7 @@ import {
   setSessionsLoading,
   stampMessagingRowsWithListServer
 } from '@/store/session'
+import { invalidateSessionDeltaWrites } from '@/store/session-delta-patch'
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import {
   $removedSessionIds,
@@ -330,6 +331,19 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
     const requestId = refreshMessagingSessionsRequestRef.current + 1
     refreshMessagingSessionsRequestRef.current = requestId
 
+    // Fence out already-in-flight single-row delta GETs for the refreshed scope
+    // so an older delta cannot overwrite the fresher list response when it lands.
+    const invalidateDeltaScope = () => {
+      const conn = getApiRequestConnection()
+      invalidateSessionDeltaWrites(
+        sessionProfile === 'all' || sessionProfile === ALL_PROFILES
+          ? [{ connectionId: conn, kind: 'connection' }]
+          : [{ connectionId: conn, kind: 'owner', profile: sessionProfile }]
+      )
+    }
+
+    invalidateDeltaScope()
+
     // Same removal-race guard as the recents refresh (#123685).
     const removalSnapshot = captureSessionTombstoneGenerations()
 
@@ -340,6 +354,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
     let listServer: MessagingListServer | null = null
 
     const fetchPage = () => {
+      invalidateDeltaScope()
       listServer = messagingListServerForFetch(sessionProfile, getApiRequestConnection())
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
@@ -506,6 +521,20 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       const requestId = refreshSessionsRequestRef.current + 1
       refreshSessionsRequestRef.current = requestId
+
+      // Fence out already-in-flight single-row delta GETs for the refreshed scope
+      // at the shared entry point so direct callers (e.g. turn complete) also block
+      // stale delta responses without invalidating unrelated secondary connections.
+      const invalidateDeltaScope = () => {
+        const conn = getApiRequestConnection()
+        invalidateSessionDeltaWrites(
+          sessionProfile === 'all' || sessionProfile === ALL_PROFILES
+            ? [{ connectionId: conn, kind: 'connection' }]
+            : [{ connectionId: conn, kind: 'owner', profile: sessionProfile }]
+        )
+      }
+
+      invalidateDeltaScope()
       const switchToken = currentGatewaySwitchToken()
       // The loading flag exists to drive the initial skeletons (they only render
       // while the list is empty). Turn-complete / reconnect refreshes over a
@@ -554,6 +583,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         let listServer: MessagingListServer | null = null
 
         const fetchPage = () => {
+          invalidateDeltaScope()
           retargetRefreshSnapshot(snapshot, sessionProfile)
           listServer = messagingListServerForFetch(sessionProfile, getApiRequestConnection())
           membershipEpoch = captureMembershipWriteEpoch()

@@ -37,28 +37,47 @@ import { $archivedSessions } from '@/store/sidebar-archive'
 const NON_SIDEBAR_LOCAL_SOURCES = new Set(['acp', 'kanban', 'oneshot', 'subagent', 'tool'])
 const MAX_DELTA_FENCE_KEYS = 2048
 const deltaWriteEpochBySession = new Map<string, number>()
+const connectionFullRefreshEpoch = new Map<string, number>()
 const ownerFullRefreshEpoch = new Map<string, number>()
 let globalFullRefreshEpoch = 0
+
+export type DeltaWriteInvalidationScope =
+  | { connectionId: null | string; kind: 'connection' }
+  | { connectionId: null | string; kind: 'owner'; profile: string }
+  | { kind: 'all' }
 
 function deltaFenceKey(owner: { connectionId: null | string; profile: string }, sessionId: string): string {
   return `${changeNoticeOwnerKey(owner.connectionId, owner.profile)}\u0000${sessionId}`
 }
 
-/** Fence out any already-in-flight single-row delta GETs before starting a full
- *  session list refresh so a slower pre-refresh GET cannot reinsert a deleted row
- *  or overwrite fresh rows after the full refresh lands. */
-export function invalidateSessionDeltaWrites(
-  owners?: readonly { connectionId: null | string; profile: string }[]
-): void {
-  if (!owners || owners.length === 0) {
+function normalizedConnEpochKey(connectionId: null | string | undefined): string {
+  return normalizeChangeConnectionId(connectionId) ?? ''
+}
+
+/** Fence out already-in-flight single-row delta GETs covered by a full session list
+ *  refresh so a slower pre-refresh GET cannot reinsert a deleted row or overwrite fresh
+ *  rows, while leaving unrelated connections/profiles untouched. */
+export function invalidateSessionDeltaWrites(scopes?: readonly DeltaWriteInvalidationScope[]): void {
+  if (!scopes || scopes.length === 0) {
     globalFullRefreshEpoch += 1
 
     return
   }
 
-  for (const owner of owners) {
-    const key = changeNoticeOwnerKey(owner.connectionId, owner.profile)
-    ownerFullRefreshEpoch.set(key, (ownerFullRefreshEpoch.get(key) ?? 0) + 1)
+  for (const scope of scopes) {
+    if (scope.kind === 'all') {
+      globalFullRefreshEpoch += 1
+      continue
+    }
+
+    if (scope.kind === 'connection') {
+      const connKey = normalizedConnEpochKey(scope.connectionId)
+      connectionFullRefreshEpoch.set(connKey, (connectionFullRefreshEpoch.get(connKey) ?? 0) + 1)
+      continue
+    }
+
+    const ownerKey = changeNoticeOwnerKey(scope.connectionId, scope.profile)
+    ownerFullRefreshEpoch.set(ownerKey, (ownerFullRefreshEpoch.get(ownerKey) ?? 0) + 1)
   }
 }
 
@@ -79,21 +98,28 @@ function advanceDeltaWriteFence(owner: { connectionId: null | string; profile: s
   return next
 }
 
+interface DeltaWriteStamp {
+  bootGeneration: number
+  connRefreshEpoch: number
+  globalRefreshEpoch: number
+  ownerRefreshEpoch: number
+  writeEpoch: number
+}
+
 function isDeltaWriteCurrent(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
-  expectedEpoch: number,
-  expectedBootGeneration: number,
-  expectedGlobalRefreshEpoch: number,
-  expectedOwnerRefreshEpoch: number
+  stamp: DeltaWriteStamp
 ): boolean {
+  const connKey = normalizedConnEpochKey(owner.connectionId)
   const ownerKey = changeNoticeOwnerKey(owner.connectionId, owner.profile)
 
   return (
-    $gatewayBootGeneration.get() === expectedBootGeneration &&
-    globalFullRefreshEpoch === expectedGlobalRefreshEpoch &&
-    (ownerFullRefreshEpoch.get(ownerKey) ?? 0) === expectedOwnerRefreshEpoch &&
-    deltaWriteEpochBySession.get(deltaFenceKey(owner, sessionId)) === expectedEpoch
+    $gatewayBootGeneration.get() === stamp.bootGeneration &&
+    globalFullRefreshEpoch === stamp.globalRefreshEpoch &&
+    (connectionFullRefreshEpoch.get(connKey) ?? 0) === stamp.connRefreshEpoch &&
+    (ownerFullRefreshEpoch.get(ownerKey) ?? 0) === stamp.ownerRefreshEpoch &&
+    deltaWriteEpochBySession.get(deltaFenceKey(owner, sessionId)) === stamp.writeEpoch
   )
 }
 
@@ -347,13 +373,7 @@ function samePatchedSlice(prev: SessionInfo[], next: SessionInfo[]): boolean {
     const a = prev[idx]
     const b = next[idx]
 
-    if (
-      Boolean(a.unread) !== Boolean(b.unread) ||
-      Boolean(a.pinned) !== Boolean(b.pinned) ||
-      Boolean(a.archived) !== Boolean(b.archived) ||
-      Boolean(a.is_active) !== Boolean(b.is_active) ||
-      (a.project_id ?? null) !== (b.project_id ?? null)
-    ) {
+    if (Boolean(a.unread) !== Boolean(b.unread) || Boolean(a.is_active) !== Boolean(b.is_active)) {
       return false
     }
   }
@@ -563,10 +583,13 @@ async function applySingleSessionDelta(
   sessionId: string,
   activeConnectionId: null | string
 ): Promise<SessionDeltaPatchResult> {
-  const bootGeneration = $gatewayBootGeneration.get()
-  const refreshEpoch = globalFullRefreshEpoch
-  const ownerRefreshEpoch = ownerFullRefreshEpoch.get(changeNoticeOwnerKey(owner.connectionId, owner.profile)) ?? 0
-  const writeEpoch = advanceDeltaWriteFence(owner, sessionId)
+  const stamp: DeltaWriteStamp = {
+    bootGeneration: $gatewayBootGeneration.get(),
+    connRefreshEpoch: connectionFullRefreshEpoch.get(normalizedConnEpochKey(owner.connectionId)) ?? 0,
+    globalRefreshEpoch: globalFullRefreshEpoch,
+    ownerRefreshEpoch: ownerFullRefreshEpoch.get(changeNoticeOwnerKey(owner.connectionId, owner.profile)) ?? 0,
+    writeEpoch: advanceDeltaWriteFence(owner, sessionId)
+  }
   const tombstoneSnapshot = captureSessionTombstoneGenerations()
   const membershipEpoch = captureMembershipWriteEpoch()
   const existing = findExistingRow(owner, sessionId)
@@ -575,7 +598,7 @@ async function applySingleSessionDelta(
   try {
     fetched = await getSession(sessionId, fetchScopeFor(owner, activeConnectionId))
   } catch (err) {
-    if (!isDeltaWriteCurrent(owner, sessionId, writeEpoch, bootGeneration, refreshEpoch, ownerRefreshEpoch)) {
+    if (!isDeltaWriteCurrent(owner, sessionId, stamp)) {
       return { fallbackToFullRefresh: false, touchedArchived: false }
     }
 
@@ -588,7 +611,7 @@ async function applySingleSessionDelta(
     return { fallbackToFullRefresh: true, touchedArchived: false }
   }
 
-  if (!isDeltaWriteCurrent(owner, sessionId, writeEpoch, bootGeneration, refreshEpoch, ownerRefreshEpoch)) {
+  if (!isDeltaWriteCurrent(owner, sessionId, stamp)) {
     return { fallbackToFullRefresh: false, touchedArchived: false }
   }
 

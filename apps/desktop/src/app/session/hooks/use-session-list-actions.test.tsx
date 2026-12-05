@@ -39,6 +39,7 @@ import {
   setSessionsLoadError,
   setSessionsLoading
 } from '@/store/session'
+import { applySessionsChangeDelta } from '@/store/session-delta-patch'
 import {
   $workingSessionIds,
   clearAllSessionStates,
@@ -91,6 +92,7 @@ const sidebar = (
 const listSidebarSessions = vi.fn()
 const listAllProfileSessions = vi.fn()
 const getCronJobs = vi.fn()
+const getSession = vi.fn()
 const gatewayScope = vi.hoisted(() => ({ epoch: 0 }))
 
 interface Deferred<T> {
@@ -103,6 +105,7 @@ interface Deferred<T> {
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getCronJobs: (...args: unknown[]) => getCronJobs(...args),
+  getSession: (...args: unknown[]) => getSession(...args),
   listAllProfileSessions: (...args: unknown[]) => listAllProfileSessions(...args),
   listSidebarSessions: (...args: unknown[]) => listSidebarSessions(...args)
 }))
@@ -1517,5 +1520,46 @@ describe('live rows stay on the backend that runs them', () => {
         .map(s => s.id)
         .sort()
     ).toEqual(['local-running', 'remote-idle'])
+  })
+
+  it('invalidates an older in-flight delta GET when refreshSessions runs directly (e.g. turn complete)', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    setSessions([row('s-direct', { title: 'Initial title' })])
+
+    const staleDelta = deferred<SessionInfo>()
+    getSession.mockReset()
+    getSession.mockReturnValueOnce(staleDelta.promise)
+
+    // 1. Start a single-row delta GET before refreshSessions runs.
+    const pendingDelta = applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-direct']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // 2. Direct refreshSessions (turn-complete path) publishes a newer title.
+    listSidebarSessions.mockResolvedValueOnce(
+      sidebar({ sessions: [row('s-direct', { last_active: 2000, title: 'Fresh turn-complete title' })] })
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessions.get().find(s => s.id === 's-direct')?.title).toBe('Fresh turn-complete title')
+
+    // 3. The older delta GET resolves last — it must NOT overwrite the newer title.
+    staleDelta.resolve(row('s-direct', { last_active: 1500, title: 'Stale delta title' }))
+    await pendingDelta
+
+    expect($sessions.get().find(s => s.id === 's-direct')?.title).toBe('Fresh turn-complete title')
   })
 })

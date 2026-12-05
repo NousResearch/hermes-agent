@@ -21,6 +21,7 @@ import {
   resetLiveSync,
   sessionsChangeNoticeForTick
 } from '@/store/live-sync'
+import { $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
 import { $activeGatewayProfile, setShowAllProfiles } from '@/store/profile'
 import { $sessions, setSessions } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
@@ -928,6 +929,113 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
     })
 
     expect(updateSessionState).not.toHaveBeenCalled()
+
+    unmount()
+  })
+
+  it('does not let a primary sequence-gap full refresh invalidate an in-flight secondary Portal delta GET', async () => {
+    $shellChoice.set(true)
+    const homelabRow = makeSession({
+      connection_id: 'homelab',
+      id: 's-home-proj',
+      last_active: 1000,
+      profile: 'default',
+      project_id: 'p-home',
+      title: 'Homelab before'
+    })
+    const cacheKey = portalProjectCacheKey({ connectionId: 'homelab', profile: 'default' }, 'p-home')
+    setSessions([makeSession({ id: 's-def-1', last_active: 1000, title: 'Local chat' }), homelabRow])
+    $portalProjectSessions.set({
+      [cacheKey]: {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: ['s-home-proj'],
+        sessions: [homelabRow]
+      }
+    })
+
+    let resolveSecondary!: (row: SessionInfo) => void
+    mockState.getSession.mockImplementationOnce(
+      () =>
+        new Promise<SessionInfo>(resolve => {
+          resolveSecondary = resolve
+        })
+    )
+
+    const refreshSessions = vi.fn()
+    const { unmount } = renderHook(() =>
+      useBackgroundSync({
+        activeConnectionId: 'local',
+        activeGatewayProfile: 'default',
+        activeIsMessaging: false,
+        activeSessionId: 'rt-1',
+        activeStoredSessionId: 's-def-1',
+        freshDraftReady: false,
+        gatewayState: 'open',
+        refreshActiveTranscript: noop,
+        refreshCronJobs: noop,
+        refreshCurrentModel: noop,
+        refreshHermesConfig: noop,
+        refreshMessagingSessions: noop,
+        refreshSessions,
+        requestGateway: vi.fn().mockResolvedValue({ sessions: [] }),
+        updateSessionState: vi.fn()
+      })
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    refreshSessions.mockClear()
+
+    // 1. Secondary 'homelab' starts a slow steady-state delta rename.
+    await act(async () => {
+      notifySessionsChanged(
+        {
+          broadcast_id: 'sec-rename-1',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s-home-proj'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'homelab', replayEpoch: 'ep-home' }
+      )
+      await Promise.resolve()
+    })
+    expect(mockState.getSession).toHaveBeenCalledWith('s-home-proj', { connectionId: 'homelab', profile: 'default' })
+
+    // 2. Primary 'local' suffers a sequence gap and runs a scoped full refresh.
+    await act(async () => {
+      vi.advanceTimersByTime(10_100)
+      notifySessionsChanged(
+        {
+          broadcast_id: 'pri-gap-5',
+          changes: [{ profile: 'default', seq: 5, session_ids: ['s-def-1'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-local' }
+      )
+      await Promise.resolve()
+    })
+    expect(refreshSessions).toHaveBeenCalledTimes(1)
+
+    // 3. Secondary 'homelab' delta GET resolves afterward — must still update both $sessions and $portalProjectSessions.
+    await act(async () => {
+      resolveSecondary(
+        makeSession({
+          connection_id: 'homelab',
+          id: 's-home-proj',
+          last_active: 3000,
+          profile: 'default',
+          project_id: 'p-home',
+          title: 'Homelab after rename'
+        })
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect($sessions.get().find(r => r.id === 's-home-proj')?.title).toBe('Homelab after rename')
+    expect($portalProjectSessions.get()?.[cacheKey]?.sessions?.[0]?.title).toBe('Homelab after rename')
 
     unmount()
   })

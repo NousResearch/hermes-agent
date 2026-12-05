@@ -102,6 +102,24 @@ export function windowBackingOptions(state: TranslucencyState, themedColor: stri
 }
 
 /**
+ * The backing a chat window is born with, platform included.
+ *
+ * Linux has no native material, so a `transparent: true` window is the only
+ * way the skin's CSS can paint per-surface alpha. Its fully transparent
+ * backing must win over windowBackingOptions' opaque themed one, which
+ * Chromium otherwise paints under the page: the window stays opaque while the
+ * DOM is fully transparent. One return instead of two spreads, so no caller
+ * can get the order wrong.
+ */
+export function chatWindowBackingOptions(
+  state: TranslucencyState,
+  themedColor: string,
+  isLinux: boolean
+): { backgroundColor?: string; transparent?: true } {
+  return isLinux ? { transparent: true, backgroundColor: '#00000000' } : windowBackingOptions(state, themedColor)
+}
+
+/**
  * Return the native Windows backdrop only when glass is actually active.
  * Opaque windows keep their constructor backing. Live material resets go
  * through applyWindowsBackdrop so Electron cannot replace the theme colour.

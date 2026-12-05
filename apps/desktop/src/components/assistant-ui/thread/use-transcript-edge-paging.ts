@@ -60,6 +60,16 @@ interface TranscriptEdgePagingOptions {
   onNewerRequested: () => void
 }
 
+type NewerPagePinMode = 'hold' | 'release' | 'clear'
+
+export function newerPagePinMode(historical: boolean, hidden: boolean): NewerPagePinMode {
+  if (!historical) {
+    return 'clear'
+  }
+
+  return hidden ? 'release' : 'hold'
+}
+
 interface NewerPagePinOptions {
   /** Where the render budget alone would start the mounted groups. */
   budgetCut: number
@@ -67,11 +77,8 @@ interface NewerPagePinOptions {
   groupKeys: readonly string[]
   /** Each group's paint weight, in render-budget units. */
   groups: readonly { weight: number }[]
-  /**
-   * An open historical window in a shown pane. A hidden pane keeps only its
-   * clamped live-tail budget, and the restore path brings the reader back.
-   */
-  holding: boolean
+  /** Hold rows while visible, retain only the target while hidden, or clear it outside history. */
+  mode: NewerPagePinMode
   sessionKey: string | null | undefined
 }
 
@@ -86,16 +93,28 @@ interface NewerPagePinOptions {
  * actually mounted: while the pin holds more rows than the budget covers, a
  * page grown from the budget alone would reveal nothing.
  */
-export function useNewerPagePin({ budgetCut, groupKeys, groups, holding, sessionKey }: NewerPagePinOptions) {
-  const [pin, setPin] = useState<{ key: string; sessionKey: string | null | undefined } | null>(null)
-  const live = pin !== null && holding && pin.sessionKey === sessionKey
+export function useNewerPagePin({
+  budgetCut,
+  groupKeys,
+  groups,
+  mode,
+  sessionKey
+}: NewerPagePinOptions) {
+  const [pin, setPin] = useState<{ key: string; released: boolean; sessionKey: string | null | undefined } | null>(null)
+  const owned = pin !== null && pin.sessionKey === sessionKey
 
-  if (pin !== null && !live) {
-    setPin(null)
+  if (pin !== null) {
+    if (!owned || mode === 'clear') {
+      setPin(null)
+    } else if (mode === 'release' && !pin.released) {
+      setPin({ ...pin, released: true })
+    }
   }
 
-  const pinned = live ? groupKeys.indexOf(pin.key) : -1
-  const held = pinned >= 0 && pinned < budgetCut
+  const pinned = owned ? groupKeys.indexOf(pin.key) : -1
+  const beforeCut = pinned >= 0 && pinned < budgetCut
+  const held = mode === 'hold' && !pin?.released && beforeCut
+  const releasedTargetBehindCut = mode === 'hold' && pin?.released === true && beforeCut
   const hiddenCount = held ? pinned : budgetCut
   // A grown budget is at least a full page, whose cut leaves the newest group
   // out of its sum (firstVisibleGroupIndex), so the mounted weight does too.
@@ -109,10 +128,10 @@ export function useNewerPagePin({ budgetCut, groupKeys, groups, holding, session
   const pinFirstMountedRow = useCallback(() => {
     const key = groupKeys[hiddenCount]
 
-    setPin(key === undefined ? null : { key, sessionKey })
+    setPin(key === undefined ? null : { key, released: false, sessionKey })
   }, [groupKeys, hiddenCount, sessionKey])
 
-  return { growBudget, hiddenCount, pinFirstMountedRow }
+  return { growBudget, hiddenCount, pinFirstMountedRow, releasedTargetBehindCut }
 }
 
 /**

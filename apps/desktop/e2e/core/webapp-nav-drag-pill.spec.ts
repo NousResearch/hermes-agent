@@ -23,7 +23,6 @@ interface PillGeometry {
   pointerEvents: string
   rail: Box
   text: string
-  zIndex: number
 }
 
 async function readPillGeometry(page: Page): Promise<PillGeometry> {
@@ -40,10 +39,30 @@ async function readPillGeometry(page: Page): Promise<PillGeometry> {
       pill: { height: p.height, width: p.width, x: p.x, y: p.y },
       pointerEvents: style.pointerEvents,
       rail: { height: r.height, width: r.width, x: r.x, y: r.y },
-      text: pill.textContent?.trim() ?? '',
-      zIndex: Number.parseInt(style.zIndex, 10) || 0
+      text: pill.textContent?.trim() ?? ''
     }
   })
+}
+
+/** Rects and the pill's own z-index still pass when an ancestor clips the pill or a higher
+ *  stacking context covers it, so compare its on-screen pixels with the pill hidden. */
+async function expectPillPainted(page: Page): Promise<void> {
+  const pill = page.locator('[data-slot="global-nav-drag-pill"]')
+  const clip = await pill.boundingBox()
+  if (!clip) {
+    throw new Error('Drag pill has no bounding box')
+  }
+  const shot = () => page.screenshot({ animations: 'disabled', clip })
+  const shown = await shot()
+  await pill.evaluate(el => {
+    el.style.visibility = 'hidden'
+  })
+  const hidden = await shot()
+  await pill.evaluate(el => {
+    el.style.removeProperty('visibility')
+  })
+  expect(hidden.equals(shown), 'hiding the pill changes its on-screen pixels').toBe(false)
+  expect((await shot()).equals(shown), 'nothing but the pill changes inside its box').toBe(true)
 }
 
 async function startHandleDrag(page: Page, startY: number, rtl = false): Promise<Box> {
@@ -142,8 +161,8 @@ async function verifyAboveSettingsOverlay(page: Page): Promise<void> {
 
   const geo = await readPillGeometry(page)
   assertTrailingEdge(geo, false)
-  expect(geo.zIndex).toBeGreaterThan(50)
   expect(Math.abs(centerY(geo.pill) - 300)).toBeLessThanOrEqual(4)
+  await expectPillPainted(page)
 
   await page.mouse.move(handleBox.x, 300, { steps: 4 })
   await page.mouse.up()
@@ -165,6 +184,7 @@ async function verifyShortViewportUnclipped(page: Page): Promise<void> {
   assertTrailingEdge(geo, false)
   assertClampedInRail(geo)
   expect(Math.abs(centerY(geo.pill) - 180)).toBeLessThanOrEqual(4)
+  await expectPillPainted(page)
 
   await page.mouse.move(handleBox.x, 180, { steps: 4 })
   await page.mouse.up()

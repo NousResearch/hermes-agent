@@ -4889,6 +4889,11 @@ export const deOverrides = {
     terminalNew: 'Neues Terminal',
     terminalCloseOthers: 'Andere schließen',
     terminalCloseAll: 'Alle schließen',
+    terminalStatusWorking: 'Arbeitet',
+    terminalStatusBlocked: 'Wartet auf dich',
+    terminalStatusPermission: 'Wartet auf Erlaubnis',
+    terminalStatusQuestion: 'Wartet auf eine Antwort',
+    terminalStatusAuth: 'Wartet auf Anmeldung',
     terminalNewOn: 'Neues Terminal auf…',
     terminalGatewayRemoved: 'Entfernter Gateway',
     terminalGatewayRemovedBody:

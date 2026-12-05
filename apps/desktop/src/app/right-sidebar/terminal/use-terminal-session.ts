@@ -17,6 +17,7 @@ import { makeTerminalReader, registerTerminalReader } from './buffer'
 import { mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
+import { trackTerminalProgramStatus } from './program-status'
 import { PTY_TERMINAL_LINE_OPTIONS } from './pty-output'
 import { createReviveHistory } from './revive-history'
 import { createBootGapFilter } from './revive-snapshot'
@@ -307,6 +308,9 @@ export function useTerminalSession({
     })
 
     cleanup.push(cwdTracker.dispose)
+    // Replies go through session.input, which drops writes while history replays,
+    // so a stale `?` query in the replayed scrollback is never answered into the shell.
+    cleanup.push(trackTerminalProgramStatus(id, term, data => session.input(data)))
 
     const snapshots = createSnapshotPersister(id, {
       hasSessionActivity: () => hasSessionActivityRef.current,

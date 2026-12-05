@@ -219,13 +219,17 @@ describe('Messaging redesign list', () => {
     expect(screen.queryByText('Discord')).toBeNull()
   })
 
-  it('clamps a stale status filter back to All so the list never traps', () => {
-    expect(clampMessagingFilter('bad', [platform({ configured: true, enabled: true, state: 'connected' })])).toBe(
-      'all'
-    )
-    expect(
-      clampMessagingFilter('bad', [platform({ configured: true, enabled: true, state: 'startup_failed' })])
-    ).toBe('bad')
+  it('keeps a live 2-tone filter and clamps a stale one back to All so the list never traps', () => {
+    const connected = platform({ configured: true, enabled: true, id: 'discord', name: 'Discord', state: 'connected' })
+    const failed = platform({ configured: true, enabled: true, id: 'slack', name: 'Slack', state: 'startup_failed' })
+
+    // Two tones present: the Filter menu is live and keeps Errors.
+    expect(clampMessagingFilter('bad', [connected, failed])).toBe('bad')
+
+    // One tone remains: the Filter button hides, so the list must fall back to All (and keep
+    // Available to install visible) instead of stranding the user on the removed tone.
+    expect(clampMessagingFilter('bad', [failed])).toBe('all')
+    expect(clampMessagingFilter('bad', [connected])).toBe('all')
   })
 
   it('hides the filter when every platform shares one status', async () => {

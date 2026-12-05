@@ -55,7 +55,9 @@ export function clampMessagingFilter(
   filter: MessagingStatusFilter,
   platforms: readonly MessagingPlatformInfo[]
 ): MessagingStatusFilter {
-  return filter !== 'all' && availableMessagingTones(platforms).includes(filter) ? filter : 'all'
+  const tones = availableMessagingTones(platforms)
+
+  return filter !== 'all' && tones.length > 1 && tones.includes(filter) ? filter : 'all'
 }
 
 /** The one status chip a row carries, plus the waiting count beside it. */
@@ -155,7 +157,7 @@ export function MessagingToolbar({
 
   return (
     <div className="conn-toolbar msg-toolbar">
-      <div className="conn-search msg-search">
+      <div className="conn-search msg-search" data-slot="search-field">
         <Codicon aria-hidden className="conn-search-icon" name="search" size="1rem" />
         <input
           aria-label={placeholder}
@@ -197,7 +199,7 @@ export function MessagingToolbar({
           <PopoverContent align="end" className="msg-filter-popover" sideOffset={8} variant="menu">
             <p className="msg-filter-label">{m.filterShow}</p>
             <div aria-label={m.filter} className="msg-filter-options" role="radiogroup">
-              {(['all', ...FILTER_TONES] as const).map(tone => {
+              {(['all', ...tones] as const).map(tone => {
                 const selected = activeFilter === tone
 
                 return (

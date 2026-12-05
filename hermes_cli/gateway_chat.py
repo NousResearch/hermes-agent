@@ -192,8 +192,18 @@ async def run_gateway_chat(args, emitter=None):
     # Finite: answer one prompt and exit (-z, --oneshot, -Q, stream-json, or -q off a TTY).
     oneshot = bool(oneshot_prompt or getattr(args, "oneshot_exit", False) or quiet or
                    (query and not (sys.stdin.isatty() and sys.stdout.isatty())))
+    from hermes_cli.execution_gate import execute_direct, select_execution_mode
+    mode = select_execution_mode(args, environment_flags=env_launch_flags())
+    if mode == "bounded":
+        cap = getattr(args, "max_turns", None)
+        args.max_turns = min(2, cap) if type(cap) is int and cap > 0 else 2
     async with connect_gateway() as client:
         description = await client.rpc("runtime.describe")
+        if mode == "direct" and "direct-oneshot-v1" not in description.get("capabilities", []):
+            if args.execution_mode == "auto":
+                mode = "agent"
+            else:
+                raise GatewayClientError("Unsupported direct execution: update the gateway")
         title = continue_title(args)
         create_if_missing = bool(title and getattr(args, "create_if_missing", False))
         latest = wants_latest(args)
@@ -246,6 +256,10 @@ async def run_gateway_chat(args, emitter=None):
             snapshot = await client.rpc("session.create", request_id=uuid.uuid4().hex, source=source, **policy)
             if (warning := (snapshot.get("info") or {}).get("config_warning")) and not isinstance(oneshot_prompt, str):
                 print(f"Warning: {warning}", file=sys.stderr)
+        if mode == "direct":
+            code = await execute_direct(client, snapshot, args, query)
+            if code is not None:
+                return code
         if not isinstance(oneshot_prompt, str):  # main's -z writes nothing to stderr on success
             print("Session: " + snapshot["stored_session_id"], file=sys.stderr, flush=True)
         if not oneshot:

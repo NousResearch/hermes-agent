@@ -290,6 +290,20 @@ def _start_idle_reaper() -> None:
                 _reap_idle_sessions()
     threading.Thread(target=_loop, daemon=True).start()
 
+    # The 300 s scan above is also the lease-release cadence, so a shortened HERMES_TUI_IDLE_LEASE_RELEASE_S
+    # would still wait up to a scan. Only a shortened release time gets the faster scan; the default is unchanged.
+    from tui_gateway import session_reaper as _reaper_mod
+
+    release_s = _reaper_mod._IDLE_LEASE_RELEASE_S
+    if release_s < _REAPER_SCAN_S:
+        def _lease_loop():
+            interval = max(1.0, min(_REAPER_SCAN_S, release_s or 2.0))
+            while True:
+                time.sleep(interval)
+                with contextlib.suppress(Exception):
+                    _release_idle_session_leases()
+        threading.Thread(target=_lease_loop, daemon=True).start()
+
 
 atexit.register(_shutdown_sessions)
 _start_idle_reaper()

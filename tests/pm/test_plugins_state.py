@@ -336,3 +336,25 @@ def test_a_staged_catalog_update_never_replaces_a_local_plugin_under_the_old_key
     with (home / "config.yaml").open("w", encoding="utf-8") as f:
         yaml.safe_dump({"plugins": {"enabled": ["google_meet"], "disabled": ["google-meet"]}}, f)
     assert [tree for _d, _n, tree in enabled_plugin_entries(installing=staged)] == [local]
+
+
+def test_a_vendor_adaptor_sibling_never_steals_its_plugin_name(homes):
+    """A plugin that ships one manifest per vendor (``superpowers/.hermes-plugin``, ``.antigravity-plugin``,
+    ``.muse-plugin``, …) leaves every sibling declaring the same name, because the parent dir has no manifest
+    of its own and discovery therefore reads its children. Only the native Hermes manifest is the tree the
+    loader takes code from, so it must win the name: selecting an adaptor instead hands PM a ``plugin.json``
+    it cannot read, and ``pm install`` refuses to build the venv at all."""
+    from pm.workspace import enabled_member_dirs, enabled_plugin_entries, selected_plugin_dir
+    home, _ = homes
+    root = home / "plugins" / "superpowers"
+    adaptor = root / ".antigravity-plugin"
+    native = root / ".hermes-plugin"
+    adaptor.mkdir(parents=True)
+    native.mkdir(parents=True)
+    (adaptor / "plugin.json").write_text('{"name": "superpowers"}\n', encoding="utf-8")
+    (native / "plugin.yaml").write_text("name: superpowers\n", encoding="utf-8")
+    assert selected_plugin_dir(home / "plugins", "superpowers") == native
+    _write_config(home, ["superpowers"])
+    trees = [tree for _d, _n, tree in enabled_plugin_entries()]
+    assert native in trees and adaptor not in trees
+    assert enabled_member_dirs() == []  # neither tree declares a dependency; the adaptor is never read

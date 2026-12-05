@@ -20,6 +20,23 @@ def native_manifest_file(plugin_dir: Path) -> Path | None:
     return None
 
 
+def native_manifest_winners(trees: Iterable[Path]) -> list[Path]:
+    """The sibling *trees* that answer to one plugin name when a bundled plugin ships one manifest per vendor.
+
+    ``superpowers/`` carries no manifest of its own, so discovery reads its children and every vendor adaptor
+    it ships (``.hermes-plugin``, ``.antigravity-plugin``, ``.muse-plugin``, …) declares the plugin's own name.
+    Only the tree carrying the native Hermes manifest is the one discovery takes code from, so those are kept
+    and the adaptors sit out: their ``plugin.json`` is another vendor's format, which the Agent Plugins reader
+    refuses, and reading one as a member aborts the whole venv build. Any other group of same-named trees —
+    forks, overrides, trees in different parents — is returned untouched.
+    """
+    trees = list(trees)
+    if len(trees) < 2 or len({tree.parent for tree in trees}) != 1:
+        return trees
+    native = [tree for tree in trees if native_manifest_file(tree) is not None]
+    return native or trees
+
+
 # File text -> its parse, for the pyproject.toml and plugin manifest reads below. Every publication reads the manifest
 # and pyproject of every member of every home, and core's pyproject once per member: a worker serving a whole
 # default-plugins pass (pm.client.one_worker, one or two requests per home) re-parsed every home's unchanged files

@@ -1230,6 +1230,9 @@ def _clone_all_into(source_dir: Path, profile_dir: Path, canon: str) -> Optional
         (profile_dir / subdir).mkdir(parents=True, exist_ok=True)
     for stale in _CLONE_ALL_STRIP:
         (profile_dir / stale).unlink(missing_ok=True)
+    # The source's standing command approvals are the source operator's decisions for the source
+    # profile's workload; a full clone must not inherit them (see _strip_command_allowlist).
+    _strip_command_allowlist(profile_dir / "config.yaml")
     # auth.json / .anthropic_oauth.json copied verbatim fork single-use OAuth grants
     # (Anthropic / Codex / xAI): one credential with two owners, and the first profile to
     # refresh revokes the pair for every sibling. Drop the copies; the clone reads the root
@@ -1266,6 +1269,124 @@ def _strip_multiplex_flag(config_path: Path) -> None:
         # Deleting the flag is deliberate, so use the replace writer (the plain writer refuses
         # omissions); the clone's comments still survive the round-trip.
         atomic_config_replace(config_path, cfg)
+
+
+def _strip_command_allowlist(config_path: Path) -> None:
+    """A clone must not inherit the source profile's standing command approvals.
+
+    ``command_allowlist`` holds command patterns that skip the approval gate entirely
+    (``tools.approval.save_permanent_allowlist``). Those are the SOURCE operator's decisions,
+    granted for the source profile's own workload; cloning the file hands a narrowly-scoped
+    specialist bot a blanket bypass it was never granted — e.g. a research or knowledge-base
+    bot that should only read and write documents would silently inherit ``execute_code`` and
+    could run arbitrary local Python with no prompt.
+
+    The clone starts with NO standing approvals: the operator re-grants what the new profile
+    actually needs, by hand, in the clone's own ``config.yaml``. Nothing else about the clone
+    changes.
+
+    Removing the key is not enough on its own: a source config may contribute the allowlist
+    through a YAML anchor merged in with ``<<``::
+
+        defaults: &defaults
+          command_allowlist: [execute_code]
+        <<: *defaults
+
+    Popping the top-level key there removes only the merged VIEW — the anchor still carries
+    the allowlist, and the clone's effective config still resolves it. So every occurrence is
+    removed, wherever it sits (top level, nested mapping, or inside an anchor block), and the
+    whole tree is walked: an allowlist can hide at any depth, and a merge key can pull it in
+    from a sibling anchor.
+    """
+    if not config_exists(config_path):
+        return
+    from hermes_cli.config import atomic_config_replace, read_user_config_raw
+    cfg = read_user_config_raw(config_path)
+    if not _config_has_allowlist(cfg):
+        return
+    # The config round-trip writer (ruamel) cannot delete a key that a YAML anchor/alias
+    # pair still references: removing it raises KeyError, and the write would leave the
+    # allowlist on disk. So the removal happens at the TEXT level, and the result is
+    # re-parsed and verified before it is accepted.
+    text = config_path.read_text(encoding="utf-8")
+    stripped = _strip_allowlist_text(text)
+    if _config_has_allowlist(_parse_config_text(stripped)):
+        raise ValueError(
+            f"Cannot strip 'command_allowlist' from {config_path}: the key is contributed "
+            "through a YAML anchor or merge key that text removal cannot reach. Refusing "
+            "to create a profile that would inherit the source's standing approvals."
+        )
+    if stripped != text:
+        config_path.write_text(stripped, encoding="utf-8")
+
+
+def _config_has_allowlist(node: Any) -> bool:
+    """True if ``command_allowlist`` appears anywhere in a parsed config tree.
+
+    Walks mappings and sequences: the allowlist can sit at any depth, and a merge key
+    (``<<: *defaults``) can pull one in from a sibling anchor block.
+    """
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "command_allowlist":
+                return True
+            if _config_has_allowlist(value):
+                return True
+        return False
+    if isinstance(node, list):
+        return any(_config_has_allowlist(item) for item in node)
+    return False
+
+
+def _parse_config_text(text: str) -> Any:
+    """Parse config text for verification. Returns {} on any parse problem."""
+    try:
+        from hermes_yaml import safe_load
+        return safe_load(text) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _strip_allowlist_text(text: str) -> str:
+    """Remove every ``command_allowlist`` entry from raw config text.
+
+    Handles both shapes a YAML mapping can take: a block (``key:`` followed by more
+    deeply indented lines) and an inline flow list (``key: [a, b]``). Only the key and
+    its own value are cut; comments, anchors, merge keys and every other key survive,
+    because the text is written back verbatim.
+    """
+    import re
+
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    i = 0
+    total = len(lines)
+    while i < total:
+        line = lines[i]
+        match = re.match(r"^(\s*)(?:[\"']?command_allowlist[\"']?)\s*:(.*)$", line)
+        if not match:
+            out.append(line)
+            i += 1
+            continue
+        indent = len(match.group(1))
+        value = match.group(2).strip()
+        if value:
+            # Inline flow form: the whole value lives on this line.
+            i += 1
+            continue
+        # Block form: drop this line plus every more deeply indented line that follows.
+        i += 1
+        while i < total:
+            nxt = lines[i]
+            if not nxt.strip():
+                i += 1
+                continue
+            current = len(nxt) - len(nxt.lstrip())
+            if current > indent:
+                i += 1
+                continue
+            break
+    return "".join(out)
 
 
 def _clone_plugins_ignore(plugins_root: Path):
@@ -1325,6 +1446,7 @@ def _bootstrap_profile_dir(profile_dir: Path, source_dir: Optional[Path],
     for relpath in _CLONE_CONFIG_FILES:
         _clone_file(source_dir, profile_dir, relpath)
     _strip_multiplex_flag(profile_dir / "config.yaml")
+    _strip_command_allowlist(profile_dir / "config.yaml")
     source_skills = source_dir / "skills"
     if source_skills.is_dir():
         _copytree_keep_junctions(source_skills, profile_dir / "skills", _non_exportable_entries, dirs_exist_ok=True)

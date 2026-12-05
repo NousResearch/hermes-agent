@@ -5,7 +5,7 @@
  * 1. Earlier turns completely hidden above the active sticky prompt stay clipped
  *    behind the translucent bubble while `aui_sticky-prompt-edge` stays OFF until
  *    content genuinely straddles `exclusionBottom`.
- * 2. On compact (< 640px) viewports, `.sticky-human-clamp` clamps to ~2 lines
+ * 2. On compact (< 640px) viewports, `.sticky-human-clamp` clamps to one line
  *    with a working touch expand/collapse toggle, `--thread-last-message-clearance`
  *    and streaming `aui_message-group` bottom padding reclaim dead space above the
  *    docked composer, and `aui_sticky-prompt-edge` uses a tighter 1rem linear fade
@@ -128,7 +128,7 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
       await expect(page.locator('[data-slot="aui_message-group"]').last()).toContainText(U2, { timeout: 60_000 })
       await settleFrames(page)
 
-      // 1) Compact live tool-only turn (no msg-actions yet): verify 2-line clamp, touch expand toggle,
+      // 1) Compact live tool-only turn (no msg-actions yet): verify 1-line clamp, touch expand toggle,
       // compact bottom clearance (+8px vs desktop +32px), and compact group padding-bottom (8px vs 18px).
       const liveToolTurn = await page.evaluate(() => {
         const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
@@ -141,6 +141,8 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         const composerMeasured = Number.parseFloat(surface.style.getPropertyValue('--composer-measured-height')) || 0
 
         return {
+          clampLineHeight: Number.parseFloat(getComputedStyle(clamp.firstElementChild!).lineHeight),
+          clampMask: getComputedStyle(clamp).maskImage,
           clampMaxHeight: Number.parseFloat(getComputedStyle(clamp).maxHeight),
           clampedAttr: clamp.dataset.clamped ?? null,
           clearanceExtraPx: clearance.getBoundingClientRect().height - composerMeasured,
@@ -152,7 +154,10 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
 
       expect(liveToolTurn.hasMsgActions, 'tool-only live turn has no msg-actions bar yet').toBe(false)
       expect(liveToolTurn.clampedAttr).toBe('true')
-      expect(liveToolTurn.clampMaxHeight).toBeLessThan(56)
+      // One line (plus the clamp's 0.15rem) and no second: the fade runs along the line, not down it.
+      expect(liveToolTurn.clampMaxHeight).toBeGreaterThanOrEqual(liveToolTurn.clampLineHeight)
+      expect(liveToolTurn.clampMaxHeight).toBeLessThan(liveToolTurn.clampLineHeight * 1.5)
+      expect(liveToolTurn.clampMask).toMatch(/^linear-gradient\((90deg|to right),/)
       expect(liveToolTurn.clearanceExtraPx).toBeLessThanOrEqual(12)
       expect(liveToolTurn.turn2PaddingBottom).toBeGreaterThan(0)
       expect(liveToolTurn.turn2PaddingBottom).toBeLessThanOrEqual(10)
@@ -303,6 +308,7 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         const composerMeasured = Number.parseFloat(surface.style.getPropertyValue('--composer-measured-height')) || 0
 
         return {
+          clampLineHeight: Number.parseFloat(getComputedStyle(clamp.firstElementChild!).lineHeight),
           clampMaxHeight: Number.parseFloat(getComputedStyle(clamp).maxHeight),
           clampedAttr: clamp.dataset.clamped ?? null,
           clearanceExtraPx: clearance.getBoundingClientRect().height - composerMeasured,
@@ -311,7 +317,7 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         }
       })
 
-      expect(at639.clampMaxHeight).toBeLessThan(56)
+      expect(at639.clampMaxHeight).toBeLessThan(at639.clampLineHeight * 1.5)
       expect(at639.clampedAttr).toBe('true')
       expect(at639.edgeActive).toBe(true)
       expect(at639.edgeHeight).toBeLessThanOrEqual(20)

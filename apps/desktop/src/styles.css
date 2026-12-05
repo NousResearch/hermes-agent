@@ -2004,11 +2004,22 @@ body.guest-pointer-lock :is(webview, iframe) {
   mask-image: linear-gradient(to bottom, #000 55%, transparent);
 }
 
-/* Compact (breakpoints.ts: max-width 639.98px): clamp sticky prompts to ~2 lines
-   so a wrapped prompt leaves room for the live reply below it. */
+/* Compact (breakpoints.ts: max-width 639.98px): clamp sticky prompts to one line
+   so a wrapped prompt leaves room for the live reply below it. One line has no
+   lines below it to dissolve into, so the fade runs along the line's end. */
 @media (max-width: 639.98px) {
   .sticky-human-clamp {
-    max-height: calc(2 * var(--human-msg-line-height) * var(--conversation-text-font-size) + 0.15rem);
+    max-height: calc(var(--human-msg-line-height) * var(--conversation-text-font-size) + 0.15rem);
+  }
+
+  .sticky-human-clamp[data-clamped='true'] {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 3rem), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 3rem), transparent);
+  }
+
+  [dir='rtl'] .sticky-human-clamp[data-clamped='true'] {
+    -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent);
+    mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent);
   }
 }
 

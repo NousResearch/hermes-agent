@@ -155,9 +155,9 @@ describe('touch user bubble clamp', () => {
     expect(body.dataset.clamped).toBeUndefined()
     expect(screen.queryByRole('button', { name: 'Expand message' })).toBeNull()
 
-    // Crossing into compact (< 640px) tightens .sticky-human-clamp to 2 lines (~47.2px):
+    // Crossing into compact (< 640px) tightens .sticky-human-clamp to 1 line (~23.2px):
     // the same 3-line prompt must now clamp and offer the touch expand toggle.
-    clamp.maxHeight = '47.2px'
+    clamp.maxHeight = '23.2px'
     act(() => {
       $widthClass.set('compact')
     })
@@ -181,7 +181,7 @@ describe('touch user bubble clamp', () => {
   // collapse toggle that no longer changed the text.
   it('re-measures an expanded prompt when crossing between compact and medium', async () => {
     $widthClass.set('compact')
-    const clamp = stubClampMaxHeight('47.2px')
+    const clamp = stubClampMaxHeight('23.2px')
 
     renderTouchThread()
     await screen.findByText(PROMPT)
@@ -198,9 +198,9 @@ describe('touch user bubble clamp', () => {
 
     expect(screen.queryByRole('button', { name: 'Expand message' })).toBeNull()
 
-    // Back under 640px the open prompt overflows the 2-line clamp again, so its
+    // Back under 640px the open prompt overflows the 1-line clamp again, so its
     // toggle returns, still open.
-    clamp.maxHeight = '47.2px'
+    clamp.maxHeight = '23.2px'
     act(() => {
       $widthClass.set('compact')
     })

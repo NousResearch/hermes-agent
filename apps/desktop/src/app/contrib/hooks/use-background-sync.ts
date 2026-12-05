@@ -394,6 +394,10 @@ export async function reconcileTileTranscripts({
         const signature = sessionMessagesSignature(latest.messages)
 
         if (signatureRef.current.get(signatureKey) === signature) {
+          // Restore any LRU-evicted paging entry without overwriting an active
+          // backfill or retention-rewind boundary.
+          tailRefresh.seedIfMissing()
+
           // Transcript already in sync — arm the pre-fetch gate so the next
           // no-change tick skips the fetch entirely (#95767).
           if (listRow) {
@@ -691,6 +695,10 @@ export async function reconcileActiveTranscript({
     const signature = sessionMessagesSignature(latest.messages)
 
     if (signatureRef.current.get(signatureKey) === signature) {
+      // Restore any LRU-evicted paging entry without overwriting an active
+      // backfill or retention-rewind boundary.
+      tailRefresh.seedIfMissing()
+
       return
     }
 

@@ -58,6 +58,8 @@ export interface TranscriptTailRefreshGuard {
     previousMessages: readonly TranscriptTailMessageRef[] | undefined,
     graftedMessages: readonly TranscriptTailMessageRef[] | undefined
   ) => void
+  /** Seed any missing paging entry for the exact owner without overwriting an existing boundary. */
+  seedIfMissing: () => void
 }
 
 export type TranscriptProfileScope =
@@ -505,6 +507,25 @@ export function captureTranscriptTailRefresh<T>(start: () => T): [TranscriptTail
             previousMessages,
             graftedMessages
           )
+        }
+      },
+      seedIfMissing() {
+        if (settled) {
+          return
+        }
+
+        settled = true
+
+        for (const item of captured) {
+          if (!item.storedSessionId) {
+            continue
+          }
+
+          const key = transcriptTailKey(item.storedSessionId, item.owner ?? item.route)
+
+          if ($transcriptTailBySessionId.get()[key] === undefined) {
+            setTranscriptTailEntry(key, tailStateFromPage(item.page, item.route))
+          }
         }
       }
     },

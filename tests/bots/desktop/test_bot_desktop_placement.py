@@ -17,6 +17,63 @@ from bots.desktop import placement, runtime
 from terminal_backends import streams
 
 
+@pytest.mark.parametrize("create", [False, True])
+@pytest.mark.parametrize("available", [False, True])
+def test_provider_selects_profile_screen_before_warm_terminal(monkeypatch, create, available):
+    from agent import terminal_env_registry
+    from hermes_constants import hermes_home_key
+    from tools import terminal_tool
+
+    conversation, screen = object(), object()
+    requests = []
+
+    class Provider:
+        supports_streams = True
+
+        def screen_environment(self, *, profile_key, create):
+            requests.append((profile_key, create))
+            return screen if available else None
+
+    monkeypatch.setattr(placement, "_terminal_backend", lambda: "personal")
+    monkeypatch.setattr(placement, "_plugin_host_isolated", lambda: False)
+    monkeypatch.setattr(terminal_env_registry, "get_provider", lambda name: Provider())
+    monkeypatch.setattr(terminal_tool, "_lookup_active_env", lambda *args: conversation)
+    assert placement.terminal_environment(create=create) is (screen if available else None)
+    assert requests == [(hermes_home_key(), create)]
+
+
+def test_stream_provider_without_screen_hook_keeps_its_terminal(monkeypatch):
+    from types import SimpleNamespace
+    from agent import terminal_env_registry
+    from tools import terminal_tool
+
+    conversation = object()
+    monkeypatch.setattr(placement, "_terminal_backend", lambda: "personal")
+    monkeypatch.setattr(placement, "_plugin_host_isolated", lambda: False)
+    monkeypatch.setattr(terminal_env_registry, "get_provider", lambda name: SimpleNamespace(supports_streams=True))
+    monkeypatch.setattr(terminal_tool, "_lookup_active_env", lambda *args: conversation)
+    assert placement.terminal_environment(create=False) is conversation
+
+
+@pytest.mark.parametrize("isolated", [False, True])
+def test_profile_hook_cannot_supply_a_hosted_or_opaque_environment(monkeypatch, isolated):
+    from types import SimpleNamespace
+    from agent import terminal_env_registry
+    from terminal_backends import hosted_scope
+    from tools import terminal_tool
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Neither a profile-wide handle nor a cached terminal is admissible")
+
+    monkeypatch.setattr(placement, "_terminal_backend", lambda: "personal")
+    monkeypatch.setattr(placement, "_plugin_host_isolated", lambda: isolated)
+    monkeypatch.setattr(hosted_scope, "hosted_scope", lambda: None if isolated else object())
+    provider = SimpleNamespace(supports_streams=True, screen_environment=forbidden)
+    monkeypatch.setattr(terminal_env_registry, "get_provider", lambda name: provider)
+    monkeypatch.setattr(terminal_tool, "_lookup_active_env", forbidden)
+    assert placement.terminal_environment(create=True) is None
+
+
 @pytest.mark.parametrize(
     ("setting", "backend", "expected"),
     [

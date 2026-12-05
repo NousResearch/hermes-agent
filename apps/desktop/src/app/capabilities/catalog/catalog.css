@@ -85,6 +85,12 @@
   gap: calc(var(--spacing) * 3);
 }
 
+/* Every card fills its row, so a short description never leaves a card (or its footer) floating
+   above its neighbours' baseline. */
+.catalog-grid > [data-catalog-card] {
+  height: 100%;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-catalog-card] {
     transition: none;

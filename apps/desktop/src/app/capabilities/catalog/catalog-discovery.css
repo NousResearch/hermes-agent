@@ -30,6 +30,10 @@
 .catalog-section-heading { display: flex; align-items: end; justify-content: space-between; gap: 20px; padding: var(--capabilities-gap-section) var(--capabilities-inset) var(--capabilities-gap-heading); }
 .catalog-section-heading h2 { margin: 0; font-size: 1.4rem; font-weight: 600; letter-spacing: -.025em; }
 .catalog-section-heading p { margin: 6px 0 0; font-size: .8125rem; color: var(--ui-text-tertiary); }
+/* A category's own page, reached from a shelf: Back, then the category and what it holds. */
+.catalog-drilldown-head { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 0 0 20px; }
+.catalog-drilldown-head h2 { margin: 0; font-size: 1.4rem; font-weight: 600; letter-spacing: -.025em; line-height: 1.1; }
+.catalog-drilldown-head p { margin: 6px 0 0; font-size: .8125rem; color: var(--ui-text-tertiary); }
 .catalog-bento { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; align-items: stretch; }
 .catalog-bento > [data-catalog-card] { height: 100%; grid-column: var(--bento-x, auto) / span var(--bento-w, 1); grid-row: var(--bento-y, auto) / span var(--bento-h, 1); }
 .catalog-bento > [data-catalog-card] .catalog-card-footer { margin-top: auto; }
@@ -82,6 +86,9 @@
 [data-catalog-variant=showcase] .catalog-card-metadata { padding-inline: 24px; }
 [data-catalog-card]:not([data-catalog-variant=default]) .catalog-card-description { -webkit-line-clamp: 3; }
 [data-catalog-card][data-catalog-variant=compact] { height: auto; }
+/* A bento cell IS the row: fill it even when the variant's own rule sizes to content, so every
+   card in a shelf shares the row's height and its footer lands on the same baseline. */
+.catalog-bento > [data-catalog-card][data-catalog-variant] { height: 100%; }
 [data-catalog-variant=compact] .catalog-card-topline { margin-bottom: 0; }
 .catalog-card-topline { flex-shrink: 0; }
 .catalog-feature-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; align-items: stretch; }
@@ -143,6 +150,8 @@
 :root[data-shell='portal'] .catalog-section-heading { padding-inline: 0; }
 :root[data-shell='portal'] .catalog-section-heading h2 { font-size: var(--portal-type-section-size); font-weight: var(--portal-weight-medium); line-height: 1.1; letter-spacing: 0; }
 :root[data-shell='portal'] .catalog-section-heading p { font-size: var(--portal-type-ui-size); }
+:root[data-shell='portal'] .catalog-drilldown-head h2 { font-size: var(--portal-type-section-size); font-weight: var(--portal-weight-medium); line-height: 1.1; letter-spacing: 0; }
+:root[data-shell='portal'] .catalog-drilldown-head p { font-size: var(--portal-type-ui-size); }
 :root[data-shell='portal'] [data-catalog-variant='showcase'] .catalog-card-title { font-size: var(--portal-type-section-size); font-weight: var(--portal-weight-medium); line-height: 1.35; }
 :root[data-shell='portal'] :is(.catalog-card-topline, [data-catalog-metadata], [data-catalog-metadata] span) { font-size: var(--portal-type-meta-size); }
 :root[data-shell='portal'] [data-catalog-skeleton] .catalog-skeleton-title { height: var(--portal-type-section-size); margin-block: 0; }

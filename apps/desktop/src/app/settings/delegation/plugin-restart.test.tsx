@@ -6,7 +6,10 @@ import type { DelegationRouting } from '@/api/delegation'
 import type { HermesApiRequest } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
-import { clearAgentPluginRestartRequired } from '@/store/agent-plugin-restart'
+import {
+  clearAgentPluginRestartRequired,
+  clearAgentPluginRestartsForConnectionSwitch
+} from '@/store/agent-plugin-restart'
 import {
   $agentPlugins,
   $agentPluginsOwnerKey,
@@ -165,7 +168,7 @@ describe('DelegationRoutingSection plugin restart-required flow (HADESK-215)', (
       expect(requestGateway).toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'toggle' }))
     )
 
-    clearAgentPluginRestartRequired()
+    clearAgentPluginRestartsForConnectionSwitch()
     await act(async () => {
       reply({ ok: true, restart_required: true, plugin: { ...$agentPlugins.get()[0], status: 'enabled' } })
       await new Promise(resolve => setTimeout(resolve, 0))
@@ -200,7 +203,7 @@ describe('DelegationRoutingSection plugin restart-required flow (HADESK-215)', (
 
     const enabled = { ...$agentPlugins.get()[0], status: 'enabled' }
 
-    clearAgentPluginRestartRequired()
+    clearAgentPluginRestartsForConnectionSwitch()
     const fresh = Object.assign(async () => ({ ok: true, restart_required: true, plugin: enabled }), {
       ownerKey: undefined
     })

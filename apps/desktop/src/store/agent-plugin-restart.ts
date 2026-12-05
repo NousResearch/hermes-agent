@@ -66,13 +66,15 @@ export function pendingRestartKeysInScope(
   return keys
 }
 
-/** Bumped by every global clear: a toggle reply that lands after one belongs to a gateway this window has left. */
-let teardowns = 0
+/** Bumped by every connection switch: a toggle reply that lands after one belongs to a gateway this window has
+ *  left. A reconnect does not count: requestGateway re-sends a dropped request on the recovered socket, so the
+ *  reply that lands after it is that gateway's current answer. */
+let connectionSwitches = 0
 
-/** What a toggle knew when it was sent: the gateway it reached and the teardowns before it. */
+/** What a toggle knew when it was sent: the gateway it reached and the connection switches before it. */
 export interface AgentPluginToggleDispatch {
   owner: AgentPluginGatewayOwner
-  teardowns: number
+  connectionSwitches: number
 }
 
 /** Take this before sending a `plugins.manage` toggle; `settleAgentPluginToggleRestart` needs it. */
@@ -80,21 +82,21 @@ export function agentPluginToggleDispatch(
   ownerKey: string | undefined,
   profile: null | string
 ): AgentPluginToggleDispatch {
-  return { owner: pluginRequestOwner(ownerKey, profile), teardowns }
+  return { owner: pluginRequestOwner(ownerKey, profile), connectionSwitches }
 }
-
 
 /** Settle a toggle reply: mark the plugin pending, for the gateway the toggle reached, when `pending` (it was
  *  turned on and the backend could not load it live); otherwise clear it, since a disable reply also says
  *  `restart_required` and must not leave an enable-restart badge behind. A reply sent before the last
- *  teardown belongs to a gateway this window has left, so it changes nothing, not even a newer toggle's entry.
+ *  connection switch belongs to a gateway this window has left, so it changes nothing, not even a newer
+ *  toggle's entry.
  *  Returns whether this reply marked the plugin pending: only then is its warning toast this reply's to raise. */
 export function settleAgentPluginToggleRestart(
   entry: Omit<AgentPluginPendingRestart, 'owner'>,
   pending: boolean,
   sent: AgentPluginToggleDispatch
 ): boolean {
-  if (sent.teardowns !== teardowns) {
+  if (sent.connectionSwitches !== connectionSwitches) {
     return false
   }
 
@@ -192,9 +194,16 @@ export function agentPluginRestartTarget(scope?: ProfileScope): AgentPluginGatew
   return { connection: ambientConnection(), profile: profileName(scope === undefined ? getApiRequestProfile() : scope) }
 }
 
-/** Forget every pending restart: the gateway connection was torn down or replaced, so none is known any more. */
+/** Forget every pending restart: the gateway came back from a drop and may have restarted, so none is known
+ *  any more. */
 export function clearAgentPluginRestartRequired(): void {
-  teardowns += 1
+  dropPendingRestarts(() => true)
+}
+
+/** Forget every pending restart before switching connections, and drop any toggle reply still in flight from the
+ *  connection being left. */
+export function clearAgentPluginRestartsForConnectionSwitch(): void {
+  connectionSwitches += 1
   dropPendingRestarts(() => true)
 }
 

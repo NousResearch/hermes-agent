@@ -7,7 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $pluginDecisions, $pluginRecords, dropPlugin, patchPlugin, publishPlugin } from '@/contrib/plugins-store'
 import { I18nProvider, TRANSLATIONS } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
-import { clearAgentPluginRestartRequired } from '@/store/agent-plugin-restart'
+import {
+  clearAgentPluginRestartRequired,
+  clearAgentPluginRestartsForConnectionSwitch
+} from '@/store/agent-plugin-restart'
 import {
   $agentPluginBusy,
   $agentPlugins,
@@ -1573,7 +1576,7 @@ describe('PluginsTab restart-required state (HADESK-215)', () => {
       expect(requestGateway).toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'toggle' }))
     )
 
-    clearAgentPluginRestartRequired()
+    clearAgentPluginRestartsForConnectionSwitch()
     await act(async () => {
       reply({ ok: true, restart_required: true, plugin: demoRow })
       await new Promise(resolve => setTimeout(resolve, 0))
@@ -1604,7 +1607,7 @@ describe('PluginsTab restart-required state (HADESK-215)', () => {
     )
 
     // Reconnected, the same plugin was turned on again and marked; its toast was dismissed.
-    clearAgentPluginRestartRequired()
+    clearAgentPluginRestartsForConnectionSwitch()
     const fresh = Object.assign(async () => ({ ok: true, restart_required: true, plugin: demoRow }), {
       ownerKey: undefined
     })

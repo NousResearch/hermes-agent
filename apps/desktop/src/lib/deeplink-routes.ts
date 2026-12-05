@@ -14,6 +14,9 @@ export type DeepLinkAction =
   | { type: 'skill-install'; identifier: string }
   | { type: 'composer-blueprint'; name: string; params: Record<string, string> }
   | { type: 'connection-done'; op: string; status: string }
+  /** `hermes://chat/<stored session id>?profile=<name>` — open a saved chat in the app,
+   *  on the profile that owns it (an external tracker's "open the agent's session" link). */
+  | { type: 'open-session'; sessionId: string; profile: string | null }
   | { type: 'ignore' }
 
 function truthyParam(value: string | undefined, defaultValue = false): boolean {
@@ -26,6 +29,37 @@ function truthyParam(value: string | undefined, defaultValue = false): boolean {
   return normalized === '1' || normalized === 'true' || normalized === 'yes'
 }
 
+// hermes://chat/<session id>?profile=<name>. The id is one path segment (a stored session
+// id never contains a slash); the profile is optional and only steers which backend the
+// resume dials first — the session's real owner still decides.
+function chatDeepLinkAction(payload: DeepLinkPayload): DeepLinkAction {
+  const sessionId = (payload.name || '').trim()
+  const profile = (payload.params?.profile || '').trim()
+
+  if (!sessionId || sessionId.includes('/')) {
+    return { type: 'ignore' }
+  }
+
+  return { type: 'open-session', sessionId, profile: profile || null }
+}
+
+// hermes://skill/install?identifier=<id>. Any other skill link is ignored, never treated
+// as a plugin or navigation link.
+function skillDeepLinkAction(payload: DeepLinkPayload): DeepLinkAction {
+  const identifier = payload.params?.identifier
+
+  return payload.name === 'install' && identifier && identifier === identifier.trim()
+    ? { type: 'skill-install', identifier }
+    : { type: 'ignore' }
+}
+
+/** Kinds whose whole outcome is decided by one handler. A Map, not an object literal, so a
+ *  kind such as `constructor` can never resolve to an inherited property. */
+const KIND_HANDLERS = new Map<string, (payload: DeepLinkPayload) => DeepLinkAction>([
+  ['chat', chatDeepLinkAction],
+  ['skill', skillDeepLinkAction]
+])
+
 export function resolveDeepLinkAction(payload: DeepLinkPayload | null | undefined): DeepLinkAction {
   if (!payload?.kind) {
     return { type: 'ignore' }
@@ -33,6 +67,12 @@ export function resolveDeepLinkAction(payload: DeepLinkPayload | null | undefine
 
   if (payload.kind === 'blueprint' && payload.name) {
     return { type: 'composer-blueprint', name: payload.name, params: payload.params || {} }
+  }
+
+  const kindHandler = KIND_HANDLERS.get(payload.kind)
+
+  if (kindHandler) {
+    return kindHandler(payload)
   }
 
   // The browser leg of a connection came back (hermes://connections/done?op=…&status=…). The op id
@@ -49,14 +89,6 @@ export function resolveDeepLinkAction(payload: DeepLinkPayload | null | undefine
   // never a git-path install of whatever else the link carried.
   if (payload.kind === 'plugin' && payload.name === 'install' && payload.params?.catalog !== undefined) {
     return { type: 'plugin-catalog-install', name: payload.params.catalog.trim() }
-  }
-
-  if (payload.kind === 'skill') {
-    const identifier = payload.params?.identifier
-
-    return payload.name === 'install' && identifier && identifier === identifier.trim()
-      ? { type: 'skill-install', identifier }
-      : { type: 'ignore' }
   }
 
   const repo = (

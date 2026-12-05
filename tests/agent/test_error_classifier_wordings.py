@@ -1,5 +1,4 @@
-"""Provider wordings that name a cause without the generic phrases the classifier keys on:
-invalid keys sent as HTTP 400, and context overflows phrased as input-length validation errors."""
+"""Provider error wordings and structured fields that distinguish otherwise ambiguous responses."""
 
 import pytest
 
@@ -97,3 +96,57 @@ class TestInputLengthOverflowWordings:
     def test_sibling_validation_rejections_stay_format_errors(self, status, message):
         result = classify_api_error(MockAPIError(message, status_code=status), provider="custom")
         assert result.reason == FailoverReason.format_error
+
+
+class TestStructured404:
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param({"src": "llama-swap", "error": {
+                "type": "invalid_request_error", "code": "not_found", "param": None,
+                "message": "no router for requested model",
+            }}, id="llama-swap-wire"),
+            pytest.param({"type": "invalid_request_error", "code": "not_found", "param": None,
+                          "message": "no router for requested model"}, id="llama-swap-sdk"),
+            pytest.param({"error": {"code": "model_not_found", "message": "No match"}}, id="explicit-code"),
+            pytest.param({"code": "invalid_model", "message": "No match"}, id="explicit-sdk-code"),
+            pytest.param({"type": "invalid_request_error", "code": "not_found", "param": "model",
+                          "message": "No match"}, id="model-param"),
+            pytest.param({"error": {"type": "invalid_request_error", "param": "model",
+                                    "message": "No match"}}, id="model-param-no-code"),
+        ],
+    )
+    def test_404_structured_model_miss_falls_back_without_retry(self, body):
+        result = classify_api_error(MockAPIError("Not Found", status_code=404, body=body), provider="custom")
+        assert result.reason == FailoverReason.model_not_found
+        assert result.retryable is False
+        assert result.should_fallback is True
+
+    @pytest.mark.parametrize(
+        "status, fields, message, reason",
+        [
+            pytest.param(404, {"type": "invalid_request_error", "code": "not_found", "param": None},
+                         "No route for /v1/chat/completions", FailoverReason.unknown, id="structured-wrong-path"),
+            pytest.param(404, {"type": "invalid_request_error"},
+                         "No match", FailoverReason.unknown, id="generic-type"),
+            pytest.param(404, {"code": "not_found"}, "No match", FailoverReason.unknown, id="generic-code"),
+            pytest.param(404, {"type": "invalid_request_error", "code": "not_found", "param": "file_id"},
+                         "No match", FailoverReason.unknown, id="other-resource"),
+            pytest.param(404, {"type": "invalid_request_error", "code": "route_not_found", "param": "model"},
+                         "No match", FailoverReason.unknown, id="conflicting-code"),
+            pytest.param(None, {"type": "invalid_request_error", "code": "not_found", "param": None},
+                         "no router for requested model", FailoverReason.unknown, id="no-status"),
+            pytest.param(503, {"type": "invalid_request_error", "code": "not_found", "param": None},
+                         "no router for requested model", FailoverReason.overloaded, id="other-status"),
+            pytest.param(404, {}, "no router for requested model", FailoverReason.unknown, id="prose-alone"),
+            pytest.param(404, {"type": "invalid_request_error", "code": "not_found", "param": "model"},
+                         "Insufficient credits", FailoverReason.billing, id="billing-precedence"),
+        ],
+    )
+    def test_generic_not_found_preserves_existing_recovery(self, status, fields, message, reason):
+        error = MockAPIError(message, status_code=status, body={"error": {**fields, "message": message}})
+        result = classify_api_error(error, provider="custom")
+        assert result.reason == reason
+        if reason == FailoverReason.unknown:
+            assert result.retryable is True
+            assert result.should_fallback is False

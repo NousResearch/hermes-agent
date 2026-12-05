@@ -286,6 +286,9 @@ async function awaitBrowserFlow({ api, flowId, scope }: BrowserFlow, limits: Pol
       }
     }
 
+    // A cancel during the poll wins over its answer, as in the native flow.
+    limits.checkCancelled()
+
     if (current?.status === 'approved') {
       return current
     }

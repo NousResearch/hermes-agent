@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from contextlib import contextmanager
 from session_rules.turns import project_compaction_message_for_display, user_originated_turn_view
+from utils.text import sanitize_display_text
 from persistence.sqlite.conversation._store.compaction_display import not_a_later_tool_copy_sql
 from persistence.sqlite.conversation._store.messages import (
     _decode_content, _decode_display_metadata, _encode_content, _row_to_message_dict,
@@ -36,7 +37,7 @@ def _prompt_preview(db, content, display_kind, summary, display_metadata):
             for part in content if isinstance(part, (str, dict)))
     if not isinstance(content, str):
         return ""
-    text = " ".join(content.split())
+    text = " ".join(sanitize_display_text(content).split())
     if not text or _SYNTHETIC_PROMPT.match(text):
         return ""
     return text if len(text) <= 120 else text[:119].rstrip() + "…"

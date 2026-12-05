@@ -15,6 +15,7 @@ import sys
 from agent.i18n import t
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
+from utils.text import sanitize_display_text
 from pathlib import Path
 from rich.console import Console
 from rich.markup import escape as _escape
@@ -470,7 +471,8 @@ class CLISessionMixin:
             visible_index += 1
 
             content = msg.get("content")
-            content_text = "" if content is None else str(content)
+            # Stored turns are untrusted for display (the /resume recap's guard).
+            content_text = sanitize_display_text("" if content is None else str(content))
             preview = content_text[:preview_limit]
             suffix = "..." if len(content_text) > preview_limit else ""
             if role == "user":

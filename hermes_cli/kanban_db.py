@@ -1817,13 +1817,10 @@ def _end_run(
     conn: sqlite3.Connection, task_id: str, *, outcome: str, summary: Optional[str] = None,
     error: Optional[str] = None, metadata: Optional[dict] = None, status: Optional[str] = None,
 ) -> Optional[int]:
-    """Close the active run (``status`` defaults to ``outcome``) and clear
-    ``current_run_id``; None when no run was active (never-claimed task).
+    """Close the active run, defaulting status to outcome, and clear current_run_id.
 
-    ``worker_pid`` / ``worker_started_at`` / ``claim_lock`` stay on the closed
-    row: they are the only evidence left of the OS process once the task row
-    is wiped, and :func:`kanban_db_dispatch.reap_terminal_workers` needs them
-    to end a worker that survived its own terminal transition."""
+    Return None for a never-claimed task. Keep the run's pid, fingerprint and claim:
+    reap_terminal_workers needs this evidence to stop a surviving worker."""
     now = int(time.time())
     run_id = _current_run_id(conn, task_id)
     if run_id is None:
@@ -1843,6 +1840,9 @@ def _end_run(
         """,
         (status or outcome, outcome, summary, error, _json_or_null(metadata), now, run_id),
     )
+    if outcome in {"crashed", "rate_limited", "timed_out", "stale", "reclaimed"}:
+        from hermes_cli.kanban_owner_recovery import park_unresolved_effect
+        park_unresolved_effect(conn, task_id, run_id)
     conn.execute("UPDATE tasks SET current_run_id = NULL WHERE id = ?", (task_id,))
     return run_id
 

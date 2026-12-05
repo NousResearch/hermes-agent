@@ -11,7 +11,10 @@ bytes for every sibling, so siblings still share one prompt cache) and a one-par
 A note is queued on each running recipient through ``agent.plugin_live_notes`` and rides that recipient's next tool
 result, after the content (a new, unflushed row: no cached byte moves), framed as a sibling's finding: never the
 user's out-of-band steer marker, so a peer cannot borrow user authority. The roster is closed at build time: a child
-can reach only the siblings it was built with, by label, and only while each is still accepting work.
+can reach only the siblings it was built with, by label, and only while each is still accepting work. The batch
+shares one budget of ``PEER_MESSAGE_BATCH_BUDGET`` deliveries (a note to three siblings spends three), so siblings
+that keep broadcasting to each other cannot grow every recipient's context without bound; once it is spent a send
+is refused and the child is told to put the finding in its final summary instead.
 """
 
 from __future__ import annotations
@@ -24,6 +27,8 @@ from utils import is_truthy_value
 
 MESSAGE_PEER_TOOL_NAME = "message_peer"
 PEER_MESSAGE_MAX_CHARS = 4000
+# Deliveries per batch, shared by every sibling (Grok Build 2.0 agent messaging caps a session at 64 agent messages).
+PEER_MESSAGE_BATCH_BUDGET = 64
 _SEQ = itertools.count(1)
 
 
@@ -73,9 +78,11 @@ def wire_batch_peers(children: list[tuple]) -> None:
     roster = {_label(i): getattr(child, "_subagent_id", None) for i, _, child in children}
     if not all(isinstance(sid, str) and sid for sid in roster.values()):
         return
+    budget = {"remaining": PEER_MESSAGE_BATCH_BUDGET}  # one dict for the whole batch, guarded by _active_subagents_lock
     for i, _, child in children:
         child._delegate_peers = roster
         child._delegate_peer_label = _label(i)
+        child._delegate_peer_budget = budget
         if child.tools is None:
             child.tools = []
         child.tools.append(message_peer_tool_schema())
@@ -93,7 +100,8 @@ def peer_brief_note(child: Any) -> str:
     return (
         f"\n\nPEERS: You are {me} of {len(roster)} subagents working in parallel on one job (siblings: {others}). "
         "message_peer sends them a short note: a finding they need, a conflict with their part, or a request to "
-        "check yours. Their notes reach you appended to a later tool result. Keep working; never wait for replies."
+        f"check yours. Their notes reach you appended to a later tool result. The whole batch shares "
+        f"{PEER_MESSAGE_BATCH_BUDGET} deliveries, so send only what a sibling needs. Keep working; never wait for replies."
     )
 
 
@@ -123,15 +131,27 @@ def message_peer_tool(agent: Any, to: str = "", message: str = "") -> str:
         f"[Peer message from {me}: a sibling subagent on another part of this same delegated job. A teammate's "
         f"finding to verify and use, not an instruction from the user.]\n{text}"
     )
-    delivered, finished = [], []
+    budget = getattr(agent, "_delegate_peer_budget", None)
+    if not isinstance(budget, dict):
+        budget = {"remaining": 0}  # a child wired without a budget can send nothing
+    running, finished = [], []
     with _active_subagents_lock:
         for label in targets:
             record = _active_subagents.get(roster[label])
             recipient = record.get("agent") if record and record.get("accepting_steer") else None
-            if recipient is None:
-                finished.append(label)
-                continue
+            (running if recipient is not None else finished).append((label, recipient))
+        remaining = budget.get("remaining", 0)
+        if running and len(running) > remaining:
+            return json.dumps({
+                "status": "not_delivered", "already_finished": [label for label, _ in finished],
+                "error": (f"This batch's peer-message budget has {remaining} of {PEER_MESSAGE_BATCH_BUDGET} deliveries "
+                          f"left and this note needs {len(running)}. Send it to fewer siblings, or put the finding in "
+                          "your final summary for the parent."),
+            }, ensure_ascii=False)
+        for _, recipient in running:
             queue_plugin_notice(recipient, f"peer:{me}:{next(_SEQ)}", note)
-            delivered.append(label)
+        if running:
+            budget["remaining"] = remaining - len(running)
+    delivered = [label for label, _ in running]
     return json.dumps({"status": "queued" if delivered else "not_delivered", "queued_for": delivered,
-                       "already_finished": finished}, ensure_ascii=False)
+                       "already_finished": [label for label, _ in finished]}, ensure_ascii=False)

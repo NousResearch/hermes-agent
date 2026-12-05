@@ -153,3 +153,69 @@ def test_worker_store_persists_and_restores_the_tools_prefix_pin(tmp_path):
             store._outbox_owner.close()
     finally:
         db.close()
+
+
+def test_the_wire_contention_reason_raises_the_retryable_contention_type(tmp_path):
+    """The gateway's storage catch-all answers every storage failure with 5001
+    'storage_unavailable'; a busy writer's refusal carries the distinct
+    ``data.reason == 'storage_contention'``. Only that scope may be re-probed, so the RPC layer
+    must raise it as a ``WorkerStoreContention`` (also a ``StoreContention`` for the shared
+    classifiers) and keep every other 5001 a plain, sticky-eligible failure (run 1031)."""
+    import threading
+
+    from agent.runtime_session_store import (
+        WorkerRPC, WorkerStoreContention, _OwnerLink, WorkerPersistenceError)
+    from persistence.core.errors import StoreContention
+
+    class _Ws:
+        """Answers the one request with a fixed frame, then holds the reader thread alive."""
+
+        def __init__(self, reply):
+            self.reply = reply
+            self._sent = threading.Event()
+            self._answered = threading.Event()
+
+        def send(self, message):
+            self._sent.set()
+
+        def recv(self):
+            assert self._sent.wait(5), 'no request was sent'
+            if self._answered.is_set():
+                threading.Event().wait()  # daemon reader: park after the single answer
+            self._answered.set()
+            return json.dumps(self.reply)
+
+        def close(self):
+            pass
+
+    contention = WorkerRPC(tmp_path)
+    contention.link = _OwnerLink(_Ws({'jsonrpc': '2.0', 'id': 1, 'error': {
+        'code': 5001, 'message': 'storage_unavailable', 'data': {'reason': 'storage_contention'}}}))
+    try:
+        with pytest.raises(WorkerStoreContention, match='storage_unavailable') as raised:
+            contention('worker.persist', operation='turn.renew', payload={})
+        assert isinstance(raised.value, StoreContention)  # classifiers match it by type
+        assert isinstance(raised.value, WorkerPersistenceError)  # every worker catch still holds
+    finally:
+        contention.close()
+
+    generic = WorkerRPC(tmp_path)
+    generic.link = _OwnerLink(_Ws({'jsonrpc': '2.0', 'id': 1, 'error': {
+        'code': 5001, 'message': 'storage_unavailable', 'data': {'reason': 'storage_unavailable'}}}))
+    try:
+        with pytest.raises(WorkerPersistenceError, match='storage_unavailable') as raised:
+            generic('worker.persist', operation='turn.renew', payload={})
+        assert not isinstance(raised.value, StoreContention)
+    finally:
+        generic.close()
+
+    # A pre-split gateway frame without data.reason keeps the legacy plain failure.
+    legacy = WorkerRPC(tmp_path)
+    legacy.link = _OwnerLink(_Ws({'jsonrpc': '2.0', 'id': 1, 'error': {
+        'code': 5001, 'message': 'storage_unavailable'}}))
+    try:
+        with pytest.raises(WorkerPersistenceError, match='storage_unavailable') as raised:
+            legacy('worker.persist', operation='turn.renew', payload={})
+        assert not isinstance(raised.value, StoreContention)
+    finally:
+        legacy.close()

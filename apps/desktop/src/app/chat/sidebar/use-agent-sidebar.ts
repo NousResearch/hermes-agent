@@ -7,12 +7,7 @@ import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { MESSAGING_SESSION_SOURCE_IDS, normalizeSessionSource } from '@/lib/session-source'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
-import {
-  $pinnedSessionIds,
-  $sidebarOrdering,
-  $sidebarShowArchived,
-  $sidebarStatusFilter
-} from '@/store/layout'
+import { $pinnedSessionIds, $sidebarOrdering, $sidebarShowArchived, $sidebarStatusFilter } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import {
   $portalCarriedSessions,
@@ -42,7 +37,13 @@ import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-se
 import { sessionRowKey } from './simplified-session-identity'
 import { ambiguousSessionIds, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
-import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
+import {
+  agentKey,
+  sessionAgentKey,
+  type SimplifiedAgent,
+  useSimplifiedAgents,
+  useSimplifiedOwner
+} from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 

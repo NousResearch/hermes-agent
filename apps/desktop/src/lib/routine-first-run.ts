@@ -73,8 +73,16 @@ const dated = (at: Date | null): FirstRun | null => (at ? { at, style: 'date' } 
 type Rule = (pick: FirstRunPick, clock: [number, number], nowMs: number) => FirstRun | null
 
 const RULES: Record<Exclude<FirstRunFrequency, 'custom' | 'hourly' | 'once'>, Rule> = {
-  daily: (_pick, clock, nowMs) => relativeOrDate(nextDay(nowMs, clock, () => true), nowMs),
-  weekdays: (_pick, clock, nowMs) => relativeOrDate(nextDay(nowMs, clock, day => day.getDay() % 6 !== 0), nowMs),
+  daily: (_pick, clock, nowMs) =>
+    relativeOrDate(
+      nextDay(nowMs, clock, () => true),
+      nowMs
+    ),
+  weekdays: (_pick, clock, nowMs) =>
+    relativeOrDate(
+      nextDay(nowMs, clock, day => day.getDay() % 6 !== 0),
+      nowMs
+    ),
   weekly: (pick, clock, nowMs) => dated(nextDay(nowMs, clock, day => day.getDay() === Number(pick.weekday) % 7)),
   monthly: (pick, clock, nowMs) => dated(nextDay(nowMs, clock, day => day.getDate() === Number(pick.monthday)))
 }

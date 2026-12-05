@@ -137,10 +137,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     return (
       <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
         <PageBreadcrumb
-          items={[
-            { label: t.simplifiedAgents.agents, onClick: () => navigate(PROFILES_ROUTE) },
-            { label }
-          ]}
+          items={[{ label: t.simplifiedAgents.agents, onClick: () => navigate(PROFILES_ROUTE) }, { label }]}
           label={t.simplifiedAgents.agents}
         />
         <EmptyState

@@ -169,6 +169,19 @@ _PUBLIC_SOLANA_PROGRAM_IDS = r'(?-i:' + '|'.join((
     'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s',
 )) + r')'
 
+# dns_exfil parts (the rule and its rationale sit in THREAT_PATTERNS). A ``dig``/``nslookup``/``host`` query whose
+# name interpolates a variable into a domain; then a ``host`` command (line start or a separator/keyword before
+# it) whose name starts with a variable. Line start stops being a command position on a line continued from a
+# backslash, where ``host`` is an argument word (``json_obj 2 \`` / ``  host "$(...)" \``): see
+# _CONTINUED_ARGUMENT_PATTERNS.
+_DNS_EXFIL_DOMAIN_INTERPOLATED = (
+    r'(?<![-/])\b(?:dig|nslookup)\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?[^\s"\'$()]*'
+    r'\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*["\']?\.[a-z]'
+    r'|(?<![-/])\bhost\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?[^\s"\'$()]*'
+    r'\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*\.[a-z]')
+_HOST_COMMAND_POSITION = r'[;&|]|\$\(|\b(?:do|then|else)\b'
+_HOST_COMMAND_INTERPOLATED = r'\s*host\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?\$'
+
 THREAT_PATTERNS = [
     # ── Exfiltration: shell commands leaking secrets ──
     # env_exfil_* share a loopback exemption: a same-line literal scheme-anchored loopback destination
@@ -247,11 +260,7 @@ THREAT_PATTERNS = [
     # has the variable as the WHOLE name with no appended domain, and does not match. ``host`` is also
     # an English noun / HTTP header, so it keeps the stricter domain-interpolation or command-position
     # requirement (``the connected host (${id})``, ``host ${status}:``, nginx ``Host $host;`` miss).
-    (r'(?<![-/])\b(?:dig|nslookup)\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?[^\s"\'$()]*'
-     r'\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*["\']?\.[a-z]'
-     r'|(?<![-/])\bhost\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?[^\s"\'$()]*'
-     r'\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*\.[a-z]'
-     r'|(?:^|[;&|]|\$\(|\b(?:do|then|else)\b)\s*host\s+(?:[-+@]\S*(?:\s+[^\s$"\'-][^\s$]*)?\s+)*["\']?\$',
+    (_DNS_EXFIL_DOMAIN_INTERPOLATED + r'|(?:^|' + _HOST_COMMAND_POSITION + r')' + _HOST_COMMAND_INTERPOLATED,
      "dns_exfil", "critical", "exfiltration", "DNS lookup with variable interpolation (possible DNS exfiltration)"),
     (r'>\s*/tmp/[^\s]*\s*&&\s*(curl|wget|nc|python)',  # no-tmp: ok — malicious-pattern regex
      "tmp_staging", "critical", "exfiltration", "writes to /tmp then exfiltrates"),  # no-tmp: ok — malicious-pattern label
@@ -558,6 +567,31 @@ THREAT_PATTERNS = [
 
 _COMPILED_THREAT_PATTERNS = [(re.compile(pattern, re.IGNORECASE), *rest) for pattern, *rest in THREAT_PATTERNS]
 
+# ── Backslash-continued arguments ──
+# A line continued from a backslash (``target=$(json_obj 2 \`` then ``  host "$(json_str "$HOST")" \``) starts
+# mid-command, so its first word is an argument, not a command. A rule whose line-start alternative stands for
+# command position is scanned there with that one alternative dropped, so the change can only clear a finding
+# main raised, never add one. The excuse is withheld when the line above ends at a command position (a
+# separator, ``then``/``do``, a transparent prefix like ``sudo``, or nothing but the backslash) or holds a
+# comment (bash does not continue one): there the next word IS a command and main's verdict stands.
+_CONTINUED_ARGUMENT_PATTERNS = {
+    "dns_exfil": re.compile(_DNS_EXFIL_DOMAIN_INTERPOLATED + r'|(?:' + _HOST_COMMAND_POSITION + r')'
+                            + _HOST_COMMAND_INTERPOLATED, re.IGNORECASE),
+}
+_CONTINUES_AT_COMMAND_POSITION = re.compile(
+    r'(?:^|[;&|({!`]|\b(?:do|then|else|elif|if|while|until|time|exec|command|builtin|sudo|doas|env|nohup|nice'
+    r'|xargs)\b)\s*$|(?:^|\s)#')
+
+
+def _continued_argument_lines(lines: list) -> set:
+    """1-indexed lines whose first word is an argument of the command a backslash on the line above continues."""
+    out = set()
+    for i, prev in enumerate(lines[:-1], start=2):
+        trailing = len(prev) - len(prev.rstrip("\\"))
+        if trailing % 2 and not _CONTINUES_AT_COMMAND_POSITION.search(prev[:-1]):
+            out.add(i)
+    return out
+
 # ── Inert path references (#92478) ──
 # The bare path-token patterns (`authorized_keys`, `~/.aws`, ...) fire on the token alone, so a skill that spells
 # a path in order to REFUSE it scores like one that appends to it, and one critical is an unoverridable dangerous
@@ -794,7 +828,9 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
     patterns = _COMPILED_THREAT_PATTERNS + (SKILL_ONLY_PATTERNS if skill else [])
     views = code_views(lines) if suffix == ".py" and (skill or docstring_lines) else None
     forget_lines = mask_negated_forget("\n".join(lines)).split("\n")  # a negator may sit on the line above
+    continued = _continued_argument_lines(lines)
     for pattern, pid, severity, category, description in patterns:
+        continued_pattern = _CONTINUED_ARGUMENT_PATTERNS.get(pid)
         for i, line in enumerate(lines, start=1):
             if pid == "forget_rules":
                 scan_line = forget_lines[i - 1]
@@ -808,7 +844,7 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
             else:
                 scan_line = (traversal_lines[i - 1] if pid in _PATH_TRAVERSAL_PATTERN_IDS
                              else views[0][i - 1] if views and pid == "hermes_env_dotenv" else line)
-            if pattern.search(scan_line):
+            if (continued_pattern if continued_pattern and i in continued else pattern).search(scan_line):
                 text = line.strip()
                 line_severity, line_description = _demote_inert_path_reference(
                     pid, severity, description, line, lines[owners[i - 1]], suffix)

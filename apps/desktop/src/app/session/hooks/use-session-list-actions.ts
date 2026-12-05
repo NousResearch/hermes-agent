@@ -462,7 +462,21 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       const total = result.total ?? incoming.length
 
-      setMessagingPlatformTotals(prev => ({ ...prev, [requestKey]: Math.max(total, incoming.length) }))
+      // The all-profiles total spans every profile; each profile's share, stored under the key a
+      // concrete scope reads, says whose agent the unloaded chats page into (HADESK-268).
+      const shares =
+        displayProfile === 'all'
+          ? Object.entries(result.profile_totals ?? {}).map(([profile, count]) => [
+              messagingTotalsKey(normalizeProfileKey(profile), platform),
+              count
+            ])
+          : []
+
+      setMessagingPlatformTotals(prev => ({
+        ...prev,
+        ...Object.fromEntries(shares),
+        [requestKey]: Math.max(total, incoming.length)
+      }))
     },
     [profileScope]
   )

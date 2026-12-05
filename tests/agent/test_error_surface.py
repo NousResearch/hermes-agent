@@ -347,6 +347,7 @@ def test_rate_limit_reset_rides_the_surface():
 
 def test_exception_rate_limited_and_transient_auth_errors_do_not_blame_credentials():
     import time
+    import types
     from hermes_cli.auth import AuthError
     from hermes_cli.auth_constants import CODEX_RATE_LIMITED_CODE, MODEL_RATE_LIMITED_CODE
 
@@ -388,4 +389,30 @@ def test_exception_rate_limited_and_transient_auth_errors_do_not_blame_credentia
         LAYER_PROVIDER, "overloaded", True
     )
     assert outage_surface["provider"] == "nous" and "auth_kind" not in outage_surface
+
+    # Real Nous token-refresh HTTP 429 boundary (plain 429 without x-vercel-mitigated).
+    from hermes_cli.auth import _refresh_access_token
+
+    class _RateLimitedRefreshClient:
+        def post(self, *args, **kwargs):
+            return types.SimpleNamespace(
+                status_code=429,
+                headers={"Retry-After": "45"},
+                json=lambda: {"code": "429", "message": "rate limited"},
+            )
+
+    with pytest.raises(AuthError) as exc_info:
+        _refresh_access_token(
+            client=_RateLimitedRefreshClient(),
+            portal_base_url="https://portal.nousresearch.com",
+            client_id="hermes-cli",
+            refresh_token="refresh-still-valid",
+        )
+    nous_429_surface = build_error_surface_from_exception(exc_info.value)
+    assert (nous_429_surface["layer"], nous_429_surface["code"], nous_429_surface["retryable"]) == (
+        LAYER_PROVIDER, "rate_limit", True
+    )
+    assert nous_429_surface["provider"] == "nous" and "auth_kind" not in nous_429_surface
+    assert before + 40 <= nous_429_surface["resets_at"] <= time.time() + 50
+
 

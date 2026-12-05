@@ -18,8 +18,14 @@ import { atom } from 'nanostores'
 import type { SessionMessagesResponse } from '@/types/hermes'
 
 export interface TranscriptTailState {
+  /** True when the recorded state came from a cursor-capable backend (`has_more` / `next_cursor`). */
+  cursorBacked?: boolean
+  /** Opaque keyset cursor for the next older page when advertised by the gateway. */
+  nextCursor?: string
   /** Offset (back from the newest row) where the next older page starts. */
   nextOffset: number
+  /** Smallest durable row id covered by the recorded page (used to verify grafts keep the prefix). */
+  oldestRowId?: number
   /** The last hydration page was exactly the page limit, so older rows
    *  likely exist beyond what the in-memory store holds. */
   possiblyTruncated: boolean
@@ -28,6 +34,11 @@ export interface TranscriptTailState {
    *  resolved OWNER is the map key, not this field: an ambient read must stay
    *  ambient even once the server has named its profile. */
   profile?: TranscriptProfileScope
+}
+
+export interface CursorTailSnapshot {
+  key: string
+  state: TranscriptTailState
 }
 
 export type TranscriptProfileScope =
@@ -128,8 +139,38 @@ export function pageHonorsLatestOrder(page: TailPage): boolean {
   return page.pagination?.order === 'latest'
 }
 
-/** Paging state after `page`: the next older offset and whether older rows may exist. */
-export function tailStateFromPage(page: TailPage, profile?: TranscriptProfileScope): TranscriptTailState {
+function pageOldestRowId(page: TailPage): number | undefined {
+  let oldest: number | undefined
+
+  for (const row of page.messages) {
+    const id = row.row_id ?? (typeof row.id === 'number' ? row.id : undefined)
+
+    if (id !== undefined && (oldest === undefined || id < oldest)) {
+      oldest = id
+    }
+  }
+
+  return oldest
+}
+
+function messagesOldestRowId(messages: ReadonlyArray<{ rowId?: number }>): number | undefined {
+  let oldest: number | undefined
+
+  for (const message of messages) {
+    if (message.rowId !== undefined && (oldest === undefined || message.rowId < oldest)) {
+      oldest = message.rowId
+    }
+  }
+
+  return oldest
+}
+
+/** Paging state after `page`: next cursor (when advertised) or fallback offset, and whether older rows exist. */
+export function tailStateFromPage(
+  page: TailPage,
+  profile?: TranscriptProfileScope,
+  previousOffset?: number
+): TranscriptTailState {
   const pagination = page.pagination
 
   // No pagination metadata is a legacy backend that ignored the paging query
@@ -145,8 +186,29 @@ export function tailStateFromPage(page: TailPage, profile?: TranscriptProfileSco
     return { nextOffset: page.messages.length, possiblyTruncated: false, profile }
   }
 
+  const nextOffset = (previousOffset ?? pagination.offset) + page.messages.length
+  const cursorSupported = typeof pagination.has_more === 'boolean' || pagination.next_cursor !== undefined
+
+  if (cursorSupported) {
+    const nextCursor =
+      typeof pagination.next_cursor === 'string' && pagination.next_cursor.length > 0
+        ? pagination.next_cursor
+        : undefined
+    const oldestRowId = pageOldestRowId(page)
+    const possiblyTruncated = pagination.has_more === true && nextCursor !== undefined
+
+    return {
+      cursorBacked: true,
+      ...(nextCursor ? { nextCursor } : {}),
+      nextOffset,
+      ...(oldestRowId !== undefined ? { oldestRowId } : {}),
+      possiblyTruncated,
+      profile
+    }
+  }
+
   return {
-    nextOffset: pagination.offset + page.messages.length,
+    nextOffset,
     possiblyTruncated: page.messages.length >= pagination.limit,
     profile
   }
@@ -154,7 +216,10 @@ export function tailStateFromPage(page: TailPage, profile?: TranscriptProfileSco
 
 function sameTailState(a: TranscriptTailState, b: TranscriptTailState): boolean {
   return (
+    a.cursorBacked === b.cursorBacked &&
+    a.nextCursor === b.nextCursor &&
     a.nextOffset === b.nextOffset &&
+    a.oldestRowId === b.oldestRowId &&
     a.possiblyTruncated === b.possiblyTruncated &&
     JSON.stringify(a.profile ?? null) === JSON.stringify(b.profile ?? null)
   )
@@ -220,7 +285,8 @@ export function recordTranscriptTail(
 export function recordTranscriptBackfillPage(
   storedSessionId: string,
   page: TailPage,
-  profile?: TranscriptProfileScope
+  profile?: TranscriptProfileScope,
+  options?: { usedCursor?: boolean }
 ): void {
   const entry = resolveTailEntry(storedSessionId, profile)
 
@@ -228,7 +294,8 @@ export function recordTranscriptBackfillPage(
     return
   }
 
-  setTranscriptTailEntry(entry[0], tailStateFromPage(page, entry[1].profile))
+  const previousOffset = options?.usedCursor ? entry[1].nextOffset : undefined
+  setTranscriptTailEntry(entry[0], tailStateFromPage(page, entry[1].profile, previousOffset))
 }
 
 /**
@@ -276,6 +343,65 @@ export function rewindTranscriptTail(
   })
 
   return true
+}
+
+/**
+ * Capture the cursor-backed tail boundary before a newest-page background
+ * refresh runs, so `restoreCursorTailAfterGraft` can keep it if the refresh
+ * only grafts newer rows onto an already-older in-memory prefix.
+ */
+export function snapshotCursorTailForGraft(
+  storedSessionId: string,
+  profile?: TranscriptProfileScope
+): CursorTailSnapshot | undefined {
+  if (!storedSessionId) {
+    return undefined
+  }
+
+  const entry = resolveTailEntry(storedSessionId, profile) ?? resolveTailEntry(storedSessionId)
+
+  if (!entry || !entry[1].cursorBacked || entry[1].oldestRowId === undefined) {
+    return undefined
+  }
+
+  return { key: entry[0], state: entry[1] }
+}
+
+/**
+ * Keep a cursor-backed backfill boundary after a newest-page refresh left the
+ * older in-memory prefix intact (either on a grafted update or a no-op/stale
+ * refresh). Never rolls back a concurrent deeper backfill, and never restores
+ * when the graft replaced the transcript with newer rows only.
+ */
+export function restoreCursorTailAfterGraft(
+  snapshot: CursorTailSnapshot | undefined,
+  previousMessages: ReadonlyArray<{ rowId?: number }> | undefined,
+  resultingMessages: ReadonlyArray<{ rowId?: number }> | undefined
+): void {
+  if (!snapshot || !snapshot.state.cursorBacked || snapshot.state.oldestRowId === undefined) {
+    return
+  }
+
+  const current = $transcriptTailBySessionId.get()[snapshot.key]
+
+  if (!current || current === snapshot.state) {
+    return
+  }
+
+  // If the current tail already points AT OR OLDER than the snapshot (e.g. a
+  // concurrent backfill advanced further while the refresh was in flight), keep it.
+  if (current.oldestRowId !== undefined && current.oldestRowId <= snapshot.state.oldestRowId) {
+    return
+  }
+
+  const prevMin = previousMessages ? messagesOldestRowId(previousMessages) : undefined
+  const nextMin = resultingMessages ? messagesOldestRowId(resultingMessages) : undefined
+
+  if (prevMin === undefined || nextMin === undefined || nextMin > prevMin) {
+    return
+  }
+
+  setTranscriptTailEntry(snapshot.key, snapshot.state)
 }
 
 export function transcriptTailState(

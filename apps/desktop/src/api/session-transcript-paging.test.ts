@@ -271,4 +271,148 @@ describe('session transcript pagination ownership', () => {
     expect(transcriptTailState('stored-session', { connectionId: 'source-a', profile: 'default' })).toBe(defaultA)
     expect(transcriptTailState('stored-session', ownerB)).toBe(defaultB)
   })
+
+  it('pages older messages by before_cursor when the gateway advertises next_cursor and keeps C1 previews', async () => {
+    setApiRequestConnection('local')
+    const owner = { connectionId: 'local', profile: 'default' }
+    const oldest = Array.from({ length: 40 }, (_, index) => row(index + 1))
+    const middle = Array.from({ length: LATEST_SESSION_MESSAGES_LIMIT }, (_, index) => row(41 + index))
+    const tail = Array.from({ length: LATEST_SESSION_MESSAGES_LIMIT }, (_, index) => row(161 + index))
+
+    api.mockResolvedValueOnce({
+      session_id: 'stored-session',
+      profile: 'default',
+      messages: tail,
+      pagination: {
+        limit: LATEST_SESSION_MESSAGES_LIMIT,
+        offset: 0,
+        order: 'latest',
+        returned: tail.length,
+        has_more: true,
+        next_cursor: 'cursor-before-161'
+      }
+    })
+
+    await getLatestSessionMessages('stored-session', owner)
+    expect(transcriptBackfillAvailable('stored-session', owner)).toBe(true)
+
+    let messages = toChatMessages(tail)
+
+    api.mockResolvedValueOnce({
+      session_id: 'stored-session',
+      profile: 'default',
+      messages: middle,
+      pagination: {
+        limit: LATEST_SESSION_MESSAGES_LIMIT,
+        offset: 0,
+        order: 'latest',
+        returned: middle.length,
+        has_more: true,
+        next_cursor: 'cursor-before-41'
+      }
+    })
+
+    expect(
+      await backfillOlderTranscriptPage({
+        storedSessionId: 'stored-session',
+        profile: owner,
+        isCurrent: () => true,
+        applyOlderPage: earlier => {
+          messages = mergeOlderTranscriptPage(messages, earlier)
+        }
+      })
+    ).toBe(true)
+
+    expect(api).toHaveBeenLastCalledWith({
+      connectionId: 'local',
+      profile: 'default',
+      path: `/api/sessions/stored-session/messages?profile=default&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}&before_cursor=cursor-before-161`
+    })
+
+    api.mockResolvedValueOnce({
+      session_id: 'stored-session',
+      profile: 'default',
+      messages: oldest,
+      pagination: {
+        limit: LATEST_SESSION_MESSAGES_LIMIT,
+        offset: 0,
+        order: 'latest',
+        returned: oldest.length,
+        has_more: false,
+        next_cursor: null
+      }
+    })
+
+    expect(
+      await backfillOlderTranscriptPage({
+        storedSessionId: 'stored-session',
+        profile: owner,
+        isCurrent: () => true,
+        applyOlderPage: earlier => {
+          messages = mergeOlderTranscriptPage(messages, earlier)
+        }
+      })
+    ).toBe(true)
+
+    expect(api).toHaveBeenLastCalledWith({
+      connectionId: 'local',
+      profile: 'default',
+      path: `/api/sessions/stored-session/messages?profile=default&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}&before_cursor=cursor-before-41`
+    })
+    expect(messages.map(message => message.rowId)).toEqual([...oldest, ...middle, ...tail].map(message => message.id))
+    expect(transcriptBackfillAvailable('stored-session', owner)).toBe(false)
+  })
+
+  it('retires Show earlier immediately when has_more is false even on a full page', async () => {
+    setApiRequestConnection('local')
+    const owner = { connectionId: 'local', profile: 'default' }
+    const exact = Array.from({ length: LATEST_SESSION_MESSAGES_LIMIT }, (_, index) => row(index + 1))
+
+    api.mockResolvedValueOnce({
+      session_id: 'stored-session',
+      profile: 'default',
+      messages: exact,
+      pagination: {
+        limit: LATEST_SESSION_MESSAGES_LIMIT,
+        offset: 0,
+        order: 'latest',
+        returned: exact.length,
+        has_more: false,
+        next_cursor: null
+      }
+    })
+
+    await getLatestSessionMessages('stored-session', owner)
+    expect(transcriptBackfillAvailable('stored-session', owner)).toBe(false)
+  })
+
+  it('falls back cleanly to offset paging against a legacy gateway that omits cursor fields', async () => {
+    setApiRequestConnection('local')
+    const owner = { connectionId: 'local', profile: 'default' }
+    const older = Array.from({ length: 15 }, (_, index) => row(index + 1))
+    const tail = Array.from({ length: LATEST_SESSION_MESSAGES_LIMIT }, (_, index) => row(16 + index))
+
+    api.mockResolvedValueOnce(page(tail, 0))
+    await getLatestSessionMessages('stored-session', owner)
+    expect(transcriptBackfillAvailable('stored-session', owner)).toBe(true)
+
+    api.mockResolvedValueOnce(page(older, tail.length))
+    const applied = vi.fn()
+    expect(
+      await backfillOlderTranscriptPage({
+        storedSessionId: 'stored-session',
+        profile: owner,
+        isCurrent: () => true,
+        applyOlderPage: applied
+      })
+    ).toBe(true)
+
+    expect(api).toHaveBeenLastCalledWith({
+      connectionId: 'local',
+      profile: 'default',
+      path: `/api/sessions/stored-session/messages?profile=default&limit=${LATEST_SESSION_MESSAGES_LIMIT}&offset=${tail.length}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}`
+    })
+    expect(applied).toHaveBeenCalledWith(toChatMessages(older))
+    expect(transcriptBackfillAvailable('stored-session', owner)).toBe(false)
+  })
 })

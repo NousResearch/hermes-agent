@@ -628,6 +628,7 @@ export function getSessionMessages(
   id: string,
   profile?: ProfileScope,
   page: {
+    beforeCursor?: string
     limit?: number
     offset?: number
     order?: 'latest' | 'oldest'
@@ -649,7 +650,7 @@ export function getSessionMessages(
     query.set('limit', String(page.limit))
   }
 
-  if (page.offset !== undefined) {
+  if (page.offset !== undefined && !page.beforeCursor) {
     query.set('offset', String(page.offset))
   }
 
@@ -663,6 +664,10 @@ export function getSessionMessages(
 
   if (page.toolPreviewChars !== undefined && page.toolPreviewChars > 0) {
     query.set('tool_preview_chars', String(page.toolPreviewChars))
+  }
+
+  if (page.beforeCursor) {
+    query.set('before_cursor', page.beforeCursor)
   }
 
   const suffix = query.size ? `?${query.toString()}` : ''
@@ -859,12 +864,13 @@ export function getOlderSessionMessages(
   id: string,
   profile: ProfileScope,
   offset: number,
-  limit: number = LATEST_SESSION_MESSAGES_LIMIT
+  limit: number = LATEST_SESSION_MESSAGES_LIMIT,
+  beforeCursor?: string
 ): Promise<SessionMessagesResponse> {
   return getSessionMessages(id, profile, {
     includeCompacted: true,
     limit,
-    offset,
+    ...(beforeCursor ? { beforeCursor } : { offset }),
     order: 'latest',
     toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
   })

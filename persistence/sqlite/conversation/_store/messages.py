@@ -1142,7 +1142,7 @@ def _fold_summary_carrier(row, key: Any, first_by_uid: dict) -> Any:
 
 
 def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool = False,
-                                first_ids: Optional[dict] = None):
+                                first_ids: Optional[dict] = None, sort_positions: Optional[dict] = None):
     """Collapse compaction generations so each logical message appears once (the protected tail is copied
     into each generation: same role/content/timestamp, different ``active``/id); prefer the live row, then
     the newest. The ONE definition every display projection shares. *rows* must be ordered by ``id``.
@@ -1204,6 +1204,8 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     if first_ids is not None:
         first_ids.update((seen[key]["id"], min([first_id[key], *(
             removed_first[copy] for copy in identities[key] or () if copy in removed_first)])) for key in keys)
+    if sort_positions is not None:
+        sort_positions.update((seen[key]["id"], first_id[key]) for key in keys)
     return [seen[key] for key in keys]
 
 
@@ -1317,7 +1319,8 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
     """One display-history projection for normal reads and transactional verification. *after*: keyset
     paging past that ``display_order`` (before it when *latest*)."""
     direction = "DESC" if latest else "ASC"
-    keyset = "" if after is None else f" AND display_order {'<' if latest else '>'} {int(after)}"
+    keyset = "" if after is None else f" AND display_order {'<' if latest else '>'} ?"
+    keyset_params = [] if after is None else [int(after)]
     if tool_preview_chars is not None:
         select_cols, preview_params = build_tool_preview_select(
             conn, "chosen", limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
@@ -1339,7 +1342,7 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
                    ORDER BY {display_copy_order_sql("candidate")} LIMIT 1
                )
                ORDER BY page.display_order ASC""",
-        (session_id, -1 if limit is None else limit, offset, *preview_params, session_id),
+        (session_id, *keyset_params, -1 if limit is None else limit, offset, *preview_params, session_id),
     ).fetchall()
 
 

@@ -2602,6 +2602,7 @@ export const ruOverrides = {
     showMoreIn: (count, label) => `Показать ещё ${count} в ${label}`,
     loading: 'Загрузка…',
     loadMore: 'Загрузить ещё',
+    loadOlder: 'Загрузить более старые',
     loadCount: step => `Загрузить ещё ${step}`,
     messageCount: count => `${count} ${RU_PLURAL(count, 'сообщение', 'сообщения', 'сообщений')}`,
     toolCallCount: count =>

@@ -137,6 +137,7 @@ function projectRows(): SessionInfo[] {
     .get()
     .flatMap(project => [
       ...(project.previewSessions ?? []),
+      ...(project.shelfSessions ?? []),
       ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
     ])
 }

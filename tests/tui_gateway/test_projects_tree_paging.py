@@ -1,0 +1,455 @@
+"""Cursor-paged ``projects.tree`` and ``projects.project_sessions`` (HADESK-355 / S4)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tui_gateway import server
+
+
+def _rpc(method: str, params: dict | None = None) -> dict:
+    resp = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+    assert resp is not None
+    return resp
+
+
+def _ok_rpc(method: str, params: dict | None = None) -> dict:
+    resp = _rpc(method, params)
+    assert "error" not in resp, resp.get("error")
+    return resp["result"]
+
+
+@pytest.fixture(autouse=True)
+def _fast_git_probe(monkeypatch):
+    from tui_gateway import git_probe
+
+    git_probe.invalidate()
+
+    def _fake_run_git(cwd, *_a):
+        d = str(cwd)
+        while d and d not in ("/", os.path.dirname(d)):
+            if os.path.isdir(os.path.join(d, ".git")):
+                return d
+            d = os.path.dirname(d)
+        return ""
+
+    monkeypatch.setattr(git_probe, "run_git", _fake_run_git)
+    yield
+    git_probe.invalidate()
+
+
+def _seed_chats(
+    home: Path,
+    count: int,
+    *,
+    cwd: str,
+    prefix: str = "chat",
+    base_ts: float = 1_700_000_000.0,
+    tie_range: range = range(0),
+    project_id: str | None = None,
+    git_branch: str | None = "main",
+    git_repo_root: str | None = None,
+    pinned_indices: set[int] | None = None,
+) -> list[str]:
+    """Seed ``count`` desktop chats in ``home`` with known timestamps; returns ids newest-first."""
+    pinned_indices = pinned_indices or set()
+    ids_with_ts: list[tuple[float, str]] = []
+    with open_persistence(profile_scope(home=home)) as db:
+        for i in range(count):
+            sid = f"{prefix}-{i:03d}"
+            ts = base_ts + (500.0 if i in tie_range else float(i * 10))
+            seed_session(db, sid, "desktop", cwd=cwd)
+            raw_holder(db)._execute_write(
+                lambda conn, sid=sid, ts=ts, i=i: conn.execute(
+                    "UPDATE sessions SET started_at=?, last_activity_at=?, title=?, "
+                    "git_branch=?, git_repo_root=?, project_id=?, pinned=? WHERE id=?",
+                    (
+                        ts,
+                        ts,
+                        f"Chat {prefix} #{i:03d}",
+                        git_branch,
+                        git_repo_root,
+                        project_id,
+                        1 if i in pinned_indices else 0,
+                        sid,
+                    ),
+                )
+            )
+            seed_messages(db, sid, {"role": "user", "content": f"message body for {sid}"})
+            raw_holder(db)._execute_write(
+                lambda conn, sid=sid, ts=ts: conn.execute(
+                    "UPDATE messages SET timestamp=? WHERE session_id=?",
+                    (ts, sid),
+                )
+            )
+            ids_with_ts.append((ts, sid))
+    ids_with_ts.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [sid for _, sid in ids_with_ts]
+
+
+def _bind_profiles(monkeypatch, tmp_path: Path, homes: dict[str, Path]) -> None:
+    from hermes_cli import profiles as profiles_mod
+
+    monkeypatch.setattr(profiles_mod, "profile_exists", lambda name: name in homes)
+    monkeypatch.setattr(profiles_mod, "get_profile_dir", lambda name: homes[name])
+    monkeypatch.setattr(profiles_mod, "_get_profiles_root", lambda: tmp_path / "profiles")
+    monkeypatch.setattr(profiles_mod, "get_active_profile_name", lambda: "default")
+
+
+def _serve_home(home: Path):
+    import contextlib
+
+    @contextlib.contextmanager
+    def _ctx():
+        prev_home = server._hermes_home
+        prev_db = server._db
+        token = set_hermes_home_override(home)
+        server._hermes_home = home
+        server._db = None
+        try:
+            yield
+        finally:
+            if server._db is not None:
+                with contextlib.suppress(Exception):
+                    server._db.close()
+            server._db = prev_db
+            server._hermes_home = prev_home
+            reset_hermes_home_override(token)
+
+    return _ctx()
+
+
+def test_client_capabilities_advertises_project_sessions_paging():
+    result = _ok_rpc("client.capabilities", {"server_requests": True})
+    assert result.get("project_sessions_paging") is True
+
+
+def test_projects_tree_paged_returns_25_chats_exact_total_cursor_and_shrinks_payload(monkeypatch, tmp_path):
+    home = tmp_path / "launch"
+    home.mkdir()
+    big_dir = tmp_path / "big-repo"
+    small_dir = tmp_path / "small-repo"
+    (big_dir / ".git").mkdir(parents=True)
+    (small_dir / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        big_id = _ok_rpc("projects.create", {"name": "Big", "folders": [str(big_dir)]})["project"]["id"]
+        small_id = _ok_rpc("projects.create", {"name": "Small", "folders": [str(small_dir)]})["project"]["id"]
+        big_expected = _seed_chats(
+            home, 80, cwd=str(big_dir), prefix="big", project_id=big_id, git_repo_root=str(big_dir)
+        )
+        small_expected = _seed_chats(
+            home, 5, cwd=str(small_dir), prefix="small", project_id=small_id, git_repo_root=str(small_dir)
+        )
+
+        paged_tree = _ok_rpc("projects.tree", {"per_project_limit": 25})
+        by_id = {p["id"]: p for p in paged_tree["projects"]}
+        big = by_id[big_id]
+        small = by_id[small_id]
+
+        assert big["sessionCount"] == 80
+        assert [s["id"] for s in big["previewSessions"]] == big_expected[:25]
+        assert big["hasMore"] is True
+        assert isinstance(big["nextCursor"], str) and big["nextCursor"]
+        assert len(big["sessionIds"]) == 25
+
+        assert small["sessionCount"] == 5
+        assert [s["id"] for s in small["previewSessions"]] == small_expected
+        assert small["hasMore"] is False
+        assert small["nextCursor"] is None
+
+        paged_drill = _ok_rpc("projects.project_sessions", {"project_id": big_id, "limit": 25})
+        unpaged_drill = _ok_rpc("projects.project_sessions", {"project_id": big_id})
+        paged_bytes = len(json.dumps(paged_drill).encode("utf-8"))
+        unpaged_bytes = len(json.dumps(unpaged_drill).encode("utf-8"))
+        assert paged_bytes < unpaged_bytes * 0.45, f"expected >55% shrink: {paged_bytes} vs {unpaged_bytes}"
+
+
+def test_project_sessions_cursor_stable_across_ties_new_chats_and_snapshot_eviction(monkeypatch, tmp_path):
+    home = tmp_path / "launch"
+    home.mkdir()
+    repo_dir = tmp_path / "repo"
+    (repo_dir / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Stable", "folders": [str(repo_dir)]})["project"]["id"]
+        expected = _seed_chats(
+            home,
+            60,
+            cwd=str(repo_dir),
+            prefix="s",
+            tie_range=range(20, 35),
+            project_id=pid,
+            git_repo_root=str(repo_dir),
+        )
+
+        page1 = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25})["project"]
+        ids1 = [s["id"] for r in page1["repos"] for g in r["groups"] for s in g["sessions"]]
+        assert page1["sessionCount"] == 60
+        assert ids1 == expected[:25]
+        assert page1["hasMore"] is True
+        cursor1 = page1["nextCursor"]
+        assert cursor1
+
+        # Insert 3 brand-new chats after page 1 was returned.
+        new_ids = _seed_chats(
+            home,
+            3,
+            cwd=str(repo_dir),
+            prefix="fresh",
+            base_ts=1_700_100_000.0,
+            project_id=pid,
+            git_repo_root=str(repo_dir),
+        )
+
+        page2 = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25, "cursor": cursor1})["project"]
+        ids2 = [s["id"] for r in page2["repos"] for g in r["groups"] for s in g["sessions"]]
+        assert ids2 == expected[25:50]
+        assert set(ids1).isdisjoint(ids2)
+        assert set(new_ids).isdisjoint(ids2)
+        assert page2["hasMore"] is True
+        cursor2 = page2["nextCursor"]
+        assert cursor2
+
+        # Force snapshot miss (simulates eviction/restart) before page 3.
+        from tui_gateway import project_tree_paging
+
+        project_tree_paging.clear_snapshots()
+
+        page3 = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25, "cursor": cursor2})["project"]
+        ids3 = [s["id"] for r in page3["repos"] for g in r["groups"] for s in g["sessions"]]
+        assert ids3 == expected[50:]
+        assert page3["hasMore"] is False
+        assert page3["nextCursor"] is None
+        assert page3["sessionCount"] == 63
+        assert ids1 + ids2 + ids3 == expected
+
+
+def test_paged_project_preserves_pinned_and_running_shelf_items(monkeypatch, tmp_path):
+    home = tmp_path / "launch"
+    home.mkdir()
+    repo_dir = tmp_path / "repo"
+    (repo_dir / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Shelf", "folders": [str(repo_dir)]})["project"]["id"]
+        # Index 0 is oldest; index 59 is newest. Indices 2, 4, 6 are well outside newest 25.
+        expected = _seed_chats(
+            home,
+            60,
+            cwd=str(repo_dir),
+            prefix="sh",
+            project_id=pid,
+            git_repo_root=str(repo_dir),
+            pinned_indices={2},
+        )
+        db_pinned_id = "sh-002"
+        client_pinned_id = "sh-004"
+        running_id = "sh-006"
+        leased_running_id = "sh-008"
+
+        with open_persistence(profile_scope(home=home)) as db:
+            db.coordination.try_acquire_turn_lease(
+                session_id=leased_running_id,
+                holder=f"canonical:{os.getpid()}:test",
+                ttl_seconds=300.0,
+            )
+
+        with server._sessions_lock:
+            server._sessions["live-rt-1"] = {
+                "session_key": running_id,
+                "running": True,
+                "profile_home": str(home),
+            }
+        try:
+            tree = _ok_rpc("projects.tree", {"per_project_limit": 25, "pinned_ids": [client_pinned_id]})
+            node = next(p for p in tree["projects"] if p["id"] == pid)
+            assert [s["id"] for s in node["previewSessions"]] == expected[:25]
+            shelf_by_id = {s["id"]: s for s in node["shelfSessions"]}
+            assert {db_pinned_id, client_pinned_id, running_id, leased_running_id} <= set(shelf_by_id)
+            assert shelf_by_id[db_pinned_id]["pinned"] is True
+            assert shelf_by_id[running_id]["is_active"] is True
+            assert shelf_by_id[leased_running_id]["is_active"] is True
+
+            drill = _ok_rpc(
+                "projects.project_sessions",
+                {"project_id": pid, "limit": 25, "pinned_ids": [client_pinned_id]},
+            )["project"]
+            drill_shelf = {s["id"]: s for s in drill["shelfSessions"]}
+            assert {db_pinned_id, client_pinned_id, running_id, leased_running_id} <= set(drill_shelf)
+            assert drill["hasMore"] is True
+            page2 = _ok_rpc(
+                "projects.project_sessions",
+                {"project_id": pid, "limit": 25, "cursor": drill["nextCursor"]},
+            )["project"]
+            ids2 = [s["id"] for r in page2["repos"] for g in r["groups"] for s in g["sessions"]]
+            assert ids2 == expected[25:50]
+            assert page2["shelfSessions"] == []
+        finally:
+            with server._sessions_lock:
+                server._sessions.pop("live-rt-1", None)
+
+
+def test_paged_project_preserves_repo_and_worktree_lanes_across_pages(monkeypatch, tmp_path):
+    home = tmp_path / "launch"
+    home.mkdir()
+    repo_dir = tmp_path / "repo"
+    wt_dir = tmp_path / "repo" / ".worktrees" / "feature-a"
+    (repo_dir / ".git").mkdir(parents=True)
+    wt_dir.mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    from tui_gateway import git_probe
+
+    def _resolve(cwd: str):
+        norm = str(cwd)
+        if norm.startswith(str(wt_dir)):
+            return {"repo_root": str(repo_dir), "worktree_root": str(wt_dir), "is_main": False}
+        if norm.startswith(str(repo_dir)):
+            return {"repo_root": str(repo_dir), "worktree_root": str(repo_dir), "is_main": True}
+        return None
+
+    monkeypatch.setattr(git_probe, "resolve", _resolve)
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "MultiLane", "folders": [str(repo_dir)]})["project"]["id"]
+        wt_ids = _seed_chats(
+            home,
+            5,
+            cwd=str(wt_dir),
+            prefix="wt",
+            base_ts=1_700_000_000.0,
+            project_id=pid,
+            git_branch="feature-a",
+            git_repo_root=str(repo_dir),
+        )
+        main_ids = _seed_chats(
+            home,
+            30,
+            cwd=str(repo_dir),
+            prefix="main",
+            base_ts=1_700_010_000.0,
+            project_id=pid,
+            git_branch="main",
+            git_repo_root=str(repo_dir),
+        )
+
+        p1 = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25})["project"]
+        assert p1["sessionCount"] == 35
+        groups1 = {g["label"]: g for g in p1["repos"][0]["groups"]}
+        assert "feature-a" in groups1
+        assert groups1["feature-a"]["sessionCount"] == 5
+        assert groups1["feature-a"]["sessions"] == []
+        assert groups1["main"]["sessionCount"] == 30
+        assert [s["id"] for s in groups1["main"]["sessions"]] == main_ids[:25]
+
+        p2 = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25, "cursor": p1["nextCursor"]})[
+            "project"
+        ]
+        groups2 = {g["label"]: g for g in p2["repos"][0]["groups"]}
+        assert [s["id"] for s in groups2["main"]["sessions"]] == main_ids[25:]
+        assert [s["id"] for s in groups2["feature-a"]["sessions"]] == wt_ids
+        assert p2["hasMore"] is False
+
+
+def test_paged_snapshots_isolated_per_profile(monkeypatch, tmp_path):
+    launch_home = tmp_path / "launch"
+    coder_home = tmp_path / "coder"
+    launch_home.mkdir()
+    coder_home.mkdir()
+    shared_repo = tmp_path / "shared-repo"
+    (shared_repo / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home, "coder": coder_home})
+
+    with _serve_home(launch_home):
+        launch_pid = _ok_rpc("projects.create", {"name": "LaunchProj", "folders": [str(shared_repo)]})["project"]["id"]
+        coder_pid = _ok_rpc("projects.create", {"name": "CoderProj", "folders": [str(shared_repo)], "profile": "coder"})[
+            "project"
+        ]["id"]
+        launch_ids = _seed_chats(
+            launch_home, 35, cwd=str(shared_repo), prefix="l", project_id=launch_pid, git_repo_root=str(shared_repo)
+        )
+        coder_ids = _seed_chats(
+            coder_home, 32, cwd=str(shared_repo), prefix="c", project_id=coder_pid, git_repo_root=str(shared_repo)
+        )
+
+        l1 = _ok_rpc("projects.project_sessions", {"project_id": launch_pid, "limit": 25})["project"]
+        c1 = _ok_rpc("projects.project_sessions", {"project_id": coder_pid, "limit": 25, "profile": "coder"})["project"]
+        assert l1["sessionCount"] == 35
+        assert c1["sessionCount"] == 32
+        assert all(s["profile"] == "default" for r in l1["repos"] for g in r["groups"] for s in g["sessions"])
+        assert all(s["profile"] == "coder" for r in c1["repos"] for g in r["groups"] for s in g["sessions"])
+
+        l2 = _ok_rpc("projects.project_sessions", {"project_id": launch_pid, "limit": 25, "cursor": l1["nextCursor"]})[
+            "project"
+        ]
+        c2 = _ok_rpc(
+            "projects.project_sessions",
+            {"project_id": coder_pid, "limit": 25, "cursor": c1["nextCursor"], "profile": "coder"},
+        )["project"]
+        assert [s["id"] for r in l2["repos"] for g in r["groups"] for s in g["sessions"]] == launch_ids[25:]
+        assert [s["id"] for r in c2["repos"] for g in r["groups"] for s in g["sessions"]] == coder_ids[25:]
+
+
+def test_unpaged_legacy_calls_keep_full_shape_without_paging_keys(monkeypatch, tmp_path):
+    home = tmp_path / "launch"
+    home.mkdir()
+    repo_dir = tmp_path / "repo"
+    (repo_dir / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Legacy", "folders": [str(repo_dir)]})["project"]["id"]
+        expected = _seed_chats(
+            home, 40, cwd=str(repo_dir), prefix="leg", project_id=pid, git_repo_root=str(repo_dir)
+        )
+
+        tree = _ok_rpc("projects.tree", {"preview_limit": 3})
+        node = next(p for p in tree["projects"] if p["id"] == pid)
+        assert node["sessionCount"] == 40
+        assert len(node["previewSessions"]) == 3
+        assert len(node["sessionIds"]) == 40
+        assert "hasMore" not in node
+        assert "nextCursor" not in node
+        assert "shelfSessions" not in node
+
+        drill = _ok_rpc("projects.project_sessions", {"project_id": pid})["project"]
+        drill_ids = [s["id"] for r in drill["repos"] for g in r["groups"] for s in g["sessions"]]
+        assert drill_ids == expected
+        assert "hasMore" not in drill
+        assert "nextCursor" not in drill
+        assert "shelfSessions" not in drill
+
+
+def test_invalid_or_mismatched_cursor_returns_5063(monkeypatch, tmp_path):
+    home = tmp_path / "launch"
+    home.mkdir()
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    (dir_a / ".git").mkdir(parents=True)
+    (dir_b / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid_a = _ok_rpc("projects.create", {"name": "A", "folders": [str(dir_a)]})["project"]["id"]
+        pid_b = _ok_rpc("projects.create", {"name": "B", "folders": [str(dir_b)]})["project"]["id"]
+        _seed_chats(home, 30, cwd=str(dir_a), prefix="a", project_id=pid_a, git_repo_root=str(dir_a))
+        _seed_chats(home, 30, cwd=str(dir_b), prefix="b", project_id=pid_b, git_repo_root=str(dir_b))
+
+        bad = _rpc("projects.project_sessions", {"project_id": pid_a, "limit": 25, "cursor": "not-valid-base64!!!"})
+        assert bad["error"]["code"] == 5063
+
+        cursor_a = _ok_rpc("projects.project_sessions", {"project_id": pid_a, "limit": 25})["project"]["nextCursor"]
+        wrong_project = _rpc("projects.project_sessions", {"project_id": pid_b, "limit": 25, "cursor": cursor_a})
+        assert wrong_project["error"]["code"] == 5063

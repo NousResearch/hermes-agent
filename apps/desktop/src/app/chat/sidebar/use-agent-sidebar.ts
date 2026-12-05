@@ -14,6 +14,7 @@ import {
   $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
+import { $portalProjectSessions } from '@/store/portal-projects'
 import {
   $portalCarriedSessions,
   sidebarPortalCarriedRows,
@@ -67,6 +68,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const cron = useStore($cronSessions)
   const removed = useStore($removedSessionIds)
   const carried = useStore($portalCarriedSessions)
+  const portalProjectSessions = useStore($portalProjectSessions)
   const pinIds = useStore($pinnedSessionIds)
   const unconfirmed = useStore($unconfirmedPinWrites)
   const activeSessionId = useStore($focusedStoredSessionId)
@@ -119,17 +121,25 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const allCandidates = useMemo(() => {
     const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
     const carriedRows = sidebarPortalCarriedRows(carried, owner)
-    // Older chats this window moved come first, so a loaded row for the same chat replaces them.
+    const shelfRows: SessionInfo[] = []
+
+    for (const entry of Object.values(portalProjectSessions)) {
+      if (entry.shelfSessions?.length) {
+        shelfRows.push(...entry.shelfSessions)
+      }
+    }
+
+    // Older chats this window moved or pinned/running shelf rows come first, so a loaded row for the same chat replaces them.
     const pinned = withPortalCarriedMembership(pinWrites.rows, carriedRows, keyFor)
 
     return [
       ...new Map(
-        [...carriedRows, ...pinned, ...cron, ...messaging, ...sessions].map(row => [keyFor(row), row])
+        [...shelfRows, ...carriedRows, ...pinned, ...cron, ...messaging, ...sessions].map(row => [keyFor(row), row])
       ).values()
     ]
       .filter(row => !row.hidden && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
       .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at))
-  }, [carried, owner, sessions, messaging, cron, removed, pinWrites.rows])
+  }, [carried, portalProjectSessions, owner, sessions, messaging, cron, removed, pinWrites.rows])
 
   const all = useMemo(() => allCandidates.filter(row => !row.archived), [allCandidates])
 

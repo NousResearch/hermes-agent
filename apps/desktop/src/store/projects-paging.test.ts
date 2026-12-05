@@ -1,0 +1,565 @@
+// @vitest-environment jsdom
+import { JsonRpcRequestChannel, type JsonRpcTransport } from '@hermes/shared/json-rpc-channel'
+import { atom } from 'nanostores'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  excludeProjectSessions,
+  liveSessionProjectId,
+  mergePagedProjectHead,
+  mergePagedProjectTreePage,
+  overlayLiveLanes,
+  type SidebarProjectTree
+} from '@/app/chat/sidebar/projects/workspace-groups'
+import { $pinnedSessionIds, $sidebarShowAllSessions } from '@/store/layout'
+import { $sessions } from '@/store/session'
+import { $removedSessionIds } from '@/store/session-removal'
+import type { SessionInfo } from '@/types/hermes'
+
+const gatewayMock = vi.hoisted(() => ({
+  activeGateway: vi.fn(),
+  activeGatewayConnectionId: vi.fn<() => null | string>(() => 'local'),
+  ensureActiveGatewayOpen: vi.fn(),
+  gatewayRouteState: vi.fn<() => { gateway: { projectSessionsPaging?: boolean; waitForCapabilities?: () => Promise<void> } | null; open: boolean }>(() => ({
+    gateway: null,
+    open: false
+  })),
+  isActivePrimary: vi.fn(() => true),
+  requestGatewayForAgent: vi.fn()
+}))
+
+vi.mock('@/store/gateway', () => ({
+  $gateway: atom({}),
+  activeGateway: gatewayMock.activeGateway,
+  activeGatewayConnectionId: gatewayMock.activeGatewayConnectionId,
+  ensureActiveGatewayOpen: gatewayMock.ensureActiveGatewayOpen,
+  gatewayRouteState: gatewayMock.gatewayRouteState,
+  isActivePrimary: gatewayMock.isActivePrimary,
+  requestGatewayForAgent: gatewayMock.requestGatewayForAgent
+}))
+
+vi.mock('@/store/profile', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+  return {
+    ...actual,
+    $activeGatewayProfile: atom('default'),
+    $profileScope: atom('default')
+  }
+})
+
+import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import {
+  $portalAgentProjects,
+  $portalProjectSessions,
+  applyBackendProjectTreeCounts,
+  mergePortalProjectView,
+  type PortalProject,
+  portalProjectCacheKey,
+  setPortalProjectSessionsLoaded
+} from '@/store/portal-projects'
+import {
+  loadMorePortalProjectSessions,
+  syncPortalAgentProjects
+} from '@/store/portal-projects-sync'
+import {
+  $projectTree,
+  applyRenamedSessionTitle,
+  fetchProjectSessions,
+  refreshProjectTree
+} from '@/store/projects'
+
+function makeSession(id: string, lastActive: number, overrides: Partial<SessionInfo> = {}): SessionInfo {
+  return {
+    cwd: '/repo',
+    ended_at: null,
+    id,
+    input_tokens: 0,
+    is_active: false,
+    last_active: lastActive,
+    message_count: 2,
+    model: 'test-model',
+    output_tokens: 0,
+    preview: `preview ${id}`,
+    project_id: 'p_big',
+    source: 'desktop',
+    started_at: lastActive,
+    title: `Chat ${id}`,
+    tool_call_count: 0,
+    ...overrides
+  }
+}
+
+function makePagedTreeNode(count: number, total: number, overrides: Partial<SidebarProjectTree> = {}): SidebarProjectTree {
+  const rows = Array.from({ length: count }, (_, idx) => makeSession(`s-${total - idx}`, 1_700_000_000 + (total - idx) * 10))
+  return {
+    id: 'p_big',
+    isAuto: false,
+    label: 'Big Project',
+    lastActive: rows[0]?.last_active ?? 0,
+    path: '/repo',
+    previewSessions: rows,
+    repos: [
+      {
+        groups: [
+          {
+            id: '/repo::branch::main',
+            isGit: true,
+            isKanban: false,
+            isMain: true,
+            label: 'main',
+            path: '/repo',
+            sessions: rows
+          }
+        ],
+        id: '/repo',
+        label: 'repo',
+        path: '/repo',
+        sessionCount: total
+      }
+    ],
+    sessionCount: total,
+    sessionIds: rows.map(r => r.id),
+    ...overrides
+  }
+}
+
+describe('JsonRpcRequestChannel project_sessions_paging capability', () => {
+  it('tracks project_sessions_paging from client.capabilities and resets on detach', async () => {
+    const sent: string[] = []
+    const transport: JsonRpcTransport = { send: frame => sent.push(frame) }
+    const channel = new JsonRpcRequestChannel()
+
+    channel.attach(transport)
+    expect(channel.projectSessionsPaging).toBe(false)
+
+    channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready' } }))
+    const capReq = JSON.parse(sent[0]) as { id: string; method: string }
+    expect(capReq.method).toBe('client.capabilities')
+
+    channel.handleFrame(
+      JSON.stringify({
+        id: capReq.id,
+        jsonrpc: '2.0',
+        result: { project_sessions_paging: true, server_requests: [] }
+      })
+    )
+    await channel.waitForCapabilities()
+    expect(channel.projectSessionsPaging).toBe(true)
+
+    channel.detach(new Error('closed'))
+    expect(channel.projectSessionsPaging).toBe(false)
+  })
+})
+
+describe('store/projects S4 capability gate and count preservation', () => {
+  beforeEach(() => {
+    $projectTree.set([])
+    $sessions.set([])
+    $pinnedSessionIds.set([])
+    $removedSessionIds.set(new Set())
+    $sidebarShowAllSessions.set(false)
+    vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    $sidebarShowAllSessions.set(false)
+  })
+
+  it('sends per_project_limit=25 on projects.tree and limit=25 on projects.project_sessions only when gateway advertises capability', async () => {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+    const pagedGateway = {
+      projectSessionsPaging: true,
+      request: vi.fn(async (method: string, params: Record<string, unknown>) => {
+        calls.push({ method, params })
+        if (method === 'projects.tree') {
+          return { active_id: null, projects: [makePagedTreeNode(25, 80)], scoped_session_ids: [] }
+        }
+        return { project: makePagedTreeNode(25, 80) }
+      }),
+      waitForCapabilities: vi.fn(async () => {})
+    }
+    gatewayMock.activeGateway.mockReturnValue(pagedGateway)
+    gatewayMock.ensureActiveGatewayOpen.mockResolvedValue(pagedGateway)
+
+    $sidebarShowAllSessions.set(true)
+    $pinnedSessionIds.set(['pin-old'])
+
+    await refreshProjectTree()
+    expect(calls[0]).toEqual({
+      method: 'projects.tree',
+      params: { per_project_limit: 25, pinned_ids: ['pin-old'], profile: 'default' }
+    })
+
+    await fetchProjectSessions('p_big')
+    expect(calls[1]).toEqual({
+      method: 'projects.project_sessions',
+      params: { limit: 25, pinned_ids: ['pin-old'], profile: 'default', project_id: 'p_big' }
+    })
+  })
+
+  it('keeps legacy unpaged params when gateway does not advertise projectSessionsPaging', async () => {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+    const legacyGateway = {
+      projectSessionsPaging: false,
+      request: vi.fn(async (method: string, params: Record<string, unknown>) => {
+        calls.push({ method, params })
+        if (method === 'projects.tree') {
+          return { active_id: null, projects: [makePagedTreeNode(3, 80)], scoped_session_ids: [] }
+        }
+        return { project: makePagedTreeNode(80, 80) }
+      })
+    }
+    gatewayMock.activeGateway.mockReturnValue(legacyGateway)
+    gatewayMock.ensureActiveGatewayOpen.mockResolvedValue(legacyGateway)
+
+    await refreshProjectTree()
+    expect(calls[0]).toEqual({ method: 'projects.tree', params: { preview_limit: 3, profile: 'default' } })
+
+    await fetchProjectSessions('p_big')
+    expect(calls[1]).toEqual({ method: 'projects.project_sessions', params: { profile: 'default', project_id: 'p_big' } })
+  })
+
+  it('preserves exact sessionCount across excludeProjectSessions, overlayLiveLanes, and renameProjectSessions on paged trees', () => {
+    const paged = {
+      ...makePagedTreeNode(25, 80),
+      hasMore: true,
+      nextCursor: 'cur-1'
+    } as SidebarProjectTree
+
+    const afterExclude = excludeProjectSessions(paged, s => s.id === 's-80')
+    expect(afterExclude.sessionCount).toBe(79)
+    expect(afterExclude.repos[0].sessionCount).toBe(79)
+
+    const brandNew = makeSession('s-81', 1_700_005_000)
+    const overlaid = overlayLiveLanes(paged, [brandNew])
+    expect(overlaid.sessionCount).toBe(81)
+    expect(overlaid.repos[0].sessionCount).toBe(81)
+
+    $projectTree.set([paged])
+    applyRenamedSessionTitle('s-80', 'Renamed 80')
+    expect($projectTree.get()[0].sessionCount).toBe(80)
+  })
+
+  it('resolves explicit session.project_id in liveSessionProjectId even when the session is outside the first 25', () => {
+    const explicitProject = {
+      archived: false,
+      board_slug: null,
+      color: null,
+      created_at: 1,
+      description: null,
+      folders: [],
+      icon: null,
+      id: 'p_big',
+      name: 'Big Project',
+      primary_path: null,
+      slug: 'big'
+    }
+    const oldSession = makeSession('s-01', 1_700_000_010, { cwd: null, project_id: 'p_big' })
+    expect(liveSessionProjectId(oldSession, [explicitProject], new Map())).toBe('p_big')
+  })
+
+  it('merges older cursor pages and fresh page-1 heads without duplicates or collapsing loaded depth', () => {
+    const page1 = {
+      ...makePagedTreeNode(25, 60),
+      hasMore: true,
+      nextCursor: 'cur-1'
+    }
+    const page2Rows = Array.from({ length: 25 }, (_, idx) => makeSession(`s-${35 - idx}`, 1_700_000_000 + (35 - idx) * 10))
+    const page2: SidebarProjectTree = {
+      ...page1,
+      hasMore: true,
+      nextCursor: 'cur-2',
+      repos: [{ ...page1.repos[0], groups: [{ ...page1.repos[0].groups[0], sessions: page2Rows }] }],
+      sessionIds: page2Rows.map(r => r.id)
+    }
+
+    const merged = mergePagedProjectTreePage(page1, page2)
+    expect(merged.repos[0].groups[0].sessions.length).toBe(50)
+    expect(merged.nextCursor).toBe('cur-2')
+    expect(merged.hasMore).toBe(true)
+
+    // New chat arrives -> fresh page 1 has 25 rows including s-61, total 61.
+    const freshRows = Array.from({ length: 25 }, (_, idx) => makeSession(`s-${61 - idx}`, 1_700_000_000 + (61 - idx) * 10))
+    const freshHead: SidebarProjectTree = {
+      ...page1,
+      hasMore: true,
+      nextCursor: 'cur-fresh',
+      repos: [{ ...page1.repos[0], groups: [{ ...page1.repos[0].groups[0], sessions: freshRows }], sessionCount: 61 }],
+      sessionCount: 61,
+      sessionIds: freshRows.map(r => r.id)
+    }
+
+    const afterHead = mergePagedProjectHead(merged, freshHead)
+    expect(afterHead.repos[0].groups[0].sessions.length).toBe(51)
+    expect(afterHead.repos[0].groups[0].sessions[0].id).toBe('s-61')
+    expect(afterHead.nextCursor).toBe('cur-2')
+    expect(afterHead.hasMore).toBe(true)
+  })
+})
+
+describe('store/portal-projects S4 paged count and shelf preservation', () => {
+  const owner = { connectionId: 'local', profile: 'default' }
+  const project: PortalProject = {
+    archived: false,
+    backend: true,
+    createdAt: 1,
+    id: 'p_big',
+    name: 'Big',
+    path: '/repo'
+  }
+
+  beforeEach(() => {
+    $portalProjectSessions.set({})
+    $portalAgentProjects.set({
+      [agentSidebarKey(owner)]: { projects: [project], sessionProject: {} }
+    })
+  })
+
+  it('keeps exact total count (80) on an expanded paged project with 25 loaded rows and surfaces running shelf items when filtering', () => {
+    const page1 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${80 - i}`, 1_700_000_000 + (80 - i) * 10))
+    const runningOld = makeSession('s-05', 1_700_000_050, { is_active: true })
+    const pinnedOld = makeSession('s-02', 1_700_000_020)
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_big',
+        nextCursor: 'cur-1',
+        previewSessions: page1,
+        sessionCount: 80,
+        sessionIds: [...page1.map(s => s.id), runningOld.id, pinnedOld.id],
+        shelfSessions: [runningOld, pinnedOld]
+      } as never
+    ])
+
+    const cacheKey = portalProjectCacheKey(owner, 'p_big')
+    const entry = $portalProjectSessions.get()[cacheKey]
+    expect(entry?.sessions?.length).toBe(25)
+
+    const view = mergePortalProjectView({
+      agentProjects: $portalAgentProjects.get()[agentSidebarKey(owner)],
+      allAgentSessionsById: new Map(),
+      archivedIds: new Set(),
+      backendEntry: entry,
+      backendOwnerMap: new Map(),
+      backendSupportsProjectId: true,
+      filtering: false,
+      isPinned: id => id === pinnedOld.id,
+      loadedProjectSessions: [],
+      optimisticMap: {},
+      owner,
+      project,
+      removedIds: new Set(),
+      searching: false
+    })
+
+    // 80 total minus 1 pinned chat = 79 unpinned project chats (NEVER collapses to 25!).
+    expect(view.count).toBe(79)
+    expect(view.sessions.some(s => s.id === runningOld.id)).toBe(true)
+    expect(view.sessions.some(s => s.id === pinnedOld.id)).toBe(false)
+
+    // Filtering for running chats finds the running chat from shelfSessions even though it was #76!
+    const filtered = mergePortalProjectView({
+      agentProjects: $portalAgentProjects.get()[agentSidebarKey(owner)],
+      allAgentSessionsById: new Map(),
+      archivedIds: new Set(),
+      backendEntry: entry,
+      backendOwnerMap: new Map(),
+      backendSupportsProjectId: true,
+      filtering: true,
+      filterSession: row => Boolean(row.is_active),
+      isPinned: id => id === pinnedOld.id,
+      loadedProjectSessions: [],
+      optimisticMap: {},
+      owner,
+      project,
+      removedIds: new Set(),
+      searching: false
+    })
+    expect(filtered.count).toBe(1)
+    expect(filtered.sessions.map(s => s.id)).toEqual([runningOld.id])
+
+    // Legacy setPortalProjectSessionsLoaded (no hasMore) still uses exact loaded length.
+    setPortalProjectSessionsLoaded(owner, 'p_big', page1, page1.map(s => s.id), 25)
+    const legacyView = mergePortalProjectView({
+      agentProjects: $portalAgentProjects.get()[agentSidebarKey(owner)],
+      allAgentSessionsById: new Map(),
+      archivedIds: new Set(),
+      backendEntry: $portalProjectSessions.get()[cacheKey],
+      backendOwnerMap: new Map(),
+      backendSupportsProjectId: true,
+      filtering: false,
+      isPinned: () => false,
+      loadedProjectSessions: [],
+      optimisticMap: {},
+      owner,
+      project,
+      removedIds: new Set(),
+      searching: false
+    })
+    expect(legacyView.count).toBe(25)
+  })
+
+  it('syncPortalAgentProjects + loadMorePortalProjectSessions walks pages without duplicates even when a new chat arrives mid-scroll', async () => {
+    vi.clearAllMocks()
+    gatewayMock.gatewayRouteState.mockReturnValue({
+      gateway: { projectSessionsPaging: true, waitForCapabilities: async () => {} },
+      open: true
+    })
+
+    const page1 = Array.from({ length: 25 }, (_, idx) => makeSession(`s-${60 - idx}`, 1_700_000_000 + (60 - idx) * 10))
+    const page2 = Array.from({ length: 25 }, (_, idx) => makeSession(`s-${35 - idx}`, 1_700_000_000 + (35 - idx) * 10))
+
+    gatewayMock.requestGatewayForAgent.mockImplementation(
+      async (_conn: unknown, _prof: unknown, method: string, params: Record<string, unknown>) => {
+        if (method === 'projects.list') {
+          return { projects: [{ archived: false, created_at: 1, folders: [{ path: '/repo' }], id: 'p_big', name: 'Big' }] }
+        }
+        if (method === 'projects.tree') {
+          expect(params).toMatchObject({ per_project_limit: 25, profile: 'default' })
+          return {
+            projects: [
+              {
+                hasMore: true,
+                id: 'p_big',
+                isAuto: false,
+                label: 'Big',
+                nextCursor: 'cur-1',
+                path: '/repo',
+                previewSessions: page1,
+                repos: [],
+                sessionCount: 60,
+                sessionIds: page1.map(r => r.id),
+                shelfSessions: []
+              }
+            ]
+          }
+        }
+        if (method === 'projects.project_sessions') {
+          expect(params).toEqual({ cursor: 'cur-1', limit: 25, profile: 'default', project_id: 'p_big' })
+          return {
+            project: {
+              hasMore: true,
+              id: 'p_big',
+              isAuto: false,
+              label: 'Big',
+              nextCursor: 'cur-2',
+              path: '/repo',
+              repos: [
+                {
+                  groups: [{ id: '/repo::branch::main', isMain: true, label: 'main', path: '/repo', sessions: page2 }],
+                  id: '/repo',
+                  label: 'repo',
+                  path: '/repo',
+                  sessionCount: 61
+                }
+              ],
+              sessionCount: 61,
+              sessionIds: page2.map(r => r.id),
+              shelfSessions: []
+            }
+          }
+        }
+        return {}
+      }
+    )
+
+    await syncPortalAgentProjects(owner)
+    const cacheKey = portalProjectCacheKey(owner, 'p_big')
+    const afterTree = $portalProjectSessions.get()[cacheKey]
+    expect(afterTree?.sessions?.length).toBe(25)
+    expect(afterTree?.sessionCount).toBe(60)
+    expect(afterTree?.hasMore).toBe(true)
+
+    await loadMorePortalProjectSessions(owner, 'p_big')
+    const afterMore = $portalProjectSessions.get()[cacheKey]
+    expect(afterMore?.sessions?.length).toBe(50)
+    expect(new Set(afterMore?.sessions?.map(r => r.id)).size).toBe(50)
+    expect(afterMore?.nextCursor).toBe('cur-2')
+    expect(afterMore?.sessionCount).toBe(61)
+  })
+
+  it('clips older $sessions rows behind the 25-row page tail in both Portal and Workspace overlays without double-counting', () => {
+    const owner = { connectionId: 'local', profile: 'default' }
+    const project: PortalProject = { backend: true, createdAt: 1, id: 'p_clip', name: 'Clip', path: '/repo' }
+    $portalAgentProjects.set({ [agentSidebarKey(owner)]: { projects: [project], sessionProject: {} } })
+
+    const page1 = Array.from({ length: 25 }, (_, i) =>
+      makeSession(`s-${85 - i}`, 1_700_000_000 + (85 - i) * 10, { project_id: 'p_clip' })
+    )
+    const olderFromFlatList = Array.from({ length: 25 }, (_, i) =>
+      makeSession(`s-${60 - i}`, 1_700_000_000 + (60 - i) * 10, { project_id: 'p_clip' })
+    )
+    const brandNew = makeSession('s-86', 1_700_000_000 + 860, { project_id: 'p_clip' })
+    const runningOld = makeSession('s-05', 1_700_000_050, { is_active: true, project_id: 'p_clip' })
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_clip',
+        nextCursor: 'cur-1',
+        previewSessions: page1,
+        sessionCount: 85,
+        sessionIds: [...page1.map(s => s.id), runningOld.id],
+        shelfSessions: [runningOld]
+      } as never
+    ])
+
+    const cacheKey = portalProjectCacheKey(owner, 'p_clip')
+    const flat50 = [brandNew, ...page1, ...olderFromFlatList]
+    const portalView = mergePortalProjectView({
+      agentProjects: $portalAgentProjects.get()[agentSidebarKey(owner)],
+      allAgentSessionsById: new Map(flat50.map(row => [row.id, row])),
+      archivedIds: new Set(),
+      backendEntry: $portalProjectSessions.get()[cacheKey],
+      backendOwnerMap: new Map(),
+      backendSupportsProjectId: true,
+      isPinned: () => false,
+      loadedProjectSessions: flat50,
+      optimisticMap: {},
+      owner,
+      project,
+      removedIds: new Set(),
+      searching: false
+    })
+
+    // Only brandNew + 25 page1 + runningOld appear (olderFromFlatList stays behind "Load older")
+    // and badge is 85 + 1 brandNew = 86 (NOT 85 + 26!).
+    expect(portalView.sessions.map(s => s.id)).toContain('s-86')
+    expect(portalView.sessions.map(s => s.id)).toContain('s-61')
+    expect(portalView.sessions.map(s => s.id)).toContain('s-05')
+    expect(portalView.sessions.map(s => s.id)).not.toContain('s-60')
+    expect(portalView.sessions).toHaveLength(27)
+    expect(portalView.count).toBe(86)
+
+    // Same invariant for Classic/Workspace overlayLiveLanes.
+    const workspaceTree: SidebarProjectTree = {
+      hasMore: true,
+      id: 'p_clip',
+      isAuto: false,
+      label: 'Clip',
+      nextCursor: 'cur-1',
+      path: '/repo',
+      repos: [
+        {
+          groups: [{ id: '/repo::branch::main', isMain: true, label: 'main', path: '/repo', sessions: page1 }],
+          id: '/repo',
+          label: 'repo',
+          path: '/repo',
+          sessionCount: 85
+        }
+      ],
+      sessionCount: 85,
+      sessionIds: [...page1.map(s => s.id), runningOld.id],
+      shelfSessions: [runningOld]
+    }
+    const overlaid = overlayLiveLanes(workspaceTree, flat50)
+    const laneIds = overlaid.repos[0].groups[0].sessions.map(s => s.id)
+    expect(laneIds).toContain('s-86')
+    expect(laneIds).toContain('s-61')
+    expect(laneIds).toContain('s-05')
+    expect(laneIds).not.toContain('s-60')
+    expect(laneIds).toHaveLength(27)
+    expect(overlaid.sessionCount).toBe(86)
+  })
+})

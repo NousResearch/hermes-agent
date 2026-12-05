@@ -2168,17 +2168,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # can't exfiltrate host secrets. Bridged to HERMES_MEDIA_DELIVERY_STRICT.
         "strict": False,
         # Extra roots (project/scratch dirs, mounted shares) from which bare file paths may be
-        # uploaded; the Hermes cache is always trusted. List of absolute paths or one
-        # os.pathsep-separated string; tildes expanded. Bridged to HERMES_MEDIA_ALLOW_DIRS. Honored
-        # in both modes.
+        # uploaded, in both modes. List of absolute paths or one os.pathsep-separated string; tildes
+        # expanded. Bridged to HERMES_MEDIA_ALLOW_DIRS.
         "media_delivery_allow_dirs": [],
-        # Trust files whose mtime is within trust_recent_files_seconds even outside the cache/
-        # allowlist (e.g. `pandoc -o /tmp/report.pdf`); system paths stay blocked. False =
-        # pure-allowlist mode. Bridged to HERMES_MEDIA_TRUST_RECENT_FILES. Only consulted when
-        # strict is true.
+        # Caches trusted like media_delivery_allow_dirs, read from the serving profile: all = every
+        # profile's caches + Kanban attachments, own = its own, none = none (closed only with strict).
+        "media_delivery_caches": "all",
+        # Trust files whose mtime is within trust_recent_files_seconds (600 covers a multi-tool
+        # turn) even outside the cache/allowlist (e.g. `pandoc -o /tmp/report.pdf`); system paths
+        # stay blocked. False = pure-allowlist mode. Both are consulted only when strict is true.
+        # Bridged to HERMES_MEDIA_TRUST_RECENT_FILES and HERMES_MEDIA_TRUST_RECENT_SECONDS.
         "trust_recent_files": True,
-        # Recency window in seconds; 600 covers a multi-tool turn. Bridged to
-        # HERMES_MEDIA_TRUST_RECENT_SECONDS. Only consulted when strict is true.
         "trust_recent_files_seconds": 600,
         "api_server": {  # OpenAI-compatible API server platform (gateway/platforms/api_server.py).
             # Max concurrent agent runs. Requests to /v1/chat/completions, /v1/responses, and

@@ -22,7 +22,8 @@ from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
-from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.platforms.base_kanban_media import _kanban_board_db_paths
+from gateway.media_policy import _media_delivery_allowed_roots
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
@@ -447,7 +448,7 @@ from agent.file_safety import deny_path_under
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
 from gateway.session_transcript import TranscriptReadError
-from hermes_constants import CONNECTOR_DOWNLOADS_SUBDIR, get_default_hermes_root, get_hermes_dir, get_hermes_home, get_real_home
+from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home, get_real_home
 from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
 
 if TYPE_CHECKING:
@@ -747,10 +748,10 @@ MEDIA_DELIVERY_STRICT_ENV = "HERMES_MEDIA_DELIVERY_STRICT"
 # Canonical cache subdirs of deliverable artifacts; also enumerates per-profile cache roots.
 _MEDIA_DELIVERY_CACHE_SUBDIRS = (
     "images", "audio", "videos", "documents", "screenshots", GENERATED_SUBDIR)
+_MEDIA_DELIVERY_LEGACY_CACHE_DIRS = ("image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots")
 MEDIA_DELIVERY_SAFE_ROOTS = (
     IMAGE_CACHE_DIR, AUDIO_CACHE_DIR, VIDEO_CACHE_DIR, DOCUMENT_CACHE_DIR, SCREENSHOT_CACHE_DIR,
-    *(_HERMES_HOME / d for d in (
-        "image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots")),
+    *(_HERMES_HOME / d for d in _MEDIA_DELIVERY_LEGACY_CACHE_DIRS),
     # Canonical cache layout, alongside the legacy *_cache dirs (installs may have both).
     *(_HERMES_HOME / "cache" / d for d in _MEDIA_DELIVERY_CACHE_SUBDIRS))
 
@@ -787,16 +788,6 @@ _ROOT_CREDENTIAL_PATHS = (
     "sessions", "browser-profile", *_sqlite_files("state.db"), *_sqlite_files("kanban.db"))
 
 
-def _profile_cache_roots() -> list[Path]:
-    """Per-profile cache roots ``<root>/profiles/<name>/cache/{images,...}`` and every home's connector
-    downloads dir (the static safe roots cover only the launch HERMES_HOME). Enumerated at check
-    time so profiles created after startup count, and allowlisted BEFORE the ``/root`` denylist,
-    which otherwise wins when HERMES_HOME is symlinked under a denied prefix (#31733).
-    """
-    return [*(p / "cache" / subdir for p in _profile_dirs() for subdir in _MEDIA_DELIVERY_CACHE_SUBDIRS),
-            *(p / CONNECTOR_DOWNLOADS_SUBDIR for p in (get_hermes_home(), *_profile_dirs()))]
-
-
 def _profile_dirs() -> list[Path]:
     """Every ``<root>/profiles/<name>`` directory, read at check time."""
     try:
@@ -808,21 +799,10 @@ def _profile_dirs() -> list[Path]:
 def _credential_home_roots() -> list[Path]:
     """Every Hermes home whose credential stores the denylist must cover: the ACTIVE home
     (the per-turn HERMES_HOME override under ``gateway.multiplex_profiles``), the shared root
-    and every ``<root>/profiles/*``. Enumerated at check time like ``_profile_cache_roots`` on
-    the allow side — a denylist frozen at import covers only the launch profile, so a
+    and every ``<root>/profiles/*``. Enumerated at check time like the allow side's
+    ``media_policy._profile_cache_roots`` — a denylist frozen at import covers only the launch profile, so a
     ``MEDIA:<root>/profiles/<other>/.env`` emitted in any profile's turn would upload it."""
     return list(dict.fromkeys((get_hermes_home(), _HERMES_ROOT, *_profile_dirs())))
-
-
-def _media_delivery_allowed_roots() -> list[Path]:
-    """Return roots from which model-emitted local media may be delivered."""
-    from gateway.media_policy import media_delivery_allow_dirs
-    operator_roots = (
-        root for chunk in media_delivery_allow_dirs().split(os.pathsep)
-        for raw_root in chunk.split(",")
-        if (root := Path(os.path.expanduser(raw_root.strip()))).is_absolute())
-    return [*map(Path, MEDIA_DELIVERY_SAFE_ROOTS), *_profile_cache_roots(),
-            *_kanban_attachment_roots(), *operator_roots]
 
 
 def _media_delivery_recency_seconds() -> float:

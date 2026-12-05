@@ -129,9 +129,12 @@ class FailedConfigRead(dict):
     after one transient EMFILE/EIO replaced the whole file with the fallback plus the caller's edit.
     A dict subclass so the refusal survives the load→mutate→save round trip at every call site."""
 
-    def __init__(self, data: Any = (), *, error: BaseException):
+    def __init__(self, data: Any = (), *, error: BaseException, last_known_good: bool = False):
         super().__init__(data)
         self.read_error = error
+        # True when ``data`` is the last copy that parsed, False for ``{}`` / defaults: a reader whose
+        # unset value is the permissive one must not take the defaults for the operator's choice.
+        self.last_known_good = last_known_good
 
 
 def _read_error_fix(exc: OSError) -> str:

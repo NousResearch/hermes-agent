@@ -1438,6 +1438,13 @@ gateway:
   # isn't running). Explicit per-platform vars like DISCORD_PROXY still apply.
   # trust_env: true
 
+  # Which media caches a MEDIA: attachment may come from, read from the profile serving the
+  # turn: all = every profile's caches and the Kanban attachments, own = this profile's caches,
+  # none = no cache (media_delivery_allow_dirs is trusted in every mode). This narrows the cache
+  # allowlist only: own/none close delivery only together with strict: true and
+  # trust_recent_files: false; otherwise other profiles' cache files may still pass the later checks.
+  # media_delivery_caches: all
+
   # Debug guard: flag SessionDB (state.db) calls made on the gateway event loop,
   # where slow storage blocks every platform. "warn" logs each call site once with
   # its stack; "raise" fails the call (CI / development). Off by default.

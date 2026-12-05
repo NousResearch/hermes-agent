@@ -275,16 +275,18 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         )
 
     # ------------------------------------------------------------------ formatting
-    def format_message(self, content: str) -> str:
+    def format_message(self, content: str, *, italic_as_bold: bool = False) -> str:
         """Convert markdown to WhatsApp syntax (*bold*, _italic_, ~strike~); fenced and
-        inline code are protected via placeholder substitution."""
+        inline code are protected via placeholder substitution.
+        If italic_as_bold is True, markdown italic (*text*) renders as bold (*text*)."""
         if not content:
             return content
         result, fences = _stash(r"```[\s\S]*?```", self._sanitize_outbound_text(content), "FENCE")
         result, codes = _stash(r"`[^`\n]+`", result, "CODE")
-        # Italic *text* → _text_ BEFORE bold so **bold** doesn't become italic;
+        # Italic *text* → _text_ (or *text* if italic_as_bold) BEFORE bold so **bold** doesn't become italic;
         # lookarounds skip list bullets and bold delimiters.
-        result = re.sub(r"(?<!\*)\*(?!\s|\*)([^*\n]*?\S[^*\n]*?)\*(?!\*)", r"_\1_", result)
+        italic_target = r"*\1*" if italic_as_bold else r"_\1_"
+        result = re.sub(r"(?<!\*)\*(?!\s|\*)([^*\n]*?\S[^*\n]*?)\*(?!\*)", italic_target, result)
         result = re.sub(r"\*\*(.+?)\*\*", r"*\1*", result)
         result = re.sub(r"__(.+?)__", r"*\1*", result)
         result = re.sub(r"~~(.+?)~~", r"~\1~", result)

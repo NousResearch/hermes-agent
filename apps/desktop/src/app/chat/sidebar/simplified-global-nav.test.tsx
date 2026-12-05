@@ -190,6 +190,29 @@ it('toggles the rail from the wing badge, which names and announces its state', 
   expect(screen.getByRole('button', { name: 'Collapse sidebar' }).getAttribute('aria-expanded')).toBe('true')
 })
 
+it('leaves the wing badge decorative in compact, where there is no remembered width to open', () => {
+  $widthClass.set('compact')
+  globalThis.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+
+  try {
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const badge = nav.querySelector<HTMLElement>('[data-slot="global-nav-badge"]')!
+
+    expect(nav.getAttribute('data-collapsed')).toBe('true')
+    expect(badge.tagName).toBe('SPAN')
+    expect(badge.getAttribute('aria-hidden')).toBe('true')
+    expect(screen.queryByRole('button', { name: 'Collapse sidebar' })).toBeNull()
+
+    fireEvent.click(badge)
+    fireEvent.keyDown(window, { key: '[' })
+    expect($globalNavCollapsed.get()).toBe(false)
+    expect(screen.queryByText('Sidebar expanded')).toBeNull()
+  } finally {
+    $widthClass.set('wide')
+  }
+})
+
 it('follows the focused chat tile instead of the workspace page underneath it', () => {
   $layoutTree.set(
     split('row', [

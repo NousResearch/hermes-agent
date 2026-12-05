@@ -303,21 +303,25 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   width: 1.25rem;
   height: 1.75rem;
   flex-shrink: 0;
-  padding: 0;
   overflow: hidden;
-  border: 0;
   border-radius: var(--portal-radius-chip);
   background-color: var(--portal-surface-brand);
   color: var(--portal-text-on-brand);
+}
+
+/* Compact renders the badge as a decorative span; only the control carries interaction affordances. */
+:root[data-shell='portal'] button.portal-nav-wing-badge {
+  padding: 0;
+  border: 0;
   cursor: pointer;
   -webkit-app-region: no-drag;
 }
 
-:root[data-shell='portal'] .portal-nav-wing-badge:hover {
+:root[data-shell='portal'] button.portal-nav-wing-badge:hover {
   background-color: var(--portal-surface-brand-hover);
 }
 
-:root[data-shell='portal'] .portal-nav-wing-badge:focus-visible {
+:root[data-shell='portal'] button.portal-nav-wing-badge:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-offset);
 }

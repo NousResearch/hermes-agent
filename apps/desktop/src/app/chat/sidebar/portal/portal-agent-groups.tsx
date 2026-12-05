@@ -452,11 +452,12 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   }
 
   // The machine order as rendered: the hook already applied the persisted
-  // custom order, so inserting at an on-screen index keeps moves predictable.
+  // custom order, so inserting at an on-screen index keeps moves predictable. A machine whose agents
+  // are all hidden renders no row, so it never takes a slot Move up / Move down can swap against.
   const machineKeys = [
     ...new Set(
       [...groups.keys()]
-        .filter(connectionId => !query || (groups.get(connectionId)?.length ?? 0) > 0)
+        .filter(connectionId => (groups.get(connectionId)?.length ?? 0) > 0)
         .map(machineOrderKey)
     )
   ]

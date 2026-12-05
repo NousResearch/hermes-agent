@@ -36,5 +36,5 @@ async def test_document_skipped_by_size_gate_is_named_to_the_agent(adapter):
     dl.assert_not_called()
     msg_event = adapter.handle_message.call_args[0][0]
     assert msg_event.media_urls == []
-    assert "q3-report.pdf" in msg_event.text
+    assert "q3-report.pdf (25.0 MB, application/pdf)" in msg_event.text
     assert "summarize the attached report" in msg_event.text

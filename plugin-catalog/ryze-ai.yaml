@@ -1,6 +1,6 @@
 name: ryze-ai
 repo: https://github.com/Ryze-AI-Adgent/ads-seo-cursor-plugin
-sha: a0ade85037ce1f3735c4993ee11c079e9e81986b
+sha: ac6797db4cd30c3e461140350fc13a1f99dcee74
 subdir: hermes
 title: Ryze AI
 description: >-
@@ -10,15 +10,15 @@ description: >-
   with OAuth 2.1 and dynamic client registration, so no Node.js or API keys.
   Disclosure: tool arguments and authorized account data go to Ryze AI's server; write tools create
   and edit real ad campaigns that spend your ad budgets and can publish site content;
-  confirm-before-change is enforced by the skills and tool annotations, not by Hermes. Needs a Ryze AI
-  plan or trial.
+  the package declares the server untrusted, so Hermes asks before each write-capable tool call.
+  Needs a Ryze AI plan or trial.
 maintainer: Ryze-AI-Adgent
 tier: community
 category: tools
 requires_hermes: ">=0.20"
-docs_url: https://github.com/Ryze-AI-Adgent/ads-seo-cursor-plugin/tree/a0ade85037ce1f3735c4993ee11c079e9e81986b/hermes#readme
+docs_url: https://github.com/Ryze-AI-Adgent/ads-seo-cursor-plugin/tree/ac6797db4cd30c3e461140350fc13a1f99dcee74/hermes#readme
 version: "1.0.0"
-image: https://raw.githubusercontent.com/Ryze-AI-Adgent/ads-seo-cursor-plugin/a0ade85037ce1f3735c4993ee11c079e9e81986b/logo.png
+image: https://raw.githubusercontent.com/Ryze-AI-Adgent/ads-seo-cursor-plugin/ac6797db4cd30c3e461140350fc13a1f99dcee74/logo.png
 platforms: []
 capabilities:
   provides_tools: []

@@ -84,7 +84,11 @@ it('connectors settle as failed when either read fails, not as an endless skelet
   expect(result.current.failed).toBe(true)
   expect(result.current.value).toBeUndefined()
 
-  connectors.current = { data: { available: true, connectors: [{ connected: true }, { connected: false }] }, isError: false, refetch: vi.fn() }
+  connectors.current = {
+    data: { available: true, connectors: [{ connected: true }, { connected: false }] },
+    isError: false,
+    refetch: vi.fn()
+  }
   rerender()
   expect(result.current).toMatchObject({ failed: false, value: 1 })
 })
@@ -113,9 +117,7 @@ it('connectors count includes plugin servers, separate hosted/local cards, and d
     isError: false,
     refetch: vi.fn()
   }
-  pluginServers.current = [
-    { enabled: true, name: 'meshy', plugin: 'meshy', status: 'ok', target: 'npx meshy' }
-  ]
+  pluginServers.current = [{ enabled: true, name: 'meshy', plugin: 'meshy', status: 'ok', target: 'npx meshy' }]
   const { result } = renderHook(() => useConnectorsCount('ops'))
 
   // hosted notion (1) + local notion (1) + paused-local (1) + meshy plugin (1) = 4

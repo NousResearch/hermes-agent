@@ -129,7 +129,11 @@ it('borrows only an installed agent of the machine, and waits where it knows non
 
 it('passes over an agent the machine lists but does not serve', () => {
   $fleetRoster.set({
-    agents: [{ ...installed('lab', 'default'), reachable: false }, installed('lab', 'ops'), installed('studio', 'default')],
+    agents: [
+      { ...installed('lab', 'default'), reachable: false },
+      installed('lab', 'ops'),
+      installed('studio', 'default')
+    ],
     sources: [source('studio'), source('lab')]
   } as never)
   mount([agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')])
@@ -171,9 +175,8 @@ it('reads no Screen for an agent whose card is folded', () => {
 })
 
 it('HADESK-234: shows Loading… instead of No chats yet while a secondary gateway is hydrating its sessions', async () => {
-  const { clearSecondaryConnectionsHydrating, markSecondaryConnectionsHydrating } = await import(
-    '@/store/gateway-kept-routes'
-  )
+  const { clearSecondaryConnectionsHydrating, markSecondaryConnectionsHydrating } =
+    await import('@/store/gateway-kept-routes')
   markSecondaryConnectionsHydrating(['lab'])
 
   try {

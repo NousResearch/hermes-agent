@@ -13,7 +13,7 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Annotated, Callable, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -47,6 +47,10 @@ _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.
 _session_db_path_for_profile = late("_session_db_path_for_profile", "hermes_cli.web_server_sessions")
 
 _NOT_FOUND = "Session not found"
+
+# Annotated keeps the Python default a real None, so an in-process call that omits
+# it reads full rows instead of handing a Query object to TranscriptRead.
+_ToolPreviewChars = Annotated[Optional[int], Query(ge=1, le=65536)]
 
 # CRITICAL — every literal-path route on ``manage_router`` MUST be declared
 # BEFORE the templated ``/api/sessions/{session_id}`` family. Starlette matches
@@ -648,12 +652,14 @@ async def get_session_mutation_snapshot(session_id: str, request: Request, profi
         from gateway.session_persistence import authority_persistence
         record = authority_persistence(authority).sessions.get(session_id)
     row = None if record is None else {
-        'runtime_revision': record.runtime_revision, 'runtime_generation': record.runtime_generation}
+        'runtime_revision': record.runtime_revision, 'runtime_generation': record.runtime_generation,
+        'project_id': record.project_id}
     # An absent import anchor has revision zero by the owner's storage contract,
     # not by a client guessing after a failed or stale detail request.
     return {'session_id': session_id, 'exists': row is not None,
             'runtime_revision': row['runtime_revision'] if row else 0,
-            'runtime_generation': row['runtime_generation'] if row else None}
+            'runtime_generation': row['runtime_generation'] if row else None,
+            'project_id': row['project_id'] if row else None}
 
 
 @manage_router.get("/api/sessions/{session_id}/latest-descendant")
@@ -739,7 +745,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
     from agent.compaction_display import project_compaction_message_for_display
-    from session_rules.turns import is_compaction_summary_message, withheld_prompt_text
+    from session_rules.turns import is_compaction_summary_message, restates_inflight_request, withheld_prompt_text
     from agent.conversation_compression import _extract_steer_text_from_message
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
@@ -772,6 +778,12 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             projected["display_kind"] = "hidden"
             projected_messages.append(projected)
             continue
+        # A compaction re-statement shows the request as typed, never its model-only frame; the steer and
+        # withheld-prompt overrides below still win.
+        if not is_compaction_summary_message(message) and restates_inflight_request(message):
+            projected_compaction = project_compaction_message_for_display(message)
+            if projected_compaction is not None:
+                message = {**message, "display_content": projected_compaction["content"]}
         # Mid-turn steer: the user's own words, not the model-facing marker (same as session.resume).
         if message.get("role") == "user" and message.get("display_kind") == STEER_DISPLAY_KIND and (
                 steer_text := _extract_steer_text_from_message(message)):
@@ -804,7 +816,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
 async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
-    include_compacted: bool = Query(False), inline_images: bool = Query(True)):
+    include_compacted: bool = Query(False), inline_images: bool = Query(True),
+    tool_preview_chars: _ToolPreviewChars = None):
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
 
@@ -826,7 +839,8 @@ async def get_session_messages(
         # (#51058).
         rows = store.messages.read_transcript(sid, TranscriptRead(
             view=TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE, limit=_limit,
-            offset=offset, latest=latest_page, include_lineage=True))
+            offset=offset, latest=latest_page, include_lineage=True,
+            tool_preview_chars=tool_preview_chars))
         return sid, _limit, [row.as_wire_row() for row in rows]
 
     result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
@@ -892,13 +906,15 @@ async def get_session_timeline(
 async def get_session_messages_around(
     session_id: str, row_id: int = Query(..., ge=1), profile: Optional[str] = None,
     limit: int = Query(120, ge=1, le=120),
+    tool_preview_chars: _ToolPreviewChars = None,
 ):
     """Bounded display page starting at a timeline prompt; no intervening payloads."""
     owner = _serving_profile(profile)
 
     def _read(store):
         sid = _timeline_session_id(store, session_id, owner)
-        page = store.messages.read_prompt_page(sid, row_id, limit=limit)
+        page = store.messages.read_prompt_page(
+            sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars)
         if page is None:
             raise HTTPException(status_code=404, detail="Prompt not found")
         return {"session_id": sid, "profile": owner,
@@ -911,6 +927,43 @@ async def get_session_messages_around(
     result["messages"] = await asyncio.to_thread(
         _project_for_display, result["messages"], home=_history_profile_home(profile))
     return result
+
+
+@manage_router.get("/api/sessions/{session_id}/messages/{message_id}")
+async def get_session_message(
+    session_id: str,
+    message_id: int,
+    profile: Optional[str] = None,
+    inline_images: bool = Query(True),
+):
+    """Fetch one display-visible message row with its full, untruncated content (Show all)."""
+    if message_id < 1:
+        raise HTTPException(status_code=404, detail="Message not found")
+
+    def _read(store):
+        sid = _resolve_session_id(store, session_id)
+        if not sid:
+            return None
+        sid = store.lineage.resolve_resume_target(sid)
+        row = store.messages.read_display_message(sid, message_id, include_lineage=True)
+        if row is None:
+            return None
+        return sid, row.as_wire_row()
+
+    result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    sid, wire_row = result
+    projected = await asyncio.to_thread(
+        _project_for_display, [wire_row], home=_history_profile_home(profile),
+        inline_images=inline_images)
+    if not projected:
+        raise HTTPException(status_code=404, detail="Message not found")
+    return {
+        "session_id": sid,
+        "profile": _serving_profile(profile),
+        "message": projected[0],
+    }
 
 
 @manage_router.delete("/api/sessions/{session_id}")
@@ -940,8 +993,7 @@ async def delete_session_endpoint(session_id: str, request: Request, profile: Op
     # (secret-bearing ``session_<id>.json`` snapshots, ``request_dump_<id>_*.json``) as the CLI
     # delete path does (#60207). Idempotent, so an exact retry of the receipt repeats it safely.
     sessions_dir = _session_files_dir(profile)
-    for sid in result.get('deleted_ids') or ():
-        await asyncio.to_thread(remove_session_files, sessions_dir, str(sid))
+    await asyncio.to_thread(remove_session_files, sessions_dir, [str(sid) for sid in result.get('deleted_ids') or ()])
     return result
 
 
@@ -999,6 +1051,10 @@ async def rename_session_endpoint(session_id: str, body: SessionRename, request:
     from hermes_cli.web_server_sessions import _mutate_session_request
     payload = {key: getattr(body, key) for key in ('title', 'archived', 'hidden', 'pinned', 'unread')
                if getattr(body, key) is not None}
+    if 'project_membership' in body.model_fields_set:
+        if body.project_membership is None:
+            raise HTTPException(status_code=400, detail='invalid_params')
+        payload['project_membership'] = body.project_membership.model_dump(exclude_none=True)
     return await _mutate_session_request(request, body.profile, session_id,
         request_id=body.request_id, expected_revision=body.expected_revision,
         expected_generation=body.expected_generation, operation='sidebar', payload=payload)

@@ -12,10 +12,11 @@ import stat
 import sys
 from collections.abc import Callable, Mapping, MutableMapping
 from pathlib import Path
+from typing import Any
 
 _profile_fallback_warned: bool = False
 
-# TUI busy-indicator styles (CLI /indicator, TUI gateway config, /help registry).
+# TUI busy-indicator styles (CLI /statusbar indicator, TUI gateway config, /help registry).
 # Keep in sync with INDICATOR_STYLES / DEFAULT_INDICATOR_STYLE in ui-tui/src/app/interfaces.ts.
 INDICATOR_STYLES: tuple[str, ...] = ("ascii", "emoji", "kaomoji", "unicode")
 DEFAULT_INDICATOR_STYLE: str = "kaomoji"
@@ -277,7 +278,7 @@ def pin_process_hermes_home(path: str | Path | None) -> None:
     ``os.environ["HERMES_HOME"]`` for legacy readers (Hermes WebUI) otherwise makes every turn's own
     profile look like the launch profile: ``agent.secret_scope.serves_routed_profile()`` turns
     False and that turn's MCP connections fall back to bare, cross-profile names; the sibling
-    launch-home checks (``secret_scope._is_process_home``, ``tools.environments.local._is_routed_home``,
+    launch-home checks (``secret_scope._is_process_home``, ``terminal_backends.local._is_routed_home``,
     ``hermes_cli.env_loader._process_hermes_home``) misjudge the same way. ``None`` clears the pin.
 
     Process-global on purpose: it names the process's own identity, not a per-task value. It is NOT
@@ -548,11 +549,6 @@ def get_optional_skills_dir(default: Path | None = None) -> Path:
     return _packaged_dir("HERMES_OPTIONAL_SKILLS", default, "optional-skills")
 
 
-def get_optional_mcps_dir(default: Path | None = None) -> Path:
-    """Return the optional-mcps directory, honoring package-manager wrappers (``HERMES_OPTIONAL_MCPS``)."""
-    return _packaged_dir("HERMES_OPTIONAL_MCPS", default, "optional-mcps")
-
-
 def get_bundled_skills_dir(default: Path | None = None) -> Path:
     """Return the bundled skills directory, honoring package-manager wrappers (``HERMES_BUNDLED_SKILLS``)."""
     return _packaged_dir("HERMES_BUNDLED_SKILLS", default, "skills")
@@ -724,11 +720,19 @@ def display_hermes_home(home: Path | None = None) -> str:
 
 def profile_cli_selector() -> str:
     """``-p <name> `` (trailing space) pinning copy-pasteable ``hermes ...`` guidance to the
-    active NAMED profile, else ``""``: a bare ``hermes`` follows the sticky ``active_profile``
-    file, which can name a different database than the one that failed (#105887). A custom
-    home outside the profile tree has no selector (only HERMES_HOME names it)."""
+    active profile: a bare ``hermes`` follows the sticky ``active_profile`` file, which can name a
+    different database than the one that failed (#105887). A named profile gets ``-p <name> ``;
+    the root home (``default``, including a custom HERMES_HOME root) gets ``-p default `` only
+    while another profile is sticky, else ``""``. A home outside any root's profile tree gets
+    ``""`` (only HERMES_HOME names it)."""
     name = profile_name_for_home(get_hermes_home())
-    return f"-p {name} " if name and name != "default" else ""
+    if name != "default":
+        return f"-p {name} " if name else ""
+    try:  # the file the CLI's own -p pre-parse reads (hermes_cli.main._apply_profile_override)
+        sticky = (get_default_hermes_root() / "active_profile").read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError):
+        sticky = ""
+    return "-p default " if sticky and sticky != "default" else ""
 
 
 def secure_parent_dir(path: Path) -> None:
@@ -830,8 +834,8 @@ def _bound_terminal_home_mode() -> str | None:
     without the key: a session policy frozen before ``home_mode`` was projected keeps the process value
     it ran with, not ``auto``. A served profile's turn must not read the LAUNCH profile's bridged value
     from ``os.environ`` (#146103). Read through ``sys.modules`` for the same boot-path reason as
-    ``get_hermes_home_override``: no scope can be bound before ``tools.terminal_scope`` is imported."""
-    get_terminal_scope = getattr(sys.modules.get("tools.terminal_scope"), "get_terminal_scope", None)
+    ``get_hermes_home_override``: no scope can be bound before ``terminal_backends.terminal_scope`` is imported."""
+    get_terminal_scope = getattr(sys.modules.get("terminal_backends.terminal_scope"), "get_terminal_scope", None)
     policy = get_terminal_scope() if get_terminal_scope is not None else None
     mode = None if policy is None else policy.get("TERMINAL_HOME_MODE")
     return None if mode is None else str(mode).strip() or "auto"
@@ -889,13 +893,19 @@ SCRATCH_DIR_MARKER_ENV = "HERMES_SCRATCH_DIR"
 SCRATCH_MAX_IDLE_HOURS = 24
 _SCRATCH_PRUNE_STAMP = ".last_prune"
 _SCRATCH_PRUNE_INTERVAL_SECONDS = 3600
-_scratch_pruned_once = False
+_scratch_pruned_roots: set[Path] = set()
 
 # AF_UNIX socket paths cap at 104 bytes (macOS) / 108 (Linux). Chrome appends
 # ``com.google.Chrome.XXXXXX/SingletonSocket`` (~45) and the code kernel
 # ``hermes_rpc_<32 hex>.sock`` (~49) to the temp root, so a root longer than this budget
 # makes the bind fail (Chrome: "Socket path too long" at startup).
 SOCKET_TMPDIR_MAX_LEN = 50
+
+# EX_CONFIG (sysexits.h): a permanent refusal. systemd parks it (RestartPreventExitStatus), the s6
+# finish script maps it to 125, and the Windows task's wscript parent maps it to 0. launchd does not
+# park a launcher that exits with it: its exit mapping runs only after the launcher has booted.
+# Here, not in gateway.restart, so a launcher whose dependencies cannot load can still use it.
+GATEWAY_FATAL_CONFIG_EXIT_CODE = 78
 
 
 def socket_safe_tmpdir() -> str:
@@ -1047,6 +1057,14 @@ def apply_secure_dir_policy(path, *, home: str | Path | None = None) -> None:
     if get_managed_system(home) is not None:
         return
     explicit_mode = os.environ.get("HERMES_HOME_MODE", "").strip()
+    # Cron checks these directories every cycle. When the requested mode already matches and
+    # no ownership override applies, skip both container detection and the redundant chmod.
+    if not explicit_mode and _resolve_hermes_uid_gid() == (None, None):
+        try:
+            if stat.S_IMODE(os.stat(path).st_mode) == 0o700:
+                return
+        except OSError:
+            pass
     if _container_or_chmod_skipped() and not explicit_mode:
         _chown_to_hermes_uid(path)
         return
@@ -1089,8 +1107,10 @@ def get_scratch_dir(home: str | Path | None = None, *, prune: bool = True) -> Pa
 
     Every Hermes process and child gets ``TMPDIR``/``TMP``/``TEMP`` pointed here at boot (see
     :func:`export_scratch_tmp_env`), so ``tempfile`` defaults land here without call sites
-    knowing. Entries idle for ``SCRATCH_MAX_IDLE_HOURS`` are pruned at most once per process
-    and once per hour across processes (stamp file), so a fan-out of children stays cheap.
+    knowing. Each scratch root's idle entries (idle for ``SCRATCH_MAX_IDLE_HOURS``) are pruned at
+    most once per hour across processes (stamp file), and a process asks at most once per root
+    it has handed a pass off for, so a fan-out of children stays cheap. A process that outlives
+    the hour (the gateway) re-asks :func:`prune_scratch_dir_if_due` for every root it serves.
     The pass itself runs in a detached child process (``hermes_constants_scratch_detach``): the
     directory is created and permissioned before this returns, no caller (the boot hook
     included) waits on the idle scan or the ``rmtree`` of a multi-GB entry, and the pass still
@@ -1127,23 +1147,41 @@ def prune_scratch_dir(scratch: Path | None = None, max_idle_hours: float = SCRAT
     return prune_idle_entries(root, max_idle_hours, frozenset({_SCRATCH_PRUNE_STAMP}), log_file)
 
 
-def _prune_scratch_dir_once(scratch: Path) -> None:
-    global _scratch_pruned_once
-    if _scratch_pruned_once:
-        return
-    _scratch_pruned_once = True
+def prune_scratch_dir_if_due(scratch: Path) -> bool:
+    """Start the detached idle prune of *scratch* when its hourly stamp has lapsed; True when a
+    pass was handed off.
+
+    The one place that decides "is this root due, stamp it, start the pass". The boot hook and
+    every :func:`get_scratch_dir` caller reach it through the once-per-root gate below; a process
+    that outlives the hour (gateway housekeeping) calls it for each root it serves. The caller
+    names the root: nothing here resolves a home, so it is safe on a thread that carries no
+    profile scope. A stamp that cannot be read is due; one that cannot be written starts nothing.
+    """
     import time
     stamp = scratch / _SCRATCH_PRUNE_STAMP
     try:
         if time.time() - stamp.stat().st_mtime < _SCRATCH_PRUNE_INTERVAL_SECONDS:
-            return
+            return False
     except OSError:
         pass
+    started = False
     with contextlib.suppress(Exception):
         stamp.touch()
         from hermes_constants_scratch_detach import spawn_prune
 
         spawn_prune(scratch)
+        started = True
+    return started
+
+
+def _prune_scratch_dir_once(scratch: Path) -> None:
+    # Per resolved root, never per process: a CLI that boots on the default home and then
+    # re-homes to ``--profile``, or a gateway serving many homes, owes each root its own pass.
+    # A root is recorded only once a pass was handed off, so a first call that lands inside
+    # the stamped hour (a restart minutes after a prune) does not spend the root's chance.
+    root = scratch.resolve()
+    if root not in _scratch_pruned_roots and prune_scratch_dir_if_due(scratch):
+        _scratch_pruned_roots.add(root)
 
 
 def scratch_dir_usage_bytes(scratch: Path | None = None) -> int:
@@ -1187,11 +1225,25 @@ def apply_scratch_tmp_env(env: MutableMapping[str, str]) -> bool:
 def export_scratch_tmp_env() -> bool:
     """Boot hook: apply :func:`apply_scratch_tmp_env` to this process and reset ``tempfile``'s
     cached default so ``tempfile.gettempdir()`` follows. Call again after anything that
-    re-homes the process (``--profile`` resolution); a user-set temp var is never overridden."""
+    re-homes the process (``--profile`` resolution); a user-set temp var is never overridden,
+    and a scratch dir the home already has is offered its hourly prune either way (POSIX only)."""
     changed = apply_scratch_tmp_env(os.environ)
     if changed:
         import tempfile
         tempfile.tempdir = None
+    elif sys.platform != "win32":
+        # A temp var the user or the OS already set is left alone (macOS exports TMPDIR to every
+        # process), so the scratch dir was never asked for above, and nothing else on the boot
+        # path asks for it. Hermes still works in it (the system prompt names it), so an existing
+        # one gets its prune here; a home without one is not touched.
+        # Not on Windows, where every process lands in this branch (the OS always sets TEMP): a
+        # pass holds a file in the home while it runs, and Windows then refuses to rename or
+        # delete that home. A helper booted for a profile (plugin host, profile hook) is often
+        # followed at once by exactly that. Sessions and the gateway still prune there.
+        with contextlib.suppress(RuntimeError, OSError):
+            scratch = get_process_hermes_home() / "cache" / "scratch"
+            if scratch.is_dir():
+                _prune_scratch_dir_once(scratch)
     return changed
 
 
@@ -1429,7 +1481,8 @@ def apply_ipv4_preference(force: bool = False) -> None:
                 return _original_getaddrinfo(host, port, family, type, proto, flags)
         return _original_getaddrinfo(host, port, family, type, proto, flags)
     _ipv4_getaddrinfo._hermes_ipv4_patched = True  # type: ignore[attr-defined]
-    socket.getaddrinfo = _ipv4_getaddrinfo  # type: ignore[assignment]
+    socket_mod: Any = socket
+    socket_mod.getaddrinfo = _ipv4_getaddrinfo
 
 
 PARTIAL_STREAM_STUB_ID = "partial-stream-stub"
@@ -1558,7 +1611,7 @@ def venv_python_path(venv_dir, *, windows: bool | None = None) -> Path:
 # update post-probe shares this set so the guard that BLOCKS and the hint that EXPLAINS agree.
 FIRST_PARTY_MODULE_ROOTS = frozenset({
     "agent", "acp_adapter", "cli", "cron", "gateway", "model_tools", "plugins",
-    "providers", "tools", "toolsets", "run_agent", "tui_gateway", "utils", "hermes_agent",
+    "providers", "tools", "browser", "speech", "approval", "bots", "terminal_backends", "toolsets", "run_agent", "tui_gateway", "utils", "hermes_agent",
 })
 
 

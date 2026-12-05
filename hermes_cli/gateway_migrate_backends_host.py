@@ -28,6 +28,8 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
+from hermes_cli import gateway_migrate_backends_timeouts as _timeouts
+
 _ENV_FILE_ENTRY = re.compile(r"(\S+) \(ignore_errors=(yes|no)\)")
 logger = logging.getLogger(__name__)
 
@@ -49,6 +51,23 @@ def _systemctl(scope: str, args: list[str], *, timeout: int = _TIMEOUT) -> subpr
     from hermes_cli import gateway as gw
     return gw._run_systemctl(args, system=scope != "user", check=False, timeout=timeout,
                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+
+def _gateway_verb_timeout(verb: str) -> int:
+    """``systemctl --user <verb>`` timeout in seconds, aligned with the migration's handoff/verify budgets.
+
+    ``restart`` can block across both the old gateway's in-band drain (``RESTART_HANDOFF_SECONDS``) and a
+    ``Type=notify`` startup (``VERIFY_SECONDS``); ``start`` can block on startup; ``stop`` can block on drain.
+    These are the migration's caps, not the unit's: a raised ``agent.cron_drain_timeout`` or
+    ``agent.restart_drain_timeout`` gives the unit a ``TimeoutStopSec`` longer than they wait.
+    """
+    if verb == "restart":
+        return max(90, int(_timeouts.RESTART_HANDOFF_SECONDS + _timeouts.VERIFY_SECONDS))
+    if verb == "start":
+        return max(90, int(_timeouts.VERIFY_SECONDS))
+    if verb == "stop":
+        return max(90, int(_timeouts.RESTART_HANDOFF_SECONDS))
+    return 90
 
 
 def _launchctl(args: list[str]) -> subprocess.CompletedProcess:
@@ -834,9 +853,12 @@ class SystemHost:
         """Stop, disable and delete this user's legacy units (``gateway.remove_legacy_hermes_units``)."""
         from hermes_cli import gateway as gw
         units = [u["unit"] for u in self.legacy_unit_records() if not u["system"]]
-        run_quietly(lambda: gw.remove_legacy_hermes_units(interactive=False))
-        if left := [u["unit"] for u in self.legacy_unit_records() if not u["system"]]:
-            raise RuntimeError(f"could not remove {', '.join(left)}")
+
+        def remove() -> None:  # raises inside run_quietly, so systemctl's own reason is shown with it
+            gw.remove_legacy_hermes_units(interactive=False)
+            if left := [u["unit"] for u in self.legacy_unit_records() if not u["system"]]:
+                raise RuntimeError(f"could not remove {', '.join(left)}")
+        run_quietly(remove)
         for unit in units:  # a stopped gateway may exit non-zero: no deleted unit is left listed as failed
             _systemctl("user", ["reset-failed", unit])
 
@@ -865,22 +887,38 @@ class SystemHost:
             self._require(_systemctl("user", ["start", rec["unit"]], timeout=90), f"start {rec['unit']}")
 
     def stray_gateway(self, pid: int) -> dict:
-        """``{"pid", "start_time", "idle_exit", "chats", "unit"}`` for this home's gateway *pid* running outside its
-        service. ``idle_exit``: it was started to end itself once idle (a chat client's own start,
-        ``gateway_runtime_start.spawn_unmanaged_gateway``); ``chats``: the active agents its runtime record
-        names, None when that record is not this process's; ``unit``: the systemd service whose cgroup it is in."""
+        """``{"pid", "start_time", "idle_exit", "chats", "kinds", "unit", "parent"}`` for this home's gateway *pid*
+        running outside its service. ``idle_exit``: it was started to end itself once idle (a chat client's own
+        start, ``gateway_runtime_start.spawn_unmanaged_gateway``); ``chats``: everything it is running now, chats
+        and other work alike, None when that cannot be read; ``kinds``: the kinds of that work that are not chats
+        (``cron``, ``delegation``, ...); ``unit``: the systemd service whose cgroup it is in; ``parent``: the pid
+        of the process that started it while that process lives, None when unreadable."""
         import psutil
-        from gateway.status import parse_active_agents, read_runtime_status
-        try:
-            argv = psutil.Process(pid).cmdline()
-        except (psutil.Error, OSError):
-            argv = []
+        argv, parent = [], None
+        with contextlib.suppress(psutil.Error, OSError):
+            process = psutil.Process(pid)
+            argv, parent = process.cmdline(), process.ppid()
         from hermes_cli.update_cmd_posix_pause import _pid_cgroup
-        record = read_runtime_status(self.home / "gateway_state.json") or {}
-        chats = parse_active_agents(record.get("active_agents")) if record.get("pid") == pid else None
+        chats, kinds = self._stray_work(pid)
         units = [part for part in (_pid_cgroup(pid) or "").split("/") if part.endswith(".service")]
         return {"pid": pid, "start_time": self.start_time(pid), "idle_exit": "--idle-exit" in argv, "chats": chats,
-                "unit": units[-1] if units else None}
+                "kinds": kinds, "unit": units[-1] if units else None, "parent": parent}
+
+    def _stray_work(self, pid: int) -> tuple[Optional[int], list[str]]:
+        """What gateway *pid* is running now, asked live (``gateway_lifecycle_guards.live_work``: its control
+        socket, or its fresh state file when it is too old to answer): the count of all of it, and the kinds that
+        are not chats. The state file alone lags and never counted a cron job's script. ``(None, [])`` when
+        nothing answers or the answer is another process's (the socket's ``identify``, else the record's pid)."""
+        from gateway.control_socket import identify_gateway
+        from gateway.status import read_runtime_status
+        from hermes_cli.gateway_lifecycle_guards import live_work
+        owner = identify_gateway(self.home) or read_runtime_status(self.home / "gateway_state.json") or {}
+        work = live_work(self.home) if owner.get("pid") == pid else None
+        if work is None:
+            return None, []
+        running = [unit for unit in work.get("active_work") or [] if isinstance(unit, dict)]
+        return (max(len(running), int(work.get("active_agents") or 0)),
+                sorted({str(unit.get("kind") or "work") for unit in running} - {"chat"}))
 
     def stop_stray_gateway(self) -> Optional[int]:
         """Stop this home's gateway when it runs outside its service (``gateway.stop_profile_gateway``: a planned
@@ -949,7 +987,8 @@ class SystemHost:
             return
         if verb == "stop":
             gw._mark_planned_stop()
-        self._require(_systemctl("user", [verb, gw.get_service_name()], timeout=90), f"{verb} the gateway service")
+        timeout = _gateway_verb_timeout(verb)
+        self._require(_systemctl("user", [verb, gw.get_service_name()], timeout=timeout), f"{verb} the gateway service")
 
     def uninstall_gateway(self) -> None:
         from hermes_cli import gateway as gw
@@ -1195,7 +1234,7 @@ class SystemHost:
         argv = runtime_command(get_project_root(), flags, home=self.home)
         log.parent.mkdir(parents=True, exist_ok=True)
         from hermes_platform.resolver import locate_command
-        from tools.environments.local import build_subprocess_env
+        from terminal_backends.local import build_subprocess_env
         # The caller's env unscrubbed (the run reads the same credentials), pinned to this home.
         env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False,
                                    extra={"HERMES_HOME": str(self.home)})

@@ -2,10 +2,11 @@ import type { ModelOptionProvider, ModelOptionsResult, ModelPricing } from '@her
 import {
   DEFAULT_REASONING_EFFORT,
   planBlocks,
+  providerUsageBasis,
   sectionAt,
   splitRecommended,
-  usageLevel,
-  usageTag
+  usageBasis,
+  usageChip
 } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
@@ -21,7 +22,7 @@ import {
   useState
 } from 'react'
 
-import { PlanLimitLine, UsageLevelTag } from '@/components/model-picker'
+import { PlanLimitLine, UsageBasisLine, UsageMultiplierChip } from '@/components/model-picker'
 import { ProviderStatusChip } from '@/components/provider-status-chip'
 import { Badge } from '@/components/ui/badge'
 import { Codicon } from '@/components/ui/codicon'
@@ -101,7 +102,11 @@ function ModelPrice({ pricing }: { pricing: ModelPricing }) {
   const cache = pricing.cache || null
 
   if (pricing.free) {
-    return <span className="shrink-0 pl-2 text-[0.625rem] text-(--ui-green)">{copy.free}</span>
+    return (
+      <span className="shrink-0 pl-2 text-[0.625rem] text-(--ui-green)" data-slot="model-price">
+        {copy.free}
+      </span>
+    )
   }
 
   if (!input && !output) {
@@ -114,6 +119,7 @@ function ModelPrice({ pricing }: { pricing: ModelPricing }) {
   return (
     <span
       className="flex shrink-0 items-center gap-1.5 pl-2 text-[0.625rem] tabular-nums text-(--ui-text-tertiary)"
+      data-slot="model-price"
       title={copy.priceTitle(input ?? '—', output ?? '—', cache ?? '')}
     >
       <span>
@@ -165,12 +171,16 @@ export interface ModelMenuController {
    *  need to batch it. Values are already capability-gated by the menu. */
   applyPreset: (
     preset: { effort?: string; fast?: boolean; serviceTier?: string },
-    row: { model: string; provider: string }
+    row: { model: string; provider: string },
+    pickToken?: number
   ) => void
+  /** Allocate an ownership token for a model pick so its trailing applyPreset
+   *  can verify no newer pick started on the same surface while it was in flight. */
+  beginSelect?: () => number
   current: ModelChoice
   presetFor: (provider: string, model: string) => { effort?: string; fast?: boolean; serviceTier?: string }
   /** Commit a model row. Return false to abort (a failed session switch). */
-  select: (model: string, provider: string) => Promise<boolean | void> | void
+  select: (model: string, provider: string, pickToken?: number) => Promise<boolean | void> | void
   /** Edit ONE option on a row. `isActive` says whether it's the current model. */
   setOptions: (
     patch: { effort?: string; fast?: boolean; serviceTier?: string },
@@ -441,8 +451,9 @@ export function ModelCatalogMenu({
     // is applied through setOptions below instead.
     const variantFast = !(caps?.fast ?? false) && !!family.fastId
     const targetId = variantFast && preset.fast === true ? family.fastId! : family.id
+    const pickToken = controller.beginSelect?.()
 
-    if ((await controller.select(targetId, provider.slug)) === false) {
+    if ((await controller.select(targetId, provider.slug, pickToken)) === false) {
       return false
     }
 
@@ -462,7 +473,8 @@ export function ModelCatalogMenu({
         effort: (caps?.reasoning ?? true) ? (preset.effort ?? defaultEffort) : undefined,
         ...(controller.allowSpeed !== false ? { serviceTier: tier, fast: tier !== 'normal' } : {})
       },
-      { model: family.id, provider: provider.slug }
+      { model: family.id, provider: provider.slug },
+      pickToken
     )
 
     return true
@@ -764,7 +776,7 @@ export function ModelCatalogMenu({
           {copy.noModels}
         </DropdownMenuItem>
       ) : hasList ? (
-        <div className="max-h-[max(150px,30dvh)] overflow-y-auto py-0.5" ref={listRef}>
+        <div className="max-h-[max(150px,30dvh)] overflow-y-auto py-0.5" data-slot="model-catalog-menu" ref={listRef}>
           {/* Favorites first — the shortcut the star exists for. The section
               paints nothing with no favorites, and nothing while searching,
               where every match is listed in its provider's place instead. */}
@@ -826,6 +838,8 @@ export function ModelCatalogMenu({
                 {/* Window plans past an allowance: one line saying what happens next (pay as you go
                     or wait for the reset) instead of a note on every row. */}
                 {!collapsed && !search ? <PlanLimitLine className="px-2 pb-1" provider={group.provider} /> : null}
+                {/* Window plans: what every multiplier is against, once under the group heading. */}
+                {!collapsed && !search ? <GroupUsageBasis group={group} /> : null}
                 {!collapsed &&
                   group.families.map((family, familyIdx) => (
                     <Fragment key={`${group.provider.slug}:${family.id}`}>
@@ -1040,7 +1054,7 @@ function rowSpeedSetting(
  *  model, plus the hover-revealed options submenu. Shared by the Favorites
  *  section and the provider groups, so the two can never paint a model
  *  differently. */
-// health: allow CC -- usage-window plans: the Large/Free tag replaces the price on tagged rows; this row was over target on main
+// health: allow CC -- usage-window plans: the multiplier/Free chip replaces the price on window rows; this row was over target on main
 function ModelFamilyRow({
   controller,
   current,
@@ -1081,8 +1095,9 @@ function ModelFamilyRow({
   // fronts the base, so fall back to it when only the fast variant is unpriced.
   const pricing = provider.pricing?.[family.id] ?? (family.fastId ? provider.pricing?.[family.fastId] : undefined)
 
-  // Window plans: no price (the plan covers it); the tag shows only for Large / Free.
-  const rowLevel = usageLevel(provider, family.id)
+  // Window plans: no price (the plan covers it); the gateway's multiplier or Free instead.
+  const windowPlan = provider.plan_usage?.kind === 'usage_window'
+  const chip = usageChip(provider, family.id)
 
   // Managed local model loading into memory right now: real load percent,
   // keyed by exact model id (remote providers never collide with GGUF stems).
@@ -1120,6 +1135,17 @@ function ModelFamilyRow({
       ? reasoningEffortLabel(effEffort || defaultEffort, isCurrent ? current.effortWire : undefined)
       : null
   ].filter((setting): setting is string => Boolean(setting))
+
+  // `ModelPrice` paints nothing for a payload with no rates: treat that as an
+  // absent fact so the right-hand column does not reserve an empty gap.
+  const priceShown =
+    showPricing && Boolean(pricing) && !windowPlan && Boolean(pricing?.free || pricing?.input || pricing?.output)
+
+  // The row's right-hand column exists only when it has something to say:
+  // otherwise its `gap-2` would leave a spacer between the name and the
+  // checkmark/chevron.
+  const hasSecondaryFacts =
+    limit.reset !== null || Boolean(loadProgress) || priceShown || Boolean(windowPlan && chip) || settings.length > 0
 
   // Clicking the row commits the model and closes; the edit submenu
   // (reasoning/fast) is reached by HOVER, so you can tweak those without
@@ -1176,7 +1202,7 @@ function ModelFamilyRow({
             className={cn(
               '-mx-0.5 grid size-4 shrink-0 place-items-center rounded-sm transition-colors duration-100 hover:text-foreground hover:transition-none',
               favorite
-                ? 'text-(--ui-text-secondary)'
+                ? 'text-(--ui-text-primary)'
                 : 'text-(--ui-text-quaternary) group-hover/model:text-(--ui-text-tertiary) group-hover/model:transition-none group-data-[kb-active]/model:text-(--ui-text-tertiary)'
             )}
             onClick={event => {
@@ -1190,7 +1216,7 @@ function ModelFamilyRow({
             <Codicon name={favorite ? 'star-full' : 'star-empty'} size="0.75rem" />
           </button>
         </Tip>
-        <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', limit.tone)}>
+        <span className={cn('flex min-w-28 flex-1 items-center gap-1.5', limit.tone)}>
           {decoration.icon !== undefined ? <ModelMenuRowIcon icon={decoration.icon} /> : null}
           <span className="min-w-0 truncate">
             <HighlightMatches foldSeparators query={search} text={name} />
@@ -1202,25 +1228,33 @@ function ModelFamilyRow({
             </Badge>
           ) : null}
         </span>
-        <ModelResetBadge time={limit.reset} />
-        {loadProgress ? (
-          <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>
-            <span className="h-1 w-14 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
-              <span
-                className="block h-full rounded-full bg-primary transition-[width] duration-500"
-                style={{ width: `${Math.max(2, loadProgress.percent)}%` }}
-              />
-            </span>
-            <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
+        {/* Secondary facts (reset, price, effort…) may wrap inside this column
+            while the name above keeps its floor: a wide price or sale tag must
+            never squeeze the model name to a stub (#163445). The column is
+            absent when empty so it cannot push the name off the checkmark. */}
+        {hasSecondaryFacts ? (
+          <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+            <ModelResetBadge time={limit.reset} />
+            {loadProgress ? (
+              <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>
+                <span className="h-1 w-14 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
+                  <span
+                    className="block h-full rounded-full bg-primary transition-[width] duration-500"
+                    style={{ width: `${Math.max(2, loadProgress.percent)}%` }}
+                  />
+                </span>
+                <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
+              </span>
+            ) : null}
+            {priceShown && pricing ? <ModelPrice pricing={pricing} /> : null}
+            {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
+            {settings.map((setting) => (
+              <ModelChip key={setting} setting>
+                {setting}
+              </ModelChip>
+            ))}
           </span>
         ) : null}
-        {showPricing && pricing && !rowLevel ? <ModelPrice pricing={pricing} /> : null}
-        {rowLevel ? <UsageLevelTag level={usageTag(provider, family.id)} /> : null}
-        {settings.map(setting => (
-          <ModelChip key={setting} setting>
-            {setting}
-          </ModelChip>
-        ))}
         {isCurrent ? <Codicon className="text-foreground" name="check" size="0.75rem" /> : null}
       </DropdownMenuSubTrigger>
       <ModelEditSubmenu
@@ -1480,7 +1514,10 @@ function nousPricingPoll(data: ModelOptionsResult | undefined, updates: number):
 // current-model pin above, so a pinned custom model lands under "Other models" instead of taking the
 // first pick's "Recommended" heading.
 function recommendedFirst(provider: ModelOptionProvider, families: ModelFamily[]): ModelFamily[] {
-  const split = splitRecommended(provider, families.map(family => family.id))
+  const split = splitRecommended(
+    provider,
+    families.map(family => family.id)
+  )
 
   if (!split) {
     return families
@@ -1489,6 +1526,13 @@ function recommendedFirst(provider: ModelOptionProvider, families: ModelFamily[]
   const byId = new Map(families.map(family => [family.id, family]))
 
   return [...split.recommended, ...split.other].flatMap(id => byId.get(id) ?? [])
+}
+
+// Window plans: the `1× = <base model> price` line when any family in the group shows a multiplier.
+function GroupUsageBasis({ group }: { group: ProviderGroup }): ReactElement | null {
+  const basis = usageBasis(group.provider, group.families.map(family => family.id))
+
+  return basis ? <UsageBasisLine basis={basis} className="px-2 pb-0.5" /> : null
 }
 
 // Window plans, no query: "Recommended" above the first of the plan's featured families and

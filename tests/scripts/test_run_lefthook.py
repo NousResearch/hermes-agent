@@ -232,4 +232,4 @@ def test_root_job_in_a_linked_worktree_finds_the_checkouts_hook_just(checkout: P
     commit = _commit(linked, env, "apps/desktop/a.ts")
 
     assert commit.returncode == 0, commit.stdout + commit.stderr
-    assert received.read_text(encoding="utf-8").split() == [posix(linked / "apps" / "desktop"), "eslint", "./a.ts"]
+    assert received.read_text(encoding="utf-8").split() == [posix(linked / "apps" / "desktop"), "oxlint", "./a.ts"]

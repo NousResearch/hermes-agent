@@ -109,7 +109,8 @@ class RemotePluginContext:
         if name in HOST_UNSUPPORTED_CTX_METHODS:
             def unsupported(*_args: Any, **_kwargs: Any) -> Any:
                 raise PluginHostUnsupported(
-                    f"ctx.{name}() cannot run in the plugin host: {HOST_UNSUPPORTED_CTX_METHODS[name]}")
+                    f"ctx.{name}() cannot run in the plugin host: {HOST_UNSUPPORTED_CTX_METHODS[name]}; "
+                    "the plugin loads only with plugins.isolation: in_process")
             return unsupported
         if name in HOST_SKIPPED_CTX_METHODS:
             def skipped(*_args: Any, **_kwargs: Any) -> None:
@@ -560,12 +561,13 @@ def capture_profiles(path: str, module_name: str) -> list[Any]:
     import providers
     providers.list_providers()  # bundled + known profiles register before the capture window
     captured: list[Any] = []
-    original = providers.register_provider
-    providers.register_provider = captured.append  # type: ignore[assignment]
+    providers_mod: Any = providers
+    original = providers_mod.register_provider
+    providers_mod.register_provider = captured.append
     try:
         _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
     finally:
-        providers.register_provider = original  # type: ignore[assignment]
+        providers_mod.register_provider = original  # type: ignore[assignment]
     return captured
 
 

@@ -10,11 +10,13 @@ import {
   type BrowserBootstrap,
   BrowserReauthRequiredError,
   endpointUrl,
+  GATEWAY_TICKET_MINT_TIMEOUT_MS,
   gatewaySocketUrl,
   navigateToBrowserLogin,
   ticketedWebsocketUrl
 } from '@/lib/browser-transport'
 import { browserLaunchProfileOrDefault } from '@/lib/platform'
+import { shellCopy } from '@/lib/shell-copy'
 import { withTimeout } from '@/lib/with-timeout'
 
 /** The serving origin is the only connection a browser-hosted Desktop has. */
@@ -173,7 +175,7 @@ export function createBrowserConnectionBridge({
     return profiles
   }
 
-  const getGatewayWsUrl = async (profile?: null | string) => {
+  const getGatewayWsUrl = async (profile?: null | string, options?: { signal?: AbortSignal }) => {
     // Its ticket would mint, then the gateway would close the dial (4403) without a reason to show.
     if (!reachesSocket(profile)) {
       throw new UnservedProfileError((profile ?? '').trim())
@@ -182,7 +184,10 @@ export function createBrowserConnectionBridge({
     try {
       return {
         ok: true as const,
-        wsUrl: await ticketedWebsocketUrl(bootstrap, '/api/ws', profile)
+        wsUrl: await ticketedWebsocketUrl(bootstrap, '/api/ws', profile, {
+          signal: options?.signal,
+          timeoutMs: GATEWAY_TICKET_MINT_TIMEOUT_MS
+        })
       }
     } catch (error) {
       if (error instanceof BrowserReauthRequiredError) {
@@ -314,7 +319,10 @@ export function createBrowserConnectionBridge({
       }
     },
     getGatewayWsUrl,
-    getGatewayWsUrlFor: async (payload: { connectionId?: null | string; profile?: null | string }) => {
+    getGatewayWsUrlFor: async (
+      payload: { connectionId?: null | string; profile?: null | string },
+      options?: { signal?: AbortSignal }
+    ) => {
       if (relayed(relays, payload.connectionId)) {
         const connectionId = payload.connectionId!
 
@@ -335,7 +343,7 @@ export function createBrowserConnectionBridge({
 
       requireBrowserConnection(payload.connectionId)
 
-      return getGatewayWsUrl(payload.profile)
+      return getGatewayWsUrl(payload.profile, options)
     },
     getProfileRoutes: async (profiles: string[]) => {
       const available = new Set((await installedProfiles()).filter(reachesSocket))
@@ -356,7 +364,10 @@ export function createBrowserConnectionBridge({
           return {
             baseUrl: remoteUrl,
             connected: false,
-            error: 'Signing in to another gateway is not available here.',
+            error: shellCopy({
+              classic: 'Signing in to another gateway is not available here.',
+              redesign: 'Signing in to another machine is not available here.'
+            }),
             ok: false
           }
         }
@@ -375,7 +386,14 @@ export function createBrowserConnectionBridge({
       if (remoteUrl && new URL(remoteUrl, window.location.origin).origin !== window.location.origin) {
         return relays
           ? signOutSavedConnection(api, relays, remoteUrl)
-          : { connected: false, error: 'Only this gateway can be signed out here.', ok: false }
+          : {
+              connected: false,
+              error: shellCopy({
+                classic: 'Only this gateway can be signed out here.',
+                redesign: 'Only this machine can be signed out here.'
+              }),
+              ok: false
+            }
       }
 
       const response = await fetch(endpointUrl('/auth/logout', bootstrap.basePath), {
@@ -401,6 +419,9 @@ export function createBrowserConnectionBridge({
         return
       }
 
+      // A roster read between the profile's create and its adoption cached it as unserved under
+      // the list that already names it, so the set's 30 s reuse would refuse the pick on that answer.
+      served.invalidate()
       // On a stall or a failed read the cached set stands, so the pick routes on it.
       await withTimeout(installedProfiles(false), SERVED_SET_READ_TIMEOUT_MS, 'served profile refresh timed out').catch(
         () => undefined
@@ -421,7 +442,10 @@ export function createBrowserConnectionBridge({
         ? { baseUrl: own, ok: true, reachable: true, version: null }
         : {
             baseUrl: payload.remoteUrl,
-            error: 'Save this connection, then use Test on its row: the Webapp tests it through this gateway.',
+            error: shellCopy({
+              classic: 'Save this connection, then use Test on its row: the Webapp tests it through this gateway.',
+              redesign: 'Save this connection, then use Test on its row: the web app tests it through this machine.'
+            }),
             ok: false
           }
     }

@@ -2,7 +2,7 @@
 
 ``gateway_state.json`` names each unit only while draining and its ``active_agents`` total leaves out
 async delegations, so a CLI asking "may I stop this gateway?" could not see a background subagent
-that ``stop()`` interrupts (``tools.async_delegation.interrupt_all``). The verb answers from the
+that ``stop()`` interrupts (``agent.subagents.background.interrupt_all``). The verb answers from the
 running process instead: the same units the drain report publishes, every live delegation included.
 """
 
@@ -32,7 +32,7 @@ def _profile_units(runner, profile: str, units: list[dict[str, Any]]) -> list[di
             + [{"kind": "side_agent", "pid": pid}] * sides)
 
 
-def active_work_verb(runner, loop) -> Callable[[], dict[str, Any]]:
+def active_work_verb(runner, loop) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """Handler for the control socket: runs on its executor thread, reads the runner on the loop."""
 
     def _handler(params: dict[str, Any]) -> dict[str, Any]:

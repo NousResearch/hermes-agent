@@ -35,6 +35,7 @@ export const zhHantAssistant = {
     thread: {
       loadingSession: '正在載入工作階段',
       showEarlier: '顯示較早的訊息',
+      showNewer: '顯示較新的訊息',
       loadingResponse: 'Hermes 正在載入回覆',
       resumeWhenBackgroundDone: count =>
         count === 1 ? '背景工作完成後將自動繼續' : `${count} 個背景工作完成後將自動繼續`,
@@ -223,7 +224,7 @@ export const zhHantAssistant = {
         },
         usage_window: {
           title: '包含用量已用完',
-          body: '你的方案包含的用量已用完，將在重設後恢復。在 /topup 中新增額度即可繼續。'
+          body: '你的方案包含的用量已用完，將在重設後恢復。在 /billing topup 中新增額度即可繼續。'
         },
         workspace_unavailable: {
           title: '此聊天的資料夾已不存在',
@@ -278,6 +279,8 @@ export const zhHantAssistant = {
       readAloudFullResponseHint: '按住 Shift 點擊：朗讀完整回覆',
       contentRefusedNotice: '此訊息被模型的安全篩選器拒絕 — 請改用其他問題重試。',
       editMessage: '編輯訊息',
+      pinPrompts: '固定提示',
+      unpinPrompts: '取消固定提示',
       stop: '停止',
       restorePrevious: '還原至上一個檢查點',
       restoreCheckpoint: '還原檢查點',
@@ -380,6 +383,12 @@ export const zhHantAssistant = {
       resultUnavailable: '結果無法使用',
       resultInterrupted: '已中斷',
       memoryWriteNoted: '已記下記憶寫入',
+      previewSummary: size => `目前為預覽（共 ${size}）`,
+      previewSummaryUnknown: '目前為預覽',
+      showAllOutput: '顯示全部',
+      loadingFullOutput: '載入中…',
+      loadFullOutputFailed: '無法載入完整輸出',
+      retryLoadFullOutput: '重試',
       actions: {
         read: '已讀取',
         reading: '正在讀取',

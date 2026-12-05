@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { releaseTypingFocus } from '@/components/ui/keyboard-first'
-import { Tip } from '@/components/ui/tooltip'
+import { HOVERABLE_TIP_DELAY_MS, Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { ChevronDown } from '@/lib/icons'
 import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-label'
@@ -148,10 +148,8 @@ export function ModelPill({
     <ChevronDown className="size-3.5 shrink-0 opacity-70" />
   ) : (
     <>
-      {switchPending || !currentModel.trim() ? (
-        <GlyphSpinner className="opacity-50" spinner="braille" />
-      ) : (
-        <span className="truncate">
+      {!switchPending && currentModel.trim() ? (
+        <span className="portal-composer-model-name truncate">
           {pillLabel ??
             formatModelPillLabel(currentModel, {
               fastMode,
@@ -161,6 +159,8 @@ export function ModelPill({
               supportsUltrafast: model.supportsUltrafast
             })}
         </span>
+      ) : (
+        <GlyphSpinner className="opacity-50" spinner="braille" />
       )}
       {pinnedOverride && (
         <span
@@ -195,10 +195,16 @@ export function ModelPill({
 
   if (!model.modelMenuContent) {
     return (
-      <Tip label={pinnedOverride ? `${copy.openModelPicker} — ${copy.modelPinned}` : copy.openModelPicker} side="top">
+      <Tip
+        delayDuration={HOVERABLE_TIP_DELAY_MS}
+        hoverable
+        label={pinnedOverride ? `${copy.openModelPicker} — ${copy.modelPinned}` : copy.openModelPicker}
+        side="top"
+      >
         <Button
           aria-label={copy.openModelPicker}
           className={pillClass}
+          data-testid="model-pill"
           data-tour={tourMarker}
           disabled={disabled}
           onClick={() => setModelPickerOpen(true)}
@@ -224,11 +230,12 @@ export function ModelPill({
 
   return (
     <DropdownMenu onOpenChange={setMenuOpen} open={open}>
-      <Tip label={title} side="top">
+      <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={title} side="top">
         <DropdownMenuTrigger asChild>
           <Button
             aria-label={title}
             className={pillClass}
+            data-testid="model-pill"
             data-tour={tourMarker}
             disabled={disabled}
             type="button"

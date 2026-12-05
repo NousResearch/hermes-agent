@@ -17,6 +17,7 @@ import {
   renderMediaTags,
   textPart
 } from './parts'
+import { parsePluginCard } from './plugin-card'
 import {
   applyStoredToolResult,
   applyStoredToolResultToParts,
@@ -185,7 +186,9 @@ const NOTICE_DISPLAY_KINDS = [
   'failed_turn',
   // A safety-refused turn retained for display: the user's own message, shown
   // greyed with a notice. Rendered through the system path, never a user bubble.
-  'content_refused'
+  'content_refused',
+  // A plugin's card (`ctx.post_card`): a note no one typed, rendered by the plugin.
+  'plugin_card'
 ] as const
 
 // agent/turn_failure_copy.py::CONTENT_REFUSED_DISPLAY_KIND. The retained turn
@@ -234,6 +237,31 @@ function failedTurnError(
   const error = typeof parsed?.error === 'string' && parsed.error.trim() ? parsed.error : errorSurface.code
 
   return { error, errorSurface }
+}
+
+function appendFailedTurnCard(result: ChatMessage[], message: SessionMessage, index: number, rowId?: number): boolean {
+  const failure = message.display_kind === 'failed_turn' ? failedTurnError(message.display_metadata) : null
+
+  if (!failure) {
+    return false
+  }
+
+  // The free-limit card already explains why this prompt stopped and offers the
+  // resend. It represents the durable boundary itself, not an extra zero-row
+  // card followed by a contradictory generic "send it again" notice.
+  const replacesNotice = failure.errorSurface?.code === 'free_plan_limit'
+  result.push({
+    id: `${message.timestamp || Date.now()}-${index}-failed-turn-error`,
+    role: 'assistant',
+    parts: [],
+    pending: false,
+    serverRowSpan: replacesNotice ? 1 : 0,
+    ...(replacesNotice && rowId !== undefined ? { rowId } : {}),
+    ...failure,
+    ...(message.timestamp ? { timestamp: message.timestamp } : {})
+  })
+
+  return replacesNotice
 }
 
 // agent/turn_failure_copy.py::CONTENT_REFUSED_NOTICE, stored under
@@ -286,6 +314,16 @@ function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissio
 
 function messageInterrupted(metadata: SessionMessage['display_metadata']): boolean {
   return parseDisplayMetadata(metadata)?.interrupted === true
+}
+
+function pluginCardField(message: SessionMessage): Pick<ChatMessage, 'pluginCard'> {
+  if (message.display_kind !== 'plugin_card') {
+    return {}
+  }
+
+  const pluginCard = parsePluginCard(parseDisplayMetadata(message.display_metadata)?.plugin_card)
+
+  return pluginCard ? { pluginCard } : {}
 }
 
 /** An assistant row read into the tool bubble before it. A reply stopped after a
@@ -376,6 +414,11 @@ function timelineDisplayContent(message: SessionMessage, content: string): strin
 
   if (message.display_kind === 'process_complete') {
     return timelineDisplayText(message.display_metadata) ?? 'background process finished'
+  }
+
+  if (message.display_kind === 'plugin_card') {
+    // The row's content is the model's factual line; people read the card's own text.
+    return timelineDisplayText(message.display_metadata) ?? content
   }
 
   return content
@@ -729,19 +772,11 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       flushPendingTools(index)
     }
 
-    const failure = message.display_kind === 'failed_turn' ? failedTurnError(message.display_metadata) : null
+    if (appendFailedTurnCard(result, message, index, rowId)) {
+      activeAssistantIndex = null
+      emptyRow(message)
 
-    if (failure) {
-      // Stands for no backend row of its own; the boundary row below counts itself.
-      result.push({
-        id: `${message.timestamp || Date.now()}-${index}-failed-turn-error`,
-        role: 'assistant',
-        parts: [],
-        pending: false,
-        serverRowSpan: 0,
-        ...failure,
-        ...(message.timestamp ? { timestamp: message.timestamp } : {})
-      })
+      return
     }
 
     const reactions = messageReactions(message.display_metadata)
@@ -760,6 +795,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         ? { asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)) }
         : {}),
       ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {}),
+      ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
       ...promptSubmission(message),

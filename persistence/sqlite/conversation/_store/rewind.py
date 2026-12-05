@@ -54,7 +54,7 @@ def _comparison_content(message: dict[str, Any]) -> Any:
     """Project content the way the durable row stores it (flush projection, then the read-side sanitize) so a
     warm row and its durable twin compare equal."""
     from session_rules.turns import _durable_content
-    return _loaded_view_content(message.get("role"), _durable_content(message.get("content")))
+    return _loaded_view_content(str(message.get("role") or ""), _durable_content(message.get("content")))
 
 
 def retain_refused_turn_for_display(

@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Dict, Optional
 
-from hermes_cli._subprocess_compat import noninteractive_git_env
+from hermes_cli._subprocess_compat import _git_argv0_unusable, noninteractive_git_env
 from hermes_cli.git_commit_graph import (
     claim_commit_graph_refresh,
     claim_maintenance_slot,
@@ -955,10 +955,10 @@ def prune_tier_hours(name: str, max_age_hours: float) -> float:
 
 
 def resumable_pins() -> dict:
-    """``{realpath: reason}`` for trees a resumable subagent still owns (``tools.delegate_tool_resumable``);
+    """``{realpath: reason}`` for trees a resumable subagent still owns (``agent.subagents.resumable``);
     empty when the records cannot be read (the sweep then behaves as before)."""
     try:
-        from tools.delegate_tool_resumable import pinned_worktrees
+        from agent.subagents.resumable import pinned_worktrees
         return pinned_worktrees()
     except Exception:
         logger.debug("resumable subagent pins unreadable", exc_info=True)
@@ -972,7 +972,7 @@ def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins:
     deliberately named trees at 3x (``prune_tier_hours``); *force* marks the hard (3x) tier. A tree a
     resumable subagent pins (*pins*, default ``resumable_pins()``) is never a candidate while the pin lasts.
     """
-    from tools.delegate_tool_resumable import pin_reason
+    from agent.subagents.resumable import pin_reason
     kanban_re = re.compile(r"^t_[0-9a-f]+$")
     pins = resumable_pins() if pins is None else pins
     candidates: list = []
@@ -1156,6 +1156,8 @@ def _reclaim_orphan_install_states() -> None:
 
 
 def _prune_stale_worktree_trees(repo_root: str, max_age_hours: int) -> None:
+    if _git_argv0_unusable(["git"]):
+        return  # macOS's CLT stub: each git below would open Apple's install dialog
     worktrees_dir = Path(repo_root) / ".worktrees"
     if not worktrees_dir.exists():
         _prune_orphaned_branches(repo_root)

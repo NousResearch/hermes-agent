@@ -11,10 +11,11 @@ from pm.registry import walk
 from scripts.bundles.native import _bundle_package_names
 
 
-def test_browser_default_and_bundle_ship_full_chromium_only():
+def test_browser_default_ships_full_chromium_and_bundles_defer_it():
     closure = {package.name for package in walk(["chromium"])}
     bundled = set(_bundle_package_names())
-    assert "chromium" in set(default_package_names()) & bundled
+    assert "chromium" in set(default_package_names())
+    assert "chromium" not in bundled
     assert "chromium-headless-shell" not in closure | bundled
 
 
@@ -45,15 +46,20 @@ def test_chromium_binary_and_env_survive_store_relocation(tmp_path, target, rela
 
 def test_locked_chromium_is_patched_chrome_for_testing():
     """The downloader and the lock agree, every target uses the
-    Chrome-for-Testing build (linux-arm64 included), and that build is at
-    least 156.0.8078.73."""
+    Chrome-for-Testing build (linux-arm64 included), the revision and
+    store dir meet the Playwright 1.65.0 floor (>= 1254), and the Chrome
+    build is at least 158.0.8127.88."""
     package = Chromium()
     lock = Lockfile(lockfile_path())
     version = lock.version(package.name)
     assert version is not None
-    chrome = tuple(int(part) for part in version.partition("+")[2].split("."))
-    assert chrome >= (156, 0, 8078, 73)
+    revision_str, _, chrome_str = version.partition("+")
+    revision = int(revision_str)
+    chrome = tuple(int(part) for part in chrome_str.split("."))
+    assert revision >= 1254
+    assert chrome >= (158, 0, 8127, 88)
     for target in ("linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"):
+        assert package.store_entry(version, target) == f"chromium-{revision}"
         url = lock.artifacts(package.name, target)[0]["url"]
         assert url == package.fetch_url(version, target)
         assert "/builds/cft/" in url

@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type * as PluginSdk from '@hermes/plugin-sdk'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -33,8 +34,13 @@ vi.mock('../simplified-bot-chat-row', async original => ({
   ...(await original<typeof BotChatRow>()),
   useBotModeLoaded: () => botMode.loaded
 }))
-vi.mock('./portal-agent-screen', async original => ({
-  ...(await original<typeof AgentScreen>()),
+vi.mock('@hermes/plugin-sdk', async importOriginal => {
+  const sdk = await importOriginal<typeof PluginSdk>()
+
+  return { ...sdk, host: { ...sdk.host, requestProfile: async () => ({ profiles: [] }) } }
+})
+vi.mock('./portal-agent-screen', async importOriginal => ({
+  ...(await importOriginal<typeof AgentScreen>()),
   AgentScreenRow: ({ agent }: { agent: SimplifiedAgent }) => <i data-agent={agent.profile} data-testid="screen-row" />
 }))
 
@@ -95,6 +101,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $botMeta.set({})
+  $lastRoster.set([])
   $fleetRoster.set(null)
   $profiles.set([])
   $connection.set(null)
@@ -487,4 +495,41 @@ describe('Bot Mode roster sections', () => {
       botMode.loaded = true
     }
   })
+})
+
+it.each(['ops', 'nightly'])('pins and unpins the %s roster row in its own machine group', async name => {
+  $lastRoster.set([
+    { connectionId: 'studio', name, sourceScoped: true, targetProfile: 'ops' },
+    { connectionId: 'lab', name: 'ops', sourceScoped: true }
+  ])
+  mount([
+    agent('studio', 'default', 'Studio'),
+    agent('studio', 'ops', 'Studio'),
+    agent('lab', 'default', 'Lab box'),
+    agent('lab', 'ops', 'Lab box')
+  ])
+
+  const order = () => screen.getAllByRole('group', { name: / · / }).map(row => row.getAttribute('aria-label'))
+
+  const heading = (machine: string) =>
+    within(screen.getByRole('group', { name: `ops · ${machine}` }))
+      .getByRole('button', { name: /actions:/i })
+      .closest('[data-slot="agent-heading"]')!
+
+  const initial = ['default · Studio', 'ops · Studio', 'default · Lab box', 'ops · Lab box']
+
+  expect(order()).toEqual(initial)
+
+  fireEvent.contextMenu(heading('Studio'))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Pin to top' }))
+
+  await waitFor(() => expect($botMeta.get()[`studio::${name}`]?.pinned).toBe(true))
+
+  expect(order()).toEqual(['ops · Studio', 'default · Studio', 'default · Lab box', 'ops · Lab box'])
+
+  fireEvent.contextMenu(heading('Studio'))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Unpin' }))
+
+  await waitFor(() => expect($botMeta.get()[`studio::${name}`]?.pinned).toBe(false))
+  expect(order()).toEqual(initial)
 })

@@ -11,8 +11,10 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Plus } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import { $botMeta } from '@/plugins/hermes-bots/data'
+import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
+import { isBotPinned } from '@/plugins/hermes-bots/hidden-bots'
 import { useBots } from '@/plugins/hermes-bots/i18n'
+import { screenBotOwnFirst } from '@/plugins/hermes-bots/screen-portal'
 import { $hiddenSidebarAgents, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
 import { recordAction } from '@/store/desktop-metrics'
@@ -366,6 +368,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const b = useBots()
   const sectionsOf = useAgentSections()
   const botMeta = useStore($botMeta)
+  const roster = useStore($lastRoster)
   const hidden = new Set(useStore($hiddenSidebarAgents))
   const allProjects = useStore($portalAgentProjects)
   const activeConnection = useStore($activeConnectionId)
@@ -415,16 +418,6 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const isHidden = (agent: SimplifiedAgent) => hidden.has(agentKey(agent))
 
   const hiddenAgents = agents.filter(isHidden)
-  const isPinnedAgent = (agent: SimplifiedAgent) => {
-    if (!botMode) {
-      return false
-    }
-
-    const profile = agent.targetProfile || agent.profile
-    const scopedKey = agent.connectionId ? `${agent.connectionId}:${profile}` : profile
-
-    return Boolean(botMeta[scopedKey]?.pinned || botMeta[profile]?.pinned)
-  }
 
   const groups = new Map<string | null, SimplifiedAgent[]>()
 
@@ -445,7 +438,14 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
 
   if (botMode) {
     for (const group of groups.values()) {
-      group.sort((a, b) => Number(isPinnedAgent(b)) - Number(isPinnedAgent(a)))
+      if (group.length > 1) {
+        // Resolve the same owner (including aliases) as the menu that writes the pin.
+        const pinned = new Set(
+          group.filter(agent => isBotPinned(screenBotOwnFirst(agentOwner(agent), roster), botMeta))
+        )
+
+        group.sort((a, b) => Number(pinned.has(b)) - Number(pinned.has(a)))
+      }
     }
   }
 

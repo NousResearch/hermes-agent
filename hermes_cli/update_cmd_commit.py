@@ -101,7 +101,7 @@ POST_MOVE_MODULES = (
     "hermes_cli.update_cmd_fleet_unit_budget",
     "hermes_cli.update_serve_obligations",
     "pm.lock",
-    "tools.environments.local",
+    "terminal_backends.local",
 )
 
 
@@ -242,7 +242,7 @@ def arm_commit_point(git_cmd, root: Path, expected_sha: str, **move) -> str | No
     except OSError as exc:
         disarm_commit_obligations()
         head = head_and_branch(git_cmd, root)[0] if _run_start is not None else ""
-        if head and head != _run_start[1][0]:
+        if _run_start is not None and head and head != _run_start[1][0]:
             # A later move (CP1 after the CP0 switch): THIS step moved nothing, an earlier one did.
             return (f"could not arm the update ({exc}); this step changed nothing, but an earlier step "
                     f"of this update already moved the checkout to {head[:10]}")

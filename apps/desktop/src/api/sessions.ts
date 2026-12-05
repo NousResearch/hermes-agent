@@ -4,13 +4,19 @@ import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { pageHonorsLatestOrder, recordTranscriptTail } from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
+  ProjectMembershipEdit,
   SessionInfo,
   SessionMessage,
+  SessionMessageResponse,
   SessionMessagesResponse,
   SessionSearchResponse
 } from '@/types/hermes'
 
-import { createSessionMutationClient, type SessionMutationIdentity, type SessionMutationSnapshot } from '../../../shared/src/session-http-mutations'
+import {
+  createSessionMutationClient,
+  type SessionMutationIdentity,
+  type SessionMutationSnapshot
+} from '../../../shared/src/session-http-mutations'
 
 import {
   ambientOwnerConnectionId,
@@ -75,21 +81,21 @@ function sessionScopeQuery(scope?: ProfileScope): string {
 }
 
 /**
- * The active registered gateway owns every row it returns, but its HTTP APIs
- * correctly know nothing about this Desktop-local registry id. Preserve an
- * explicit owner from a multi-source response; otherwise stamp the active
- * non-local source so a later resume cannot fall back to a same-named local
- * profile. Delegates to the canonical row-stamp helper so this stays the ONE
- * write shape for connection_id on backend-returned rows.
+ * The registry source a list request is pinned to, captured before it is
+ * awaited: a response must never inherit the gateway selected while it was in
+ * flight. An explicit `local` pin names this machine and is stamped like any
+ * other source; an unpinned list rides the legacy profile door, which Electron
+ * may resolve to a per-profile remote override, so its rows stay untagged —
+ * the ambient `local` would misname the machine that served them.
  */
-function stampActiveConnectionOwner(sessions: SessionInfo[]): SessionInfo[] {
+function captureListOwner(): null | string {
   // Durable half of the same ownership contract (#94724): enumeration under
   // registry topology triggers the one-shot server-side owner backfill for
   // the serving store when its owner is a single match. Fire-and-forget;
   // idempotent server-side; never blocks or fails the list that triggered it.
   maybeBackfillLegacySessionOwners()
 
-  return stampRowsWithOwningConnection(sessions, getApiRequestConnection())
+  return getApiRequestConnection()
 }
 
 /**
@@ -118,6 +124,8 @@ export async function listSessions(
   archived: 'exclude' | 'include' | 'only' = 'exclude',
   order: 'created' | 'recent' = 'recent'
 ): Promise<PaginatedSessions> {
+  const owner = captureListOwner()
+
   const result = await hermesApi<PaginatedSessions>({
     ...profileScoped(),
     path:
@@ -128,7 +136,7 @@ export async function listSessions(
 
   return {
     ...result,
-    sessions: pageWindow(stampActiveConnectionOwner(result.sessions), limit),
+    sessions: pageWindow(stampRowsWithOwningConnection(result.sessions, owner, true), limit),
     offset: 0
   }
 }
@@ -155,6 +163,7 @@ export async function listAllProfileSessions(
   filter: SessionSourceFilter = {},
   offset = 0
 ): Promise<PaginatedSessions> {
+  const owner = captureListOwner()
   const sourceParam = filter.source ? `&source=${encodeURIComponent(filter.source)}` : ''
 
   const excludeParam = filter.excludeSources?.length
@@ -171,7 +180,7 @@ export async function listAllProfileSessions(
 
   return {
     ...result,
-    sessions: pageWindow(stampActiveConnectionOwner(result.sessions), limit),
+    sessions: pageWindow(stampRowsWithOwningConnection(result.sessions, owner, true), limit),
     offset: Math.max(0, offset)
   }
 }
@@ -188,7 +197,7 @@ export interface SidebarSessionSlice {
   profiles_truncated?: Record<string, boolean>
   /** Per-profile tokens and spend over every session, not just this window.
    *  Absent from the legacy per-slice endpoint, which has no aggregate. */
-  profiles_usage?: Record<string, { cost_usd: number; tokens: number }>
+  profiles_usage?: Record<string, { cost_usd: number; sessions?: number; tokens: number }>
   /** This slice is a failed load, not a successful empty session list. */
   failed?: boolean
   /** Ask the sidebar to offer Retry instead of rendering "No sessions yet". */
@@ -200,6 +209,8 @@ export interface SidebarSessionSlice {
    *  stamp only the slice that actually failed, so a cron I/O error cannot
    *  carry-forward recents. */
   errors?: Array<{ profile: string; error: string }>
+  /** Saved gateways this slice holds no rows from (see `PaginatedSessions.uncovered_connections`). */
+  uncovered_connections?: string[]
 }
 
 /** Which profiles filled their per-profile window in a returned page. The
@@ -328,6 +339,8 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
     return listSidebarSessionsLegacy(req)
   }
 
+  const owner = captureListOwner()
+
   const params = new URLSearchParams({
     recents_profile: req.recentsProfile,
     recents_limit: String(Math.max(1, req.recentsLimit)),
@@ -367,17 +380,17 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
   return {
     recents: {
       ...result.recents,
-      sessions: stampActiveConnectionOwner(result.recents?.sessions ?? []),
+      sessions: stampRowsWithOwningConnection(result.recents?.sessions ?? [], owner, true),
       ...(result.errors?.length ? { errors: result.errors } : {})
     },
     cron: {
       ...result.cron,
-      sessions: stampActiveConnectionOwner(result.cron?.sessions ?? []),
+      sessions: stampRowsWithOwningConnection(result.cron?.sessions ?? [], owner, true),
       ...(result.errors?.length ? { errors: result.errors } : {})
     },
     messaging: {
       ...result.messaging,
-      sessions: stampActiveConnectionOwner(result.messaging?.sessions ?? []),
+      sessions: stampRowsWithOwningConnection(result.messaging?.sessions ?? [], owner, true),
       ...(result.errors?.length ? { errors: result.errors } : {})
     },
     errors: result.errors,
@@ -395,21 +408,41 @@ class MissingMutationSnapshotRoute extends Error {}
  *  verdict on the read, before any write was attempted, selects it; a session/profile 404,
  *  refusal, conflict, timeout or failed write keeps the canonical CAS path and its retained
  *  identity. */
-export function mutateSessionFenced<T>(key: string, read: () => Promise<SessionMutationSnapshot>,
-  send: (identity: Partial<SessionMutationIdentity>) => Promise<T>): Promise<T> {
-  return runSessionMutation(key, () => read().catch(error => {
-    // The prepared read is shared by equal concurrent edits; its verdict must
-    // travel with that rejection, rather than one caller's local closure.
-    if (isUnroutedRestPath(error)) { throw new MissingMutationSnapshotRoute(String(error), { cause: error }) }
-    throw error
-  }), send).catch(error => {
-    if (!(error instanceof MissingMutationSnapshotRoute)) { throw error }
+export function mutateSessionFenced<T>(
+  key: string,
+  read: () => Promise<SessionMutationSnapshot>,
+  send: (identity: Partial<SessionMutationIdentity>) => Promise<T>
+): Promise<T> {
+  return runSessionMutation(
+    key,
+    () =>
+      read().catch(error => {
+        // The prepared read is shared by equal concurrent edits; its verdict must
+        // travel with that rejection, rather than one caller's local closure.
+        if (isUnroutedRestPath(error)) {
+          throw new MissingMutationSnapshotRoute(String(error), { cause: error })
+        }
+
+        throw error
+      }),
+    send
+  ).catch(error => {
+    if (!(error instanceof MissingMutationSnapshotRoute)) {
+      throw error
+    }
 
     return send({})
   })
 }
 
-function mutateSessionHttp<T>(id: string, method: 'PATCH' | 'DELETE', payload: Record<string, unknown>, profile?: ProfileScope): Promise<T> {
+export function mutateSessionHttp<T>(
+  id: string,
+  method: 'PATCH' | 'DELETE',
+  payload: Record<string, unknown>,
+  profile?: ProfileScope,
+  beforeSend?: (identity: Partial<SessionMutationIdentity>) => void,
+  revalidate?: () => Promise<void>
+): Promise<T> {
   // Null is the window's v1 route (its primary, local or remote); defaulting it to
   // the registry's 'local' source would pin a remote primary's edits to this machine.
   const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(profile) }
@@ -418,32 +451,142 @@ function mutateSessionHttp<T>(id: string, method: 'PATCH' | 'DELETE', payload: R
   const suffix = query.size ? `?${query}` : ''
   const key = JSON.stringify([scope, id, method, payload])
 
-  const send = (identity: Partial<SessionMutationIdentity>) => {
+  const send = async (identity: Partial<SessionMutationIdentity>) => {
+    // Revalidation may read the row after the fenced snapshot. Any newer edit
+    // then conflicts instead of becoming part of a stale destructive decision.
+    if (revalidate) {
+      await revalidate()
+    }
+
+    beforeSend?.(identity)
+
     if (method === 'DELETE') {
       const params = new URLSearchParams(query)
 
-      for (const [name, value] of Object.entries(identity)) { params.set(name, String(value)) }
+      for (const [name, value] of Object.entries(identity)) {
+        params.set(name, String(value))
+      }
 
       return hermesApi<T>({ ...scope, path: params.size ? `${path}?${params}` : path, method })
     }
 
-    return hermesApi<T>({ ...scope, path, method,
-      body: { ...payload, ...identity, ...(scope.profile ? { profile: scope.profile } : {}) } })
+    return hermesApi<T>({
+      ...scope,
+      path,
+      method,
+      body: { ...payload, ...identity, ...(scope.profile ? { profile: scope.profile } : {}) }
+    })
   }
 
-  return mutateSessionFenced(key, () => hermesApi<SessionMutationSnapshot>({ ...scope, path: `${path}/mutation-snapshot${suffix}` }), send)
+  return mutateSessionFenced(
+    key,
+    () => hermesApi<SessionMutationSnapshot>({ ...scope, path: `${path}/mutation-snapshot${suffix}` }),
+    send
+  )
 }
 
-export function setSessionArchived(id: string, archived: boolean, profile?: string | null): Promise<{ ok: boolean }> {
-  return mutateSessionHttp(id, 'PATCH', { archived, ...(archived ? { pinned: false } : {}) }, sessionWriteProfile(profile))
+export function setSessionArchived(id: string, archived: boolean, profile?: ProfileScope): Promise<{ ok: boolean }> {
+  return mutateSessionHttp(
+    id,
+    'PATCH',
+    { archived, ...(archived ? { pinned: false } : {}) },
+    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+  )
 }
 
 export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: string | null): Promise<{ ok: boolean }> {
   return mutateSessionHttp(id, 'PATCH', { pinned }, sessionWriteProfile(profile))
 }
 
-export function setSessionUnreadRemote(id: string, unread: boolean, profile?: string | null): Promise<{ ok: boolean }> {
-  return mutateSessionHttp(id, 'PATCH', { unread }, sessionWriteProfile(profile))
+export function setSessionUnreadRemote(id: string, unread: boolean, profile?: ProfileScope): Promise<{ ok: boolean }> {
+  return mutateSessionHttp(
+    id,
+    'PATCH',
+    { unread },
+    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+  )
+}
+
+export class UnsupportedProjectMembershipError extends Error {
+  constructor(message = 'Backend does not support project membership persistence') {
+    super(message)
+    this.name = 'UnsupportedProjectMembershipError'
+  }
+}
+
+export function isInvalidProjectError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error ?? '')
+
+  return /\binvalid_project\b/.test(text)
+}
+
+export function isUnsupportedProjectMembershipError(error: unknown): boolean {
+  if (error instanceof UnsupportedProjectMembershipError) {
+    return true
+  }
+
+  if (isInvalidProjectError(error)) {
+    return false
+  }
+
+  const text = error instanceof Error ? error.message : String(error ?? '')
+
+  return isMissingRestEndpoint(error) || /\binvalid_params\b/.test(text)
+}
+
+export interface SessionProjectMembershipResult {
+  ok: boolean
+  project_id?: null | string
+  project_membership?: ProjectMembershipEdit
+  revision?: number
+}
+
+export function getSessionMutationSnapshot(id: string, profile?: ProfileScope): Promise<SessionMutationSnapshot> {
+  const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(profile) }
+  const query = new URLSearchParams(scope.profile ? { profile: scope.profile } : {})
+  const suffix = query.size ? `?${query}` : ''
+
+  return hermesApi<SessionMutationSnapshot>({
+    ...scope,
+    path: `/api/sessions/${encodeURIComponent(id)}/mutation-snapshot${suffix}`
+  })
+}
+
+export async function setSessionProjectMembershipRemote(
+  id: string,
+  membership: ProjectMembershipEdit,
+  profile?: ProfileScope,
+  options?: { identity?: SessionMutationIdentity }
+): Promise<SessionProjectMembershipResult> {
+  const resolvedProfile = profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+  let response: SessionProjectMembershipResult
+
+  if (options?.identity) {
+    const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(resolvedProfile) }
+    response = await hermesApi<SessionProjectMembershipResult>({
+      ...scope,
+      path: `/api/sessions/${encodeURIComponent(id)}`,
+      method: 'PATCH',
+      body: {
+        project_membership: membership,
+        ...options.identity,
+        ...(scope.profile ? { profile: scope.profile } : {})
+      }
+    })
+  } else {
+    response = await mutateSessionHttp<SessionProjectMembershipResult>(
+      id,
+      'PATCH',
+      { project_membership: membership },
+      resolvedProfile
+    )
+  }
+
+  if (!response || !('project_id' in response || 'project_membership' in response)) {
+    throw new UnsupportedProjectMembershipError()
+  }
+
+  return response
 }
 
 // Full-text search over one profile's sessions. Pass the profile the caller is
@@ -484,7 +627,13 @@ export function getSession(id: string, profile?: ProfileScope): Promise<SessionI
 export function getSessionMessages(
   id: string,
   profile?: ProfileScope,
-  page: { limit?: number; offset?: number; order?: 'latest' | 'oldest'; includeCompacted?: boolean } = {},
+  page: {
+    limit?: number
+    offset?: number
+    order?: 'latest' | 'oldest'
+    includeCompacted?: boolean
+    toolPreviewChars?: number
+  } = {},
   options: { passive?: boolean } = {}
 ): Promise<SessionMessagesResponse> {
   const query = new URLSearchParams()
@@ -512,6 +661,10 @@ export function getSessionMessages(
     query.set('include_compacted', String(page.includeCompacted))
   }
 
+  if (page.toolPreviewChars !== undefined && page.toolPreviewChars > 0) {
+    query.set('tool_preview_chars', String(page.toolPreviewChars))
+  }
+
   const suffix = query.size ? `?${query.toString()}` : ''
 
   return hermesApi<SessionMessagesResponse>({
@@ -520,6 +673,37 @@ export function getSessionMessages(
     ...(options.passive ? { passive: true } : {})
   })
 }
+
+/**
+ * Fetch one display-visible message row with its full, untruncated body.
+ * Used when the user expands or copies a tool output that arrived as a 2 KB preview.
+ */
+export function getSessionMessage(
+  id: string,
+  messageId: number,
+  profile?: ProfileScope
+): Promise<SessionMessageResponse> {
+  const query = new URLSearchParams()
+  const sessionScope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
+
+  if (sessionScope.profile) {
+    query.set('profile', sessionScope.profile)
+  }
+
+  const suffix = query.size ? `?${query.toString()}` : ''
+
+  return hermesApi<SessionMessageResponse>({
+    ...sessionScope,
+    path: `/api/sessions/${encodeURIComponent(id)}/messages/${messageId}${suffix}`
+  })
+}
+
+/**
+ * Opt-in preview size (chars) for long generic tool outputs on paged transcript
+ * loads. Structured card tool results stay whole; truncated rows carry their
+ * full size and expand on demand via `getSessionMessage`.
+ */
+export const TOOL_OUTPUT_PREVIEW_CHARS = 2048
 
 /**
  * The initial hydration page: enough tail to fill the transcript window a few
@@ -553,7 +737,8 @@ export function getLatestSessionMessages(
     {
       limit: LATEST_SESSION_MESSAGES_LIMIT,
       order: 'latest',
-      includeCompacted: true
+      includeCompacted: true,
+      toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
     },
     options
   ).then(async page => {
@@ -676,7 +861,13 @@ export function getOlderSessionMessages(
   offset: number,
   limit: number = LATEST_SESSION_MESSAGES_LIMIT
 ): Promise<SessionMessagesResponse> {
-  return getSessionMessages(id, profile, { includeCompacted: true, limit, offset, order: 'latest' })
+  return getSessionMessages(id, profile, {
+    includeCompacted: true,
+    limit,
+    offset,
+    order: 'latest',
+    toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
+  })
 }
 
 export async function getAllSessionMessages(
@@ -730,6 +921,10 @@ export function deleteSession(id: string, profile?: ProfileScope): Promise<{ ok:
   return mutateSessionHttp(id, 'DELETE', {}, profile)
 }
 
-export function renameSession(id: string, title: string, profile?: string | null): Promise<{ ok: boolean; title: string }> {
+export function renameSession(
+  id: string,
+  title: string,
+  profile?: string | null
+): Promise<{ ok: boolean; title: string }> {
   return mutateSessionHttp(id, 'PATCH', { title }, sessionWriteProfile(profile))
 }

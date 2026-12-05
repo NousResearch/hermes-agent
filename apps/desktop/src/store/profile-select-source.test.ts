@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -44,7 +45,7 @@ beforeEach(() => {
   $activeGatewayProfile.set('default')
   // resolveConnectionForAgent is best-effort; without a bridge it resolves
   // null and the previous descriptor stays, which is fine here.
-  ;(globalThis as { window?: unknown }).window = {}
+  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
 })
 
 describe('selectProfile', () => {
@@ -124,13 +125,15 @@ describe('selectProfile startup preference (#79886)', () => {
 
     const getConnectionConfig = vi.fn(async () => ({ mode: 'local' }))
 
-    ;(globalThis as { window?: unknown }).window = {
-      hermesDesktop: {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: {
         getConnection,
         getConnectionConfig,
         profile: { remember: rememberProfile }
       }
-    }
+    })
   })
 
   it('remembers the selected workspace for the next Desktop launch', async () => {
@@ -189,13 +192,15 @@ describe('selectProfile startup preference (#79886)', () => {
 
     const getConnectionConfig = vi.fn(async () => ({ mode: 'local' }))
 
-    ;(globalThis as { window?: unknown }).window = {
-      hermesDesktop: {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: {
         getConnection,
         getConnectionConfig,
         profile: { remember: rememberProfile }
       }
-    }
+    })
 
     selectProfile('tilly')
 
@@ -210,13 +215,15 @@ describe('selectProfile startup preference (#79886)', () => {
 
     const getConnectionConfig = vi.fn(async () => ({ mode: 'ssh' }))
 
-    ;(globalThis as { window?: unknown }).window = {
-      hermesDesktop: {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: {
         getConnection,
         getConnectionConfig,
         profile: { remember: rememberProfile }
       }
-    }
+    })
 
     selectProfile('macmini-hermes')
 

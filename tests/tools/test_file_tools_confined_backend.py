@@ -14,7 +14,7 @@ import json
 import pytest
 
 from tools import terminal_tool
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 from tools.file_tools import clear_file_ops_cache
 from tools.registry import registry
 

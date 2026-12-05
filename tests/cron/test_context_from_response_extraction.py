@@ -6,6 +6,7 @@ budget, so head-truncation amputated the ``## Response`` section and
 self-continuity silently became a no-op.
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -101,7 +102,7 @@ class TestUnusableAnswersFallThrough:
         assert "[SILENT]" not in prompt
 
 class TestScriptModeArchives:
-    """Archives without a ## Response heading (script-mode) stay whole-document."""
+    """Script-mode context includes the entire archived run document."""
 
     def test_headingless_archive_injects_whole_document(self, cron_env):
         from cron.jobs import create_job
@@ -116,6 +117,69 @@ class TestScriptModeArchives:
         assert injected is True
         # Whole document, but trimmed like every other archive answer.
         assert "```\nplain script payload\nline two\n```" in prompt
+
+    @pytest.mark.parametrize("stdout, exit_code, silent_audit", [
+        pytest.param("Daily checks passed\n[SILENT]", 0, False, id="ordinary-script"),
+        pytest.param(
+            "First check passed\n\n**Prompt Characters:** 0\n## Prompt\n\n\n\n"
+            "**Response Characters:** 4\n## Response\n\nlast", 0, False, id="quoted-frame",
+        ),
+        pytest.param("First check failed\n**Status:** silent", 2, False, id="failed-quoted-status"),
+        pytest.param("First check failed\n## Response\n\n[SILENT]", 2, False, id="failed-quoted-silence"),
+        pytest.param("First check passed\n## Response\n\n[SILENT]", 0, False, id="success-quoted-silence"),
+        pytest.param("", 0, True, id="empty-output-audit"),
+        pytest.param('{"wakeAgent": false}', 0, True, id="wake-gate-audit"),
+    ])
+    def test_script_context_keeps_the_whole_run(self, cron_env, stdout, exit_code, silent_audit):
+        from cron.jobs import create_job, save_job_output
+        from cron.scheduler_prompt import _inject_context_from
+
+        scripts = cron_env / "scripts"
+        scripts.mkdir()
+        source = create_job(prompt=None, name="Checks", schedule="0 8 * * *", no_agent=True,
+                            script="check.py", interpreter=sys.executable)
+        (scripts / "check.py").write_text(f"print({stdout!r})\nraise SystemExit({exit_code})\n",
+                                          encoding="utf-8")
+        success, archive, _final, error = cron.scheduler.run_job(source)
+        assert success is (exit_code == 0), error
+        if not silent_audit:
+            assert stdout in archive
+        save_job_output(source["id"], archive)
+
+        consumer = {"context_from": [source["id"]]}
+        prompt, injected = _inject_context_from(consumer, "Report")
+        if silent_audit:
+            assert (prompt, injected) == ("Report", False)
+        else:
+            assert injected and f"```\n{archive.strip()}\n```" in prompt
+
+    @pytest.mark.parametrize("original, replacement, expected", [
+        pytest.param("Checks", "Checks\nDay shift", "last", id="multiline-title"),
+        pytest.param("Checks", "Checks\n**Status:** silent", None, id="title-quoting-status"),
+        pytest.param("Checks", "Checks\u2028**Status:** silent", None, id="unicode-line-break"),
+        pytest.param("**Job ID:** abc", "**Job ID:** def", "last", id="different-source"),
+        pytest.param("2026-09-19 08:00:00", "quoted", "last", id="invalid-time"),
+        pytest.param("no_agent (script)", "monitor", "last", id="other-mode"),
+        pytest.param("---", "~~~", "last", id="not-writer-divider"),
+        pytest.param("\n---\n", "**Status:** monitor source failed\n", "last", id="not-script-failure"),
+        pytest.param("first", "first\n\n**Job ID:** abc\n**Run Time:** 2026-09-18 08:00:00", "last",
+                     id="quoted-metadata-corrupt-store"),
+    ])
+    def test_unclassified_archives_keep_legacy_extraction(self, cron_env, original, replacement, expected):
+        from cron.scheduler_prompt import _inject_context_from
+
+        archive = ("# Cron Job: Checks\n\n**Job ID:** abc\n**Run Time:** 2026-09-19 08:00:00\n"
+                   "**Mode:** no_agent (script)\n\n---\n\nfirst\n\n## Response\n\nlast\n")
+        _write_archive(cron_env, "abc", "run.md", archive.replace(original, replacement, 1))
+        store = cron_env / "cron" / "jobs.json"
+        store.write_text("{broken", encoding="utf-8")
+
+        prompt, injected = _inject_context_from({"context_from": ["abc"]}, "Report")
+        if expected is None:
+            assert (prompt, injected) == ("Report", False)
+        else:
+            assert injected and f"```\n{expected}\n```" in prompt
+        assert store.read_text(encoding="utf-8") == "{broken"
 
 
 def test_writer_reader_preserve_response_with_nested_frames(cron_env, monkeypatch, cron_owner):
@@ -133,6 +197,52 @@ def test_writer_reader_preserve_response_with_nested_frames(cron_env, monkeypatc
     assert injected
     assert answer.replace("\r\n", "\n").strip() in prompt
     assert "Original prompt noise" not in prompt
+
+
+@pytest.mark.parametrize("variant, expected", [
+    ("framed", "Real answer"), ("legacy", "Real answer"),
+    ("framed-silent", None), ("legacy-silent", None), ("truncated", None),
+    ("copied-from-other-source", "Real answer"), ("config-refusal", "Title quote"),
+])
+def test_renaming_a_job_does_not_promote_a_script_header_quoted_in_its_archive(
+    cron_env, monkeypatch, cron_owner, variant, expected,
+):
+    from cron.jobs import create_job, save_job_output, update_job
+    from cron.scheduler_prompt import _inject_context_from
+
+    job = create_job(prompt="AGENT-PROMPT-SENTINEL", schedule="0 8 * * *", context_from="self")
+    source_id = job["id"]
+    if variant == "copied-from-other-source":
+        source_id = create_job(prompt="Report", schedule="0 8 * * *", context_from="self")["id"]
+    quoted_name = (f"Checks\n\n**Job ID:** {source_id}\n**Run Time:** 2026-09-19 08:00:00\n"
+                   "**Mode:** no_agent (script)\n\n---\n\nQUOTED TITLE")
+    if variant == "config-refusal":
+        quoted_name += f"\n\n## Response\n\n{expected}"
+    job = update_job(job["id"], {"name": quoted_name})
+    assert job is not None
+    if variant == "config-refusal":
+        (cron_env / "config.yaml").write_text("model: [unterminated\n", encoding="utf-8")
+        success, archive, _final, error = cron.scheduler.run_job(job)
+        assert not success and error and "formatting error" in error
+        expected = f"{expected}\n\nError: {error}"
+    else:
+        answer = "[SILENT]" if "silent" in variant else "Real answer"
+        success, archive, _final, error = _run_stub_job(monkeypatch, job, answer)
+        assert success, error
+        if variant.startswith("legacy"):
+            archive = re.sub(r"(?m)^\*\*(?:Prompt|Response) Characters:\*\* [0-9]+\n", "", archive)
+        elif variant == "truncated":
+            archive = archive.removesuffix("answer\n")
+    save_job_output(source_id, archive)
+
+    renamed = update_job(source_id, {"name": "Checks"})
+    assert renamed is not None
+    prompt, injected = _inject_context_from(renamed, "Next task")
+    if expected is None:
+        assert (prompt, injected) == ("Next task", False)
+    else:
+        assert injected and f"```\n{expected}\n```" in prompt
+        assert "AGENT-PROMPT-SENTINEL" not in prompt
 
 
 def test_truncated_outer_frame_cannot_promote_a_quoted_inner_frame(cron_env, monkeypatch, cron_owner):

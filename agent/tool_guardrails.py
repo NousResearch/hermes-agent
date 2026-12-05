@@ -20,7 +20,7 @@ from typing import Any, Mapping
 
 from utils import safe_json_loads
 from tools.results import (
-    GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
+    GUARDRAIL_REFUSAL_KEY, classify_memory_result, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
     tool_may_have_side_effect)
 from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
 from session_rules.turns import _is_multimodal_tool_result
@@ -249,8 +249,8 @@ def classify_tool_failure(tool_name: str, result: str | None) -> tuple[bool, str
     data = safe_json_loads(result)
     if isinstance(data, dict):
         failed = data.get("success") is False
-        if tool_name == "memory" and failed and "exceed the limit" in data.get("error", ""):
-            return True, " [full]"
+        if tool_name == "memory" and (verdict := classify_memory_result(data)):
+            return (False, "") if verdict == "settled" else (True, " [full]")
         # Same rule as _detect_tool_failure: a JSON object is judged by its top-level
         # shape, never by a substring scan of its nested content.
         err = data.get("error") or data.get("message")

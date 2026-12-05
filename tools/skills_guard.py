@@ -23,7 +23,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v16"
+SCANNER_VERSION = "skills-guard-v17"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -569,27 +569,122 @@ _COMPILED_THREAT_PATTERNS = [(re.compile(pattern, re.IGNORECASE), *rest) for pat
 
 # ── Backslash-continued arguments ──
 # A line continued from a backslash (``target=$(json_obj 2 \`` then ``  host "$(json_str "$HOST")" \``) starts
-# mid-command, so its first word is an argument, not a command. A rule whose line-start alternative stands for
-# command position is scanned there with that one alternative dropped, so the change can only clear a finding
-# main raised, never add one. The excuse is withheld when the line above ends at a command position (a
-# separator, ``then``/``do``, a transparent prefix like ``sudo``, or nothing but the backslash) or holds a
-# comment (bash does not continue one): there the next word IS a command and main's verdict stands.
+# mid-command, so its first word may be an argument, not a command. A rule whose line-start alternative stands
+# for command position is scanned there with that one alternative dropped, so the change can only clear a
+# finding main raised, never add one. Whether the line starts an argument is read from the logical command the
+# backslashes build (quote-aware, see _ShellWords): only when that simple command already has a command word,
+# and that word is not a transparent prefix (``sudo -n``, ``env LC_ALL=C``, ``timeout 5``: the next word may be
+# the command they run). Any state the reader cannot settle (a comment, an open quote or substitution, a
+# dangling redirect, a word glued across the backslash) keeps main's verdict.
 _CONTINUED_ARGUMENT_PATTERNS = {
     "dns_exfil": re.compile(_DNS_EXFIL_DOMAIN_INTERPOLATED + r'|(?:' + _HOST_COMMAND_POSITION + r')'
                             + _HOST_COMMAND_INTERPOLATED, re.IGNORECASE),
 }
-_CONTINUES_AT_COMMAND_POSITION = re.compile(
-    r'(?:^|[;&|({!`]|\b(?:do|then|else|elif|if|while|until|time|exec|command|builtin|sudo|doas|env|nohup|nice'
-    r'|xargs)\b)\s*$|(?:^|\s)#')
+# Words that run their arguments as a command, so after them (with any options or values) the next word may be
+# one. Closed on purpose: a word missing here excuses an argument main flagged, a word added only withholds.
+_TRANSPARENT_PREFIXES = frozenset({
+    "sudo", "doas", "su", "runuser", "env", "nohup", "nice", "ionice", "time", "timeout", "stdbuf", "chrt",
+    "taskset", "setsid", "unbuffer", "exec", "command", "builtin", "eval", "xargs", "parallel", "watch", "strace",
+    "ltrace", "nsenter", "chroot", "flock", "firejail", "proxychains", "proxychains4", "torsocks", "busybox",
+    "ssh", "docker", "podman", "kubectl", "systemd-run", "caffeinate"})
+_SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}",
+                             "esac", "coproc"})
+_ASSIGNMENT_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
+
+
+class _ShellWords:
+    """The words of the simple command a backslash-continued chain is building, read one line at a time.
+
+    Unquoted text is split on blanks; ``;`` ``&`` ``|`` ``(`` ``)`` and backticks start a new command; a
+    redirect and its target are not words. ``broken`` marks what this reader does not follow (a comment, a
+    substitution inside double quotes), and every unsettled state answers "may be a command"."""
+
+    __slots__ = ("broken", "in_word", "quote", "redirect", "word", "words")
+
+    def __init__(self) -> None:
+        self.words: list[str] = []
+        self.word, self.in_word, self.quote, self.redirect, self.broken = "", False, "", False, False
+
+    def feed(self, text: str) -> None:
+        i = 0
+        while i < len(text) and not self.broken:
+            i = self._quoted(text, i) if self.quote else self._bare(text, i)
+
+    def next_word_is_argument(self, line: str) -> bool:
+        """Whether the first word of *line*, continued onto this chain, is an argument of a real command."""
+        if self.broken or self.quote or self.redirect or (self.in_word and not line[:1].isspace()):
+            return False
+        for word in self.words + ([self.word] if self.in_word else []):
+            if not (_ASSIGNMENT_WORD.match(word) or word in _SHELL_KEYWORDS):
+                return word.rsplit("/", 1)[-1].lower() not in _TRANSPARENT_PREFIXES
+        return False
+
+    def _add(self, text: str) -> None:
+        self.word += text
+        self.in_word = True
+
+    def _end_word(self) -> None:
+        if self.in_word and not self.redirect:
+            self.words.append(self.word)
+        elif self.in_word:
+            self.redirect = False  # that word was the redirect's target
+        self.word, self.in_word = "", False
+
+    def _bare(self, text: str, i: int) -> int:
+        ch = text[i]
+        if ch == "\\":
+            self._add(text[i + 1:i + 2])
+            return i + 2
+        if ch in "'\"":
+            self.quote, self.in_word = ch, True
+            return i + 1
+        if ch in " \t":
+            self._end_word()
+            return i + 1
+        if ch == "#" and not self.in_word:
+            self.broken = True  # a comment: bash does not continue it, so the chain ends here
+            return len(text)
+        if ch in "<>" or text.startswith("&>", i):
+            if not self.word.isdigit():
+                self._end_word()
+            self.word, self.in_word, self.redirect = "", False, True
+            j = i + 1
+            while j < len(text) and text[j] in "<>&|":
+                j += 1
+            return j
+        if ch in ";&|()`":
+            self.words, self.word, self.in_word, self.redirect = [], "", False, False
+            return i + 1
+        self._add(ch)
+        return i + 1
+
+    def _quoted(self, text: str, i: int) -> int:
+        ch = text[i]
+        if ch == self.quote:
+            self.quote = ""
+            return i + 1
+        if self.quote == '"' and (ch == "`" or text.startswith("$(", i)):
+            self.broken = True
+            return len(text)
+        if ch == "\\" and self.quote == '"':
+            self._add(text[i + 1:i + 2])
+            return i + 2
+        self._add(ch)
+        return i + 1
 
 
 def _continued_argument_lines(lines: list) -> set:
     """1-indexed lines whose first word is an argument of the command a backslash on the line above continues."""
-    out = set()
-    for i, prev in enumerate(lines[:-1], start=2):
-        trailing = len(prev) - len(prev.rstrip("\\"))
-        if trailing % 2 and not _CONTINUES_AT_COMMAND_POSITION.search(prev[:-1]):
+    out: set = set()
+    words, continued = _ShellWords(), False
+    for i, line in enumerate(lines, start=1):
+        if not continued:
+            words = _ShellWords()
+        elif words.next_word_is_argument(line):
             out.add(i)
+        continued = (len(line) - len(line.rstrip("\\"))) % 2 == 1
+        if continued:
+            words.feed(line[:-1])
     return out
 
 # ── Inert path references (#92478) ──

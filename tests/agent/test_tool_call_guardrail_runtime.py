@@ -130,6 +130,8 @@ def test_default_sequential_path_warns_repeated_exact_failure_without_blocking_e
     assert len(messages) == 1
     assert messages[0]["role"] == "tool"
     assert messages[0]["tool_call_id"] == "c-soft"
+    assert [kw.get("tool_call_id") for args, kw in progress if args[0] == "tool.completed"] == [
+        messages[0]["tool_call_id"]]
     assert "repeated_exact_failure_warning" in messages[0]["content"]
     assert "repeated_exact_failure_steer" not in messages[0]["content"]
     assert agent._tool_guardrail_halt_decision is None
@@ -236,6 +238,7 @@ def test_config_enabled_hard_stop_concurrent_path_does_not_submit_blocked_calls_
     assert started_events == [("tool.started", "web_search", allowed_args, {})]
     assert len(completed_events) == 1
     assert completed_events[0][1] == "web_search"
+    assert completed_events[0][3]["tool_call_id"] == messages[1]["tool_call_id"]
 
 
 def test_relay_rewrite_precedes_sequential_policy_approval_checkpoint_and_dispatch():

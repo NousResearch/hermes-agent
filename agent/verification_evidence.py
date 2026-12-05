@@ -5,6 +5,7 @@ completion, and never upgrades targeted checks into "repo green"."""
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shlex
 import sqlite3
@@ -16,6 +17,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from hermes_constants import get_hermes_home
+
+logger = logging.getLogger(__name__)
 
 
 _DB_LOCK = threading.Lock()
@@ -771,9 +774,9 @@ def _conversation_lineage(session_id: str) -> list[str]:
     or the reverse). A lookup keyed on one id then honestly reports "no evidence for this
     key" forever, because the dead id never runs a command again.
 
-    The set is the SAME compression lineage the session store uses to define one conversation
-    (``_LINEAGE_CTE_SQL``), so a /branch, delegate or tool fork stays out of scope: those are
-    separate conversations, not continuations of this one.
+    The set is the store's own lineage (``LineageRepository.lineage``), the same definition of
+    ONE conversation the rest of the system uses, so a /branch, delegate or tool fork stays
+    out of scope: those are separate conversations, not continuations of this one.
 
     Fails soft to ``[session_id]``: an unreadable chain must neither invent evidence nor hide
     the caller's own row behind a failed walk.
@@ -781,23 +784,18 @@ def _conversation_lineage(session_id: str) -> list[str]:
     sid = str(session_id or "")
     if not sid:
         return []
-    try:
-        state_db = get_hermes_home() / "state.db"
-        if not state_db.exists():
-            return [sid]
-        from persistence.sqlite.conversation._store.sessions import _LINEAGE_CTE_SQL
-
-        conn = sqlite3.connect(str(state_db))
-        try:
-            # Read-only: this lookup must never write schema or journals into the live
-            # session store (no _ensure_schema here, unlike _connect()).
-            conn.execute("PRAGMA query_only=1")
-            rows = conn.execute(_LINEAGE_CTE_SQL + "SELECT id FROM lineage", (sid, sid)).fetchall()
-        finally:
-            conn.close()
-    except Exception:
+    state_db = get_hermes_home() / "state.db"
+    if not state_db.exists():
         return [sid]
-    ids = [str(row[0]) for row in rows if row and row[0]]
+    try:
+        from persistence_assembly import open_persistence_reader
+
+        # Read-only handle: a status lookup must never create, migrate or write the store.
+        with open_persistence_reader(state_db) as store:
+            ids = [str(one) for one in store.lineage.lineage(sid)]
+    except Exception:
+        logger.debug("verification lineage walk failed", exc_info=True)
+        return [sid]
     return ids or [sid]
 
 

@@ -35,23 +35,37 @@ def _python_project(root: Path) -> None:
 def _write_sessions(
     home: Path, rows: dict[str, tuple[str | None, str | None, dict | None]]
 ) -> None:
-    """`state.db` carrying the `sessions` columns the lineage CTE reads.
+    """`state.db` carrying the REAL session-store schema plus one row per id.
 
     ``rows``: ``id -> (parent_session_id, end_reason, model_config)``. A continuation hop
     needs the PARENT row to have ended with ``end_reason='compression'``.
+
+    The schema comes from the store itself, never a hand-made table: the reader resolves a
+    session by joining ``system_prompts``, so a stub without it fails every walk.
     """
+    from persistence_assembly import open_persistence, profile_scope
+
     home.mkdir(parents=True, exist_ok=True)
+    with open_persistence(profile_scope(home=home), eager=True):
+        pass  # creates the full schema (system_prompts included); released on exit
+
+    def _depth(sid: str) -> int:
+        """Hops from the root, bounded by the row count so a cycle still terminates."""
+        seen: list[str] = []
+        parent = rows[sid][0]
+        while parent is not None and parent in rows and parent not in seen and len(seen) < len(rows):
+            seen.append(sid)
+            sid, parent = parent, rows[parent][0]
+        return len(seen)
+
     with sqlite3.connect(home / "state.db") as conn:
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS sessions ("
-            " id TEXT PRIMARY KEY, parent_session_id TEXT, end_reason TEXT,"
-            " source TEXT NOT NULL DEFAULT 'cli', model_config TEXT)"
-        )
         conn.executemany(
             "INSERT OR REPLACE INTO sessions"
-            " (id, parent_session_id, end_reason, model_config) VALUES (?, ?, ?, ?)",
+            " (id, parent_session_id, end_reason, source, started_at, model_config)"
+            " VALUES (?, ?, ?, 'cli', ?, ?)",
             [
-                (sid, parent, ended, json.dumps(config) if config else None)
+                (sid, parent, ended, 1_700_000_000.0 + _depth(sid),
+                 json.dumps(config) if config else None)
                 for sid, (parent, ended, config) in rows.items()
             ],
         )

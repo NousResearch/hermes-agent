@@ -315,6 +315,36 @@ describe('Bot Mode roster sections', () => {
     $lastRoster.set([])
   })
 
+  it('files an agent another profile serves by its own row, apart from that profile, as classic does', async () => {
+    $botSections.set([
+      { id: 'r', name: 'Research' },
+      { id: 'w', name: 'Writing' }
+    ])
+    // Lab box lists `research`, which its `default` profile serves; classic files the two rows apart.
+    $lastRoster.set([
+      { name: 'research', connectionId: 'lab', sourceScoped: true, targetProfile: 'default' },
+      { name: 'default', connectionId: 'lab', sourceScoped: true }
+    ])
+    $botMeta.set({ ...filed('lab', 'research', 'r'), ...filed('lab', 'default', 'w') })
+    mount([{ ...agent('lab', 'research', 'Lab box'), targetProfile: 'default' }, agent('lab', 'default', 'Lab box')])
+
+    expect(sectionsShown()).toEqual([
+      ['Research', 'research · Lab box'],
+      ['Writing', 'default · Lab box']
+    ])
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Agent actions: research · Lab box' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /move to section/i }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Writing' }))
+    await waitFor(() => expect($botMeta.get()['lab::research']).toMatchObject({ sectionId: 'w' }))
+    // The profile serving it stays where it was filed.
+    expect($botMeta.get()['lab::default']).toEqual({ sectionId: 'w' })
+    $lastRoster.set([])
+  })
+
   /** The whole rendered list, with generated ids normalised, and the open agent menu's entries. */
   const surfaceOf = (agents: SimplifiedAgent[]) => {
     const view = mount(agents)

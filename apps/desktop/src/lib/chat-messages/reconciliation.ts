@@ -91,6 +91,12 @@ const sameAssistantOccurrence = (
     return storedUser.rowId === localUser.rowId
   }
 
+  // An optimistic prompt is matched by text, which a repeated prompt shares;
+  // a stored user row a hydrated local row already holds is that row's turn.
+  if (storedUser.rowId !== undefined && localMessages.some(m => m.role === 'user' && m.rowId === storedUser.rowId)) {
+    return false
+  }
+
   return userTurnMatch(storedUser, localUser)
 }
 

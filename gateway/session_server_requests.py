@@ -12,11 +12,13 @@ viewer's response frame.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import threading
 import uuid
 
 from approval.clarify_batch import settle_batch
+from tui_gateway.server_requests import NOT_SHOWN_CODE, NOT_SHOWN_MESSAGE, answers_requests
 
 logger = logging.getLogger(__name__)
 
@@ -25,9 +27,10 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("event", "events", "locked", "method", "params", "qids", "replay", "result", "session_id", "value")
+    __slots__ = ("declined", "event", "events", "locked", "method", "params", "qids", "replay", "result", "session_id", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True):
+        self.declined = set()
         self.event = threading.Event()
         self.session_id = session_id
         self.method = method
@@ -78,7 +81,7 @@ def is_response_frame(frame) -> bool:
             and frame["id"].startswith("srq-") and ("result" in frame or "error" in frame))
 
 
-def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None) -> bool:
+def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None, transport=None) -> bool:
     """Settle the open request *frame* answers; False when nothing (here) waits for that id.
     ``session_ok(session_id, events)`` lets the caller refuse an answer from a connection not entitled
     to that session: the caller's own authority must own ``events``, the stream the request was sent on
@@ -86,11 +89,25 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None)
     runs, before the waiter wakes, when the frame is a result (not an error, so no decline; a skip or
     cancel result counts) to a request a reconnecting viewer is handed again (not an automatic window
     request: reads, a preview click, the tour, a theme apply). A failure in it is logged and changes
-    nothing about the settlement."""
+    nothing about the settlement. ``transport`` identifies a not-shown decline: only unanimous
+    declines from the attached answering clients settle it; an unknown client cannot vote."""
     with _lock:
         pending = _open.get(frame["id"])
         if pending is None or not session_ok(pending.session_id, pending.events):
             return False
+        error = frame.get("error")
+        if isinstance(error, dict) and error.get("code") == NOT_SHOWN_CODE:
+            clients = {peer for peer in pending.events.fanout.transports() if answers_requests(peer)}
+            if transport not in clients:
+                return True  # Unknown or legacy clients cannot vote for an answering window.
+            pending.declined.add(transport)
+            if not clients <= pending.declined:
+                return True
+            _open.pop(frame["id"], None)
+            pending.value = json.dumps({"success": False, "error": NOT_SHOWN_MESSAGE})
+            pending.result = {"value": pending.value}
+            pending.event.set()
+            return True
         _open.pop(frame["id"], None)
         locked = dict(pending.locked) if pending.qids is not None else None
     result = frame.get("result") if "error" not in frame else None

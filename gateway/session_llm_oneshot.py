@@ -25,7 +25,7 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 _FIELDS = frozenset({'session_id', 'profile', 'template', 'instructions', 'input', 'variables', 'task',
-                     'temperature', 'max_tokens'})
+                     'temperature', 'max_tokens', 'direct'})
 _TEXT = ('template', 'instructions', 'input', 'task')
 # Per owner: model calls running at once, and calls admitted in all (running + queued). A call holds
 # its slot until its thread returns, even after its socket closed.
@@ -233,6 +233,27 @@ def _session_runtime(authority, ref):
 async def oneshot(connection, ref, params):
     _validate(params)
     authority = connection.authority
+    if params.get('direct') is not None and type(params['direct']) is not bool:
+        raise AuthorityRefusal('invalid_params')
+    if params.get('direct'):
+        if not ref.session_id or set(params) - {'session_id', 'profile', 'input', 'direct', 'max_tokens'}:
+            raise AuthorityRefusal('invalid_params')
+        from gateway.session_direct_oneshot import HARD_MAX_OUTPUT, MAX_OUTPUT
+        limit = params.get('max_tokens', MAX_OUTPUT)
+        if type(limit) is not int or not 1 <= limit <= HARD_MAX_OUTPUT:
+            raise AuthorityRefusal('invalid_params', field='max_tokens')
+        authorize(connection, ref, params, 'session:submit')
+        authority._require_admission_open()
+        from gateway.session_policy import policy_for_source
+        policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
+        if policy is None or policy.source != 'oneshot':
+            raise AuthorityRefusal('invalid_params')
+        def direct_work():
+            from gateway.session_authorities import owner_scope
+            from gateway.session_direct_oneshot import run_direct
+            with owner_scope(authority):
+                return run_direct(authority, policy, params.get('input'), limit)
+        return DeferredReply(direct_work)
     if ref.session_id:
         authorize(connection, ref, params, 'session:read')
         runtime = _session_runtime(authority, ref)

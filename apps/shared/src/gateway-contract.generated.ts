@@ -5623,6 +5623,34 @@ export interface CanonicalReplaceQueuedParams {
   display_kind?: 'hidden' | null
   title_preview?: string | null
 }
+export interface CanonicalLlmOneshotParams {
+  profile?: string | null
+  template?: string | null
+  instructions?: string | null
+  input?: string | null
+  variables?: Record<string, unknown> | null
+  task?: string | null
+  temperature?: number | null
+  max_tokens?: number | null
+  session_id?: string | null
+  direct?: boolean | null
+}
+export interface CanonicalLlmOneshotResult {
+  text: string
+  direct_receipt?: DirectOneshotReceipt | null
+}
+export interface DirectOneshotReceipt {
+  status: 'completed' | 'unsupported' | 'selection_refused' | 'route_failed' | 'invalid_input' | 'failed' | 'incomplete'
+  api_calls: number
+  model?: string | null
+  provider?: string | null
+  input_tokens?: number | null
+  output_tokens?: number | null
+  total_tokens?: number | null
+  cost_status?: 'unknown'
+  estimated_cost_usd?: number | null
+  elapsed_ms?: number | null
+}
 export interface CanonicalConfigGetResult {
   value?: string | boolean | null
   display?: string | null
@@ -7363,6 +7391,7 @@ export interface CanonicalRpcMethods {
   'inbox.read': { params: InboxReadParams; result: InboxReadResult }
   /** Native-owner only: admit the dispatcher's current claim on a kanban task. */
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
+  'llm.oneshot': { params: CanonicalLlmOneshotParams; result: CanonicalLlmOneshotResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
@@ -7442,6 +7471,7 @@ export const CANONICAL_RPC_METHODS = [
   'inbox.list',
   'inbox.read',
   'kanban.run',
+  'llm.oneshot',
   'profiles.list',
   'prompt.cancel',
   'prompt.receipt',

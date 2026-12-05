@@ -223,6 +223,28 @@ def _should_redact_pii(platform: Platform, enabled: bool) -> bool:
         return False
 
 
+def _slack_bot_token() -> str:
+    """The Slack bot token this profile can actually see, or ``""`` when there is none.
+
+    Single source of truth for every Slack capability probe: the tool gate and the rendered
+    platform note must never disagree about whether a token exists, or the prompt says "no API
+    access" to a session whose own adapter is posting with that token.
+
+    Profile secret scope, not bare env: under multiplex the env may hold another profile's token.
+    Only the unscoped default-profile path (UnscopedSecretError) reads the env; any other
+    scoped-read failure yields ``""`` rather than borrowing.
+    """
+    try:
+        from agent.secret_scope import UnscopedSecretError, get_secret
+
+        try:
+            return get_secret("SLACK_BOT_TOKEN") or ""
+        except UnscopedSecretError:
+            return os.environ.get("SLACK_BOT_TOKEN") or ""
+    except Exception:
+        return ""
+
+
 def _slack_tools_loaded() -> bool:
     """True iff the agent will actually have Slack tools this session.
 
@@ -238,19 +260,7 @@ def _slack_tools_loaded() -> bool:
     except Exception:
         pass
 
-    # Profile secret scope, not bare env: under multiplex the env may hold another
-    # profile's token. Only the unscoped default-profile path (UnscopedSecretError)
-    # reads the env; any other scoped-read failure fails closed rather than borrowing.
-    try:
-        from agent.secret_scope import UnscopedSecretError, get_secret
-
-        try:
-            token = get_secret("SLACK_BOT_TOKEN") or ""
-        except UnscopedSecretError:
-            token = os.environ.get("SLACK_BOT_TOKEN") or ""
-    except Exception:
-        return False
-    if not token.strip():
+    if not _slack_bot_token().strip():
         return False
     try:
         # Read-only loader: this runs per turn via _ephemeral_change_key, and _get_platform_tools
@@ -322,11 +332,44 @@ _SLACK_NO_TOOLS_NOTE = (
     "inline the current message's Slack block/attachment payload when available, but you "
     "still cannot call Slack APIs yourself."
 )
+# The middle state the boolean gate used to mislabel: no Slack toolset, but the workspace bot
+# token is a live credential. Rendering the paragraph above here is what made sessions answer
+# "I can't open the Slack permalink you linked (no Slack API access from here)" to links their
+# own adapter could read. State what is missing (tools) and what still works (the API).
+_SLACK_TOKEN_ONLY_NOTE = (
+    "**Platform notes:** You are running inside Slack with no Slack-specific toolset loaded, so "
+    "you cannot pin/unpin messages, manage channels, or list users — do not promise those. The "
+    "workspace bot token in `$HERMES_HOME/.env` (`SLACK_BOT_TOKEN`) is a working API credential "
+    "all the same: any channel or thread the bot can see is readable with `conversations.history` "
+    "and `conversations.replies`, and `chat.postMessage` posts. A permalink is a channel plus a "
+    "timestamp — `p1795956559284009` is ts `1795956559.284009` — so resolve the link before "
+    "reporting that you cannot open it. Read the token inside a script and never print it. The one "
+    "operation a bot token cannot perform is `search.messages` (user tokens only)."
+)
+
+
+def _slack_prompt_variant() -> str:
+    """Which Slack platform note this session renders: ``"tools"``, ``"token"`` or ``"none"``.
+
+    ``"token"`` is the no-toolset-but-usable-credential state. The variant — not just the tools
+    boolean — is the render input, so it is what belongs in the prompt cache key.
+    """
+    if _slack_tools_loaded():
+        return "tools"
+    return "token" if _slack_bot_token().strip() else "none"
+
+
+_SLACK_PLATFORM_NOTES = {
+    "tools": _SLACK_TOOLS_NOTE,
+    "token": _SLACK_TOKEN_ONLY_NOTE,
+    "none": _SLACK_NO_TOOLS_NOTE,
+}
 
 
 def _slack_platform_notes(context: SessionContext) -> list[str]:
-    # Capability note only when Slack tools are loaded; otherwise an honest disclaimer.
-    lines = ["", _SLACK_TOOLS_NOTE if _slack_tools_loaded() else _SLACK_NO_TOOLS_NOTE]
+    # Capability note only when Slack tools are loaded; otherwise a note that says exactly what is
+    # missing — a bare disclaimer also denies the bot token's reachable API.
+    lines = ["", _SLACK_PLATFORM_NOTES[_slack_prompt_variant()]]
     if context.shared_multi_user_session:
         lines.append(
             "In shared Slack threads, use the current turn's sender prefix as the only verified "

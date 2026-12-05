@@ -11,6 +11,8 @@ import { $shellChoice } from '@/store/shell-variant'
 import { $tipsEnabled } from '@/store/tips'
 import { $toursEnabled } from '@/store/tours'
 import { modePref, ThemeProvider } from '@/themes/context'
+import { portalTheme } from '@/themes/portal'
+import { installUserTheme, removeUserTheme } from '@/themes/user-themes'
 
 import { APPEARANCE_AREAS } from './appearance-contrib'
 import { AppearanceSettings } from './appearance-settings'
@@ -228,5 +230,43 @@ describe('Theme search', () => {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
     renderPage('theme')
     expect(search()).toBeTruthy()
+  })
+})
+
+describe('Theme contrast warnings (HADESK-309)', () => {
+  it('flags custom themes with failing contrast or customCSS, but not built-in Portal', () => {
+    const lowContrastSlug = 'test-low-contrast-theme'
+    const customCssSlug = 'test-custom-css-theme'
+
+    installUserTheme({
+      ...portalTheme,
+      name: lowContrastSlug,
+      label: 'Low Contrast Custom',
+      customCSS: undefined,
+      colors: { ...portalTheme.colors, background: '#0d2f86', foreground: '#1d4096' },
+      darkColors: undefined
+    })
+    installUserTheme({
+      ...portalTheme,
+      name: customCssSlug,
+      label: 'Custom CSS Skin',
+      customCSS: '.chat { color: #333; }'
+    })
+    disposers.push(
+      () => removeUserTheme(lowContrastSlug),
+      () => removeUserTheme(customCssSlug)
+    )
+
+    renderPage('theme')
+
+    const lowCard = screen.getByText('Low Contrast Custom').closest('button')!
+    expect(within(lowCard).getByText('Low contrast')).toBeTruthy()
+
+    const cssCard = screen.getByText('Custom CSS Skin').closest('button')!
+    expect(within(cssCard).getByText('Custom CSS')).toBeTruthy()
+
+    const portalCard = screen.getByText('Hermes Portal').closest('button')!
+    expect(within(portalCard).queryByText('Custom CSS')).toBeNull()
+    expect(within(portalCard).queryByText('Low contrast')).toBeNull()
   })
 })

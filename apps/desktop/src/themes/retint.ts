@@ -36,6 +36,7 @@ import {
   oklchToHex,
   readableInk
 } from './color'
+import { enforceThemeColors } from './contrast'
 import type { DesktopTheme, DesktopThemeColors } from './types'
 
 /** Small uppercase sidebar labels paint in the accent, so it must clear AA. */
@@ -120,7 +121,7 @@ function retintColors(colors: DesktopThemeColors, seed: string, isDark: boolean)
   next.primaryForeground = readableInk(seed)
   next.midgroundForeground = readableInk(seed)
 
-  return next
+  return enforceThemeColors(next)
 }
 
 /** The seed a palette should use, adapted to stay legible on its own sidebar. */

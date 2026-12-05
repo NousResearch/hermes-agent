@@ -105,6 +105,10 @@ def _publish_tool_snapshot(
             held = _frozen_tool_names(prefix_registered) if frozen else frozenset()
             new_defs, new_names = _merge_preserving_prefix(current_defs, new_defs, prefix_registered, held)
         new_defs, new_names = _drop_session_tools(agent, new_defs, new_names)
+        if getattr(agent, "_memory_mode_explicit", False) is True:
+            from agent.agent_init_memory import memory_tool_call_allowed
+            new_defs = [entry for entry in new_defs if memory_tool_call_allowed(agent, _def_name(entry))]
+            new_names = {_def_name(entry) for entry in new_defs}
         # Record the generation (the one read BEFORE the build: a registration that landed during it may
         # be missing from these definitions) and selection even when unchanged, so an in-flight older
         # caller can't clobber.
@@ -386,6 +390,10 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     merged_names = {_def_name(t) for t in merged}
     _reinject_authorized_dynamic_tools(agent, merged, merged_names)
     merged, merged_names = _drop_session_tools(agent, merged, merged_names)
+    if getattr(agent, "_memory_mode_explicit", False) is True:
+        from agent.agent_init_memory import memory_tool_call_allowed
+        merged = [entry for entry in merged if memory_tool_call_allowed(agent, _def_name(entry))]
+        merged_names = {_def_name(entry) for entry in merged}
     merged = _refresh_name_dependent_defs(merged, {_def_name(d) for d in pinned_defs} - merged_names, fresh)
     changed = merged != fresh_defs
     if changed:

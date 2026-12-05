@@ -3,18 +3,18 @@
 
 ``tier: official`` and ``tier: verified`` are a trust claim Hermes shows at install time (and the
 only tiers that may set ``default: true``, which installs an entry in every home), so only Nous
-may grant them. A PR needs an approval from one of ``APPROVERS`` when it adds an entry at a
-trusted tier or changes an existing entry's tier to one; pin bumps and edits of an entry already
-at that tier do not. A rename counts as a new entry. An entry that cannot be read is gated (fail
-closed); the structural job reports why it is invalid.
+may grant them. A PR needs an approval from one of ``APPROVERS`` when it grants that trust: adds
+an entry at a trusted tier, moves an entry onto one, or newly sets ``default: true``. Pin bumps
+and other edits of an entry already at its tier do not. A rename counts as a new entry. An entry
+that cannot be read, or a PR file list GitHub truncated, is gated (fail closed).
 
-The verdict is a commit status (``CONTEXT``) on the PR head, posted by
+The verdict is a commit status (``CONTEXT``) on the head commit, so it is shared by every open PR
+with that head: it is green only when each of them passes. It is posted by
 plugin-catalog-trusted-tier.yml, which runs from the default branch (``pull_request_target`` and
 ``workflow_run``): everything here reads the PR through the API and never checks out or runs PR
 code, so a PR cannot rewrite the gate judging it.
 
-    catalog_trusted_tier_approval.py --pr N
-    catalog_trusted_tier_approval.py --head OWNER:BRANCH --sha SHA   # the PR a review landed on
+    catalog_trusted_tier_approval.py --head OWNER:BRANCH --sha SHA
 
 Env: ``GITHUB_REPOSITORY``, ``GH_TOKEN`` (statuses: write), optional ``RUN_URL``.
 """
@@ -80,8 +80,9 @@ def _pages(fetch: Fetch, path: str) -> list[dict]:
         page += 1
 
 
-def _tier(fetch: Fetch, repo: str, path: str, ref: str) -> str | None:
-    """The entry's tier at ``ref``; None when the file does not exist there."""
+def _entry(fetch: Fetch, repo: str, path: str, ref: str) -> dict | str | None:
+    """The entry mapping at ``ref``; None when the file does not exist there, ``_UNREADABLE``
+    when it exists but is not a YAML mapping."""
     status, data = fetch("GET", f"/repos/{repo}/contents/{urllib.parse.quote(path)}?ref={ref}", None)
     if status == 404:
         return None
@@ -91,9 +92,21 @@ def _tier(fetch: Fetch, repo: str, path: str, ref: str) -> str | None:
         entry = YAML(typ="safe").load(base64.b64decode(data["content"]).decode("utf-8"))
     except (YAMLError, UnicodeDecodeError, ValueError):
         return _UNREADABLE
-    if not isinstance(entry, dict):
-        return _UNREADABLE
-    return str(entry.get("tier", "community"))
+    return entry if isinstance(entry, dict) else _UNREADABLE
+
+
+def _grant(old: dict | str | None, new: dict | str) -> str | None:
+    """What trust the change grants: a move onto a trusted tier, or ``default: true`` (installed
+    in every home) newly set. None when it grants neither."""
+    if not isinstance(new, dict):
+        return f"{_UNREADABLE} entry"
+    before = old if isinstance(old, dict) else {}
+    tier, old_tier = str(new.get("tier", "community")), before.get("tier", "community")
+    if tier in TRUSTED_TIERS and (tier != old_tier or not before):
+        return f"{old_tier if before else 'new entry'} -> {tier}"
+    if new.get("default") is True and before.get("default") is not True:
+        return "default: true newly set"
+    return None
 
 
 def _is_entry(path: str) -> bool:
@@ -102,19 +115,23 @@ def _is_entry(path: str) -> bool:
 
 
 def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
-    """``path: old -> new`` for each entry the PR moves onto a trusted tier."""
+    """``path: grant`` for each entry the PR grants trust to (``_grant``)."""
     head = pr["head"]["sha"]
     compare = _get(fetch, f"/repos/{repo}/compare/{pr['base']['sha']}...{head}")
     base = compare["merge_base_commit"]["sha"]
-    gated = []
-    for changed in _pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/files"):
+    files = _pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/files")
+    # The files endpoint stops at 3,000 entries without saying so; an entry past the cap would
+    # read as ungated, so an incomplete list is gated as a whole (fail closed).
+    gated = [] if len(files) >= pr["changed_files"] else [
+        f"the PR file list stops at {len(files)} of {pr['changed_files']} files"]
+    for changed in files:
         path = changed["filename"]
         if changed["status"] == "removed" or not _is_entry(path):
             continue
-        new = _tier(fetch, repo, path, head)
-        old = _tier(fetch, repo, path, base)
-        if new != old and new in (*TRUSTED_TIERS, _UNREADABLE):
-            gated.append(f"{path}: {old or 'new entry'} -> {new}")
+        new = _entry(fetch, repo, path, head)
+        grant = None if new is None else _grant(_entry(fetch, repo, path, base), new)
+        if grant:
+            gated.append(f"{path}: {grant}")
     return gated
 
 
@@ -129,53 +146,61 @@ def approved_by(reviews: list[dict]) -> list[str]:
 
 
 def verdict(fetch: Fetch, repo: str, pr: dict) -> tuple[str, str]:
-    """(commit status state, description) for the PR's current head."""
+    """(commit status state, description) for one PR at its head."""
     gated = gated_entries(fetch, repo, pr)
     for line in gated:
         # Paths are PR-controlled; printed plainly, never inside a workflow command.
-        print(f"trusted tier: {line}")
+        print(f"PR #{pr['number']} trusted tier: {line}")
     if not gated:
-        return "success", "No catalog entry moves onto the official or verified tier"
+        return "success", "No catalog entry moves onto a trusted tier or default: true"
     approvers = approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"))
     if approvers:
         return "success", f"Trusted tier approved by {', '.join(approvers)}"
     names = " or ".join(APPROVERS.values())
-    return "failure", f"{len(gated)} entry(s) at official/verified tier need approval from {names}"
+    return "failure", f"PR #{pr['number']}: {len(gated)} trusted-tier change(s) need approval from {names}"
 
 
-def find_pr(fetch: Fetch, repo: str, head: str, sha: str) -> dict | None:
-    """The open PR from ``owner:branch`` whose head is ``sha``; None once the head has moved."""
-    query = urllib.parse.urlencode({"state": "open", "head": head})
-    for pr in _pages(fetch, f"/repos/{repo}/pulls?{query}"):
-        if pr["head"]["sha"] == sha:
-            return pr
-    return None
+def find_prs(fetch: Fetch, repo: str, head: str, sha: str) -> list[dict]:
+    """Every open PR whose head is ``sha``: the status is keyed by commit, so it is shared by all
+    of them. Empty once the head has moved."""
+    candidates = _pages(fetch, f"/repos/{repo}/commits/{sha}/pulls")
+    if not head.startswith(":"):  # a deleted fork has no owner
+        query = urllib.parse.urlencode({"state": "open", "head": head})
+        candidates += _pages(fetch, f"/repos/{repo}/pulls?{query}")
+    found = {pr["number"]: pr for pr in candidates
+             if pr["state"] == "open" and pr["head"]["sha"] == sha}
+    # The list endpoints omit changed_files; the single-PR read carries it.
+    return [_get(fetch, f"/repos/{repo}/pulls/{number}") for number in sorted(found)]
+
+
+def _post(fetch: Fetch, repo: str, sha: str, state: str, description: str) -> None:
+    status = {"state": state, "context": CONTEXT, "description": description[:140]}
+    if os.environ.get("RUN_URL"):
+        status["target_url"] = os.environ["RUN_URL"]
+    code, _ = fetch("POST", f"/repos/{repo}/statuses/{sha}", status)
+    if code != 201:
+        raise RuntimeError(f"posting the commit status: HTTP {code}")
 
 
 def main(argv: list[str] | None = None, fetch: Fetch | None = None) -> int:
     parser = argparse.ArgumentParser(description="Post the trusted-tier approval status.")
-    parser.add_argument("--pr", type=int)
-    parser.add_argument("--head", help="OWNER:BRANCH of the PR head")
-    parser.add_argument("--sha", help="the head commit the review was submitted on")
+    parser.add_argument("--head", required=True, help="OWNER:BRANCH of the PR head")
+    parser.add_argument("--sha", required=True, help="the head commit to judge")
     args = parser.parse_args(argv)
     repo = os.environ["GITHUB_REPOSITORY"]
     fetch = fetch or github_fetch(os.environ["GH_TOKEN"])
 
-    if args.pr is not None:
-        pr = _get(fetch, f"/repos/{repo}/pulls/{args.pr}")
-    else:
-        pr = find_pr(fetch, repo, args.head, args.sha)
-        if pr is None:
-            print("No open PR has that head any more; the newer head's own run sets the status.")
-            return 0
-    state, description = verdict(fetch, repo, pr)
-    print(f"PR #{pr['number']} @ {pr['head']['sha']}: {state}: {description}")
-    status = {"state": state, "context": CONTEXT, "description": description[:140]}
-    if os.environ.get("RUN_URL"):
-        status["target_url"] = os.environ["RUN_URL"]
-    code, _ = fetch("POST", f"/repos/{repo}/statuses/{pr['head']['sha']}", status)
-    if code != 201:
-        raise RuntimeError(f"posting the commit status: HTTP {code}")
+    prs = [pr for pr in find_prs(fetch, repo, args.head, args.sha) if pr["head"]["sha"] == args.sha]
+    if not prs:
+        print("No open PR has that head any more; the newer head's own run sets the status.")
+        return 0
+    # Pending first: a run that dies mid-way must leave the head blocked, not an older green.
+    _post(fetch, repo, args.sha, "pending", "Checking trusted-tier changes")
+    verdicts = [verdict(fetch, repo, pr) for pr in prs]
+    failed = [v for v in verdicts if v[0] != "success"]
+    state, description = failed[0] if failed else verdicts[0]
+    print(f"{args.sha}: {state}: {description}")
+    _post(fetch, repo, args.sha, state, description)
     return 0
 
 

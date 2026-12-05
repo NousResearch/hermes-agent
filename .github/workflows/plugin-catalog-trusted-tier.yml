@@ -1,7 +1,8 @@
 name: Plugin catalog trusted tier
 
 # Merge gate: a PR that adds a plugin-catalog entry at `tier: official` or `tier: verified`, or
-# moves an entry onto one of those tiers, needs an approval from teknium1 or unsupportedpastels.
+# moves an entry onto one of those tiers, or newly sets `default: true` (installed in every home),
+# needs an approval from teknium1 or unsupportedpastels.
 # scripts/ci/catalog_trusted_tier_approval.py decides and posts the commit status
 # "Plugin catalog trusted-tier approval" on the PR head; the protect-main ruleset requires it, so
 # it is posted on EVERY PR (success at once when no entry changes tier).
@@ -62,9 +63,13 @@ jobs:
         if: github.event_name == 'pull_request_target'
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          # PR-controlled strings: passed as env, never spliced into the script. The event's
+          # own head SHA, never the PR's live head, so every writer for a SHA shares its
+          # concurrency group.
+          HEAD_REF: ${{ github.event.pull_request.head.repo.owner.login }}:${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python3 -I scripts/ci/catalog_trusted_tier_approval.py --pr "$PR_NUMBER"
+        run: python3 -I scripts/ci/catalog_trusted_tier_approval.py --head "$HEAD_REF" --sha "$HEAD_SHA"
 
       - name: Post the verdict after a review
         if: github.event_name == 'workflow_run'

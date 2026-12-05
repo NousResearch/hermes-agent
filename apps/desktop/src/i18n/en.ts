@@ -2068,6 +2068,8 @@ export const en: Translations = {
         switchedToLocal: 'Terminal commands now run locally. Applies to new sessions.'
       },
       browserRealProfile: {
+        unavailable:
+          'Not available: the machine running Hermes has no Chrome, Edge, Brave or Chromium set as its default browser, so there is no profile to copy. Cloud agents never have one.',
         label: 'Use My Real Browser Profile',
         description:
           "Copies your default browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new sessions.",

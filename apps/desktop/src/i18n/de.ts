@@ -2337,6 +2337,10 @@ export const deOverrides = {
       updateDirFailed: 'Standardordner konnte nicht aktualisiert werden',
       clearDirFailed: 'Standardordner konnte nicht geleert werden'
     },
+    backup: {
+      unavailableHere:
+        'Für diesen Agenten nicht verfügbar: Seine Einstellungen liegen in einer Remote-Konfiguration statt in einer Einstellungsdatei auf seinem Rechner, und Sicherung und Übertragung kopieren diese Datei.'
+    },
     toolsets: {
       loadingConfig: 'Konfiguration wird geladen',
       savedTitle: 'Zugangsdaten gespeichert',
@@ -2434,6 +2438,8 @@ export const deOverrides = {
         switchedToLocal: 'Terminalbefehle laufen jetzt lokal. Gilt für neue Sessions.'
       },
       browserRealProfile: {
+        unavailable:
+          'Nicht verfügbar: Auf dem Rechner, auf dem Hermes läuft, ist weder Chrome, Edge, Brave noch Chromium als Standardbrowser eingestellt, daher gibt es kein Profil zum Kopieren. Cloud-Agenten haben nie eines.',
         label: 'Mein echtes Browser-Profil verwenden',
         description:
           'Kopiert die Anmeldungen und Cookies Ihres Standardbrowsers in einen verwalteten Schnappschuss, mit dem der Agent browst, und meldet auch den In-App-Browser damit an. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Sessions.',

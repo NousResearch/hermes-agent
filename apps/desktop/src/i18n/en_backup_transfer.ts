@@ -8,6 +8,8 @@ export const enBackupTransfer: BackupTransferTranslations = {
   backupTitle: 'Back up this agent',
   backupHelp:
     'One file with everything: every profile, settings, memory, skills, schedules, chat history and keys. Keep it private.',
+  unavailableHere:
+    'Not available for this agent: its settings live in remote configuration instead of a settings file on its machine, and backup and transfer copy that file.',
   backup: 'Back up',
   backupRunning: 'Backing up…',
   backupSaved: 'Saved.',

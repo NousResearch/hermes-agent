@@ -237,3 +237,28 @@ class TestLinuxProfileDir:
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("XDG_CONFIG_HOME", "/home/t/.config")
         assert bc.real_profile_data_dir("edge", "Linux") == "/home/t/.config/microsoft-edge"
+
+
+class TestRealProfileAvailable:
+    """``/api/status`` advertises this so Desktop can turn the real-profile switch off, with the
+    reason, on a machine whose real-profile launch would fail (a cloud agent's container)."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh(self, monkeypatch):
+        monkeypatch.setattr(bc, "_real_profile_available_cache", None)
+
+    def test_no_default_browser_is_unavailable(self):
+        # The Docker image has no xdg-settings at all: detection runs it and gets nothing back.
+        with patch.object(bc, "_run_stdout", return_value=None), patch.object(bc.platform, "system", return_value="Linux"):
+            assert bc.real_profile_available() is False
+
+    def test_installed_stable_chromium_default_is_available(self):
+        with (patch.object(bc, "detect_default_chromium", return_value="chrome"),
+              patch.object(bc, "chromium_executable", return_value="/usr/bin/google-chrome")):
+            assert bc.real_profile_available() is True
+
+    @pytest.mark.parametrize("default", [bc.UNSUPPORTED_CHANNEL, "chrome"])
+    def test_channel_default_or_missing_binary_is_unavailable(self, default):
+        with (patch.object(bc, "detect_default_chromium", return_value=default),
+              patch.object(bc, "chromium_executable", return_value=None)):
+            assert bc.real_profile_available() is False

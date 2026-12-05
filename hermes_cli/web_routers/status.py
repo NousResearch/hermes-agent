@@ -26,7 +26,9 @@ from gateway.status import (
     runtime_status_heartbeat_age_s, runtime_status_is_stale)
 from gateway.status_served import local_liveness_pid
 from hermes_cli import __release_date__
+from hermes_cli.browser_connect import real_profile_available
 from hermes_cli.config import get_config_path, get_env_path
+from hermes_cli.config_backend import supports_file_tooling
 from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
 from hermes_cli.version_info import get_version_info
 from hermes_constants import get_process_hermes_home, profile_name_for_home
@@ -669,6 +671,9 @@ async def get_status(profile: Optional[str] = None,
             "version": local["version"], "release_date": __release_date__,
             # `hermes import --keep-host` and /api/ops/transfer/*: a client checks it before a transfer.
             "import_keep_host": 1,
+            # False on a backend with no config.yaml (Remote Config): backup/import, which copy that
+            # file, refuse there, so a client disables them up front instead of failing mid-run.
+            "config_file_tooling": supports_file_tooling(),
             "config_version": local["config_version"], "latest_config_version": local["latest_config_version"],
             "can_update_hermes": local["can_update_hermes"],
             "gateway_running": gateway_running, "gateway_state": gateway_state,
@@ -694,6 +699,11 @@ async def get_status(profile: Optional[str] = None,
         install_id = await run_in_threadpool(get_install_id)
         if install_id:
             status["install_id"] = install_id
+
+        # Whether browser.use_real_profile can work here (a supported default Chromium is
+        # installed); false on a headless host such as a cloud agent. Host detail, so verified only.
+        if verified:
+            status["real_browser_profile"] = await run_in_threadpool(real_profile_available)
 
         # Advisory only. Expose no paths or process identities on this public probe.
         from hermes_cli.shared_profile_warning import shared_profile_warning

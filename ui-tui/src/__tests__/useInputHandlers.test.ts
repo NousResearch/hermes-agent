@@ -10,7 +10,8 @@ import {
   resolveCtrlCComposerAction,
   resolveDoubleEscAction,
   shouldDetachEditedHistoryInput,
-  shouldFallThroughForScroll
+  shouldFallThroughForScroll,
+  widgetInputFromEvent
 } from '../app/useInputHandlers.js'
 
 const baseKey = {
@@ -50,6 +51,44 @@ describe('shouldFallThroughForScroll — keep transcript scrolling alive during 
 
   it('does NOT fall through for unrelated state (no scroll keys held)', () => {
     expect(shouldFallThroughForScroll(baseKey)).toBe(false)
+  })
+})
+
+describe('widgetInputFromEvent — forward bracketed-paste metadata to the active widget', () => {
+  type WidgetKey = Parameters<typeof widgetInputFromEvent>[1]
+  type WidgetEvent = Parameters<typeof widgetInputFromEvent>[2]
+
+  const pastedText = 'first line\nsecond line\r\n\tindented third\n'
+  const eventWith = (isPasted: boolean | undefined) => ({ keypress: { isPasted } }) as unknown as WidgetEvent
+
+  it('preserves multiline pasted text exactly and marks it as pasted', () => {
+    const key = { ...baseKey } as unknown as WidgetKey
+
+    const input = widgetInputFromEvent(pastedText, key, eventWith(true))
+
+    expect(input.ch).toBe(pastedText)
+    expect(input.key).toBe(key)
+    expect(input.isPasted).toBe(true)
+  })
+
+  it('forwards isPasted=false for typed input without altering ch or key', () => {
+    const key = { ...baseKey } as unknown as WidgetKey
+
+    const input = widgetInputFromEvent('a', key, eventWith(false))
+
+    expect(input.ch).toBe('a')
+    expect(input.key).toBe(key)
+    expect(input.isPasted).toBe(false)
+  })
+
+  it('forwards an absent isPasted as undefined rather than coercing it', () => {
+    const key = { ...baseKey } as unknown as WidgetKey
+
+    const input = widgetInputFromEvent(pastedText, key, eventWith(undefined))
+
+    expect(input.ch).toBe(pastedText)
+    expect(input.key).toBe(key)
+    expect(input.isPasted).toBeUndefined()
   })
 })
 

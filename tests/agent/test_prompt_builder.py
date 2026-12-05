@@ -411,6 +411,24 @@ class TestBuildSkillsSystemPrompt:
         assert "alpha" not in empty_again
         assert "alpha" in full_again and "beta" in full_again
 
+    def test_bound_skills_scopes_plugin_registered_skills(self, monkeypatch, tmp_path):
+        """Plugin skills (ctx.register_skill) are scoped too: a bound job sees only the plugin
+        skills it loaded, by the qualified ``plugin:skill`` name skill_view returns."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        self._make_skills(tmp_path, "web-crawler")
+        monkeypatch.setattr(
+            "agent.prompt_builder._plugin_skill_prompt_rows",
+            lambda *a, **k: [("acme:alpha", "alpha skill"), ("acme:beta", "beta skill")],
+        )
+
+        bound = build_skills_system_prompt(bound_skills=["acme:alpha"])
+        assert "acme:alpha" in bound
+        assert "acme:beta" not in bound
+        assert "web-crawler" not in bound
+
+        assert "acme:beta" in build_skills_system_prompt(bound_skills=None)
+        assert "acme:alpha" not in build_skills_system_prompt(bound_skills=[])
+
 # =========================================================================
 # Context files prompt builder
 # =========================================================================

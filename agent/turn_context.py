@@ -441,10 +441,8 @@ class PreflightCompressionTimedOut(RuntimeError):
 
 
 def timed_out_request_fits_window(agent, request_tokens: int) -> bool:
-    """True when a host-timed-out compression left a request that still fits the model window, so the
-    turn sends it uncompressed (the cooldown-blocked path does the same every turn). Shared by the
-    turn-start preflight and the mid-turn pre-API gate: a slow summariser must not turn a session that
-    fits its window into a turn that can never run (#113646, #114594). An unknown window is not a fit."""
+    """True (and log the uncompressed send) when the estimated request fits the model window;
+    an unknown window is not a fit."""
     from agent.conversation_compression import request_exceeds_model_window
 
     if request_exceeds_model_window(agent, request_tokens) is not False:

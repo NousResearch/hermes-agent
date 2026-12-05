@@ -4400,6 +4400,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     zoomIn: string
     zoomOut: string
     resetZoom: string
+    close: string
     imagePreviewFailed: string
     imageAttach: string
     imageWriteFailed: string

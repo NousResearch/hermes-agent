@@ -41,6 +41,7 @@ class FailoverReason(enum.Enum):
     billing = "billing"                  # 402 or confirmed credit exhaustion — rotate immediately
     rate_limit = "rate_limit"            # 429 or quota-based throttling — backoff then rotate
     upstream_rate_limit = "upstream_rate_limit"  # Aggregator's upstream model 429 — fallback model, key is healthy
+    upstream_unavailable = "upstream_unavailable"  # Relay temporarily has no upstream serving the model
     upstream_blocked = "upstream_blocked"  # 403 from a WAF/CDN/proxy in front of the provider — key is healthy, fallback
     region_blocked = "region_blocked"  # 403 by the provider's region/territory policy — key is healthy, another provider can serve it
     overloaded = "overloaded"            # 503/529 — provider overloaded, backoff
@@ -620,6 +621,7 @@ _V_RATE_LIMIT = _v(_R.rate_limit, **_ROTATE_FALLBACK)
 _V_AUTH_ROTATE = _v(_R.auth, retryable=False, **_ROTATE_FALLBACK)
 _V_AUTH_FALLBACK = _v(_R.auth, **_ABORT_FALLBACK)
 _V_MODEL_NOT_FOUND = _v(_R.model_not_found, **_ABORT_FALLBACK)
+_V_UPSTREAM_UNAVAILABLE = _v(_R.upstream_unavailable, **_ABORT_FALLBACK)
 _V_UPSTREAM_BLOCKED = _v(_R.upstream_blocked, **_ABORT_FALLBACK)
 # Region-restricted like upstream_blocked: no retry helps, another provider (or a supported egress) can.
 _V_REGION_BLOCKED = _v(_R.region_blocked, **_ABORT_FALLBACK)
@@ -803,6 +805,8 @@ _OVERFLOW_AS_5XX_RULES = (
 # Free Tier (billing, not missing model); policy block before model_not_found.
 _404_RULES = (
     (_403_404_WALL_PATTERNS, _V_BILLING), (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED),
+    # The missing credentials belong to the relay upstream; rotating the caller's key will not help.
+    (("no credentials are serving ",), _V_UPSTREAM_UNAVAILABLE),
     (_MODEL_NOT_FOUND_PATTERNS, _V_MODEL_NOT_FOUND),
 )
 

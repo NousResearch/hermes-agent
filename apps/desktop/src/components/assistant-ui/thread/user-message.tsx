@@ -5,6 +5,7 @@ import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } fro
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { DirectiveContent } from '@/components/assistant-ui/directive-text'
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
+import { useClampLineDirection } from '@/components/assistant-ui/thread/clamp-line-direction'
 import {
   messageAttachmentRefs,
   messageContentText,
@@ -620,6 +621,7 @@ export const UserMessage: FC<{
   // toggles the 2-line clamp so long prompts are still fully readable.
   const readOnly = isWatchWindow()
   const { bodyClamped, clampActive, clampInnerRef, expanded, setExpanded } = useUserBubbleClamp(readOnly, touch)
+  useClampLineDirection(clampInnerRef)
   const pinnable = usePromptPinOffered()
 
   // Injected background-process notification, not a human prompt — render the

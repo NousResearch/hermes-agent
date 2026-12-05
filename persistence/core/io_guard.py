@@ -17,6 +17,7 @@ critical section.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import threading
 import traceback
@@ -42,8 +43,16 @@ def set_mode(mode: str) -> str:
 
 
 @lru_cache(maxsize=1)
-def _root() -> Path:
-    return Path(project_root_str()).resolve()
+def _root_prefixes() -> tuple[str, ...]:
+    raw = os.path.normpath(project_root_str())
+    resolved = os.path.realpath(raw)
+    return tuple(dict.fromkeys(prefix.rstrip(os.sep) + os.sep for prefix in (raw, resolved)))
+
+
+def warm() -> None:
+    """Preload the install root and allowlist outside any guarded lock (no import-time I/O)."""
+    _root_prefixes()
+    allowlist()
 
 
 class StorageIOUnderMemoryLock(RuntimeError):
@@ -56,6 +65,7 @@ class MemoryLock:
     __slots__ = ("_inner", "name")
 
     def __init__(self, name: str, inner=None):
+        warm()
         self.name = name
         self._inner = inner if inner is not None else threading.Lock()
 
@@ -98,11 +108,14 @@ class MemoryLock:
 
 @lru_cache(maxsize=2048)
 def _section(name: str, code) -> str:
-    try:
-        path = Path(code.co_filename).resolve().relative_to(_root()).as_posix()
-    except ValueError:
-        path = Path(code.co_filename).name
-    return f"{name} {path}:{code.co_qualname}"
+    # Purely lexical normalization against the warmed root prefixes: zero filesystem syscalls
+    # while a guarded lock is held, even on a cold cache miss.
+    filename = os.path.normpath(code.co_filename)
+    for prefix in _root_prefixes():
+        if filename.startswith(prefix):
+            rel = filename[len(prefix):].replace("\\", "/")
+            return f"{name} {rel}:{code.co_qualname}"
+    return f"{name} {os.path.basename(filename)}:{code.co_qualname}"
 
 
 @lru_cache(maxsize=1)
@@ -113,11 +126,6 @@ def allowlist() -> frozenset:
     except OSError:
         return frozenset()
     return frozenset(line.strip() for line in lines if line.strip() and not line.startswith("#"))
-
-
-# Warm the root path and allowlist at import time so the first guarded check does no disk I/O under a lock.
-_root()
-allowlist()
 
 
 def held_sections() -> tuple:

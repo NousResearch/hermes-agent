@@ -84,7 +84,16 @@ class FakeTerminal {
 
   scrollToBottom() {}
 
-  open() {}
+  // xterm mounts its hidden input textarea inside the host; ChatPage wires
+  // its IME listeners to it, and keydowns must be able to reach it.
+  textarea: HTMLTextAreaElement | undefined;
+
+  open(host: HTMLElement) {
+    const textarea = document.createElement("textarea");
+    textarea.className = "xterm-helper-textarea";
+    host.appendChild(textarea);
+    this.textarea = textarea;
+  }
 
   paste() {}
 
@@ -408,6 +417,44 @@ describe("ChatPage", () => {
       expect(paste.defaultPrevented).toBe(true);
     } finally {
       pasteSpy.mockRestore();
+    }
+  });
+
+  // Android IMEs (Gboard, SwiftKey, Samsung Keyboard) report every key as a
+  // keydown with keyCode 229 and/or key "Process". xterm handles those keys
+  // from its own keydown listener on the hidden textarea (CompositionHelper
+  // diffs the textarea), so the #52111 guard on the terminal host may shield
+  // the React root from the event but must not stop it before the textarea.
+  // Each half of the guard's predicate gets its own case (browsers send
+  // 229/"Unidentified" as well as 0/"Process"), and an ordinary key is the
+  // negative control: the guard must not shield the React root from it.
+  it.each([
+    { label: "keyCode 229 / key Unidentified", keyCode: 229, key: "Unidentified", shielded: true },
+    { label: "keyCode 0 / key Process", keyCode: 0, key: "Process", shielded: true },
+    { label: "keyCode 8 / key Backspace", keyCode: 8, key: "Backspace", shielded: false },
+  ])("lets a $label keydown reach the xterm textarea (React root shielded: $shielded)", async ({ keyCode, key, shielded }) => {
+    const host = await renderChat();
+    const textarea = host.querySelector("textarea")!;
+    const seenByTextarea = vi.fn();
+    const seenByReactRoot = vi.fn();
+    textarea.addEventListener("keydown", seenByTextarea, true);
+    container.addEventListener("keydown", seenByReactRoot);
+    try {
+      const keydown = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key,
+        keyCode,
+      });
+      expect(keydown.keyCode).toBe(keyCode);
+      await act(async () => {
+        textarea.dispatchEvent(keydown);
+      });
+      expect(seenByTextarea).toHaveBeenCalledTimes(1);
+      expect(seenByReactRoot).toHaveBeenCalledTimes(shielded ? 0 : 1);
+    } finally {
+      textarea.removeEventListener("keydown", seenByTextarea, true);
+      container.removeEventListener("keydown", seenByReactRoot);
     }
   });
 

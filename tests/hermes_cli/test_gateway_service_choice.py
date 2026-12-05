@@ -290,7 +290,11 @@ def test_service_status_reports_store_alias_unavailable_on_windows(supervisor, m
 
     monkeypatch.setattr(gateway, "_service_backend", lambda **kw: "windows")
     monkeypatch.setattr(gateway, "_is_service_installed", lambda: False)
-    monkeypatch.setattr(gateway_windows_store, "autostart_problem", lambda: "alias is turned off")
+    monkeypatch.setattr(gateway_windows_store, "_python", lambda: r"C:\Program Files\WindowsApps\Nous.Hermes\python.exe")
+    monkeypatch.setattr(gateway_windows_store, "is_packaged_program", lambda _p: True)
+    def _alias_off(_p):
+        raise gateway_windows_store.AliasUnavailable("alias is turned off")
+    monkeypatch.setattr(gateway_windows_store, "logon_program", _alias_off)
     status = setup_service.service_status()
     assert (status["available"], status["backend"], status["reason"]) == (False, "windows", "alias_unavailable")
 
@@ -413,3 +417,65 @@ def test_wizard_start_does_not_spawn_over_reserved_owner(supervisor, monkeypatch
         assert not spawned
     finally:
         owner.close()
+
+
+def test_service_status_is_readonly_on_minimal_managed_home(tmp_path, monkeypatch):
+    home = tmp_path / "managed-home"
+    home.mkdir()
+    (home / ".managed").write_text("nix\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr("hermes_constants.is_container", lambda: False)
+    monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
+    monkeypatch.setattr(gateway, "_service_backend", lambda: "systemd")
+    monkeypatch.setattr(gateway, "_is_service_installed", lambda: False)
+
+    status = setup_service.service_status()
+    assert status == {
+        "available": False,
+        "backend": "systemd",
+        "installed": False,
+        "choice": None,
+        "managed": True,
+        "reason": "managed",
+    }
+    assert sorted(p.name for p in home.iterdir()) == [".managed"]
+
+
+def test_decline_flags_on_managed_host_report_managed_once(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    home = tmp_path / "managed-home"
+    home.mkdir()
+    (home / ".managed").write_text("nix\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    wrapped = setup_service.with_service_choice(gateway.gateway_command)
+
+    wrapped(SimpleNamespace(gateway_command="install", decline=True))
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "managed by nix" in err
+
+    wrapped(SimpleNamespace(gateway_command="uninstall", decline=True, system=False))
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.count("managed by nix") == 1
+
+
+def test_windows_store_alias_enabled_with_stale_launcher_stays_available(monkeypatch):
+    from hermes_cli import gateway_windows_store as store
+
+    monkeypatch.setattr("hermes_constants.is_container", lambda: False)
+    monkeypatch.setattr("hermes_cli.config.is_managed", lambda: False)
+    monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
+    monkeypatch.setattr(gateway, "_service_backend", lambda: "windows")
+    monkeypatch.setattr(store, "_python", lambda: r"C:\Program Files\WindowsApps\Nous.Hermes\python.exe")
+    monkeypatch.setattr(store, "is_packaged_program", lambda _p: True)
+
+    monkeypatch.setattr(store, "logon_program", lambda _p: r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\hermes.exe")
+    assert setup_service.service_unavailable_reason() is None
+
+    def _raise_unavailable(_p):
+        raise store.AliasUnavailable("alias off")
+
+    monkeypatch.setattr(store, "logon_program", _raise_unavailable)
+    assert setup_service.service_unavailable_reason() == "alias_unavailable"

@@ -140,7 +140,7 @@ export function createGatewayService(options: Options) {
   let pending: Promise<unknown> = Promise.resolve()
 
   // Passive reads fail closed: a missing or older Hermes hides the toggle instead of erroring.
-  async function get(): Promise<GatewayServiceStatus> {
+  async function readStatus(): Promise<GatewayServiceStatus> {
     try {
       const result = await options.run(STATUS_ARGS, { label: 'hermes gateway service-status', timeoutMs: STATUS_TIMEOUT_MS })
       const status = result.code === 0 ? parseGatewayServiceStatus(result.stdout) : null
@@ -159,6 +159,11 @@ export function createGatewayService(options: Options) {
     }
   }
 
+  /** Waits for any in-flight set() so a newly mounted screen never reads stale pre-write state. */
+  function get(): Promise<GatewayServiceStatus> {
+    return pending.then(() => readStatus())
+  }
+
   async function change(args: string[], label: string) {
     const result = await options.run(args, { label, timeoutMs: CHANGE_TIMEOUT_MS })
 
@@ -170,13 +175,13 @@ export function createGatewayService(options: Options) {
   async function apply(enabled: boolean): Promise<GatewayServiceStatus> {
     if (enabled) {
       await change(ENABLE_ARGS, 'hermes gateway install')
-    } else if ((await get()).installed) {
+    } else if ((await readStatus()).installed) {
       await change(UNINSTALL_ARGS, 'hermes gateway uninstall')
     } else {
       await change(DECLINE_ARGS, 'hermes gateway install --decline')
     }
 
-    const next = await get()
+    const next = await readStatus()
     broadcast(next)
 
     return next

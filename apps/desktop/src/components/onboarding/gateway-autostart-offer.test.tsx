@@ -151,3 +151,30 @@ test('local-target and offer predicates fail closed', () => {
   expect(shouldOfferGatewayAutostart(null)).toBe(false)
   expect(shouldOfferGatewayAutostart(status())).toBe(true)
 })
+
+test('hides the offer immediately when onChanged reports a settled choice from another screen', async () => {
+  let listener: ((next: GatewayServiceStatus) => void) | undefined
+  const api = {
+    get: vi.fn(async () => status()),
+    set: vi.fn(async () => status({ installed: false, choice: 'decline' })),
+    onChanged: vi.fn((cb: (next: GatewayServiceStatus) => void) => {
+      listener = cb
+
+      return () => {
+        listener = undefined
+      }
+    })
+  }
+  window.hermesDesktop = { ...original, gatewayService: api }
+
+  render(<Harness />)
+  expect(await screen.findByRole('checkbox', { name: copy.title })).toBeTruthy()
+
+  act(() => {
+    listener?.(status({ installed: false, choice: 'decline' }))
+  })
+
+  await waitFor(() => expect(screen.queryByRole('checkbox', { name: copy.title })).toBeNull())
+  fireEvent.click(screen.getByRole('button', { name: 'Finish' }))
+  expect(api.set).not.toHaveBeenCalled()
+})

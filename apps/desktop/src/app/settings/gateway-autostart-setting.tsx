@@ -47,12 +47,14 @@ export function GatewayAutostartSetting() {
   const [loadFailed, setLoadFailed] = useState(false)
   const revision = useRef(0)
 
+  const bumpRevision = useCallback(() => ++revision.current, [])
+
   const load = useCallback(async () => {
     if (!bridge) {
       return
     }
 
-    const version = ++revision.current
+    const version = bumpRevision()
     setLoadFailed(false)
 
     try {
@@ -67,7 +69,7 @@ export function GatewayAutostartSetting() {
         notifyError(error, copy.loadFailed)
       }
     }
-  }, [bridge, copy.loadFailed])
+  }, [bridge, bumpRevision, copy.loadFailed])
 
   useEffect(() => {
     if (!bridge || !local) {
@@ -75,7 +77,7 @@ export function GatewayAutostartSetting() {
     }
 
     const unsubscribe = bridge.onChanged(next => {
-      revision.current++
+      bumpRevision()
       setStatus(next)
       setLoadFailed(false)
     })
@@ -83,10 +85,10 @@ export function GatewayAutostartSetting() {
     void load()
 
     return () => {
-      revision.current++
+      bumpRevision()
       unsubscribe()
     }
-  }, [bridge, load, local])
+  }, [bridge, bumpRevision, load, local])
 
   if (!bridge || !local) {
     return null

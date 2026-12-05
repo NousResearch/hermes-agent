@@ -49,12 +49,17 @@ def with_service_choice(cmd_gateway):
     """``gateway install|uninstall`` with ``--decline``: install records the opt-out and installs
     nothing; uninstall records it once the service is gone. Without the flag: ``cmd_gateway``."""
     def run(args):
+        from hermes_cli.config import is_managed, managed_error
+
         if getattr(args, "decline", False) and args.gateway_command == "install":
+            if is_managed():
+                managed_error("configure gateway service")
+                return
             record_service_choice("decline")
             print("✓ Gateway service declined. Install it any time: hermes gateway install")
             return
         cmd_gateway(args)
-        if getattr(args, "decline", False):
+        if getattr(args, "decline", False) and not is_managed():
             record_service_choice("decline")
     return run
 
@@ -129,8 +134,22 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
 
 
 def _recorded_choice():
-    from hermes_cli.config import load_config
-    return load_config().get("gateway", {}).get("service_install_choice")
+    """Read ``gateway.service_install_choice`` without touching the filesystem (no dir creation)."""
+    from hermes_cli.config import get_config_path
+    from hermes_cli.config_backend import config_exists, read_config_doc
+
+    path = get_config_path()
+    if not config_exists(path):
+        return None
+    try:
+        data = read_config_doc(path)
+    except Exception:
+        logger.debug("service choice read failed", exc_info=True)
+        return None
+    if not isinstance(data, dict):
+        return None
+    gateway_cfg = data.get("gateway")
+    return gateway_cfg.get("service_install_choice") if isinstance(gateway_cfg, dict) else None
 
 
 def _requests_install_options(args) -> bool:
@@ -190,9 +209,14 @@ def service_unavailable_reason() -> str | None:
         return "unsupported"
     if backend == "windows":
         try:
-            from hermes_cli.gateway_windows_store import autostart_problem
-            if autostart_problem() is not None:
-                return "alias_unavailable"
+            from hermes_cli.gateway_windows_store import (
+                AliasUnavailable, _python, is_packaged_program, logon_program,
+            )
+            python = _python()
+            if is_packaged_program(python):
+                logon_program(python)
+        except AliasUnavailable:
+            return "alias_unavailable"
         except Exception:
             logger.debug("Store alias probe failed", exc_info=True)
     return None

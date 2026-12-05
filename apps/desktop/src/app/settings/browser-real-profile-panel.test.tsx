@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserRealProfilePanel } from './browser-real-profile-panel'
 
 const mocks = vi.hoisted(() => ({
+  available: true,
   cache: vi.fn(),
   loadedConfig: {} as Record<string, unknown>,
   notify: vi.fn(),
@@ -28,7 +29,8 @@ vi.mock('@/i18n', () => ({
             enabledMessage: 'New sessions use the snapshot.',
             disabledTitle: 'Real-profile browsing off',
             disabledMessage: 'Snapshot will be deleted.',
-            failedSave: 'Could not save the real-profile setting'
+            failedSave: 'Could not save the real-profile setting',
+            unavailable: 'Not available: no default Chromium where Hermes runs.'
           }
         }
       }
@@ -39,6 +41,10 @@ vi.mock('@/i18n', () => ({
 vi.mock('@/store/notifications', () => ({
   notify: (...args: unknown[]) => mocks.notify(...args),
   notifyError: (...args: unknown[]) => mocks.notifyError(...args)
+}))
+
+vi.mock('../hooks/use-host-support', () => ({
+  useHostSupport: () => ({ configFile: true, realBrowserProfile: mocks.available })
 }))
 
 vi.mock('../hooks/use-config-record', () => ({
@@ -55,6 +61,28 @@ describe('BrowserRealProfilePanel', () => {
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
+    mocks.available = true
+  })
+
+  it('is off, with the reason, where Hermes runs with no default Chromium (a cloud agent)', () => {
+    mocks.available = false
+    render(<BrowserRealProfilePanel />)
+
+    expect(screen.getByRole('switch', { name: 'Use My Real Browser Profile' })).toHaveProperty('disabled', true)
+    expect(screen.getByText('Not available: no default Chromium where Hermes runs.')).toBeTruthy()
+  })
+
+  it('still lets a switch that is already on be turned off there', async () => {
+    mocks.available = false
+    mocks.loadedConfig = { browser: { use_real_profile: true } }
+    render(<BrowserRealProfilePanel />)
+    const toggle = screen.getByRole('switch', { name: 'Use My Real Browser Profile' })
+
+    expect(toggle).toHaveProperty('disabled', false)
+    await act(async () => {
+      fireEvent.click(toggle)
+    })
+    expect(mocks.save).toHaveBeenCalledWith({ browser: { use_real_profile: false } }, undefined)
   })
 
   it('renders off for a config without the key and turns it on', async () => {

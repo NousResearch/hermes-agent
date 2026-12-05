@@ -1,0 +1,37 @@
+import { useStore } from '@nanostores/react'
+import { useQuery } from '@tanstack/react-query'
+
+import { getStatus, type ProfileScope, profileScopeKey } from '@/hermes'
+import { $activeConnectionId } from '@/store/connections'
+import type { StatusResponse } from '@/types/hermes'
+
+/** What the machine running Hermes can do, as its `/api/status` advertises. A cloud agent keeps its
+ *  settings in remote configuration and has no user browser, so the settings that need either are
+ *  shown disabled there, with the reason, instead of failing after the user acts. */
+export interface HostSupport {
+  /** Backup, restore and transfer copy config.yaml; false on a backend that has none. */
+  configFile: boolean
+  /** `browser.use_real_profile` finds a supported default Chromium on that machine. */
+  realBrowserProfile: boolean
+}
+
+/** Only an explicit `false` turns a feature off: an older backend that does not report a field keeps
+ *  every control it always had, and so does a status read that has not answered yet. */
+export function hostSupportFromStatus(status: null | Partial<StatusResponse> | undefined): HostSupport {
+  return {
+    configFile: status?.config_file_tooling !== false,
+    realBrowserProfile: status?.real_browser_profile !== false
+  }
+}
+
+export function useHostSupport(profile?: ProfileScope): HostSupport {
+  const connectionId = useStore($activeConnectionId)
+
+  const { data } = useQuery({
+    queryKey: ['host-support', connectionId ?? '', profileScopeKey(profile)],
+    queryFn: () => getStatus(profile),
+    staleTime: 60_000
+  })
+
+  return hostSupportFromStatus(data)
+}

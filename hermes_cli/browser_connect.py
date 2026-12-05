@@ -346,6 +346,26 @@ def detect_default_chromium(system: str | None = None) -> str | None:
     return detect.get(system or platform.system(), _detect_default_linux)()
 
 
+# Detection shells out (xdg-settings, `defaults read`), and /api/status asks on every poll; the
+# default browser of a machine changes rarely, so one answer serves a few minutes.
+_REAL_PROFILE_AVAILABLE_TTL_S = 300.0
+_real_profile_available_cache: tuple[float, bool] | None = None
+
+
+def real_profile_available() -> bool:
+    """Whether ``browser.use_real_profile`` can work on this machine: its default browser is a
+    supported stable Chromium whose binary is installed. False on a headless host or container
+    with no user browser (a Hermes Cloud agent), where turning the toggle on only fails later."""
+    global _real_profile_available_cache
+    now = time.monotonic()
+    if _real_profile_available_cache and now - _real_profile_available_cache[0] < _REAL_PROFILE_AVAILABLE_TTL_S:
+        return _real_profile_available_cache[1]
+    browser = detect_default_chromium()
+    available = browser not in (None, UNSUPPORTED_CHANNEL) and chromium_executable(browser) is not None
+    _real_profile_available_cache = (now, available)
+    return available
+
+
 # --- Real-profile SNAPSHOT launch -------------------------------------------------------
 # Never drive the live default user-data-dir: Chromium ≥136 (Google builds) refuses remote
 # debugging on it, and the user's running browser holds it (SingletonLock). Instead snapshot

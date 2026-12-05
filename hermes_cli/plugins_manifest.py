@@ -5,6 +5,8 @@ Split out of :mod:`hermes_cli.plugins`; validation warns and never fails a load.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import importlib.util
 import logging
@@ -26,6 +28,30 @@ except ImportError:  # pragma: no cover – yaml is optional at import time
 logger = logging.getLogger("hermes_cli.plugins")
 
 _VALID_PLUGIN_KINDS: set[str] = {"standalone", "backend", "exclusive", "platform", "model-provider"}
+
+# Set by the discovery sweep (``record_discovery_read_errors``): the manifest and directory readers fail
+# open (an unreadable plugin.yaml, directory or config.yaml reads as "nothing there"), so the sweep would
+# otherwise report a complete verdict it never saw (#162096). A contextvar, so any other reader of the same
+# helpers records nothing. Only READ failures count: a malformed file needs an edit, not a restart.
+_read_errors: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
+    "hermes_plugin_discovery_read_errors", default=None)
+
+
+@contextlib.contextmanager
+def record_discovery_read_errors():
+    """Collect, in order and once each, the read errors the discovery readers hit inside the block."""
+    errors: list[str] = []
+    token = _read_errors.set(errors)
+    try:
+        yield errors
+    finally:
+        _read_errors.reset(token)
+
+
+def note_discovery_read_error(text: str) -> None:
+    errors = _read_errors.get()
+    if errors is not None and text not in errors:
+        errors.append(text)
 
 # Unknown plugin.yaml fields are forward-compat surface: warn (debug for v1 files, warning for v2+)
 # and continue loading. ``capabilities``/``emits``/``listens``/``hermes``/``depends`` are reserved.
@@ -592,4 +618,6 @@ def parse_manifest_file(
         )
     except Exception as exc:
         logger.warning("Failed to parse %s: %s", manifest_file, exc, exc_info=_plugins_debug())
+        if isinstance(exc, OSError):
+            note_discovery_read_error(f"plugin manifest {manifest_file} could not be read: {exc}")
         return None

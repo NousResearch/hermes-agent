@@ -19,7 +19,7 @@ from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import VALID_CAPABILITY_IDS
 from hermes_cli.plugin_capabilities import parse_declared_capabilities as _parse_declared_capabilities
 from hermes_cli.plugins_manifest import (
-    PluginManifest, _detect_kind_from_source, manifest_key, _resolve_module_source,
+    PluginManifest, _detect_kind_from_source, manifest_key, _resolve_module_source, note_discovery_read_error,
     parse_manifest_file, portable_plugin_manifest,
 )
 from hermes_cli.plugin_identity import BUNDLED_OWN_DISCOVERY, is_skipped_plugin_dir, manifest_identity, plugin_listed
@@ -52,6 +52,16 @@ def suppress_plugin_discovery():
 
 def plugin_discovery_suppressed() -> bool:
     return _discovery_suppressed.get()
+
+
+def _plugins_config_list(key: str) -> Any:
+    """``plugins.<key>`` from the loaded config; a config.yaml that could not be READ (not one with bad
+    YAML, which needs an edit) is a read error, since its fallback hides the operator's lists."""
+    from hermes_cli.config import load_config
+    config = load_config()
+    if isinstance(read_error := getattr(config, "read_error", None), OSError):
+        note_discovery_read_error(f"config.yaml could not be read: {read_error}")
+    return cfg_get(config, "plugins", key)
 
 
 def _select_entry_point_group(entry_points: Any, group: str) -> list:
@@ -106,10 +116,10 @@ def _classify_entrypoint_value_kind(value: str) -> str:
 def _get_disabled_plugins() -> set:
     """Read ``plugins.disabled`` — a deny-list that wins over ``plugins.enabled``."""
     try:
-        from hermes_cli.config import load_config
-        disabled = cfg_get(load_config(), "plugins", "disabled", default=[])
+        disabled = _plugins_config_list("disabled")
         return set(disabled) if isinstance(disabled, list) else set()
-    except Exception:
+    except Exception as exc:
+        logger.warning("plugins.disabled could not be read: %s", exc, exc_info=True)
         return set()
 
 
@@ -118,10 +128,10 @@ def _get_enabled_plugins() -> Optional[set]:
     enabled yet"; the first ``migrate_config`` run grandfathers installed user plugins); ``set()`` = explicitly
     empty; else the allow-list."""
     try:
-        from hermes_cli.config import load_config
-        enabled = cfg_get(load_config(), "plugins", "enabled")
+        enabled = _plugins_config_list("enabled")
         return set(enabled) if isinstance(enabled, list) else None
-    except Exception:
+    except Exception as exc:
+        logger.warning("plugins.enabled could not be read: %s", exc, exc_info=True)
         return None
 
 
@@ -149,6 +159,7 @@ def scan_directory(
         children = sorted(path.iterdir())
     except OSError as exc:
         logger.warning("Skipping unreadable plugin directory %s: %s", path, exc)
+        note_discovery_read_error(f"plugin directory {path} could not be read: {exc}")
         return manifests
     for child in children:
         if is_skipped_plugin_dir(child.name):
@@ -159,13 +170,14 @@ def scan_directory(
         try:
             if not child.is_dir() or (depth == 0 and skip_names and child.name in skip_names):
                 continue
-            manifest_file = next((f for f in (child / "plugin.yaml", child / "plugin.yml") if f.exists()), None)
+            manifest_file = next((f for f in (child / "plugin.yaml", child / "plugin.yml") if _present(f)), None)
             portable_file = child / "plugin.json"
-            has_portable = portable_file.exists() or portable_file.is_symlink()
+            has_portable = _present(portable_file) or portable_file.is_symlink()
         except OSError as exc:
             # stat() raises (not "False") on an unsearchable directory — Windows ACLs (WinError 5) or a
             # mode-000 dir; one such plugin must not abort discovery for every other plugin (#111804).
             logger.warning("Skipping unreadable plugin directory %s: %s", child, exc)
+            note_discovery_read_error(f"plugin directory {child} could not be read: {exc}")
             continue
         if manifest_file is not None:
             manifest = parse_manifest_file(manifest_file, child, source, prefix)
@@ -176,12 +188,24 @@ def scan_directory(
                 manifests.append(portable_plugin_manifest(child, source, prefix))
             except Exception as exc:
                 logger.warning("Failed to parse %s: %s", portable_file, exc)
+                if isinstance(exc, OSError):
+                    note_discovery_read_error(f"plugin manifest {portable_file} could not be read: {exc}")
         elif depth >= 1:
             logger.debug("Skipping %s (no plugin.yaml, depth cap reached)", child)
         else:
             sub_prefix = f"{prefix}/{child.name}" if prefix else child.name
             manifests.extend(scan_directory(child, source, prefix=sub_prefix, depth=depth + 1))
     return manifests
+
+
+def _present(path: Path) -> bool:
+    """Whether *path* exists. Unlike ``Path.exists()`` an unsearchable parent raises instead of reading as
+    missing: at the depth cap a "missing" manifest drops the plugin with no read error recorded."""
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
 
 
 def collect_directory_manifests(user_home: Optional[Path] = None) -> list[PluginManifest]:

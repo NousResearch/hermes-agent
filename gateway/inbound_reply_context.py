@@ -57,6 +57,18 @@ async def recording_cron_delivery(send: Awaitable, record: Callable[..., Any]) -
     return result
 
 
+def prepend_reply_pointer(event: Any, source: Any, message_text: str) -> str:
+    """*message_text* behind the reply-to pointer when *event* quotes a message (turn-opening and
+    mid-turn paths alike). Always injected, even when the quote is already in history: it says
+    *which* prior message is answered. The adapter-resolved text (or the user's native partial
+    quote) is kept whole: a preview would silently lose later list items and code."""
+    if not (getattr(event, "reply_to_text", None) and event.reply_to_message_id):
+        return message_text
+    own = bool(getattr(event, "reply_to_is_own_message", False))
+    replied_to = (source.platform, source.chat_id, event.reply_to_message_id)
+    return f"{reply_pointer(str(event.reply_to_text), own_message=own, replied_to=replied_to)}\n\n{message_text}"
+
+
 def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Optional[tuple] = None) -> str:
     """The prefix line for a reply to *reply_text*; cron deliveries are framed as reference-only.
     ``replied_to`` = ``(platform, chat_id, message_id)`` finds a later chunk of a split delivery.

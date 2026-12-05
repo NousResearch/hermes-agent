@@ -88,8 +88,15 @@ export interface SidebarProjectTree {
   hasMore?: boolean
   /** Opaque cursor pointing after the last session of the latest loaded page. */
   nextCursor?: null | string
+  /** Project-wide `(last_active, id)` tail of the latest loaded page, captured before shelf/filter/live overlays. */
+  pageTail?: ProjectPageTail | null
   /** Pinned or currently running sessions belonging to this project that fell outside page 1. */
   shelfSessions?: SessionInfo[]
+}
+
+export interface ProjectPageTail {
+  id: string
+  ts: number
 }
 
 /** Path split into segments, ignoring trailing slashes and mixed separators. */
@@ -728,44 +735,72 @@ const NO_REMOVED: ReadonlySet<string> = new Set()
  * on top (Apollo-style), reconciled away on the next snapshot refresh. Returns
  * the same repo ref when nothing changes (memo-stable).
  */
-function oldestLoadedRecency(groups: readonly SidebarSessionGroup[], hasMore?: boolean): number {
-  if (!hasMore) {
-    return -Infinity
-  }
+export function computeProjectPageTail(
+  project: Pick<SidebarProjectTree, 'previewSessions' | 'repos'>
+): ProjectPageTail | null {
+  let tail: ProjectPageTail | null = null
+  let foundLaneRow = false
 
-  let oldest = Infinity
+  const consider = (session: SessionInfo) => {
+    const ts = sessionRecency(session)
+    const id = session.id || ''
 
-  for (const group of groups) {
-    for (const session of group.sessions) {
-      oldest = Math.min(oldest, sessionRecency(session))
+    if (!tail || ts < tail.ts || (ts === tail.ts && id < tail.id)) {
+      tail = { id, ts }
     }
   }
 
-  return oldest === Infinity ? -Infinity : oldest
+  for (const repo of project.repos) {
+    for (const group of repo.groups) {
+      for (const session of group.sessions) {
+        foundLaneRow = true
+        consider(session)
+      }
+    }
+  }
+
+  // Overview nodes before drill-in completes have empty lanes and carry page 1 in `previewSessions`.
+  if (!foundLaneRow) {
+    for (const session of project.previewSessions ?? []) {
+      consider(session)
+    }
+  }
+
+  return tail
+}
+
+function isOlderThanPageTail(session: SessionInfo, tail: ProjectPageTail | null): boolean {
+  if (!tail) {
+    return false
+  }
+
+  const ts = sessionRecency(session)
+
+  return ts < tail.ts || (ts === tail.ts && (session.id || '') < tail.id)
 }
 
 function nextUnloadedCount(
   existedInRepo: boolean,
   unloaded: number,
   session: SessionInfo,
-  oldestLoadedTs: number,
+  pageTail: ProjectPageTail | null,
   knownSnapshotIds?: ReadonlySet<string>
 ): number {
   if (existedInRepo || unloaded <= 0) {
     return unloaded
   }
 
-  return Boolean(knownSnapshotIds?.has(session.id)) || sessionRecency(session) < oldestLoadedTs ? unloaded - 1 : unloaded
+  return Boolean(knownSnapshotIds?.has(session.id)) || isOlderThanPageTail(session, pageTail) ? unloaded - 1 : unloaded
 }
 
 function isBehindPagedTail(
   session: SessionInfo,
   hasMore: boolean | undefined,
-  oldestLoadedTs: number,
+  pageTail: ProjectPageTail | null,
   lanes: readonly SidebarSessionGroup[],
   isSame: (candidate: SessionInfo) => boolean
 ): boolean {
-  if (!hasMore || oldestLoadedTs <= -Infinity || session.is_active || sessionRecency(session) >= oldestLoadedTs) {
+  if (!hasMore || !pageTail || session.is_active || !isOlderThanPageTail(session, pageTail)) {
     return false
   }
 
@@ -795,17 +830,28 @@ function evictFromOtherLanes(
   return evicted
 }
 
+function resolveRepoPageTail(
+  repo: SidebarWorkspaceTree,
+  options: { hasMore?: boolean; pageTail?: ProjectPageTail | null }
+): ProjectPageTail | null {
+  if (options.pageTail !== undefined) {
+    return options.pageTail
+  }
+
+  return options.hasMore ? computeProjectPageTail({ repos: [repo] }) : null
+}
+
 export function overlayRepoLanes(
   repo: SidebarWorkspaceTree,
   live: SessionInfo[],
   removed: ReadonlySet<string> = NO_REMOVED,
-  options: { hasMore?: boolean; knownSnapshotIds?: ReadonlySet<string> } = {}
+  options: { hasMore?: boolean; knownSnapshotIds?: ReadonlySet<string>; pageTail?: ProjectPageTail | null } = {}
 ): SidebarWorkspaceTree {
   const repoRootKey = pathKey(repo.path)
   let changed = false
   const prevLoaded = repo.groups.reduce((n, g) => n + g.sessions.length, 0)
   let unloaded = Math.max(0, repo.sessionCount - prevLoaded)
-  const oldestLoadedTs = oldestLoadedRecency(repo.groups, options.hasMore)
+  const pageTail = resolveRepoPageTail(repo, options)
   // Lanes that arrived with no rows are not eviction casualties — they're real
   // structure (a `git worktree list` lane, or one whose sessions are pinned
   // away). The prune below is only allowed to drop lanes IT emptied.
@@ -833,7 +879,7 @@ export function overlayRepoLanes(
 
     const isSame = sameConversationAs(session)
 
-    if (isBehindPagedTail(session, options.hasMore, oldestLoadedTs, lanes, isSame)) {
+    if (isBehindPagedTail(session, options.hasMore, pageTail, lanes, isSame)) {
       continue
     }
 
@@ -907,7 +953,7 @@ export function overlayRepoLanes(
     const existedInRepo = lane.sessions.some(isSame) || evicted
     changed ||= evicted
 
-    unloaded = nextUnloadedCount(existedInRepo, unloaded, session, oldestLoadedTs, options.knownSnapshotIds)
+    unloaded = nextUnloadedCount(existedInRepo, unloaded, session, pageTail, options.knownSnapshotIds)
 
     lane.sessions = upsertSession(lane.sessions, session)
     changed = true
@@ -950,10 +996,8 @@ function overlayHomeLane(
   const lane = project.repos[0]?.groups[0]
   const prevLoaded = lane?.sessions.length ?? 0
   let unloaded = Math.max(0, project.sessionCount - prevLoaded)
-  const oldestLoadedTs =
-    project.hasMore && prevLoaded > 0
-      ? (lane?.sessions ?? []).reduce((m, s) => Math.min(m, sessionRecency(s)), Infinity)
-      : -Infinity
+  const pageTail =
+    project.pageTail !== undefined ? project.pageTail : project.hasMore ? computeProjectPageTail(project) : null
 
   const homed = (session: SessionInfo): boolean =>
     isDetachedSession(session) || ownerOf(owners, session) === NO_PROJECT_ID
@@ -966,9 +1010,9 @@ function overlayHomeLane(
 
     if (
       project.hasMore &&
-      oldestLoadedTs > -Infinity &&
+      pageTail &&
       !session.is_active &&
-      sessionRecency(session) < oldestLoadedTs &&
+      isOlderThanPageTail(session, pageTail) &&
       !kept.some(sameConversationAs(session, ownerKey))
     ) {
       return false
@@ -991,7 +1035,7 @@ function overlayHomeLane(
       unloaded > 0 &&
       (knownSnapshotIds.has(session.id) ||
         ownerOf(owners, session) === NO_PROJECT_ID ||
-        sessionRecency(session) < oldestLoadedTs)
+        isOlderThanPageTail(session, pageTail))
     ) {
       unloaded -= 1
     }
@@ -1009,6 +1053,7 @@ function overlayHomeLane(
 
   return {
     ...project,
+    ...(pageTail !== null ? { pageTail } : {}),
     repos: [{ id: NO_PROJECT_ID, label: project.label, path: null, groups: [nextLane], sessionCount: totalCount }],
     sessionCount: totalCount
   }
@@ -1103,6 +1148,8 @@ export function excludeProjectSessions(
     return project
   }
 
+  const pageTail =
+    project.pageTail !== undefined ? project.pageTail : project.hasMore ? computeProjectPageTail(project) : undefined
   const nextSessionCount =
     prevTotalLoaded > 0
       ? Math.max(0, repos.reduce((n, repo) => n + repo.sessionCount, 0) - excludedExtraIds.size)
@@ -1110,6 +1157,7 @@ export function excludeProjectSessions(
 
   return {
     ...project,
+    ...(pageTail !== undefined ? { pageTail } : {}),
     previewSessions,
     repos,
     sessionCount: nextSessionCount,
@@ -1143,8 +1191,14 @@ export function overlayLiveLanes(
   })
 
   const knownSnapshotIds = new Set(project.sessionIds ?? [])
+  const pageTail =
+    project.pageTail !== undefined ? project.pageTail : project.hasMore ? computeProjectPageTail(project) : null
   const repos = project.repos.map(repo => {
-    const next = overlayRepoLanes(repo, projectLive, removed, { hasMore: project.hasMore, knownSnapshotIds })
+    const next = overlayRepoLanes(repo, projectLive, removed, {
+      hasMore: project.hasMore,
+      knownSnapshotIds,
+      pageTail
+    })
 
     changed ||= next !== repo
 
@@ -1155,7 +1209,12 @@ export function overlayLiveLanes(
     return project
   }
 
-  return { ...project, repos, sessionCount: repos.reduce((n, repo) => n + repo.sessionCount, 0) }
+  return {
+    ...project,
+    ...(pageTail !== null ? { pageTail } : {}),
+    repos,
+    sessionCount: repos.reduce((n, repo) => n + repo.sessionCount, 0)
+  }
 }
 
 /**
@@ -1235,31 +1294,6 @@ export function overlayLivePreviews(
 
     out[node.id] = rankSessions(pool, rankIds).slice(0, limit)
   }
-
-  return out
-}
-
-/** Every session row carried on a project tree node (lanes + previews + shelf), deduped by id. */
-export function projectTreeAllSessions(project: SidebarProjectTree): SessionInfo[] {
-  const seen = new Set<string>()
-  const out: SessionInfo[] = []
-  const push = (rows?: readonly SessionInfo[]) => {
-    for (const row of rows ?? []) {
-      if (row.id && !seen.has(row.id)) {
-        seen.add(row.id)
-        out.push(row)
-      }
-    }
-  }
-
-  for (const repo of project.repos) {
-    for (const group of repo.groups) {
-      push(group.sessions)
-    }
-  }
-
-  push(project.previewSessions)
-  push(project.shelfSessions)
 
   return out
 }
@@ -1361,12 +1395,14 @@ export function mergePagedProjectTreePage(
 ): SidebarProjectTree {
   const repos = mergeProjectRepos(existing.repos, nextPage.repos)
   const sessionIds = Array.from(new Set([...(existing.sessionIds ?? []), ...(nextPage.sessionIds ?? [])]))
+  const hasMore = nextPage.hasMore ?? false
 
   return {
     ...existing,
-    hasMore: nextPage.hasMore ?? false,
+    hasMore,
     lastActive: Math.max(existing.lastActive ?? 0, nextPage.lastActive ?? 0),
     nextCursor: nextPage.nextCursor ?? null,
+    pageTail: hasMore ? computeProjectPageTail({ repos }) : null,
     repos,
     sessionCount: Math.max(existing.sessionCount, nextPage.sessionCount),
     sessionIds,
@@ -1416,10 +1452,13 @@ export function mergePagedProjectHead(
   const keptOlderTail = mergedLoadedCount > freshIds.size
   const sessionIds = Array.from(new Set([...(freshHead.sessionIds ?? []), ...(existing.sessionIds ?? [])]))
 
+  const hasMore = keptOlderTail ? (existing.hasMore ?? false) : freshHead.hasMore
+
   return {
     ...freshHead,
-    hasMore: keptOlderTail ? (existing.hasMore ?? false) : freshHead.hasMore,
+    hasMore,
     nextCursor: keptOlderTail ? (existing.nextCursor ?? null) : (freshHead.nextCursor ?? null),
+    pageTail: hasMore ? computeProjectPageTail({ repos }) : null,
     repos,
     sessionIds
   }

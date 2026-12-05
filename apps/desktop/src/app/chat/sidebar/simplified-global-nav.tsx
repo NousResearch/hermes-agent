@@ -16,6 +16,7 @@ import {
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
+import { useUnitalkAgentName } from '@/hooks/use-unitalk-agent-name'
 import { useI18n } from '@/i18n'
 import { Search } from '@/lib/icons'
 import { isEditableTarget } from '@/lib/keybinds/combo'
@@ -445,6 +446,7 @@ function useGlobalNavResize() {
  *  sidebar that resizes (200–320px) and collapses to a 74px icon strip. */
 export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: SimplifiedGlobalNavProps) {
   const { t } = useI18n()
+  const agentName = useUnitalkAgentName()
   const { pathname, search } = useLocation()
   const sessionId = useStore($focusedStoredSessionId)
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
@@ -638,7 +640,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
         <GlobalNavBrandBadge />
         {!collapsed && (
           <>
-            <span className="portal-nav-brand">Unitalk</span>
+            <span className="portal-nav-brand">{agentName ?? t.updates.appName}</span>
             <Tip label={t.titlebar.search}>
               <Button
                 aria-label={t.titlebar.search}

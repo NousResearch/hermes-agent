@@ -568,6 +568,39 @@ def test_tool_results_without_a_name_stay_whole(preview_client):
         assert row["content"] == diff and "content_truncated" not in row, backend
 
 
+def test_agent_delivery_keeps_only_its_own_result_whole(preview_client):
+    """A delivery issued beside an ordinary terminal call in one assistant message keeps only the
+    delivery's result whole; the ordinary command's long output is still previewed, on both backends."""
+    from persistence.sqlite.conversation._store.tool_preview import apply_tool_preview_python
+
+    db, client, _ = preview_client
+    delivery = json.dumps({"output": "Reply " + "R" * 5000 + "\nsession_id: s-2", "exit_code": 0})
+    listing = json.dumps({"output": "L" * 5000, "exit_code": 0})
+
+    def call(cid, command):
+        return {"id": cid, "type": "function", "function": {"name": "terminal", "arguments": json.dumps({"command": command})}}
+
+    _append_batch(db, "preview-sess", [
+        {"role": "user", "content": "ask scribe and list files"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            call("c-deliver", 'hermes -p scribe chat -q "Message from robot: hi"'), call("c-ls", "ls -R")]},
+        {"role": "tool", "content": delivery, "tool_call_id": "c-deliver", "tool_name": "terminal"},
+        {"role": "tool", "content": listing, "tool_call_id": "c-ls", "tool_name": "terminal"},
+    ])
+
+    resp = client.get("/api/sessions/preview-sess/messages?limit=120&order=latest&tool_preview_chars=2048")
+    assert resp.status_code == 200
+    sqlite_rows = {m["tool_call_id"]: m for m in resp.json()["messages"] if m["role"] == "tool"}
+    reference_rows = {
+        m["tool_call_id"]: m
+        for m in apply_tool_preview_python(transcript_rows(db, "preview-sess"), limit=2048)
+        if m["role"] == "tool"
+    }
+    for backend, by_call in (("sqlite", sqlite_rows), ("reference", reference_rows)):
+        assert by_call["c-deliver"]["content"] == delivery and "content_truncated" not in by_call["c-deliver"], backend
+        assert by_call["c-ls"]["content_truncated"] is True, backend
+
+
 def test_reference_backend_previews_every_tool_envelope_like_sqlite(preview_client):
     """The in-memory reference is the storage contract's oracle, so its preview of a row must equal the
     SQLite one: the same envelope families sliced in place, every other tool cut as raw text."""

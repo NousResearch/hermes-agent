@@ -457,18 +457,38 @@ def _clone_failure_message(git_url: str, git_error: str) -> str:
             f"Details: {escape(git_error.strip())}")
 
 
+def _linked_plugin_error(name: str, plugins_dir: Path) -> Optional[dict[str, Any]]:
+    """Explain how to manage a top-level link to a checkout outside this plugins directory."""
+    from pm.filesystem import is_junction
+    link = plugins_dir / name.strip("/")
+    if link.parent != plugins_dir or not (link.is_symlink() or is_junction(link)):
+        return None
+    resolved = Path(os.path.realpath(link))
+    if resolved.is_relative_to(plugins_dir.resolve()):
+        return None
+    return {
+        "ok": False,
+        "reason": "linked",
+        "resolved": str(resolved),
+        "error": (f"Plugin '{name}' is a link to {resolved}, outside the plugins directory, and Hermes "
+                  "does not change files there. Pull updates in that checkout, or delete the link to remove the plugin."),
+    }
+
+
+def _dashboard_missing_plugin(name: str, plugins_dir: Path) -> dict[str, Any]:
+    return _linked_plugin_error(name, plugins_dir) or {
+        "ok": False, "error": f"Plugin '{name}' was not found under {plugins_dir}.",
+    }
+
+
 def _require_installed_plugin(name: str, plugins_dir: Path, console) -> Path:
     """The plugin path if it exists; else exit 1 (invalid name, or a listing of installed plugins)."""
     try:
         target = _sanitize_plugin_name(name, plugins_dir, allow_subdir=True)
     except ValueError as e:
-        from pm.filesystem import is_junction
-        link = plugins_dir / name.strip("/")
-        if link.parent == plugins_dir and (link.is_symlink() or is_junction(link)):
+        if linked := _linked_plugin_error(name, plugins_dir):
             from rich.markup import escape
-            _fail(console, f"[red]Error:[/red] Plugin '{escape(name)}' is a link to {escape(os.path.realpath(link))}, outside the "
-                           "plugins directory, and Hermes does not change files there. Pull updates in that "
-                           "checkout, or delete the link to remove the plugin.")
+            _fail(console, f"[red]Error:[/red] {escape(linked['error'])}")
         _fail(console, f"[red]Error:[/red] {e}")
     if not target.exists():
         target = _resolved_user_plugin_dir(name)

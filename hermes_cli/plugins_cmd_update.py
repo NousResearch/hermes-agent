@@ -350,7 +350,7 @@ def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False
     from hermes_cli.plugins_auto_update import HeldWithRef, plugin_update_lock, unattended_gate
     target = _pc()._user_installed_plugin_dir(name)
     if target is None:
-        return {"ok": False, "error": f"Plugin '{name}' was not found under {_pc()._plugins_dir()}."}
+        return _pc()._dashboard_missing_plugin(name, _pc()._plugins_dir())
     try:
         with plugin_update_lock(target):
             try:

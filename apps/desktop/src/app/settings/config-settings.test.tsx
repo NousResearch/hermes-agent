@@ -581,7 +581,11 @@ describe('Advanced sub-view tabs', () => {
     const advanced = renderConfigSettings('advanced')
 
     expect(await screen.findByRole('tablist', { name: 'Advanced' })).toBeTruthy()
-    expect(within(advanced.container).getAllByRole('tab').map(tab => tab.textContent)).toContain('Agent limits')
+    expect(
+      within(advanced.container)
+        .getAllByRole('tab')
+        .map(tab => tab.textContent)
+    ).toContain('Agent limits')
     advanced.unmount()
 
     getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })

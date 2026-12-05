@@ -7,12 +7,7 @@ import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { MESSAGING_SESSION_SOURCE_IDS, normalizeSessionSource } from '@/lib/session-source'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
-import {
-  $pinnedSessionIds,
-  $sidebarOrdering,
-  $sidebarShowArchived,
-  $sidebarStatusFilter
-} from '@/store/layout'
+import { $pinnedSessionIds, $sidebarOrdering, $sidebarShowArchived, $sidebarStatusFilter } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import {
   $portalCarriedSessions,

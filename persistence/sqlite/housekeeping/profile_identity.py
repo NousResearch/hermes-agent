@@ -232,7 +232,7 @@ class SQLiteProfileIdentityRepository:
                               else "")
                 params = (time.time(), name, ns_len, ns) if by_profile else (time.time(), ns_len, ns)
                 counts["delivery_obligations"] = conn.execute(
-                    "UPDATE delivery_obligations SET state='abandoned', updated_at=? "
+                    "UPDATE delivery_obligations SET state='abandoned', updated_at=?, content='' "
                     f"WHERE ({by_profile}substr(session_key, 1, ?) = ?) "
                     "AND state NOT IN ('delivered', 'abandoned')", params).rowcount
             if "profile_name" in topic_columns.get("telegram_dm_topic_mode", set()):

@@ -21,6 +21,7 @@ keep the plain send.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from types import SimpleNamespace
@@ -53,7 +54,7 @@ def _fresh_db(tmp_path, monkeypatch):
 
 
 _COLUMNS = ("obligation_id", "session_key", "state", "attempts", "last_error", "content", "chat_id",
-            "platform")
+            "platform", "content_sha")
 
 
 def _holder():
@@ -128,7 +129,8 @@ async def test_a_delivered_queued_final_is_recorded_and_marked_delivered():
     assert len(rows) == 1
     assert rows[0]["state"] == "delivered"
     assert rows[0]["session_key"] == SESSION_KEY
-    assert rows[0]["content"] == TEXT
+    # A delivered row keeps only the reply's hash, never its text.
+    assert (rows[0]["content"], rows[0]["content_sha"]) == ("", hashlib.sha256(TEXT.encode()).hexdigest())
     assert (rows[0]["platform"], rows[0]["chat_id"]) == ("telegram", CHAT)
     adapter.send.assert_awaited_once()
 

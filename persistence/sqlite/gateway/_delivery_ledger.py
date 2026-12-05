@@ -7,6 +7,7 @@ previous owner stamp."""
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import time
 from collections.abc import Sequence
@@ -29,7 +30,8 @@ T = TypeVar("T")
 LEDGER_PATIENCE_S = 10.0
 
 
-# Creates the obligations table and adds ``adapter_profile`` to a table that predates it.
+# Creates the obligations table, adds ``adapter_profile`` and ``content_sha`` to a table that predates them, and
+# blanks the text of rows an older build left settled.
 def _ensure_obligations_table(conn) -> None:
     conn.execute(
         """CREATE TABLE IF NOT EXISTS delivery_obligations (
@@ -46,11 +48,32 @@ def _ensure_obligations_table(conn) -> None:
             owner_pid INTEGER,
             owner_started_at INTEGER,
             last_error TEXT,
-            adapter_profile TEXT
+            adapter_profile TEXT,
+            content_sha TEXT
         )"""
     )
-    if "adapter_profile" not in {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}
+    if "adapter_profile" not in columns:
         add_column_if_missing(conn, "delivery_obligations", "adapter_profile", "adapter_profile TEXT")
+    if "content_sha" not in columns:
+        add_column_if_missing(conn, "delivery_obligations", "content_sha", "content_sha TEXT")
+    # Rows an older build settled still hold their text; hash before blanking so dedupe still sees them.
+    settled = conn.execute(
+        """SELECT obligation_id, content, content_sha FROM delivery_obligations
+           WHERE state IN ('delivered', 'abandoned') AND content != ''""").fetchall()
+    conn.executemany("UPDATE delivery_obligations SET content='', content_sha=? WHERE obligation_id=?",
+                     [(sha or _content_sha(content), oid) for oid, content, sha in settled])
+
+
+def _content_sha(content: str) -> str:
+    return hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()
+
+
+# A row in a terminal state is never sent again, so its reply text has no further use. The text is blanked the
+# moment the row gets there: the ledger lives in the launch home's shared state.db, and a multiplexed gateway must
+# not keep a served profile's replies in another profile's store for the retention window. ``content_sha`` stays
+# behind for the crash-left dedupe in ``record_crash_left_reply``.
+_TERMINAL_STATES = frozenset({"delivered", "abandoned"})
 
 
 # Drops settled rows past retention, then the oldest rows over the row cap, settled ones first.
@@ -116,10 +139,11 @@ class DeliveryObligationVerbs:
                 """INSERT OR REPLACE INTO delivery_obligations
                    (obligation_id, session_key, platform, chat_id, thread_id,
                     content, state, attempts, created_at, updated_at,
-                    owner_pid, owner_started_at, adapter_profile)
-                   VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)""",
+                    owner_pid, owner_started_at, adapter_profile, content_sha)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?)""",
                 (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
-                 content, now, now, pid, started, str(adapter_profile).strip() if adapter_profile else "default"))
+                 content, now, now, pid, started, str(adapter_profile).strip() if adapter_profile else "default",
+                 _content_sha(content)))
             _prune_unlocked(conn, now)
         with translated():
             self._obligation_write(_do)
@@ -128,31 +152,36 @@ class DeliveryObligationVerbs:
                                 thread_id: Optional[str], content: str, since: float,
                                 adapter_profile: Optional[str] = None) -> None:
         """Adopt a reply a killed process persisted but never ledgered: unowned and ``attempting``, a no-op when the
-        same reply was ledgered since ``since``."""
-        now = time.time()
+        same reply was ledgered since ``since``. The match is on ``content_sha`` because a delivered row no longer
+        holds its text; ``content`` still matches a row written before the hash column existed."""
+        now, sha = time.time(), _content_sha(content)
         def _do(conn):
             conn.execute(
                 """INSERT OR IGNORE INTO delivery_obligations
                    (obligation_id, session_key, platform, chat_id, thread_id,
                     content, state, attempts, created_at, updated_at,
-                    owner_pid, owner_started_at, adapter_profile)
-                   SELECT ?, ?, ?, ?, ?, ?, 'attempting', 0, ?, ?, NULL, NULL, ?
+                    owner_pid, owner_started_at, adapter_profile, content_sha)
+                   SELECT ?, ?, ?, ?, ?, ?, 'attempting', 0, ?, ?, NULL, NULL, ?, ?
                    WHERE NOT EXISTS (SELECT 1 FROM delivery_obligations
-                                     WHERE session_key = ? AND content = ? AND created_at >= ?)""",
+                                     WHERE session_key = ? AND (content_sha = ? OR content = ?)
+                                       AND created_at >= ?)""",
                 (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
-                 content, now, now, str(adapter_profile).strip() if adapter_profile else "default",
-                 session_key, content, since))
+                 content, now, now, str(adapter_profile).strip() if adapter_profile else "default", sha,
+                 session_key, sha, content, since))
         with translated():
             self._obligation_write(_do)
 
-    # Sets one row's state and error whatever its owner; the error keeps its first 500 characters.
+    # Sets one row's state and error whatever its owner; the error keeps its first 500 characters. A terminal state
+    # blanks the reply text, and a settled row stays settled.
     def _update_state(self, obligation_id: str, state: str, error: str = "") -> None:
         def _do(conn):
             conn.execute(
                 """UPDATE delivery_obligations
-                   SET state=?, updated_at=?, last_error=?
-                   WHERE obligation_id=?""",
-                (state, time.time(), error[:500] if error else None, obligation_id))
+                   SET state=?, updated_at=?, last_error=?,
+                       content=CASE WHEN ? THEN '' ELSE content END
+                   WHERE obligation_id=? AND state NOT IN ('delivered', 'abandoned')""",
+                (state, time.time(), error[:500] if error else None, 1 if state in _TERMINAL_STATES else 0,
+                 obligation_id))
         with translated():
             self._obligation_write(_do)
 
@@ -211,7 +240,7 @@ class DeliveryObligationVerbs:
                 if attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
                     conn.execute(
                         """UPDATE delivery_obligations
-                           SET state='abandoned', updated_at=? WHERE obligation_id=?""", (now, oid))
+                           SET state='abandoned', updated_at=?, content='' WHERE obligation_id=?""", (now, oid))
                     continue
                 if ((deliverable_platforms is not None and platform not in deliverable_platforms)
                         or (deliverable_targets is not None
@@ -286,7 +315,7 @@ class DeliveryObligationVerbs:
                 if attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
                     conn.execute(
                         """UPDATE delivery_obligations
-                           SET state='abandoned', updated_at=?
+                           SET state='abandoned', updated_at=?, content=''
                            WHERE obligation_id=? AND state='failed'
                              AND owner_pid IS ? AND owner_started_at IS ?""", owner_guard)
                     continue

@@ -4,7 +4,7 @@ export const deNotifications = {
   intro: 'OS-Benachrichtigungen (keine In-App-Toasts). Pro Gerät.',
   enableAll: 'Benachrichtigungen aktivieren',
   enableAllDesc: 'Aus schaltet jede Benachrichtigung unten stumm.',
-  focusedHint: 'Abschluss-Alerts feuern nur, während Hermes im Hintergrund ist.',
+  focusedHint: 'Abschluss-Alerts für den angezeigten Chat feuern nur, während Hermes im Hintergrund ist.',
   kinds: {
     approval: {
       label: 'Genehmigung nötig',
@@ -16,7 +16,7 @@ export const deNotifications = {
     },
     turnDone: {
       label: 'Antwort bereit',
-      description: 'Ein Turn wurde beendet, während Hermes im Hintergrund war.'
+      description: 'Eine Antwort wurde fertig, während du in einem anderen Chat oder einer anderen App warst.'
     },
     turnError: {
       label: 'Turn fehlgeschlagen',

@@ -551,6 +551,8 @@ Four built-in values are recognized (`chat_completions`, `codex_responses`, `ant
 
 Set `profile.api_mode` to match the default your provider ships — it acts as a hint. User URL overrides still win.
 
+A profile that implements `api_mode_for_model()` decides per model instead: its non-`None` answer for the model being resolved beats `model.api_mode`, which setup stamps for whichever model was picked first. `None` keeps `model.api_mode` (then the profile `api_mode`); a hook that raises with the live key falls back to its keyless answer, then the same way as `None`.
+
 ### Shipping your own wire dialect
 
 A plugin that speaks a protocol none of the built-in transports cover registers one and names it in the profile:

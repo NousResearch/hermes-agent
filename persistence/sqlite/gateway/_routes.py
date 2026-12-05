@@ -54,6 +54,7 @@ def _sql_session_last_active(alias: str = "s") -> str:
 # slot of that profile's routing keys. Only routing saves read it, so the launch profile's own
 # creates, binds and generation walks never see another profile's retirement.
 ROUTE_FENCE_PREFIX = 'gateway.retired_route.v1.'
+MOVED_WEBHOOK_ROUTE_PREFIX = 'gateway.moved_webhook_route.v1.'
 _EXPIRED = "json_valid(value) AND json_extract(value, '$.retired_at') < ?"
 
 
@@ -73,12 +74,17 @@ def route_fence_key(namespace, session_id):
 # ``json_valid(...) AND``, so each JSON read sits in a ``CASE WHEN json_valid(...)`` branch.
 # Bound by name (``route_retired_params``): :entry is the route's JSON, :ns its key's
 # ``route_namespace``, :now the save's time.
-def route_retired_sql(entry_expr: str = ":entry", ns_expr: str = ":ns") -> str:
+def route_retired_sql(
+    entry_expr: str = ":entry", ns_expr: str = ":ns", key_expr: str = ":key",
+) -> str:
     """The route-retirement predicate over the entry JSON *entry_expr* and its key's namespace
-    *ns_expr* (by default the :entry / :ns names ``route_retired_params`` binds). Other binds:
-    ``:now`` (the save's time), ``:horizon``, ``:retired_prefix``, ``:fence_prefix``."""
+    *ns_expr*, and the full route *key_expr*. Single-entry callers use named binds from
+    ``route_retired_params``. Both forms bind the save time, horizon, and marker prefixes."""
     return f"""(
     EXISTS (SELECT 1 FROM state_meta m
+             WHERE m.key = :moved_webhook_prefix || json_extract({entry_expr}, '$.session_id')
+                           || ':' || {key_expr})
+    OR EXISTS (SELECT 1 FROM state_meta m
              WHERE m.key = :retired_prefix || json_extract({entry_expr}, '$.session_id')
                AND ({ns_expr} = 'main' OR NOT CASE WHEN json_valid(m.value)
                                              THEN json_extract(m.value, '$.own') IS NOT NULL ELSE 0 END))
@@ -104,7 +110,7 @@ _W_KEY, _W_ENTRY = "json_extract(w.value, '$.key')", "json_extract(w.value, '$.e
 # The keys of one batch the predicate retires, as ONE JSON-array row.
 ROUTE_RETIRED_MANY_SQL = (
     f"SELECT json_group_array({_W_KEY}) FROM json_each(:wanted) w WHERE "
-    + route_retired_sql(_W_ENTRY, "json_extract(w.value, '$.ns')"))
+    + route_retired_sql(_W_ENTRY, "json_extract(w.value, '$.ns')", _W_KEY))
 
 # Rows of the scope that leave it: keys the save does not send (:keys, a JSON array of every sent
 # key) and keys it sends but the predicate retires (:retired).
@@ -123,7 +129,8 @@ ROUTE_SAVE_UPSERT_SQL = f"""INSERT INTO gateway_routing (scope, session_key, ent
 
 def route_retired_params(session_key, entry_json, now):
     """The named parameters of ``ROUTE_RETIRED_SQL`` for one routing entry saved at *now*."""
-    return {'entry': entry_json, 'ns': route_namespace(session_key), 'now': now, 'horizon': RETRY_HORIZON_S,
+    return {'entry': entry_json, 'key': session_key, 'moved_webhook_prefix': MOVED_WEBHOOK_ROUTE_PREFIX,
+            'ns': route_namespace(session_key), 'now': now, 'horizon': RETRY_HORIZON_S,
             'retired_prefix': RETIRED_PREFIX, 'fence_prefix': ROUTE_FENCE_PREFIX}
 
 
@@ -137,7 +144,8 @@ def route_save_batches(routes, size):
 
 def route_retired_many_params(wanted, now):
     """The named parameters of ``ROUTE_RETIRED_MANY_SQL`` for one ``route_save_batches`` batch."""
-    return {'wanted': wanted, 'now': now, 'horizon': RETRY_HORIZON_S,
+    return {'wanted': wanted, 'moved_webhook_prefix': MOVED_WEBHOOK_ROUTE_PREFIX,
+            'now': now, 'horizon': RETRY_HORIZON_S,
             'retired_prefix': RETIRED_PREFIX, 'fence_prefix': ROUTE_FENCE_PREFIX}
 
 

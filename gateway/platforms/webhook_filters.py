@@ -18,6 +18,24 @@ DEFAULT_SCRIPT_TIMEOUT_SECONDS = 30
 _MISSING = object()
 
 
+def _filter_field_parts(field: Any) -> list[str]:
+    return [part for part in field.strip().split(".") if part] if isinstance(field, str) else []
+
+
+def validate_handoff_filters(filters: Any) -> None:
+    """Reject header references anywhere in an opt-in filter tree."""
+    pending = [filters]
+    while pending:
+        spec = pending.pop()
+        if isinstance(spec, list):
+            pending.extend(spec)
+        elif isinstance(spec, dict):
+            parts = _filter_field_parts(spec.get("field"))
+            if parts and parts[0].lower() == "headers":
+                raise ValueError("Handoff filters cannot reference HTTP headers")
+            pending.extend(spec[key] for key in ("all", "any", "not") if key in spec)
+
+
 def _stringify_filter_value(value: Any) -> str:
     return "" if value is _MISSING else json.dumps(value, sort_keys=True) if isinstance(value, (dict, list)) else str(value)
 
@@ -112,9 +130,7 @@ class WebhookRouteProcessor:
 
     def resolve_filter_field(self, field: Any, payload: dict, event_type: str, headers: Any) -> Any:
         """Resolve a dotted filter field against payload/event/headers context; ``_MISSING`` when absent."""
-        if not isinstance(field, str) or not field.strip():
-            return _MISSING
-        parts = [part for part in field.strip().split(".") if part]
+        parts = _filter_field_parts(field)
         if not parts:
             return _MISSING
         context = {"payload": payload.get("payload", payload), "event": event_type, "event_type": event_type, "headers": dict(headers or {})}

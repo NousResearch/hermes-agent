@@ -6,16 +6,25 @@ import json
 from persistence.core.errors import AuthorityRefusal
 
 
-def route_digest(adapter, chat_id):
+def route_digest(adapter, chat_id, *, handoff=False):
     from gateway.platforms.webhook import _WebhookDeliveryIdentity
-    adapter._reload_dynamic_routes()
     try:
         route_name = _WebhookDeliveryIdentity.route_from_chat_id(chat_id)
     except (ValueError, TypeError, IndexError):
         raise AuthorityRefusal('not_found') from None
-    route = adapter._routes.get(route_name)
+    if handoff:
+        route = adapter._current_handoff_route(route_name)
+    else:
+        adapter._reload_dynamic_routes()
+        route = adapter._routes.get(route_name)
     if route is None:
         raise AuthorityRefusal('not_found')
+    return digest_route_config(route, adapter._global_secret)
+
+
+def digest_route_config(route, global_secret=None):
+    if "handoff_to" in route:
+        route = {**route, "secret": route.get("secret", global_secret)}
     return hashlib.sha256(json.dumps(route, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
@@ -23,7 +32,7 @@ def validate_destination(delivery):
     from gateway.platforms.webhook import _is_known_platform, _REPO_RE
     if (not isinstance(delivery, dict)
             or not {'deliver', 'deliver_extra'} <= set(delivery)
-            or set(delivery) - {'deliver', 'deliver_extra', 'profile', 'mirror', 'route'}
+            or set(delivery) - {'deliver', 'deliver_extra', 'profile', 'mirror', 'route', 'handoff'}
             or (delivery.get('profile') is not None and not isinstance(delivery['profile'], str))
             or not isinstance(delivery.get('mirror', False), bool)
             or (delivery.get('route') is not None and not isinstance(delivery['route'], str))):
@@ -51,6 +60,12 @@ def validate_destination(delivery):
         result['mirror'] = True
         if delivery.get('route'):
             result['route'] = delivery['route']  # the mirror's label only
+    if 'handoff' in delivery:
+        handoff = delivery['handoff']
+        if (not isinstance(handoff, dict) or set(handoff) - {'chat_id', 'scope_id', 'user_id', 'thread_id'}
+                or any(not isinstance(value, str) for value in handoff.values())):
+            raise AuthorityRefusal('invalid_params')
+        result['handoff'] = dict(handoff)
     return result
 
 
@@ -79,13 +94,15 @@ def snapshot_destination(adapter, delivery):
     return result
 
 
-def retained_destination(adapter, chat_id):
+def retained_destination(adapter, chat_id, *, expected_envelope=None):
     """Readback also checks today's connector and authorization; retained data is not a grant."""
     from gateway.session_envelope import restore_native, _validate_native
     runner = adapter.gateway_runner or getattr(adapter._message_handler, '__self__', None)
     from gateway.platforms.api_server_store import authority_store
     from gateway.session_authorities import active_authority, all_authorities, serving_authorities
     if not all_authorities(runner):
+        if expected_envelope is not None:
+            raise AuthorityRefusal('not_found')
         return validate_destination(adapter._delivery_info.get(chat_id))
     # The reply leg runs in the routed profile's scope; that ledger holds the destination. A
     # delivery id is unique per route, so an unscoped caller may search every served ledger (a
@@ -100,10 +117,15 @@ def retained_destination(adapter, chat_id):
         raise AuthorityRefusal('not_found')
     payload = payloads[0]
     envelope = payload['native_text_v1']
+    if expected_envelope is not None and (
+            envelope != expected_envelope or 'handoff' not in envelope.get('webhook_delivery', {})
+            or not envelope.get('webhook_body_sha256')):
+        raise AuthorityRefusal('admission_conflict')
     event = restore_native(payload, runner)
     _validate_native(runner, event, envelope.get('provenance'))
     if runner._adapter_for_source(event.source) is not adapter:
         raise AuthorityRefusal('permission_denied')
-    if envelope.get('webhook_route') != route_digest(adapter, chat_id):
+    handoff = "handoff" in envelope.get("webhook_delivery", {})
+    if envelope.get('webhook_route') != route_digest(adapter, chat_id, handoff=handoff):
         raise AuthorityRefusal('admission_conflict')
     return validate_destination(envelope.get('webhook_delivery'))

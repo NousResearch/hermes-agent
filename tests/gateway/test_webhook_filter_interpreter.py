@@ -51,3 +51,28 @@ def test_silent_nonzero_exit_is_logged_as_warning(tmp_path, monkeypatch, caplog)
     assert accepted is False
     silent = [r for r in caplog.records if "script ignored webhook path=filter.sh" in r.getMessage()]
     assert silent and silent[0].levelno == logging.WARNING
+
+
+@pytest.mark.parametrize("filters", [
+    {"field": "headers.X-Fixture", "exists": True},
+    [{"field": "  .headers..X-Fixture  ", "exists": True}],
+    {"all": [{"any": [{"not": {"field": ".HeAdErS.", "missing": True}}]}]},
+])
+def test_handoff_route_rejects_header_filters_without_changing_legacy_validation(filters):
+    from gateway.config import PlatformConfig
+    from gateway.platforms.webhook import WebhookAdapter
+
+    adapter = WebhookAdapter(PlatformConfig(extra={"secret": "fixture-key"}))
+    adapter._validate_route("fixture", {"filters": filters})
+    with pytest.raises(ValueError, match="cannot reference HTTP headers"):
+        adapter._validate_route("fixture", {"filters": filters, "handoff_to": "discord", "signature": "github"})
+
+
+def test_handoff_route_allows_filters_on_signed_payload():
+    from gateway.config import PlatformConfig
+    from gateway.platforms.webhook import WebhookAdapter
+
+    adapter = WebhookAdapter(PlatformConfig(extra={"secret": "fixture-key"}))
+    route = {"handoff_to": "discord", "signature": "github", "filters": {"field": "payload.headers.kind", "equals": "fixture"}}
+    adapter._validate_route("fixture", route)
+    assert adapter._route_processor.route_filters_match(route, {"headers": {"kind": "fixture"}}, "unknown", None)

@@ -1810,17 +1810,19 @@ export async function primaryAggregateConnectionId(resolve: () => Promise<unknow
 }
 
 /** Tag the primary aggregate's rows for a window pinned to another gateway, when the primary's
- *  owner is known (see `primaryAggregateConnectionId`). */
+ *  owner is known (see `primaryAggregateConnectionId`). Returns that owner. */
 export async function tagPrimaryAggregateRows(
   data: unknown,
   resolve: () => Promise<unknown>,
   pinnedConnectionId: string
-): Promise<void> {
+): Promise<null | string> {
   const owner = await primaryAggregateConnectionId(resolve)
 
   if (owner) {
     tagPrimarySessionRows(data, owner, pinnedConnectionId)
   }
+
+  return owner
 }
 
 /** A 404 raised by `fetchJson` — the shape is `404: <body>` (see fetchJson). Session lookups are a

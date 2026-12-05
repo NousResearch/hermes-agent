@@ -15193,9 +15193,10 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
     aggregate: globalRemoteSessions.fetchOptions()
   })) as any
 
-  if (pinned) {
-    await tagPrimaryAggregateRows(base, globalRemoteSessions.aggregateBackend, pinned)
-  }
+  // The gateway the primary aggregate read. A URL/cloud registry primary is served by the primary
+  // backend (reuseMatchingPrimaryRemoteBackend), never as a pooled registry source, so its rows
+  // come from this read and it is answered here unless the read failed.
+  const primaryOwner = pinned ? await tagPrimaryAggregateRows(base, globalRemoteSessions.aggregateBackend, pinned) : null
 
   // Over-fetch each remote from offset 0 (limit+offset rows) so the merged window
   // is correct for this page — mirrors the primary's per-profile over-fetch.
@@ -15235,7 +15236,7 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   // trap). Reads omit include_hidden, so Bot Mode's hidden canonical chats
   // stay out of the global list, same as local sessions.
   const registrySources = registrySourcesOverride || (await pooledRegistrySessionSources())
-  const answered = new Set<string>()
+  const answered = new Set<string>(primaryOwner && !base?.errors?.length ? [primaryOwner] : [])
   if (registrySources.length) {
     const getRegistryJson = (descriptor, path) => fetchJsonForBackend(descriptor, path, { timeoutMs: 10_000 })
     // RT-42: count each backend (install_id) once; remote-override profiles are another backend.

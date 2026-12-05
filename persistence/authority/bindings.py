@@ -15,11 +15,14 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Optional, Protocol, runtime_checkable
 
 from ..core.identity import JsonValue, SessionId
 from .admissions import AdmissionGate
 from .vocabulary import CRON_REQUEST_PREFIX, OwnerRule
+
+if TYPE_CHECKING:
+    from ..conversation.messages import NewMessage
 
 __all__ = [
     "ApiBinding",
@@ -269,8 +272,9 @@ class SessionBindingRepository(Protocol):
         """Append compression steps an older writer published past the receipt's tip, once: one write; nothing happens when the stored receipt is no longer ``expected`` or nothing is adoptable (every step must carry the receipt's route, owner and principal, and the route must still target the tip); otherwise the receipt, its routing entry and the logical revision move to the last step, validated first."""
         ...
 
-    def reset_target(self, *, epoch: int, parent_session_id: SessionId, entry: Mapping[str, JsonValue]) -> None:
-        """A local ``/new``: one write. A missing parent or one ended by compression is ``admission_conflict``; no receipt for its owner is ``storage_unavailable``; a receipt whose tip is not the parent is ``admission_conflict``; running or unknown work on the owner or parent refuses (``session_busy``, ``unknown_execution``). Then the child row ``entry['session_id']`` (``_reset_from`` the parent, the policy's source, model and cwd), the parent ended ``session_reset`` with the conversation generation advanced, the receipt advanced to the child and the owner's runtime generation bumped."""
+    def reset_target(self, *, epoch: int, parent_session_id: SessionId, entry: Mapping[str, JsonValue],
+                     carryover: Optional[NewMessage] = None) -> None:
+        """A local ``/new``: one write. A missing parent or one ended by compression is ``admission_conflict``; no receipt for its owner is ``storage_unavailable``; a receipt whose tip is not the parent is ``admission_conflict``; running or unknown work on the owner or parent refuses (``session_busy``, ``unknown_execution``). Then the child row ``entry['session_id']`` (``_reset_from`` the parent, the policy's source, model and cwd), the parent ended ``session_reset`` with the conversation generation advanced, the receipt advanced to the child and the owner's runtime generation bumped. ``carryover``, when supplied for an internal automatic reset, is its one initial transcript row and commits with the new target."""
         ...
 
     def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str) -> int:

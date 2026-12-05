@@ -33,6 +33,7 @@ __all__ = [
     "popen_detached",
     "resolve_node_command",
     "restore_ambient_pythonpath",
+    "run_bounded",
     "selected_git_env",
     "split_command_line",
     "suppress_platform_ver_console",
@@ -1011,6 +1012,74 @@ def _close_job(job) -> None:
         job.close()
     except Exception:
         pass
+
+
+def run_bounded(
+    argv: Sequence[str],
+    *,
+    timeout: float,
+    env: Mapping[str, str] | None = None,
+    cwd: str | os.PathLike[str] | None = None,
+    text: bool = False,
+    errors: str = "replace",
+    input: str | bytes | None = None,
+    raise_on_spawn_failure: bool = False,
+) -> subprocess.CompletedProcess | None:
+    """Deadlock-safe ``subprocess.run(argv, capture_output=True, timeout=…)``.
+
+    Spawn contract that check/validation runners (forge-verify, Kanban worktree
+    probes, shell-hook verifiers) must use so a child can never hang a caller
+    past *timeout* or leak a descendant:
+
+    * ``stdin=DEVNULL`` always. On Windows a child spawned from the headless
+      gateway inherits the gateway's IPC pipe/console-less std as its own stdin,
+      and an interpreter (Python's own ``home`` re-exec, a .cmd-launched node,
+      git's prefetch) that blocks reading it during *bootstrap* — before running
+      the target code — silently freezes: ``> script.py``-form children time
+      out with zero output while a bare ``-V`` (answered before that read) works.
+      Pointing stdin at ``DEVNULL`` returns EOF immediately and lets startup run.
+    * ``windows_hide_flags()`` on Windows: a hidden console all console-subsystem
+      descendants inherit, instead of the broken/absent console under a headless
+      parent (see :func:`windows_hide_flags`).
+    * ``spawn_server`` Job Object containment: KILL_ON_JOB_CLOSE + ``/T`` tree-kill
+      reach a re-exec'd grandchild (the venv ``Python Launcher`` shim re-execs the
+      interpreter; git under a launcher shim) even when a Cygwin/MSYS ``exec`` has
+      quietly orphaned it, so no descendant can keep the captured pipes open.
+    * On timeout or spawn failure the whole tree is `kill_process_tree`'d and only
+      a *bounded* ``kill_and_drain(proc, 1)`` follows — never the raw
+      ``subprocess.run`` post-timeout ``communicate()``, whose unbounded reader-thread
+      join blocks forever on a pipe a surviving descendant still holds.
+
+    Returns a ``CompletedProcess`` (any exit code) when the child finished within
+    *timeout*. Returns ``None`` on spawn failure or timeout (tree already killed);
+    a check runner treats ``None`` as its "did not complete in time" verdict
+    (exit 124) — see forge-verify's ``run_check``.
+    """
+    if not argv:
+        raise ValueError("argv must be a non-empty command")
+    popen_kwargs: dict = (
+        {"creationflags": windows_hide_flags()} if IS_WINDOWS else {"process_group": 0}
+    )
+    try:
+        from hermes_cli.local_runtime.processes import spawn_server
+
+        proc, job = spawn_server(
+            list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
+            text=text, encoding="utf-8" if text else None, errors=errors,
+            env=dict(env) if env is not None else None, cwd=cwd, **popen_kwargs)
+    except Exception:
+        if raise_on_spawn_failure:
+            raise
+        return None
+    try:
+        stdout, stderr = proc.communicate(input=input, timeout=timeout)
+    except Exception:
+        _close_job(job)
+        kill_and_drain(proc, 1)
+        return None
+    _close_job(job)
+    return subprocess.CompletedProcess(list(argv), proc.returncode, stdout, stderr)
 
 
 def bounded_git_probe(argv: Sequence[str], *, timeout: float, env: Mapping[str, str] | None = None) -> str:

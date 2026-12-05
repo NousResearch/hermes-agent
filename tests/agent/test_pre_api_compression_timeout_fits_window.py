@@ -107,3 +107,54 @@ def test_timed_out_pre_api_compression_sends_a_request_that_fits_the_window():
     assert result.get("compression_exhausted") is not True
     assert result["completed"] is True
     assert result["final_response"] == "done"
+
+
+@pytest.mark.parametrize("provider_overflow_preflight", [False, True], ids=["proactive", "provider_overflow"])
+def test_timed_out_pre_api_pass_on_a_fitting_request(provider_overflow_preflight):
+    """A proactive pass falls through to the API call and undoes the pass's bookkeeping
+    (attempt, progress baseline, prepared MoA request); a provider-proven overflow still
+    fails closed."""
+    from agent.conversation_compression import (
+        mark_context_compression_timed_out, reset_context_compression_timeout_outcome,
+    )
+    from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
+
+    def _timed_out(messages, _system, **_kwargs):
+        reset_context_compression_timeout_outcome(agent)
+        mark_context_compression_timed_out(agent)
+        return messages, "sys"
+
+    compressor = SimpleNamespace(
+        threshold_tokens=1_000, context_length=200_000, should_compress=lambda _tokens: True,
+    )
+    agent = SimpleNamespace(
+        context_compressor=compressor, compression_enabled=True, model="m", provider="openrouter",
+        base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True,
+        _emit_status=lambda _msg: None, _compress_context=_timed_out,
+        iteration_budget=SimpleNamespace(refund=lambda: None),
+    )
+    messages = [{"role": "user", "content": "old"}, {"role": "user", "content": "ask"}]
+    prepared_moa = {"messages": messages, "guidance": "for this request only"}
+    v = PreflightGateVerdict(
+        action="fallthrough", pending_moa_prepared_request=None, messages=messages,
+        active_system_prompt="sys", conversation_history=None, api_call_count=1,
+        compression_attempts=0, final_response=None, failed=False, _turn_exit_reason=None,
+        _compression_timeout_exhausted=False, _preflight_compression_blocked=False,
+        _provider_overflow_recovery_pending=provider_overflow_preflight, _last_preflight_pressure=None,
+    )
+
+    v = run_preflight_compression(
+        agent, v, compressor=compressor, request_pressure_tokens=5_000,
+        provider_overflow_preflight=provider_overflow_preflight, defer_preflight=lambda _tokens: False,
+        moa_prepared_request=prepared_moa, system_message="sys", user_message="ask",
+        max_compression_attempts=3, effective_task_id="task",
+    )
+
+    if provider_overflow_preflight:
+        assert v.action == "break"
+        assert v._turn_exit_reason == "context_compression_timeout"
+        assert v._compression_timeout_exhausted is True
+    else:
+        assert v.action == "fallthrough"
+        assert (v.compression_attempts, v._last_preflight_pressure) == (0, None)
+        assert v.pending_moa_prepared_request is None

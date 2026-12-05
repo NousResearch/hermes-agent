@@ -687,10 +687,11 @@
 }
 
 /* ── Simplified composer (HADESK-378) — Yuna prototype pixel parity ────────────
-   ONE sleek card: `+` · field · model · mic ▾ · primary. Everything the personas
-   add (Engineer's folder · approvals line, Simple's amber `Approvals off` chip)
-   lives OUTSIDE the card, in `.portal-composer-meta` below it, so the card itself
-   is always a single 52–54px bar.
+   ONE sleek card: `+` · field · model · mic ▾ · primary. Advanced adds nothing:
+   its folder and approval mode live in the bottom status bar. Simple has no
+   status bar, so its amber `Approvals off` chip lives OUTSIDE the card, in
+   `.portal-composer-meta` below it, so the card itself is always a single
+   52–54px bar.
 
    Yuna's card grid:
      single   "q q q" / "chips chips chips" / "add field tools"
@@ -1055,7 +1056,7 @@
   }
 }
 
-/* ── The sub-row, OUTSIDE the card (Engineer: folder · approvals; Simple: amber) ── */
+/* ── The sub-row, OUTSIDE the card (Simple only: amber `Approvals off`) ──────── */
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-meta {
   display: flex;
   align-items: center;

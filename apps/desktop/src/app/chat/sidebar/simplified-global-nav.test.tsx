@@ -609,4 +609,118 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     expect($globalNavWidth.get()).toBe(GLOBAL_NAV_MAX_WIDTH)
     expect(clampGlobalNavWidth(GLOBAL_NAV_MAX_WIDTH + 80)).toBe(GLOBAL_NAV_MAX_WIDTH)
   })
+
+  it('tracks and clamps the drag pill Y along the rail without reading layout on pointermove', () => {
+    window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const handle = resizeHandle()
+    const rectSpy = vi.spyOn(nav, 'getBoundingClientRect').mockReturnValue({
+      bottom: 640,
+      height: 600,
+      left: 0,
+      right: 200,
+      toJSON: () => ({}),
+      top: 40,
+      width: 200,
+      x: 0,
+      y: 40
+    } as DOMRect)
+
+    fireEvent.pointerDown(handle, { button: 0, clientX: 200, clientY: 160, pointerId: 1 })
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('120px')
+
+    // Drag past collapse threshold at upper Y, then track vertically without changing X.
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 130, clientY: 180 })
+    expect(nav.querySelector('[data-slot="global-nav-drag-pill"]')?.textContent).toBe('Release to collapse')
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('140px')
+
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 130, clientY: 420 })
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('380px')
+
+    // Horizontal width change (re-rendering <nav style={...}>) must preserve the tracked Y.
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 110, clientY: 420 })
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('380px')
+
+    // Clamp cleanly inside top and bottom rail edges.
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 110, clientY: -40 })
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('24px')
+
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 110, clientY: 900 })
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('576px')
+
+    // Zero per-frame layout reads during pointermove.
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+
+    fireEvent.pointerUp(window)
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('')
+    rectSpy.mockRestore()
+  })
+
+  it('scales the tracked drag pill Y by the browser UI zoom factor', () => {
+    window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+    try {
+      mount('/')
+      const nav = screen.getByRole('navigation')
+      const handle = resizeHandle()
+      const rectSpy = vi.spyOn(nav, 'getBoundingClientRect').mockReturnValue({
+        bottom: 800,
+        height: 750,
+        left: 0,
+        right: 250,
+        toJSON: () => ({}),
+        top: 50,
+        width: 250,
+        x: 0,
+        y: 50
+      } as DOMRect)
+
+      // Rail height in local CSS px is 750 / 1.25 = 600; clientY 350 -> (350 - 50) / 1.25 = 240px.
+      fireEvent.pointerDown(handle, { button: 0, clientX: 250, clientY: 350, pointerId: 1 })
+      fireEvent.pointerMove(window, { buttons: 1, clientX: 140, clientY: 350 })
+      expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('240px')
+
+      // Bottom clamp is 600 - 24 = 576px in local CSS px.
+      fireEvent.pointerMove(window, { buttons: 1, clientX: 140, clientY: 950 })
+      expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('576px')
+
+      fireEvent.pointerUp(window)
+      rectSpy.mockRestore()
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+    }
+  })
+
+  it.each([
+    ['pointercancel', () => fireEvent.pointerCancel(window)],
+    ['blur', () => fireEvent.blur(window)],
+    ['lostpointercapture', () => fireEvent(resizeHandle(), new Event('lostpointercapture'))],
+    ['buttons === 0', () => fireEvent.pointerMove(window, { buttons: 0, clientX: 120, clientY: 220 })]
+  ])('clears the tracked drag pill Y when the drag ends via %s', (_label, release) => {
+    window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const handle = resizeHandle()
+    fireEvent.pointerDown(handle, { button: 0, clientX: 200, clientY: 220, pointerId: 1 })
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 120, clientY: 220 })
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('220px')
+
+    release()
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('')
+  })
+
+  it('does not publish a drag pill Y when expanding from collapsed', () => {
+    window.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+    $globalNavCollapsed.set(true)
+    mount('/')
+    const nav = screen.getByRole('navigation')
+    const handle = resizeHandle()
+    fireEvent.pointerDown(handle, { button: 0, clientX: 80, clientY: 240, pointerId: 1 })
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 140, clientY: 320 })
+    expect(nav.querySelector('[data-slot="global-nav-drag-pill"]')).toBeNull()
+    expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('')
+    fireEvent.pointerUp(window)
+  })
 })

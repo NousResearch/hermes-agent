@@ -27,6 +27,7 @@ import {
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
+import { browserUiScale } from '@/lib/browser-zoom'
 import { Search } from '@/lib/icons'
 import { lastInputModality } from '@/lib/input-modality'
 import { isEditableTarget } from '@/lib/keybinds/combo'
@@ -334,6 +335,22 @@ function navProgressStyle(width: number, direction: NavDirection): CSSProperties
  *  six-pixel strip with no intent must not flash the hint. */
 const RESIZE_TIP_DELAY_MS = 200
 
+/** Minimum vertical clearance from the rail's top and bottom edges to the drag pill's centre, so
+ *  the ~26px release hint stays inside the rail and clear of top/bottom chrome at drag extremes. */
+const DRAG_PILL_EDGE_INSET_PX = 24
+
+function clampDragPillY(localY: number, railHeight: number): number {
+  const safeY = Number.isFinite(localY) ? localY : DRAG_PILL_EDGE_INSET_PX
+
+  if (railHeight <= 0) {
+    return Math.max(DRAG_PILL_EDGE_INSET_PX, Math.round(safeY))
+  }
+
+  const inset = Math.min(DRAG_PILL_EDGE_INSET_PX, railHeight / 2)
+
+  return Math.round(Math.min(railHeight - inset, Math.max(inset, safeY)))
+}
+
 /** True only when keyboard input drove the focus — the one focus state allowed to keep the
  *  separator's tip open. Radix opens a tip on ANY trigger focus, so a pointer click or drag must
  *  never latch it; the device behind the last interaction (not `:focus-visible`, which Chromium
@@ -359,6 +376,7 @@ function useGlobalNavResize() {
   const [announcement, setAnnouncement] = useState('')
   const [ariaValueText, setAriaValueText] = useState(() => describeNavWidth(collapsed, effectiveWidth))
   const dragRef = useRef<{ moved: boolean; startX: number; startWidth: number } | null>(null)
+  const navRef = useRef<HTMLElement | null>(null)
   const cleanupDragRef = useRef<(() => void) | null>(null)
   const frameRef = useRef<number | null>(null)
   const crossedCollapseSnap = useRef(false)
@@ -580,12 +598,32 @@ function useGlobalNavResize() {
     cleanupDragRef.current?.()
 
     const pointerId = event.pointerId
+    const nav = navRef.current
+    const scale = browserUiScale(nav)
+    const navRect = nav?.getBoundingClientRect()
+    const navTop = navRect?.top ?? 0
+    const navHeight = navRect && navRect.height > 0 ? navRect.height / scale : 0
     const isRtl = getComputedStyle(document.documentElement).direction === 'rtl'
     const startWidth = $globalNavEffectiveWidth.get()
     const wasCollapsed = startWidth <= GLOBAL_NAV_COLLAPSED_WIDTH
+    let lastPillY: null | number = null
+
+    const updateDragPillY = (clientY: number) => {
+      if (wasCollapsed || !nav) {
+        return
+      }
+
+      const nextY = clampDragPillY((clientY - navTop) / scale, navHeight)
+
+      if (nextY !== lastPillY) {
+        lastPillY = nextY
+        nav.style.setProperty('--nav-drag-pill-y', `${nextY}px`)
+      }
+    }
 
     dragRef.current = { moved: false, startX: event.clientX, startWidth }
     $globalNavDragWidth.set(startWidth)
+    updateDragPillY(event.clientY)
     setDragging(true)
     setSuppressHover(false)
     crossedCollapseSnap.current = false
@@ -604,6 +642,8 @@ function useGlobalNavResize() {
 
         return
       }
+
+      updateDragPillY(moveEvent.clientY)
 
       const rawDelta = moveEvent.clientX - drag.startX
       const delta = isRtl ? -rawDelta : rawDelta
@@ -630,6 +670,7 @@ function useGlobalNavResize() {
     const detach = () => {
       dragRef.current = null
       cleanupDragRef.current = null
+      nav?.style.removeProperty('--nav-drag-pill-y')
       setDragging(false)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', finish)
@@ -771,6 +812,7 @@ function useGlobalNavResize() {
     dragging,
     effectiveWidth,
     navId,
+    navRef,
     onResizeBlur,
     onResizeFocus,
     onResizeKeyDown,
@@ -806,6 +848,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     dragging,
     effectiveWidth,
     navId,
+    navRef,
     onResizeBlur,
     onResizeFocus,
     onResizeKeyDown,
@@ -1001,6 +1044,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       data-slot="global-nav"
       data-suppress-hover={suppressHover ? 'true' : undefined}
       id={navId}
+      ref={navRef}
       style={{ ...navProgressStyle(effectiveWidth, direction), width: `${effectiveWidth}px` }}
     >
       <div className="portal-nav-header" data-slot="global-nav-header">

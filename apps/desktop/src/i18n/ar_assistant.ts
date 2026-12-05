@@ -350,6 +350,7 @@ export const arAssistant = {
       copyFile: 'نسخ الملف',
       copyPath: 'نسخ المسار',
       failedCalls: (count: number) => `عدد استدعاءات الأدوات الفاشلة: ${count}`,
+      notRecordedCalls: (count: number) => `عدد استدعاءات الأدوات الإضافية غير المسجلة: ${count}`,
       skillActivity: {
         loading: 'جارٍ تحميل المهارة',
         loaded: 'تم تحميل المهارة',

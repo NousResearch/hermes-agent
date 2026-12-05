@@ -479,6 +479,48 @@
   gap: 2.1875rem;
 }
 
+/* A Bot Mode section of the grid: main's section head one level down (h3, count as its quiet meta),
+   with the name as the fold control and the chevron right after it; folded points along the line. */
+.agent-directory-group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.agent-directory-group-toggle {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: var(--portal-radius-control);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.agent-directory-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-directory-group-chevron {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  color: var(--portal-nav-count-ink);
+}
+
+.agent-directory-group-toggle[aria-expanded='false'] .agent-directory-group-chevron {
+  transform: rotate(-90deg);
+}
+
+.agent-directory-group-toggle[aria-expanded='false']:dir(rtl) .agent-directory-group-chevron {
+  transform: rotate(90deg);
+}
+
 .agent-directory-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

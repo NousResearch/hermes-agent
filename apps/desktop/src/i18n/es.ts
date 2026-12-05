@@ -5346,6 +5346,7 @@ export const esOverrides = {
       copyPath: 'Copiar ruta',
       failedCalls: (count: number) =>
         `${count} ${count === 1 ? 'llamada a herramienta falló' : 'llamadas a herramientas fallaron'}`,
+      notRecordedCalls: (count: number) => `${count} ${count === 1 ? 'llamada a herramienta más no registrada' : 'llamadas a herramientas más no registradas'}`,
       skillActivity: {
         loading: 'Cargando skill',
         loaded: 'Skill cargada',

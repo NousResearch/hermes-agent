@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { connectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
@@ -249,16 +249,72 @@ describe('the open destination folds its own panel (Figma 1054:20985 / 1054:2166
     expect(await tooltipOf(screen.getByRole('button', { name: 'Chats' }))).toContain(en.simplifiedAgents.showChats)
   })
 
-  it('navigates to the chats from another destination and brings a folded sidebar back with them', () => {
+  /** The rail with real routing: a pick lands on its route, as in the app. */
+  function mountRouted(route = '/') {
+    function Routed() {
+      const go = useNavigate()
+
+      return <SimplifiedGlobalNav onNavigate={item => item.route && go(item.route)} />
+    }
+
+    render(
+      <MemoryRouter initialEntries={[route]}>
+        <RootTooltipProvider>
+          <Routed />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    )
+  }
+
+  it.each([
+    en.simplifiedAgents.library,
+    en.profiles.title,
+    CONNECTIONS,
+    'Hermes Market',
+    en.cron.title
+  ])('keeps a hidden chat list hidden after a trip to %s and back', label => {
     $widthClass.set('wide')
-    act(() => setSidebarOpen(false))
-    const navigate = mount('/artifacts')
+    mountRouted('/')
     const chats = screen.getByRole('button', { name: 'Chats' })
 
-    expect(chats.hasAttribute('aria-expanded')).toBe(false)
     fireEvent.click(chats)
-    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/' }))
+    expect($sidebarOpen.get()).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    expect(screen.getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page')
+    fireEvent.click(chats)
+
+    expect(chats.getAttribute('aria-current')).toBe('page')
+    expect($sidebarOpen.get()).toBe(false)
+    expect(chats.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it.each([
+    ['hidden', false],
+    ['shown', true]
+  ])('returns from Settings to the chats with the list still %s', (_state, open) => {
+    $widthClass.set('wide')
+    act(() => setSidebarOpen(open))
+    mountRouted('/settings?tab=config:appearance')
+    const chats = screen.getByRole('button', { name: 'Chats' })
+
+    fireEvent.click(chats)
+
+    expect(chats.getAttribute('aria-current')).toBe('page')
+    expect($sidebarOpen.get()).toBe(open)
+    expect(chats.getAttribute('aria-expanded')).toBe(String(open))
+  })
+
+  it('keeps a shown chat list shown after a trip to Library and back', () => {
+    $widthClass.set('wide')
+    mountRouted('/')
+    const chats = screen.getByRole('button', { name: 'Chats' })
+
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.library }))
+    fireEvent.click(chats)
+
     expect($sidebarOpen.get()).toBe(true)
+    expect(chats.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('leaves a folded sidebar alone when the pick has no panel', () => {

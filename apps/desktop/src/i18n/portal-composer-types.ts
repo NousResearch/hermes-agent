@@ -27,7 +27,6 @@ export interface PortalComposerCopy {
   link: string
   attachTipSimple: (paste: string) => string
   attachTipAdvanced: string
-  approvalsOff: string
   moreOptions: string
   changeModel: string
   queuedForRun: string

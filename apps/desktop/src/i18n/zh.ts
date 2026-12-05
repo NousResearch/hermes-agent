@@ -4659,6 +4659,7 @@ export const zhOverrides = {
       copyFile: '复制文件',
       copyPath: '复制路径',
       failedCalls: (count: number) => `${count} 次工具调用失败`,
+      notRecordedCalls: (count: number) => `另有 ${count} 次工具调用未记录`,
       skillActivity: {
         loading: '正在加载技能',
         loaded: '已加载技能',

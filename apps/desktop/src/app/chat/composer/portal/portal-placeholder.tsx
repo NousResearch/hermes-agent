@@ -55,11 +55,11 @@ export interface CyclingPlaceholderState {
   animated: boolean
 }
 
-const HOLD_MS = 3_200
+const HOLD_MS = 9_600
 const EXIT_MS = 300
 
 /**
- * The composer's resting headline. Three phrases hold 3.2s each; the outgoing line fades as a
+ * The composer's resting headline. Three phrases hold 9.6s each; the outgoing line fades as a
  * whole while the incoming one rises word by word (260ms first-word delay, 45ms stagger), so the
  * crossfade never shows an empty composer. Any interaction pins the first phrase forever.
  */

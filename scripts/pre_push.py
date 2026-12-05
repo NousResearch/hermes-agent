@@ -944,6 +944,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo = args.repo.resolve()
+    # git exports GIT_DIR without GIT_WORK_TREE to hooks run from a linked worktree, and a check
+    # that runs git from a workspace subdirectory (oxlint-check.mjs) then takes that subdirectory
+    # as the top level and diffs the whole repo against it.
+    if os.environ.get("GIT_DIR") and not os.environ.get("GIT_WORK_TREE"):
+        os.environ["GIT_WORK_TREE"] = str(repo)
     try:
         if args.from_stdin:
             return _run_from_git_stdin(repo, base_override=args.base, dry_run=args.dry_run)

@@ -18,7 +18,7 @@ risk/authorization scale. Two properties are under test here:
 import unittest
 from unittest.mock import MagicMock, patch
 
-from tools.approval_smart import (
+from approval.smart import (
     _current_user_request,
     _guardian_prompts,
     _smart_approve,
@@ -96,14 +96,14 @@ class TestFlagParsing(unittest.TestCase):
         cases = [(True, True), ("true", True), ("on", True), ("YES", True), ("1", True),
                  (False, False), ("false", False), ("off", False), ("", False), (None, False)]
         for raw, expected in cases:
-            with patch("tools.approval_smart._ctx._get_approval_config",
+            with patch("approval.smart._ctx._get_approval_config",
                        return_value={"smart_user_request": raw}):
                 assert _user_request_enabled() is expected, raw
 
     def test_missing_key_and_config_error_default_to_off(self):
-        with patch("tools.approval_smart._ctx._get_approval_config", return_value={}):
+        with patch("approval.smart._ctx._get_approval_config", return_value={}):
             assert _user_request_enabled() is False
-        with patch("tools.approval_smart._ctx._get_approval_config", side_effect=RuntimeError("boom")):
+        with patch("approval.smart._ctx._get_approval_config", side_effect=RuntimeError("boom")):
             assert _user_request_enabled() is False
 
 
@@ -148,7 +148,7 @@ class TestSmartApproveWiring(unittest.TestCase):
     @patch("agent.auxiliary_client.call_llm")
     def test_disabled_flag_sends_the_command_only_prompt(self, mock_call_llm):
         mock_call_llm.return_value = _response("ESCALATE")
-        with patch("tools.approval_smart._user_request_enabled", return_value=False), \
+        with patch("approval.smart._user_request_enabled", return_value=False), \
              patch("hermes_state.SessionDB", return_value=MagicMock(
                  get_messages=MagicMock(return_value=[{"role": "user", "content": "unrelated task"}]))):
             _smart_approve(CMD, DESC, session_key="s1")
@@ -161,7 +161,7 @@ class TestSmartApproveWiring(unittest.TestCase):
         mock_call_llm.return_value = _response("APPROVE")
         db = MagicMock()
         db.get_messages.return_value = [{"role": "user", "content": "the server is wedged, kill it"}]
-        with patch("tools.approval_smart._user_request_enabled", return_value=True), \
+        with patch("approval.smart._user_request_enabled", return_value=True), \
              patch("hermes_state.SessionDB", return_value=db):
             verdict = _smart_approve(CMD, DESC, session_key="s1")
         messages = mock_call_llm.call_args.kwargs["messages"]
@@ -172,7 +172,7 @@ class TestSmartApproveWiring(unittest.TestCase):
     @patch("agent.auxiliary_client.call_llm")
     def test_unreadable_request_falls_back_to_command_only(self, mock_call_llm):
         mock_call_llm.return_value = _response("DENY")
-        with patch("tools.approval_smart._user_request_enabled", return_value=True), \
+        with patch("approval.smart._user_request_enabled", return_value=True), \
              patch("hermes_state.SessionDB", side_effect=RuntimeError("locked")):
             verdict = _smart_approve(CMD, DESC, session_key="s1")
         messages = mock_call_llm.call_args.kwargs["messages"]

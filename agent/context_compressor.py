@@ -3979,8 +3979,12 @@ Write only the summary body. Do not include any preamble or prefix."""
         """Infer a compact focus hint from the most recent real user turns."""
         candidates: list[str] = []
         for msg in reversed(messages):
-            # display_kind notices are operational traffic, not user intent.
-            if msg.get("role") != "user" or cls._is_synthetic_compression_user_turn(msg) or msg.get("display_kind"):
+            # display_kind notices are operational traffic, not user intent —
+            # except a bot-delegation delivery, which carries a live task
+            # another agent is waiting on (#161347, follow-up on #162372).
+            if msg.get("role") != "user" or cls._is_synthetic_compression_user_turn(msg):
+                continue
+            if msg.get("display_kind") and not _turns._is_bot_delegation_delivery(msg):
                 continue
             text = _redact_compaction_text(_typed_user_text(_content_text_for_contains(msg.get("content"))).strip())
             if not text:

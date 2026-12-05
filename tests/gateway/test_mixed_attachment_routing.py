@@ -126,3 +126,18 @@ def test_pending_media_merge_preserves_per_attachment_inline_contract():
 
     assert existing.media_urls == ["/cache/image.png", "/cache/notes.txt"]
     assert existing.media_text_inlined == [None, False]
+
+
+def test_malformed_inline_flags_cannot_occupy_busy_slot():
+    pending = {}
+    malformed = MessageEvent(text="broken", media_urls=["a.txt", "b.txt"], media_text_inlined=[True])
+    with pytest.raises(ValueError, match="media_text_inlined_length"):
+        merge_pending_message_event(pending, "session", malformed)
+
+    assert not pending
+    first = MessageEvent(text="first", media_urls=["first.txt"], media_text_inlined=[True])
+    second = MessageEvent(text="second", media_urls=["second.txt"], media_text_inlined=[False])
+    merge_pending_message_event(pending, "session", first)
+    merge_pending_message_event(pending, "session", second)
+    assert pending["session"].media_urls == ["first.txt", "second.txt"]
+    assert pending["session"].media_text_inlined == [True, False]

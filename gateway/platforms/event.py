@@ -270,16 +270,31 @@ class MessageEvent:
         no user, so its author rides only on the event)."""
         return self.user_id if self.user_id is not None else getattr(self.source, "user_id", None)
 
+    def inline_media_flags(self) -> list[Optional[bool]]:
+        """Pad omitted legacy flags, but do not repair a partial per-attachment vector."""
+        flags = self.media_text_inlined
+        if flags is None:
+            flags = []
+        if not isinstance(flags, list) or not all(flag is None or type(flag) is bool for flag in flags):
+            raise ValueError("media_text_inlined")
+        if len(flags) not in (0, len(self.media_urls)):
+            raise ValueError("media_text_inlined_length")
+        return flags or [None] * len(self.media_urls)
+
     def extend_media(self, other: "MessageEvent") -> None:
-        """Append *other*'s attachments (urls, types and original names) to this event's. Names are
-        padded with ``""`` on either side so each stays on its own attachment; events without names
-        (native adapters keep the name in the cache path) leave ``media_filenames`` untouched."""
+        """Append attachment metadata together, validating both inlining vectors before any mutation.
+
+        Names are padded with ``""`` on either side so each stays on its own attachment; events
+        without names (native adapters keep the name in the cache path) leave names untouched.
+        """
+        flags = self.inline_media_flags() + other.inline_media_flags()
         if self.media_filenames or other.media_filenames:
             def pad(msg: "MessageEvent") -> list[str]:
                 return (list(msg.media_filenames) + [""] * len(msg.media_urls))[: len(msg.media_urls)]
             self.media_filenames = pad(self) + pad(other)
         self.media_urls.extend(other.media_urls)
         self.media_types.extend(other.media_types)
+        self.media_text_inlined = flags
 
     def _command_text(self) -> str:
         """Return the message text with leading Desktop attachment refs stripped.

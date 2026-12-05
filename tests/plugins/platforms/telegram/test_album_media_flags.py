@@ -1,4 +1,5 @@
 """Album batching preserves per-attachment text-inlining semantics at admission."""
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -53,3 +54,18 @@ def test_zip_and_two_inlined_markdown_documents_keep_their_flags(tmp_path):
     assert album.media_types == types
     assert album.media_filenames == names
     assert album.media_text_inlined == [False, True, True]
+
+
+def test_malformed_inline_flags_leave_pending_album_unchanged():
+    adapter = object.__new__(TelegramAdapter)
+    pending = {}
+    first = MessageEvent(text="caption", media_urls=["first.txt"], media_text_inlined=[False])
+    TelegramAdapter._merge_into_pending(adapter, pending, "album", first)
+    baseline = deepcopy(pending)
+    malformed = MessageEvent(text="second caption", media_urls=["second.txt"],
+                             media_text_inlined=[True, False])
+
+    with pytest.raises(ValueError, match="media_text_inlined_length"):
+        TelegramAdapter._merge_into_pending(adapter, pending, "album", malformed)
+
+    assert pending == baseline

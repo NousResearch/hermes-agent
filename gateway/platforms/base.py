@@ -21,7 +21,6 @@ from abc import ABC, abstractmethod
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
-from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
@@ -1661,6 +1660,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
     """Store or merge a pending event: photo bursts/albums merge into the queued event so the next
     turn sees the whole burst; with ``merge_text`` rapid TEXT follow-ups append instead of
     replace."""
+    event.inline_media_flags()
     existing = pending_messages.get(session_key)
     if existing:
         existing_type = getattr(existing, "message_type", None)
@@ -1669,16 +1669,11 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
         both_photo = existing_is_photo and incoming_is_photo
         incoming_has_media = bool(event.media_urls)
 
-        incoming_inline_flags: list[Optional[bool]] = []
-        if incoming_has_media:
-            existing.media_text_inlined = pad_inline_flags(existing)
-            incoming_inline_flags = pad_inline_flags(event)
         # A photo burst always absorbs; otherwise merge only when media is involved on either
         # side. Captions merge in every absorbing case.
         if both_photo or existing.media_urls or incoming_has_media:
             if both_photo or incoming_has_media:
                 existing.extend_media(event)
-                existing.media_text_inlined.extend(incoming_inline_flags)
             if event.text:
                 existing.text = BasePlatformAdapter._merge_caption(existing.text, event.text)
             existing.absorb_turn_input(event)
@@ -2432,13 +2427,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         key = self._text_batch_key(event)
         existing = self._pending_text_batches.get(key)
         if existing is None:
+            event.inline_media_flags()
             existing = self._pending_text_batches[key] = event
         else:
+            if event.media_urls or event.media_text_inlined:
+                existing.extend_media(event)
             if event.text:
                 existing.text = _append_text(existing.text, event.text)
-            if event.media_urls:
-                existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
-                existing.extend_media(event)
             existing.absorb_turn_input(event)
         existing._last_chunk_len = len(event.text or "")  # type: ignore[attr-defined]
         prior_task = self._pending_text_batch_tasks.get(key)

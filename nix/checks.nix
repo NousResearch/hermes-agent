@@ -844,9 +844,14 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
               };
             };
 
-            # The launcher is a store path. Read it to see what it runs.
-            hostnameScript = builtins.readFile hostnameWait;
-            interfaceScript = builtins.readFile interfaceWait;
+            # serviceConfig.ExecStart may be a list or a string; flatten to text.
+            hostnameWaitText = lib.concatStringsSep " " (lib.flatten [ hostnameWait ]);
+            interfaceWaitText = lib.concatStringsSep " " (lib.flatten [ interfaceWait ]);
+
+            # The launcher is a store path. Read the real text, so the check
+            # tests the script and not the option that made it.
+            hostnameScript = builtins.readFile (lib.head (lib.splitString " " hostnameWaitText));
+            interfaceScript = builtins.readFile (lib.head (lib.splitString " " interfaceWaitText));
 
             evalFails =
               settings:
@@ -864,7 +869,7 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
                 "without waitFor the backend must not use the launcher"
 
               # The hostname mode polls the resolver, then binds the name.
-              ++ lib.optional (!lib.hasInfix "hermes-backend-launch" hostnameWait)
+              ++ lib.optional (!lib.hasInfix "hermes-backend-launch" hostnameWaitText)
                 "waitFor = hostname must run the launcher, got: ${hostnameWait}"
               ++ lib.optional (!lib.hasInfix "getent hosts" hostnameScript)
                 "the hostname launcher must poll with getent"

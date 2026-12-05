@@ -594,7 +594,7 @@ class MCPConnectionLifecycle:
             self.session = None
             return await self._wait_for_reconnect_or_shutdown() != "shutdown"
         logger.debug("MCP server '%s': reconnecting (OAuth recovery or manual refresh)", self.name)
-        if self._teardown_race and not self._session_proven:
+        if self._teardown_race:
             logger.info(
                 "MCP server '%s': reconnect after teardown race (in-flight calls were failed); "
                 "not charging the rapid-drop budget",
@@ -830,23 +830,29 @@ class MCPConnectionLifecycle:
         self._advance_generation()
         self._shutdown_event.set()
         self._reconnect_event.set()
-        if self._task and not self._task.done():
-            try:
-                await asyncio.wait_for(self._task, timeout=10)
-            except TimeoutError:
-                logger.warning("MCP server '%s' shutdown timed out, cancelling task", self.name)
-                self._task.cancel()
+        _cancelled = False
+        try:
+            if self._task and not self._task.done():
                 try:
-                    await self._task
-                except asyncio.CancelledError:
-                    pass
-        if self._pending_refresh_tasks:
-            for task in list(self._pending_refresh_tasks):
-                task.cancel()
-            await asyncio.gather(*self._pending_refresh_tasks, return_exceptions=True)
-            self._pending_refresh_tasks.clear()
-        self._deregister_tools()
-        self.session = None
+                    await asyncio.wait_for(self._task, timeout=10)
+                except TimeoutError:
+                    logger.warning("MCP server '%s' shutdown timed out, cancelling task", self.name)
+                    self._task.cancel()
+                    try:
+                        await self._task
+                    except asyncio.CancelledError:  # NOSONAR
+                        _cancelled = True
+                        raise
+        finally:
+            if self._pending_refresh_tasks:
+                for task in list(self._pending_refresh_tasks):
+                    task.cancel()
+                await asyncio.gather(*self._pending_refresh_tasks, return_exceptions=True)
+                self._pending_refresh_tasks.clear()
+            self._deregister_tools()
+            self.session = None
+        if _cancelled:
+            raise asyncio.CancelledError
 
     def _deregister_tools(self) -> None:
         for tool_name in list(getattr(self, "_registered_tool_names", [])):

@@ -32,8 +32,12 @@ async def test_removed_sessions_keep_profile_idle_watermark(tmp_path, monkeypatc
             with gateway._sessions_lock:
                 gateway._sessions["watermark"] = {
                     "last_active": recent, "running": False, "profile_home": str(tmp_path)}
+            closed_at = time.time()
             assert gateway._close_session_by_id("watermark", end_reason=reason)
-            assert _skill_maintenance_idle_for(recent - 3600) < 2
+            # Teardown joins a turn thread and settles isolated work, so it can take seconds under
+            # load; the clock still has to start at the closed session's last_active (not the
+            # ticker's started_at, which is an hour earlier), i.e. at most the close's own duration.
+            assert _skill_maintenance_idle_for(recent - 3600) < time.time() - closed_at + 2
         # An active sibling profile must not hold this profile's idle clock.
         with gateway._sessions_lock:
             gateway._sessions["other-profile"] = {
@@ -92,10 +96,12 @@ async def test_serve_timer_runs_due_curator_once_and_honors_pause(tmp_path, monk
         finally:
             with gateway._sessions_lock:
                 gateway._sessions.pop('maintenance-test', None)
+        # The run is recorded synchronously but the prune-only summary lands from the curator
+        # thread; poll for it instead of sleeping a fixed 0.15s (teardown/report writes can exceed
+        # that on a loaded 4-vCPU CI runner).
         async with asyncio.timeout(8):
-            while load_state()["run_count"] == 0:
+            while "consolidation off" not in (load_state().get("last_run_summary") or ""):
                 await asyncio.sleep(.02)
-        await asyncio.sleep(.15)
         state = json.loads((tmp_path / "skills" / ".curator_state").read_text())
         assert state["run_count"] == 1
         assert "consolidation off" in state["last_run_summary"]

@@ -755,6 +755,8 @@ class CLIAgentSetupMixin:
             _cli_mod: Any = _cli
             _cli_mod._active_agent_ref = self.agent
             self.agent.control_update_callback = self._mark_automation_stale
+            # Plugin tab title / status chrome; -q renders none (hosts without the status-bar mixin neither).
+            self.agent.terminal_chrome_callback = None if single_query_mode else getattr(self, "_on_terminal_chrome", None)
             from hermes_cli.gateway_tools_notify import paint_viewer_turn
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
             # Direct, like the cache repaint timer: -q and partial hosts have no app to repaint.

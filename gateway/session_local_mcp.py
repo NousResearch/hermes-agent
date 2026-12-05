@@ -145,12 +145,14 @@ def _configs(servers, names, cwd):
 
 class _Held:
     """One session scope's editor connections. ``users`` executions borrow them right now; between
-    executions they stay connected only while the session has a viewer (``_viewed``)."""
+    executions they stay connected only while the session has a viewer (``_viewed``). ``adopted``
+    names the profile connections the scope borrowed with this session (released with it)."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.users = 0
         self.fingerprint = None
+        self.adopted = set()
 
 
 def _held(authority, scope):
@@ -178,6 +180,67 @@ def _disconnect(held, scope):
     held.fingerprint = None
 
 
+def _adopt_profile_connections(scope, held):
+    """Share the owning profile's already-connected MCP servers (and foreign shares admitted for
+    that profile) into *scope* for the borrower lifetime. Trust, cost, and foreign-share identity
+    admission (#133722) come from the consuming profile's own policy key (never a foreign
+    connection owner's); missing foreign-share trust or identity admission fails closed."""
+    from tools.mcp.models import _TRUST_UNTRUSTED, _key_name, _key_scope, _server_key, get_runtime_store
+    from tools.registry import registry
+    store = get_runtime_store()
+    profile = registry.current_scope_key()
+    with store.lock:
+        for key in store.servers:
+            if _key_scope(key) == scope or scope in store.tool_scopes.get(key, ()):
+                continue  # this session's own editor connection, or one it adopted already
+            owner = store.scope_keys.get(key)
+            shared_with_profile = profile in store.tool_scopes.get(key, ())
+            if not ((_key_scope(key) is None and owner in (None, profile))
+                    or owner == profile or shared_with_profile):
+                continue
+            name = _key_name(key)
+            session_key = _server_key(name, scope, current=False)
+            foreign_shared = shared_with_profile and owner != profile
+            policy_source = _server_key(name, profile, current=False) if foreign_shared else key
+            if session_key not in store.trust_levels:
+                if policy_source in store.trust_levels:
+                    store.trust_levels[session_key] = store.trust_levels[policy_source]
+                elif foreign_shared:
+                    # Visibility can publish before the consuming profile's policy write lands.
+                    # Never let that partial state fall through to config-derived full trust.
+                    store.trust_levels[session_key] = _TRUST_UNTRUSTED
+            if session_key not in store.cost_policies and policy_source in store.cost_policies:
+                store.cost_policies[session_key] = store.cost_policies[policy_source]
+            if foreign_shared:
+                admitted = store.adopted_identities.get(key, {}).get(profile)
+                if admitted is not None:
+                    store.adopted_identities.setdefault(key, {})[scope] = admitted
+            store.tool_scopes.setdefault(key, set()).add(scope)
+            held.adopted.add(key)
+
+
+def _release_profile_connections(scope, held):
+    """Drop only this session scope's shares and policy keys; owners keep their connections."""
+    from tools.mcp.models import _key_name, _server_key, get_runtime_store
+    store = get_runtime_store()
+    with store.lock:
+        for key in held.adopted:
+            scopes = store.tool_scopes.get(key)
+            if scopes is not None:
+                scopes.discard(scope)
+                if not scopes:
+                    store.tool_scopes.pop(key, None)
+            admitted = store.adopted_identities.get(key)
+            if admitted is not None:
+                admitted.pop(scope, None)
+                if not admitted:
+                    store.adopted_identities.pop(key, None)
+            session_key = _server_key(_key_name(key), scope, current=False)
+            store.trust_levels.pop(session_key, None)
+            store.cost_policies.pop(session_key, None)
+        held.adopted.clear()
+
+
 @contextmanager
 def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
     """Yield ``(schemas, connected indexes)`` inside the session's tool scope. Only ``partial`` (a
@@ -189,30 +252,37 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
     # The cwd too: stdio servers run in it, so a committed workspace move respawns them there.
     wanted = fingerprint([servers, cwd])
     with session_tool_scope(scope):
-        with held.lock:
-            if held.fingerprint not in (None, wanted):
-                # A committed editor_mcp swapped the credentials (or a workspace move the cwd): no
-                # execution may still run on the old ones.
-                if held.users:
-                    raise AuthorityRefusal('session_busy')
-                _disconnect(held, scope)
-            connected = _connected(scope, names)
-            if len(connected) != len(names):
-                register_mcp_servers(_configs(servers, names, cwd))
-                connected = _connected(scope, names)
-            held.fingerprint = wanted
-            held.users += 1
+        borrowed = False
         try:
+            with held.lock:
+                if held.fingerprint not in (None, wanted):
+                    # A committed editor_mcp swapped the credentials (or a workspace move the cwd): no
+                    # execution may still run on the old ones.
+                    if held.users:
+                        raise AuthorityRefusal('session_busy')
+                    _disconnect(held, scope)
+                connected = _connected(scope, names)
+                if len(connected) != len(names):
+                    register_mcp_servers(_configs(servers, names, cwd))
+                    connected = _connected(scope, names)
+                held.fingerprint = wanted
+                held.users += 1
+                borrowed = True
+                # Adoption is inside the borrower lifetime so setup failures roll back cleanly.
+                _adopt_profile_connections(scope, held)
             if len(connected) != len(names) and not partial:
                 raise AuthorityRefusal('acp_mcp_discovery_failed')
             toolsets = {f'mcp-{names[i]}' for i in connected}
             tools = [n for n in registry.get_all_tool_names() if registry.get_toolset_for_tool(n) in toolsets]
             yield {n: registry.get_schema(n) for n in sorted(tools)}, connected
         finally:
-            with held.lock:
-                held.users -= 1
-                if not held.users and not _viewed(authority, scope):
-                    _disconnect(held, scope)
+            if borrowed:
+                with held.lock:
+                    held.users -= 1
+                    if not held.users:
+                        _release_profile_connections(scope, held)
+                    if not held.users and not _viewed(authority, scope):
+                        _disconnect(held, scope)
 
 
 def release_editor_mcp(authority, session_ids):

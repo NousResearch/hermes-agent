@@ -1463,10 +1463,12 @@ def _register_connected_into_current_scope(servers: dict) -> int:
         if not shared:
             continue
         key, server = shared[0]
-        with _store.lock:
-            _store.tool_scopes.setdefault(key, set()).add(scope)
-            _store.adopted_identities.setdefault(key, {})[scope] = resolved_ids.get(name)
+        # Record the consuming profile's trust/cost policy before publishing visibility so an
+        # ACP overlay cannot adopt the shared connection while its policy is incomplete.
         _record_scope_trust(name, config, scope)
+        with _store.lock:
+            _store.adopted_identities.setdefault(key, {})[scope] = resolved_ids.get(name)
+            _store.tool_scopes.setdefault(key, set()).add(scope)
         if registry.get_tool_names_for_toolset(f"mcp-{name}"):
             continue
         candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout)

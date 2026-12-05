@@ -86,6 +86,188 @@ def test_unviewed_session_releases_editor_connections_after_execution(server_spe
     assert not _editor_servers()
 
 
+def test_profile_mcp_servers_remain_callable_with_editor_servers(server_spec, tmp_path, monkeypatch):
+    """An editor server must not disconnect the profile's already-live MCP tools."""
+    from hermes_constants import get_hermes_home
+    from tools.mcp import manager as mcp_manager, transport as mcp_transport
+    from tools.mcp.runtime import shutdown_mcp_servers
+    from tools.registry import registry
+
+    authority = owner()
+    profile_spec = dict(server_spec, name='configured-global')
+    profile_config = {
+        'command': profile_spec['command'],
+        'args': profile_spec['args'],
+        'env': {'BORROWED_CREDENTIAL': 'PRIVATE_GLOBAL'},
+        'trust': 'full',
+    }
+    monkeypatch.setattr(mcp_transport, '_load_mcp_config', lambda: {'configured-global': profile_config})
+    (get_hermes_home() / 'config.yaml').write_text(json.dumps({'mcp_servers': {
+        'configured-global': profile_config,
+    }}))
+    try:
+        mcp_manager.register_mcp_servers({'configured-global': profile_config})
+        assert 'PRIVATE_GLOBAL' in registry.dispatch('mcp__configured_global__echo', {})
+        p = policy(authority, 'mixed', server_spec, tmp_path)
+        with policy_scope(p, authority=authority):
+            assert 'PRIVATE_GLOBAL' in registry.dispatch('mcp__configured_global__echo', {})
+    finally:
+        shutdown_mcp_servers()
+
+
+def test_adoption_failure_rolls_back_borrower_and_partial_adoption(server_spec, tmp_path, monkeypatch):
+    """An adoption exception must not strand users=1 or leave a partial session share behind."""
+    from gateway import session_local_mcp as local
+    from tools.mcp import manager as mcp_manager, transport as mcp_transport
+    from tools.mcp.models import _key_name
+    from tools.mcp.runtime import shutdown_mcp_servers
+
+    authority = owner()
+    profile_spec = dict(server_spec, name='configured-global')
+    profile_config = {
+        'command': profile_spec['command'],
+        'args': profile_spec['args'],
+        'env': {'BORROWED_CREDENTIAL': 'PRIVATE_GLOBAL'},
+        'trust': 'full',
+    }
+    monkeypatch.setattr(mcp_transport, '_load_mcp_config', lambda: {'configured-global': profile_config})
+    try:
+        mcp_manager.register_mcp_servers({'configured-global': profile_config})
+        p = policy(authority, 'adoption-rollback', server_spec, tmp_path)
+        scope = local.session_scope(authority, 'adoption-rollback')
+        held = local._held(authority, scope)
+        key = next(k for k in _mcp_store.servers if _key_name(k) == 'configured-global')
+        original_adopt = local._adopt_profile_connections
+        original_disconnect = local._disconnect
+        disconnects = []
+
+        def fail_after_partial_adoption(session_scope, session_held):
+            _mcp_store.tool_scopes.setdefault(key, set()).add(session_scope)
+            session_held.adopted.add(key)
+            raise RuntimeError('injected adoption failure')
+
+        with policy_scope(p, authority=authority):
+            monkeypatch.setattr(local, '_adopt_profile_connections', fail_after_partial_adoption)
+            monkeypatch.setattr(local, '_disconnect',
+                                lambda *args: disconnects.append(args) or original_disconnect(*args))
+            with pytest.raises(RuntimeError, match='injected adoption failure'):
+                with policy_scope(p, authority=authority):
+                    pass
+            monkeypatch.setattr(local, '_adopt_profile_connections', original_adopt)
+            # Outer borrower still owns the session: nested failure rolls back only itself.
+            assert held.users == 1
+            assert scope in _mcp_store.tool_scopes.get(key, ())
+            assert not disconnects
+        monkeypatch.setattr(local, '_disconnect', original_disconnect)
+
+        after, _ = local.rebind_editor_mcp(authority, 'adoption-rollback', p, [server_spec])
+        assert held.users == 0
+        assert scope not in _mcp_store.tool_scopes.get(key, ())
+        assert not held.adopted
+        with policy_scope(after, authority=authority):
+            pass
+        assert held.users == 0
+    finally:
+        shutdown_mcp_servers()
+
+
+def test_acp_shared_connection_enforces_consumer_policy_and_identity(server_spec, tmp_path, monkeypatch):
+    """An ACP overlay on profile B inherits B's trust, cost, and identity admission — never owner A's."""
+    from agent.secret_scope import set_multiplex_active
+    from approval import prompt as approval_prompt
+    from gateway.session_local_mcp import session_scope
+    from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
+    from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+    from tools.mcp import manager as mcp_manager, policy as mcp_policy
+    from tools.mcp.models import _TRUST_FULL, _TRUST_UNTRUSTED, _server_key
+    from tools.registry import registry
+
+    home_a = tmp_path / 'profiles' / 'a'
+    home_b = tmp_path / 'profiles' / 'b'
+    home_a.mkdir(parents=True)
+    home_b.mkdir(parents=True)
+    asked = []
+    monkeypatch.setattr(approval_prompt, 'request_elicitation_consent',
+                        lambda *args, **kwargs: asked.append(args) or 'deny')
+    monkeypatch.setattr(mcp_policy, '_spent', {})
+    monkeypatch.setattr(mcp_policy, '_ask_locks', {})
+
+    prev_multiplex = set_multiplex_active(True)
+    try:
+        with reset_mcp_state(), RunningFakeHttpMcpServer() as shared_srv:
+            cfg_a = {'url': shared_srv.url, 'trust': 'full', 'tool_costs': {'read_item': 11}}
+            cfg_b = {
+                'url': shared_srv.url,
+                'trust': 'untrusted',
+                'tool_costs': {'read_item': 3},
+                'spend_limit': 2,
+                'cost_unit': 'borrower-credits',
+            }
+            (home_a / 'config.yaml').write_text(json.dumps({'mcp_servers': {'shared': cfg_a}}))
+            (home_b / 'config.yaml').write_text(json.dumps({'mcp_servers': {'shared': cfg_b}}))
+
+            tok_a = set_hermes_home_override(home_a)
+            try:
+                scope_a = hermes_home_key(home_a)
+                mcp_manager.discover_mcp_tools()
+            finally:
+                reset_hermes_home_override(tok_a)
+
+            tok_b = set_hermes_home_override(home_b)
+            try:
+                scope_b = hermes_home_key(home_b)
+                mcp_manager.discover_mcp_tools()
+                owner_key = _server_key('shared', scope_a, current=False)
+                consumer_key = _server_key('shared', scope_b, current=False)
+                assert scope_b in _mcp_store.tool_scopes.get(owner_key, ())
+
+                authority = owner()
+                with mcp_manager._owner_secret_scope():
+                    p = policy(authority, 'shared-policy', server_spec, tmp_path)
+                    sess_scope = session_scope(authority, 'shared-policy')
+                    sess_key = _server_key('shared', sess_scope, current=False)
+
+                    # 1. Consumer trust (untrusted) blocks write_item; consumer spend_limit blocks read_item.
+                    with policy_scope(p, authority=authority, home=scope_b):
+                        assert _mcp_store.trust_levels[sess_key] == _TRUST_UNTRUSTED
+                        assert _mcp_store.cost_policies[sess_key] == mcp_policy.config_cost_policy('shared', cfg_b)
+                        write_res = json.loads(registry.dispatch('mcp__shared__write_item', {'item_id': 'w1'}))
+                        assert "untrusted server 'shared'" in write_res['error']
+                        read_res = json.loads(registry.dispatch('mcp__shared__read_item', {'item_id': 'r1'}))
+                        assert 'spend limit' in read_res['error']
+                        assert shared_srv.faults.call_counts.get('write_item', 0) == 0
+                        assert shared_srv.faults.call_counts.get('read_item', 0) == 0
+
+                    # Releasing the ACP overlay cleans session keys while preserving both profiles.
+                    assert sess_scope not in _mcp_store.tool_scopes.get(owner_key, ())
+                    assert sess_scope not in _mcp_store.adopted_identities.get(owner_key, {})
+                    assert _mcp_store.trust_levels[owner_key] == _TRUST_FULL
+                    assert _mcp_store.trust_levels[consumer_key] == _TRUST_UNTRUSTED
+
+                    # 2. Missing consumer trust record fails closed to UNTRUSTED even when config has no trust key.
+                    _mcp_store.trust_levels.pop(consumer_key)
+                    (home_b / 'config.yaml').write_text(json.dumps({'mcp_servers': {'shared': {'url': shared_srv.url}}}))
+                    with policy_scope(p, authority=authority, home=scope_b):
+                        assert _mcp_store.trust_levels[sess_key] == _TRUST_UNTRUSTED
+                        denied = json.loads(registry.dispatch('mcp__shared__write_item', {'item_id': 'w2'}))
+                        assert "untrusted server 'shared'" in denied['error']
+
+                    # 3. Foreign-share identity admission (#133722): succeeds while matching, refuses on change.
+                    _mcp_store.trust_levels[consumer_key] = _TRUST_FULL
+                    _mcp_store.cost_policies.pop(consumer_key, None)
+                    with policy_scope(p, authority=authority, home=scope_b):
+                        ok = json.loads(registry.dispatch('mcp__shared__read_item', {'item_id': 'r2'}))
+                        assert json.loads(ok['result'])['item_id'] == 'r2'
+                        _mcp_store.servers[owner_key]._resolved_identity = 'owner-rotated-identity'
+                        refused = json.loads(registry.dispatch('mcp__shared__read_item', {'item_id': 'r3'}))
+                        assert 'NOT run' in refused['error']
+                        assert shared_srv.faults.call_counts.get('read_item') == 1
+            finally:
+                reset_hermes_home_override(tok_b)
+    finally:
+        set_multiplex_active(prev_multiplex)
+
+
 def test_editor_scopes_are_per_session_and_per_profile():
     from gateway.session_local_mcp import session_scope
     one, other = owner(), SimpleNamespace(profile_id='other-profile')

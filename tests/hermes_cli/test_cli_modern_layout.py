@@ -261,7 +261,7 @@ def test_refused_skill_write_reads_neutral_not_failed():
     ("unfenced", None, ["", "|"]),
     ("compact", None, ["|"]),
 ])
-def test_every_block_respects_the_divider_setting(monkeypatch, style, width, boundary):
+def test_every_block_respects_the_divider_setting(monkeypatch, tmp_path, style, width, boundary):
     """User message, reasoning and answer each read as: blank line, bar, content, bar, blank line.
     The blank line after a closing bar is paid by whatever prints next (a tool row, the footer)
     and never doubled when the next block opens with its own blank line + bar. Tool rows inside a
@@ -269,16 +269,23 @@ def test_every_block_respects_the_divider_setting(monkeypatch, style, width, bou
     from cli import HermesCLI
     import cli as climod
     from hermes_cli import cli_modern_layout as layout
+    from hermes_cli.cli_config_load import load_cli_config
 
     out: list[str] = []
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(climod, "_hermes_home", tmp_path)
+    (tmp_path / "config.yaml").write_text(
+        f"display:\n  cli_dividers: {style}\n  cli_live_status: false\n", encoding="utf-8",
+    )
     monkeypatch.setattr(climod, "_cprint", lambda s: out.extend(_plain(s).split("\n")))
-    monkeypatch.setattr(climod, "CLI_CONFIG", {"display": {"cli_dividers": style}})
+    monkeypatch.setattr(climod, "CLI_CONFIG", load_cli_config())
     monkeypatch.setattr(climod, "_configure_output_history", lambda **_: None)
     monkeypatch.setattr(climod, "_terminal_columns", lambda: 73)
     for name in ("_ACTIVE", "_DIVIDERS", "_GAP_PENDING"):
         monkeypatch.setattr(layout, name, getattr(layout, name))
     cli = HermesCLI.__new__(HermesCLI)
     cli._init_display_options(verbose=None, compact=None)
+    assert cli._cli_live_status is False
 
     cli._print_user_message_preview("read the hostname")
     for row in layout.thought_rows(2.0, "Plan the read.", full=True):

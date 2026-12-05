@@ -13,6 +13,7 @@ import {
   DATA_URL_READ_MIN_MAX_MB
 } from '../../shared/src/data-url-read-max'
 
+import { nativeWindowsDrivePath } from './native-windows-path'
 import { shellMessages } from './shell-wording'
 
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000
@@ -602,14 +603,14 @@ function resolveRequestedPathForIpc(filePath, options: { purpose?: string; baseD
 
     rejectUnsafePathSyntax(resolvedPath, purpose)
 
-    return path.resolve(resolvedPath)
+    return path.resolve(nativeWindowsDrivePath(resolvedPath, 'win32', path.sep === '\\'))
   }
 
   const baseInput = typeof options.baseDir === 'string' && options.baseDir.trim() ? options.baseDir : process.cwd()
   const safeBaseInput = rejectUnsafePathSyntax(baseInput, purpose)
   const resolvedBase = path.resolve(safeBaseInput)
   rejectUnsafePathSyntax(resolvedBase, purpose)
-  const resolvedPath = path.resolve(resolvedBase, raw)
+  const resolvedPath = path.resolve(resolvedBase, nativeWindowsDrivePath(raw, 'win32', path.sep === '\\'))
   rejectUnsafePathSyntax(resolvedPath, purpose)
 
   return resolvedPath

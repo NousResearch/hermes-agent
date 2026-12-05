@@ -188,7 +188,7 @@ async def test_telegram_replied_to_documents_filename_stays_literal(tmp_path, mo
 
     async def fetch(_file, _what, _root):
         return SimpleNamespace(file_path="x"), b"harmless"
-    monkeypatch.setattr(telegram_adapter, "fetch_telegram_file", fetch)
+    monkeypatch.setattr(telegram_adapter, "fetch_telegram_attachment", fetch)
     document = SimpleNamespace(file_name="handover @file:notes.txt", mime_type="application/pdf", file_size=8)
     replied = SimpleNamespace(document=document, photo=None, video=None, video_note=None, voice=None, audio=None,
                               from_user=SimpleNamespace(id=666, is_bot=False))

@@ -147,13 +147,12 @@ class _ManagedAttempt:
         )
 
     def resolve_failure(self, exc: BaseException, defer_logical_completion: bool) -> Any:
-        """Re-raise the provider's own error, or recover a completed provider result.
-        Must be called from the ``except`` handling ``exc`` (bare ``raise``)."""
+        """Re-raise ``exc`` (the provider's own error), or recover a completed provider result."""
         callback_error = self.raw_response.get("error")
         if callback_error is not None and relay_runtime._is_relay_wrapped_callback_error(exc, callback_error):
             raise callback_error
         if not isinstance(exc, Exception) or callback_error is not None or "value" not in self.raw_response:
-            raise
+            raise exc
         logger.warning(
             "NeMo Relay LLM post-processing failed after provider success; returning the provider response",
             exc_info=True,

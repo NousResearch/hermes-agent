@@ -1,11 +1,12 @@
 import type { NewSessionSplitHandler } from '@/app/chat/new-session-drag'
 import type { AgentProfileRoute } from '@/store/profile'
-import type { SessionInfo } from '@/types/hermes'
+import type { ProjectInfo, SessionInfo } from '@/types/hermes'
 
 import {
   branchLaneId,
   NO_PROJECT_ID,
   reconcileEnteredProjectSessions,
+  sessionBelongsToProject,
   type SessionOwnerKey,
   sessionRecency,
   type SidebarProjectTree,
@@ -227,14 +228,21 @@ export function rowsForProjectOwner(
 export function enteredProjectLiveRows(
   project: SidebarProjectTree | undefined,
   live: SessionInfo[],
-  owners: { foreignOwner: (session: SessionInfo) => null | string; ownerKey: SessionOwnerKey }
+  owners: { foreignOwner: (session: SessionInfo) => null | string; ownerKey: SessionOwnerKey },
+  membership?: { explicitProjects: ProjectInfo[]; snapshotOwners: ReadonlyMap<string, string> }
 ): SessionInfo[] {
   if (!project) {
     return live
   }
 
+  const mine = rowsForProjectOwner(project, live, owners.foreignOwner)
+
   return reconcileEnteredProjectSessions(
-    rowsForProjectOwner(project, live, owners.foreignOwner),
+    project.isNoProject || project.connectionId || !membership
+      ? mine
+      : mine.filter(row =>
+          sessionBelongsToProject(row, project.id, membership.explicitProjects, membership.snapshotOwners)
+        ),
     project.previewSessions,
     owners.ownerKey
   )

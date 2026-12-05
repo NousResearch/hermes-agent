@@ -527,6 +527,27 @@ export function sessionMatchesProjectFilter(
 }
 
 /**
+ * Whether a live row may show inside the project `projectId`: the backend
+ * snapshot's owner when it claimed the row, else the same longest-folder-prefix
+ * membership the overview uses. Rows we cannot place from the row alone (null:
+ * kanban/out-of-tree worktrees) stay candidates — lane placement decides those.
+ * Sibling explicit projects inside one git repo must never see each other's rows.
+ */
+export function sessionBelongsToProject(
+  session: SessionInfo,
+  projectId: string,
+  explicitProjects: ProjectInfo[] | undefined,
+  owners: ReadonlyMap<string, string> = NO_OWNERS
+): boolean {
+  const owner = ownerOf(owners, session)
+
+  // No project list (a caller that cannot resolve folders): only the backend's claim decides.
+  const id = owner ?? (explicitProjects ? liveSessionProjectId(session, explicitProjects) : null)
+
+  return id === null || id === projectId || pathKey(id) === pathKey(projectId)
+}
+
+/**
  * The color a session inherits from its owning project — the explicit project
  * whose folder is the longest prefix of the session's cwd/repo-root, when that
  * project carries a user-set color. Auto-promoted repo projects have no color
@@ -933,7 +954,8 @@ export function overlayLiveLanes(
   live: SessionInfo[],
   removed: ReadonlySet<string> = NO_REMOVED,
   authoritativeOwners: ReadonlyMap<string, string> = NO_OWNERS,
-  ownerKey?: SessionOwnerKey
+  ownerKey?: SessionOwnerKey,
+  explicitProjects?: ProjectInfo[]
 ): SidebarProjectTree {
   if (project.isNoProject) {
     return overlayHomeLane(project, live, removed, authoritativeOwners, ownerKey)
@@ -941,11 +963,9 @@ export function overlayLiveLanes(
 
   let changed = false
 
-  const projectLive = live.filter(session => {
-    const owner = ownerOf(authoritativeOwners, session)
-
-    return !owner || owner === project.id
-  })
+  const projectLive = live.filter(session =>
+    sessionBelongsToProject(session, project.id, explicitProjects, authoritativeOwners)
+  )
 
   const repos = project.repos.map(repo => {
     const next = overlayRepoLanes(repo, projectLive, removed)

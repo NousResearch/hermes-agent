@@ -187,11 +187,12 @@ def test_aiagent_reuses_handed_in_memory_manager_without_reinitializing():
 
         first = AIAgent(**common)
         manager = first._memory_manager
-        assert manager is not None and load_memory_provider.call_count == 1
+        loads = load_memory_provider.call_count  # plugin discovery loads the selected provider too
+        assert manager is not None and loads >= 1
         provider.init_session_id = None  # a re-initialize would set it again
 
         second = AIAgent(memory_manager=manager, **common)
 
     assert second._memory_manager is manager
-    assert load_memory_provider.call_count == 1
+    assert load_memory_provider.call_count == loads
     assert provider.init_session_id is None

@@ -526,8 +526,18 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             except BaseException:
                 self._discovered = False
                 raise
-        # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.
+        # Outside the lock: a provider under ``plugins.isolation: host`` registers from the host's reader thread,
+        # and a listener (the gateway's re-wire) may read the registry from another thread.
+        self._load_selected_memory_provider()
         self._notify_plugin_loaded(loaded_before)
+
+    def _load_selected_memory_provider(self) -> None:
+        """Hooks of the memory provider this home selects exist from discovery on: a provider is an exclusive
+        plugin the sweep never loads (``plugins.memory.load_selected_provider``)."""
+        from plugins.memory import load_selected_provider
+
+        with _plugin_home_scope(self.owner_home):
+            load_selected_provider(self)
 
     def _re_register_config_hooks_after_force(self) -> None:
         """Restore config-owned shell hooks/outbound webhooks after a force clear; each guarded

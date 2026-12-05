@@ -153,7 +153,9 @@ def test_a_profile_hook_runs_in_the_host_and_its_host_is_stopped(hosted_home, ho
     (hook_manager,) = hook_managers  # the hook's own host stopped and its registrations disposed
     assert hook_manager._running_plugin_host() is None
     assert not any(hook_manager._ownership_ledger.values())
-    hosts = [getattr(m, "_plugin_host_instance", None) for m in plugins_mod._known_plugin_managers()]
+    # Only the creating home's own host may run: its plugin discovery loads the provider it selects.
+    creator = plugins_mod.get_plugin_manager()
+    hosts = [getattr(m, "_plugin_host_instance", None) for m in plugins_mod._known_plugin_managers() if m is not creator]
     assert not any(h is not None and h.alive for h in hosts)
     # Everything the hook-only load registered proxied into the stopped host: hook, tool,
     # middleware, session env and RPC method are all gone from the new profile's manager.

@@ -2891,6 +2891,8 @@ def register(ctx):
 
 Memory providers are single-select — only one is active at a time, chosen via `memory.provider` in `config.yaml`.
 
+Hooks a provider registers with `ctx.register_hook` belong to the provider `memory.provider` selects: plugin discovery loads that provider when its sweep ends (a forced re-discovery included, within `plugins.load_timeout_seconds`) and keeps only its hooks, so they fire from then on, before any agent is built. The instance that load creates is dropped and never initialized: a hook takes per-call values from its arguments or `get_session_env`, not from state `initialize()` set. Everything else the provider registers comes with the agent build, as before. Loading or listing any other provider (the dashboard, `hermes memory setup`) registers none of its hooks.
+
 If a provider also loads as a general plugin, general discovery owns its lifecycle hooks. The memory loader supplies hooks only as a fallback until that same plugin source loads successfully through general discovery. Repeated provider loads replace the fallback hook group; distinct callbacks within the group are preserved. This does not deduplicate hooks from different plugin sources or change provider activation.
 
 **Full guide:** [Memory Provider Plugins](../memory-provider-plugin.md) — full `MemoryProvider` ABC, threading contract, profile isolation, CLI command registration via `cli.py`.

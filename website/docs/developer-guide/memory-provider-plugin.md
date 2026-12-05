@@ -32,8 +32,11 @@ provider is activated by *name* (`memory.provider`), so shadowing would
 silently redirect the agent's memory rather than merely override a tool.
 :::
 
-Discovery only *enumerates* — it never imports a provider. Nothing runs until
-`memory.provider` names it.
+Listing providers never activates one: nothing runs for a provider until
+`memory.provider` names it. From then on plugin discovery also loads the named
+provider for its hooks, so what it registers with `ctx.register_hook` fires
+before the first agent is built, on an instance whose `initialize()` never ran:
+a hook reads per-call values from its arguments, never from instance state.
 
 Entry-point discovery does not install packages. Do not inject a provider into
 Hermes's selected environment with pip. On PM-managed installations, ship a

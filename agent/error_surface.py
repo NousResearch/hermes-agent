@@ -291,13 +291,10 @@ def _auth_error_surface(auth_err: Any, message: str, provider: str, model: str) 
     if auth_code == "temporarily_unavailable" or (
         getattr(auth_err, "retryable", None) is True and not getattr(auth_err, "relogin_required", False)
     ):
-        return _surface(
-            LAYER_PROVIDER,
-            "overloaded" if auth_code == "temporarily_unavailable" else (auth_code or "unknown"),
-            True,
-            resolved,
-            model,
-        )
+        # Transient Portal outages / edge challenges on token refresh must stay retryable rather than
+        # inheriting non-retryable WAF codes like ``upstream_blocked`` (which hides Retry in Desktop).
+        code = "overloaded" if auth_code in ("", "temporarily_unavailable", "upstream_blocked") else auth_code
+        return _surface(LAYER_PROVIDER, code, True, resolved, model)
     return _surface(LAYER_AUTH, "auth_permanent", False, resolved, model)
 
 

@@ -23,7 +23,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Iterator, List, Optional, Tuple
 
-from hermes_cli.plugins_cmd import _resolve_git_executable
+from hermes_cli.plugins_cmd_git import _pc
 from hermes_cli.plugins_install_scan_context import (
     STEP_DOWN, catalog_cap, is_agent_facing, is_authorized_keys_prose, is_base64_archive_roundtrip,
     is_base64_media, is_benign_lazy_os_import, is_ci_workflow, is_coin_name_only,
@@ -397,8 +397,9 @@ def _dangerous_findings_summary(findings: list[Finding]) -> str:
 def _git_in(plugin_dir: Path) -> list[str]:
     """argv prefix running the git plugin operations use (PM's pinned git, then PATH, then the usual
     install dirs) inside *plugin_dir*: the clone that produced the tree may have used a git not on PATH.
-    Raises ``OSError`` when there is none, which each caller reads as "not a checkout"."""
-    git = _resolve_git_executable()
+    Raises ``OSError`` when there is none, which each caller reads as "not a checkout". The resolver is
+    read from the ``plugins_cmd`` facade at call time, as its sibling modules do (``plugins_cmd_git._pc``)."""
+    git = _pc()._resolve_git_executable()
     if not git:
         raise FileNotFoundError("git")
     return [git, "-c", "core.fsmonitor=false", "-C", str(plugin_dir)]

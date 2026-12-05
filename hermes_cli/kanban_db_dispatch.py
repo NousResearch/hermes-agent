@@ -1386,6 +1386,19 @@ def _record_task_failure(
         )
         failures = int(row["consecutive_failures"]) + (0 if infrastructure else 1)
 
+        # A card that already reached a terminal status did not fail: the worker
+        # finished and only the ceiling was hit on the way out. Measured
+        # 2026-11-03: card t_80b35f07 was `done` at 1793635030, and a `timed_out`
+        # event landed 25s later, notifying a retry that could never happen while
+        # the success report sat directly above it. Quiet note instead; do not
+        # touch the task row and do not end a run that already ended.
+        if row["status"] in ("done", "archived"):
+            _kb._log.info(
+                "kanban: task %s already %s when its %s fired - not counted as a "
+                "failure (completed_at_cap)", task_id, row["status"], outcome,
+            )
+            return False
+
         # Per-task override wins over caller-supplied and default thresholds.
         task_override = _kb._row_get(row, "max_retries")
         if task_override is not None:

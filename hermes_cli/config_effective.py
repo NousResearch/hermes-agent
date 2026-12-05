@@ -70,6 +70,19 @@ def _recover_user_raw(config_path: Path, path_key: str, exc: Exception, *, read_
     return copy.deepcopy(raw) if raw is not None else {}
 
 
+def _remember_user_raw(
+    config_path: Path, path_key: str, user_sig: tuple[Any, ...], raw: dict[str, Any], *, read_only: bool,
+) -> None:
+    """Retain recovery state without letting a reader consume a normal loader's disk backup."""
+    if not read_only:
+        _config._raw_config_cache_store(path_key, user_sig, copy.deepcopy(raw))
+    _LAST_GOOD_USER_RAW[path_key] = copy.deepcopy(raw)
+    # Only the active home may retain a disk copy; foreign-profile reads never write there.
+    if not read_only and config_path == _config.get_config_path():
+        from hermes_cli.config_backups import backup_config
+        backup_config(config_path, "good")
+
+
 @one_override_scope_per_read
 def load_user_config_effective(
     config_path: Optional[Path] = None, *, fail_closed: bool = False, read_only: bool = False,
@@ -112,7 +125,7 @@ def load_user_config_effective(
             hit = _effective_cache_hit(cache_key, fast_sig)
             if hit is not None:
                 return copy.deepcopy(hit[len(fast_sig)])
-        except Exception:  # health: allow BLE001 -- the locked path below is the fully defensive one
+        except Exception:  # health: allow BLE001 S110 -- the locked path below is the fully defensive one
             pass
     with _config._CONFIG_LOCK:
         user_sig, cache_sig = _config._load_config_cache_sig(config_path)
@@ -146,15 +159,7 @@ def load_user_config_effective(
                 if fail_closed and not root_is_mapping:
                     raise TypeError("config.yaml root is not a mapping")
                 raw = loaded if isinstance(loaded, dict) else {}
-                if not read_only:
-                    _config._raw_config_cache_store(path_key, user_sig, copy.deepcopy(raw))
-                _LAST_GOOD_USER_RAW[path_key] = copy.deepcopy(raw)
-                # Same copy load_config keeps: a fresh process recovers from it (see _recover_user_raw).
-                # Only for the ACTIVE home — a read of another profile's file (doctor, TUI cwd lookup)
-                # must not create backups/ inside that profile.
-                if not read_only and config_path == _config.get_config_path():
-                    from hermes_cli.config_backups import backup_config
-                    backup_config(config_path, "good")
+                _remember_user_raw(config_path, path_key, user_sig, raw, read_only=read_only)
 
         if fail_closed and root_is_mapping is None:
             # Raw-config cache hits contain only normalized dicts, not the root shape.

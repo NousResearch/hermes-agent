@@ -28,9 +28,7 @@ from agent.think_scrubber import THINK_TAG_NAMES
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
-from hermes_cli.web_server_sessions import (
-    _listing_filters, _session_db_path_for_profile, _session_latest_descendant, _session_rows,
-)
+from hermes_cli.web_server_sessions import _listing_filters, _session_latest_descendant, _session_rows
 from hermes_cli.web_models import (
     BulkDeleteSessions, SessionImport, SessionOwnerBackfill, SessionPrune, SessionRename)
 from hermes_cli.web_routers._common import (
@@ -362,7 +360,7 @@ def _session_activity_message(row: dict[str, Any]) -> Optional[dict[str, Any]]:
             )
             text = redact_bearer_credentials(text, _SESSION_ACTIVITY_BEARER_SENTINEL)
             text = _session_activity_redact_paths(text)
-        except Exception:
+        except Exception:  # health: allow BLE001 -- any redactor failure must yield a sentinel, never raw text
             text = "[REDACTED: content unavailable]"
     truncated = oversized or len(text) > _SESSION_ACTIVITY_CONTENT_LIMIT
     return {

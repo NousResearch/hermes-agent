@@ -275,6 +275,12 @@ def finalize_foreground_result(
         approval_note = approval_note.rstrip(".") + ", then interrupted."
 
     result_dict = {"output": output, "exit_code": returncode, "error": None}
+    if result.get("hermes_timed_out") is True:
+        # Hermes' own execution deadline, as opposed to a command that chose exit 124.
+        # Marking it explicitly lets the model and the in-session retry circuit react
+        # to the timeout instead of re-running the whole command blindly.
+        result_dict["status"] = "timeout"
+        result_dict["error_type"] = "terminal_timeout"
     # Optional fields in observable JSON key order; None means "omit". Spill
     # metadata is present only when output overflowed the capture window.
     optional_fields: list[tuple[str, Any]] = [

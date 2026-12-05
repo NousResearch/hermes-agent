@@ -1420,7 +1420,7 @@ def _run_foreground(
     command: str, env: Any, plan: _ExecPlan, *,
     task_id: Optional[str], session_id: Optional[str], session_key: str, cwd_key: str,
     workdir: Optional[str], approval_note: Optional[str], clear_interrupt: bool,
-    metered: bool = True,
+    metered: bool = True, pty: bool = False,
 ) -> str:
     """Execute in the foreground with retry on transient errors, then finalize. ``metered``
     is False for Hermes' own control-plane commands (``_host_local``)."""
@@ -1437,6 +1437,7 @@ def _run_foreground(
         from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
 
+    result: dict[str, Any] | None = None
     for retry_count in range(max_retries + 1):
         try:
             command_cwd = _resolve_command_cwd(
@@ -1457,7 +1458,7 @@ def _run_foreground(
             )
             break
         except Exception as e:
-            # A backend exception (e.g. an SSH connect timeout) never reached an exit status, so it
+            # A backend exception (e.g., an SSH connect timeout) never reached an exit status, so it
             # is not a terminal outcome; Hermes' own deadline arrives as ``hermes_timed_out``.
             if "timeout" in str(e).lower():
                 return _error_json(f"Command timed out after {effective_timeout} seconds", exit_code=124)
@@ -1471,6 +1472,24 @@ def _run_foreground(
             logger.error("Execution failed after %d retries - Command: %s - Error: %s: %s - Task: %s, Backend: %s",
                          max_retries, _safe_command_preview(command), type(e).__name__, e, eff, env_type)
             return _error_json(_redact_terminal_error_text(f"Command execution failed: {type(e).__name__}: {e}"))
+
+    assert result is not None  # the loop either returns or breaks with a result
+    if metered and result.get("hermes_timed_out") is True:
+        # Bookkeeping is deliberately outside the execution retry boundary: a failure
+        # here must never re-run a command that already finished. Record only Hermes'
+        # own execution deadline; an exception whose text merely contains "timeout"
+        # does not prove that deadline expired and must not block a later retry.
+        try:
+            from tools.terminal_timeout_circuit import record_timeout, scope_key
+            record_timeout(
+                scope_key(session_id, task_id),
+                env_type=env_type,
+                command=command,
+                workdir=workdir,
+                pty=pty,
+            )
+        except Exception:
+            logger.debug("could not record terminal timeout circuit", exc_info=True)
 
     if result.get("yielded_session_id"):  # handed to the background: no exit status yet
         return json.dumps({
@@ -1615,6 +1634,28 @@ def terminal_tool(
             # From here on this IS a background=true call for the stripped command: every guard
             # below (lifecycle, workdir, self-repo, dangerous-command approval) sees what runs.
             command, background = auto_bg, True
+        # A timed-out command may have landed part of its effect. Refuse an in-session
+        # byte-identical retry after Hermes' own deadline, before creating an environment
+        # or asking for approval: the model must inspect state and continue, not replay.
+        if not background and not _host_local and plan.promoted_from_foreground_timeout is None:
+            from tools.terminal_timeout_circuit import is_blocked, scope_key
+            circuit_session = scope_key(session_id, task_id)
+            if circuit_session and is_blocked(
+                circuit_session,
+                env_type=plan.env_type,
+                command=command,
+                workdir=workdir,
+                pty=pty,
+            ):
+                return _error_json(
+                    "This exact terminal command already timed out earlier in this session "
+                    "and is not run again because its earlier side effects may be UNKNOWN. "
+                    "Inspect the external state first, then continue from what completed or "
+                    "use a different bounded approach.",
+                    exit_code=124,
+                    status="blocked",
+                    error_type="tool_timeout_retry_circuit",
+                )
         env = _acquire_env(plan, task_id)
         # _lookup_active_env stamps whichever of the two keys holds the env.
         from terminal_backends.environment import shell_state_scope
@@ -1695,7 +1736,7 @@ def terminal_tool(
                 command, env, plan,
                 task_id=task_id, session_id=session_id, session_key=session_key, cwd_key=cwd_key,
                 workdir=workdir, approval_note=verdict.note, clear_interrupt=verdict.approved_run,
-                metered=not _host_local,
+                metered=not _host_local, pty=pty,
             ))
     except _Rejected as r:
         return r.result_json

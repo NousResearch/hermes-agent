@@ -1,5 +1,5 @@
 import { PLUGIN_CATEGORIES } from '@hermes/shared'
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useState } from 'react'
 
 import { PageBreadcrumb } from '@/app/redesign/page-breadcrumb'
 import { useI18n } from '@/i18n'
@@ -63,7 +63,6 @@ export function useCatalogDrilldown({
   // Back keeps the closed record until the restored content key is rendered, so the shelves stay
   // mounted (same key, same entries) through the deferred query/sort settling.
   const [closed, setClosed] = useState<CatalogDrilldown | null>(null)
-  const pendingScroll = useRef<number | null>(null)
   // A chip change that leaves the drilled category no longer describes this page, so the trail is
   // derived from the facets rather than cleared in an effect (no one-frame stale Back).
   const active =
@@ -78,7 +77,6 @@ export function useCatalogDrilldown({
       }
 
       setClosed(null)
-      pendingScroll.current = null
       // Chaining from the open category keeps the caller's original shelf and offset; entering
       // from the shelves again starts a fresh Back target.
       setOpen(active ? { ...active, category } : {
@@ -109,7 +107,6 @@ export function useCatalogDrilldown({
 
     setOpen(null)
     setClosed(active)
-    pendingScroll.current = active.scrollTop
     onRestoreFacets(active.previousFacets)
     onRestoreQuery(active.previousQuery)
     onRestoreSort(active.previousSort)
@@ -121,7 +118,6 @@ export function useCatalogDrilldown({
   const reset = useCallback(() => {
     setOpen(null)
     setClosed(null)
-    pendingScroll.current = null
     onActiveChange?.(false)
   }, [onActiveChange])
 
@@ -133,7 +129,6 @@ export function useCatalogDrilldown({
       return
     }
 
-    pendingScroll.current = null
     const node = scroller()
 
     if (node) {
@@ -171,7 +166,8 @@ export function CatalogDrilldownHead({
     return null
   }
 
-  const label = catalogLabel(active.category)
+  const label =
+    (kind === 'plugins' ? PLUGIN_CATEGORIES[active.category]?.label : undefined) ?? catalogLabel(active.category)
   const blurb = kind === 'plugins' ? PLUGIN_CATEGORIES[active.category]?.blurb : t.catalog.skillsFor(label)
 
   return (

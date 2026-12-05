@@ -685,6 +685,33 @@ def _script_health_issue(script: str) -> Optional[str]:
     return None
 
 
+def _credential_block_still_present(job: dict[str, Any]) -> bool:
+    """Re-run only the scheduler's provider-credential probe; True unless it now clearly passes.
+    Skill, delivery and MCP blocks are not re-checked here (loading a skill can run its setup)."""
+    try:
+        from cron.scheduler_preflight import _preflight_check_provider_key
+        from hermes_cli.config import load_config
+        return bool(_preflight_check_provider_key(job, load_config() or {}, on_error="unknown"))
+    except Exception:  # a doctor must not crash on a broken check: keep the recorded verdict
+        import logging
+        logging.getLogger(__name__).debug("cron doctor: credential re-check failed", exc_info=True)
+        return True
+
+
+def _last_failure_issue(job: dict[str, Any], last_status: str) -> str:
+    """The doctor line for a failed last run. A run blocked for a missing provider login or key
+    whose credential works now says so, instead of repeating a fix the user already made: the job
+    otherwise sits idle until its next scheduled time (a week, for a weekly job)."""
+    error = str(job.get("last_error") or "unknown error").strip()
+    reason = re.sub(r"\[blocked_config[^\]]*\]\s*", "", error).split(". ")[0]
+    if (last_status != "blocked_config" or not reason.startswith("provider credential missing")
+            or _credential_block_still_present(job)):
+        return f"last run failed: {error}"
+    return (f"last run was blocked ({reason}), but that is fixed now. The job waits for its next "
+            f"run at {job.get('next_run_at') or 'its next scheduled time'}; run it now with "
+            f"`hermes cron run {job.get('id', '<id>')}`.")
+
+
 # A busy tick can push dispatch a few minutes late; only a next_run_at parked well in the past
 # means the job is silently not firing (ticker dead, gateway down, wedged fire-claim).
 # `cron status`'s OVERDUE line shares this grace so status, list, and doctor tell one
@@ -708,7 +735,7 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
     last_status = str(job.get("last_status") or "").strip().lower()
     # "delivery_failed" = the agent run succeeded; the delivery issue below reports it.
     if last_status and last_status not in {"ok", "delivery_failed", "delivery_queued"}:
-        issues.append(f"last run failed: {str(job.get('last_error') or 'unknown error').strip()}")
+        issues.append(_last_failure_issue(job, last_status))
     if delivery_err := str(job.get("last_delivery_error") or "").strip():
         issues.append(f"last run finished but the result was not delivered ({_short_reason(delivery_err)}). "
                       f"{_delivery_fix_hint(job)}")

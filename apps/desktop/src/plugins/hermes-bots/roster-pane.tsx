@@ -51,9 +51,10 @@ import { $lastSources, usePublishRosterSnapshot } from './roster-pane-lifecycle'
 import { rosterSectionRenderers } from './roster-pane-sections'
 import { renderRosterToolbar } from './roster-pane-toolbar'
 import { botNeedsHandleLabel, rosterGatewayOptions } from './roster-sections'
+import { useRosterViewState } from './roster-view-state'
 import { botWorkspaceOwnerKey, setBotsWorkspaceOwner } from './routing'
 import { activeBots, useTurnBusy } from './row-helpers'
-import type { BotMeta, GatewaySource, GroupMember, RosterActivityFilter, RosterKindFilter, RosterRow } from './types'
+import type { BotMeta, GatewaySource, GroupMember, RosterActivityFilter, RosterRow } from './types'
 import {
   $botSections,
   $draggingBot,
@@ -258,10 +259,20 @@ export function BotsPane() {
 
   const [grouping, setGrouping] = useState<null | RosterRow>(null)
   const [query, setQuery] = useState('')
-  const [rowKindFilter, setRowKindFilter] = useState<RosterKindFilter>('all')
+
+  // The filter and the collapsed sections are a PREFERENCE, not a temporary
+  // condition: "Bots only" is how group chats are switched off, and re-picking
+  // it on every launch is the complaint this answers. The activity and gateway
+  // filters stay session-scoped on purpose — see `roster-view-state.ts`.
+  const {
+    collapsed: collapsedRosterSections,
+    kind: rowKindFilter,
+    setKind: setRowKindFilter,
+    toggleSection: toggleRosterSection
+  } = useRosterViewState()
+
   const [activityFilter, setActivityFilter] = useState<RosterActivityFilter>('all')
   const [gatewayFilter, setGatewayFilter] = useState('all')
-  const [collapsedRosterSections, setCollapsedRosterSections] = useState<Set<string>>(() => new Set())
   const hiddenSectionRef = useRef<null | HTMLDivElement>(null)
   const activityToasts = useValue($activityToasts)
   const groupChatName = useValue($groupChatWorkspace)
@@ -386,20 +397,6 @@ export function BotsPane() {
   })
 
   const rosterSectionCollapsed = (id: string): boolean => !hasRosterConstraint && collapsedRosterSections.has(id)
-
-  const toggleRosterSection = (id: string): void => {
-    setCollapsedRosterSections(previous => {
-      const next = new Set(previous)
-
-      if (next.has(id)) {
-        next.delete(id)
-      } else {
-        next.add(id)
-      }
-
-      return next
-    })
-  }
 
   useEffect(() => {
     if (!hiddenExpanded || hasRosterConstraint) {

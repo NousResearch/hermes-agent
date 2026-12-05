@@ -117,3 +117,31 @@ def test_mac_browser_command_and_option_mapping(desktop):
     adapter.key(True,0xff7e);adapter.key(True,0xff51);adapter.key(False,0xff7e)
     assert calls[0]['key']=='cmd+a'
     assert calls[1]['key']=='alt+left'
+
+
+def test_cursor_pseudo_rect_is_sent_once_when_supported():
+    import struct
+    from bots.desktop.native_rfb_protocol import CURSOR_PSEUDO_ENCODING
+    image = Image.new('RGB', (4, 4), 'blue')
+    plain = Encoder(); plain.encodings = {0}
+    assert struct.unpack('>H', plain.update(image, (0, 0, 4, 4))[2:4])[0] == 1
+    encoder = Encoder(); encoder.encodings = {0, CURSOR_PSEUDO_ENCODING}
+    first = encoder.update(image, (0, 0, 4, 4))
+    assert struct.unpack('>H', first[2:4])[0] == 2
+    hx, hy, w, h, enc = struct.unpack('>4Hi', first[4:16])
+    assert (hx, hy, w, h, enc) == (7, 7, 15, 15, CURSOR_PSEUDO_ENCODING)
+    pixels, mask = w * h * 4, ((w + 7) // 8) * h
+    assert struct.unpack('>4Hi', first[16 + pixels + mask:28 + pixels + mask])[:4] == (0, 0, 4, 4)
+    assert struct.unpack('>H', encoder.update(image, (0, 0, 4, 4))[2:4])[0] == 1
+
+
+def test_mac_pointer_is_drawn_into_rfb_frame():
+    from bots.desktop.native_rfb import draw_pointer
+    canvas = Image.new('RGB', (200, 100), 'red')
+    draw_pointer(canvas, {'x': 0.5, 'y': 0.5}, (0, 0, 200, 100))
+    colours = {canvas.getpixel((x, y)) for x in range(99, 112) for y in range(49, 70)}
+    assert (0, 0, 0) in colours and (255, 255, 255) in colours
+    untouched = Image.new('RGB', (20, 20), 'red')
+    for bad in (None, {}, {'x': 2, 'y': 0}, {'x': 'a', 'y': 1}):
+        draw_pointer(untouched, bad, (0, 0, 20, 20))
+    assert set(untouched.getdata()) == {(255, 0, 0)}

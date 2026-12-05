@@ -71,11 +71,51 @@ def compact_length(length):
     return bytes(data)
 
 
+CURSOR_PSEUDO_ENCODING = -239
+_CROSSHAIR_SIZE, _CROSSHAIR_HOT = 15, 7
+
+
+def crosshair_cursor(pixel_format):
+    """A small crosshair for the RFB Cursor pseudo-encoding (RFC 6143 7.8.1).
+
+    noVNC hides the local pointer over the canvas until the server supplies a cursor; a native
+    Mac frame never carries one, so without this the person taking over cannot see where they aim.
+    Returns (pixels, bitmask) in the client's pixel format; the hotspot is the centre.
+    """
+    from PIL import Image, ImageDraw
+    size, hot = _CROSSHAIR_SIZE, _CROSSHAIR_HOT
+    image = Image.new('RGB', (size, size), 'black')
+    mask = Image.new('1', (size, size), 0)
+    paint, keep = ImageDraw.Draw(image), ImageDraw.Draw(mask)
+    for width, colour in ((3, 'white'), (1, 'black')):
+        paint.line((hot, 0, hot, size - 1), fill=colour, width=width)
+        paint.line((0, hot, size - 1, hot), fill=colour, width=width)
+    keep.line((hot, 0, hot, size - 1), fill=1, width=3)
+    keep.line((0, hot, size - 1, hot), fill=1, width=3)
+    row = (size + 7) // 8
+    bits = bytearray(row * size)
+    for y in range(size):
+        for x in range(size):
+            if mask.getpixel((x, y)):
+                bits[y * row + x // 8] |= 0x80 >> (x % 8)
+    return pixel_format.pixels(image), bytes(bits)
+
+
 class Encoder:
     def __init__(self):
         self.format = PixelFormat()
         self.encodings = set()
         self.zlib = zlib.compressobj(level=3)
+        self.cursor_sent = False
+
+    def _cursor_rect(self):
+        """One Cursor pseudo-rectangle, sent once per connection when the client supports it."""
+        if self.cursor_sent or CURSOR_PSEUDO_ENCODING not in self.encodings:
+            return b''
+        self.cursor_sent = True
+        pixels, bitmask = crosshair_cursor(self.format)
+        size, hot = _CROSSHAIR_SIZE, _CROSSHAIR_HOT
+        return struct.pack('>4Hi', hot, hot, size, size, CURSOR_PSEUDO_ENCODING) + pixels + bitmask
 
     def update(self, image, region):
         x, y, width, height = region
@@ -94,4 +134,6 @@ class Encoder:
             if 6 in self.encodings:
                 compressed = self.zlib.compress(payload) + self.zlib.flush(zlib.Z_SYNC_FLUSH)
                 encoding, payload = 6, struct.pack('>I', len(compressed)) + compressed
-        return b'\x00\x00\x00\x01' + struct.pack('>4Hi', x, y, width, height, encoding) + payload
+        cursor = self._cursor_rect()
+        count = 2 if cursor else 1
+        return b'\x00\x00' + struct.pack('>H', count) + cursor + struct.pack('>4Hi', x, y, width, height, encoding) + payload

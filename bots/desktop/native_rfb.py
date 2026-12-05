@@ -17,6 +17,22 @@ _KEYS = {0xff08: 'backspace', 0xff09: 'tab', 0xff0d: 'return', 0xff1b: 'escape',
          **{0xffbe + n: f'f{n+1}' for n in range(12)}}
 
 
+def draw_pointer(canvas, cursor, viewport):
+    """Composite the Mac's real pointer (normalised 0..1) into the frame; screenshots omit it."""
+    if not cursor or viewport is None:
+        return
+    try:
+        cx, cy = float(cursor['x']), float(cursor['y'])
+    except (KeyError, TypeError, ValueError):
+        return
+    if not (0 <= cx <= 1 and 0 <= cy <= 1):
+        return
+    left, top, width, height = viewport
+    x, y, s = left + cx * (width - 1), top + cy * (height - 1), max(1.0, width / 1100)
+    arrow = [(0, 0), (0, 17), (4.5, 13), (8, 20), (10.5, 19), (7, 12), (12.5, 12)]
+    ImageDraw.Draw(canvas).polygon([(x + px * s, y + py * s) for px, py in arrow], fill='black', outline='white', width=max(1, round(1.5 * s)))
+
+
 class RfbDesktop:
     def __init__(self, viewer_id):
         from bots.desktop.native import NativeViewer
@@ -76,6 +92,7 @@ class RfbDesktop:
         x, y = (GEOMETRY[0] - scaled.width) // 2, (GEOMETRY[1] - scaled.height) // 2
         self.viewport = x, y, scaled.width, scaled.height
         canvas.paste(scaled, (x, y))
+        draw_pointer(canvas, result.get('cursor'), self.viewport)
         current = lease.get()
         if current.epoch != result['epoch']:
             raise ValueError('Control changed during native capture')

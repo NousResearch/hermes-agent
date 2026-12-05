@@ -19,7 +19,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from hermes_cli import _startup_fast, gateway_service_owner, setup_platforms
+from hermes_cli import _startup_fast, gateway_service_owner, gateway_service_root, setup_platforms
 
 # UV's bundled Python ships a minimal PATH; ensure launchctl/systemctl are discoverable.
 if os.name == "posix":
@@ -3087,7 +3087,7 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
 
     python_path = get_python_path()
     working_dir = _stable_service_working_dir()
-    project_root = PROJECT_ROOT
+    project_root = gateway_service_root._service_project_root(PROJECT_ROOT)
 
     path_entries = _build_service_path_dirs()
     if not system:

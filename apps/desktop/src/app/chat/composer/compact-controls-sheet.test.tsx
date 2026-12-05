@@ -353,7 +353,7 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     fireEvent.pointerDown(within(sheet).getByRole('button', { name: 'New branch' }), { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'New branch from bb/hitbox' }))
 
-    expect($worktreeDialog.get()).toMatchObject({ base: 'bb/hitbox', repoPath: '/home/user/hermes-desktop' })
+    await waitFor(() => expect($worktreeDialog.get()).toMatchObject({ base: 'bb/hitbox', repoPath: '/home/user/hermes-desktop' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
   })
 })

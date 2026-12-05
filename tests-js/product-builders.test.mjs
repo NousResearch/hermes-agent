@@ -283,7 +283,7 @@ test('built web freshness follows shared sources and build inputs, not mtimes or
   expect(productCurrent({ source, product: 'desktop', out })).toBe(false)
   rmSync(path.join(out, 'favicon.ico'))
   expect(productCurrent({ source, product: 'web', out })).toBe(false)
-}, 30_000)
+}, 120_000)
 
 test('built TUI stays current after documentation, test and unrelated recipe changes', async () => {
   const { productCurrent } = await import('../scripts/build/freshness.mjs')

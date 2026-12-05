@@ -448,19 +448,20 @@ def codex_model_provider_id(requested_provider: str) -> Optional[str]:
 # ── identity recovery (bare "custom" -> durable ``custom:<name>``) ─────────────────────────
 
 
-def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
-                          config: Optional[dict[str, Any]] = None, prefer: Optional[str] = None) -> Optional[str]:
-    """First enabled entry in ``providers:`` then legacy ``custom_providers:`` where ``matches(entry)``
-    holds (*prefer* when it is one of them), as its canonical ``custom:<name>`` slug. A legacy entry
-    whose slug a ``providers:`` entry with an endpoint owns never matches: runtime resolution runs that one.
-    *config* defaults to the active profile's."""
+def _find_custom_entry(matches: Callable[[dict[str, Any]], bool], config: Optional[dict[str, Any]] = None,
+                       prefer: Optional[str] = None) -> Optional[tuple[str, dict[str, Any]]]:
+    """``(custom:<name> slug, raw config entry)`` for the first enabled entry in ``providers:`` then
+    legacy ``custom_providers:`` where ``matches(entry)`` holds (*prefer* when it is one of them). A
+    legacy entry whose slug a ``providers:`` entry with an endpoint owns never matches: runtime
+    resolution runs that one. *config* defaults to the active profile's."""
     from hermes_cli.config import is_provider_enabled
     rp = _rp()
     try:
         config = rp.load_config() if config is None else config
     except Exception:
         return None
-    first, owned = None, set()
+    first: Optional[tuple[str, dict[str, Any]]] = None
+    owned: set[str] = set()
     providers = config.get("providers")
     if isinstance(providers, dict):
         for ep_name, entry in providers.items():
@@ -471,8 +472,8 @@ def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
                 owned.add(slug)
             if matches(entry):
                 if prefer is None or slug == prefer:
-                    return slug
-                first = first or slug
+                    return slug, entry
+                first = first or (slug, entry)
     try:
         custom_providers = rp.get_compatible_custom_providers(config)
     except Exception:
@@ -484,9 +485,27 @@ def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
             if slug in owned and not entry.get("provider_key"):
                 continue
             if prefer is None or slug == prefer:
-                return slug
-            first = first or slug
+                return slug, entry
+            first = first or (slug, entry)
     return first
+
+
+def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
+                          config: Optional[dict[str, Any]] = None, prefer: Optional[str] = None) -> Optional[str]:
+    """The canonical ``custom:<name>`` slug of :func:`_find_custom_entry`'s match."""
+    found = _find_custom_entry(matches, config, prefer)
+    return found[0] if found else None
+
+
+def find_custom_provider_entry(base_url: str) -> Optional[dict[str, Any]]:
+    """The configured custom entry whose endpoint matches ``base_url`` — the raw-entry form of
+    :func:`find_custom_provider_identity`, for lifting entry extras onto a runtime resolved through
+    a different provider name whose endpoint IS the entry's base_url."""
+    target = _route_key(base_url)
+    if not target:
+        return None
+    found = _find_custom_entry(lambda entry: _route_key(_entry_url(entry)) == target)
+    return found[1] if found else None
 
 
 def find_custom_provider_identity(base_url: str) -> Optional[str]:

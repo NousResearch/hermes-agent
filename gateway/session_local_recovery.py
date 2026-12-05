@@ -545,12 +545,8 @@ def recover_local_sessions(authority, *, schedule=False):
             logging.getLogger(__name__).warning('Local session %s paused: %s', sid, _refused_check(exc))
     if schedule:
         # A last-viewer close the previous owner stopped before completing (#134889 LC-6b).
-        from gateway.session_viewer_close import rearm_persisted_closes, settle_viewer_close
-        from gateway.session_runtime_workers import track_mutation
+        from gateway.session_viewer_close import rearm_persisted_closes, resume_stored_close
         for sid in rearm_persisted_closes(authority):
-            authority._schedule(SessionRef(authority.profile_id, sid))
-            if any(row.status == 'unknown' for row in authority_persistence(authority).admissions.list(session_id=sid)):
-                # A hard-killed owner's turn: the drain pauses on it, so the close resolves it.
-                track_mutation(authority, settle_viewer_close(authority, sid))
+            resume_stored_close(authority, sid, authority_persistence(authority).admissions.list(session_id=sid))
         from gateway.session_viewer_close import arm_startup_orphan_closes
         arm_startup_orphan_closes(authority, orphans)

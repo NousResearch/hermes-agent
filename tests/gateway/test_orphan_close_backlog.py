@@ -71,8 +71,10 @@ async def test_orphan_closes_firing_together_settle_one_at_a_time(tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_stored_closes_restored_at_boot_settle_one_at_a_time(tmp_path, monkeypatch):
+@pytest.mark.parametrize('startup', [False, True], ids=['recovery', 'startup'])
+async def test_stored_closes_restored_at_boot_settle_one_at_a_time(tmp_path, monkeypatch, startup):
     from gateway.session_local_recovery import recover_local_sessions
+    from gateway.session_local_startup import recover_local_sessions_async
     from gateway.session_viewer_close import _PendingClose, _persist_close
 
     first, _ = await _owner(tmp_path, monkeypatch)
@@ -81,7 +83,10 @@ async def test_stored_closes_restored_at_boot_settle_one_at_a_time(tmp_path, mon
         _persist_close(first, sid, _PendingClose('ws_orphan_reap').record)
     seen = _count_settles(monkeypatch)
     authority, finalized = await _owner(tmp_path, monkeypatch)
-    recover_local_sessions(authority, schedule=True)
+    if startup:
+        await recover_local_sessions_async(authority, schedule=True)
+    else:
+        recover_local_sessions(authority, schedule=True)
     await async_wait_until(lambda: len(finalized) == 4)
     assert seen['max'] == 1
     assert _ended_by(authority, sids) == {'ws_orphan_reap'}

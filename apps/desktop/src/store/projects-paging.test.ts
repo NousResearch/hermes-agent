@@ -402,6 +402,7 @@ describe('store/portal-projects S4 paged count and shelf preservation', () => {
 
   it('syncPortalAgentProjects + loadMorePortalProjectSessions walks pages without duplicates even when a new chat arrives mid-scroll', async () => {
     vi.clearAllMocks()
+    $pinnedSessionIds.set(['pin-portal-old'])
     gatewayMock.gatewayRouteState.mockReturnValue({
       gateway: { projectSessionsPaging: true, waitForCapabilities: async () => {} },
       open: true
@@ -416,7 +417,11 @@ describe('store/portal-projects S4 paged count and shelf preservation', () => {
           return { projects: [{ archived: false, created_at: 1, folders: [{ path: '/repo' }], id: 'p_big', name: 'Big' }] }
         }
         if (method === 'projects.tree') {
-          expect(params).toMatchObject({ per_project_limit: 25, profile: 'default' })
+          expect(params).toMatchObject({
+            per_project_limit: 25,
+            pinned_ids: ['pin-portal-old'],
+            profile: 'default'
+          })
           return {
             projects: [
               {

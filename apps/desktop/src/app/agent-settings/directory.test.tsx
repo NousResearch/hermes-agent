@@ -33,7 +33,9 @@ let botMode = false
 vi.mock('@/hooks/use-media-query', () => ({ matchesQuery: () => false, useMediaQuery: () => narrow }))
 vi.mock('../chat/sidebar/use-fleet-roster', () => ({ useFleetRoster: () => {} }))
 vi.mock('../chat/sidebar/simplified-bot-chat-row', () => ({ useBotModeLoaded: () => botMode }))
-vi.mock('@/plugins/hermes-bots/i18n', async original => (await import('@/test/bots-screen-mocks')).botsI18nMock(original))
+vi.mock('@/plugins/hermes-bots/i18n', async original =>
+  (await import('@/test/bots-screen-mocks')).botsI18nMock(original)
+)
 const roster: { agents: SimplifiedAgent[]; owner: string | null } = { agents: [], owner: 'alpha' }
 
 const twoAgents: SimplifiedAgent[] = [
@@ -421,9 +423,9 @@ describe('Bot Mode roster sections on the Agents page', () => {
       [expect.stringMatching(/unassigned/i), 'Notes · Laptop']
     ])
     // The page's own count is still every agent.
-    expect(window.document.querySelector('[data-slot="portal-section"] > [data-slot="portal-section-head"]')?.textContent).toBe(
-      'Your agents3'
-    )
+    expect(
+      window.document.querySelector('[data-slot="portal-section"] > [data-slot="portal-section-head"]')?.textContent
+    ).toBe('Your agents3')
 
     fireEvent.click(screen.getByRole('button', { name: `${en.common.collapse}: Research` }))
     expect(screen.queryByRole('button', { name: 'Literature · Laptop' })).toBeNull()
@@ -440,7 +442,10 @@ describe('Bot Mode roster sections on the Agents page', () => {
   it('files the window machine’s agents by its own unscoped roster rows when there is no fleet union', () => {
     // A single named connection: the profile list and the roster rows come from `alpha`, unscoped.
     $apiRequestScope.set({ connectionId: 'alpha', profile: 'default' })
-    roster.agents = [...agents, { id: 'x', label: 'Drafts', profile: 'drafts', connectionId: 'beta', gateway: 'Studio' }]
+    roster.agents = [
+      ...agents,
+      { id: 'x', label: 'Drafts', profile: 'drafts', connectionId: 'beta', gateway: 'Studio' }
+    ]
     $lastRoster.set([{ name: 'drafts' }, { name: 'notes' }, { name: 'literature' }])
     $botMeta.set({ drafts: { sectionId: 'w' } })
     $botSections.set([{ id: 'w', name: 'Writing' }])

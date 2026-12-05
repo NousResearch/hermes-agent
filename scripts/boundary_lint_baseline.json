@@ -193,6 +193,7 @@
     "plugins/model-providers/anthropic/__init__.py hermes_cli.models._anthropic_next_cursor": 1,
     "plugins/model-providers/commandcode/__init__.py providers.base._profile_user_agent": 1,
     "plugins/model-providers/custom/__init__.py agent.reasoning_effort.OPENAI_COMPAT_WIRE_EFFORTS": 1,
+    "plugins/model-providers/custom/__init__.py agent.reasoning_effort.declared_reasoning_efforts": 1,
     "plugins/model-providers/custom/__init__.py utils.base_url_host_matches": 1,
     "plugins/model-providers/deepinfra/__init__.py agent.reasoning_effort.OPENAI_COMPAT_WIRE_EFFORTS": 1,
     "plugins/model-providers/deepinfra/__init__.py agent.reasoning_effort.requested_effort": 1,

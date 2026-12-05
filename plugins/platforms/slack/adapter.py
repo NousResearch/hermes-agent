@@ -4978,8 +4978,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 if cached is None:
                     # The document size gate skipped it. Say so, or the user's "see attached"
                     # reaches the agent with nothing attached and nothing said.
+                    size = f.get("size") or 0
+                    sized = f" ({size / (1024 * 1024):.1f} MB, {mimetype})" if size else f" ({mimetype}, size unknown)"
                     notices.append(
-                        f"Slack attachment {_attachment_label(f)} was not downloaded: documents over "
+                        f"Slack attachment {_attachment_label(f)}{sized} was not downloaded: documents over "
                         f"{_SLACK_MAX_DOCUMENT_BYTES // (1024 * 1024)} MB, or with no size reported, are skipped.")
                     continue
                 cached_path, media_type, injection = cached

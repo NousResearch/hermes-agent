@@ -26,6 +26,7 @@ const getHermesConfigRecord = vi.fn()
 const getHermesConfigSchema = vi.fn()
 const saveHermesConfig = vi.fn()
 const getElevenLabsVoices = vi.fn()
+const getTerminalBackends = vi.fn()
 
 // Keep the real read-origin helpers (WeakMap peek/bind) live: the shared
 // config hook reaches them through the barrel, and a bare mock would throw.
@@ -39,6 +40,7 @@ vi.mock('@/hermes', async () => ({
   getHermesConfigSchema: () => getHermesConfigSchema(),
   saveHermesConfig: (config: unknown, profile?: string) => saveHermesConfig(config, profile),
   getElevenLabsVoices: () => getElevenLabsVoices(),
+  getTerminalBackends: (scope?: unknown) => getTerminalBackends(scope),
   setApiRequestProfile: () => {}
 }))
 
@@ -364,6 +366,31 @@ it.each([
   } finally {
     vi.useRealTimers()
   }
+})
+
+it("asks the owning agent's gateway what the terminal.backend row can run, before a read says where its record came from", async () => {
+  // An embedded agent editor pins its gateway; the host-gated row must ask that gateway, not the
+  // window's, even while no record has answered to say where it came from.
+  const owner = { connectionId: 'agent-gateway', profile: 'research' }
+  getHermesConfigRecord.mockResolvedValue({ terminal: { backend: 'local' } })
+  getHermesConfigSchema.mockResolvedValue({
+    fields: { 'terminal.backend': { options: ['local', 'docker'], type: 'select' } }
+  })
+  getTerminalBackends.mockResolvedValue({ active: 'local', backends: [] })
+
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <SettingsOwnerContext.Provider value={owner}>
+          <ConfigSettings activeSectionId="advanced" agentLayout importInputRef={createRef<HTMLInputElement>()} />
+        </SettingsOwnerContext.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  await waitFor(() => expect(getTerminalBackends).toHaveBeenCalled())
+  const scopes = getTerminalBackends.mock.calls.map(([scope]) => scope)
+  expect(scopes).toEqual(scopes.map(() => owner))
 })
 
 it('does not publish a completed save after its owner editor unmounts', async () => {

@@ -17,6 +17,7 @@
 
 import {
   CHAT_EMPTY_AREA,
+  CHAT_HEADER_IDENTITY_AREA,
   COMPOSER_AREAS,
   host,
   LocalizedTabTitle,
@@ -40,6 +41,7 @@ import {
 import { $botsPaneHosted } from './bots-pane-host'
 import { isCanonicalChatOnScreen, openBotCanonicalChat } from './canonical-chat'
 import { BotChatEmpty } from './chat-empty'
+import { botChatHeaderIdentityContribution } from './chat-header-identity'
 import { bindProfileSync, RoutinesPane } from './cron'
 import {
   $botMeta,
@@ -798,6 +800,15 @@ export default {
       data: {
         render: ({ sessionId }: ChatEmptyProps) => <BotChatEmpty sessionId={sessionId} />
       }
+    })
+
+    // A bot's chat once it HAS spoken: the stored title is the canonical
+    // registry literal "Bot Chat", so the header claims the chat and shows the
+    // bot's real name + face instead (HADESK-397). Non-bot chats decline.
+    ctx.register({
+      id: 'chat-header-identity',
+      area: CHAT_HEADER_IDENTITY_AREA,
+      data: botChatHeaderIdentityContribution
     })
 
     ctx.register({

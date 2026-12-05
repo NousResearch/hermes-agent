@@ -898,7 +898,8 @@ CREATE TABLE IF NOT EXISTS task_events (
     run_id     INTEGER,
     kind       TEXT NOT NULL,
     payload    TEXT,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    acted_by   TEXT
 );
 
 -- Historical attempt record. Each time the dispatcher claims a task, a
@@ -1802,15 +1803,160 @@ def _insert_comment(
     )
 
 
+# --- Actor attribution -------------------------------------------------------
+# EVERY event is stamped with who/what wrote it, derived from the process context by
+# ``_append_event`` itself -- no writer can omit it and no caller passes it as free text.
+# ``task_events.acted_by`` is an indexed COLUMN ("<kind>:<name>", NULL = written before
+# attribution existed); the payload carries the same ``acted_by`` plus, when known,
+# ``acted_task`` (worker's card) and ``acted_parent`` (the invoking parent command, which
+# identifies a cron script even when it did not declare itself). ``acted_by`` is distinct
+# from the pre-existing caller-supplied ``actor`` / ``answered_by`` / ``by`` payload keys:
+# those are CLAIMS (kept as-is); ``acted_by`` is the observation.
+#
+# kind: automation (declared via acting_as() or HERMES_KANBAN_ACTOR), worker
+# (HERMES_KANBAN_TASK), human (interactive tty), proc (non-interactive process, named by
+# argv0), dashboard / system (declared via acting_as()).
+_ACTOR_OVERRIDE: ContextVar[Optional[str]] = ContextVar("kanban_actor_override", default=None)
+_ACTOR_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@/-]{0,63}$")
+_ACTOR_DECLARED_KINDS = frozenset({"automation", "dashboard", "system"})
+
+
+@contextlib.contextmanager
+def acting_as(actor: str):
+    """Attribute every event written inside the block to ``actor`` (``"<kind>:<name>"``,
+    kind in automation/dashboard/system). Nestable; restores the previous actor."""
+    kind, _, name = (actor or "").partition(":")
+    if kind not in _ACTOR_DECLARED_KINDS or not _ACTOR_NAME_RE.match(name):
+        raise ValueError(
+            f"acting_as({actor!r}): expected '<kind>:<name>' with kind in {sorted(_ACTOR_DECLARED_KINDS)}"
+        )
+    token = _ACTOR_OVERRIDE.set(actor)
+    try:
+        yield actor
+    finally:
+        _ACTOR_OVERRIDE.reset(token)
+
+
+_parent_command_cache: list = []
+
+
+def _parent_command() -> Optional[str]:
+    """Interpreter + script of the parent process (Linux /proc; None elsewhere). Cached."""
+    if not _parent_command_cache:
+        value = None
+        try:
+            raw = Path(f"/proc/{os.getppid()}/cmdline").read_bytes().decode("utf-8", "replace")
+            parts = [os.path.basename(a) for a in raw.split("\0") if a and not a.startswith("-")][:2]
+            value = " ".join(parts)[:120] or None
+        except Exception:
+            value = None
+        _parent_command_cache.append(value)
+    return _parent_command_cache[0]
+
+
+def _actor_profile() -> str:
+    try:
+        from hermes_cli.profiles import current_profile_name
+        name = (current_profile_name("") or "").strip()
+    except Exception:
+        name = ""
+    return name if _ACTOR_NAME_RE.match(name or "") else "unknown"
+
+
+def resolve_actor() -> dict:
+    """Who is writing right now, from context (see the block comment above)."""
+    declared = _ACTOR_OVERRIDE.get()
+    env_name = (os.environ.get("HERMES_KANBAN_ACTOR") or "").strip()
+    task = (os.environ.get("HERMES_KANBAN_TASK") or "").strip()
+    out: dict = {}
+    if declared:
+        who = declared
+    elif env_name and _ACTOR_NAME_RE.match(env_name):
+        who = f"automation:{env_name}"
+    elif task:
+        who = f"worker:{_actor_profile()}"
+    else:
+        try:
+            interactive = sys.stdin is not None and sys.stdin.isatty()
+        except Exception:
+            interactive = False
+        if interactive:
+            try:
+                import getpass
+                user = getpass.getuser()
+            except Exception:
+                user = "user"
+            who = f"human:{user}@{_actor_profile()}"
+        else:
+            argv0 = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "python"
+            who = f"proc:{argv0}@{_actor_profile()}"
+    out["acted_by"] = who
+    if task:
+        out["acted_task"] = task
+    parent = _parent_command()
+    if parent:
+        out["acted_parent"] = parent
+    return out
+
+
 def _append_event(
     conn: sqlite3.Connection, task_id: str, kind: str, payload: Optional[dict] = None, *,
     run_id: Optional[int] = None,
 ) -> None:
-    """Insert an event row inside the caller's txn; ``run_id`` groups it by attempt (NULL = task-scoped)."""
+    """Insert an event row inside the caller's txn; ``run_id`` groups it by attempt (NULL = task-scoped).
+
+    The single event write path: stamps ``acted_by`` (see :func:`resolve_actor`) on every
+    event, overwriting any caller-supplied ``acted_*`` so the field is always an observation."""
+    body = dict(payload) if isinstance(payload, dict) else ({"payload": payload} if payload else {})
+    body.update(resolve_actor())
     conn.execute(
-        "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) "
-        "VALUES (?, ?, ?, ?, ?)", (task_id, run_id, kind, _json_or_null(payload), int(time.time())),
+        "INSERT INTO task_events (task_id, run_id, kind, payload, created_at, acted_by) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (task_id, run_id, kind, _json_or_null(body), int(time.time()), body["acted_by"]),
     )
+
+
+def events_by_actor(
+    conn: sqlite3.Connection, actor: str, *, kind: Optional[str] = None, since: Optional[int] = None,
+) -> list[sqlite3.Row]:
+    """Events written by ``actor`` (exact ``acted_by``, or a ``%`` LIKE pattern such as
+    ``automation:%``), oldest first, optionally one ``kind`` / ``created_at >= since``."""
+    sql = ("SELECT id, task_id, run_id, kind, payload, created_at FROM task_events "
+           "WHERE acted_by LIKE ?")
+    args: list = [actor]
+    if kind:
+        sql += " AND kind = ?"
+        args.append(kind)
+    if since is not None:
+        sql += " AND created_at >= ?"
+        args.append(int(since))
+    return list(conn.execute(sql + " ORDER BY id", args))
+
+
+def actor_unblock_outcomes(
+    conn: sqlite3.Connection, actor: str, *, since: Optional[int] = None, reblock_window: int = 3600,
+) -> list[dict]:
+    """"What did ``actor`` unblock, and did those cards re-block?" in one call.
+
+    One dict per ``unblocked`` event by ``actor``: task_id, unblocked_at, reblocked_at (the next
+    ``blocked`` or ``block_loop_detected`` event on the card -- the latter is what a re-block of the same
+    cause records once the recurrence limit is hit -- or None), reblocked_within_window (<= ``reblock_window`` s) and
+    final_status (the card's current status). Pre-attribution rows appear only once backfilled."""
+    out = []
+    for ev in events_by_actor(conn, actor, kind="unblocked", since=since):
+        nxt = conn.execute(
+            "SELECT created_at FROM task_events WHERE task_id = ? "
+            "AND kind IN ('blocked', 'block_loop_detected') AND id > ? ORDER BY id LIMIT 1", (ev["task_id"], ev["id"]),
+        ).fetchone()
+        reblocked_at = nxt["created_at"] if nxt else None
+        row = conn.execute("SELECT status FROM tasks WHERE id = ?", (ev["task_id"],)).fetchone()
+        out.append({
+            "task_id": ev["task_id"], "unblocked_at": ev["created_at"], "reblocked_at": reblocked_at,
+            "reblocked_within_window": reblocked_at is not None
+            and reblocked_at - ev["created_at"] <= reblock_window,
+            "final_status": row["status"] if row else None,
+        })
+    return out
 
 
 def _end_run(

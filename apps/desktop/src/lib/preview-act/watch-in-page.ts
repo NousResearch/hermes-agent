@@ -293,6 +293,19 @@ export function watchInPage(doc: Document, holder: WatchHolder, stage: WatchStag
 
   // ── THE CURSOR ────────────────────────────────────────────────────────────
 
+  /** The host hangs off <html> and inherits a
+   *  page's `html { zoom }`, which scales the viewport-px boxes drawn inside it
+   *  a second time. Counter-zoom it; re-checked per frame (media queries). */
+  const unzoom = (host: HTMLElement) => {
+    const page = (doc.documentElement as Element & { currentCSSZoom?: number }).currentCSSZoom
+    const want = typeof page === 'number' && page > 0 && Math.abs(page - 1) > 0.0001 ? String(1 / page) : ''
+
+    if (host.getAttribute('data-watch-unzoom') !== want) {
+      host.setAttribute('data-watch-unzoom', want)
+      host.style.setProperty('zoom', want)
+    }
+  }
+
   const build = () => {
     // A host from an earlier build of this function may still be on the page.
     // Clear it out rather than stacking a second.
@@ -360,6 +373,7 @@ export function watchInPage(doc: Document, holder: WatchHolder, stage: WatchStag
     pointer.appendChild(cursor)
     shadow.appendChild(pointer)
     doc.documentElement.appendChild(host)
+    unzoom(host)
 
     // Idle drift. A cursor parked at exactly the same pixel for thirty seconds
     // reads as a screenshot; a couple of pixels of wander reads as something
@@ -617,6 +631,11 @@ export function watchInPage(doc: Document, holder: WatchHolder, stage: WatchStag
   // becomes litter.
   const tick = () => {
     const shown = state.parts as ReturnType<typeof build> | undefined
+
+    if (shown) {
+      unzoom(shown.host)
+    }
+
     // Compacted in place rather than spliced, so the pass can run forwards: a
     // mark is drawn the first time it is seen here, and drawing them back to
     // front would put a field on screen in reverse.

@@ -1060,6 +1060,37 @@ def test_dangling_symlink_does_not_break_directory_listing(forced_files_client):
     assert client.get("/api/files/download", params={"path": str(root / "dangling")}).status_code == 404
 
 
+@pytest.mark.require_symlinks
+def test_live_symlink_outside_locked_root_is_hidden_not_fatal(forced_files_client, tmp_path):
+    """Regression: a symlink escaping the locked root must not abort the whole listing.
+
+    A ``$HOME`` symlink living inside HERMES_HOME (e.g. ``.composio`` ->
+    ``/home/admin/.composio``) resolves outside the managed root. That is a
+    reason to hide the entry, not to fail the directory with 403 — one such
+    link used to blank the entire Files page.
+    """
+    client, root = forced_files_client
+    root.mkdir(parents=True, exist_ok=True)
+
+    (root / "real.txt").write_text("still here")
+    outside = tmp_path / "outside_home"
+    outside.mkdir()
+    try:
+        (root / ".escaping").symlink_to(outside)
+    except OSError:
+        pytest.skip("filesystem does not allow symlinks")
+
+    listing = client.get("/api/files", params={"path": str(root)})
+    assert listing.status_code == 200
+
+    entries = {e["name"]: e for e in listing.json()["entries"]}
+    assert entries["real.txt"]["is_directory"] is False
+    assert ".escaping" not in entries
+
+    # The boundary itself stays strict: direct access is still refused.
+    assert client.get("/api/files/read", params={"path": str(root / ".escaping")}).status_code == 403
+
+
 def _on_event_loop() -> bool:
     try:
         asyncio.get_running_loop()

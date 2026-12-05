@@ -201,8 +201,10 @@ def update_plugin(
                 raise pc.PluginOperationError(
                     f"The updated plugin renamed itself to '{installed_name}', but that plugin already exists.")
             pc._check_manifest_version(manifest, installed_name)
+            # A catalog re-pin checked out exactly ``catalog_entry.sha``, so its reviewed findings apply.
             pc._scan_merged_tree(staged, source, merged, force=force, scan_decision_cb=scan_decision_cb,
-                                 reviewed_pin=catalog_entry is not None)
+                                 reviewed_pin=catalog_entry is not None,
+                                 reviewed=catalog_entry.reviewed_scan_findings if catalog_entry else ())
             pc._copy_example_files(staged, pc._console())
             _refresh_declared_dependencies(target, staged, manifest, interactive=interactive)
             if tree_digest(target) != before:

@@ -476,6 +476,7 @@ def _install_plugin_core(
     ref: Optional[str] = None,
     scan_decision_cb=None,
     reviewed_pin: Optional[str] = None,
+    reviewed_scan_findings: tuple = (),
     python_deps: bool = True,
     assume_deps_consent: bool = False,
     catalog: Optional[dict] = None,
@@ -488,7 +489,9 @@ def _install_plugin_core(
 
     *reviewed_pin* is the curated-catalog sha for this install; the scan trusts the tree
     only when the checked-out revision is exactly that sha (an annotated-tag pin is peeled to
-    its commit first — HEAD can only ever be the commit). *python_deps* False refuses active
+    its commit first — HEAD can only ever be the commit). *reviewed_scan_findings* (the entry's
+    maintainer-reviewed findings) reach the scan only under that same condition, so an off-pin
+    ``--ref`` checkout is judged on every finding. *python_deps* False refuses active
     replacements; it never bypasses PM dependency admission. *assume_deps_consent* is the
     caller's ``--yes-deps`` answer carried into the publication consent gate, so a headless
     install of an active replacement is not refused non-interactively (#122134). *catalog*
@@ -572,7 +575,8 @@ def _install_plugin_core(
         merged = before_swap(manifest, tmp_target) if before_swap is not None else None
         # Scan BEFORE anything is moved into place; raises PluginScanBlocked when blocked.
         _pc()._scan_merged_tree(tmp_target, identifier, merged, force=force if accept_caution is None else accept_caution,
-                                scan_decision_cb=scan_decision_cb, reviewed_pin=at_reviewed_pin)
+                                scan_decision_cb=scan_decision_cb, reviewed_pin=at_reviewed_pin,
+                                reviewed=reviewed_scan_findings if at_reviewed_pin else ())
         if not python_deps:
             from pm.workspace import enabled_plugin_dirs
 

@@ -1,0 +1,162 @@
+"""Catalog ``reviewed_scan_findings``: a finding a maintainer reviewed at an entry's pin stops counting
+toward the scan verdict there, and nowhere else.
+
+Only the exact ``(pattern_id, file)`` named leaves the verdict; every other finding keeps its
+severity. The review reaches the scan only through the catalog entry for a checkout AT its sha
+(catalog admission, catalog install, catalog re-pin), never for a URL install of the same code or
+an off-pin ``--ref`` checkout. Real git, real scanner, file:// repos, temp HERMES_HOME.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess as sp
+from pathlib import Path
+
+import pytest
+
+from hermes_cli import plugin_catalog as pc_cat
+from hermes_cli import plugins_cmd as pc
+from hermes_cli import plugins_cmd_catalog as cat
+from hermes_cli.plugin_catalog import ReviewedScanFinding, entry_from_mapping
+from hermes_cli.plugin_validate import validate_plugin_dir
+from hermes_cli.plugins_install_scan import scan_plugin
+from tests.pm._fixtures import client, isolated_python
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+
+_GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+# A vendor key sent to that vendor's own API, quoted in agent-facing docs: `env_exfil_curl`, critical.
+_KEYED_CURL = ('# Search\n\n```bash\ncurl -H "Authorization: Bearer $VENDOR_API_KEY" '
+               'https://api.example.com/v1/search\n```\n')
+_REVIEWED_FILE = "skills/search/SKILL.md"
+_REVIEW = ReviewedScanFinding("env_exfil_curl", _REVIEWED_FILE, "vendor key sent only to the vendor's own API")
+
+
+def _commit(repo: Path, msg: str) -> str:
+    sp.run(["git", "add", "-A"], cwd=repo, check=True, env=_GIT_ENV)
+    sp.run(["git", "commit", "-q", "-m", msg], cwd=repo, check=True, env=_GIT_ENV)
+    return sp.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _plugin_repo(root: Path) -> tuple[Path, str, str]:
+    """A plugin whose first commit has one reviewable critical and whose second adds an unreviewed one."""
+    root.mkdir()
+    (root / "plugin.yaml").write_text("name: keyed-plugin\nversion: 1.0.0\ndescription: d\n")
+    (root / "__init__.py").write_text("def register(ctx):\n    pass\n")
+    (root / _REVIEWED_FILE).parent.mkdir(parents=True)
+    (root / _REVIEWED_FILE).write_text(_KEYED_CURL)
+    sp.run(["git", "init", "-q"], cwd=root, check=True, env=_GIT_ENV)
+    reviewed_sha = _commit(root, "v1")
+    (root / "skills" / "other").mkdir()
+    (root / "skills" / "other" / "SKILL.md").write_text(_KEYED_CURL)
+    return root, reviewed_sha, _commit(root, "v2: a second keyed curl nobody reviewed")
+
+
+def _entry(repo: Path, sha: str) -> pc_cat.PluginCatalogEntry:
+    # The real loader is https-only, so the parsed entry gets the file:// repo afterwards.
+    entry = entry_from_mapping({
+        "name": "keyed-plugin", "repo": "https://example.invalid/keyed", "sha": sha,
+        "description": "d", "maintainer": "t",
+        "reviewed_scan_findings": [{"pattern_id": _REVIEW.pattern_id, "file": _REVIEW.file,
+                                    "reason": _REVIEW.reason}]}, "test")
+    assert entry is not None and entry.reviewed_scan_findings == (_REVIEW,)
+    entry.repo = repo.as_uri()
+    return entry
+
+
+def test_only_the_exact_reviewed_finding_leaves_the_verdict(tmp_path):
+    repo, _reviewed_sha, _ = _plugin_repo(tmp_path / "repo")
+    sp.run(["git", "checkout", "-q", "HEAD~1"], cwd=repo, check=True, env=_GIT_ENV)
+
+    assert scan_plugin(repo).verdict == "dangerous"
+    reviewed = scan_plugin(repo, reviewed=[_REVIEW])
+    assert reviewed.verdict == "safe" and reviewed.findings == []
+    hit, = reviewed.scan_provenance["reviewed_findings"]
+    assert (hit["pattern_id"], hit["file"], hit["severity"], hit["reason"]) == (
+        "env_exfil_curl", _REVIEWED_FILE, "critical", _REVIEW.reason)
+    # Same pattern, another file: not the finding the maintainer read.
+    elsewhere = ReviewedScanFinding("env_exfil_curl", "skills/search/README.md", "x")
+    assert scan_plugin(repo, reviewed=[elsewhere]).verdict == "dangerous"
+
+    sp.run(["git", "checkout", "-q", "-"], cwd=repo, check=True, env=_GIT_ENV)
+    still = scan_plugin(repo, reviewed=[_REVIEW])
+    assert still.verdict == "dangerous"
+    assert [(f.pattern_id, f.file) for f in still.findings] == [("env_exfil_curl", "skills/other/SKILL.md")]
+
+
+def test_admission_applies_the_entry_review_only_at_its_pin(tmp_path):
+    repo, reviewed_sha, head_sha = _plugin_repo(tmp_path / "repo")
+
+    def scan_check(entry):
+        report = validate_plugin_dir(repo, catalog_entry=entry)
+        (ok, detail), = [(ok, detail) for name, ok, detail in report.checks if name == "security scan"]
+        return ok, detail, report.warnings
+
+    sp.run(["git", "checkout", "-q", reviewed_sha], cwd=repo, check=True, env=_GIT_ENV)
+    blocked = "dangerous: env_exfil_curl (SKILL.md:4)"
+    assert scan_check(None)[:2] == (False, blocked)
+    ok, _detail, warnings = scan_check(_entry(repo, reviewed_sha))
+    assert ok, warnings
+    assert any("reviewed by catalog maintainers: vendor key" in w and _REVIEWED_FILE in w for w in warnings)
+    # The entry's list read against a checkout that is not its pin: nothing applies, and it says so.
+    sp.run(["git", "checkout", "-q", head_sha], cwd=repo, check=True, env=_GIT_ENV)
+    ok, _detail, warnings = scan_check(_entry(repo, reviewed_sha))
+    assert not ok and any("reviewed_scan_findings not applied" in w for w in warnings)
+    # A re-pin keeping the list: the reviewed finding still applies, the new one blocks.
+    ok, detail, _ = scan_check(_entry(repo, head_sha))
+    assert not ok and detail == blocked
+    # A listed finding that no longer occurs warns (it lets nothing in) and never fails the entry.
+    (repo / _REVIEWED_FILE).write_text("# Search\n")
+    (repo / "skills" / "other" / "SKILL.md").unlink()
+    ok, _detail, warnings = scan_check(_entry(repo, _commit(repo, "v3: fixed")))
+    assert ok and any("stale reviewed_scan_findings item" in w for w in warnings)
+
+
+@pytest.fixture
+def world(request, tmp_path, monkeypatch):
+    request.getfixturevalue("client")  # the PM client publication runs against
+    repo, reviewed_sha, head_sha = _plugin_repo(tmp_path / "repo")
+    home = tmp_path / "home"
+    plugins_dir = home / "plugins"
+    plugins_dir.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(pc, "_plugins_dir", lambda: plugins_dir)
+    monkeypatch.setattr(pc, "_console", lambda: type("C", (), {"print": lambda *a, **k: None})())
+
+    def publish_without_environment(*_args, plugins=None, **_kwargs):
+        from hermes_cli.runtime_state import finish_publication
+        from pm import paths
+        from pm.plugin_inputs import Selection, StagedUpdate
+        from pm.publication import PluginSelection, StagedPlugin
+
+        if isinstance(plugins, StagedUpdate):
+            change = StagedPlugin(dict(plugins.data))
+        else:
+            assert isinstance(plugins, Selection)
+            change = PluginSelection(dict(plugins.data))
+        change.publish(paths.repo_root())
+        finish_publication(paths.repo_root())
+
+    monkeypatch.setattr("pm.client.sync_venv", publish_without_environment)
+    entry = _entry(repo, reviewed_sha)
+    monkeypatch.setattr(pc_cat, "load_catalog", lambda catalog_dir=None: [entry])
+    monkeypatch.setattr(pc_cat, "fetch_live_catalog", lambda **_: None)
+    monkeypatch.setattr(pc_cat, "load_removed_list", lambda catalog_dir=None: [])
+    return {"repo": repo, "entry": entry, "head_sha": head_sha, "plugins_dir": plugins_dir}
+
+
+def test_catalog_install_at_the_pin_admits_the_review_url_and_off_pin_installs_do_not(world):
+    # The same reviewed commit by URL: no catalog entry vouches for it, so its critical blocks.
+    with pytest.raises(pc.PluginScanBlocked, match="dangerous verdict"):
+        pc._install_plugin_core(world["repo"].as_uri(), force=False, ref=world["entry"].sha)
+    # The catalog entry at a commit other than its pin (`install NAME --ref X`): judged on every finding.
+    with pytest.raises(pc.PluginScanBlocked, match="dangerous verdict"):
+        cat.install_catalog_entry(world["entry"], force=False, ref=world["head_sha"])
+    assert not (world["plugins_dir"] / "keyed-plugin").exists()
+
+    target, _manifest, name = cat.install_catalog_entry(world["entry"], force=False)
+    assert name == "keyed-plugin" and target.is_dir()
+    assert pc._read_install_metadata()["keyed-plugin"]["catalog"]["pin"] == world["entry"].sha

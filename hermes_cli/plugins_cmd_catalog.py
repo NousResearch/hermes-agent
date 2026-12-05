@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
 from hermes_cli.plugin_catalog import (
-    CATALOG_TIERS, PluginCatalogEntry, RemovedEntry, cached_removed_entries, entry_capability_summary, filter_entries,
+    CATALOG_TIERS, PluginCatalogEntry, RemovedEntry, cached_removed_entries, entry_capability_summary, entry_from_mapping,
+    filter_entries,
     find_catalog_entry_for_user, find_removed, get_live_catalog_entry, load_catalog_live, match_removed,
     resolved_removed_entries,
     _NAME_RE, _normalize_repo,
@@ -336,7 +337,8 @@ def install_catalog_entry(entry: PluginCatalogEntry, *, force: bool, ref: Option
     refuse_incompatible_catalog_entry(entry)
     target, manifest, installed_name = _install_plugin_core(
         entry.install_identifier, force=force, ref=ref or entry.sha, scan_decision_cb=scan_decision_cb,
-        reviewed_pin=entry.sha, python_deps=python_deps, assume_deps_consent=assume_deps_consent,
+        reviewed_pin=entry.sha, reviewed_scan_findings=entry.reviewed_scan_findings,
+        python_deps=python_deps, assume_deps_consent=assume_deps_consent,
         allow_removed=allow_removed, before_swap=before_swap, app_title=entry.title or None,
         catalog={"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha},
         inspected_sha=inspected_sha)
@@ -883,11 +885,27 @@ def cmd_info(name: str) -> None:
     console.print()
 
 
-def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False) -> None:
+def _entry_from_file(path: str) -> PluginCatalogEntry:
+    """The catalog entry YAML at *path*, parsed as installs parse it; exits 2 when it is not one."""
+    import hermes_yaml as yaml
+    try:
+        entry = entry_from_mapping(yaml.safe_load(Path(path).read_text(encoding="utf-8-sig")), path)
+    except (OSError, yaml.YAMLError, UnicodeDecodeError) as exc:
+        sys.exit(f"--catalog-entry {path}: {exc}")
+    if entry is None:
+        sys.exit(f"--catalog-entry {path}: not a valid catalog entry")
+    return entry
+
+
+def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
+                 catalog_entry: Optional[str] = None) -> None:
     """Catalog-admission validation of a plugin directory (the CI gate); exits 0/1. *install_deps*
-    installs the declared Python deps first so the capability probe imports what an install would."""
+    installs the declared Python deps first so the capability probe imports what an install would.
+    *catalog_entry* is the entry YAML being admitted (CI passes it): its maintainer-reviewed scanner
+    findings apply when *path* is checked out at the entry's sha, as they do for a catalog install."""
     from hermes_cli.plugin_validate import validate_plugin_dir
     from hermes_cli.plugins_cmd import _console
+    entry = _entry_from_file(catalog_entry) if catalog_entry else None
     probe = None
     if install_deps:
         import pm
@@ -903,7 +921,7 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False) -
                 probe = (venv_command(root, selected_venv(root)), activation_environment(root))
         except Exception as exc:  # validation still runs; the probe reports what is missing
             print(f"dependency preparation failed: {exc}", file=sys.stderr)
-    report = validate_plugin_dir(Path(path), probe)
+    report = validate_plugin_dir(Path(path), probe, entry)
     if as_json:
         print(json.dumps(report.to_dict(), indent=2))
         sys.exit(report.exit_code)

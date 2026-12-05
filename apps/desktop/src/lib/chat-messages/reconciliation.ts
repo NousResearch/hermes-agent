@@ -52,6 +52,48 @@ const userTurnMatch = (stored: ChatMessage, local: ChatMessage) =>
     // matching a plain repeated prompt.
     sameAttachmentTurn(stored, local))
 
+const visibleUserBefore = (messages: ChatMessage[], index: number) => {
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (messages[i].role === 'user' && !messages[i].hidden) {
+      return messages[i]
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * Whether a paired stored and local assistant are the same stored occurrence.
+ * The timeline pairing also matches on a reused provider tool-call id, so a
+ * newer stored turn can pair with an older local one; content may only cross
+ * when both rows answer the same visible user turn.
+ */
+const sameAssistantOccurrence = (
+  storedMessages: ChatMessage[],
+  storedIndex: number,
+  localMessages: ChatMessage[],
+  local: ChatMessage
+) => {
+  const stored = storedMessages[storedIndex]
+
+  if (stored.rowId !== undefined && local.rowId !== undefined) {
+    return stored.rowId === local.rowId
+  }
+
+  const storedUser = visibleUserBefore(storedMessages, storedIndex)
+  const localUser = visibleUserBefore(localMessages, localMessages.indexOf(local))
+
+  if (!storedUser || !localUser) {
+    return !storedUser && !localUser
+  }
+
+  if (storedUser.rowId !== undefined && localUser.rowId !== undefined) {
+    return storedUser.rowId === localUser.rowId
+  }
+
+  return userTurnMatch(storedUser, localUser)
+}
+
 /**
  * Find the hydrated assistant representing a local failed tail turn.
  *
@@ -262,6 +304,7 @@ export function reconcileLocalAssistantTimeline(
 
     const unusedLocalParts = new Set(local.parts.map((_, index) => index))
     let parts: ChatMessagePart[] | null = null
+    let sameOccurrence: boolean | undefined
 
     for (let partIndex = 0; partIndex < message.parts.length; partIndex += 1) {
       const part = message.parts[partIndex]
@@ -286,7 +329,8 @@ export function reconcileLocalAssistantTimeline(
         localPart.type === 'tool-call' &&
         part.resultTruncated === true &&
         !localPart.resultTruncated &&
-        localPart.result !== undefined
+        localPart.result !== undefined &&
+        (sameOccurrence ??= sameAssistantOccurrence(nextMessages, messageIndex, currentMessages, local))
 
       // Keep the incoming object when the merge changes nothing: every live
       // delta republishes the whole transcript through this reconciler, and the

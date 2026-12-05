@@ -242,6 +242,7 @@ def declared_reasoning_efforts(
     provider: Optional[str] = None,
     model: Optional[str] = None,
     base_url: Optional[str] = None,
+    config: Optional[dict[str, Any]] = None,
 ) -> tuple[str, ...]:
     """User-declared per-model effort vocabulary from config.yaml, or ``()`` when unset.
 
@@ -249,7 +250,8 @@ def declared_reasoning_efforts(
     wins, else the named route (``provider``), then ``providers.<name>.models.<model>`` and the
     legacy ``custom_providers[].models.<model>`` are one normalized list. An explicit
     ``reasoning_efforts: [...]`` is the only source here; absent/unreadable config stays ``()``
-    so every caller keeps its current behavior.
+    so every caller keeps its current behavior. ``config`` is a caller's already-loaded snapshot
+    (the picker payload reads config once for every model).
     """
     model = str(model or "").strip()
     if not model:
@@ -257,7 +259,7 @@ def declared_reasoning_efforts(
     try:
         from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
 
-        cfg = load_config_readonly()
+        cfg = config if config is not None else load_config_readonly()
         entries = get_compatible_custom_providers(cfg)
         if base_url:
             from hermes_cli.config_providers import _entries_for_route
@@ -285,12 +287,13 @@ def declared_reasoning_efforts(
 
 def explicit_route_efforts(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
+    config: Optional[dict[str, Any]] = None,
 ) -> tuple[str, ...]:
     """The levels a route's model EXPLICITLY declares: the user's per-model ``reasoning_efforts``,
     else the managed local catalog's chat-template list; ``()`` when neither names any (the route
     then takes the generic vocabulary). The entry clamp and the Desktop/``/reasoning`` level menus
     read this one answer, so a menu never offers a level the wire would remap."""
-    declared = declared_reasoning_efforts(provider, model, base_url)
+    declared = declared_reasoning_efforts(provider, model, base_url, config)
     if declared:
         return declared
     from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts

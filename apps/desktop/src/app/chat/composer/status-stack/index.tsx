@@ -151,7 +151,9 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // alive) even when Simple keeps the background group itself off screen.
   const allGroups = useMemo(() => groupStatusItems(items), [items])
 
-  const hasRunningBackground = allGroups.some(g => g.type === 'background' && g.items.some(i => i.state === 'running'))
+  const hasRunningBackground = allGroups.some(
+    g => g.type === 'background' && g.items.some(i => i.state === 'running' && !i.placeholder)
+  )
 
   const groups = useMemo(
     () =>

@@ -151,7 +151,7 @@ describe('untagged resume ambient owner', () => {
         'session.resume',
         expect.objectContaining({ session_id: 'stored' })
       )
-      expect(getLatestSessionMessages).toHaveBeenCalledWith('stored', { connectionId, profile: 'default' }, { handoff: true })
+      expect(getLatestSessionMessages).toHaveBeenCalledWith('stored', { connectionId, profile: 'default' }, { handoff: 'consume' })
       await gateways.ensureGatewayForAgent('home', 'default')
       await requestForOwnedSession('runtime', ambientRequest, 'prompt.submit', {
         session_id: 'runtime',
@@ -213,7 +213,7 @@ describe('untagged resume ambient owner', () => {
         undefined
       )
       expect(agentRequest).not.toHaveBeenCalled()
-      expect(getLatestSessionMessages).toHaveBeenCalledWith('stored', 'default', { handoff: true })
+      expect(getLatestSessionMessages).toHaveBeenCalledWith('stored', 'default', { handoff: 'consume' })
       expect(primary.request).toHaveBeenCalledWith('session.resume', expect.objectContaining({ session_id: 'stored' }))
     }
   )

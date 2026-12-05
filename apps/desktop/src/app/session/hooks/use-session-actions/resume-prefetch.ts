@@ -34,7 +34,7 @@ export function startHoistedTranscriptPrefetch(
   }
 
   return {
-    promise: (async () => getLatestSessionMessages(storedSessionId, scope, { handoff: true }))().catch(() => null),
+    promise: (async () => getLatestSessionMessages(storedSessionId, scope, { handoff: 'consume' }))().catch(() => null),
     scope
   }
 }
@@ -53,7 +53,7 @@ export function reuseHoistedTranscriptPrefetch(
     )
   }
 
-  return (async () => getLatestSessionMessages(storedSessionId, resolvedScope, { handoff: true }))()
+  return (async () => getLatestSessionMessages(storedSessionId, resolvedScope, { handoff: 'consume' }))()
 }
 
 /** The cold prefetch decision: no read for watch windows or authoritative

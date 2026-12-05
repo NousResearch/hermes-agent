@@ -21,6 +21,7 @@ import {
 import { $portalProjectSessions } from './portal-projects'
 import { $sessions, lineageAliases } from './session'
 import { $sessionStates } from './session-states'
+import { registerDurableStatusReset } from './status-durable-reset'
 
 /** How long a live background row survives WITHOUT a runtime (rebind window).
  *  Long enough to bridge resume/reconnect, short enough that a crashed relay
@@ -393,10 +394,4 @@ export function mergeStatusItems(
 }
 
 
-// `clearAllSessionStates()` is the gateway-switch boundary. Holds are keyed by
-// runtime/stored ids from the outgoing backend and must never survive it.
-$sessionStates.listen(states => {
-  if (Object.keys(states).length === 0) {
-    resetDurableStatusCache()
-  }
-})
+registerDurableStatusReset(resetDurableStatusCache)

@@ -113,6 +113,7 @@ import { nextWorkspaceSession, orderTilesByTree } from './session-tile-order'
 import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
 import { ackStoredSessionId, isMessagingCompletion, markSessionUnreadFinished } from './session-unread'
 import { $sessionListSpansProfiles } from './shell-policy'
+import { resetDurableStatusCaches } from './status-durable-reset'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
 
@@ -1013,9 +1014,7 @@ export function clearAllSessionStates() {
   for (const armed of sessionWatchdogTimers.values()) {
     clearTimeout(armed.timer)
   }
-
   sessionWatchdogTimers.clear()
-
   for (const armed of sessionEventSilenceTimers.values()) {
     clearTimeout(armed.timer)
   }
@@ -1030,6 +1029,7 @@ export function clearAllSessionStates() {
   forgetPendingRuntimeTabs()
   $stalledSessionIds.set([])
   $sessionStates.set({})
+  resetDurableStatusCaches()
 }
 
 /** Downgrade cached busy/awaiting states after a gateway reconnect.

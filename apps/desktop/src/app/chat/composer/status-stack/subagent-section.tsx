@@ -71,7 +71,7 @@ export function SeededSubagentSection({
 }: SeededSubagentSectionProps) {
   return (
     <SubagentSection
-      key={sessionId ?? durableId ?? 'subagents'}
+      key={(runtimeBelongsToRoute ? sessionId : null) ?? durableId ?? 'subagents'}
       seedCount={seeded ? (summary?.activeCount ?? 0) : 0}
       seedTasks={seeded ? (summary?.tasks ?? []) : []}
       sessionId={runtimeBelongsToRoute ? sessionId : null}

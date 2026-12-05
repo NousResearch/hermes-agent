@@ -167,7 +167,7 @@ describe('a Webapp tab resuming a row its sidebar listed', () => {
       'session.resume',
       expect.objectContaining({ profile: 'work', session_id: 'work-chat' })
     )
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('work-chat', { connectionId: 'local', profile: 'work' }, { handoff: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('work-chat', { connectionId: 'local', profile: 'work' }, { handoff: 'consume' })
     expect(sockets).toHaveLength(0)
     expect($activeGatewayProfile.get()).toBe('work')
 
@@ -191,7 +191,7 @@ describe('a Webapp tab resuming a row its sidebar listed', () => {
       'session.resume',
       expect.objectContaining({ profile: 'work', session_id: 'work-chat' })
     )
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('work-chat', { connectionId: 'local', profile: 'work' }, { handoff: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('work-chat', { connectionId: 'local', profile: 'work' }, { handoff: 'consume' })
     expect(sockets).toHaveLength(0)
   })
 })

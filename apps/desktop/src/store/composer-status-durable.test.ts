@@ -25,7 +25,7 @@ import {
 } from './live-work-roster'
 import { $portalProjectSessions } from './portal-projects'
 import { $sessions } from './session'
-import { $sessionStates, clearAllSessionStates } from './session-states'
+import { $sessionStates, clearAllSessionStates, dropSessionState } from './session-states'
 
 const running = (id: string, title = `task ${id}`): ComposerStatusItem => ({
   id,
@@ -173,6 +173,20 @@ describe('$durableStatusItemsByStoredSession', () => {
 
     $backgroundStatusBySession.set({})
     $backgroundSettledAtByRuntime.set({ rt: Date.now() })
+
+    expect(durableRows()).toEqual([])
+  })
+
+  it('preserves a rebind hold when only the runtime state is dropped', () => {
+    $sessionStates.set({ rt: boundState('stored-a') })
+    $backgroundStatusBySession.set({ rt: [running('p1')] })
+    expect(durableRows()).toHaveLength(1)
+
+    dropSessionState('rt')
+
+    expect(durableRows().map(item => item.id)).toEqual(['p1'])
+
+    clearAllSessionStates()
 
     expect(durableRows()).toEqual([])
   })

@@ -1123,7 +1123,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           getLatestSessionMessages(
             sessionId,
             transcriptRestScope(ownerRoute, listedRow, ambientResumeConnectionId()),
-            { handoff: true }
+            { handoff: 'seed' }
           )
         )
         .catch(() => undefined)

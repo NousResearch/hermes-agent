@@ -786,9 +786,9 @@ export function getLatestSessionMessages(
   profile?: ProfileScope,
   options: {
     fresh?: boolean
-    /** Click-time prefetch token: a settled read may be adopted ONCE by the
-     *  matching resume. Normal callers only ever join an in-flight read. */
-    handoff?: boolean
+    /** Click-time producer (`seed`) or resume consumer (`consume`). A settled
+     *  seed is adopted ONCE; consumer-started reads never settle into a cache. */
+    handoff?: 'consume' | 'seed'
     passive?: boolean
     tailCapture?: TranscriptTailCaptureSink
   } = {}
@@ -805,12 +805,12 @@ export function getLatestSessionMessages(
   const coalesce = !fresh && !tailCapture
   const effectiveConnectionId = route.connectionId || ambientConnectionId || ''
   const effectiveProfile = route.profile || getApiRequestProfile() || 'default'
-  const handoff = options.handoff === true
+  const handoff = options.handoff
   // Only speculative click/resume reads coalesce. Normal reads must stay
   // independent: overlapping refreshes at the same owner each tail-capture
   // their own page, and a settled click handoff is adopted exactly once.
   const prefetchKey =
-    coalesce && handoff
+    coalesce && handoff !== undefined
       ? latestMessagesPrefetchKey(effectiveConnectionId, effectiveProfile, id, Boolean(options.passive))
       : null
 
@@ -847,12 +847,18 @@ export function getLatestSessionMessages(
     const cached = latestMessagesPrefetch.get(prefetchKey)
 
     if (cached) {
-      const consumeSettledHandoff = cached.settled && handoff && cached.handoff
-
-      if (!cached.settled || consumeSettledHandoff) {
-        if (consumeSettledHandoff) {
-          latestMessagesPrefetch.delete(prefetchKey)
+      if (!cached.settled) {
+        // Even an in-flight join consumes the seed: once this promise settles
+        // the entry must disappear, so a later read goes to the network.
+        if (handoff === 'consume') {
+          cached.handoff = false
         }
+
+        return cached.promise.then(page => recordResolvedPage(page))
+      }
+
+      if (handoff === 'consume' && cached.handoff) {
+        latestMessagesPrefetch.delete(prefetchKey)
 
         return cached.promise.then(page => recordResolvedPage(page))
       }
@@ -896,7 +902,7 @@ export function getLatestSessionMessages(
 
   const entry: LatestMessagesPrefetchEntry = {
     at: Date.now(),
-    handoff,
+    handoff: handoff === 'seed',
     promise: request,
     settled: false
   }

@@ -351,8 +351,9 @@ function ownerScopedDeletion(
       clearSessionTodos(id)
       clearSessionGoal(id)
       resetSessionBackground(id)
-      clearLatestSessionMessagesPrefetch()
     }
+
+    clearLatestSessionMessagesPrefetch()
   }
 
   return { canClearId, cleanup, ownsRuntime, removeRows }
@@ -451,8 +452,9 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
       clearSessionTodos(sid)
       clearSessionGoal(sid)
       resetSessionBackground(sid)
-      clearLatestSessionMessagesPrefetch()
     }
+
+    clearLatestSessionMessagesPrefetch()
   }
 
   return { canClearId: () => true, cleanup, ownsRuntime: () => true, removeRows }

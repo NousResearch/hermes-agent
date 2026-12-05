@@ -561,6 +561,22 @@ SDK.api.getSessions(10).then((resp) => console.log(resp.sessions.length));
 
 See [Web Dashboard → REST API](./web-dashboard#rest-api) for the full list.
 
+#### Reattaching a terminal without respawning it
+
+A plugin that embeds real `/api/pty` terminals (several at once, say) must never reconnect blindly: if the PTY behind an attach token has exited, `/api/pty?attach=` spawns an idle replacement and the user's conversation silently changes. Ask first:
+
+```javascript
+// After a reconnect or refresh, before opening /api/pty?attach=<token>
+const status = await SDK.fetchJSON(`/api/pty/status?channel=${channel}&attach=${token}`);
+if (status.retained) {
+  // Open /api/pty?attach=<status.attach>: the live PTY's real registry key.
+} else {
+  // Nothing to reattach. Do not open /api/pty; that would spawn a new terminal.
+}
+```
+
+The route only inspects the registry. It never spawns, attaches, reaps or creates a session marker, and it answers `{"retained": false}` for an unknown channel or a dead, foreign or missing PTY. Hand `attach` back to `/api/pty` percent-encoded and unchanged: it is opaque and may contain NUL separators (`token\0profile\0resume`), and you keep polling with the token you generated, not with this key. The lookup and the upgrade are two steps — a terminal reaped in between is spawned fresh by `/api/pty`, which has no attach-only mode. See [Web Dashboard → REST API](./web-dashboard#rest-api).
+
 ### Shell slots
 
 Slots let a plugin inject components into named locations of the app shell — the cockpit sidebar, the header, the footer, an overlay layer — without claiming a whole tab. Multiple plugins can populate the same slot; they render stacked in registration order.

@@ -538,6 +538,38 @@ class SQLiteProfileRepairAdmin(AdminFile):
         return sorted({r["id"] for r in rows
                        if str((_receipt(r["value"]) or {}).get("route") or "").startswith(_LEGACY_MAIN_PREFIX)})
 
+    def legacy_main_session_briefs(self, ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """Identity + preview for ``--legacy-main ask``: the row's key/label, title, message count
+        and first user message (bounded), so an operator can decide whose chat the row is without
+        opening the store. Absent ids are absent from the mapping."""
+        wanted = [i for i in dict.fromkeys(ids) if i]
+        if not wanted or self._absent():
+            return {}
+        briefs: dict[str, dict[str, Any]] = {}
+        with self._reader() as holder:
+            rows = holder._read_all(
+                f"SELECT id, session_key, profile_name, title, display_name, message_count "
+                f"FROM sessions WHERE id IN ({_session_ids_placeholders(wanted)}) "
+                f"ORDER BY started_at, id", wanted)
+            for row in rows:
+                briefs[row["id"]] = {
+                    "session_key": row["session_key"], "profile_name": _stored_profile(row["profile_name"]),
+                    "title": row["title"], "display_name": row["display_name"],
+                    "message_count": int(row["message_count"] or 0), "first_user_message": None}
+            if not briefs:
+                return briefs
+            sid_marks = _session_ids_placeholders(list(briefs))
+            for row in holder._read_all(
+                    f"SELECT session_id, content FROM messages "
+                    f"WHERE session_id IN ({sid_marks}) AND role = 'user' AND active = 1 "
+                    f"ORDER BY id", list(briefs)):
+                brief = briefs.get(row["session_id"])
+                if brief is None or brief["first_user_message"] is not None:
+                    continue
+                text = row["content"] if isinstance(row["content"], str) else ""
+                brief["first_user_message"] = text[:400]
+        return briefs
+
     def key_profiles_for_chat(self, platform: str, chat_id: str) -> set[str]:
         """Profiles whose keyed sessions hold *(platform, chat_id)* in this store: the evidence for
         who owns a profile-less ``gateway_voice_mode.json`` entry."""

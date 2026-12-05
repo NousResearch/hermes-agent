@@ -318,8 +318,8 @@ def _skills_prompt(agent: Any) -> str:
     categories to names-only — never hidden, every name stays visible."""
     if not any(name in agent.valid_tool_names for name in ['skills_list', 'skill_view', 'skill_manage']):
         return ""
-    import model_tools
-    avail_toolsets = {model_tools.get_toolset_for_tool(tool_name) for tool_name in agent.valid_tool_names} - {None, ""}
+    from tools import schemas as tool_schemas
+    avail_toolsets = {tool_schemas.get_toolset_for_tool(tool_name) for tool_name in agent.valid_tool_names} - {None, ""}
     try:
         from agent.coding_context import coding_compact_skill_categories
         _compact_cats = coding_compact_skill_categories(platform=agent.platform, cwd=resolve_context_cwd())
@@ -443,7 +443,7 @@ def _default_platform_hint(platform_key: str, tool_names: Any = ()) -> str:
                 from hermes_cli.plugins import discover_plugins
                 discover_plugins()
                 _entry = platform_registry.get(platform_key)
-            hint = (_entry and _entry.platform_hint) or ""
+            hint = (_entry.platform_hint if _entry is not None else None) or ""
             _notes = [note for tool, note in ((_entry and _entry.platform_hint_tool_notes) or {}).items()
                       if tool in (tool_names or ())]
             if hint and _notes:

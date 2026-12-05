@@ -434,7 +434,7 @@ class TestHandleFunctionCallIntegration:
 
     def test_tool_search_emits_one_terminal_hook(self, monkeypatch):
         """Inline bridge results still complete the tool lifecycle."""
-        import model_tools
+        from tools import calls as call_path
         from hermes_cli import lifecycle
         from tools import deferral as tool_search
 
@@ -455,7 +455,7 @@ class TestHandleFunctionCallIntegration:
             lambda *args, **kwargs: json.dumps({"results": []}),
         )
 
-        result = model_tools.handle_function_call(
+        result = call_path.handle_function_call(
             function_name="tool_search",
             function_args={"queries": ["private-query"]},
             session_id="private-session",
@@ -511,7 +511,7 @@ class TestRegression_ToolsetScoping:
     actually ran.
 
     The fix threads the session's enabled/disabled toolsets into the bridge
-    dispatch (model_tools.handle_function_call) and the executor unwrap
+    dispatch (tools.calls.handle_function_call) and the executor unwrap
     (agent.tool_executor), scoping both the searchable catalog and the
     invocable set to the session's own toolsets.
     """
@@ -531,7 +531,7 @@ class TestRegression_ToolsetScoping:
         )
 
     def test_search_catalog_is_scoped_to_session_toolsets(self):
-        import model_tools
+        from tools import calls as call_path
 
         for i in range(12):
             self._register(f"mcp_scoped_gh_{i}", "mcp-scoped-gh")
@@ -539,7 +539,7 @@ class TestRegression_ToolsetScoping:
 
         # tool_search scoped to the github toolset must not count the
         # out-of-scope plugin tool (or any of the host registry).
-        result = model_tools.handle_function_call(
+        result = call_path.handle_function_call(
             function_name="tool_search",
             function_args={"queries": ["mcp_scoped_gh"], "limit": 5},
             enabled_toolsets=["mcp-scoped-gh"],
@@ -558,8 +558,8 @@ class TestRegression_ToolsetScoping:
         from tools.deferral import scoped_deferrable_names
 
         self._register("mcp_helper_op", "mcp-helper")
-        import model_tools
-        defs = model_tools.get_tool_definitions(
+        from tools import schemas as tool_schemas
+        defs = tool_schemas.get_tool_definitions(
             enabled_toolsets=["mcp-helper"],
             quiet_mode=True,
             skip_tool_search_assembly=True,
@@ -748,10 +748,10 @@ class TestDeferredCallSchemaProbe:
 
 
     def test_valid_tool_call_still_dispatches(self):
-        import model_tools
+        from tools import calls as call_path
 
         self._register("mcp_probe_valid_op", "mcp-probe-valid")
-        result = json.loads(model_tools.handle_function_call(
+        result = json.loads(call_path.handle_function_call(
             function_name="tool_call",
             function_args={"name": "mcp_probe_valid_op",
                            "arguments": {"document_id": "abc"}},
@@ -761,7 +761,7 @@ class TestDeferredCallSchemaProbe:
         assert result.get("doc") == "abc"
 
     def test_invalid_enum_is_blocked_before_dispatch(self):
-        import model_tools
+        from tools import calls as call_path
 
         calls = []
         name = "mcp_probe_enum_validation"
@@ -774,7 +774,7 @@ class TestDeferredCallSchemaProbe:
             "required": ["priority"],
         }, calls)
 
-        result = json.loads(model_tools.handle_function_call(
+        result = json.loads(call_path.handle_function_call(
             function_name="tool_call",
             function_args={"name": name, "arguments": {"priority": "urgent"}},
             enabled_toolsets=[toolset],
@@ -833,7 +833,7 @@ class TestDeferredCallSchemaProbe:
         assert result["constraint"] == expected_constraint
 
     def test_coercible_arguments_validate_then_dispatch_repaired(self):
-        import model_tools
+        from tools import calls as call_path
 
         calls = []
         name = "mcp_probe_coercion_validation"
@@ -844,7 +844,7 @@ class TestDeferredCallSchemaProbe:
             "required": ["count"],
         }, calls)
 
-        result = json.loads(model_tools.handle_function_call(
+        result = json.loads(call_path.handle_function_call(
             function_name="tool_call",
             function_args={"name": name, "arguments": {"count": "42"}},
             enabled_toolsets=[toolset],
@@ -854,7 +854,7 @@ class TestDeferredCallSchemaProbe:
         assert calls == [{"count": 42}]
 
     def test_nullable_extension_remains_accepted(self):
-        import model_tools
+        from tools import calls as call_path
 
         calls = []
         name = "mcp_probe_nullable_validation"
@@ -865,7 +865,7 @@ class TestDeferredCallSchemaProbe:
             "required": ["value"],
         }, calls)
 
-        result = json.loads(model_tools.handle_function_call(
+        result = json.loads(call_path.handle_function_call(
             function_name="tool_call",
             function_args={"name": name, "arguments": {"value": None}},
             enabled_toolsets=[toolset],
@@ -883,7 +883,7 @@ class TestDeferredCallSchemaProbe:
     def test_built_in_tool_applies_its_own_maximums_and_list_size_limits(self, name, arguments):
         """A built-in handler cuts or refuses a number or a list above its limit on a direct call,
         so the same value sent through tool_call reaches that handler instead of being refused."""
-        import model_tools  # registers the built-in tools
+        import tools.schemas  # registers the built-in tools
         from tools.deferral import validate_deferred_call_args
 
         assert validate_deferred_call_args(name, arguments) is None
@@ -898,13 +898,13 @@ class TestDeferredCallSchemaProbe:
     def test_built_in_shape_and_minimum_are_still_refused(self, name, arguments, constraint):
         """A fixed-length list is a shape. 0 or -1 often means "all" to a model, and
         process_manage's log handler would slice it (-1 drops the last line)."""
-        import model_tools  # registers the built-in tools
+        import tools.schemas  # registers the built-in tools
         from tools.deferral import validate_deferred_call_args
 
         assert json.loads(validate_deferred_call_args(name, arguments))["constraint"] == constraint
 
     def test_limit_the_tool_does_not_own_is_still_refused(self, monkeypatch):
-        import model_tools  # registers the built-in tools
+        import tools.schemas  # registers the built-in tools
         from tools.registry import registry
         from tools.deferral import validate_deferred_call_args
 
@@ -945,7 +945,7 @@ class TestDeferredCallSchemaProbe:
         assert validate_deferred_call_args(name, {"value": enum_value}) is None
 
     def test_malformed_schema_fails_open(self):
-        import model_tools
+        from tools import calls as call_path
 
         calls = []
         name = "mcp_probe_malformed_validation"
@@ -955,7 +955,7 @@ class TestDeferredCallSchemaProbe:
             "properties": {"value": {"type": "not-a-json-schema-type"}},
         }, calls)
 
-        result = json.loads(model_tools.handle_function_call(
+        result = json.loads(call_path.handle_function_call(
             function_name="tool_call",
             function_args={"name": name, "arguments": {"value": "kept"}},
             enabled_toolsets=[toolset],

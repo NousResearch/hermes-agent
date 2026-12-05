@@ -129,7 +129,7 @@ def _session_connector_gate(rid, session, action):
 
 def _session_connector_rpc(rid, request, session, action):
     import json
-    import model_tools
+    from tools import calls as call_path
     import uuid
 
     from tools.connectors import live
@@ -159,7 +159,7 @@ def _session_connector_rpc(rid, request, session, action):
                 for name in request.connectors):
             return _connector_rpc_error(rid, *_refusals().UNKNOWN_TARGET_REFUSAL)
         return _reissue(rid, operation, args)
-    raw = model_tools.handle_function_call(
+    raw = call_path.handle_function_call(
         "manage_connections",
         args,
         task_id=session["session_key"],

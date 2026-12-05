@@ -29,6 +29,7 @@ from hermes_cli.doctor_tools import _safe_which
 from hermes_cli.doctor_config import (
     _check_config_drift,
     _check_config_file,
+    _check_dashboard_sign_in,
     _check_env_file,
     _check_mcp_security,
     _check_relay_plugins,
@@ -64,14 +65,6 @@ from hermes_cli.doctor_state import (
     _check_state_db,
 )
 
-_PROVIDER_ENV_HINTS = (
-    "DEEPINFRA_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN",
-    "OPENAI_BASE_URL", "NOUS_API_KEY", "GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY", "KIMI_API_KEY",
-    "KIMI_CN_API_KEY", "GMI_API_KEY", "FIREWORKS_API_KEY", "ACTUAL_API_KEY", "ACTUAL_BASE_URL", "MINIMAX_API_KEY",
-    "MINIMAX_CN_API_KEY", "KILOCODE_API_KEY", "DEEPSEEK_API_KEY", "DASHSCOPE_API_KEY", "HF_TOKEN",
-    "AI_GATEWAY_API_KEY", "OPENCODE_ZEN_API_KEY", "OPENCODE_GO_API_KEY", "COMMANDCODE_API_KEY", "XIAOMI_API_KEY",
-    "TOKENHUB_API_KEY", "TOKENPLAN_API_KEY",
-)
 
 @doctor_check()
 def _check_auth_providers(should_fix: bool, f: Finding) -> None:
@@ -125,7 +118,7 @@ DOCTOR_CHECKS = (
     ('Retired Model', _check_retired_primary_model),
     ('xAI Model Retirement (May 15, 2026)', _check_xai_retirement),
     ('Session Reset (timers removed Sep 7, 2026)', _check_retired_session_reset),
-    ('Auth Providers', _check_auth_providers),
+    ('Auth Providers', _check_auth_providers), ('Dashboard Sign-in', _check_dashboard_sign_in),
     ('Directory Structure', _check_directory_structure), (None, _check_state_db), (None, _check_cron_store),
     (None, _check_checkpoint_store),
     (None, _check_gateway_supervision), (None, _check_command_installation),

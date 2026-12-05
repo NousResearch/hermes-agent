@@ -234,16 +234,16 @@ export function MaintenancePanel() {
           onRun={() => void launch(mm.securityAudit, runSecurityAudit)}
         />
         <OpRow
-          description={mm.backupDesc}
-          disabled={actionStatus?.running === true}
-          label={mm.backup}
-          onRun={() => void launch(mm.backup, runBackup)}
-        />
-        <OpRow
           description={mm.debugShareDesc}
           disabled={sharing}
           label={sharing ? mm.debugShareRunning : mm.debugShare}
           onRun={() => void shareDebug()}
+        />
+        <OpRow
+          description={mm.backupDesc}
+          disabled={actionStatus?.running === true}
+          label={mm.backup}
+          onRun={() => void launch(mm.backup, runBackup)}
         />
 
         {share && Object.keys(share.urls).length > 0 && (

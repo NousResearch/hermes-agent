@@ -101,7 +101,7 @@ if not _loaded_env_paths:
     logger.info("No .env file found. Using system environment variables.")
 
 
-from model_tools import get_toolset_for_tool
+from tools.schemas import get_toolset_for_tool
 from terminal_backends.lifecycle import cleanup_vm, get_active_env
 from tools.context import set_interrupt as _set_interrupt
 from browser.session_lifecycle import cleanup_browser
@@ -713,9 +713,12 @@ class AIAgent(
         """Extract the outgoing response token cap from a prepared request."""
         if not isinstance(api_kwargs, dict):
             return None
-        for key in ("max_output_tokens", "max_completion_tokens", "max_tokens"):
+        inference = api_kwargs.get("inferenceConfig")  # Bedrock Converse keeps the cap one level down
+        candidates = [api_kwargs.get(key) for key in ("max_output_tokens", "max_completion_tokens", "max_tokens")]
+        candidates.append(inference.get("maxTokens") if isinstance(inference, dict) else None)
+        for raw in candidates:
             try:
-                value = int(api_kwargs.get(key))
+                value = int(raw)
             except (TypeError, ValueError):
                 continue
             if value > 0:
@@ -1477,7 +1480,7 @@ _LIST_TOOLS_USAGE = """
 
 def _print_tool_listing() -> None:
     """``--list_tools``: print toolsets (basic / composite / scenario / legacy), every tool, and usage examples."""
-    from model_tools import get_all_tool_names, get_available_toolsets
+    from tools.schemas import get_all_tool_names, get_available_toolsets
     from tools.toolsets import get_all_toolsets, get_toolset_info
 
     print("📋 Available Tools & Toolsets:")

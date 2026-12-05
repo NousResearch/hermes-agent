@@ -234,7 +234,7 @@ def _runtime_model_config(agent, existing: dict | None = None) -> dict:
 def _persist_live_session_runtime(session: dict | None) -> None:
     """Persist active session runtime so future resumes restore the same footer."""
     live = _live_session_agent_db(session)
-    if live is None:
+    if live is None or session is None:
         return
     agent, session_key, db = live
     from persistence.conversation.sessions import ReplaceSessionConfig
@@ -385,7 +385,7 @@ def _resolve_explicit_toolsets(explicit: list[str], validate_toolset) -> list[st
         return built_in
     try:  # (enabled, disabled) MCP server names from raw config; both empty on any failure
         from hermes_cli.config import read_raw_config
-        from tools.mcp.common import mcp_server_enabled
+        from tools.mcp.models import mcp_server_enabled
         raw_cfg = read_raw_config()
         mcp_servers = raw_cfg.get("mcp_servers") if isinstance(raw_cfg.get("mcp_servers"), dict) else {}
         mcp_names, mcp_disabled = set(), set()
@@ -427,7 +427,7 @@ def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
         validate_toolset = None
     if explicit and validate_toolset is not None:
         resolved = _resolve_explicit_toolsets(explicit, validate_toolset)
-        if resolved is not False:
+        if not isinstance(resolved, bool):
             # An operator pin replaces the surface fold-in.
             return resolved
         fallback_notice = "[tui] no valid HERMES_TUI_TOOLSETS entries; using configured CLI toolsets"
@@ -602,9 +602,16 @@ def _resolve_agent_model_runtime(model_override, provider_override) -> tuple[str
         resolution.runtime["_fallback_notice"] = pre_agent_fallback_notice(
             primary_provider, model, resolution.runtime.get("provider"), resolution.selected_model)
         return resolution.selected_model, resolution.runtime
-    if resolution.runtime.get("source") == "local-runtime":
-        # Live supervisor beat any persisted loopback URL for this identity.
+    from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
+    alias = str(requested_provider or "").strip().lower() in LLAMACPP_ALIASES
+    if alias or resolution.runtime.get("source") == "local-runtime":
+        # The alias names the server that serves it now: the live supervisor's, or a configured
+        # ``providers.llamacpp`` entry's. A row's loopback URL from an earlier boot never replaces it.
         overrides.pop("base_url", None)
+    if alias:
+        # A pick's key belongs to the address the pick resolved; the server that serves the alias
+        # now is called with the key resolved for it.
+        overrides.pop("api_key", None)
     resolution.runtime.update({k: v for k, v in overrides.items() if v})
     if any(overrides.values()):
         _rederive_per_model_route(model, resolution.runtime)

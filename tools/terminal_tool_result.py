@@ -124,17 +124,19 @@ def _interpret_exit_code(command: str, exit_code: int) -> str | None:
     return _EXIT_CODE_SEMANTICS.get(base_cmd, {}).get(exit_code)
 
 
-def _sudo_annotations(command: str, output: str, env_type: str) -> tuple[str, bool, bool]:
-    """Sudo failure handling -> (output, auth_failed, cache_cleared)."""
+def _sudo_annotations(command: str, output: str, env_type: str, raw_signals: list[str] | tuple[str, ...] = ()) -> tuple[str, bool, bool]:
+    """Sudo failure handling -> (output, auth_failed, cache_cleared). *raw_signals* are sudo's messages
+    the capture saw before masking (``SUDO_DIAGNOSTICS``): the masked *output* may no longer read as them."""
     import tools.terminal_tool as tt
     from terminal_backends.sudo import (
         _handle_sudo_failure, _invalidate_cached_sudo_on_auth_failure, _no_sudo_user,
         _sudo_wrong_password_failure,
     )
     from utils import env_var_enabled
-    output = _handle_sudo_failure(output, env_type)
-    auth_failed = _sudo_wrong_password_failure(output)
-    cache_cleared = _invalidate_cached_sudo_on_auth_failure(command, output)
+    evidence = "\n".join([output, *raw_signals])
+    output = _handle_sudo_failure(output, env_type, evidence)
+    auth_failed = _sudo_wrong_password_failure(evidence)
+    cache_cleared = _invalidate_cached_sudo_on_auth_failure(command, evidence)
     can_reprompt = cache_cleared and (
         tt._get_sudo_password_callback() is not None or env_var_enabled("HERMES_INTERACTIVE")
     ) and not _no_sudo_user()
@@ -237,7 +239,7 @@ def finalize_foreground_result(
 
     output = result.get("output", "")
     returncode = result.get("returncode", 0)
-    output, sudo_auth_failed, sudo_cache_cleared = _sudo_annotations(command, output, env_type)
+    output, sudo_auth_failed, sudo_cache_cleared = _sudo_annotations(command, output, env_type, result.get("raw_signals", ()))
     output = _apply_output_transform_hook(command, output, returncode, effective_task_id, env_type)
     output = _truncate_head_tail(output)
     # Strip ANSI so the model never copies escapes into file writes, then

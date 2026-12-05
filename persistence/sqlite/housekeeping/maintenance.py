@@ -28,7 +28,7 @@ from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRI
 from ..conversation._store.core import _delete_unreferenced_system_prompts
 from ..conversation._store.retirement import retire_prunable
 from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
-from ..conversation._store.sql_common import _non_continuation_child_sql
+from .._schema_ddl import _non_continuation_child_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
 from ._portability import SessionPortability
@@ -398,7 +398,8 @@ class SQLiteSessionMaintenance(SessionPortability):
         if pinned_only:
             where += " AND COALESCE(s.pinned, 0) = 1"
         with translated():
-            return int(self._store.holder()._read_one(f"SELECT COUNT(*) FROM sessions s WHERE {where}", params)[0])
+            row = self._store.holder()._read_one(f"SELECT COUNT(*) FROM sessions s WHERE {where}", params)
+            return int(row[0]) if row is not None else 0
 
     def count_open_prune_matches(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
                                  criteria: PruneCriteria = PruneCriteria()) -> int:
@@ -411,7 +412,8 @@ class SQLiteSessionMaintenance(SessionPortability):
             raise RuntimeError("prune filter lost its ended-session safety guard")
         open_where = f"s.ended_at IS NULL{where[len(ended_guard):]}"
         with translated():
-            return int(self._store.holder()._read_one(f"SELECT COUNT(*) FROM sessions s WHERE {open_where}", params)[0])
+            row = self._store.holder()._read_one(f"SELECT COUNT(*) FROM sessions s WHERE {open_where}", params)
+            return int(row[0]) if row is not None else 0
 
     def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *,
                                criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True,

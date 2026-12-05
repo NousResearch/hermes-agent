@@ -44,7 +44,7 @@ class TestBlankSlateMinimalToolsets:
         backend; mock the requirement check so the toolset logic is exercised
         independent of the test host's provider credentials.
         """
-        import model_tools
+        from tools import schemas as tool_schemas
         from tools.registry import registry as _tool_registry
         _entry = _tool_registry.get_entry("vision_analyze")
         monkeypatch.setattr(_entry, "check_fn", lambda: True)
@@ -62,7 +62,7 @@ class TestBlankSlateMinimalToolsets:
         _blank_slate_minimize_config(cfg)
         enabled = sorted(_get_platform_tools(cfg, "cli"))
         disabled = cfg.get("agent", {}).get("disabled_toolsets") or []
-        defs = model_tools.get_tool_definitions(
+        defs = tool_schemas.get_tool_definitions(
             enabled_toolsets=enabled,
             disabled_toolsets=disabled,
             quiet_mode=True,

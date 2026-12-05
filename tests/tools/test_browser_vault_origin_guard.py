@@ -264,3 +264,19 @@ def test_with_no_browser_open_yet_the_vault_asks_for_the_login_page(vault):
     assert [(o["success"], o.get("error_type")) for o in outs] == [(False, None)] * 3
     assert "Navigate to the login page first" in outs[0]["error"]
     assert backend.resolved == []
+
+
+def test_a_login_saved_for_an_ipv6_literal_fills_on_that_page(vault):
+    """#134207: the login saved as ``http://[FD00:0DB8::1]`` binds the origin the browser reports for the
+    page (``http://[fd00:db8::1]``), so the fill writes instead of refusing every time."""
+    from tools import browser_vault_tool
+
+    store, backend, _ = vault
+    meta = _login(store, origin="http://[FD00:0DB8::1]", otp=False)
+    assert meta.origin == "http://[fd00:db8::1]"
+    page = _FakePage("http://[fd00:db8::1]/login", _LOGIN_CONTROLS)
+    with _on_page(page):
+        out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t"))
+    assert out.get("error_type") != "origin_mismatch", out
+    assert backend.resolved == ["password"] and len(page.writes) == 1
+    assert '"http://[fd00:db8::1]"' in page.writes[0]  # the in-page origin assert names the page's own origin

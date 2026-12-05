@@ -354,10 +354,6 @@ def _model_flow_nous(config, current_model="", args=None):
         return
     config = _nous_persist_selection(selected, creds)
     print(f"Default model set to: {selected} (via Nous Portal)")
-    if _usage is not None:
-        from hermes_cli.model_picker_usage import large_model_notice
-        if _notice := large_model_notice(selected, "nous"):
-            print(f"⚠ {_notice}")
     # Offer Tool Gateway enablement for paid subscribers
     prompt_enable_tool_gateway(config)
 
@@ -387,6 +383,11 @@ def _model_flow_openai_codex(config, current_model=""):
             from hermes_cli.auth import resolve_codex_runtime_credentials
             _creds = resolve_codex_runtime_credentials()
             _codex_token, _codex_base = _creds.get("api_key"), _creds.get("base_url")
+    if not _codex_token:
+        # Quota cooldown: listing still works with the cooling-down row's token.
+        with contextlib.suppress(Exception):
+            from hermes_cli.auth_codex import resolve_codex_catalog_credentials
+            _codex_token, _codex_base = resolve_codex_catalog_credentials()
 
     codex_models = get_codex_model_ids(access_token=_codex_token, base_url=_codex_base)
     selected = _prompt_model_selection(
@@ -482,7 +483,8 @@ def _model_flow_minimax_oauth(config, current_model="", args=None):
 def _model_flow_kimi(config, current_model=""):
     """Kimi / Moonshot model selection; the endpoint is chosen by key prefix (no URL prompt):
     ``sk-kimi-*`` → api.kimi.com/coding/v1 (Kimi Coding Plan), other keys → Moonshot."""
-    from hermes_cli.auth import PROVIDER_REGISTRY, KIMI_CODE_BASE_URL
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.auth_declared_providers import resolve_provider_base_url
     from hermes_cli.config import get_env_value, save_env_value
     from hermes_cli.models import _PROVIDER_MODELS
     provider_id = "kimi-coding"
@@ -495,7 +497,7 @@ def _model_flow_kimi(config, current_model=""):
 
     is_coding_plan = existing_key.startswith("sk-kimi-")
     if is_coding_plan:
-        effective_base = KIMI_CODE_BASE_URL
+        effective_base = resolve_provider_base_url(provider_id, existing_key, pconfig.inference_base_url, "", bundled_only=True)
         print(f"  Detected Kimi Coding Plan key → {effective_base}")
     else:
         effective_base = pconfig.inference_base_url

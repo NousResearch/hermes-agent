@@ -1399,3 +1399,18 @@ async def hand_off_split(adapter: Any, chat_id: str, content: str, messages: Any
             if not await adapter.delete_message(chat_id, str(message_id)):
                 logger.warning("Long reply: could not delete earlier part %s", message_id)
     return result
+
+
+def consume_detached_handler_exception(task: asyncio.Task) -> None:
+    """Done-callback for a detached fatal-error handler task (carrier cancelled in
+    ``_notify_fatal_error``): retrieve its exception so asyncio never logs "never retrieved"."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("Detached fatal-error handler task failed: %s", exc, exc_info=exc)
+
+
+def append_text(existing: Optional[str], new: Optional[str]) -> str:
+    """``existing\\nnew`` when both non-empty; the non-empty one otherwise."""
+    return f"{existing}\n{new}" if existing else (new or "")

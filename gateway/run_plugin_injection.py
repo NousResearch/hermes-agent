@@ -471,9 +471,9 @@ class GatewayPluginInjectionMixin:
                     logger.warning("Plugin message injection refused: plugin=%s %s has no session under "
                                    "the session authority yet", plugin_id, target)
                     return False
-                return await self._admit_plugin_injection(
+                return bool(await self._admit_plugin_injection(
                     adapter, source, session_key=session_key, session_id=entry.session_id,
-                    content=content, plugin_id=plugin_id)
+                    content=content, plugin_id=plugin_id))
             await adapter.handle_message(MessageEvent(
                 text=content, message_type=MessageType.TEXT, source=source, internal=True,
                 allow_gateway_control=False,

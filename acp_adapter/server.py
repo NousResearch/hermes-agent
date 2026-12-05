@@ -475,7 +475,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             return
         try:
             from agent.runtime_cwd import set_session_cwd
-            from tools.mcp.discovery import register_mcp_servers
+            from tools.mcp.manager import register_mcp_servers
 
             configs = {s.name: _mcp_server_config(s) for s in mcp_servers}
 
@@ -490,7 +490,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             logger.warning("Session %s: failed to register ACP MCP servers", state.session_id, exc_info=True)
             return
         try:
-            from model_tools import get_tool_definitions
+            from tools.schemas import get_tool_definitions
             from agent.memory_manager_tools import inject_memory_provider_tools
 
             agent = state.agent
@@ -774,10 +774,12 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 return user_text, user_content
             idle, interrupted_prompt = _take_interrupted_prompt(state)
             if interrupted_prompt:
-                return (_attach_interrupted_prompt(interrupted_prompt, steer_text),) * 2
+                attached = _attach_interrupted_prompt(interrupted_prompt, steer_text)
+                return attached, attached
             return (steer_text, steer_text) if idle else (user_text, user_content)
         if not user_text.startswith("/") and (interrupted_prompt := _take_interrupted_prompt(state)[1]):
-            return (_attach_interrupted_prompt(interrupted_prompt, user_text),) * 2
+            attached = _attach_interrupted_prompt(interrupted_prompt, user_text)
+            return attached, attached
         return user_text, user_content
 
     def _claim_turn_or_queue(

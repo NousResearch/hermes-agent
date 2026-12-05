@@ -1,23 +1,44 @@
 /**
- * Rate breaker for raw fs.watch handles (#118974).
+ * Platform-safe wrapper around raw fs.watch handles (#118974, bug 042).
  *
- * On Windows, ReadDirectoryChangesW can flood a single fs.watch handle with
- * hundreds of thousands of `rename` events per second (observed: 180k/s on
- * the desktop-plugins dir). The JS debounce in main.ts only guards the IPC
- * dispatch; libuv still calls the listener for every event, pinning a core
- * until the watcher is closed.
+ * - On macOS (`darwin`), libuv backs `fs.watch` with FSEvents on a single
+ *   shared CFRunLoop thread, and `watcher.close()` (`uv__fsevents_close`)
+ *   synchronously blocks the main thread on `uv_sem_wait` until that thread
+ *   finishes any in-flight `fseventsd` Mach RPC (`f2d_register_rpc` /
+ *   `FSEventStreamStop`). Under concurrent multi-session disk churn this
+ *   stalls the Electron main process (observed up to 11.1 s in production
+ *   `desktop.log` and up to 77.3 ms per 6-watch batch on a clean macOS VM).
+ *   On `darwin`, `guardedWatch` skips `fs.watch` entirely and polls
+ *   `snapshot()` (async `fs.promises.stat` or `readdir` in production) so
+ *   closing a watch is always O(1) non-blocking.
  *
- * guardedWatch counts events per window. Past the threshold it closes the
- * FSWatcher and falls back to a slow poll of a cheap snapshot (readdir names
- * or stat), reporting a change only when the snapshot differs — the same
- * shape as the 5s readdir poll the directory watch replaced. The breaker is
- * armed on win32 only: that is where the storm happens, and elsewhere a
- * legitimate burst would needlessly demote a watch to polling.
+ * - On Windows (`win32`), `ReadDirectoryChangesW` can flood a single `fs.watch`
+ *   handle with hundreds of thousands of `rename` events per second (observed:
+ *   180k/s on the desktop-plugins dir). Past `maxEvents` within `windowMs`,
+ *   `guardedWatch` closes the FSWatcher and falls back to slow snapshot polling.
+ *
+ * - On Linux (`linux`), `inotify_rm_watch` is non-blocking and storm-free, so
+ *   events forward directly on the underlying `fs.watch` handle.
  */
+
+import fs from 'node:fs'
 
 export const WATCH_STORM_MAX_EVENTS = 1000
 export const WATCH_STORM_WINDOW_MS = 1000
 export const WATCH_STORM_POLL_MS = 5000
+export const DARWIN_WATCH_POLL_MS = 1000
+
+export async function fileWatchSnapshot(filePath: string): Promise<string> {
+  const stat = await fs.promises.stat(filePath)
+
+  return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`
+}
+
+export async function dirWatchSnapshot(watchDir: string): Promise<string> {
+  const [stat, entries] = await Promise.all([fs.promises.stat(watchDir), fs.promises.readdir(watchDir)])
+
+  return `${stat.mtimeMs}:${stat.ctimeMs}\0${entries.sort().join('\0')}`
+}
 
 export type WatchListener = (eventType: string, filename: string | Buffer | null) => void
 
@@ -33,10 +54,12 @@ export interface GuardedWatchOptions {
   /** Forwarded for every event while in watch mode. */
   onEvent: WatchListener
   /** Cheap fingerprint of the watched target, compared between polls. */
-  snapshot: () => string
+  snapshot: () => string | Promise<string>
+  /** Pre-captured baseline for poll-only mode so edits right after start are never absorbed. */
+  initialSnapshot?: string | null
   /** Called in poll mode when the snapshot changed since the last poll. */
   onPollChange: () => void
-  /** Called once when the breaker trips (logging). */
+  /** Called once when the win32 storm breaker trips (logging). */
   onTrip?: (info: { events: number; windowMs: number }) => void
   now?: () => number
   setInterval?: (fn: () => void, ms: number) => unknown
@@ -55,17 +78,46 @@ export function stormBreakerArmed(platform: string): boolean {
   return platform === 'win32'
 }
 
+export function prefersPollingWatch(platform: string): boolean {
+  return platform === 'darwin'
+}
+
+function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
+  return (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function') &&
+    typeof (value as PromiseLike<T>).then === 'function'
+  )
+}
+
 /**
  * `null` = the snapshot failed (target removed or unreadable). Kept distinct
  * from the empty string, which is the valid snapshot of an empty directory, so
  * an empty directory vanishing still compares as a change.
  */
-function safeSnapshot(snapshot: () => string): string | null {
+function readSnapshot(snapshot: () => string | Promise<string>, onValue: (value: string | null) => void): boolean {
+  let result: string | Promise<string>
+
   try {
-    return snapshot()
+    result = snapshot()
   } catch {
-    return null
+    onValue(null)
+
+    return false
   }
+
+  if (isPromiseLike<string>(result)) {
+    Promise.resolve(result).then(
+      value => onValue(value),
+      () => onValue(null)
+    )
+
+    return true
+  }
+
+  onValue(result)
+
+  return false
 }
 
 export function guardedWatch(options: GuardedWatchOptions): GuardedWatch {
@@ -74,62 +126,110 @@ export function guardedWatch(options: GuardedWatchOptions): GuardedWatch {
   const stopInterval = options.clearInterval ?? (handle => clearInterval(handle as ReturnType<typeof setInterval>))
   const maxEvents = options.maxEvents ?? WATCH_STORM_MAX_EVENTS
   const windowMs = options.windowMs ?? WATCH_STORM_WINDOW_MS
-  const pollMs = options.pollMs ?? WATCH_STORM_POLL_MS
   const armed = stormBreakerArmed(options.platform)
+  const pollOnly = prefersPollingWatch(options.platform)
 
-  let state: 'watch' | 'poll' | 'closed' = 'watch'
+  let state: 'watch' | 'poll' | 'closed' = pollOnly ? 'poll' : 'watch'
   let windowStart = now()
   let count = 0
   let pollHandle: unknown = null
   let watcher: ClosableWatcher | null = null
 
-  const trip = () => {
+  const startPolling = (intervalMs: number, emitOnAsyncBaseline = false) => {
     state = 'poll'
-    watcher?.close()
-    watcher = null
-    options.onTrip?.({ events: count, windowMs })
+    let last: string | null = options.initialSnapshot !== undefined ? options.initialSnapshot : null
+    let baselineReady = options.initialSnapshot !== undefined
+    let inFlight = false
+    let baselinePending = false
 
-    let last = safeSnapshot(options.snapshot)
+    if (!baselineReady) {
+      baselinePending = readSnapshot(options.snapshot, value => {
+        inFlight = false
+
+        if (state === 'closed') {
+          return
+        }
+
+        last = value
+        baselineReady = true
+
+        if (emitOnAsyncBaseline && baselinePending) {
+          options.onPollChange()
+        }
+      })
+
+      if (baselinePending) {
+        inFlight = true
+      }
+    }
 
     pollHandle = startInterval(() => {
-      const next = safeSnapshot(options.snapshot)
-
-      if (next !== last) {
-        last = next
-        options.onPollChange()
-      }
-    }, pollMs)
-  }
-
-  watcher = options.watch((eventType, filename) => {
-    if (state !== 'watch') {
-      return
-    }
-
-    if (armed) {
-      const t = now()
-
-      if (t - windowStart >= windowMs) {
-        windowStart = t
-        count = 0
-      }
-
-      count += 1
-
-      if (count > maxEvents) {
-        // Trip first so the baseline snapshot is taken before the consumer
-        // reacts, then forward this event: it may be the one change the
-        // consumer cares about (a target-file write after 1000 sibling
-        // events), and the poll baseline already includes it.
-        trip()
-        options.onEvent(eventType, filename)
-
+      if (state === 'closed' || inFlight || !baselineReady) {
         return
       }
-    }
 
-    options.onEvent(eventType, filename)
-  })
+      const pending = readSnapshot(options.snapshot, next => {
+        inFlight = false
+
+        if (state === 'closed') {
+          return
+        }
+
+        if (next !== last) {
+          last = next
+          options.onPollChange()
+        }
+      })
+
+      if (pending) {
+        inFlight = true
+      }
+    }, intervalMs)
+  }
+
+  const trip = () => {
+    watcher?.close()
+    watcher = null
+    const pollMs = options.pollMs ?? WATCH_STORM_POLL_MS
+    options.onTrip?.({ events: count, windowMs })
+    // Emit once if the baseline snapshot resolves asynchronously so a target
+    // write landing between trip() and baseline resolution is never absorbed.
+    startPolling(pollMs, true)
+  }
+
+  if (pollOnly) {
+    startPolling(options.pollMs ?? DARWIN_WATCH_POLL_MS)
+  } else {
+    watcher = options.watch((eventType, filename) => {
+      if (state !== 'watch') {
+        return
+      }
+
+      if (armed) {
+        const t = now()
+
+        if (t - windowStart >= windowMs) {
+          windowStart = t
+          count = 0
+        }
+
+        count += 1
+
+        if (count > maxEvents) {
+          // Trip first so the baseline snapshot is taken before the consumer
+          // reacts, then forward this event: it may be the one change the
+          // consumer cares about (a target-file write after 1000 sibling
+          // events), and the poll baseline already includes it.
+          trip()
+          options.onEvent(eventType, filename)
+
+          return
+        }
+      }
+
+      options.onEvent(eventType, filename)
+    })
+  }
 
   return {
     close() {

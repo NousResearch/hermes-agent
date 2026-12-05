@@ -189,11 +189,16 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         ``initial`` selects the capped cold-start budget for platforms whose full connect budget is too long
         to spend before the gateway reaches ``running`` (#85993 — Telegram's 180s).
         """
+        # A connecting Telegram adapter polls before it is published; restart_when_idle waits for it.
+        connecting = self.__dict__.setdefault("_adapters_connecting", set())
+        connecting.add(adapter)
         try:
             ok = await self._connect_adapter_bounded(adapter, platform, is_reconnect=is_reconnect, initial=initial)
         except Exception as exc:
             record_platform_connect(adapter, platform, is_reconnect=is_reconnect, ok=False, exc=exc)
             raise
+        finally:
+            connecting.discard(adapter)
         record_platform_connect(adapter, platform, is_reconnect=is_reconnect, ok=bool(ok))
         return ok
 
@@ -939,7 +944,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # here would undo the adapter's accurate status.
         _degraded = adapter.send_path_degraded
         self._update_platform_runtime_status(
-            platform.value, platform_state="retrying" if _degraded else "connected", error_code=None,
+            platform.value, platform_state="retrying" if _degraded else "connected",
+            error_code=adapter.DEGRADED_STATUS_CODE if _degraded else None,
             error_message=adapter.DEGRADED_STATUS_MESSAGE if _degraded else None,
             needs_attention=False, retrying_since=None,
         )
@@ -1085,7 +1091,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         if configs is not None:
             for profile_name in [p for p in configs if p not in self._served_profile_signatures]:
                 configs.pop(profile_name, None)
-        self._restore_secondary_completion_ledgers(profile_homes)
+        # Each replay enters the profile's real secret scope, which may fetch its secret sources.
+        await asyncio.to_thread(self._restore_secondary_completion_ledgers, profile_homes)
         return connected
 
     def _primary_resource_claims(self, active: str) -> dict[tuple, str]:
@@ -1093,7 +1100,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         one account polled once; listener: one bind+port). A queued retryable primary owns both."""
         claimed: dict[tuple, str] = {}
         for _plat, _ad in self.adapters.items():
-            fp = self._adapter_credential_fingerprint(_ad)
+            fp = None if getattr(_ad, "credential_exclusive", True) is False else self._adapter_credential_fingerprint(_ad)
             for claim in ((_plat, fp) if fp is not None else None, self._adapter_listener_claim(_plat, _ad)):
                 if claim is not None:
                     claimed[claim] = active
@@ -1492,8 +1499,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         timing = busy_text_timing or getattr(self, "_busy_text_timing", None)
         if timing:
             adapter._busy_text_debounce_seconds, adapter._busy_text_hard_cap_seconds = timing
-        adapter._human_delay_range_ms = (
-            getattr(self, "_human_delay", None) if human_delay is _UNSET else human_delay)
+        resolved_delay = getattr(self, "_human_delay", None) if human_delay is _UNSET else human_delay
+        adapter._human_delay_range_ms = resolved_delay if isinstance(resolved_delay, tuple) else None
 
     def _configure_profile_adapter(
         self, adapter: BasePlatformAdapter, profile_name: str, platform: Platform
@@ -1833,8 +1840,12 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     @staticmethod
     def _adapter_credential_claim(platform: Platform, adapter: Any) -> Optional[tuple]:
-        """Return the exclusive credential resource claimed by an adapter."""
+        """Return the exclusive credential resource claimed by an adapter (None for an adapter whose
+        platform declares ``credential_exclusive=False``, stamped by ``PlatformRegistry.create_adapter``
+        in the owning profile's scope: every profile may run it with the same credential)."""
         from gateway.run import GatewayRunner
+        if getattr(adapter, "credential_exclusive", True) is False:
+            return None
         fingerprint = GatewayRunner._adapter_credential_fingerprint(adapter)
         return None if fingerprint is None else (platform, fingerprint)
 

@@ -175,7 +175,7 @@ def _harness_credentials() -> dict:
     multiplex that holds the LAUNCH profile's key, and a served profile's browser runs on its own (or none)."""
     from agent.secret_scope import current_secret_scope, get_secret, serves_routed_profile
     routed = serves_routed_profile()
-    scope = (current_secret_scope() or {}) if routed else None
+    scope = (current_secret_scope() or {}) if routed else {}
     values = {key: (scope.get(key) if routed else get_secret(key)) for key in _HARNESS_PASSTHROUGH_KEYS}
     return {key: value for key, value in values.items() if value is not None}
 
@@ -556,6 +556,8 @@ def _group_popen_kwargs() -> dict:
     timeout can take down every process that inherited the capture pipes, not just the CLI
     child. Windows also hides the console window."""
     def _flags() -> dict:
+        if sys.platform != "win32":
+            return {}
         from hermes_cli._subprocess_compat import windows_hide_flags
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -937,7 +939,7 @@ _TEXT_FIRST = (
 # tool's results: routing is not ``native`` — e.g. an explicit ``auxiliary.vision`` pin — or
 # the route rejects tool-result media), never a verdict on the model's own vision: models
 # quote "your model cannot view images" against themselves and skip user images (#131568).
-# model_tools.get_tool_definitions() appends the vision_analyze pointer after
+# tools.schemas.get_tool_definitions() appends the vision_analyze pointer after
 # SCREENSHOTS_DETACHED when the session actually has that tool.
 SCREENSHOTS_DETACHED = " Screenshots are not attached to this tool's results."
 
@@ -997,7 +999,7 @@ def _dynamic_schema_overrides() -> dict:
     return overrides
 
 
-BROWSER_EXEC_SCHEMA = {
+BROWSER_EXEC_SCHEMA: dict[str, Any] = {
     "name": "browser_exec",
     # Static fallback description, used only when the managed CLI is unavailable
     "description": (_HEADER_BASE + _HELPERS_DIGEST
@@ -1016,7 +1018,7 @@ BROWSER_EXEC_SCHEMA = {
 
 
 # browser_exec is additionally gated at tool-definition time — sessions whose toolsets
-# lack ``terminal`` never see it (model_tools._compute_tool_definitions). check_fn only
+# lack ``terminal`` never see it (tools.schemas._compute_tool_definitions). check_fn only
 # answers "is browser-harness importable"; surface policy lives with the session.
 from tools.registry import registry
 

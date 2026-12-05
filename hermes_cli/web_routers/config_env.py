@@ -796,7 +796,8 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
         from hermes_constants import parse_reasoning_effort
         effort = (alias.reasoning_effort or "").strip().lower()
         if parse_reasoning_effort(effort) is not None:
-            agent_cfg = cfg.get("agent") if isinstance(cfg.get("agent"), dict) else {}
+            raw_agent_cfg = cfg.get("agent")
+            agent_cfg: dict[str, Any] = raw_agent_cfg if isinstance(raw_agent_cfg, dict) else {}
             overrides = agent_cfg.get("reasoning_overrides")
             overrides = dict(overrides) if isinstance(overrides, dict) else {}
             overrides[canonical] = effort

@@ -360,9 +360,13 @@ def test_account_card_presentation_metadata_passes_through_validated(pkce_app, r
         "links": [{"label": "Plans", "url": "https://example.invalid/plans"},
                   {"label": "Docs", "url": "http://example.invalid/docs"}],
     }
+    from hermes_cli.web_routers.oauth import _OAUTH_PROVIDER_CATALOG
+
+    builtin_ids = {entry["id"] for entry in _OAUTH_PROVIDER_CATALOG}
     assert set(rows[bad]) == _BASE_ROW_KEYS
     assert set(rows[provider]) == _BASE_ROW_KEYS
-    assert all(set(row) == _BASE_ROW_KEYS for pid, row in rows.items() if pid != rich)
+    # A built-in card may declare how "I've signed in" completes (Qwen's `saved_model`); nothing else.
+    assert all(set(row) - {"completion"} == _BASE_ROW_KEYS for pid, row in rows.items() if pid in builtin_ids)
 
 
 def test_submit_losing_to_failing_loopback_callback_publishes_error(pkce_app):
@@ -394,3 +398,24 @@ def test_submit_losing_to_failing_loopback_callback_publishes_error(pkce_app):
     polled = wait_until(lambda: (p := _poll(client, provider, sid))["status"] != "pending" and p, what="error settled")
     assert polled["status"] == "error"
     assert "token endpoint 502" in polled["error_message"]
+
+
+@pytest.mark.parametrize("outcome, status", [
+    ({"inherited_from_default": True, "removed_pool_entries": 1}, 400),
+    ({"revoked": True, "removed_subs": [], "removed_pool_entries": 0}, 409),
+])
+def test_disconnect_account_refuses_results_that_removed_nothing(outcome, status):
+    from fastapi import HTTPException
+
+    from hermes_cli.web_routers import oauth_pkce
+
+    def http_error(code: int, name: str) -> HTTPException:
+        return HTTPException(code, f"{code} {name}")
+
+    with pytest.raises(HTTPException) as exc:
+        oauth_pkce.disconnect_account(lambda **_kw: dict(outcome), "p", "Example", "disconnect", None,
+                                      http_error=http_error)
+    assert exc.value.status_code == status
+    ok = oauth_pkce.disconnect_account(lambda **_kw: {"revoked": True, "removed_subs": ["s"]}, "p", "Example",
+                                       "disconnect", "s", http_error=http_error)
+    assert ok["ok"] is True and ok["removed_subs"] == ["s"]

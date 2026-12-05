@@ -2,7 +2,9 @@ import { act, render, renderHook, waitFor } from '@testing-library/react'
 import { Suspense } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { SessionInfo, SidebarSessionsResponse } from '@/hermes'
+import type { HermesConnection } from '@/global'
+import { type SessionInfo, setApiRequestConnection, type SidebarSessionsResponse } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $cronJobs, setCronJobs } from '@/store/cron'
 import {
@@ -13,6 +15,7 @@ import {
   recoverActiveSourceAfterFailedGatewaySwitch,
   registerGatewaySwitchLifecycle
 } from '@/store/gateway-switch'
+import { ALL_PROFILES } from '@/store/profile'
 import {
   $cronSessions,
   $messagingPlatformTotals,
@@ -24,6 +27,7 @@ import {
   $sessions,
   $sessionsLoadError,
   $sessionsLoading,
+  setConnection,
   setCronSessions,
   setMessagingPlatformTotals,
   setMessagingSessions,
@@ -35,6 +39,12 @@ import {
   setSessionsLoadError,
   setSessionsLoading
 } from '@/store/session'
+import {
+  $workingSessionIds,
+  clearAllSessionStates,
+  publishSessionState,
+  recordSessionEventScope
+} from '@/store/session-states'
 
 import { deferred } from '../../../test/deferred'
 
@@ -1385,5 +1395,127 @@ describe('refreshSessions lowers a loading flag it did not raise', () => {
     } finally {
       endGatewaySwitch(token)
     }
+  })
+})
+
+// A gateway PICK is a live activation, not a switch: the outgoing backend keeps
+// its socket, so its turns stay busy in the mirror while the window shows the
+// new backend. The sidebar refresh pages ONE backend, and carrying a row into
+// it only because that row is running elsewhere paints the other backend's
+// conversation into this sidebar as if it lived here.
+describe('live rows stay on the backend that runs them', () => {
+  const connection = (connectionId: string, mode: 'local' | 'remote') =>
+    ({ baseUrl: 'http://127.0.0.1:9', connectionId, mode, profile: 'default' }) as unknown as HermesConnection
+
+  // The fetch's request scope switches ahead of the window's descriptor; a
+  // settled activation names the same backend in both.
+  const activate = (connectionId: string, mode: 'local' | 'remote') => {
+    setConnection(connection(connectionId, mode))
+    setApiRequestConnection(mode === 'local' ? null : connectionId)
+  }
+
+  afterEach(() => {
+    clearAllSessionStates()
+    setConnection(null)
+    setApiRequestConnection(null)
+  })
+
+  it('drops a row still running on the backend the window left', async () => {
+    activate('homelab', 'remote')
+    setSessions([row('local-running')])
+    // Local primary events arrive untagged, so this turn is this device's.
+    publishSessionState('rt-local', { ...createClientSessionState('local-running'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-idle')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['remote-idle'])
+    // Only the row left this sidebar; the turn keeps running where it started.
+    expect($workingSessionIds.get()).toContain('local-running')
+  })
+
+  it('drops a compressed row running on the backend the window left', async () => {
+    activate('homelab', 'remote')
+    // The live tip still answers to its lineage root, which the merge also matches.
+    setSessions([row('local-tip', { _lineage_root_id: 'local-root' })])
+    publishSessionState('rt-local', { ...createClientSessionState('local-tip'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-idle')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['remote-idle'])
+  })
+
+  it('drops a row whose turn on the backend the window left finishes mid-refresh', async () => {
+    activate('homelab', 'remote')
+    setSessions([row('local-done')])
+    const running = { ...createClientSessionState('local-done'), busy: true }
+    publishSessionState('rt-local', running)
+
+    const pending = deferred<SidebarSessionsResponse>()
+    listSidebarSessions.mockReturnValue(pending.promise)
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    const refresh = result.current.refreshSessions()
+
+    // The outgoing turn ends before the new backend's page lands: the row
+    // moves from the working set into the settle grace set.
+    publishSessionState('rt-local', { ...running, busy: false })
+    settled.ids = ['local-done']
+
+    await act(async () => {
+      pending.resolve(sidebar({ sessions: [row('remote-idle')] }))
+      await refresh
+    })
+
+    expect($sessions.get().map(s => s.id)).toEqual(['remote-idle'])
+  })
+
+  it("keeps a running row the active backend's own socket reported", async () => {
+    activate('homelab', 'remote')
+    setSessions([row('remote-running')])
+    recordSessionEventScope({ connectionId: 'homelab', profile: 'default', session_id: 'rt-remote' })
+    publishSessionState('rt-remote', { ...createClientSessionState('remote-running'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-old')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect(
+      $sessions
+        .get()
+        .map(s => s.id)
+        .sort()
+    ).toEqual(['remote-old', 'remote-running'])
+  })
+
+  it("keeps another gateway's running row in the unified list, which shows every gateway", async () => {
+    activate('homelab', 'remote')
+    setSessions([row('local-running')])
+    publishSessionState('rt-local', { ...createClientSessionState('local-running'), busy: true })
+
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('remote-idle')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect(
+      $sessions
+        .get()
+        .map(s => s.id)
+        .sort()
+    ).toEqual(['local-running', 'remote-idle'])
   })
 })

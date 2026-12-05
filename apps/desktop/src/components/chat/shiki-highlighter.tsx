@@ -1,16 +1,25 @@
 'use client'
 
 import type { SyntaxHighlighterProps } from '@assistant-ui/react-streamdown'
-import { type FC, lazy, Suspense, useMemo } from 'react'
+import { type FC, lazy, Suspense, useMemo, useRef, useState } from 'react'
 
 import { hasHttpUrlHost } from '@/app/chat/composer/url-refs'
 import { referenceRe, unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
 import { CodeCard, CodeCardBody } from '@/components/chat/code-card'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
-// Theme constants live in shiki-config (dependency-free) so the lazy shiki
-// chunk can import them without pulling this module into the shiki bundle.
-import { SHIKI_COLOR_REPLACEMENTS } from '@/components/chat/shiki-config'
+// Theme constants and the cache-scope helper live in shiki-config
+// (dependency-free) so the lazy shiki chunk can import them without pulling
+// this module into the shiki bundle — and this module can compute the same
+// cache key without importing shiki.
+import {
+  highlightScope,
+  SHIKI_COLOR_REPLACEMENTS,
+  SHIKI_NO_COLOR_REPLACEMENTS,
+  SHIKI_THEME
+} from '@/components/chat/shiki-config'
+import { highlightCache, highlightCacheKey } from '@/components/chat/shiki-highlight-cache'
 import { CopyButton } from '@/components/ui/copy-button'
+import { useSeenOnce } from '@/hooks/use-seen-once'
 import { useI18n } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 import { isLikelyProseCodeBlock } from '@/lib/markdown-code'
@@ -92,6 +101,61 @@ export const LazyShiki: FC<CachedShikiBlockProps> = ({ language, code, theme, co
     </Suspense>
   </ShikiChunkBoundary>
 )
+
+/**
+ * A fence this far outside the viewport still counts as about to be read, so
+ * its highlight is ready by the time it scrolls in. Measured against the chat
+ * scroll container (the observer root), not the window: that container clips
+ * its overflow, so a viewport-rooted margin would be cut down to the fence's
+ * 0px-visible slice and prefetch nothing.
+ */
+const HIGHLIGHT_ROOT_MARGIN = '300px 0px'
+
+/** The scrolling transcript pane every chat fence lives inside. */
+const THREAD_VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]'
+
+/**
+ * Keeps a fence as plain `<pre><code>` until it approaches the visible part of
+ * the transcript, then mounts the lazy Shiki chunk. Mounting a transcript used
+ * to import Shiki and tokenize every code block in it — a code-heavy reply
+ * with 40 fences meant 40 oniguruma passes on the main thread before the
+ * reader had scrolled past the first screen. The placeholder has the
+ * highlighted markup's exact geometry (same `.rs-root`/`pre.shiki`/`code`
+ * structure, inherited font and line height), so tokens swapping in causes no
+ * layout shift.
+ *
+ * Visibility latches: scrolling away never reverts a highlighted block. A
+ * block whose HTML is already in the highlight cache skips the gate entirely —
+ * the warm-session switch path (#95595) paints synchronously in its first
+ * frame instead of flashing the placeholder while IntersectionObserver
+ * delivers.
+ */
+export const ViewportShiki: FC<CachedShikiBlockProps> = ({ language, code, theme, colorReplacements }) => {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const themeConfig = theme ?? SHIKI_THEME
+  const replacements = colorReplacements ?? SHIKI_NO_COLOR_REPLACEMENTS
+  const cacheKey = useMemo(
+    () => highlightCacheKey(highlightScope(themeConfig, replacements), language, code),
+    [code, language, replacements, themeConfig]
+  )
+  // Cache hit means the lazy chunk has the HTML already; gating on visibility
+  // would only add a plain frame to a switch the cache was meant to make free.
+  // Latch the first render's answer: if the LRU later evicts this entry while
+  // the block is still on screen, swapping its highlighted markup back to the
+  // placeholder would be a visible regression.
+  const [warm] = useState(() => highlightCache.has(cacheKey))
+  const cached = warm || highlightCache.has(cacheKey)
+  const seen = useSeenOnce(containerRef, !cached, {
+    rootMargin: HIGHLIGHT_ROOT_MARGIN,
+    rootSelector: THREAD_VIEWPORT_SELECTOR
+  })
+
+  if (!cached && !seen) {
+    return <PlainShiki code={code} elementRef={containerRef} />
+  }
+
+  return <LazyShiki code={code} colorReplacements={colorReplacements} language={language} theme={theme} />
+}
 
 export function exceedsHighlightBudget(code: string): boolean {
   if (code.length > MAX_HIGHLIGHT_CHARS) {
@@ -212,7 +276,11 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
             {plain ? (
               <PlainCode code={content} />
             ) : (
-              <LazyShiki code={content} colorReplacements={SHIKI_COLOR_REPLACEMENTS} language={language || 'text'} />
+              <ViewportShiki
+                code={content}
+                colorReplacements={SHIKI_COLOR_REPLACEMENTS}
+                language={language || 'text'}
+              />
             )}
           </Pre>
         </ExpandableBlock>

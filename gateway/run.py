@@ -952,7 +952,7 @@ def _warm_turn_machinery_sync() -> int:
     metadata (#105986) — a catalog HTTP probe that must not sit between the first inbound turn and its
     inference request. Context files remain lazy because they need the active turn's agent."""
     import run_agent  # heavy import graph, cached in sys.modules
-    import model_tools
+    from tools import schemas as tool_schemas
 
     # Warm the schemas the turn will actually build: the profile's own toolsets (`video`, `image_gen`
     # and friends rebuild their schema from a vendor catalog over the network; ``None`` = every
@@ -965,7 +965,7 @@ def _warm_turn_machinery_sync() -> int:
         enabled_toolsets = sorted(_get_platform_tools(load_config_readonly(), "cli"))
     except Exception:
         logger.debug("platform toolset resolution failed; warming the full tool surface", exc_info=True)
-    tool_defs = model_tools.get_tool_definitions(enabled_toolsets=enabled_toolsets, quiet_mode=True)
+    tool_defs = tool_schemas.get_tool_definitions(enabled_toolsets=enabled_toolsets, quiet_mode=True)
     from hermes_cli.config import load_config_readonly
 
     agent_cfg = load_config_readonly().get("agent")
@@ -1679,9 +1679,8 @@ def _profile_runtime_scope(
 
 @_asynccontextmanager
 async def _async_profile_runtime_scope(profile_home: Path):
-    from gateway.run_profile_scope import prepare_profile_runtime_scope as prepare  # file reads off the loop (#144883)
-    secrets, terminal = await asyncio.to_thread(prepare, Path(profile_home), _load_profile_secret_scope, _profile_runtime_scope)
-    with _profile_runtime_scope(Path(profile_home), secrets, prepared_terminal_scope=terminal):
+    from gateway.profile_scope_prefetch import prepared_profile_runtime_scope  # file reads off the loop (#144883)
+    async with prepared_profile_runtime_scope(profile_home):
         yield
 
 
@@ -1732,16 +1731,15 @@ async def _discover_gateway_mcp_tools(config: object) -> None:
     once per served profile in its ``_profile_runtime_scope`` (#95518), renewing a startup-watchdog
     progress lease and logging start/end per profile (#160479)."""
     from hermes_startup_watchdog import report_startup_progress
-    from tools.mcp.oauth import suppress_interactive_oauth
-    from tools.mcp.common import _core as _mcp_core
-    from tools.mcp.discovery import discover_mcp_tools
+    from tools.mcp.auth import suppress_interactive_oauth
+    from tools.mcp.manager import discover_mcp_tools
+    from tools.mcp.runtime import discovery_pass_lease_seconds
     loop = asyncio.get_running_loop()
     with suppress_interactive_oauth():
         if not getattr(config, "multiplex_profiles", False):
             await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
             return
-        lease_s = float(_mcp_core._MCP_DISCOVERY_PASS_MAX_SEC
-                        + _mcp_core._MCP_DISCOVERY_LOCK_MAX_RETRIES * _mcp_core._MCP_DISCOVERY_LOCK_RETRY_DELAY_S)
+        lease_s = discovery_pass_lease_seconds()
         for profile_name, profile_home in _multiplex_profile_homes(config):
             report_startup_progress(lease_s, phase=f"mcp_discovery:{profile_name}")
             started = time.monotonic()
@@ -2306,12 +2304,12 @@ def _deep_merge_request_overrides(base: Optional[dict], override: Optional[dict]
     return _deep_merge(base_dict, override_dict)
 
 
-def _credential_pool_for_provider(provider: Optional[str]):
-    """Return the live credential pool for a provider id (e.g. ``custom:hyper``)."""
+def _credential_pool_for_provider(provider: Optional[str], target_model: Optional[str] = None):
+    """The live credential pool for a provider id (``custom:hyper``), for the session's model (#132232)."""
     if not provider or not str(provider).strip():
         return None
     try:
-        return _resolve_runtime_agent_kwargs_for_provider(str(provider).strip()).get("credential_pool")
+        return _resolve_runtime_agent_kwargs_for_provider(str(provider).strip(), target_model).get("credential_pool")
     except Exception:
         logger.debug("Failed to resolve credential pool for provider=%s", provider, exc_info=True)
         return None
@@ -2898,7 +2896,7 @@ def _drain_gateway_watch_events(completion_queue) -> list[dict]:
 
 # Weak ref to the active GatewayRunner; tools like send_message route through its live adapters.
 import weakref as _weakref
-_gateway_runner_ref: _weakref.ref = lambda: None
+_gateway_runner_ref: Callable[[], Optional[Any]] = lambda: None
 
 
 def _normalize_empty_agent_response(
@@ -4373,12 +4371,12 @@ async def _shutdown_mcp_servers_nonblocking(timeout: float = 5.0, config: Any = 
     pass_timeout = max(1.0, timeout / (len(profile_homes) + 1))
 
     def _do() -> None:
-        from tools.mcp.common import _core
-        from tools.mcp.lifecycle import shutdown_mcp_servers
+        from tools.mcp.runtime import shutdown_mcp_servers
+        from tools.mcp.models import current_registry_scope
         for profile_name, profile_home in profile_homes:
             try:
                 with _profile_runtime_scope(Path(profile_home), hydrate_secrets=False):
-                    shutdown_mcp_servers(scope=_core._mcp_registry_scope(), timeout=pass_timeout)
+                    shutdown_mcp_servers(scope=current_registry_scope(), timeout=pass_timeout)
             except Exception:
                 logger.debug("MCP shutdown raised for profile '%s'", profile_name, exc_info=True)
         try:

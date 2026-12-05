@@ -311,15 +311,12 @@ def disconnect_account(
     except (OSError, RuntimeError, ValueError):
         _log.exception("disconnect %s failed", provider_id)
         raise http_error(500, provider_name)
-    if outcome.get("inherited_from_default"):
-        raise HTTPException(
-            400,
-            f"{provider_name} sign-in is inherited from the default profile. "
-            "Switch to the default profile to sign out or disconnect it.",
-        )
+    from hermes_cli.auth_plugin_providers import disconnect_refusal
+
+    if refused := disconnect_refusal(outcome, provider_name):
+        kind, message = refused
+        raise HTTPException(400, message) if kind == "inherited_from_default" else http_error(409, provider_name)
     removed_subs = outcome.get("removed_subs") or []
-    if not removed_subs and int(outcome.get("removed_pool_entries") or 0) <= 0:
-        raise http_error(409, provider_name)
     _log.info("oauth/disconnect: %s (mode=%s, revoked=%s)", provider_id, action_mode, outcome.get("revoked"))
     return {
         "ok": True, "provider": provider_id, "mode": outcome.get("mode", action_mode),

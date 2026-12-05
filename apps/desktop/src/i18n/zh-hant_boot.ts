@@ -14,6 +14,14 @@ export const zhHantBoot = {
       startingDesktopConnection: '正在啟動桌面連線',
       startingHermesDesktop: '正在啟動 Hermes Desktop…'
     },
+    // Webapp 的啟動文字：瀏覽器分頁不稱作桌面應用程式（lib/boot-copy）。
+    webapp: {
+      ready: 'Hermes 已就緒',
+      steps: {
+        startingConnection: '正在啟動連線',
+        startingHermes: '正在啟動 Hermes…'
+      }
+    },
     errors: {
       backgroundExited: 'Hermes 背景程序已結束。',
       backgroundExitedDuringStartup: 'Hermes 背景程序在啟動期間結束。',
@@ -123,6 +131,8 @@ export const zhHantBoot = {
     versionDetailsClient: '本裝置',
     versionDetailsBackend: '已連線的後端',
     latestBodyBackend: '後端正在執行最新版本。',
+    latestBodyBackendTrack: (track: string) => `後端正在執行最新版本（${track}）。`,
+    latestBodyBackendAhead: (track: string) => `後端領先於最新發布版本（${track}）。`,
     allSetTitle: '已是最新版本',
     availableTitle: '有可用更新',
     availableBody: '新版 Hermes 已可安裝。',
@@ -130,6 +140,9 @@ export const zhHantBoot = {
     availableBodyBackend: '已連接的 Hermes 後端有新版本可安裝。',
     availableBodyNoChangelog: '已有新版本可用。此安裝方式無法顯示更新日誌。',
     updateNow: '立即更新',
+    restartToUpdate: '重新啟動以更新',
+    updateStagedReady: '更新已就緒 — 重新啟動即可套用',
+    updatePreparingBackground: '正在背景準備更新…',
     maybeLater: '稍後再說',
     moreChanges: count => `另有 ${count} 項變更。`,
     copyFullLog: '複製完整更新日誌',
@@ -334,11 +347,13 @@ export const zhHantBoot = {
     signInWith: provider => `使用 ${provider} 登入`,
     openedBrowser: provider => `已在瀏覽器中開啟 ${provider}。`,
     authorizeThere: '請在那裡授權 Hermes。',
-    copyAuthCode: '複製授權碼並貼到下方。',
-    pasteAuthCode: '貼上授權碼',
+    copyAuthCode: '如果瀏覽器沒有自動返回此處，請從瀏覽器網址列複製授權碼或完整的回呼 URL，並貼到下方。',
+    pasteAuthCode: '貼上授權碼或回呼 URL',
     reopenAuthPage: '重新開啟授權頁面',
     waitingAuthorize: '等待您授權...',
     externalPending: provider => `${provider} 透過自己的 CLI 登入。請在終端機執行此指令，然後回來選擇「我已登入」：`,
+    qwenOAuthDiscontinued:
+      'Qwen OAuth 登入已停用。請在終端機執行此指令，選擇使用 API 金鑰的 Qwen 提供者，然後回來選擇「我已登入」：',
     signedIn: '我已登入',
     deviceCodeOpened: provider => `已在瀏覽器中開啟 ${provider}。請在那裡輸入此代碼：`,
     reopenVerification: '重新開啟驗證頁面',

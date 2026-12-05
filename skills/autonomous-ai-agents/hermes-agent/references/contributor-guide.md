@@ -7,7 +7,6 @@ For occasional contributors and PR authors. Full developer docs: https://hermes-
 ```
 hermes-agent/
 ├── run_agent.py          # AIAgent — core conversation loop
-├── model_tools.py        # Tool discovery and dispatch
 ├── cli.py                # Interactive CLI (HermesCLI)
 ├── persistence/          # Session storage contracts; persistence/sqlite/ is the SQLite store
 ├── persistence_assembly.py # open_persistence(): opens a profile's store

@@ -81,7 +81,8 @@ def _tier_in_effect(child: Any) -> Any:
         return child.service_tier
     overrides = getattr(child, "request_overrides", None)
     overrides = overrides if isinstance(overrides, dict) else {}
-    extra = overrides.get("extra_body") if isinstance(overrides.get("extra_body"), dict) else {}
+    raw_extra = overrides.get("extra_body")
+    extra: dict[str, Any] = raw_extra if isinstance(raw_extra, dict) else {}
     for scope in (overrides, extra):
         if scope.get("service_tier"):
             return scope["service_tier"]
@@ -353,7 +354,7 @@ class _Heartbeat:
         self.child, self.parent_agent, self.task_index = child, parent_agent, task_index
         # Stale detection: a cycle counts as stale when (tool, iteration,
         # activity_ts) all froze; thresholds differ idle vs in-tool.
-        self.last_seen = {"iter": 0, "tool": None, "ts": None, "stale": 0}
+        self.last_seen: dict[str, Any] = {"iter": 0, "tool": None, "ts": None, "stale": 0}
         self.handle = None
         # Set on the stale verdict; ``await_child`` waits on it (its worker's done-callback
         # sets it too) so a wedged child ends the wait instead of only ending the heartbeat.
@@ -420,6 +421,61 @@ class _Heartbeat:
         return None
 
 
+_ROSTER_GOAL_MAX = 220
+
+
+def _preview_goal(raw: Any, max_chars: int = _ROSTER_GOAL_MAX) -> str:
+    """Collapse whitespace and cap at *max_chars* code points (with '…'), stopping once overflow is proven."""
+    if not isinstance(raw, str) or not raw:
+        return ""
+    out: list[str] = []
+    pending_space = False
+    for ch in raw:
+        if ch.isspace():
+            if out:
+                pending_space = True
+            continue
+        if pending_space:
+            if len(out) >= max_chars:
+                return "".join(out[: max_chars - 1]).rstrip() + "…"
+            out.append(" ")
+            pending_space = False
+        if len(out) >= max_chars:
+            return "".join(out[: max_chars - 1]).rstrip() + "…"
+        out.append(ch)
+    return "".join(out)
+
+
+def _derive_owner_profile_home(child: Any, parent_agent: Any, owner_session_record: Any) -> Optional[str]:
+    """Explicit, owner-bound ``hermes_home_key`` for ``subagent.roster`` isolation, or None if unprovable.
+    Never falls back to ambient ``get_hermes_home()`` (an unbound context would falsely claim the launch home)."""
+    from hermes_constants import get_hermes_home_override, hermes_home_key
+    from persistence_assembly import store_home_key
+
+    for store in (
+        getattr(child, "_session_db", None),
+        getattr(child, "persistence", None),
+        getattr(parent_agent, "_session_db", None),
+        getattr(parent_agent, "persistence", None),
+    ):
+        if store is None:
+            continue
+        with _quiet("subagent: store_home_key derivation failed: %s"):
+            key = store_home_key(store)
+            if key:
+                return key
+    if isinstance(owner_session_record, dict):
+        profile_home = owner_session_record.get("profile_home")
+        if isinstance(profile_home, str) and profile_home.strip():
+            with _quiet("subagent: session profile_home derivation failed: %s"):
+                return hermes_home_key(profile_home)
+    with _quiet("subagent: override profile home derivation failed: %s"):
+        override = get_hermes_home_override()
+        if override:
+            return hermes_home_key(override)
+    return None
+
+
 def _register_child(
     child: Any, parent_agent: Any, goal: str, *, owner_session_id: Optional[str], owner_transport: Any,
     owner_session_record: Any,
@@ -436,11 +492,16 @@ def _register_child(
     if owner_session_id and (owner_transport is None or owner_session_record is None):
         owner_transport, owner_session_record = _capture_gateway_steer_authority(owner_session_id)
     _raw_depth = getattr(child, "_delegate_depth", 1)
+    # Precompute preview and explicit profile ownership outside _active_subagents_lock so 10 s roster
+    # polls never rescan prompts or run Path.resolve() while holding the registry lock.
+    goal_preview = _preview_goal(goal)
+    owner_profile_home = _derive_owner_profile_home(child, parent_agent, owner_session_record)
     _register_subagent({
         "subagent_id": _subagent_id,
         "parent_id": _str_or_none(getattr(child, "_parent_subagent_id", None)),
         "depth": max(0, _raw_depth - 1) if isinstance(_raw_depth, int) else 0,
         "goal": goal,
+        "goal_preview": goal_preview,
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
         "model": _str_or_none(getattr(child, "model", None)),
         "started_at": time.time(), "status": "running", "tool_count": 0, "agent": child,
@@ -450,6 +511,7 @@ def _register_child(
         "owner_agent_session_id": (
             str(getattr(child, "_parent_session_id", "") or "") or str(getattr(parent_agent, "session_id", "") or "") or None
         ),
+        "owner_profile_home": owner_profile_home,
         # Immutable live gateway/TUI session that commissioned this child.
         # Empty outside those hosts; RPC authority fails closed.
         "owner_session_id": owner_session_id,
@@ -1158,7 +1220,8 @@ class _ChildRun:
         if handed:
             entry["handed_off_processes"] = handed
         with _quiet(None):
-            from terminal_backends.process_registry import process_registry, _output_tail
+            from terminal_backends.process_registry import process_registry
+            from terminal_backends.process_registry_results import output_tail
             leftover = process_registry.running_owned_by(self.child_task_id)
             if leftover:
                 entry["orphaned_processes"] = [
@@ -1168,7 +1231,7 @@ class _ChildRun:
             if unread:
                 entry["unread_completions"] = [
                     {"session_id": s.id, "command": redact_child_text(s.command, force=False)[:200], "exit_code": s.exit_code,
-                     "output_tail": redact_child_text(_output_tail(s, len(s.output_buffer)), force=False)[-600:]} for s in unread]
+                     "output_tail": redact_child_text(output_tail(s, len(s.output_buffer)), force=False)[-600:]} for s in unread]
 
     def emit_complete(self, result: dict[str, Any], entry: dict[str, Any], duration: float) -> None:
         """Fire ``subagent.complete`` with the per-branch observability payload (tokens, cost, files touched,
@@ -1224,10 +1287,10 @@ class _ChildRun:
 
         # Restore the parent's tool names so the process-global is correct for
         # any subsequent execute_code calls or other consumers.
-        import model_tools
+        from tools import schemas as tool_schemas
         saved_tool_names = getattr(child, "_delegate_saved_tool_names", None)
         if isinstance(saved_tool_names, list):
-            model_tools._last_resolved_tool_names = list(saved_tool_names)
+            tool_schemas._last_resolved_tool_names = list(saved_tool_names)
 
         _detach_child(self.parent_agent, child)
 

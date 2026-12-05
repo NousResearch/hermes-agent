@@ -4,6 +4,7 @@ Bodies are rebound onto server.py's globals at install time (see
 method_ctx.bind_module), so they reference server.py globals bare.
 """
 
+from typing import Any
 import contextlib
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -538,7 +539,7 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
     # Write the truncated transcript BEFORE touching memory (fail closed: a failed write
     # after the in-memory rewrite would stack the new exchange on the "undone" turns).
     # Writes through _session_db (profile sessions own their state.db).
-    fields = {}
+    fields: dict[str, Any] = {}
     from persistence.conversation.messages import ReplaceMode
     with _session_db(session) as db, _persistence_for(db) as persistence:
         if persistence is not None:

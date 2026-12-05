@@ -1,4 +1,4 @@
-# tools/ + model_tools.py — model tools
+# tools/ — model tools
 
 Applies on top of the root `AGENTS.md`: settle the **Footprint Ladder** before adding anything here.
 Most capabilities should NOT be core tools. Long-form: `website/docs/developer-guide/adding-tools.md`,
@@ -8,7 +8,7 @@ Most capabilities should NOT be core tools. Long-form: `website/docs/developer-g
 
 `tools/registry.py` imports one `tools/` module at module top, `tools/context.py`, and is imported
 by every tool file; each `tools/*.py` calls
-`registry.register()` at import time; `model_tools.py` imports the registry and triggers discovery
+`registry.register()` at import time; `tools/schemas.py` imports the registry and triggers discovery
 (`discover_builtin_tools()`), then `run_agent.py`, `cli.py`, `batch_runner.py`, `environments/`
 consume it. Discovery imports the modules listed in `registry.py::_TOOL_MODULES`, in order;
 `just check` (`scripts/check_tool_discovery.py`) fails when a `tools/` file with a top-level
@@ -48,7 +48,7 @@ Rules for tool code:
 - **Schema descriptions must not name tools from other toolsets** (a browser tool saying "prefer
   web_search"). Those tools may be unavailable (missing key, disabled toolset) and the model
   hallucinates calls to them. Cross-references are added dynamically in `get_tool_definitions()` in
-  `model_tools.py` — see the `browser_cdp` / `execute_code` post-processing blocks.
+  `tools/schemas.py` — see `_DYNAMIC_SCHEMA_REWRITERS`.
 - **Paths in schema descriptions use `display_hermes_home()`** (schema is built at import; under
   multiplex it shows the launch home, which is display-only). **State files use `get_hermes_home()`**
   at call time, never `Path.home()/.hermes` and never a module constant, so each served profile gets
@@ -65,7 +65,7 @@ Rules for tool code:
   `_load_enabled_toolsets(platform)` (root: capability is a property of the SESSION).
 - **Agent-level tools** (`todo`, `memory`) are intercepted before `handle_function_call()` via the
   `INLINE_TOOL_EXECUTORS` table (`agent/inline_tool_executors.py`; `agent/AGENTS.md`).
-- **`_last_resolved_tool_names`** is a process-global in `model_tools.py`; `_run_single_child()` in
+- **`_last_resolved_tool_names`** is a process-global in `tools/schemas.py`; `_run_single_child()` in
   `agent/subagents/spawn.py` saves/restores it around child runs — readers may see it stale mid-delegation.
 - New tools integrate with existing setup UX (`hermes tools`, `hermes setup`, auto-install) rather
   than a raw env var; secrets go in `OPTIONAL_ENV_VARS` (`hermes_cli/AGENTS.md`).
@@ -105,7 +105,7 @@ docstrings); never grow them.
 Several tools front pluggable backends: terminal environments in `terminal_backends/` (local,
 docker, ssh, modal, daytona; `terminal_backends/backends.py`, `tool_backend_helpers.py`),
 browser (`browser/launcher.py` + `browser/session*.py`: lifecycle, cloud, cdp, real_profile, sandbox), MCP
-client (`mcp/`: config, discovery, transport, registration, content, errors), TTS
+client (`mcp/`: models, manager, connection, transport, handlers, policy, schema, errors), TTS
 (`speech/synthesis/providers.py`, `speech/command_provider.py`), skills hub sources (`skills_hub_official.py`
 `OptionalSkillSource`). Adding a backend = a new sibling or provider entry in the existing table,
 never an `elif` on a backend name (root shape rules). Remote-backend file visibility problems are
@@ -130,7 +130,7 @@ target's own secrets overlaid. `os.environ.copy()` / `dict(os.environ)` pins the
 contextvars do not cross process boundaries, so resolve before `Popen`. A child's
 `UnscopedSecretError` is a spawn-site bug, never a reason to add environ fallthrough. New threads
 from scoped code use `agent.memory_provider.spawn_context_thread` (a bare `threading.Thread`
-drops the scope). **MCP trust is a per-profile record:** `mcp/registration.py::
+drops the scope). **MCP trust is a per-profile record:** `mcp/handlers.py::
 _record_scope_trust` keys trust on the home; a secondary never adopts the launch profile's trust
 for a same-named server, and `mcp/handlers.py::_trust_gate_check` consults the calling
 session's profile.

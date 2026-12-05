@@ -434,3 +434,22 @@ def get_plugin_oauth_auth_status(provider_id: str) -> dict[str, Any]:
         "needs_refresh": bool(refreshable), "accounts": len(entries),
         "base_url": next((e.base_url for e in live + refreshable if e.base_url), "") or "",
         "hint": "" if live else f"Run `hermes auth add {provider_id}` to sign in."}
+
+
+def disconnect_refusal(outcome: dict[str, Any], provider_name: str) -> Optional[tuple[str, str]]:
+    """Judge a provider profile's ``disconnect_account`` result: None when it removed credentials,
+    else ``(kind, message)``. Shared by the CLI and the web router so both refuse the same results.
+
+    ``kind`` is ``"inherited_from_default"`` (the profile only reads the default profile's sign-in,
+    so there is nothing of its own to remove) or ``"nothing_removed"`` (no account or pool row went).
+    """
+    if outcome.get("inherited_from_default"):
+        return ("inherited_from_default", f"{provider_name} sign-in is inherited from the default profile. "
+                "Switch to the default profile to sign out or disconnect it.")
+    try:
+        removed_rows = int(outcome.get("removed_pool_entries") or 0)
+    except (TypeError, ValueError):
+        removed_rows = 0
+    if not outcome.get("removed_subs") and removed_rows <= 0:
+        return ("nothing_removed", f"No stored credentials were removed for {provider_name}.")
+    return None

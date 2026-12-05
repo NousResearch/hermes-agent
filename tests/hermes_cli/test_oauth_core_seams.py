@@ -117,14 +117,89 @@ def test_profile_declared_secret_env_vars_are_stripped(request):
 def test_single_use_refresh_grants_is_profile_declared(request):
     from hermes_cli.auth_oauth_grants import SINGLE_USE_REFRESH_POOL_PROVIDERS, uses_single_use_refresh_grants
 
-    assert SINGLE_USE_REFRESH_POOL_PROVIDERS == frozenset({"anthropic", "openai-codex", "xai-oauth", "nous"})
-    assert uses_single_use_refresh_grants("anthropic") is True
+    for builtin in ("anthropic", "openai-codex", "xai-oauth", "nous"):
+        assert builtin in SINGLE_USE_REFRESH_POOL_PROVIDERS
+        assert uses_single_use_refresh_grants(builtin) is True
+    assert "openai" not in SINGLE_USE_REFRESH_POOL_PROVIDERS  # static API keys are safe to share
     _register(request, ProviderProfile(name="test-rotating-plugin", auth_type="oauth_external",
                                        single_use_refresh_token=True))
     _register(request, ProviderProfile(name="test-reusable-plugin", auth_type="oauth_external"))
     assert uses_single_use_refresh_grants("test-rotating-plugin") is True
     assert uses_single_use_refresh_grants("test-reusable-plugin") is False
     assert uses_single_use_refresh_grants("no-such-provider") is False
+
+
+def _source_only_plugin_clone(monkeypatch, tmp_path, slug, init_source):
+    """A clone whose auth.json holds one *slug* OAuth grant, with *slug*'s plugin only in the source."""
+    import json
+
+    import hermes_constants
+
+    active, source, clone = (tmp_path / n for n in ("active", "source", "clone"))
+    plugin = source / "plugins" / "model-providers" / "source-only-plugin"
+    for d in (active, plugin, clone):
+        d.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: source-only-plugin\nkind: model-provider\nversion: 1.0.0\n")
+    (plugin / "__init__.py").write_text(init_source)
+    monkeypatch.setenv("HERMES_HOME", str(active))
+    hermes_constants._default_hermes_root_memo = None  # type: ignore[attr-defined]
+    row = {"id": "r1", "auth_type": "oauth", "source": "manual:hermes_pkce", "access_token": "at", "refresh_token": "rt"}
+    (clone / "auth.json").write_text(json.dumps({"version": 1, "providers": {}, "credential_pool": {slug: [row]}}))
+    return source, clone
+
+
+@pytest.mark.parametrize("single_use", [True, False], ids=["single-use", "reusable"])
+def test_clone_strip_reads_single_use_declaration_from_the_source_profile(monkeypatch, tmp_path, single_use):
+    """A plugin installed only in the clone SOURCE decides whether its grant is stripped from the
+    clone (stripped iff it declares ``single_use_refresh_token``), and reading it never adds the
+    plugin to the active home."""
+    import json
+
+    from hermes_cli.auth_oauth_grants import strip_cloned_single_use_oauth_grants, uses_single_use_refresh_grants
+
+    slug = f"test-source-only-{'rotating' if single_use else 'reusable'}"
+    source, clone = _source_only_plugin_clone(monkeypatch, tmp_path, slug, (
+        "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
+        f"register_provider(ProviderProfile(name={slug!r}, auth_type='oauth_external', "
+        f"single_use_refresh_token={single_use!r}))\n"))
+
+    summary = strip_cloned_single_use_oauth_grants(clone, source_profile_dir=source)
+
+    pool = json.loads((clone / "auth.json").read_text())["credential_pool"]
+    assert summary["pool"] == ([slug] if single_use else [])
+    assert (slug in pool) is not single_use
+    assert uses_single_use_refresh_grants(slug) is False  # the active home never gained the plugin
+    assert providers.get_provider_profile(slug) is None
+
+
+def test_clone_strip_fails_closed_when_the_source_only_plugin_cannot_import(monkeypatch, tmp_path):
+    """A source-only plugin whose import raises declares nothing: its cloned grant may be single-use,
+    so it is stripped rather than forked."""
+    import json
+
+    from hermes_cli.auth_oauth_grants import strip_cloned_single_use_oauth_grants
+
+    slug = "test-source-only-broken"
+    source, clone = _source_only_plugin_clone(monkeypatch, tmp_path, slug, "def broken(:\n")
+
+    summary = strip_cloned_single_use_oauth_grants(clone, source_profile_dir=source)
+
+    assert summary["pool"] == [slug]
+    assert slug not in json.loads((clone / "auth.json").read_text())["credential_pool"]
+
+
+def test_clone_strip_keeps_grants_of_providers_without_a_profile(monkeypatch, tmp_path):
+    """A pool with no provider profile while every plugin loaded (a built-in OAuth pool) is not
+    declared single-use, so its cloned grant survives."""
+    import json
+
+    from hermes_cli.auth_oauth_grants import strip_cloned_single_use_oauth_grants
+
+    slug = "test-profileless-oauth"
+    source, clone = _source_only_plugin_clone(monkeypatch, tmp_path, slug, "")
+
+    assert strip_cloned_single_use_oauth_grants(clone, source_profile_dir=source)["pool"] == []
+    assert slug in json.loads((clone / "auth.json").read_text())["credential_pool"]
 
 
 def test_targeted_logout_matches_declared_subject_extra_keys(monkeypatch, tmp_path):
@@ -253,7 +328,8 @@ def test_cli_disconnect_delegates_to_profile_disconnect_account(monkeypatch, req
 
     calls: list[dict[str, Any]] = []
     _register(request, ProviderProfile(name="test-disconnect-plugin", auth_type="oauth_external",
-                                       disconnect_account=lambda **kw: calls.append(kw) or {"revoked": True}))
+                                       disconnect_account=lambda **kw: calls.append(kw) or {
+                                           "revoked": True, "removed_pool_entries": 1}))
     monkeypatch.setattr(auth_commands, "dispatch_plugin_auth", lambda *_a: False)
     auth_commands.auth_disconnect_command(SimpleNamespace(provider="test-disconnect-plugin", sub="acct-1"))
     assert calls == [{"mode": "disconnect", "sub": "acct-1"}]
@@ -263,6 +339,22 @@ def test_cli_disconnect_delegates_to_profile_disconnect_account(monkeypatch, req
     monkeypatch.setattr(auth_commands, "dispatch_plugin_auth", lambda *_a: True)
     auth_commands.auth_disconnect_command(SimpleNamespace(provider="test-disconnect-plugin", sub=None))
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("outcome, expected", [
+    ({"inherited_from_default": True, "removed_pool_entries": 1}, "inherited from the default profile"),
+    ({"revoked": True, "removed_subs": [], "removed_pool_entries": 0}, "No stored credentials were removed"),
+])
+def test_cli_disconnect_refuses_results_that_removed_nothing(monkeypatch, request, capsys, outcome, expected):
+    from hermes_cli import auth_commands
+
+    _register(request, ProviderProfile(name="test-refused-disconnect", auth_type="oauth_external",
+                                       disconnect_account=lambda **_kw: dict(outcome)))
+    monkeypatch.setattr(auth_commands, "dispatch_plugin_auth", lambda *_a: False)
+    with pytest.raises(SystemExit) as exc:
+        auth_commands.auth_disconnect_command(SimpleNamespace(provider="test-refused-disconnect", sub=None))
+    assert expected in str(exc.value.code)
+    assert "Disconnected" not in capsys.readouterr().out
 
 
 # --- 7. One default-model helper for both gateway runtime paths ---------------------------------

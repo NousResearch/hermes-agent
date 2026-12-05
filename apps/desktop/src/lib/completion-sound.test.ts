@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // Check completion cue ownership races without opening a real audio device.
 import { afterEach, expect, it, vi } from 'vitest'
 

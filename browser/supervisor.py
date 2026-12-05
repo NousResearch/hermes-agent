@@ -47,7 +47,7 @@ def _redact_cdp_error_text(exc: object) -> str:
     messages, so every egress point turning one into log/re-raise text MUST route through
     here; falls back to a fixed sentinel if redaction itself raises (err toward masking)."""
     try:
-        from agent.redact import redact_cdp_url
+        from agent.redaction.cdp_path import redact_cdp_url
 
         return redact_cdp_url(str(exc))
     except Exception:

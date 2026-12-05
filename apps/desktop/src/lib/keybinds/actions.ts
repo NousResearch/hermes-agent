@@ -384,7 +384,9 @@ export interface KeybindContribution {
   /** Default combos (canonical form, e.g. `mod+shift+\\`). Empty = unbound. */
   defaults?: readonly string[]
   label: string
-  run: () => void
+  /** A handler may decline (return `false`), handing the chord to the next action bound to it. */
+  passthrough?: true
+  run: () => boolean | void
 }
 
 // React consumers pass their `useContributions(KEYBINDS_AREA)` snapshot in:
@@ -407,7 +409,8 @@ export function keybindActionCatalog(contributions?: readonly Contribution[]): K
       id: k.id,
       category: k.category ?? ('view' as const),
       defaults: k.defaults ?? [],
-      label: k.label
+      label: k.label,
+      passthrough: k.passthrough
     }))
   ]
 }

@@ -100,6 +100,15 @@
   visibility: visible;
 }
 
+/* The navigation zone takes the pointer only while its card is hovered, so the pointer can reach its controls. */
+.kanban-edges-nav {
+  pointer-events: none;
+}
+
+.kanban-edges-nav[data-reach='hover'] {
+  pointer-events: auto;
+}
+
 .kanban-edge {
   pointer-events: none;
 }

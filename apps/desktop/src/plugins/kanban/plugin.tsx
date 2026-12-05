@@ -33,8 +33,13 @@ import {
 import { $boardSlug, bindApi, boardKey, fetchBoard, useKanbanScope } from './api'
 import { KanbanBoardPage } from './board'
 import {
+  DEPENDENCY_NEXT_ACTION,
   DEPENDENCY_PIN_ACTION,
+  DEPENDENCY_PREVIOUS_ACTION,
+  DEPENDENCY_RETURN_ACTION,
   DEPENDENCY_SCOPE_ACTION,
+  returnToDependencySource,
+  stepOfHovered,
   togglePinOfHovered,
   toggleScopeOfHovered
 } from './dependency-overlay'
@@ -185,6 +190,41 @@ const plugin: HermesPlugin = {
             defaults: ['g'],
             label: ctx.i18n.t('dependencyScopeShortcutLabel'),
             run: toggleScopeOfHovered
+          } satisfies KeybindContribution
+        },
+        {
+          id: 'dependency-return',
+          area: KEYBINDS_AREA,
+          data: {
+            id: DEPENDENCY_RETURN_ACTION,
+            category: 'view',
+            defaults: ['o'],
+            label: ctx.i18n.t('dependencyReturnShortcutLabel'),
+            run: returnToDependencySource
+          } satisfies KeybindContribution
+        },
+        {
+          id: 'dependency-previous',
+          area: KEYBINDS_AREA,
+          data: {
+            id: DEPENDENCY_PREVIOUS_ACTION,
+            category: 'view',
+            defaults: ['up'],
+            label: ctx.i18n.t('dependencyPreviousShortcutLabel'),
+            passthrough: true,
+            run: () => stepOfHovered(false)
+          } satisfies KeybindContribution
+        },
+        {
+          id: 'dependency-next',
+          area: KEYBINDS_AREA,
+          data: {
+            id: DEPENDENCY_NEXT_ACTION,
+            category: 'view',
+            defaults: ['down'],
+            label: ctx.i18n.t('dependencyNextShortcutLabel'),
+            passthrough: true,
+            run: () => stepOfHovered(true)
           } satisfies KeybindContribution
         }
       ])

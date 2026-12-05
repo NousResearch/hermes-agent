@@ -92,6 +92,7 @@ import {
   DependencyEdgesLayer,
   type DependencyHover,
   DependencyLegend,
+  leaveHover,
   usePinnedIs
 } from './dependency-overlay'
 import { TaskDrawer } from './drawer'
@@ -359,7 +360,7 @@ function Card({
             dependency.dragStart()
           }}
           onMouseEnter={() => dependency.enter(task.id)}
-          onMouseLeave={() => dependency.leave()}
+          onMouseLeave={event => leaveHover(dependency, task.id, event.relatedTarget)}
           style={{ '--kanban-tone': meta.tone, borderLeftColor: meta.tone } as CSSProperties}
         >
           {/* Machine-activity arc: animates ONLY while an agent is actually on
@@ -1188,7 +1189,7 @@ function useDependencyHover(board: KanbanBoard | undefined) {
 
   useEffect(() => {
     if (dependencyLines === 'off') {
-      dependency.pinned.set(null)
+      dependency.unpin()
     }
   }, [dependency, dependencyLines])
 
@@ -1196,7 +1197,7 @@ function useDependencyHover(board: KanbanBoard | undefined) {
     const pinnedId = dependency.pinned.get()
 
     if (board && pinnedId && !board.columns.some(col => col.tasks.some(task => task.id === pinnedId))) {
-      dependency.pinned.set(null)
+      dependency.unpin()
     }
   }, [board, dependency])
 
@@ -1212,7 +1213,11 @@ export function KanbanBoardPage() {
 
   // Live updates ride the events socket (bindApi); this interval is only the
   // slow heartbeat for socketless paths (OAuth remotes, dropped connections).
-  const { data: board, error } = useQuery({
+  const {
+    data: board,
+    dataUpdatedAt,
+    error
+  } = useQuery({
     queryFn: () => fetchBoard(archived),
     queryKey: boardKey(scope, slug, archived),
     refetchInterval: 60_000
@@ -1545,7 +1550,14 @@ export function KanbanBoardPage() {
               />
             )
           })}
-          <DependencyEdgesLayer edges={board?.edges} hover={dependency} laneRef={lanesRef} rendered={rendered} />
+          <DependencyEdgesLayer
+            board={board}
+            edges={board?.edges}
+            hover={dependency}
+            laneRef={lanesRef}
+            loadedAt={dataUpdatedAt}
+            rendered={rendered}
+          />
         </div>
       )}
 

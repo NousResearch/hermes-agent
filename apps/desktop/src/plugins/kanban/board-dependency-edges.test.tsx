@@ -2,7 +2,7 @@
  * Hover dependency edges on the REAL desktop board: hovering a card for one animation frame
  * draws its direct links and dims every unrelated card. Only the kanban REST
  * layer is mocked; layout reads go through a stubbed getBoundingClientRect.
- * Hover mode is fixed to `hover` for this contract.
+ * Hover mode is fixed to `hover` for this file.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'

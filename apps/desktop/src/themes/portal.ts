@@ -1,3 +1,4 @@
+import { SYSTEM_SANS } from './fonts'
 import type { DesktopTheme } from './types'
 
 // Portal /ds primitives and Figma Brand rev, adapted to readable desktop pairs.
@@ -57,7 +58,7 @@ export const portalTheme: DesktopTheme = {
     userBubbleBorder: '#131325'
   },
   typography: {
-    fontSans: '"Mona Sans", system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", emoji',
+    fontSans: SYSTEM_SANS,
     fontUrl: '',
     lineHeight: '1.5',
     letterSpacing: '0'

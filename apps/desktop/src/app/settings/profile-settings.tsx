@@ -5,6 +5,7 @@ import { BrandMark } from '@/components/brand-mark'
 import { Badge } from '@/components/ui/badge'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { useUnitalkAgentName } from '@/hooks/use-unitalk-agent-name'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { AlertCircle, Check, Globe, Loader2, Mail, ShieldCheck, Upload, User } from '@/lib/icons'
@@ -13,13 +14,7 @@ import { notifyError } from '@/store/notifications'
 import { profileLabel } from '@/store/profile'
 
 import { SettingsContent } from './primitives'
-import {
-  readProfileAvatarFile,
-  uploadProfileAvatar,
-  useDefaultProfile,
-  useProfileAvatar,
-  useUnitalkAgentName
-} from './profile-identity'
+import { readProfileAvatarFile, uploadProfileAvatar, useDefaultProfile, useProfileAvatar } from './profile-identity'
 
 export function ProfileSettings() {
   const { t } = useI18n()

@@ -1,10 +1,10 @@
-/* Global Settings' column (Panel/flexible 16292:16447): 640px centred in the stage, its header
-   --portal-settings-top under the stage's top; a stage narrower than the column keeps the panel
-   inset on both sides. The stage lays no side padding of its own: the column's centring rides the
-   two flows below, so the scroller spans the stage's whole width and the wheel scrolls over the
+/* Global Settings' column (Panel/flexible 16292:16447): one 58rem cap centred in a wide stage, its
+   header --portal-settings-top under the stage's top; narrower than the cap, it fills the stage
+   minus the 16px page pad. The stage lays no side padding of its own: the column's centring rides
+   the two flows below, so the scroller spans the stage's whole width and the wheel scrolls over the
    blank gutters beside the column instead of into dead space. */
 :root[data-shell='portal'] [data-page-surface] [data-slot='overlay-main'] {
-  --portal-settings-gutter: max(var(--portal-frame-inset), (100% - var(--portal-settings-column)) / 2);
+  --portal-settings-gutter: max(var(--portal-settings-page-pad), (100% - var(--portal-settings-column)) / 2);
 
   max-width: none;
   margin-inline: 0;

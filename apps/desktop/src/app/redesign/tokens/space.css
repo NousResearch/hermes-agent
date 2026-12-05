@@ -153,10 +153,14 @@
   --portal-panel-title-inset: 1.875rem;
   --portal-panel-title-line: 2.25rem;
   --portal-panel-first-row: 7.625rem;
-  /* Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447): a 640px
-     column centred in the stage, its header 104px under the stage's top; the header, section heads
-     and card rows share a 32px text inset; cards pad 16px over and under their rows, rows 12px. */
-  --portal-settings-column: 40rem;
+  /* Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447): one 58rem
+     cap (the widest the column grows to), centred in the stage while the stage is wider than it and
+     filling the stage minus the page pad below that; the header 104px under the stage's top; the
+     header, section heads and card rows share a 32px text inset; cards pad 16px over and under their
+     rows, rows 12px. */
+  --portal-settings-column: 58rem;
+  /* The floor between the stage's edge and a settings card on narrow stages. */
+  --portal-settings-page-pad: 1rem;
   --portal-settings-top: 6.5rem;
   /* A page whose header opens with an eyebrow line (the agent page, 18563:12658) starts that line one
      eyebrow (a 16px line and its 4px gap) above the Settings top, so its H1 lands where a Settings
@@ -205,19 +209,18 @@
   --portal-conversation-prompt-clearance: 0.75rem;
 }
 
-/* Wide monitors (1440px+ / 1760px+): let Settings, Routines, Capabilities, Library, and Agents
-   use more horizontal room instead of stranding wide empty margins beside a narrow column. */
+/* Wide monitors (1440px+ / 1760px+): let Routines, Capabilities, Library, and Agents use more
+   horizontal room instead of stranding wide empty margins beside a narrow column. Settings holds
+   its 58rem cap at every width (--portal-settings-column). */
 @media (min-width: 1440px) {
   :root[data-shell='portal'] {
     --portal-column-page: 72rem;
-    --portal-settings-column: 52rem;
   }
 }
 
 @media (min-width: 1760px) {
   :root[data-shell='portal'] {
     --portal-column-page: 80rem;
-    --portal-settings-column: 58rem;
   }
 }
 

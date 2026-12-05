@@ -24,7 +24,7 @@ afterEach(() => {
 it.each([
   [en.simplifiedAgents.chats, '/', '/artifacts'],
   [en.profiles.title, '/profiles', '/'],
-  ['Plugins & skills', '/capabilities', '/'],
+  ['Capabilities', '/capabilities', '/'],
   [en.simplifiedAgents.library, '/artifacts', '/'],
   [en.cron.title, '/cron', '/']
 ])('navigates from the core %s destination to %s without plugin pages', (label, route, from) => {
@@ -71,7 +71,7 @@ it('keeps plugin pages reachable and respects visibility, preferences, and unloa
         </RootTooltipProvider>
       </MemoryRouter>
     )
-    const capabilities = screen.getByRole('button', { name: 'Plugins & skills' })
+    const capabilities = screen.getByRole('button', { name: 'Capabilities' })
     expect(capabilities.hasAttribute('aria-current')).toBe(false)
     expect(screen.queryByRole('button', { name: 'Advanced page' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Hidden page' })).toBeNull()
@@ -190,17 +190,15 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       en.profiles.title,
       'Board',
       en.simplifiedAgents.library,
-      // Connections and Plugins & skills both host setup surfaces; Plugins & skills is never hidden.
-      'Connections',
-      'Plugins & skills',
+      // Capabilities hosts the setup surfaces and is never hidden.
+      'Capabilities',
       en.commandCenter.settings
     ])
     act(dispose)
     expect(railLabels()).toEqual([
       en.simplifiedAgents.chats,
       en.profiles.title,
-      'Connections',
-      'Plugins & skills',
+      'Capabilities',
       en.simplifiedAgents.library,
       en.cron.title,
       en.commandCenter.settings

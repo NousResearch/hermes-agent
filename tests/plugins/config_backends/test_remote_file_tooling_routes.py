@@ -4,10 +4,13 @@ routes up front with a 409, instead of spawning a command that dies mid-run with
 """
 from __future__ import annotations
 
+import io
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from starlette import requests as starlette_requests
 from starlette.testclient import TestClient
 
 from plugins.config_backends import remote as remote_pkg
@@ -71,3 +74,37 @@ def test_file_backend_keeps_backup(tmp_path, monkeypatch, client):
 
     assert client.post("/api/ops/backup", json={}).status_code == 200
     assert client.spawned and client.spawned[0][0] == "backup"
+
+
+def test_refused_restore_upload_is_never_parsed(plane, client, monkeypatch):
+    """The 409 comes before the multipart body is parsed: a refused archive is never spooled to a
+    temp file (FastAPI parses File()/Form() params before the handler would refuse)."""
+    parsers: list[object] = []
+    real_parser = starlette_requests.MultiPartParser
+
+    def _spy(*args, **kwargs):
+        parsers.append(args)
+        return real_parser(*args, **kwargs)
+
+    monkeypatch.setattr(starlette_requests, "MultiPartParser", _spy)
+    upload = client.post("/api/ops/import-upload",
+                         files={"file": ("backup.zip", b"\0" * (2 * 1024 * 1024), "application/zip")})
+
+    assert upload.status_code == 409
+    assert "config.yaml" in upload.json()["detail"]
+    assert parsers == []
+    assert client.spawned == []
+
+
+def test_file_backend_keeps_restore_upload(tmp_path, monkeypatch, client):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("manifest.json", "{}")
+
+    upload = client.post("/api/ops/import-upload", data={"force": "true"},
+                         files={"file": ("backup.zip", archive.getvalue(), "application/zip")})
+    assert upload.status_code == 200, upload.text
+    assert client.spawned[0][:2] == ["import", upload.json()["archive"]] and "--force" in client.spawned[0]
+
+    assert client.post("/api/ops/import-upload", data={"force": "true"}).status_code == 422

@@ -162,6 +162,24 @@ def apply_daybreak(agent: Any, overrides: dict[str, Any]) -> None:
     overrides["extra_body"] = extra_body
 
 
+def extended_context_window(model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None) -> int | None:
+    """The budget a ``-900k`` pick resolves to on this account (the picker's toggle label), or None when
+    ``model`` is not a valid variant on the ChatGPT/Codex subscription route or the catalog is unreadable."""
+    from agent.codex_headers import CODEX_AUX_BASE_URL, is_official_codex_base_url
+    from agent import model_metadata as metadata
+    from hermes_cli.models import normalize_provider
+    base = str(base_url or "").strip() or CODEX_AUX_BASE_URL
+    if not provider or normalize_provider(provider) != "openai-codex" or not is_official_codex_base_url(base):
+        return None
+    if not str(model or "").lower().endswith(metadata.CODEX_CONTEXT_VARIANT_SUFFIX):
+        return None
+    token = _account_catalog_token(access_token)
+    if token is None:
+        return None
+    ctx, source = metadata._resolve_codex_oauth_context_length_with_source(str(model), token, base)
+    return ctx if source in {"live", "memory"} and metadata.is_codex_context_variant(model) else None
+
+
 def ultrafast_offered(model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None) -> bool:
     """Whether ``/fast ultrafast`` (and the Ultrafast picker row) is offered on this route: the route
     gate plus, on the ChatGPT/Codex subscription, the account's own Codex catalog. That backend accepts

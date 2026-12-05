@@ -4664,7 +4664,8 @@ export const esOverrides = {
       updateFailed: 'No se pudo actualizar la opción del modelo',
       fastFailed: 'No se pudo actualizar el modo rápido',
       daybreak: 'Daybreak',
-      daybreakFailed: 'No se pudo actualizar Daybreak'
+      daybreakFailed: 'No se pudo actualizar Daybreak',
+      extendedContext: (size: string) => `Contexto de ${size}`
     },
     gatewayMenu: {
       connectionLabel: 'Conexión',

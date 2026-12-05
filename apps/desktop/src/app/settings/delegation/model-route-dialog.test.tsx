@@ -15,10 +15,12 @@ const CATALOG = {
     {
       slug: 'openai-codex',
       name: 'OpenAI Codex',
-      models: ['gpt-6-sol', 'gpt-6.1-sol'],
+      models: ['gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-sol-900k'],
       capabilities: {
         'gpt-6-sol': { fast: true, reasoning: true, daybreak: true },
-        'gpt-6.1-sol': { fast: true, reasoning: true }
+        'gpt-6.1-sol': { fast: true, reasoning: true },
+        'gpt-6.2-sol': { fast: true, reasoning: true },
+        'gpt-6.2-sol-900k': { fast: true, reasoning: true, context_window: 872_000 }
       }
     }
   ]
@@ -115,5 +117,49 @@ describe('model route dialog: Daybreak', () => {
 
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     expect('daybreak' in onSave.mock.calls[0][0]).toBe(false)
+  })
+})
+
+const contextField = () => screen.queryByRole('combobox', { name: /Context/ })
+const modelField = () => screen.getByRole('combobox', { name: 'Model' })
+
+// The main picker's collapse + toggle, in the route editor: `X-900k` is not its own
+// Model row; a model with that sibling gets a Context choice that stores the sibling id.
+describe('model route dialog: Context', () => {
+  it('shows no Context choice for a model without a large-context sibling', async () => {
+    mount({ name: 'plain', description: 'Sol', provider: 'openai-codex', model: 'gpt-6.1-sol' })
+
+    await waitFor(() => expect(modelField().textContent).toContain('gpt-6.1-sol'))
+    expect(contextField()).toBeNull()
+  })
+
+  it('folds X-900k into X and saves Extended as the -900k id', async () => {
+    const onSave = mount({ name: 'big', description: 'Sol', provider: 'openai-codex', model: 'gpt-6.2-sol' })
+
+    await waitFor(() => expect(contextField()).not.toBeNull())
+    fireEvent.click(modelField())
+    await screen.findByRole('option', { name: 'gpt-6.2-sol' })
+    expect(screen.queryByRole('option', { name: 'gpt-6.2-sol-900k' })).toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: 'gpt-6.2-sol' }))
+
+    fireEvent.click(contextField()!)
+    fireEvent.click(await screen.findByRole('option', { name: 'Extended (872K)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0][0]).toMatchObject({ model: 'gpt-6.2-sol-900k' })
+  })
+
+  it('loads a saved -900k route as its base model with Extended selected', async () => {
+    const onSave = mount({ name: 'old', description: 'Sol', provider: 'openai-codex', model: 'gpt-6.2-sol-900k' })
+
+    await waitFor(() => expect(contextField()?.textContent).toContain('Extended (872K)'))
+    await waitFor(() => expect(modelField().textContent).toContain('gpt-6.2-sol'))
+    expect(modelField().textContent).not.toContain('900k')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0][0]).toMatchObject({ model: 'gpt-6.2-sol-900k' })
   })
 })

@@ -3675,6 +3675,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       fastFailed: string
       daybreak: string
       daybreakFailed: string
+      /** The large-context toggle; `size` is this account's budget for it, e.g. "872K". */
+      extendedContext: (size: string) => string
     }
     gatewayMenu: {
       connectionLabel: string

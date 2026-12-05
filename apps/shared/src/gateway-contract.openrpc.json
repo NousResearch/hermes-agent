@@ -25838,6 +25838,18 @@
             "title": "Daybreak",
             "type": "boolean"
           },
+          "context_window": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Context Window"
+          },
           "reasoning": {
             "title": "Reasoning",
             "type": "boolean"

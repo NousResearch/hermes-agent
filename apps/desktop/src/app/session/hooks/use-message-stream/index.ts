@@ -38,6 +38,7 @@ import { turnDoneNotificationBody } from '@/lib/turn-done-notification-body'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { isDiskFullErrorMessage, notifyError } from '@/store/notifications'
+import { isNoReplyNotice, withoutNoReplyNotice } from '@/store/session-no-reply'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { registerStreamDeltaFlush } from '@/store/stream-delta-flush'
 import { upsertSubagent } from '@/store/subagents'
@@ -105,6 +106,40 @@ function streamMessageIndex(messages: readonly ChatMessage[], streamId: string):
   return tailIndex >= 0 && messages[tailIndex].id === streamId
     ? tailIndex
     : messages.findIndex(message => message.id === streamId)
+}
+
+/** Parts that render as the turn's reply: text or a tool call. A notice row and
+ *  an empty or reasoning-only bubble carry none. */
+const hasReplyParts = (message: ChatMessage): boolean =>
+  message.parts.some(part => part.type === 'tool-call' || (part.type === 'text' && part.text.trim() !== ''))
+
+/**
+ * A reply landing on the turn retires the watchdog's no-reply card: the
+ * placeholder row goes, and a bubble that carried real content keeps the
+ * content without the notice.
+ *
+ * Scoped to rows after the turn's user boundary; a notice in an earlier turn
+ * still says something true about that turn.
+ */
+function retireNoReplyNotices(messages: ChatMessage[], afterIndex: number): ChatMessage[] {
+  let changed = false
+  const retired: ChatMessage[] = []
+
+  messages.forEach((message, index) => {
+    if (index <= afterIndex || message.role !== 'assistant' || !isNoReplyNotice(message)) {
+      retired.push(message)
+
+      return
+    }
+
+    changed = true
+
+    if (message.parts.length || message.rowId !== undefined) {
+      retired.push(withoutNoReplyNotice(message))
+    }
+  })
+
+  return changed ? retired : messages
 }
 
 /**
@@ -912,8 +947,13 @@ export function useMessageStream({
         // Settling the final response onto a bubble makes it the turn's real
         // reply — clear `interim` so it regains the action footer.
         const completeMessage = (message: ChatMessage): ChatMessage => {
+          // #161907: the watchdog may have stamped its no-reply card on this
+          // bubble before the late terminal frame arrived. Only a frame with
+          // reply content — final text, or a bubble that settled visible reply
+          // parts — carries the answer the notice denied; an empty frame is not
+          // that answer and must leave the notice standing.
           const settled = {
-            ...message,
+            ...(completionError || !(finalText || hasReplyParts(message)) ? message : withoutNoReplyNotice(message)),
             completedAt: occurredAt,
             parts: completeOpenTimelineParts(message.parts, occurredAt),
             pending: false,
@@ -1135,13 +1175,28 @@ export function useMessageStream({
         // tool-call parts that never saw their completion event.
         // A bubble a steer sealed while its tool ran stays pending for that tool's
         // result; the turn is over now, so a lost tool.complete must not keep it spinning.
+        // A completion carrying a reply retires the watchdog's no-reply card;
+        // a real completion error replaces the notice through completeMessage.
+        // An empty terminal frame carries no reply, so the notice survives it.
+        const completionCarriesReply =
+          Boolean(finalText) ||
+          nextMessages.some(
+            (message, index) =>
+              index > lastUserIndex && message.role === 'assistant' && !message.hidden && hasReplyParts(message)
+          )
+
+        if (!completionError && completionCarriesReply) {
+          nextMessages = retireNoReplyNotices(nextMessages, lastUserIndex)
+        }
+
         nextMessages = nextMessages.map(message =>
           message.pending ? { ...message, pending: false } : message
         )
         nextMessages = bindReceiptUserRows(sealOpenToolParts(nextMessages), persistedTurn)
 
         const hasInlineError = nextMessages.some(
-          (m, index) => index > lastUserIndex && m.role === 'assistant' && m.error && !m.hidden
+          (m, index) =>
+            index > lastUserIndex && m.role === 'assistant' && m.error && !m.hidden && !isNoReplyNotice(m)
         )
 
         const lastVisible = nextMessages.findLast(m => !m.hidden)

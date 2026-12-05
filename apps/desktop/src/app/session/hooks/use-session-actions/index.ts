@@ -116,6 +116,7 @@ import {
 import {
   $sessionTiles,
   closeSessionTile,
+  confirmTranscriptLoaded,
   dropSessionState,
   focusOpenSession,
   holdSessionOwnerUntilForeground,
@@ -2308,6 +2309,11 @@ export function useSessionActions({
           }),
           storedSessionId
         )
+
+        // The resumed transcript is applied: a background turn that ended
+        // without a reply on this stored session is decided by it now. A
+        // reconnect may have re-minted the runtime, so match by stored id too.
+        confirmTranscriptLoaded(resumed.session_id, storedSessionId)
 
         // updateSessionState stages its view sync through requestAnimationFrame.
         // Commit the final, already-reconciled transcript now so resume has one

@@ -3,6 +3,8 @@ import { runInNewContext } from 'node:vm'
 
 import { expect, it } from 'vitest'
 
+import { withNoReplyNotice } from '@/store/session-no-reply'
+
 import {
   type ChatMessage,
   chatMessageText,
@@ -562,6 +564,114 @@ it('derives the message completion stamp from its parts even when the view holds
 
   expect(merged[1].completedAt).toBe(105)
   expect(preserveLocalAssistantErrors(transcript, merged)[1]).toBe(merged[1])
+})
+
+// #161907 C2: a no-reply notice is this window's placeholder, never history.
+// Once the stored page holds the turn's reply, the notice must go with it.
+it('replaces an appended no-reply notice with the stored reply for its turn', () => {
+  const local = withNoReplyNotice([row('local-user', 'user', 'summarize the log')])
+  const notice = local.at(-1)!
+
+  expect(notice.errorSurface?.code).toBe('no_reply')
+
+  const merged = preserveLocalAssistantErrors(
+    [row('stored-user', 'user', 'summarize the log'), row('stored-reply', 'assistant', 'The log is clean.')],
+    local
+  )
+
+  expect(merged.map(message => message.id)).toEqual(['stored-user', 'stored-reply'])
+  expect(chatMessageText(merged[1])).toBe('The log is clean.')
+  expect(merged.some(message => message.errorSurface?.code === 'no_reply')).toBe(false)
+})
+
+it('never keeps a no-reply notice stamped on a bubble whose stored twin now has the reply', () => {
+  // The watchdog stamped the notice ON the settled bubble; hydration now
+  // carries the same row with the reply the backend persisted.
+  const local = withNoReplyNotice([
+    row('local-user', 'user', 'summarize the log'),
+    row('local-assistant', 'assistant', '')
+  ])
+
+  expect(local.at(-1)?.errorSurface?.code).toBe('no_reply')
+
+  const merged = preserveLocalAssistantErrors(
+    [row('stored-user', 'user', 'summarize the log'), row('local-assistant', 'assistant', 'The log is clean.')],
+    local
+  )
+
+  expect(merged.map(message => message.id)).toEqual(['stored-user', 'local-assistant'])
+  expect(merged[1].error).toBeUndefined()
+  expect(merged[1].errorSurface).toBeUndefined()
+  expect(chatMessageText(merged[1])).toBe('The log is clean.')
+})
+
+it('drops a no-reply notice whose bubble the refresh re-ids under its durable rowId', () => {
+  const local = withNoReplyNotice([
+    row('local-user', 'user', 'summarize the log', { rowId: 7 }),
+    row('local-assistant', 'assistant', '', { rowId: 8 })
+  ])
+
+  const merged = preserveLocalAssistantErrors(
+    [
+      row('stored-user', 'user', 'summarize the log', { rowId: 7 }),
+      row('stored-assistant', 'assistant', 'The log is clean.', { rowId: 8 })
+    ],
+    local
+  )
+
+  expect(merged.map(message => message.id)).toEqual(['stored-user', 'stored-assistant'])
+  expect(merged.some(message => message.errorSurface?.code === 'no_reply')).toBe(false)
+})
+
+it('keeps the no-reply notice while the stored rows for its turn hold no reply', () => {
+  const local = withNoReplyNotice([row('local-user', 'user', 'summarize the log')])
+  const noticeId = local.at(-1)?.id
+
+  const merged = preserveLocalAssistantErrors([row('stored-user', 'user', 'summarize the log')], local)
+
+  expect(merged.at(-1)?.id).toBe(noticeId)
+  expect(merged.at(-1)?.errorSurface?.code).toBe('no_reply')
+})
+
+// #161907: a repeated prompt makes the newest stored user row ambiguous. A
+// notice on an older turn must not claim the newest turn's reply as its own.
+it('keeps an earlier turn no-reply notice when the newest prompt repeats it', () => {
+  const local = withNoReplyNotice([row('local-user-1', 'user', 'continue')])
+  const noticeId = local.at(-1)?.id
+
+  expect(local.at(-1)?.errorSurface?.code).toBe('no_reply')
+
+  const merged = preserveLocalAssistantErrors(
+    [
+      row('stored-user-1', 'user', 'continue'),
+      row('stored-user-2', 'user', 'continue'),
+      row('stored-reply', 'assistant', 'The log is clean.')
+    ],
+    [
+      ...local,
+      row('local-user-2', 'user', 'continue'),
+      row('local-reply', 'assistant', 'The log is clean.')
+    ]
+  )
+
+  expect(merged.some(message => message.id === noticeId)).toBe(true)
+  expect(merged.filter(message => message.errorSurface?.code === 'no_reply')).toHaveLength(1)
+  expect(merged.find(message => message.id === 'stored-reply')?.errorSurface).toBeUndefined()
+})
+
+it('still preserves a local error that is not a no-reply notice', () => {
+  const failed = row('local-failure', 'assistant', '', {
+    error: 'upstream timeout',
+    errorSurface: { code: 'transport_lost', layer: 'streaming', retryable: true }
+  })
+
+  const merged = preserveLocalAssistantErrors(
+    [row('stored-user', 'user', 'summarize the log'), row('stored-reply', 'assistant', 'The log is clean.')],
+    [row('local-user', 'user', 'summarize the log'), failed]
+  )
+
+  expect(merged.at(-1)).toMatchObject({ error: 'upstream timeout', id: 'local-failure' })
+  expect(merged[1].error).toBeUndefined()
 })
 
 it('does not keep earlier streamed snapshots of a reply alive', async () => {

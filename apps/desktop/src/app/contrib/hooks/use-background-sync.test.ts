@@ -19,6 +19,7 @@ import {
 } from '@/store/session'
 import {
   $attentionSessionIds,
+  $sessionStates,
   $sessionTiles,
   $stalledSessionIds,
   $workingSessionIds,
@@ -1652,5 +1653,61 @@ describe('an empty persisted page over a populated runtime', () => {
     })
     expect(transcriptTailState(TILE_STORED_ID, owner)?.nextCursor).toBeUndefined()
     expect(transcriptTailState(TILE_STORED_ID, owner)?.nextOffset).toBe(1)
+  })
+})
+
+describe('hydrateStoredSessionTranscript result', () => {
+  const hydrate = (fixture: ReturnType<typeof makeRefresh>) =>
+    hydrateStoredSessionTranscript({
+      attempts: 1,
+      storedSessionId: ACTIVE_STORED_ID,
+      runtimeSessionId: ACTIVE_RUNTIME_ID,
+      storedProfile: 'default',
+      updateSessionState: fixture.updateSessionState
+    })
+
+  const deferredPage = () => {
+    let resolve!: (page: Awaited<ReturnType<typeof getLatestSessionMessages>>) => void
+
+    const promise = new Promise<Awaited<ReturnType<typeof getLatestSessionMessages>>>(yes => {
+      resolve = yes
+    })
+
+    return { promise, resolve }
+  }
+
+  it('reports whether the stored transcript was applied', async () => {
+    const fixture = makeRefresh()
+
+    publishSessionState(
+      ACTIVE_RUNTIME_ID,
+      createClientSessionState(ACTIVE_STORED_ID, toChatMessages([{ content: 'question', role: 'user', timestamp: 1 }]))
+    )
+
+    // Applied: the merge landed, so the caller may treat the read as proof.
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce(transcript('applied answer') as never)
+    await expect(hydrate(fixture)).resolves.toBe(true)
+    expect(fixture.updateSessionState).toHaveBeenCalledTimes(1)
+
+    // Failed: the read threw and nothing was applied.
+    vi.mocked(getLatestSessionMessages).mockRejectedValueOnce(new Error('gateway unreachable'))
+    await expect(hydrate(fixture)).resolves.toBe(false)
+    expect(fixture.updateSessionState).toHaveBeenCalledTimes(1)
+
+    // Superseded: a newer turn wrote the transcript while the read was in flight.
+    const delayed = deferredPage()
+
+    vi.mocked(getLatestSessionMessages).mockReturnValueOnce(delayed.promise)
+
+    const pending = hydrate(fixture)
+
+    publishSessionState(ACTIVE_RUNTIME_ID, {
+      ...$sessionStates.get()[ACTIVE_RUNTIME_ID]!,
+      messages: toChatMessages([{ content: 'newer turn', role: 'assistant', timestamp: 3 }])
+    })
+    delayed.resolve(transcript('stale answer') as never)
+
+    await expect(pending).resolves.toBe(false)
+    expect(fixture.updateSessionState).toHaveBeenCalledTimes(1)
   })
 })

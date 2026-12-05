@@ -1,3 +1,5 @@
+import { isNoReplyNotice } from '@/store/session-no-reply'
+
 import { attachmentTolerantUserText, sameAttachmentTurn } from './attachment-turn'
 import { chatMessageText } from './parts'
 import type { ChatMessage, ChatMessagePart } from './types'
@@ -424,6 +426,12 @@ function mergeStoredAssistantErrors(nextMessages: ChatMessage[], currentMessages
       return message
     }
 
+    // A no-reply notice is this window's placeholder. The stored twin now
+    // carrying text IS the reply the notice said never arrived.
+    if (isNoReplyNotice(local) && normalizedTimelineText(message)) {
+      return message
+    }
+
     return {
       ...message,
       error: local.error,
@@ -590,6 +598,63 @@ function storedFailedTurnIndex(
   return toolCallTwinIndex(mergedNextMessages, currentMessages, index)
 }
 
+/**
+ * Whether the stored page now holds a reply for the turn a local row ends.
+ *
+ * The turn is the segment after the user row both timelines agree on: matched
+ * by durable rowId when the local prompt has one (the submit binds it), else
+ * by the same tail anchor (`tailTurnAssistantMatchIndex`) every other fold
+ * here uses. Bounded by the next visible user row so a later turn's reply
+ * cannot answer this one.
+ */
+function storedTurnHasReply(
+  mergedNextMessages: ChatMessage[],
+  currentMessages: ChatMessage[],
+  localAssistantIndex: number
+): boolean {
+  const visibleUser = (message: ChatMessage) => message.role === 'user' && !message.hidden
+
+  const localUserIndex = currentMessages.findLastIndex(
+    (message, index) => index < localAssistantIndex && visibleUser(message)
+  )
+
+  if (localUserIndex < 0) {
+    return false
+  }
+
+  const localUser = currentMessages[localUserIndex]
+  const rowId = localUser.rowId
+
+  let storedUserIndex =
+    rowId === undefined
+      ? -1
+      : mergedNextMessages.findLastIndex(message => visibleUser(message) && message.rowId === rowId)
+
+  if (storedUserIndex < 0) {
+    storedUserIndex = mergedNextMessages.findLastIndex(visibleUser)
+
+    // Without a rowId the only anchor left is the shared tail turn. A repeated
+    // prompt makes the newest stored user row ambiguous: a notice on an older
+    // local turn would claim the newest turn's reply as its own. Match the
+    // fallback only when the notice's turn IS the tail local turn.
+    if (
+      storedUserIndex < 0 ||
+      currentMessages.slice(localUserIndex + 1).some(visibleUser) ||
+      currentMessages.filter(visibleUser).length !== mergedNextMessages.filter(visibleUser).length ||
+      !userTurnMatch(mergedNextMessages[storedUserIndex], localUser)
+    ) {
+      return false
+    }
+  }
+
+  const turn = mergedNextMessages.slice(storedUserIndex + 1)
+  const nextUser = turn.findIndex(visibleUser)
+
+  return (nextUser === -1 ? turn : turn.slice(0, nextUser)).some(
+    message => message.role === 'assistant' && !message.hidden && Boolean(normalizedMessageText(message))
+  )
+}
+
 function localAssistantErrorIdsToPreserve(
   mergedNextMessages: ChatMessage[],
   currentMessages: ChatMessage[]
@@ -643,6 +708,13 @@ function localAssistantErrorIdsToPreserve(
     const message = currentMessages[index]
 
     if (message.role !== 'assistant' || !message.error || message.hidden || existingIds.has(message.id)) {
+      continue
+    }
+
+    // #161907: the watchdog's no-reply notice is a placeholder for a turn the
+    // stored page now answers. It is not an error to keep, and stamping it on
+    // the stored reply would paint the lie beside the answer.
+    if (isNoReplyNotice(message) && storedTurnHasReply(mergedNextMessages, currentMessages, index)) {
       continue
     }
 

@@ -5,7 +5,7 @@ import { getActionStatus, getStatus, hermesApi, restartGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { sharedGatewayProfiles } from '@/lib/shared-gateway-restart'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
-import { clearAgentPluginRestartAfterGatewayRestart } from '@/store/agent-plugin-restart'
+import { agentPluginRestartTarget, clearAgentPluginRestartAfterGatewayRestart } from '@/store/agent-plugin-restart'
 import { confirm } from '@/store/confirm'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { notify, notifyError } from '@/store/notifications'
@@ -137,6 +137,8 @@ export async function runGatewayRestart(profile?: ProfileScope): Promise<boolean
   $gatewayRestarting.set(true)
 
   try {
+    // Resolved as the restart is sent: the ambient profile can change while it is polled.
+    const restarted = agentPluginRestartTarget(profile)
     const started: ActionResponse = await restartGateway(profile)
     await awaitAction(started.name, profile)
 
@@ -144,7 +146,7 @@ export async function runGatewayRestart(profile?: ProfileScope): Promise<boolean
       notify({ kind: 'success', message: translateNow('commandCenter.sharedGatewayRestarted', shared.length) })
     }
 
-    clearAgentPluginRestartAfterGatewayRestart(profile, shared ?? [])
+    clearAgentPluginRestartAfterGatewayRestart(restarted, shared ?? [])
 
     return true
   } catch (err) {
@@ -172,11 +174,13 @@ export async function runGatewayRestart(profile?: ProfileScope): Promise<boolean
 // credentials) instead of one this app requested. Same indicator, same bounded
 // poll, same restart-window tolerance and reconnect follow-through.
 export async function watchGatewayRestartOutcome(profile?: ProfileScope): Promise<boolean> {
+  const restarted = agentPluginRestartTarget(profile)
+
   $gatewayRestarting.set(true)
 
   try {
     await awaitAction(GATEWAY_RESTART_ACTION, profile)
-    clearAgentPluginRestartAfterGatewayRestart(profile)
+    clearAgentPluginRestartAfterGatewayRestart(restarted)
 
     return true
   } catch {

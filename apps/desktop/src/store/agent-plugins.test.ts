@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $agentPluginsPendingRestart,
+  agentPluginRestartTarget,
   clearAgentPluginRestartAfterGatewayRestart,
   clearAgentPluginRestartRequired,
   isAgentPluginRestartRequired,
@@ -499,7 +500,7 @@ describe('toggleAgentPlugin restart-required outcome (HADESK-215)', () => {
     })
     await toggleAgentPlugin(ownerB as GatewayRequest, 'demo', true, 'Failed', 'workbot')
 
-    clearAgentPluginRestartAfterGatewayRestart({ connectionId: 'conn-a', profile: 'workbot' })
+    clearAgentPluginRestartAfterGatewayRestart(agentPluginRestartTarget({ connectionId: 'conn-a', profile: 'workbot' }))
     expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(false)
     expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerB.ownerKey)).toBe(true)
 

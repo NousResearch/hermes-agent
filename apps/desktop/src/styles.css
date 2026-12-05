@@ -1985,7 +1985,10 @@ body.guest-pointer-lock :is(webview, iframe) {
 
 /* Compact (breakpoints.ts: max-width 639.98px): clamp sticky prompts to one line
    so a wrapped prompt leaves room for the live reply below it. One line has no
-   lines below it to dissolve into, so the fade runs along the line's end. */
+   lines below it to dissolve into, so the fade runs along the line's end. That
+   line takes its direction from its own text, not the UI (see the bidi rules
+   above), so the clamp carries it as data-clamp-dir (useClampLineDirection); a
+   line with no strong character follows the surrounding dir. */
 @media (max-width: 639.98px) {
   .sticky-human-clamp {
     max-height: calc(var(--human-msg-line-height) * var(--conversation-text-font-size) + 0.15rem);
@@ -1996,7 +1999,8 @@ body.guest-pointer-lock :is(webview, iframe) {
     mask-image: linear-gradient(to right, #000 calc(100% - 3rem), transparent);
   }
 
-  [dir='rtl'] .sticky-human-clamp[data-clamped='true'] {
+  .sticky-human-clamp[data-clamped='true'][data-clamp-dir='rtl'],
+  [dir='rtl'] .sticky-human-clamp[data-clamped='true']:not([data-clamp-dir='ltr']) {
     -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent);
     mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent);
   }

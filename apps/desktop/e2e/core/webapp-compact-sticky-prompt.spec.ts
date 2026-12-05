@@ -511,7 +511,9 @@ test('a mouse at the compact width reaches the prompt pin in the bubble', async 
       const reach = await pin.evaluate(element => {
         const box = element.getBoundingClientRect()
         const column = document.querySelector('[data-slot="aui_thread-viewport"]')!.getBoundingClientRect()
-        const text = element.parentElement!.querySelector('[data-slot="aui_user-message-text"]')!.getBoundingClientRect()
+        const text = element
+          .parentElement!.querySelector('[data-slot="aui_user-message-text"]')!
+          .getBoundingClientRect()
         const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
 
         return {
@@ -529,6 +531,80 @@ test('a mouse at the compact width reaches the prompt pin in the bubble', async 
       await expect(pin).toHaveAttribute('aria-pressed', 'false')
       await expect(prompt).toHaveCSS('position', 'relative')
       await expect(page.locator('[data-slot="aui_edit-composer-root"]')).toHaveCount(0)
+    } finally {
+      await context.close()
+    }
+  })
+})
+
+test('a compact RTL prompt in an LTR UI fades at the end of its own line', async () => {
+  test.setTimeout(180_000)
+
+  await withWebapp('webapp-compact-sticky-prompt-rtl', async (sandbox, provider, browser) => {
+    seedUiPreferences(sandbox.hermesHome, {
+      'hermes.desktop.guidance.v1': JSON.stringify(GUIDANCE_SEEN),
+      'hermes.desktop.interfaceMode.v1': 'advanced'
+    })
+
+    const context = await browser.newContext({ colorScheme: 'dark', viewport: { height: 657, width: 416 } })
+
+    await context.addInitScript(() => {
+      localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
+    })
+
+    const page = await context.newPage()
+    const ws = recordWebSockets(page)
+    const turns = [
+      {
+        marker: `U4-rtl${nonce}`,
+        prompt: 'مرحبا بك في مساحة العمل التجريبية، يرجى مراجعة تقرير التحقق وفحص كل قياس قبل الإصدار'
+      },
+      {
+        marker: `U5-ltr${nonce}`,
+        prompt: 'Review the synthetic workspace verification report and confirm every compact check'
+      },
+      {
+        // HEBREW PUNCTUATION MAQAF is bidi class R, so this line lays out RTL though no letter is.
+        marker: `U6-maqaf${nonce}`,
+        prompt: '\u05BE Review the synthetic workspace verification report and confirm every compact check'
+      }
+    ]
+
+    try {
+      await page.goto(webappLaunchLink(sandbox))
+      await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+
+      for (const [index, turn] of turns.entries()) {
+        const reply = `A${index + 4}-reply${nonce}`
+
+        provider.script(turn.marker, [{ text: [reply] }])
+        await send(page, `${turn.prompt} ${turn.marker}`, 'Enter', ws)
+        await expect
+          .poll(
+            () =>
+              ws.events.some(
+                event => event.type === 'message.complete' && String(event.payload?.text ?? '').includes(reply)
+              ),
+            { timeout: 120_000 }
+          )
+          .toBe(true)
+      }
+
+      await settleFrames(page)
+
+      const clamps = await page.locator('[data-slot="aui_message-group"] .sticky-human-clamp').evaluateAll(elements =>
+        elements.map(element => ({
+          clamped: (element as HTMLElement).dataset.clamped ?? null,
+          mask: getComputedStyle(element).maskImage
+        }))
+      )
+
+      expect(clamps).toHaveLength(3)
+      expect(clamps.map(clamp => clamp.clamped)).toEqual(['true', 'true', 'true'])
+      // An RTL line starts on the right, so its end (and the fade) is on the left.
+      expect(clamps[0]!.mask).toMatch(/^linear-gradient\((270deg|to left),/)
+      expect(clamps[1]!.mask).toMatch(/^linear-gradient\((90deg|to right),/)
+      expect(clamps[2]!.mask).toMatch(/^linear-gradient\((270deg|to left),/)
     } finally {
       await context.close()
     }

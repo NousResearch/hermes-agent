@@ -297,6 +297,19 @@ def explicit_route_efforts(
     return ("none", *local) if local else ()
 
 
+def offered_effort_levels(
+    provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
+) -> tuple[str, ...]:
+    """Levels ``/reasoning`` offers for the route: ``none`` plus the model's explicitly declared
+    levels (:func:`explicit_route_efforts`), else ``none`` plus the full ladder."""
+    from hermes_constants import VALID_REASONING_EFFORTS
+    try:
+        explicit = explicit_route_efforts(provider, model, base_url)
+    except Exception:  # a menu must never break on a catalog read
+        explicit = ()
+    return ("none", *(lv for lv in VALID_REASONING_EFFORTS if not explicit or lv in explicit))
+
+
 def route_supported_efforts(
     provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None,
     base_url: Optional[str] = None,

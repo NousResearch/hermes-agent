@@ -8,6 +8,7 @@ binding, and timeout fail-closed.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import inspect
 import json
@@ -135,7 +136,14 @@ def invoke_approval_transport(
         finally:
             _transport_worker_slots.release()
 
-    worker = threading.Thread(target=_run, name=f"approval-transport-{request.request_id[:8]}", daemon=True)
+    # The worker inherits the caller's context: presentation runs inside the
+    # caller's profile/secret scope, so a transport that reads a credential
+    # through agent.secret_scope resolves the calling profile's value. A bare
+    # thread would run unscoped and such a read would fail closed under
+    # multiplexing (the pattern plugins_dispatch uses for its helper threads).
+    caller_context = contextvars.copy_context()
+    worker = threading.Thread(target=lambda: caller_context.run(_run),
+                              name=f"approval-transport-{request.request_id[:8]}", daemon=True)
     try:
         worker.start()
     except BaseException:

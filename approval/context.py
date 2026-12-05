@@ -8,6 +8,7 @@ gate in :mod:`approval.gate`.
 import contextvars
 import logging
 import os
+from dataclasses import dataclass
 from agent.i18n import t
 from agent.turn_lineage import launched_by_hermes_turn
 from gateway.session_context import bound_turn_origin
@@ -427,15 +428,137 @@ def _get_unattended_approval_mode() -> str:
     return _binary_approval_mode("unattended_mode")
 
 
-def _get_approval_transport_config() -> tuple[str, str | None]:
-    """Return explicitly selected transport and fail-closed fallback mode."""
+@dataclass(frozen=True)
+class _TransportConfigSnapshot:
+    """One validated parse of the ``security.approval`` transport section.
+
+    The gate's jurisdiction judgment and the transport dispatch both read
+    through this shape, so validity is decided once, here: a malformed
+    section cannot read as "unset" to one consumer and "set" to another.
+    ``patterns_valid`` is False when ``transport_patterns`` is present but
+    malformed (or the config could not be read at all); jurisdiction then
+    fails closed instead of silently degrading to the guardian's word.
+    """
+
+    selected: str  # transport name, "builtin", or "config-error"
+    fallback: str | None  # "builtin" or None
+    patterns: tuple[str, ...]
+    patterns_valid: bool
+    timeout: int | None  # transport_timeout when a positive int, else None
+
+
+def _parse_transport_patterns(raw) -> tuple[tuple[str, ...], bool]:
+    """Normalize ``transport_patterns`` to (keys, valid). A bare string is
+    one key; a list/tuple of strings is taken as-is (blank entries drop).
+    Anything else — a mapping, a set, a non-string entry — is malformed:
+    the operator's routing intent cannot be recovered from it."""
+    if raw is None:
+        return (), True
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return (), False
+    patterns = []
+    for item in raw:
+        if not isinstance(item, str):
+            return (), False
+        key = item.strip().lower()
+        if key:
+            patterns.append(key)
+    return tuple(patterns), True
+
+
+def _parse_transport_timeout(raw) -> int | None:
+    """``transport_timeout`` in seconds when a positive value, else None
+    (the transport path then uses ``approvals.timeout``). Clamped to the
+    same platform-safe cap as :func:`_get_approval_timeout`."""
+    if raw is None:
+        return None
     try:
-        from hermes_cli.config import load_config_readonly
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    if value <= 0:
+        return None
+    from agent.deadline import MAX_SAFE_TIMEOUT_S  # health: allow PLC0415 -- lazy, as in _get_approval_timeout: the deadline layer stays off this module's import path
+    return min(value, int(MAX_SAFE_TIMEOUT_S))
+
+
+def _get_transport_snapshot() -> _TransportConfigSnapshot:
+    """Read and validate the ``security.approval`` transport section once."""
+    try:
+        from hermes_cli.config import load_config_readonly  # health: allow PLC0415 -- lazy, as in every config reader in this module: the config loader is resolved at call time, not import time
         cfg = ((load_config_readonly() or {}).get("security") or {}).get("approval") or {}
-        selected = str(cfg.get("transport") or "builtin").strip().lower()
+        selected = str(cfg.get("transport") or "builtin").strip().lower() or "builtin"
         fallback = str(cfg.get("transport_fallback") or "").strip().lower()
+        patterns, patterns_valid = _parse_transport_patterns(cfg.get("transport_patterns"))
+        timeout = _parse_transport_timeout(cfg.get("transport_timeout"))
     except Exception:
         # An unreadable/malformed selection must not silently materialize a
-        # prompt on a built-in surface the operator may not be watching.
-        return "config-error", None
-    return selected or "builtin", "builtin" if fallback == "builtin" else None
+        # prompt on a built-in surface the operator may not be watching, and
+        # must not read as "nothing configured" to the jurisdiction check
+        # either: both consumers fail closed on "config-error".
+        logger.exception(
+            "security.approval transport config could not be read; failing closed")
+        return _TransportConfigSnapshot("config-error", None, (), False, None)
+    return _TransportConfigSnapshot(
+        selected, "builtin" if fallback == "builtin" else None,
+        patterns, patterns_valid, timeout)
+
+
+def _get_approval_transport_config() -> tuple[str, str | None]:
+    """Return explicitly selected transport and fail-closed fallback mode."""
+    snap = _get_transport_snapshot()
+    return snap.selected, snap.fallback
+
+
+def _get_transport_patterns() -> list[str]:
+    """Pattern keys the operator routed to the selected approval transport
+    (``security.approval.transport_patterns``, default []). Matching is
+    case-insensitive on the whole key; entries are pattern keys as the
+    detectors name them (e.g. "delete in root path"). A malformed value
+    reads as [] here; :func:`_transport_has_jurisdiction` works from the
+    snapshot's validity flag and fails closed instead."""
+    snap = _get_transport_snapshot()
+    return list(snap.patterns) if snap.patterns_valid else []
+
+
+def _get_transport_timeout() -> int | None:
+    """``security.approval.transport_timeout`` in seconds when set to a
+    positive value, else None (the transport path then uses
+    ``approvals.timeout`` like every other surface)."""
+    return _get_transport_snapshot().timeout
+
+
+def _transport_has_jurisdiction(pattern_keys, snapshot: _TransportConfigSnapshot | None = None) -> bool:
+    """True when a smart-mode guardian APPROVE for *pattern_keys* must
+    escalate to the selected approval transport instead of finally
+    approving: a non-builtin transport is selected AND a key is listed in
+    ``security.approval.transport_patterns`` — the operator gave that
+    pattern class to the external authority.
+
+    Fail-closed edges: with a non-builtin transport selected, a malformed
+    ``transport_patterns`` value routes EVERY flagged class to the
+    transport (the routing intent is unreadable, so the guardian's word
+    is final for nothing), and an unreadable config ("config-error")
+    escalates as well — the transport path then denies, exactly as it
+    already does for a config-error selection. An empty list (the
+    default) or the builtin transport leaves the guardian's word final,
+    exactly as stock."""
+    snap = snapshot if snapshot is not None else _get_transport_snapshot()
+    if snap.selected == "builtin":
+        return False
+    if snap.selected == "config-error":
+        logger.warning(
+            "approval: transport config unreadable; smart approvals escalate "
+            "to the transport path, which fails closed")
+        return True
+    if not snap.patterns_valid:
+        logger.warning(
+            "approval: security.approval.transport_patterns is malformed; "
+            "treating every flagged class as routed to transport %r (fail closed)",
+            snap.selected)
+        return True
+    if not snap.patterns:
+        return False
+    return any(str(key).strip().lower() in snap.patterns for key in pattern_keys or ())

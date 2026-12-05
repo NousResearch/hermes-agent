@@ -356,4 +356,64 @@ describe('HADESK-420: Hermes Market skill detail lock toggle and Edit visibility
     await screen.findByRole('heading', { name: 'path-simulation' })
     expect(screen.queryByRole('textbox', { name: 'SKILL.md editor' })).toBeNull()
   })
+
+  it('closes the Classic skill editor on narrow viewports when a category filter closes detail even if the first entry stays selected', async () => {
+    $shellChoice.set(false)
+    $catalogCardView.set(false)
+
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      addEventListener: vi.fn(),
+      addListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+      matches: query === '(width < 40rem)',
+      media: query,
+      onchange: null,
+      removeEventListener: vi.fn(),
+      removeListener: vi.fn()
+    }))
+
+    try {
+      const { container } = await renderMarketSkills({ surface: 'all' })
+
+      await screen.findByRole('heading', { name: 'path-simulation' })
+      // On narrow screens, tapping a row opens its detail panel (detailOpen = true).
+      fireEvent.click(screen.getByRole('button', { name: 'path-simulation' }))
+      const detailColumn = container.querySelector('main')!
+      fireEvent.click(within(detailColumn).getByRole('button', { name: TRANSLATIONS.en.skills.edit }))
+      expect(await screen.findByRole('textbox', { name: 'SKILL.md editor' })).toBeTruthy()
+
+      // Filtering by path-simulation's own category keeps path-simulation as filtered[0] while closing mobile detail.
+      fireEvent.click(within(detailColumn).getByRole('button', { name: 'Workflow' }))
+      await waitFor(() => expect(screen.queryByRole('textbox', { name: 'SKILL.md editor' })).toBeNull())
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  it('preserves an unsaved Classic draft in wide two-pane view when sort or filter keeps the same skill selected', async () => {
+    $shellChoice.set(false)
+    $catalogCardView.set(false)
+
+    const { container } = await renderMarketSkills({ surface: 'all' })
+
+    await screen.findByRole('heading', { name: 'path-simulation' })
+    const detailColumn = container.querySelector('main')!
+    fireEvent.click(within(detailColumn).getByRole('button', { name: TRANSLATIONS.en.skills.edit }))
+
+    const editorTextbox = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'SKILL.md editor' })
+    const unsaved = `${LONG_SKILL_MD}\n- Unsaved draft line\n`
+    fireEvent.change(editorTextbox, { target: { value: unsaved } })
+
+    // Re-sorting to Most used keeps path-simulation (363 uses > 4) selected in wide Classic view.
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(TRANSLATIONS.en.catalog.filters) }))
+    fireEvent.click(await screen.findByRole('combobox', { name: TRANSLATIONS.en.catalog.sortBy }))
+    fireEvent.click(await screen.findByRole('option', { name: TRANSLATIONS.en.catalog.mostUsed }))
+
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'SKILL.md editor' }).value).toBe(unsaved)
+
+    // Filtering by path-simulation's own category also keeps it selected and preserves typed text.
+    fireEvent.click(within(detailColumn).getByRole('button', { name: 'Workflow' }))
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'SKILL.md editor' }).value).toBe(unsaved)
+  })
 })

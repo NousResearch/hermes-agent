@@ -6296,11 +6296,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     def _thread_rehydration_key(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "") -> str:
-        """Per-process key for the once-per-thread rehydration check; per-user when
-        ``thread_sessions_per_user`` is on, like the session key."""
+        """Per-process key for the once-per-thread rehydration check; per-user like the session key, by
+        this adapter's ``thread_sessions_per_user`` (the serving profile's; the store holds the launch one's)."""
         key = f"{team_id}:{channel_id}:{thread_ts}"
         store_cfg = getattr(getattr(self, "_session_store", None), "config", None)
-        return f"{key}:{user_id}" if getattr(store_cfg, "thread_sessions_per_user", False) else key
+        return f"{key}:{user_id}" if self.config.extra.get("thread_sessions_per_user", getattr(store_cfg, "thread_sessions_per_user", False)) else key
 
     def _mark_thread_rehydration_checked(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "") -> None:

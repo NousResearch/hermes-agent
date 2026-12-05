@@ -35,7 +35,7 @@ from gateway.run_adapters_recovery import (
     discount_suspended_wait,
 )
 from gateway.run_shutdown import _log_suppressed
-from gateway.session import SessionSource
+from gateway.session import SessionSource, stamp_session_isolation
 from hermes_cli.observability.shared_metrics_gateway import record_platform_connect, record_platform_disconnect
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -1399,6 +1399,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         if configs is None:
             configs = self._profile_configs = {}
         rescan = profile_name in configs
+        if rescan:  # Like the launch profile's, these apply from the next start: the running adapters keep theirs.
+            for key in ("group_sessions_per_user", "thread_sessions_per_user"):
+                setattr(profile_cfg, key, getattr(configs[profile_name], key))
+        stamp_session_isolation(profile_cfg)  # before ``_instantiate_adapter`` stamps the launch profile's values
         configs[profile_name] = profile_cfg
         if rescan:  # retire what is no longer wanted or was built from inputs that changed since
             await self._retire_stale_profile_platforms(profile_name, profile_home, profile_cfg, claimed)

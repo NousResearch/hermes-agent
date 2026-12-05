@@ -274,6 +274,11 @@ class GatewayControlServer:
                            self._home, exc.strerror or exc)
             pointer_file = Path(self._home) / _POINTER_FILENAME
             bind_path = await self._bind_posix(_fallback_socket_path(self._home), pointer_file)
+        if bind_path is None:
+            # Refused (the reason is already logged); nothing was bound. Drop a fallback root
+            # created on the way, but keep start() out of its failure handler.
+            self.cleanup_files()
+            return False
         if pointer_file is not None:
             _publish_pointer(pointer_file, bind_path)
             self._pointer_file = pointer_file
@@ -282,9 +287,39 @@ class GatewayControlServer:
         logger.info("Gateway control socket listening at %s", bind_path)
         return True
 
-    async def _bind_posix(self, bind_path: Path, pointer_file: Optional[Path]) -> Path:
+    async def _socket_is_stale(self, bind_path: Path, node: os.stat_result) -> bool:
+        """True when the socket at ``bind_path`` has no listener and may be replaced.
+
+        A connection that is accepted means a live owner; "refused" or "gone" means stale. Any
+        other outcome (timeout, permission error) cannot prove staleness, so it counts as live.
+        The path is re-checked by device and inode afterwards, so a socket another process put
+        there while we probed is not removed.
+        """
+        try:
+            _, writer = await asyncio.wait_for(asyncio.open_unix_connection(str(bind_path)), timeout=0.5)
+        except (ConnectionRefusedError, FileNotFoundError):
+            pass  # left behind by a process that already exited
+        except (OSError, asyncio.TimeoutError) as exc:
+            logger.warning("Cannot prove gateway control socket is stale at %s: %s", bind_path, exc)
+            return False
+        else:
+            writer.close()
+            with contextlib.suppress(Exception):
+                await writer.wait_closed()
+            logger.warning("Gateway control socket already has a live owner at %s", bind_path)
+            return False
+        try:
+            now = bind_path.lstat()
+        except FileNotFoundError:
+            return True  # already gone; binding can proceed
+        except OSError:
+            return False
+        return stat.S_ISSOCK(now.st_mode) and (now.st_dev, now.st_ino) == (node.st_dev, node.st_ino)
+
+    async def _bind_posix(self, bind_path: Path, pointer_file: Optional[Path]) -> Optional[Path]:
         """Bind the listener at ``bind_path`` (moved to a squat-proof root when its shared-temp
-        directory is not private) and return where it actually listens."""
+        directory is not private) and return where it actually listens, or None when an existing
+        socket there has a live owner (or cannot be proven stale) and is left in place."""
         if pointer_file is not None:
             with contextlib.suppress(FileExistsError):
                 bind_path.parent.mkdir(mode=0o700)
@@ -296,12 +331,15 @@ class GatewayControlServer:
                 self._fallback_root = bind_path.parent.parent
         if bind_path.is_symlink():
             raise PermissionError("control socket cannot be a symlink")
-        # We only get here after winning the PID-file O_EXCL race, so any existing
-        # file is stale or a collision — never a live sibling.
+        # Winning the PID-file O_EXCL race usually means an existing socket is stale, but a second
+        # gateway can still overlap a live one (a failed PID guard, two racing launchers), so
+        # probe before unlinking. Other file types are handled as before.
         if bind_path.exists():
             node = bind_path.lstat()
             if node.st_uid != os.getuid():  # windows-footgun: ok — POSIX listener
                 raise PermissionError("control socket belongs to another user")
+            if stat.S_ISSOCK(node.st_mode) and not await self._socket_is_stale(bind_path, node):
+                return None
             try:
                 bind_path.unlink()
             except OSError as exc:

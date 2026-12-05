@@ -1545,6 +1545,8 @@ class _GatewayRestartOutcome:
     #: (#151375): the stale-survivor escalation must not drain their gateways into a respawn of that
     #: command, and the generic ``sudo systemctl restart`` advice must not point at them.
     left_running_units: set = field(default_factory=set)
+    #: PIDs already reported as unclassifiable against the protected system units.
+    unknown_left_running_pids: set[int] = field(default_factory=set)
     #: Units the restart phase itself could not restart. Verification warns about the ones its fleet
     #: probe does not prove current: a timed-out ``systemctl`` call can still bring its unit up. Not
     #: ``failed_or_stale_units``: the Windows resume merge and an aborted phase add to that list, and
@@ -1617,6 +1619,7 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
     )
     # Exclude just-restarted service PIDs so we don't kill what systemd/launchd spawned.
     from hermes_cli.update_cmd_posix_pause import already_restarted
+    from hermes_cli.update_cmd_stale_survivors import exclude_left_running_unit_pids
     # Plus the gateways this update paused and already restarted on the new code.
     service_pids = _get_service_pids(all_profiles=True) | already_restarted()["pids"]
     manual_pids = find_gateway_pids(exclude_pids=service_pids, all_profiles=True)
@@ -1628,7 +1631,10 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
     # ``all_profiles`` is host-wide: a sibling install's gateway matches too. Only this update's
     # homes are stopped; the profile-mapped PIDs come from this install's own PID files (#93349).
     manual_pids = _scoped_manual_gateway_pids(manual_pids, keep=profile_processes)
-    # A profile-mapped PID running another checkout was dropped above: never arm or stop it.
+    manual_pids = exclude_left_running_unit_pids(
+        manual_pids, out.left_running_units, out.unknown_left_running_pids,
+    )
+    # Never arm a relaunch for a PID dropped by either ownership check.
     profile_processes = {pid: proc for pid, proc in profile_processes.items() if pid in manual_pids}
     # Profile gateways we couldn't arm a relaunch for must NOT keep running stale:
     # the unmapped sweep below stops them and lists them under "Restart manually".

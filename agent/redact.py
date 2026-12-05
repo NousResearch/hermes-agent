@@ -227,33 +227,35 @@ _PREFIX_PATTERNS = [
 # ``token=``, ``KEYBOARD=``, ``PASSAGE=``) do not match — those are handled by the config/form/URL paths,
 # and a bare ``password=…`` in a form body must not be swallowed greedily by ``\S+``. See #77484.
 _SECRET_ENV_NAMES = r"(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PW|CREDENTIAL|AUTH)"
-# The ENV value stops at the NEXT ASSIGNMENT, not at whitespace.
+# The value is ONE WHITESPACE-DELIMITED TOKEN and is masked whole.
 #
-# ``\S+`` ran to the next space, so a value inside inline code swallowed the closing
-# backtick AND every assignment that followed it: ``MAX_OUTPUT_TOKENS=1024`、`SDK_TIMEOUT=20s`、``
-# matched one key and masked all three as one opaque value. That is a false positive twice
-# over (``MAX_OUTPUT_TOKENS`` is a token BUDGET, not a credential) and it silently rewrote
-# the STORED copy of an assistant reply while the delivered copy kept the original text.
-# The two copies then differ, the turn's persisted-turn receipt loses its final-row id, and
-# the client cannot fold the streamed bubble into the stored row — the reply is shown twice.
+# ``\S+`` runs to the next space, so a value inside inline code swallows the closing
+# backtick AND every assignment that follows it: ``MAX_OUTPUT_TOKENS=1024`、`SDK_TIMEOUT=20s`、``
+# matches one key and masks all three as one opaque value. That over-masking is a real false
+# positive (``MAX_OUTPUT_TOKENS`` is a token BUDGET, not a credential), but it is the SAFE
+# direction: the alternative leaks.
 #
-# The value is ONE WHITESPACE-DELIMITED TOKEN and is masked whole. Do not cut it at a
-# character class and do not cut it at the "next assignment": a credential may contain any
-# character a password may contain — quotes (' and "), backticks, semicolons, and ``=``
-# (base64 padding, ``key=value`` pairs) — and cutting the value at one of them leaves its
-# tail in the clear.
+# Do not cut the value at any character — not at a character class, not at the "next
+# assignment", and NOT at the closing backtick either. A credential may contain any character
+# a password may contain: quotes (' and "), backticks, semicolons, and ``=`` (base64 padding,
+# ``key=value`` pairs). Cutting at one of them leaves the tail in the clear, and three separate
+# attempts at exactly that leaked three different ways:
 #
-# Cutting at the next assignment looked right and was wrong. ``API_KEY=Ap3xYz9Qw2Lp7Rt5Nh=
-# Ap3xYz9Qw2Lp7Rt5Nh`` was split at its middle, and beside a URL the ``=Ap3xYz9Qw2Lp7Rt5Nh``
-# tail stayed visible while the head was masked. The URL matters because the lowercase ENV
-# pass — whose ``\S+`` would have re-masked the tail — is skipped whenever the text contains
-# ``://`` (see _redact_assignments). A character-class boundary is wrong for the same reason:
-# cutting at an apostrophe left ``'w0rd!`` visible.
+#   - character class (no apostrophe/quote)  -> ``'w0rd!`` stayed visible
+#   - next assignment (``=`` only off ``\w``) -> ``=Ap3xYz9Qw2Lp7Rt5Nh`` stayed visible
+#   - inline-code closing backtick           -> a second credential in the same span stayed
+#                                                visible, and so did the tail of a password
+#                                                that itself contains a backtick
 #
-# The ONE place a value may be cut is the closing backtick of the inline-code span that
-# contains the assignment, so that a run of assignments in one span is not swallowed as one
-# opaque value. That cut lives in _env_assignment_sub, which leaves everything outside inline
-# code whole.
+# The last one is the important lesson: the closing backtick is a delimiter of the CODE SPAN,
+# not of the credential. If the password contains one, the span ends early and the password's
+# own tail is what gets appended verbatim — and ``re.sub`` never rescans its replacement, so
+# nothing downstream masks it. The URL matters throughout because the lowercase ENV pass —
+# whose ``\S+`` would have re-masked a short tail — is skipped whenever the text contains
+# ``://`` (see _redact_assignments).
+#
+# Over-masking is deterministic and symmetric, so it cannot desynchronise the stored copy from
+# the delivered one. A leak cannot be undone. When they conflict, mask more.
 _ENV_VALUE = r"\S+"
 _ENV_ASSIGN_RE = re.compile(
     rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)({_ENV_VALUE})\2"
@@ -1309,39 +1311,26 @@ def _assignment_sub(render, *, check_keyword: bool):
     return _sub
 
 
-# A backtick that is not glued to a word ends the inline-code span around an assignment.
-_CODE_CLOSING_RE = re.compile(r"`(?![A-Za-z0-9_])")
-
-
 def _env_assignment_sub(mask, *, check_keyword: bool):
-    """ENV ``key=value`` sub: mask the value whole, or only up to the span's closing backtick
-    when the assignment sits inside inline code.
+    """ENV ``key=value`` sub: mask the whole whitespace-delimited value, never a prefix of it.
 
-    Outside inline code nothing is cut. A credential is one whitespace-delimited token, and
-    cutting it anywhere — at a quote, at an ``=``, at the "next assignment" — leaves its tail
-    in the clear. Only the closing backtick is a real delimiter, and only inside a code span
-    is one assignment entitled to end there.
+    A credential is ONE WHITESPACE-DELIMITED TOKEN. It is masked whole because there is no
+    character that can end it: a password may contain a quote, a semicolon, an ``=`` or a
+    backtick, so every character a cut could use is a character a password may hold. Cutting
+    there appends the rest verbatim and ``re.sub`` never rescans its replacement, so nothing
+    downstream masks the tail.
 
-    Inside inline code the value must not run past that backtick, or one key swallows every
-    assignment that follows it in the span: ``MAX_OUTPUT_TOKENS=1024``...`、`` matched one
-    key and masked all of it as one opaque value. The delivered copy kept the original text,
-    the two copies then differ, the turn's persisted-turn receipt loses its final-row id, and
-    the reply is shown twice.
-
-    The cut is applied BEFORE the redaction gate, so the gate judges the part that would
-    actually be masked (``1024``, not the swallowed blob) and an inline-code run of
-    non-credentials is left verbatim.
+    The cost is over-masking: a value that swallows the inline-code closing backtick and the
+    assignments after it is masked as one blob. That is deterministic and symmetric across
+    every caller, so it cannot desynchronise the stored copy from the delivered one, and it
+    errs in the safe direction. See the comment above ``_ENV_VALUE`` for the three leaks this
+    replaced.
     """
     def _sub(m):
         key, quote, value = m.group(1), m.group(2), m.group(3)
-        head, tail = value, ""
-        if not quote and (m.string[:m.start(1)].count("`") & 1):
-            cut = _CODE_CLOSING_RE.search(value)
-            if cut:
-                head, tail = value[:cut.start()], value[cut.start():]
-        if not _should_redact_assignment(key, head, check_keyword=check_keyword):
+        if not _should_redact_assignment(key, value, check_keyword=check_keyword):
             return m.group(0)
-        return f"{key}={quote}{mask(head)}{quote}{tail}"
+        return f"{key}={quote}{mask(value)}{quote}"
     return _sub
 
 

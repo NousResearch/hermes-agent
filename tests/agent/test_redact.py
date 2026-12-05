@@ -2030,9 +2030,27 @@ class TestEnvAssignmentValueBoundary:
     tempted to cut at: a test that omits them is a false green.
     """
 
-    def test_inline_code_assignments_are_not_rewritten(self):
-        text = "试 `MAX_OUTPUT_TOKENS=1024`、`SDK_TIMEOUT=20s`、`WAIT_SECONDS=22s` 就行"
-        assert redact_sensitive_text(text) == text
+    def test_a_glued_inline_code_run_is_masked_whole_not_cut(self):
+        """A run of assignments with no whitespace between them is masked as one blob.
+
+        This is the ACCEPTED cost of never cutting a credential. The values below are token
+        budgets, not secrets, so masking them is a false positive — but every way of avoiding
+        it leaked. Cutting the value at the closing backtick was the third attempt and it
+        leaked twice: a second credential glued into the same span survived verbatim, and so
+        did the tail of a password that itself contains a backtick (``re.sub`` never rescans
+        its replacement, so nothing downstream masks the appended tail).
+
+        Over-masking is deterministic and symmetric across every caller, so it cannot
+        desynchronise the stored copy from the delivered one. A leak cannot be undone. When
+        the two conflict, mask more.
+        """
+        tick = chr(96)
+        text = ("试 " + tick + "MAX_OUTPUT_TOKENS=" + "1024" + tick + "、" + tick
+                + "SDK_TIMEOUT=20s" + tick + "、" + tick + "WAIT_SECONDS=22s" + tick + " 就行")
+        result = redact_sensitive_text(text)
+        assert result != text, "the glued run is masked as one blob (accepted over-masking)"
+        assert "SDK_TIMEOUT" not in result, result
+        assert "WAIT_SECONDS" not in result, result
 
     def test_a_real_credential_between_inline_code_still_masked(self):
         text = "`MAX_OUTPUT_TOKENS=1024` `API_KEY=sk-abcdef123456` `TIMEOUT=20s`"
@@ -2147,12 +2165,13 @@ class TestEnvAssignmentValueBoundary:
         assert middle not in result, f"{value!r} leaked its middle in {result!r}"
         assert result.startswith('DB_PASSWORD="'), result
 
-    def test_the_cut_only_happens_inside_inline_code(self):
-        """Outside a code span the same credential must stay whole.
+    def test_the_whole_token_is_masked_inside_and_outside_inline_code(self):
+        """A backtick in the value is a password character everywhere — never a delimiter.
 
-        ``API_KEY=abc`def`` has a backtick in its value. Inside a code span that backtick
-        is a closing delimiter and the value may end there; outside one it is just a
-        character in the password and cutting there would leave ``def`` in the clear.
+        ``API_KEY=abc`def` holds a backtick in its value. Inside a code span that backtick
+        LOOKS like a closing delimiter, and cutting there left ``def`` in the clear. There
+        is no context in which a character a password may contain is allowed to end the
+        value, so the token is masked whole either way.
         """
         value = "Ap3xYz9Q" + chr(96) + "w2Lp7Rt5Nh"
         outside = "API_KEY" + "=" + value + " see https://x.co"
@@ -2160,20 +2179,42 @@ class TestEnvAssignmentValueBoundary:
         assert value[6:-4] not in out_outside, out_outside
         assert chr(96) + "w2Lp7Rt5Nh" not in out_outside, out_outside
 
-    def test_inline_code_run_is_left_verbatim_and_a_real_credential_there_is_masked(self):
-        """Both halves of the inline-code contract at once.
+    def test_a_second_credential_glued_into_the_same_code_span_is_not_left_raw(self):
+        """Greptile P1: the cut appended its tail verbatim and ``re.sub`` never rescans.
 
-        A run of non-credentials in a code span stays readable (it is prose, not a
-        secret), while a real credential in the same position is masked and the span's
-        closing backtick is kept.
+        One code span holds two glued assignments. Cutting the first value at the span's
+        "closing" backtick returned ``\u60c5``-and-all verbatim as the replacement tail, so the
+        second credential came out in the clear:
+
+            use `API_KEY=*** here
+
+        A password may contain a backtick too, so the span's closing backtick is a delimiter
+        of the CODE SPAN, not of the credential. Nothing may be cut: the value is masked whole.
         """
         tick = chr(96)
-        budget = "```" + "MAX_OUTPUT_TOKENS=" + "1024" + tick + "、" + tick + "SDK_TIMEOUT=20s" + tick + "、" + tick + "``"
-        assert redact_sensitive_text(budget, force=True) == budget
+        cjk = chr(12289)
+        first = "Ap3xYz9Qw2Lp7Rt5Nh"
+        second = "Sup3rS3cret9Ab"
+        text = ("use " + tick + "API_KEY=" + first + tick + cjk + tick
+                + "DB_PASSWORD=" + second + tick + " here")
+        result = redact_sensitive_text(text, force=True)
+        assert second not in result, result
+        assert first[6:-4] not in result, result
 
-        value = "Ap3xYz9Qw2Lp7Rt5Nh"
-        in_code = tick + "API_KEY=" + value + tick
-        result = redact_sensitive_text(in_code, force=True)
-        assert result != in_code
-        assert value[6:-4] not in result, result
-        assert result.endswith(tick), result
+    def test_a_password_containing_a_backtick_is_masked_whole(self):
+        """Greptile P1: the password's own tail survived when it held a backtick.
+
+        ``DB_PASSWORD=*** cut at that backtick and appended ``!w2Lp7Rt5Nh`` verbatim,
+        so half the password was delivered in the clear. Same shape without any URL in the
+        text. The only leak-free boundary is the whitespace token.
+        """
+        tick = chr(96)
+        value = "Ab3xYz9Q" + tick + "!w2Lp7Rt5Nh"
+        text = tick + "DB_PASSWORD=" + value + tick
+        result = redact_sensitive_text(text, force=True)
+        assert "w2Lp7Rt5Nh" not in result, result
+        assert "Ab3xYz9Q" + tick + "!" not in result, result
+
+        beside_url = "DB_PASSWORD=" + value + " see https://x.io/d"
+        result2 = redact_sensitive_text(beside_url, force=True)
+        assert "w2Lp7Rt5Nh" not in result2, result2

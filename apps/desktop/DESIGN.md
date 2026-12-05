@@ -1178,18 +1178,18 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--sessions-pane-min-width` | `17.5rem` | ″ | Below this the New-chat split and the agent cards start to truncate (sash drags); the sash reaches 40px past the default. |
 | `--sessions-pane-max-width` | `23.75rem` | ″ |  |
 | `--sessions-pane-collapse-width` | `calc(var(--sessions-pane-min-width) - 4.5rem)` | ″ | Dragging the sash this far under the minimum folds the sidebar away (1054:22350), as ⌘B does; a drag that stops short of it rests at the minimum. Classic has no such width, so it never folds. |
-| `--portal-sidebar-head-top` | `1.875rem` | ″ | The header (Top 16292:15498): the wordmark and its caption on a 30px inset, 30px under the panel's top edge, the search button 28px from its end edge; 30px over New chat (its own 20 plus the list's 10px top pad). |
-| `--portal-sidebar-head-bottom` | `1.875rem` | ″ |  |
+| `--portal-sidebar-head-top` | `1.875rem` | ″ | The header (Top 16292:15498): the wordmark and its caption on a 30px inset, 30px under the panel's top edge, the search button 28px from its end edge; 24px over New chat (its own 12 plus the list's 12px top pad). |
+| `--portal-sidebar-head-bottom` | `1.5rem` | ″ |  |
 | `--portal-sidebar-head-start` | `1.875rem` | ″ |  |
 | `--portal-sidebar-head-end` | `1.75rem` | ″ |  |
 | `--portal-sidebar-wordmark-size` | `2rem` | ″ | Chats column title (Figma 2659:20401: Oswald Light 32/36, -1px). |
 | `--portal-sidebar-wordmark-line` | `2.25rem` | ″ |  |
 | `--portal-sidebar-wordmark-tracking` | `-1px` | ″ |  |
 | `--portal-sidebar-wordmark-gap` | `0.625rem` | ″ |  |
-| `--portal-sidebar-inset` | `2rem` | ″ | The list (Centre 16292:15509): section captions and row text on a 32px inset; New chat and row fills bleed 12px past it (the 300px New chat in a 340px panel); 16px between the actions and the first section. |
+| `--portal-sidebar-inset` | `2rem` | ″ | The list (Centre 16292:15509): section captions and row text on a 32px inset; New chat and row fills bleed 12px past it (the 300px New chat in a 340px panel); 12px between the actions and the first section. |
 | `--portal-sidebar-bleed` | `0.75rem` | ″ |  |
 | `--portal-sidebar-gutter` | `calc(var(--portal-sidebar-inset) - var(--portal-sidebar-bleed))` | ″ |  |
-| `--portal-sidebar-actions-gap` | `1rem` | ″ |  |
+| `--portal-sidebar-actions-gap` | `0.75rem` | ″ |  |
 | `--portal-sidebar-row` | `2rem` | ″ | A caption sits 10px under what precedes it and 16px over its first row's text; rows are 20px of text 16px apart (36 pitch, 04 · Workspace/Agent); an agent's chats are 40px (16292:15602). |
 | `--portal-sidebar-pin-row` | `2.25rem` | ″ |  |
 | `--portal-sidebar-chat-row` | `2.5rem` | ″ |  |

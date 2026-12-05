@@ -170,6 +170,26 @@ it('collapses to 80px and expands back to remembered width via `[` shortcut (HAD
   expect(nav.style.width).toBe('200px')
 })
 
+it('toggles the rail from the wing badge, which names and announces its state', () => {
+  globalThis.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
+  mount('/')
+  const nav = screen.getByRole('navigation')
+  const badge = screen.getByRole('button', { name: 'Collapse sidebar' })
+
+  expect(badge.getAttribute('aria-expanded')).toBe('true')
+  expect(badge.getAttribute('aria-controls')).toBe(nav.id)
+
+  fireEvent.click(badge)
+  expect(nav.getAttribute('data-collapsed')).toBe('true')
+  expect(nav.style.width).toBe('80px')
+  expect(screen.getByRole('button', { name: 'Expand sidebar' }).getAttribute('aria-expanded')).toBe('false')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }))
+  expect(nav.getAttribute('data-collapsed')).toBe('false')
+  expect(nav.style.width).toBe('200px')
+  expect(screen.getByRole('button', { name: 'Collapse sidebar' }).getAttribute('aria-expanded')).toBe('true')
+})
+
 it('follows the focused chat tile instead of the workspace page underneath it', () => {
   $layoutTree.set(
     split('row', [

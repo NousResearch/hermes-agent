@@ -11,9 +11,10 @@ import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { botsText } from '@/plugins/hermes-bots/i18n'
 import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sections'
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
+import { $hiddenSidebarAgents, $hiddenSidebarAgentsExpanded } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
-import { $connection, $gatewayState } from '@/store/session'
+import { $connection, $gatewayState, $sessionProfilesTruncated, $sessionProfilesUsage } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type * as BotChatRow from '../simplified-bot-chat-row'
@@ -100,6 +101,10 @@ afterEach(() => {
   $connection.set(null)
   $gatewayState.set('idle')
   $apiRequestScope.set({ connectionId: null, profile: null })
+  $hiddenSidebarAgents.set([])
+  $hiddenSidebarAgentsExpanded.set(false)
+  $sessionProfilesUsage.set({})
+  $sessionProfilesTruncated.set({})
 })
 
 it('gives every machine its own New agent, each for its own machine', () => {
@@ -197,6 +202,29 @@ it('HADESK-234: shows Loading… instead of No chats yet while a secondary gatew
   } finally {
     clearSecondaryConnectionsHydrating()
   }
+})
+
+it('HADESK-334: states the matching count during a search, never the backend profile total', () => {
+  $sessionProfilesUsage.set({ ops: { sessions: 7 } } as never)
+  mount([agent('studio', 'ops', 'Studio')], {}, () => {}, 'ops')
+
+  expect(screen.getByText('No chats yet')).toBeTruthy()
+  expect(screen.queryByText('7 chats')).toBeNull()
+})
+
+it('HADESK-334: hides an all-hidden machine heading while keeping its Hidden agents recovery', () => {
+  const studio = agent('studio', 'default', 'Studio')
+  const lab = agent('lab', 'ops', 'Lab box')
+  $hiddenSidebarAgents.set([agentKey(lab)])
+  $hiddenSidebarAgentsExpanded.set(true)
+
+  mount([studio, lab])
+
+  expect(screen.getByRole('group', { name: 'Studio' })).toBeTruthy()
+  expect(screen.queryByRole('group', { name: 'Lab box' })).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Show: ops · Lab box' }))
+  expect(screen.getByRole('group', { name: 'Lab box' })).toBeTruthy()
 })
 
 describe('Bot Mode roster sections', () => {

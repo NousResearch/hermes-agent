@@ -386,7 +386,9 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   // The page flags and counts are keyed by profile alone and come from the machine the list was read
   // from: they say nothing about a same-named profile on another machine.
   const chatCountOf = (agent: SimplifiedAgent) => {
-    if (props.filtering) {
+    // While a search or filter narrows the list, the card states what matched — never the backend's
+    // total for the profile, which would promise chats the list is not showing.
+    if (query || props.filtering) {
       return { more: false, value: chatsOf(agent).length }
     }
 
@@ -552,7 +554,9 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     <>
       <FadeScroll className="portal-section-scroll" maxHeight="none" ref={props.scrollRef}>
         {[...groups].map(([connectionId, group]) => {
-          if ((query || props.filtering) && !group.length) {
+          // A machine with nothing to show keeps no orphan heading: every agent on it is hidden (or
+          // the search/filter matched none), and Hidden agents below the list is the way back.
+          if (!group.length) {
             return null
           }
 

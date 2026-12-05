@@ -1,6 +1,10 @@
 import type { BackupTransferTranslations } from './types_backup_transfer'
 
 export const ruBackupTransfer: BackupTransferTranslations = {
+  unavailableHere:
+    'Резервное копирование и перенос недоступны. Для них нужен локальный файл настроек, а настройки этого агента хранятся удалённо.',
+  routinesPaused: (count, agent) =>
+    `На агенте «${agent}» перенесённые задачи приостановлены (всего: ${count}). Они по-прежнему выполняются только здесь. Чтобы переключить их, откройте раздел «Запланированные задачи», приостановите их здесь и возобновите на новом агенте.`,
   intro: 'Сохраните агента в файл или перенесите его в Hermes Cloud.',
   backupCommand: 'Создать резервную копию агента',
   transferCommand: 'Перенести в Hermes Cloud',

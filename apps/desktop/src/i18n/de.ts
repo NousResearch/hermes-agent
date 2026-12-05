@@ -805,6 +805,7 @@ export const deOverrides = {
         runtime: 'Laufzeit'
       },
       installModal: {
+        runInBackground: 'Im Hintergrund ausführen',
         installFromGit: 'Von Git installieren',
         reviewRepository: 'Repository prüfen',
         repoPlaceholder: 'https://github.com/owner/repo',
@@ -2336,6 +2337,10 @@ export const deOverrides = {
       updateDirFailed: 'Standardordner konnte nicht aktualisiert werden',
       clearDirFailed: 'Standardordner konnte nicht geleert werden'
     },
+    backup: {
+      unavailableHere:
+        'Für diesen Agenten nicht verfügbar: Seine Einstellungen liegen in einer Remote-Konfiguration statt in einer Einstellungsdatei auf seinem Rechner, und Sicherung und Übertragung kopieren diese Datei.'
+    },
     toolsets: {
       loadingConfig: 'Konfiguration wird geladen',
       savedTitle: 'Zugangsdaten gespeichert',
@@ -2433,6 +2438,10 @@ export const deOverrides = {
         switchedToLocal: 'Terminalbefehle laufen jetzt lokal. Gilt für neue Sessions.'
       },
       browserRealProfile: {
+        unavailable:
+          'Nicht verfügbar: Auf dem Rechner, auf dem Hermes läuft, ist weder Chrome, Edge, Brave noch Chromium als Standardbrowser eingestellt, daher gibt es kein Profil zum Kopieren. Cloud-Agenten haben nie eines.',
+        unavailableNoProfile:
+          'Noch nicht verfügbar: Der Standardbrowser auf dem Rechner, auf dem Hermes läuft, wurde noch nie geöffnet und hat daher kein Profil zum Kopieren. Öffnen Sie ihn einmal, um eines anzulegen, und kommen Sie dann zurück.',
         label: 'Mein echtes Browser-Profil verwenden',
         description:
           'Kopiert die Anmeldungen und Cookies Ihres Standardbrowsers in einen verwalteten Schnappschuss, mit dem der Agent browst, und meldet auch den In-App-Browser damit an. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Sessions.',
@@ -2562,6 +2571,13 @@ export const deOverrides = {
       emptyHint: 'Durchsuchen Sie unten den Katalog und installieren Sie ein geprüftes Plugin mit einem Klick.',
       loadFailed: 'Agent-Plugins konnten nicht geladen werden',
       toggleFailed: name => `${name} konnte nicht umgeschaltet werden`,
+      restartRequired: 'Neustart erforderlich',
+      restartRequiredTip: 'Starten Sie Hermes neu, damit dieses Plugin wirksam wird.',
+      restartRequiredToast: (name: string) => `${name} ist aktiviert. Starten Sie Hermes neu, damit es wirksam wird.`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} erfordert einen Neustart von Hermes, um wirksam zu werden.`
+          : `${count} Plugins erfordern einen Neustart von Hermes, um wirksam zu werden: ${names}.`,
       toolsetOn: (name: string, profile: string) => `${name}-Agent-Tools für ${profile} aktiviert`,
       toolsetOff: (name: string, profile: string) => `${name}-Agent-Tools für ${profile} deaktiviert`,
       toolsetToggleFailed: (name: string) =>
@@ -4671,7 +4687,8 @@ export const deOverrides = {
       updateFailed: 'Aktualisierung der Modelloptie schlug fehl',
       fastFailed: 'Aktualisierung des Schnell-Modus schlug fehl',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Aktualisierung von Daybreak schlug fehl'
+      daybreakFailed: 'Aktualisierung von Daybreak schlug fehl',
+      extendedContext: (size: string) => `${size} Kontext`
     },
     gatewayMenu: {
       connectionLabel: 'Verbindung',
@@ -5273,6 +5290,8 @@ export const deOverrides = {
         'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',
       editMessage: 'Nachricht bearbeiten',
       expandMessage: 'Nachricht aufklappen',
+      pinPrompts: 'Prompts anheften',
+      unpinPrompts: 'Prompts lösen',
       scrollToBottom: 'Nach unten scrollen',
       stop: 'Stopp',
       restorePrevious: 'Vorherigen Checkpoint wiederherstellen',
@@ -5353,6 +5372,7 @@ export const deOverrides = {
       copyFile: 'Datei kopieren',
       copyPath: 'Pfad kopieren',
       failedCalls: count => `${count} Tool-Aufruf${count === 1 ? '' : 'e'} fehlgeschlagen`,
+      notRecordedCalls: (count: number) => `${count} weitere${count === 1 ? 'r' : ''} Tool-Aufruf${count === 1 ? '' : 'e'} nicht aufgezeichnet`,
       skillActivity: {
         loading: 'Skill wird geladen',
         loaded: 'Skill geladen',
@@ -5379,6 +5399,12 @@ export const deOverrides = {
       resultUnavailable: 'Ergebnis nicht verfügbar',
       resultInterrupted: 'Unterbrochen',
       memoryWriteNoted: 'Speicher-Schreiben notiert',
+      previewSummary: size => `Vorschau (${size} gesamt)`,
+      previewSummaryUnknown: 'Vorschau wird angezeigt',
+      showAllOutput: 'Alles anzeigen',
+      loadingFullOutput: 'Wird geladen…',
+      loadFullOutputFailed: 'Vollständige Ausgabe konnte nicht geladen werden',
+      retryLoadFullOutput: 'Erneut versuchen',
       actions: {
         read: 'Lesen',
         reading: 'Liest',

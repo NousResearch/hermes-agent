@@ -91,7 +91,10 @@
 
 /* A long machine name gives way before the agent's own name does: it keeps at most 14rem and ends
    in an ellipsis (the shared header holds everything beside an H1 at its full width). */
-.portal-page-header-name > .agent-management-machine {
+.portal-page-header-name > .agent-management-machine,
+.agent-management-gated-title > .agent-management-machine {
+  /* A flex container never draws text-overflow: the chip is a block here so its ellipsis paints. */
+  display: block;
   min-width: 0;
   max-width: 14rem;
   flex-shrink: 1;
@@ -104,6 +107,20 @@
   background-color: var(--portal-badge-ok-fill);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--portal-badge-ok-ink) 24%, transparent);
   color: var(--portal-badge-ok-ink);
+}
+
+/* Another machine's agent before it is opened: its name, then its machine; a long machine name
+ * wraps to its own line and truncates rather than leaving the card. The name breaks anywhere: an
+ * unbroken display name is otherwise the card's min-content width and pushes "Open agent" out. */
+.agent-management-gated-title {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
 }
 
 /* The overflow sits on the hero's brightest corner: it takes the solid floating fill (page-hero.css). */
@@ -326,7 +343,7 @@
   width: 100%;
   padding: var(--portal-settings-row-pad) 0;
   color: var(--ui-text-primary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-body-size);
   font-weight: var(--portal-weight-display);
   line-height: 1.55;
@@ -477,6 +494,48 @@
   display: flex;
   flex-direction: column;
   gap: 2.1875rem;
+}
+
+/* A Bot Mode section of the grid: main's section head one level down (h3, count as its quiet meta),
+   with the name as the fold control and the chevron right after it; folded points along the line. */
+.agent-directory-group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.agent-directory-group-toggle {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: var(--portal-radius-control);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.agent-directory-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-directory-group-chevron {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  color: var(--portal-nav-count-ink);
+}
+
+.agent-directory-group-toggle[aria-expanded='false'] .agent-directory-group-chevron {
+  transform: rotate(-90deg);
+}
+
+.agent-directory-group-toggle[aria-expanded='false']:dir(rtl) .agent-directory-group-chevron {
+  transform: rotate(90deg);
 }
 
 .agent-directory-grid {

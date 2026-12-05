@@ -25,9 +25,13 @@
   --portal-font-display: var(--dt-font-chosen, 'Oswald'), var(--dt-font-sans);
   /* Every other line of UI. */
   --portal-font-body: var(--dt-font-chosen, 'Mona Sans'), var(--dt-font-sans);
-  /* Paths, ids, code and an agent's own words (the SOUL preview, 877:4245): the theme's mono, the
-     bundled JetBrains Mono standing in for Aeonik Fono. */
+  /* Raw data only: code, paths, ids, slugs and backend output, where columns and glyph shapes carry
+     meaning. The theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. */
   --portal-font-mono: var(--dt-font-mono);
+  /* Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses,
+     eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed,
+     so a chosen font leads it too; without one it is the mono face Figma draws. */
+  --portal-font-signal: var(--dt-font-chosen, var(--dt-font-mono)), var(--dt-font-mono);
 
   /* Page H1, agent name (1036:7378). */
   --portal-type-display-xl-size: 2.5rem;

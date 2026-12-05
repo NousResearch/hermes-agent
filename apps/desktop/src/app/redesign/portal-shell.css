@@ -1753,14 +1753,14 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 
 :root[data-shell='portal'] [data-slot='bot-screen-meta'] {
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
 }
 
 :root[data-shell='portal'] [data-slot='bot-screen-badge'] {
   border-radius: var(--portal-radius-chip);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-medium);
   letter-spacing: var(--portal-tracking-chip);
@@ -1859,7 +1859,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 }
 
 :root[data-shell='portal'] [data-slot='bot-screen-hero-sub'] {
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-display);
 }
@@ -1928,7 +1928,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 :root[data-shell='portal'] [data-slot='bot_chat_empty'] > div > p:last-child {
   margin: 0;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);

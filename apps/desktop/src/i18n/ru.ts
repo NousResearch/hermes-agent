@@ -2247,6 +2247,10 @@ export const ruOverrides = {
         disabledTitle: 'Браузинг с настоящим профилем выключен',
         disabledMessage: 'Снимок профиля будет удалён, а встроенный браузер выйдет из его аккаунтов; новые сеансы используют чистый браузер.',
         failedSave: 'Не удалось сохранить настройку настоящего профиля',
+        unavailable:
+          'Недоступно: на машине, где работает Hermes, браузером по умолчанию не выбран Chrome, Edge, Brave или Chromium, поэтому копировать нечего. У облачных агентов такого профиля не бывает.',
+        unavailableNoProfile:
+          'Пока недоступно: браузер по умолчанию на машине, где работает Hermes, ещё ни разу не открывали, поэтому у него нет профиля для копирования. Откройте его один раз, чтобы создать профиль, и вернитесь.',
         reimportSignins: 'Импортировать входы заново',
         signinsImportedTitle: 'Входы во встроенном браузере',
         signinsImported: count => `Встроенный браузер вошёл с cookie из профиля браузера: ${count}.`,
@@ -4408,7 +4412,8 @@ export const ruOverrides = {
       updateFailed: 'Не удалось обновить опцию модели',
       fastFailed: 'Не удалось обновить быстрый режим',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Не удалось обновить Daybreak'
+      daybreakFailed: 'Не удалось обновить Daybreak',
+      extendedContext: (size: string) => `Контекст ${size}`
     },
     gatewayMenu: {
       connectionLabel: 'Подключение',
@@ -4876,6 +4881,8 @@ export const ruOverrides = {
       ...ruErrorLayers,
       editMessage: 'Изменить сообщение',
       expandMessage: 'Развернуть сообщение',
+      pinPrompts: 'Закреплять запросы',
+      unpinPrompts: 'Открепить запросы',
       scrollToBottom: 'Прокрутить вниз',
       stop: 'Стоп',
       restorePrevious: 'Восстановить предыдущую контрольную точку',
@@ -4959,6 +4966,7 @@ export const ruOverrides = {
       copyFile: 'Копировать файл',
       copyPath: 'Копировать путь',
       failedCalls: (count: number) => `Вызовов с ошибкой: ${count}`,
+      notRecordedCalls: (count: number) => `Ещё вызовов без записи: ${count}`,
       skillActivity: {
         loading: 'Загружается навык',
         loaded: 'Загружен навык',
@@ -4986,6 +4994,12 @@ export const ruOverrides = {
       resultUnavailable: 'Результат недоступен',
       resultInterrupted: 'Прервано',
       memoryWriteNoted: 'Запись в память отмечена',
+      previewSummary: size => `Предпросмотр (всего ${size})`,
+      previewSummaryUnknown: 'Показан предпросмотр',
+      showAllOutput: 'Показать всё',
+      loadingFullOutput: 'Загрузка…',
+      loadFullOutputFailed: 'Не удалось загрузить полный вывод',
+      retryLoadFullOutput: 'Повторить',
       actions: {
         read: 'Чтение',
         reading: 'Читает',

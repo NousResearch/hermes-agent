@@ -533,8 +533,8 @@ def _create_isolated_worktree(parent_agent: Any, parent_task_id: Any, subagent_i
             return None
         _parent_cwd = None
         with _quiet(None):
-            from tools.terminal_tool import get_session_cwd as _gsc
-            _parent_cwd = _gsc(parent_task_id)
+            from tools.terminal_tool import tool_session_cwd
+            _parent_cwd = tool_session_cwd(parent_task_id)
         return subagent_worktree.create_subagent_worktree(
             _parent_cwd or _resolve_workspace_hint(parent_agent), subagent_id=subagent_id,
         )
@@ -955,8 +955,8 @@ class _ChildRun:
         resumed = getattr(self.child, "_delegate_continue_workspace", None)
         resumed = resumed if isinstance(resumed, dict) else None
         with _quiet("Child cwd seed failed: %s"):
-            from tools.terminal_tool import get_session_cwd, record_session_cwd, register_container_alias
-            parent_cwd = get_session_cwd(self.parent_task_id)
+            from tools.terminal_tool import record_session_cwd, register_container_alias, tool_session_cwd
+            parent_cwd = tool_session_cwd(self.parent_task_id)  # where the parent's own terminal is
             with child_profile_scope(self.child):
                 record_session_cwd(self.child_task_id, resumed["cwd"] if resumed else parent_cwd)
             register_container_alias(self.child_task_id, self.parent_task_id)

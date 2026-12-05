@@ -1257,10 +1257,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         ctx.session_key or "?", ctx.session_id, entry_session_id,
                     )
                 elif agent_session_id is not None:
-                    entry.session_id = agent_session_id
-                    runner.session_store._save()
-                    runner.session_store._record_gateway_session_peer(agent_session_id, ctx.session_key, ctx.source)
-                    persisted = True
+                    if runner.session_store.adopt_compression_child(ctx.session_key, ctx.session_id, agent_session_id):
+                        runner.session_store._record_gateway_session_peer(agent_session_id, ctx.session_key, ctx.source)
+                        persisted = True
+                    else:  # a /resume or /new took the key after the check above
+                        logger.info("Skipping session split sync for %s: the route moved off %s",
+                                    ctx.session_key or "?", ctx.session_id)
             # Only after this run published its split — a stale /stop→/new predecessor must not
             # mutate routing state.
             if persisted:

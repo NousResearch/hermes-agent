@@ -1163,7 +1163,7 @@ def _latest_session_id(use_tui: bool) -> Optional[str]:
     return last_id
 
 
-def _resolve_last_session(source: str = "cli") -> Optional[str]:
+def _resolve_last_session(source: str | list[str] = "cli") -> Optional[str]:
     """Look up the most recently-used session ID for a source.
 
     Scoped to the current workspace first (git repo root, else cwd) so

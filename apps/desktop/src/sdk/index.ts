@@ -43,7 +43,7 @@ import { onGatewayEvent } from '@/contrib/events'
 import type { PluginWorkspaceOptions, WorkspaceMode } from '@/contrib/types'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
 import { traceIdentityChange } from '@/lib/identity-trace'
-import { completeMcpDesktopOAuth } from '@/lib/mcp-dashboard-oauth'
+import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -618,8 +618,8 @@ export const host = {
 
   /** Complete client-local MCP sign-in for a pinned bot profile. Uses the same OAuth flow as Settings. */
   // catalogPreset is accepted and ignored (the MCP catalog is gone); the follow-up PR drops it from the type.
-  completeMcpOAuth: async (options: Parameters<typeof completeMcpDesktopOAuth>[0] & { catalogPreset?: string }) =>
-    completeMcpDesktopOAuth({ ...options, profile: capabilityScoped(options.profile) }),
+  completeMcpOAuth: async (options: Parameters<typeof completeMcpOAuthForHost>[0] & { catalogPreset?: string }) =>
+    completeMcpOAuthForHost({ ...options, profile: capabilityScoped(options.profile) }),
 
   /** Navigate the app router (hash routes, e.g. '/command-center?section=system'). */
   navigate: (path: string) => {
@@ -1618,6 +1618,7 @@ export type { TitlebarTool } from '@/app/shell/titlebar-controls'
  * `MEDIA:` delivery directives) and the same rich Markdown/media components as
  * core chat. Prefer this over raw Streamdown for transcript-style messages. */
 export { MessageTextContent } from '@/components/assistant-ui/markdown-text'
+export { type ToolRecord, ToolRecordRows } from '@/components/assistant-ui/tool/record-rows'
 export { composerInputBacking, composerSurfaceRing } from '@/components/chat/composer-dock'
 /** The oversized Collapse lettering an empty chat is titled with — core writes
  *  "HERMES AGENT" with it, a `chat.empty` contribution writes its own name. */

@@ -55,11 +55,22 @@ describe('portal composer pixel shapes', () => {
 
   it('reserves only the surface overlap above the dock, never the whole dock twice', () => {
     // The scroller already ends `dock - surface` above the floor; adding the whole
-    // dock here left the extra strip/status height as dead space above the card.
+    // dock here left the extra strip/status height as dead space above the card,
+    // and +0.5rem clears the dock's built-in top fade band without excess padding.
     const declarations = rule('[data-chat-surface]:not([data-hud-shell] *) {')
 
     expect(declarations).toContain(
-      '--thread-last-message-clearance: calc(var(--composer-surface-measured-height) + 2rem);'
+      '--thread-last-message-clearance: calc(var(--composer-surface-measured-height) + 0.5rem);'
+    )
+  })
+
+  it('ends the scroller against this surface’s own dock, so status rows never cover the last turn', () => {
+    // styles.css declares the viewport height on :root, where the vars resolve to the ROOT
+    // fallbacks: the scroller ran to the floor and Subagents/Background rows sliced the last turn.
+    const declarations = rule('[data-chat-surface]:not([data-hud-shell] *) {')
+
+    expect(declarations).toMatch(
+      /--thread-viewport-height:\s*max\(\s*0rem,\s*calc\(\s*100%\s*-\s*var\(--composer-measured-height\)\s*\+\s*var\(--composer-surface-measured-height\)\s*\)\s*\);/
     )
   })
 
@@ -71,6 +82,12 @@ describe('portal composer pixel shapes', () => {
     expect(lane).toContain('height: 28px;')
     // The transcribing state replaces only the lane's content, never its box.
     expect(rule('.portal-dictation-processing {')).toContain('display: flex;')
+  })
+
+  it('renders nothing below the card: no sub-row or approvals-off chrome', () => {
+    expect(CSS).not.toContain('.portal-composer-subrow')
+    expect(CSS).not.toContain('.portal-composer-meta')
+    expect(CSS).not.toContain('.portal-approvals-off')
   })
 
   it('makes the dictation strip the card’s one row, with the field only while there is a draft', () => {

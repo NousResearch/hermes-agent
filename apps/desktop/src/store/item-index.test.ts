@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ITEM_INDEX_VERSION } from '@/app/artifacts/item-index-snapshot'

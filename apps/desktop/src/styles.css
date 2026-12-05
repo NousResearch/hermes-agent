@@ -1518,7 +1518,8 @@ button,
 }
 
 [data-slot='aui_user-message-root'] [data-slot='aui_user-touch-edit'],
-[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'] {
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'],
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-pin'] {
   -webkit-user-select: none;
   user-select: none;
   min-width: 44px;
@@ -1951,6 +1952,11 @@ body.guest-pointer-lock :is(webview, iframe) {
   top: var(--sticky-human-offset);
 }
 
+/* Unpinned (store/prompt-pin.ts) the prompt is a relative box in flow, which `top` would still shift. */
+[data-slot='aui_user-message-root'][data-prompt-unpinned] {
+  top: auto;
+}
+
 /* useStickyPromptClip writes this value on each frame during a scroll. It is
    not inherited. A write recalculates the style of only this element.
    Registered as <number> (CSS px), not <length>: Gecko applies root CSS zoom
@@ -2002,6 +2008,37 @@ body.guest-pointer-lock :is(webview, iframe) {
 .sticky-human-clamp[data-clamped='true'] {
   -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent);
   mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+
+/* Compact (breakpoints.ts: max-width 639.98px): clamp sticky prompts to one line
+   so a wrapped prompt leaves room for the live reply below it. One line has no
+   lines below it to dissolve into, so the fade runs along the line's end. That
+   line takes its direction from its own text, not the UI (see the bidi rules
+   above), so the clamp carries it as data-clamp-dir (useClampLineDirection); a
+   line with no strong character follows the surrounding dir. */
+@media (max-width: 639.98px) {
+  .sticky-human-clamp {
+    max-height: calc(var(--human-msg-line-height) * var(--conversation-text-font-size) + 0.15rem);
+  }
+
+  .sticky-human-clamp[data-clamped='true'] {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 3rem), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 3rem), transparent);
+  }
+
+  .sticky-human-clamp[data-clamped='true'][data-clamp-dir='rtl'],
+  [dir='rtl'] .sticky-human-clamp[data-clamped='true']:not([data-clamp-dir='ltr']) {
+    -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent);
+    mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent);
+  }
+
+  /* A prompt that opens with a fence would spend that one line on the fence's
+     top margin, border and padding and cut its first code line; collapsed,
+     the fence starts flush so that line shows whole. */
+  .sticky-human-clamp [data-slot='aui_user-message-text'] > [data-slot='aui_user-fence']:first-child {
+    margin-top: 0;
+    padding-top: 0.25rem;
+  }
 }
 
 /* Stick-to-bottom owns scrollTop while following. Once escaped, native anchoring
@@ -2728,6 +2765,15 @@ button[data-slot='aui_msg-reactions'] svg {
    surface-vars.ts. */
 [data-chat-surface] {
   --thread-last-message-clearance: calc(var(--composer-measured-height) + 2rem);
+}
+
+/* Compact (breakpoints.ts: max-width 639.98px): trim excess clearance above
+   the docked composer so bottom-followed live turns stay clear of the sticky prompt. */
+@media (max-width: 639.98px) {
+  :root,
+  [data-chat-surface] {
+    --thread-last-message-clearance: calc(var(--composer-measured-height) + 0.5rem);
+  }
 }
 
 /* A live tool run, shown as one line. `ToolRunTicker` stacks the run's rows

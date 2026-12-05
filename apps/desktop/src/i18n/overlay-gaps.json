@@ -962,6 +962,7 @@
   "settings.backup.replaces": ["ar","de","es","fr","ja","zh","zh-hant"],
   "settings.backup.replacesTitle": ["ar","de","es","fr","ja","zh","zh-hant"],
   "settings.backup.retry": ["ar","de","es","fr","ja","zh","zh-hant"],
+  "settings.backup.routinesPaused": ["ar","de","es","fr","ja","zh","zh-hant"],
   "settings.backup.signIn": ["ar","de","es","fr","ja","zh","zh-hant"],
   "settings.backup.signInHelp": ["ar","de","es","fr","ja","zh","zh-hant"],
   "settings.backup.signInTitle": ["ar","de","es","fr","ja","zh","zh-hant"],

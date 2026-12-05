@@ -27,16 +27,20 @@ export const RECONNECT_ATTEMPT_TIMEOUT_MS = 20_000
  * take it: main may be bringing up a pooled conn:local backend. Plain profile
  * lookups retain the reconnect-class budget above.
  * Unlike the two above, the cold dial is not one IPC: it is the main process's
- * whole remote bring-up chain — one ssh connect (DEFAULT_CONNECT_TIMEOUT_MS
- * 15 s in electron/ssh-connection.ts), the sequential ssh execs that probe
- * platform, locate the runtime and read its version (DEFAULT_EXEC_TIMEOUT_MS
- * 20 s each), the spawned backend's ready sentinel and the port forward
- * (DEFAULT_FORWARD_TIMEOUT_MS 15 s). The budget was sized when the ready wait
- * was 45 s (sum ~135 s); electron/remote-lifecycle.ts DEFAULT_READY_TIMEOUT_MS
- * is now 120 s for busy hosts (#94642), so a worst-case busy-host boot can
- * outlast this step. A *healthy* SSH cold dial lands far inside it — measured
- * 37-64 s against a 2 GB VPS over Windows ssh (no mux: every stage is a fresh
- * ssh process plus a cold `serve` boot).
+ * whole remote bring-up chain — one ssh connect, the sequential ssh execs that
+ * probe platform, locate the runtime and read its version, the spawned
+ * backend's ready sentinel and the port forward. The budget was sized as a
+ * 15 s connect, three 20 s execs, a 45 s ready wait and a 15 s forward (sum
+ * ~135 s). A call that dials a new ssh connection now also gets ConnectTimeout
+ * on its local kill (_localTimeoutMs in electron/ssh-connection.ts): connect
+ * 30 s, exec 35 s and forward 30 s without mux; exec 20 s and forward 15 s over
+ * a mux master. The same chain now sums to ~150 s with mux and ~210 s without,
+ * and electron/remote-lifecycle.ts DEFAULT_READY_TIMEOUT_MS is now 120 s for
+ * busy hosts (#94642), so a worst-case boot can outlast this step. A *healthy*
+ * SSH cold dial lands far inside it — measured 37-64 s against a 2 GB VPS over
+ * Windows ssh (no mux: every stage is a fresh ssh process plus a cold `serve`
+ * boot). The OpenSSH for Windows 8.1 client is the exception: it stalls each of
+ * the ~20 dials for a full ConnectTimeout (#145431).
  *
  * Bounding that chain with RECONNECT_ATTEMPT_TIMEOUT_MS reported
  * "Could not connect to <source>" for switches that were still dialing, and

@@ -264,23 +264,20 @@ interface UserBubbleActionsProps {
   messageId: string
   onCancel?: () => Promise<void> | void
   onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
-  pinnable: boolean
   runtimeUserOrdinal: RestoreMessageTarget['userOrdinal']
   showRestore: boolean
   showStop: boolean
   touch: boolean
 }
 
-/** Bottom-right cluster: when it was sent, the pin where it is offered, then
- *  Stop or Restore. Its fill masks the last line's tail while shown. Touch has
- *  no hover, so Stop/Restore stay visible there (its pin sits in the bubble's
- *  own row) and a cluster with neither is not rendered. */
+/** Bottom-right cluster: when it was sent, then Stop or Restore. Its fill
+ *  masks the last line's tail while shown. Touch has no hover, so Stop/Restore
+ *  stay visible there and a cluster with neither is not rendered. */
 const UserBubbleActions: FC<UserBubbleActionsProps> = ({
   fullText,
   messageId,
   onCancel,
   onRequestRestoreConfirm,
-  pinnable,
   runtimeUserOrdinal,
   showRestore,
   showStop,
@@ -302,8 +299,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
       )}
       data-slot="aui_user-bubble-tail"
     >
-      {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && !pinnable && 'pr-0.5')} />}
-      {!touch && pinnable && <PromptPinButton />}
+      {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && 'pr-0.5')} />}
       {showStop ? (
         <button
           aria-label={copy.stop}
@@ -428,8 +424,10 @@ function usePromptPinOffered(): boolean {
 }
 
 /** Pins or unpins every prompt (store/prompt-pin.ts). The name stays put and
- *  `aria-pressed` carries the state; on a mouse the tooltip says what a click
- *  does. */
+ *  `aria-pressed` carries the state. On a mouse the tooltip says what a click
+ *  does, and the button shows on hover in the bubble's own end corner, which
+ *  the bubble keeps clear of text (redesign.css): a narrow column has no room
+ *  for the time/restore cluster's seat beside the bubble. */
 function PromptPinButton({ touch = false }: { touch?: boolean }) {
   const copy = useI18n().t.assistant.thread
   const pinned = usePromptPinActive()
@@ -456,7 +454,10 @@ function PromptPinButton({ touch = false }: { touch?: boolean }) {
       <button
         aria-label={copy.pinPrompts}
         aria-pressed={pinned}
-        className={cn('pointer-events-auto size-6', USER_ACTION_ICON_BUTTON_CLASS)}
+        className={cn(
+          'pointer-events-auto absolute end-1 top-1.5 z-10 size-6 opacity-0 transition-opacity group-hover/user-message:opacity-100 group-hover/user-message:transition-none group-focus-within/user-message:opacity-100',
+          USER_ACTION_ICON_BUTTON_CLASS
+        )}
         data-slot="aui_user-prompt-pin"
         onClick={toggle}
         type="button"
@@ -465,6 +466,12 @@ function PromptPinButton({ touch = false }: { touch?: boolean }) {
       </button>
     </Tip>
   )
+}
+
+/** A mouse's pin, in the bubble's own end corner; touch keeps its pin in the
+ *  bubble's row (TouchUserBubble). */
+function CornerPromptPin({ offered, touch }: { offered: boolean; touch: boolean }) {
+  return offered && !touch ? <PromptPinButton /> : null
 }
 
 /** Sticky human bubbles clamp with a soft fade so a long prompt doesn't
@@ -791,12 +798,12 @@ export const UserMessage: FC<{
                     </button>
                   </ActionBarPrimitive.Edit>
                 )}
+                <CornerPromptPin offered={pinnable} touch={touch} />
                 <UserBubbleActions
                   fullText={messageText}
                   messageId={messageId}
                   onCancel={onCancel}
                   onRequestRestoreConfirm={onRequestRestoreConfirm}
-                  pinnable={pinnable}
                   runtimeUserOrdinal={runtimeUserOrdinal}
                   showRestore={showRestore}
                   showStop={showStop}

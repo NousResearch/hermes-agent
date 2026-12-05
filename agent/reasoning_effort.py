@@ -108,6 +108,29 @@ def gemini_top_thinking_level(model: Optional[str], reasoning_config: object, th
     return thinking_config
 
 
+def bare_gemini_model_id(model: Optional[str]) -> str:
+    """Strip Gemini's own provider prefix from an aggregator-style model id. The native Gemini client puts
+    this id in the request URL, so thinking rules keyed on the model must see the same one. Import-light
+    (no HTTP stack), for provider plugins that load before the app's HTTP client."""
+    name = (model or "").strip()
+    for prefix in ("google/", "gemini/"):
+        if name.lower().startswith(prefix):
+            return name[len(prefix):].strip() or name
+    return name
+
+
+def gemini_thinking_config(model: Optional[str], reasoning_config: object) -> Optional[dict]:
+    """Native Gemini ``thinkingConfig`` (camelCase) for a Hermes reasoning config, or ``None`` when the model
+    takes no such field or no reasoning config is set. Published for provider plugins on the native Gemini
+    wire: the shared effort mapping plus the ``xhigh`` lift, keyed on :func:`bare_gemini_model_id` (the id
+    the native client sends); the caller picks the request format."""
+    from agent.gemini_model_family import build_gemini_thinking_config
+
+    bare = bare_gemini_model_id(model)
+    raw = build_gemini_thinking_config(bare, reasoning_config if isinstance(reasoning_config, dict) else None)
+    return gemini_top_thinking_level(bare, reasoning_config, raw) if raw else None
+
+
 def is_astra_model(model: Optional[str]) -> bool:
     """``gpt-6-astra`` or its Hermes-side ``-900k`` picker alias, with or without a ``vendor/`` prefix.
     The single home for the slug set: picker gating, effort vocabulary and the request sanitizer all
@@ -115,10 +138,16 @@ def is_astra_model(model: Optional[str]) -> bool:
     return (model or "").strip().lower().rsplit("/", 1)[-1] in ASTRA_MODEL_IDS
 
 
+def is_gpt62_model(model: Optional[str]) -> bool:
+    """A GPT-6.2 wire slug or its Hermes-side ``-900k`` picker alias, with or without ``vendor/``.
+    Request-contract checks key off this; pricing keys off the wire slugs in ``GPT62_MODEL_IDS``."""
+    return (model or "").strip().lower().rsplit("/", 1)[-1].removesuffix("-900k") in GPT62_MODEL_IDS
+
+
 def codex_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
     """Supported effort set for an OpenAI/Codex Responses model."""
     bare = (model or "").strip().lower().rsplit("/", 1)[-1]
-    if is_astra_model(model) or bare in GPT62_MODEL_IDS or bare.startswith(NO_DISABLE_TIER_PREFIXES):
+    if is_astra_model(model) or is_gpt62_model(model) or bare.startswith(NO_DISABLE_TIER_PREFIXES):
         return CODEX_ASTRA_EFFORTS
     return (
         CODEX_GPT56_EFFORTS
@@ -221,7 +250,7 @@ def tokenhub_effort(requested: Optional[str]) -> str:
     """TokenHub's top-level ``reasoning_effort``: ``high`` when no level was chosen, else the
     request clamped to low/medium/high. Shared by the tencent-tokenhub profile and the host-based
     branch base_url-only agents take; callers handle thinking-off themselves."""
-    return "high" if requested is None else clamp_effort(requested, TOKENHUB_EFFORTS)
+    return "high" if requested is None else (clamp_effort(requested, TOKENHUB_EFFORTS) or "high")
 
 
 def generic_nested_reasoning(reasoning_config: Optional[dict]) -> dict:

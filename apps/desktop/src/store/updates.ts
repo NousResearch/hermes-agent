@@ -11,9 +11,11 @@ import { $apiRequestScope, connectionScoped, profileScoped } from '@/api/client'
 import type {
   DesktopUpdateApplyOptions,
   DesktopUpdateApplyResult,
+  DesktopUpdatePrestagePreference,
   DesktopUpdateProgress,
   DesktopUpdateStage,
   DesktopUpdateStatus,
+  DesktopUpdateStatusPatch,
   DesktopVersionInfo,
   HermesConnection
 } from '@/global'
@@ -60,6 +62,52 @@ export const $updateApply = atom<UpdateApplyState>(IDLE)
 export const $updateChecking = atom<boolean>(false)
 export const $updateOverlayOpen = atom<boolean>(false)
 export const $updateStatus = atom<DesktopUpdateStatus | null>(null)
+export const $prestageUpdates = atom<DesktopUpdatePrestagePreference | null>(null)
+
+export async function refreshPrestagePreference(): Promise<DesktopUpdatePrestagePreference | null> {
+  const getPrestage = typeof window === 'undefined' ? undefined : window.hermesDesktop?.updates?.getPrestage
+
+  if (!getPrestage) {
+    return null
+  }
+
+  try {
+    const next = await getPrestage()
+    $prestageUpdates.set(next)
+
+    return next
+  } catch {
+    return null
+  }
+}
+
+export async function setPrestagePreference(enabled: boolean): Promise<DesktopUpdatePrestagePreference | null> {
+  const setPrestage = typeof window === 'undefined' ? undefined : window.hermesDesktop?.updates?.setPrestage
+
+  if (!setPrestage) {
+    return null
+  }
+
+  const next = await setPrestage(enabled)
+  $prestageUpdates.set(next)
+
+  return next
+}
+
+export function ingestUpdateStatusPatch(patch: DesktopUpdateStatusPatch): void {
+  const current = $updateStatus.get()
+
+  if (!current || current.error || current.retirement) {
+    return
+  }
+
+  $updateStatus.set({
+    ...current,
+    preparedVersion: patch.preparedVersion ?? (patch.prestageStatus === 'ready' ? current.preparedVersion : undefined),
+    prestageStatus: patch.prestageStatus,
+    prestageSupported: patch.prestageSupported
+  })
+}
 
 // Client and backend are independently updatable; each keeps its own state.
 export const $backendUpdateStatus = atom<DesktopUpdateStatus | null>(null)
@@ -549,6 +597,8 @@ export function mapBackendCheck(res: BackendUpdateCheckResponse): DesktopUpdateS
   // renders the unsupported copy first — those must not become failures.
   const checkFailed = res.can_apply && res.behind === null
 
+  const sourceVersion = res.rollback_to || res.source_version || undefined
+
   return {
     supported: res.can_apply,
     error: checkFailed ? 'check-failed' : undefined,
@@ -556,12 +606,13 @@ export function mapBackendCheck(res: BackendUpdateCheckResponse): DesktopUpdateS
     updateAvailable: res.update_available,
     rollback: Boolean(res.rollback_to),
     held: res.held ?? undefined,
-    sourceVersion: res.rollback_to ?? (res.held ? res.source_version : undefined) ?? undefined,
+    sourceVersion,
+    aheadOfRelease: typeof res.ahead_of_release === 'boolean' ? res.ahead_of_release : undefined,
     behind: behind === null || behind < 0 ? null : behind,
     currentVersion: res.current_version,
-    channel: res.channel,
-    branch: res.branch ?? undefined,
-    latestTag: res.source_version && !res.rollback_to ? `v${res.source_version}` : undefined,
+    channel: res.channel?.trim() || undefined,
+    branch: res.branch?.trim() || undefined,
+    latestTag: res.update_available && res.source_version && !res.rollback_to ? `v${res.source_version}` : undefined,
     targetSha: res.update_available ? `backend:${res.current_version}` : undefined,
     commits: res.commits,
     fetchedAt: Date.now()
@@ -1363,6 +1414,7 @@ function ingestProgress(payload: DesktopUpdateProgress): void {
 
 let pollerStarted = false
 let backgroundTimer: ReturnType<typeof setInterval> | null = null
+let statusPatchUnsub: (() => void) | null = null
 let connectionUnsub: (() => void) | null = null
 let lastConnectionKey: string | undefined
 let versionScopeUnsub: (() => void) | null = null
@@ -1372,8 +1424,8 @@ let lastVersionScopeKey: string | undefined
 // remote profile A to remote profile B leaves mode === 'remote' both times.
 // Key on the actual backend target so a target change re-checks even when
 // the mode doesn't. Pooled profiles share a baseUrl, so the profile joins
-// the key: the update check is profile-scoped (per-profile overrides can
-// pin a different channel/branch).
+// the key: backend requests carry the active profile for gateway routing
+// and its own update-check cache.
 function connectionKey(conn: HermesConnection | null): string {
   if (conn?.mode !== 'remote') {
     return String(conn?.mode)
@@ -1414,6 +1466,7 @@ export function startUpdatePoller(): void {
   lastVersionScopeKey = versionScopeKey()
   void refreshDesktopVersion()
   bridge.onProgress(ingestProgress)
+  statusPatchUnsub = bridge.onStatus?.(ingestUpdateStatusPatch) ?? null
 
   // The poller starts at mount, before the gateway connects — so the first
   // backend check above sees mode≠remote and no-ops. Re-check once the
@@ -1464,6 +1517,8 @@ export function stopUpdatePoller(): void {
     backgroundTimer = null
   }
 
+  statusPatchUnsub?.()
+  statusPatchUnsub = null
   connectionUnsub?.()
   connectionUnsub = null
   versionScopeUnsub?.()

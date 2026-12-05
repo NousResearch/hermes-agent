@@ -180,15 +180,12 @@ class EnvCred:
 
 # --- bundled rows without the plugin -------------------------------------------
 
-# Entries a bundled plugin registers under a name other than its directory, with the export prefix.
-_BUNDLED_ENV_SIBLINGS = {"wecom_callback": ("wecom", "CALLBACK_")}
-
-
 @functools.cache
 def bundled_sibling(directory: str, stem: str = "gateway_env") -> Any:
     """``plugins/platforms/<directory>/<stem>.py`` (a light declaration module importing only core)
     executed from its file under a private name: the plugin package (``__init__``, adapter,
-    ``register()``) is never imported. None when absent or *directory* is not a bundled plugin."""
+    ``register()``) is never imported. None when absent, when *directory* is not a bundled plugin, or
+    when the file raises on import (logged once)."""
     from gateway.config import Platform
     if directory not in Platform._scan_bundled_plugin_platforms()[0]:
         return None
@@ -198,7 +195,16 @@ def bundled_sibling(directory: str, stem: str = "gateway_env") -> Any:
         return None
     spec = importlib.util.spec_from_file_location(f"_hermes_bundled_{stem}_{directory}", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:  # health: allow BLE001 -- one broken bundled declaration must not stop config load
+        # A folder an earlier release shipped and a file-level update left behind (a platform that has
+        # since moved out of core still names ``Platform.<X>``) must not take the gateway down: the
+        # platform reads as unavailable, once per process (the cache keeps the None).
+        logger.warning("Ignoring bundled platform %r: %s.py could not be loaded (%s: %s); the platform is "
+                       "unavailable. Remove %s if it is a leftover from an earlier release.",
+                       directory, stem, type(exc).__name__, exc, path.parent)
+        return None
     return module
 
 
@@ -207,20 +213,18 @@ def bundled_env_rows(name: str) -> Optional[tuple]:
     the plugin. For when its registry entry is absent: discovery suppressed (a parked profile's
     config read, ``HERMES_SAFE_MODE``) or the plugin disabled. These rows were core's own table, and
     the duplicate-credential guard and the explicit-disable warning still need them then."""
-    directory, prefix = _BUNDLED_ENV_SIBLINGS.get(name, (name, ""))
-    module = bundled_sibling(directory)
+    module = bundled_sibling(name)
     if module is None:
         return None
-    return (tuple(getattr(module, f"{prefix}ENV_OVERRIDES", ()) or ()),
-            tuple(getattr(module, f"{prefix}ENV_ENABLE_CREDENTIALS", ()) or ()))
+    return (tuple(getattr(module, "ENV_OVERRIDES", ()) or ()),
+            tuple(getattr(module, "ENV_ENABLE_CREDENTIALS", ()) or ()))
 
 
 def bundled_authz(name: str) -> dict:
     """``AUTHZ`` (allowlist / allow-all / allow-bots / own-policy env names) a bundled platform
     plugin declares in its ``gateway_env.py``, read without the plugin; {} for other names."""
-    directory, prefix = _BUNDLED_ENV_SIBLINGS.get(name, (name, ""))
-    module = bundled_sibling(directory)
-    return dict(getattr(module, f"{prefix}AUTHZ", None) or {}) if module is not None else {}
+    module = bundled_sibling(name)
+    return dict(getattr(module, "AUTHZ", None) or {}) if module is not None else {}
 
 
 def authz_field(name: str, field: str, entry: Any = None) -> Any:

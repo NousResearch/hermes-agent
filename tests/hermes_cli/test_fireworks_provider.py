@@ -16,11 +16,6 @@ from argparse import Namespace
 
 import pytest
 
-if "dotenv" not in sys.modules:
-    fake_dotenv = types.ModuleType("dotenv")
-    fake_dotenv.load_dotenv = lambda *args, **kwargs: None
-    sys.modules["dotenv"] = fake_dotenv
-
 from hermes_cli.auth import resolve_api_key_provider_credentials
 from hermes_cli.models import normalize_provider
 
@@ -93,7 +88,7 @@ class TestFireworksDoctor:
         monkeypatch.setattr(httpx, "get", lambda *a, **k: types.SimpleNamespace(status_code=200))
         monkeypatch.setitem(
             sys.modules,
-            "model_tools",
+            "tools.schemas",
             types.SimpleNamespace(check_tool_availability=lambda *a, **k: ([], []), TOOLSET_REQUIREMENTS={}),
         )
         with contextlib.suppress(Exception):

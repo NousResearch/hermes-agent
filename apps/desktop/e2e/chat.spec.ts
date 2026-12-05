@@ -33,6 +33,8 @@ test.describe('chat interaction with mock backend', () => {
       mockUrl: fixture!.mockUrl,
       phase: 'installed',
       outDir: test.info().outputPath('desktop-chat'),
+      // waitForAppReady already settled any discovery splash in this window; one coming back is a failure.
+      discoverySplash: 'forbid',
     })
   })
 

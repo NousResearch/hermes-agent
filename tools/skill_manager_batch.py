@@ -145,7 +145,7 @@ def _snapshot_skills(names, snap_root, find_skill, create_targets):
         pre = find_skill(nm)
         pre_dir = Path(pre["path"]) if pre else None
         snap = snap_root / nm if pre_dir is not None and pre_dir.is_dir() else None
-        if snap is not None:
+        if snap is not None and pre_dir is not None:
             try:
                 shutil.copytree(pre_dir, snap)
             except Exception as exc:

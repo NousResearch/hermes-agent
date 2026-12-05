@@ -29,6 +29,14 @@ export interface TimelinePartMetadata {
   storedResultToolName?: string
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
+  /** Durable `messages.id` of the stored tool-result row when hydrated as a truncated preview. */
+  resultRowId?: number
+  /** True when the backend truncated this tool result to a bounded preview (`tool_preview_chars`). */
+  resultTruncated?: boolean
+  /** Full UTF-8 byte length of the stored tool result before preview truncation. */
+  resultBytes?: number
+  /** Full character length of the stored tool result before preview truncation. */
+  resultChars?: number
   /** A clarify row's tie to the session's live request, set by the transcript re-arm
    *  (`restorePendingClarifyToolCall`): the id of the request it bound to this row, or `''` on every
    *  other open clarify row it saw. Only the row carrying the live request's id renders it. */
@@ -37,6 +45,15 @@ export interface TimelinePartMetadata {
 
 export type ChatMessagePart = Exclude<ThreadMessageLike['content'], string>[number] & TimelinePartMetadata
 
+/** A card a plugin posted into the conversation (display kind `plugin_card`).
+ *  `directive` names a transcript directive the plugin's Desktop half claims;
+ *  its attrs are untrusted strings. Without a claim the row is its text. */
+export interface PluginCard {
+  pluginId: string
+  cardId: string
+  directive?: { name: string; attrs: Record<string, string> }
+}
+
 export type ChatMessage = {
   id: string
   role: SessionMessage['role']
@@ -44,6 +61,8 @@ export type ChatMessage = {
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
   asyncResultKind?: 'process'
+  /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
+  pluginCard?: PluginCard
   timestamp?: number
   completedAt?: number
   pending?: boolean

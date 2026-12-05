@@ -311,6 +311,8 @@ def _describe_lock_holder(record) -> str:
 
 def _acquire_msvcrt_lock(lock_path, handle, timeout):
     """Windows counterpart of ``_acquire_db_flock`` (no orphan break); same True / False / None contract."""
+    if sys.platform != "win32":
+        return None
     import msvcrt
     deadline = time.monotonic() + timeout
     while True:

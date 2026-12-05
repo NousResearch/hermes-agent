@@ -48,7 +48,7 @@ async def shell_exec(connection, ref, params):
     backend = str(json.loads(policy.terminal_json).get('TERMINAL_ENV') or '').strip().lower()
     if backend not in _LOCAL_BACKENDS:
         raise AuthorityRefusal('unsupported_terminal_backend', field='terminal.backend', detail=backend)
-    from tools.approval_detection import detect_dangerous_command, detect_hardline_command
+    from approval.detection.patterns import detect_dangerous_command, detect_hardline_command
     # No prompt here, so anything the agent's gate would ask about is refused, including a command
     # the scanners could not read to the end (detect_dangerous_command reports that too).
     if detect_hardline_command(command)[0] or detect_dangerous_command(command)[0]:
@@ -59,7 +59,7 @@ async def shell_exec(connection, ref, params):
 def _run(command, cwd):
     from agent.redact import redact_sensitive_text
     from hermes_cli._subprocess_compat import windows_hide_flags
-    from tools.environments.local import build_subprocess_env
+    from terminal_backends.local import build_subprocess_env
     # shell=True keeps the user-facing !cmd grammar (pipes, redirects); the child never inherits
     # credentials the long-lived owner holds, nor a launch profile's .env residue in a routed one.
     if not os.path.isdir(cwd):  # a deleted checkout / worktree: never fall back to the owner's cwd

@@ -223,7 +223,7 @@ def _expand_quote_links(quote: Any, replied: Any) -> str:
     text = getattr(quote, "text", None)
     source = getattr(replied, "text", None)
     if not text or not isinstance(text, str):
-        return text
+        return text or ""
     if source:
         entities = getattr(replied, "entities", None) or []
     else:

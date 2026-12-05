@@ -33,10 +33,12 @@ import { $activeConnectionId } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
 import { ensureGatewayAgent } from '@/store/profile'
 import { $settingsScopeProfile } from '@/store/settings-scope'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { CLOUD_AGENT_PARAM } from './backup-palette'
 import { AgentList, ConfirmPanel, OrgPicker, Outcome, ProgressSteps } from './backup-transfer-views'
 import { SettingsContent, SettingsSection } from './primitives'
+import { SettingsPageDescription } from './settings-card'
 import { WebappOauthPasteField } from './webapp-oauth-paste-field'
 
 type Copy = BackupTransferTranslations
@@ -53,6 +55,7 @@ type Phase =
       agent: DesktopCloudAgent
       botsOff: string[]
       gatewayDown: boolean
+      routinesPaused: number
       target: TransferEndpoint
       undoArchive: string
     }
@@ -142,18 +145,28 @@ interface TransferCardProps {
   owner: TransferEndpoint
 }
 
-/** The done line, plus which bots came over switched off (when any did); a gateway that did not
- *  start again replaces the done line: the files arrived but the agent is not running. */
-function doneBody(copy: Copy, agent: string, botsOff: string[], gatewayDown: boolean, locale: string): string {
-  const done = gatewayDown ? copy.gatewayDown(agent) : copy.doneHelp(agent)
+/** The done line, plus which bots came over switched off and how many routines came over paused
+ *  (when any did); a gateway that did not start again replaces the done line: the files arrived but
+ *  the agent is not running. */
+function doneBody(
+  copy: Copy,
+  agent: string,
+  botsOff: string[],
+  routinesPaused: number,
+  gatewayDown: boolean,
+  locale: string
+): string {
+  const lines = [gatewayDown ? copy.gatewayDown(agent) : copy.doneHelp(agent)]
 
-  if (!botsOff.length) {
-    return done
+  if (botsOff.length) {
+    lines.push(copy.botsOff(new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(botsOff), agent))
   }
 
-  const bots = new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(botsOff)
+  if (routinesPaused > 0) {
+    lines.push(copy.routinesPaused(routinesPaused, agent))
+  }
 
-  return `${done} ${copy.botsOff(bots, agent)}`
+  return lines.join(' ')
 }
 
 function TransferCard({ copy, hint, owner }: TransferCardProps) {
@@ -196,6 +209,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
         botsOff: result.messagingOff,
         gatewayDown: result.gatewayDown,
         kind: 'done',
+        routinesPaused: result.routinesPaused,
         target: point.target,
         undoArchive: point.archive
       })
@@ -303,7 +317,7 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
               primary: true
             }
           ]}
-          body={doneBody(copy, phase.agent.name, phase.botsOff, phase.gatewayDown, locale)}
+          body={doneBody(copy, phase.agent.name, phase.botsOff, phase.routinesPaused, phase.gatewayDown, locale)}
           title={copy.doneTitle}
         />
       ),
@@ -354,10 +368,16 @@ export function BackupSettings() {
   const { search } = useLocation()
   const hint = useMemo(() => (new URLSearchParams(search).get(CLOUD_AGENT_PARAM) ?? '').trim(), [search])
   const transfer = transferAvailable()
+  const redesign = usePortalShell()
 
   return (
     <SettingsContent>
-      {transfer && <p className="mb-4 pt-2 text-xs text-muted-foreground">{copy.intro}</p>}
+      {transfer &&
+        (redesign ? (
+          <SettingsPageDescription>{copy.intro}</SettingsPageDescription>
+        ) : (
+          <p className="mb-4 pt-2 text-xs text-muted-foreground">{copy.intro}</p>
+        ))}
       <BackupCard copy={copy} owner={owner} />
       {transfer && <TransferCard copy={copy} hint={hint} owner={owner} />}
     </SettingsContent>

@@ -605,6 +605,16 @@ const MarkdownStreamingContext = createContext(false)
 
 const parseSettledMarkdownIntoBlocksCached = (markdown: string) => parseMarkdownIntoBlocksCached(markdown, false)
 
+// Complete text still needs the chat preprocessor, but must not acquire
+// synthetic delimiters for content the sender is no longer writing.
+function preprocessSettledMarkdown(text: string): string {
+  try {
+    return preprocessMarkdown(text)
+  } catch {
+    return text
+  }
+}
+
 /**
  * Paragraph override. Almost always a plain `<p>` — but a paragraph that is
  * exactly one `::name{...}` directive claimed by a plugin renders as that
@@ -885,17 +895,14 @@ function MarkdownTextSurface({
             containerProps={surfaceContainerProps}
             lineNumbers={false}
             mode="streaming"
-            // Incomplete-markdown repair runs in preprocessWithTailRepair on the
-            // full accumulated text; the built-in tail-bounded remend is disabled
-            // because a custom parseMarkdownIntoBlocksFn is supplied, and
-            // parseIncompleteMarkdown stays false to avoid a second full-text
-            // remend pass.
+            // Apply incomplete-markdown repair only while the message is
+            // streaming. Keep Streamdown's own repair disabled in both states.
             parseIncompleteMarkdown={false}
             parseMarkdownIntoBlocksFn={
               isStreaming ? parseMarkdownIntoBlocksCached : parseSettledMarkdownIntoBlocksCached
             }
             plugins={plugins}
-            preprocess={preprocessWithTailRepair}
+            preprocess={isStreaming ? preprocessWithTailRepair : preprocessSettledMarkdown}
             remarkPlugins={REMARK_PLUGINS}
           />
         </TextMessagePartProvider>

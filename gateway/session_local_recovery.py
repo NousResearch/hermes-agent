@@ -1,8 +1,11 @@
 """Restore only private, profile-bound local policy into the existing authority."""
 import asyncio
 import contextlib
+import copy
 import json
 import logging
+from collections import OrderedDict
+from threading import Lock
 
 from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource, _session_key_namespace
@@ -15,6 +18,22 @@ from persistence.core.errors import AuthorityRefusal
 # whatever profile it was launched as. The suffix after this prefix is the receipt's own chat.
 _LEGACY_LOCAL_PREFIX = 'agent:main:local:'
 _LEGACY_NAMESPACE = 'agent:main'
+
+# Display history is rebuilt from the full lineage on every request: on a 500-message room that is
+# 100-350 ms, and a client polling history pays it on every poll. The revision fingerprint below
+# changes on every message insert/update (its SQLite trigger bumps ``transcript_revision``) and on
+# a lineage change, so a cache entry can be reused exactly while the transcript it describes is
+# unchanged. Entries hold a private copy; callers always receive a copy of their own.
+_DISPLAY_ROWS_CACHE: OrderedDict[tuple, tuple[frozenset[str], tuple[dict, ...], bool]] = OrderedDict()
+_DISPLAY_ROWS_CACHE_LOCK = Lock()
+_DISPLAY_ROWS_CACHE_MAX = 16
+
+
+def _display_rows_cache_key(store, target, revision, max_messages: int) -> tuple:
+    scope = store.scope
+    return (str(scope.profile_dir), scope.name, str(target), revision.lineage_ids,
+            revision.active_count, revision.max_active_id, revision.transcript_revision,
+            int(max_messages))
 
 
 def local_adapter_map(authority):
@@ -340,17 +359,42 @@ def display_rows(store, target):
     (``local_history``'s fence). The display rows are the compression lineage as main's resume and the
     REST transcript show it: every live row, and the newest compaction-archived rows that fit what the
     live rows leave of ``RESUME_HISTORY_BYTES`` (``truncated`` when older ones were left out). A lineage
-    over the resume cap shows only the live rows."""
+    over the resume cap shows only the live rows.
+
+    The result is cached by the lineage revision: a poll of unchanged history costs one revision read
+    instead of rebuilding the whole display projection.
+    """
     from persistence.conversation.messages import ConversationRequest, ResumeTooLarge, TranscriptView
     from storage_limits import resolved_max_resume_messages
+    max_messages = resolved_max_resume_messages()
+    # A write racing the reads below can only produce rows newer than this key. The revision counters
+    # are monotonic, so that newer state is never served under the older fingerprint on a later call.
+    revision = store.messages.conversation_revision(target, include_lineage=True)
+    key = _display_rows_cache_key(store, target, revision, max_messages)
+    with _DISPLAY_ROWS_CACHE_LOCK:
+        cached = _DISPLAY_ROWS_CACHE.get(key)
+        if cached is not None:
+            _DISPLAY_ROWS_CACHE.move_to_end(key)
+    if cached is not None:
+        return set(cached[0]), copy.deepcopy(list(cached[1])), cached[2]
+
     live_rows = _live_rows(store, target)
     live = {row['_row_id'] for row in live_rows}
+    result: tuple[frozenset[str], tuple[dict, ...], bool]
     try:
-        store.messages.assert_resume_safe(target, max_messages=resolved_max_resume_messages())
+        store.messages.assert_resume_safe(target, max_messages=max_messages)
     except ResumeTooLarge:
-        return live, [], False
-    kept, truncated = _fit_archive(live_rows, [row.as_openai_message() for row in store.messages.read_conversation(
-        target, ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True, include_row_ids=True))])
+        kept, truncated = [], False
+        result = (frozenset(live), (), False)
+    else:
+        kept, truncated = _fit_archive(live_rows, [row.as_openai_message() for row in store.messages.read_conversation(
+            target, ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True, include_row_ids=True))])
+        result = (frozenset(live), tuple(copy.deepcopy(kept)), truncated)
+    with _DISPLAY_ROWS_CACHE_LOCK:
+        _DISPLAY_ROWS_CACHE[key] = result
+        _DISPLAY_ROWS_CACHE.move_to_end(key)
+        while len(_DISPLAY_ROWS_CACHE) > _DISPLAY_ROWS_CACHE_MAX:
+            _DISPLAY_ROWS_CACHE.popitem(last=False)
     return live, kept, truncated
 
 

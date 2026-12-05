@@ -251,6 +251,33 @@ A captionless voice note can only match them with `voice_mention_patterns: true`
 voice note first (off by default: every unaddressed voice note then goes to your speech-to-text provider; the
 turn reuses that transcript).
 
+#### Observe group chatter without auto-replying
+
+With `require_mention: true`, the bot normally drops every group message that does not address it, so a later
+"what do you think of the plan above?" reaches a model that never saw the plan. Observe mode keeps that chatter
+as context, the way the Telegram adapter's mode of the same name does:
+
+```yaml
+whatsapp:
+  group_policy: allowlist
+  group_allow_from:
+    - "120363001234567890@g.us"
+  require_mention: true
+  observe_unmentioned_group_messages: true
+```
+
+An unaddressed message of a group named explicitly in `group_allow_from` is appended to that group's shared
+session as observed context, tagged `[sender name|sender id]`, and does not dispatch the agent. A voice note is
+transcribed when speech to text is enabled for the profile and the sender would be allowed to use the bot;
+otherwise its observed line names the cached file. A photo, video or document is cached and its observed line
+gives the saved path, so the agent opens it only when someone asks about it. A later mention, reply to the bot
+or mention pattern in that group runs on the same shared session, tagged with its sender, and the model receives
+the observed lines in a separate context only block. Slash commands sent in the group act on that shared
+session. Groups admitted through `*`, groups in `free_response_chats`, and every policy other than `allowlist`
+are never observed, since observed context is shared by every member of the group.
+
+Equivalent environment variable: `WHATSAPP_OBSERVE_UNMENTIONED_GROUP_MESSAGES=true`.
+
 Then start the gateway:
 
 ```bash

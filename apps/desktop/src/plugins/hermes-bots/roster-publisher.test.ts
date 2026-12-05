@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type * as HermesSdk from '@hermes/plugin-sdk'
 import { queryClient } from '@hermes/plugin-sdk'
 import { afterEach, expect, it, vi } from 'vitest'

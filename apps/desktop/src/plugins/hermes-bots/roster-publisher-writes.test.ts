@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type * as HermesSdk from '@hermes/plugin-sdk'
 import { host, queryClient } from '@hermes/plugin-sdk'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -49,7 +50,12 @@ function sharedGateway() {
     async () =>
       ({
         agents: [
-          { connectionId: 'lab', connectionKind: 'remote', profile: 'ada', profileMetadata: row(union ?? gateway.meta) },
+          {
+            connectionId: 'lab',
+            connectionKind: 'remote',
+            profile: 'ada',
+            profileMetadata: row(union ?? gateway.meta)
+          },
           // Filed into a section nobody here knows by name.
           {
             connectionId: 'lab',

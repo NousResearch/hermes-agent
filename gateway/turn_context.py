@@ -25,6 +25,7 @@ class TurnContext:
     _live_status_adapter: Any = None
     _live_status_mode: str = "off"
     _thinking_enabled: bool = False
+    compact_progress_outcome: str = "stopped"
     progress_mode: str = "off"
     progress_grouping: str = "grouped"
     tool_progress_enabled: bool = False

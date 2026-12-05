@@ -212,6 +212,27 @@ def _resolve_channel_runtime(runner, source, model, runtime_kwargs) -> tuple[str
 
 
 class GatewayTurnPrepareMixin:
+    def _run_agent_bind_turn_wiring(
+        self, turn_ctx: TurnContext, turn_runner: TurnRunner, source: SessionSource,
+        event_message_id: Optional[str], _native_slack_task_cards: bool,
+    ) -> Optional[dict[str, Any]]:
+        """Resolve progress threading, then publish progress metadata and the sync→async bridges onto
+        ``turn_ctx`` (the one-slot holders shared with run_sync's executor thread are TurnContext
+        defaults). Returns ``_status_thread_metadata``."""
+        turn_ctx._progress_metadata, turn_ctx._progress_reply_to, _status_thread_metadata = (
+            self._run_agent_progress_threading(source, event_message_id, _native_slack_task_cards)
+        )
+        # Bridges: sync step/event/status callbacks → async hooks.emit and adapter.send.
+        turn_ctx._loop_for_step = asyncio.get_running_loop()
+        turn_ctx._hooks_ref = self.hooks
+        turn_ctx._step_callback_sync = turn_runner._step_callback_sync
+        turn_ctx._event_callback_sync = turn_runner._event_callback_sync
+        turn_ctx._status_callback_sync = turn_runner._status_callback_sync
+        turn_ctx.bind_status_adapter(lambda: self._delivery_adapter_for(source))
+        turn_ctx._status_chat_id = source.chat_id
+        turn_ctx._status_thread_metadata = _status_thread_metadata
+        return _status_thread_metadata
+
     def _resolve_session_agent_runtime(
         self, *, source: Optional[SessionSource] = None, session_key: Optional[str] = None,
         user_config: Optional[dict] = None, fallback: bool = True, record_notice: bool = True,

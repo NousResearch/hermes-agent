@@ -10,7 +10,7 @@ description: "Turn your Hermes profiles into a roster of named Bots — each wit
 Bot Mode ships **built into [Hermes Desktop](./desktop.md)** and the **[Webapp](./desktop.md#use-the-desktop-workspace-from-a-browser)** and is **on by default** — no install needed:
 
 - **Redesigned interface (default in Desktop and Webapp):** bots appear as gateway-grouped cards in the **Agents** section of the left **Chats** sidebar (with a **Group chats** section above it once you create a group), the **Agents** item in the left navigation rail opens the full-page directory and agent settings, and recurring tasks live in the **Routines** view in the left navigation rail (plus quick toggles in each chat's **Overview** pane).
-- **Classic interface** (when **Redesigned interface** is turned off in Settings → Appearance → Advanced, or in the Webapp with `?shell=classic`): Bot Mode appears as a **Bots** tab next to **Sessions** in the left sidebar, with a **Routines** tile docked beside the conversation while the **Bots** tab is active.
+- **Classic interface** (when **Redesigned interface** is turned off in Settings → Appearance, or in the Webapp with `?shell=classic`): Bot Mode appears as a **Bots** tab next to **Sessions** in the left sidebar, with a **Routines** tile docked beside the conversation while the **Bots** tab is active.
 
 In the Webapp, Agents, Bot Chats, group chats, `@mentions`, and Routines work the same way as in native Desktop. Viewing an **Agent Screen** over the network requires HTTPS (or an SSH tunnel to `127.0.0.1`), and cross-machine Bot-to-Bot DMs via the client relay require a Desktop window or Webapp tab to stay connected (use [`hermes peer`](#bot-initiated-dms-across-machines-hermes-peer) for always-on headless delivery).
 

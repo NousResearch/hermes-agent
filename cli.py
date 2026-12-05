@@ -1365,7 +1365,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _expand_slash_prefix(self, cmd_original: str, cmd_lower: str, skill_commands, skill_bundles) -> bool:
         """Unique-prefix expansion against built-in COMMANDS + skill commands/bundles (agrees with tab-completion)."""
-        from hermes_cli.commands import COMMANDS, resolve_command
+        from hermes_cli.commands import COMMANDS, resolve_command, unique_command_prefix_matches
         typed_base = cmd_lower.split()[0]
         registered = resolve_command(typed_base)
         if registered is not None and registered.gateway_only:  # a real command, just not one this CLI runs
@@ -1373,16 +1373,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             _cprint(f"{_ACCENT}{messaging_only_line(typed_base.lstrip('/'))}{_RST}")
             return True
         all_known = set(COMMANDS) | set(skill_commands) | set(skill_bundles)
-        matches = [c for c in all_known if c.startswith(typed_base)]
-        if len(matches) > 1:
-            if typed_base in matches:
-                matches = [typed_base]
-            else:
-                # Unique shortest match wins: /qui -> /quit (5) over /quint-pipeline (15)
-                min_len = min(len(c) for c in matches)
-                shortest = [c for c in matches if len(c) == min_len]
-                if len(shortest) == 1:
-                    matches = shortest
+        matches = unique_command_prefix_matches(all_known, typed_base)
         if len(matches) == 1 and matches[0] != typed_base:
             # Expand to the full name, preserving arguments.
             return self.process_command(matches[0] + cmd_original.strip()[len(typed_base):], redispatch=True)

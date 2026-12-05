@@ -11,6 +11,7 @@ let page: Page
 
 // Each line's size at the Default preset (110%, the redesign's Figma sizes), found by its words.
 const LINES = {
+  diffCounts: { at: 10, scope: "[data-slot='aui_thread-content']", text: '+1' },
   usageGauge: { at: 10.4, scope: "[data-slot='aui_system-message-root']", text: /Today {2}\[\|\|/ },
   roomAuthor: { at: 12, scope: "[data-room-message='user']", text: 'Teknium' },
   roomNotice: { at: 12, scope: '[data-room-notice]', text: 'scout failed' },
@@ -94,5 +95,9 @@ test.describe('the redesigned transcript at every chat text size', () => {
 
   test('a /usage plan gauge grows with the chat text', async () => {
     await expectScales('usageGauge')
+  })
+
+  test("a file edit's +/- counts grow with the chat text", async () => {
+    await expectScales('diffCounts')
   })
 })

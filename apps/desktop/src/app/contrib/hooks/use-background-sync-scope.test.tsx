@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { selectPortalOwnersForChangeBatches } from '@/app/chat/sidebar/portal/portal-sidebar'
+import { selectPortalOwnersForChangeBatches } from '@/app/chat/sidebar/portal/use-sync-portal-backend-projects'
 import { handleLifecycleEvent } from '@/app/session/hooks/use-message-stream/gateway-event/lifecycle'
 import type { GatewayEventContext } from '@/app/session/hooks/use-message-stream/gateway-event/types'
 import type { SessionInfo } from '@/hermes'

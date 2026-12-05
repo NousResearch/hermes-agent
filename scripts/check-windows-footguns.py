@@ -518,6 +518,19 @@ FOOTGUNS: list[Footgun] = [
 ]
 
 
+def display_path(path: Path, root: Path = REPO_ROOT) -> str:
+    """Path for human output: repo-relative when possible, absolute otherwise.
+
+    Paths given explicitly on the command line may live outside the checkout
+    (``check-windows-footguns.py /elsewhere/file.py``), and ``relative_to``
+    raises ``ValueError`` for those.
+    """
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def should_scan_file(path: Path) -> bool:
     """Return True if this file is in scope for the checker."""
     # Skip the excluded dirs
@@ -528,9 +541,14 @@ def should_scan_file(path: Path) -> bool:
     for suffix in EXCLUDED_SUFFIXES:
         if str(path).endswith(suffix):
             return False
-    # Skip self and docs that intentionally mention the patterns
-    rel = path.relative_to(REPO_ROOT).as_posix()
-    if original_path(rel) in EXCLUDED_FILES:
+    # Skip self and docs that intentionally mention the patterns. A path outside
+    # the repository has no repo-relative form and so cannot be an EXCLUDED_FILES
+    # entry — skip the lookup instead of raising.
+    try:
+        rel = original_path(path.relative_to(REPO_ROOT).as_posix())
+    except ValueError:
+        rel = None
+    if rel in EXCLUDED_FILES:
         return False
     # Only scan text files (rough heuristic — .py, .md, .sh, .ps1, .yaml, etc.)
     if path.suffix in {".py", ".pyw", ".pyi"}:
@@ -977,7 +995,7 @@ def _scan_and_format(
         text = read_text(path) if read_text is not None else None
         matches = scan_file(path, FOOTGUNS, text=text)
         for lineno, line, fg in matches:
-            rel = path.relative_to(root).as_posix()
+            rel = display_path(path, root)
             out_lines.append(f"{rel}:{lineno}: [{fg.name}]")
             out_lines.append(f"    {line.strip()}")
             out_lines.append(f"    — {fg.message}")

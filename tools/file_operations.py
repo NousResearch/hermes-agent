@@ -240,10 +240,8 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         """Run ``command`` on the backend. cwd: explicit arg → live ``env.cwd`` →
         init-time ``self.cwd``. ``stdin_data`` is piped (bypasses ARG_MAX).
 
-        A lookup whose answer does not depend on the session directory (``echo $HOME``,
-        ``command -v rg``, ``rg --version``) passes ``cwd="/"``: once that directory is deleted
-        the wrapper's ``cd`` fails before the lookup runs, and the caller reads the failure as
-        "no such home", "ripgrep missing" or "ripgrep too old". ``/`` never moves the session."""
+        A command whose answer does not depend on the session directory passes
+        ``cwd=self._lookup_cwd()``; an explicit cwd other than the session's never moves it."""
         kwargs = {}
         if timeout:
             kwargs['timeout'] = timeout
@@ -272,13 +270,13 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             exit_code = 1
         return ExecuteResult(stdout=output, exit_code=exit_code, cwd_error=cwd_error)
 
-    def _has_command(self, cmd: str) -> bool:
+    def _has_command(self, cmd: str, cwd: str | None = None) -> bool:
         """Check if a command exists in the environment (cached); rg goes through
-        the resolver so a mid-session install becomes visible."""
+        the resolver so a mid-session install becomes visible. ``cwd``: see ``_exec``."""
         if cmd == "rg":
             return self._resolve_command(cmd) is not None
         if cmd not in self._command_cache:
-            result = self._exec(f"command -v {cmd} >/dev/null 2>&1 && echo 'yes'")
+            result = self._exec(f"command -v {cmd} >/dev/null 2>&1 && echo 'yes'", cwd=cwd)
             if result.cwd_error:  # the probe never ran: no verdict to cache
                 return False
             self._command_cache[cmd] = result.stdout.strip() == 'yes'
@@ -542,7 +540,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return translated
         if not path or not path.startswith('~'):
             return path
-        result = self._exec("echo $HOME", cwd="/")
+        result = self._exec("echo $HOME", cwd=self._lookup_cwd())
         if result.exit_code == 0 and result.stdout.strip():
             home = result.stdout.strip()
             if path == '~':
@@ -555,7 +553,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             slash_idx = rest.find('/')
             username = rest[:slash_idx] if slash_idx >= 0 else rest
             if username and re.fullmatch(r'[a-zA-Z0-9._-]+', username):
-                expand_result = self._exec(f"echo ~{username}", cwd="/")
+                expand_result = self._exec(f"echo ~{username}", cwd=self._lookup_cwd())
                 if expand_result.exit_code == 0 and expand_result.stdout.strip():
                     return expand_result.stdout.strip() + path[1 + len(username):]
         return path

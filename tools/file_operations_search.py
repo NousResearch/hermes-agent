@@ -119,6 +119,14 @@ def _search_stdout_and_limit(result: ExecuteResult) -> tuple[str, Optional[str]]
     return result.stdout, None
 
 
+def _missing_session_cwd_error(cwd: str, path: str) -> str:
+    """Refusal for a search that needs a session directory that is gone (same family as
+    ``ShellFileOperations._exec``'s ``cwd_error``): names the directory and the way out."""
+    return (f"working directory {cwd!r} does not exist or is not accessible on the active terminal "
+            f"backend (check terminal.cwd or the session cwd); {path!r} is resolved against it and "
+            "was not searched. Pass an absolute path, or cd to an existing directory first.")
+
+
 def _bundled_rg() -> Optional[str]:
     """Hermes's pinned ripgrep, forward-slashed for the shell transports, or None."""
     import pm
@@ -547,7 +555,7 @@ class SearchMixin:
 
         def _exec(self, command: str, cwd: Optional[str] = None, timeout: Optional[int] = None,
                   stdin_data: Optional[str] = None) -> ExecuteResult: ...
-        def _has_command(self, cmd: str) -> bool: ...
+        def _has_command(self, cmd: str, cwd: Optional[str] = None) -> bool: ...
         def _expand_path(self, path: str) -> str: ...
         def _escape_shell_arg(self, arg: str, translate_path: bool = True) -> str: ...
         def _escape_native_tool_arg(self, arg: str) -> str: ...
@@ -575,7 +583,7 @@ class SearchMixin:
         if bundled:
             self._rg_resolution_cache[cmd] = bundled
             return bundled
-        result = self._exec("command -v rg 2>/dev/null", cwd="/")
+        result = self._exec("command -v rg 2>/dev/null", cwd=self._lookup_cwd())
         if result.exit_code == 0 and result.stdout.strip():
             resolved = result.stdout.strip().splitlines()[0]
             if resolved == "yes":  # compatibility with old boolean-probe fakes
@@ -613,7 +621,7 @@ class SearchMixin:
         """Cached actionable error unless rg can sort exactly (full SemVer, >= 14)."""
         if executable in self._rg_modified_capability:
             return self._rg_modified_capability[executable]
-        result = self._exec(f"{self._quote_executable(executable)} --version", cwd="/", timeout=10)
+        result = self._exec(f"{self._quote_executable(executable)} --version", cwd=self._lookup_cwd(), timeout=10)
         match = self._RG_VERSION_RE.search(result.stdout or "")
         if result.exit_code == 0 and match and int(match.group(1)) >= 14:
             error = None
@@ -632,6 +640,18 @@ class SearchMixin:
         cwd = getattr(self.env, "cwd", None) or self.cwd
         return cwd, _cwd_usable(cwd)
 
+    def _lookup_cwd(self) -> Optional[str]:
+        """Where a command whose answer does not depend on the session directory runs (``echo
+        $HOME``, ``command -v``, ``rg --version``, ``find``/``stat`` over absolute paths): None,
+        the session directory, while it can be entered, so nothing changes for a live session;
+        ``/`` once it is gone on a host backend, where the search itself needs no shell and the
+        wrapper's failed ``cd`` read as "ripgrep missing" or "path not found". Other backends
+        run the search through the wrapper, which reports the missing directory itself."""
+        if not self._native_read_enabled():
+            return None
+        _cwd, usable = self._session_cwd_usable()
+        return None if usable else "/"
+
     def _run_rg_native(self, argv: list[str], fetch_limit: int, timeout: int,
                        merge_stderr: bool = False, row_mark: str = "") -> ExecuteResult:
         """Run ``argv`` (shell-quoted rg words) natively and stop reading after
@@ -649,12 +669,18 @@ class SearchMixin:
         prefixes each stdout line, like the shell path's ``| sed``."""
         from terminal_backends.local import _kill_process_group_posix, _make_run_env
         cwd, usable = self._session_cwd_usable()
-        if not usable:
-            # Popen would fail before rg starts. ``_path_exists_probe`` already refused every root
-            # that needs that directory, so the roots left are absolute and "/" changes no result.
-            # Never an ancestor: a relative root would find its namesake there.
-            cwd = "/"
         args = shlex.split(" ".join(argv))
+        if not usable:
+            # Popen would fail before rg starts. Roots follow the last ``--``: absolute ones do
+            # not need the directory and run from "/". A relative one is refused here as well as
+            # in ``_path_exists_probe``, because the directory can vanish between that probe and
+            # this spawn (a filename search waits for its root in between), and it must never be
+            # searched under "/" or an ancestor, where it would find a namesake.
+            roots = args[len(args) - args[::-1].index("--"):] if "--" in args else []
+            relative = [root for root in roots if not os.path.isabs(root)] if roots else ["."]
+            if relative:
+                return ExecuteResult(stdout=f"rg: {_missing_session_cwd_error(cwd, relative[0])}", exit_code=2)
+            cwd = "/"
         try:
             proc = subprocess.Popen(
                 args, cwd=cwd, env=_make_run_env(self.env.env), stdin=subprocess.DEVNULL,
@@ -841,11 +867,7 @@ class SearchMixin:
             if not usable:
                 # The shell transport reports this through ``_exec``; without it "." reads as
                 # "Path not found" and the model goes looking for a path that was never the fault.
-                return ExecuteResult(exit_code=126, cwd_error=(
-                    f"working directory {cwd!r} does not exist or is not accessible on the active "
-                    f"terminal backend (check terminal.cwd or the session cwd); {path!r} is resolved "
-                    "against it and was not searched. Pass an absolute path, or cd to an existing "
-                    "directory first."))
+                return ExecuteResult(exit_code=126, cwd_error=_missing_session_cwd_error(cwd, path))
             return ExecuteResult(stdout="exists" if os.path.exists(os.path.join(cwd, path)) else "not_found")
         return self._exec(f"test -e {self._escape_shell_arg(path)} && echo exists || echo not_found")
 
@@ -1093,7 +1115,7 @@ class SearchMixin:
             "printf '%s\\n' \"${mtime:-0}\"; "
             "done"
         )
-        result = self._exec(script, timeout=60, stdin_data="\n".join(paths))
+        result = self._exec(script, cwd=self._lookup_cwd(), timeout=60, stdin_data="\n".join(paths))
 
         mtimes = []
         for line in result.stdout.splitlines()[:len(paths)]:
@@ -1122,7 +1144,12 @@ class SearchMixin:
         the matching directory entries so the tool honours its documented
         ls-replacement contract.
         """
-        if fetch_limit <= 0 or not self._has_command("find"):
+        lookup_cwd = self._lookup_cwd()
+        if lookup_cwd and not os.path.isabs(path):
+            return [], None  # the session directory vanished after rg ran: never ``find .`` from "/"
+        # A live session keeps the plain lookup; only a deleted directory needs it run from "/".
+        has_find = self._has_command("find", cwd=lookup_cwd) if lookup_cwd else self._has_command("find")
+        if fetch_limit <= 0 or not has_find:
             return [], None
 
         escaped_path = self._escape_shell_arg(path)
@@ -1134,7 +1161,9 @@ class SearchMixin:
             f"! -name '.*' -name {escaped_pattern} -printf '%T@ %p\\n' "
             f"2>/dev/null | sort -rn"
         )
-        result = self._exec(cmd, timeout=30)
+        result = self._exec(cmd, cwd=lookup_cwd, timeout=30)
+        if result.cwd_error:  # find never ran: the wrapper's message is not a list of directories
+            return [], None
         stdout, limit_reason = _search_stdout_and_limit(result)
 
         if not stdout.strip() and not limit_reason:
@@ -1143,7 +1172,7 @@ class SearchMixin:
                 f"find -H {escaped_path} -mindepth 1 {hidden_prune} -o -type d "
                 f"! -name '.*' -name {escaped_pattern} 2>/dev/null"
             )
-            result = self._exec(cmd_simple, timeout=30)
+            result = self._exec(cmd_simple, cwd=lookup_cwd, timeout=30)
             stdout, limit_reason = _search_stdout_and_limit(result)
 
         dirs = []
@@ -1356,7 +1385,7 @@ class SearchMixin:
         # when rg already timed out — partial file results must not be presented
         # as a coherent page. Only the single-root path supplements (a multi-root
         # walk is already the merged view across roots).
-        if limit_reason != "search_timeout" and isinstance(path, str) and self._has_command("find"):
+        if limit_reason != "search_timeout" and isinstance(path, str):
             dirs, directory_limit_reason = self._search_directories_with_find(glob_pattern, path, fetch_limit)
             if dirs:
                 existing = set(all_files)

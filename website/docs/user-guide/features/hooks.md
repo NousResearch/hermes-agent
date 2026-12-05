@@ -2120,6 +2120,10 @@ The same field is included by the shared outbound-webhook payload builder.
 {"action": "continue", "message": "Run the formatter, then finish."}
 {"decision": "block",  "reason":  "Run the formatter, then finish."}
 
+// Claude-Code `continue: false` (with optional `stopReason`) wins over `decision`:
+// pre_tool_call blocks the call, pre_llm_call blocks the turn, pre_verify lets the turn end.
+{"continue": false, "stopReason": "Policy: no shell writes in this repo"}
+
 // Silent no-op — any empty / non-matching output is fine:
 ```
 

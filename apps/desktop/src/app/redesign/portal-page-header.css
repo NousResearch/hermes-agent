@@ -74,7 +74,7 @@
   grid-area: eyebrow;
   margin-bottom: 0.25rem;
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);
@@ -471,6 +471,19 @@
 :where(:root[data-shell='portal']) .portal-page-sticky-bar:is([data-pinned], [data-title-visible]) {
   border-bottom-color: var(--portal-stroke-divider);
   background: var(--portal-surface-stage);
+}
+
+/* A bar sticks below its scroller's top padding (the agent page's breadcrumb band), and the content
+   scrolled past it still paints in that band, sliced along the bar's top edge (HADESK-393). Once
+   pinned, the bar is stuck, so everything above it is that band: fill it up to the scroller's edge,
+   which clips the overreach. */
+:where(:root[data-shell='portal']) .portal-page-sticky-bar:is([data-pinned], [data-title-visible])::before {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 100%;
+  height: 100vh;
+  background: var(--portal-surface-stage);
+  content: '';
 }
 
 /* The page hero's "content paints above the artwork" rule (page-hero.css) gives every following

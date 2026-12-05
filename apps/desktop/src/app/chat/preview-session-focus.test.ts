@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
 vi.mock('./right-rail/preview', () => ({ PreviewTilePane: () => null }))

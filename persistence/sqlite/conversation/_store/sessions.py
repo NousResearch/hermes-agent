@@ -1830,7 +1830,8 @@ def delete_sessions(
 ) -> tuple[int, tuple[str, ...]]:
     """Bulk delete with :meth:`delete_session` semantics per row, in ONE transaction. Unknown ids
     are skipped (UI selection can race another tab's delete). With ``exclude_active_write_guards``, rows
-    protected by an active turn lease or compression lock are skipped and, when given, appended
+    protected by an active turn lease or compression lock, or whose admission/worker ledger holds live
+    (queued, started or unknown) work, are skipped and, when given, appended
     to ``skipped_ids`` so callers can tell the user. Returns the number deleted.
 
     With ``include_compression_chain=True``, each selected id is expanded to its full
@@ -1860,6 +1861,10 @@ def delete_sessions(
         # compression lock anywhere in it) keeps its selected root listed too.
         expanded = expand(existing)
         guard_pool = [*expanded, *_collect_delegate_child_ids(conn, expanded)]
+        from persistence.sqlite.conversation._store.retirement import _LIVE_LEDGER_SQL
+
+        def _guarded_or_busy(ids):  # queued/started/unknown ledger work would refuse the whole batch at retirement
+            return _guarded_ids(holder, conn, ids) or any(conn.execute(_LIVE_LEDGER_SQL, (x, x)).fetchone() for x in ids)
         if exclude_active_write_guards:
             # A root is skipped when it or any delegate child it would cascade is guarded, so the
             # cascade below never deletes a guarded row reported back as kept. When the chain
@@ -1867,18 +1872,18 @@ def delete_sessions(
             # a torn chain would re-surface it (the root re-projects onto a surviving link).
             # One batched check first; per-root attribution only when something is guarded.
             active_ids: set = set()
-            if _guarded_ids(holder, conn, guard_pool):
+            if _guarded_or_busy(guard_pool):
                 if include_compression_chain:
                     for sid in existing:
                         member_lineage = set(_expand_compression_lineage(holder, conn, [sid]))
                         member_lineage.add(sid)
-                        if _guarded_ids(holder, conn, [*member_lineage,
+                        if _guarded_or_busy([*member_lineage,
                                 *_collect_delegate_child_ids(conn, list(member_lineage))]):
                             active_ids.add(sid)
                 else:
                     active_ids = {
                         sid for sid in existing
-                        if _guarded_ids(holder, conn, [*(members := expand([sid])),
+                        if _guarded_or_busy([*(members := expand([sid])),
                                                     *_collect_delegate_child_ids(conn, members)])
                     }
             existing = [sid for sid in existing if sid not in active_ids]

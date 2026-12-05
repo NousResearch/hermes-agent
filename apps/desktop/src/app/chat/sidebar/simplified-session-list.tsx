@@ -67,11 +67,17 @@ export interface SessionListCap {
   extra?: number
   onShowMore?: () => void
   onShowLess?: () => void
+  /** Older chats the backend has not sent yet: the agent pages them in once its loaded ones are all
+   *  shown, so paging lives inside the expanded agent that owns it (HADESK-268). */
+  loadMore?: { loading: boolean; onLoad: () => void }
 }
 interface SessionFoldState {
   shown: SessionInfo[]
   hiddenCount: number
   isExpanded: boolean
+  /** Show less is offered only when folding back would hide a chat: a page that brought in no
+   *  more of this list leaves it expanded with nothing to fold. */
+  collapsible: boolean
   foldable: boolean
 }
 
@@ -84,7 +90,7 @@ function resolveSessionFold(
   now: number
 ): SessionFoldState {
   if (!cap || searching) {
-    return { foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
+    return { collapsible: false, foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
   }
 
   const softKeep = (row: SessionInfo) =>
@@ -101,9 +107,10 @@ function resolveSessionFold(
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
   const isExpanded = cap.showAll || extra > 0
-  const foldable = hiddenCount > 0 || (isExpanded && baseFolded.length < ordered.length)
+  const collapsible = isExpanded && baseFolded.length < ordered.length
+  const foldable = hiddenCount > 0 || Boolean(cap.loadMore) || collapsible
 
-  return { foldable, hiddenCount, isExpanded, shown }
+  return { collapsible, foldable, hiddenCount, isExpanded, shown }
 }
 
 function SessionFoldBar({
@@ -123,7 +130,7 @@ function SessionFoldBar({
       data-expanded={fold.isExpanded ? 'true' : undefined}
       data-slot="portal-session-more-row"
     >
-      {fold.hiddenCount > 0 && (
+      {fold.hiddenCount > 0 ? (
         <RowButton
           aria-expanded={fold.isExpanded}
           className="portal-session-more"
@@ -131,8 +138,20 @@ function SessionFoldBar({
         >
           {t.simplifiedAgents.showMoreChats}
         </RowButton>
+      ) : (
+        cap.loadMore && (
+          <RowButton
+            aria-busy={cap.loadMore.loading || undefined}
+            className="portal-session-more"
+            data-load-more=""
+            disabled={cap.loadMore.loading}
+            onClick={cap.loadMore.onLoad}
+          >
+            {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
+          </RowButton>
+        )
       )}
-      {fold.isExpanded && (
+      {fold.collapsible && (
         <RowButton
           aria-expanded={true}
           className="portal-session-more portal-session-less"
@@ -258,13 +277,11 @@ function SessionRowTrailingMeta({
     <span className="portal-session-meta" data-slot="session-meta">
       {profile && (
         <>
-          <span
-            aria-label={`${t.simplifiedAgents.agents}: ${profile}`}
-            className="portal-session-meta-agent"
-            title={profile}
-          >
-            {profile}
-          </span>
+          <OverflowTip label={profile} placement="row">
+            <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`} className="portal-session-meta-agent">
+              {profile}
+            </span>
+          </OverflowTip>
           <span aria-hidden="true" className="portal-session-meta-sep">
             ·
           </span>

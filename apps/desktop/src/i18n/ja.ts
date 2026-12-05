@@ -1280,6 +1280,10 @@ export const jaOverrides = {
       updateDirFailed: 'デフォルトディレクトリを更新できませんでした',
       clearDirFailed: 'デフォルトディレクトリをクリアできませんでした'
     },
+    backup: {
+      unavailableHere:
+        'このエージェントでは使用できません。設定はマシン上の設定ファイルではなくリモート構成に保存されており、バックアップと転送はそのファイルをコピーするためです。'
+    },
     toolsets: {
       loadingConfig: '設定を読み込み中',
       savedTitle: '認証情報を保存しました',
@@ -1357,6 +1361,10 @@ export const jaOverrides = {
         needsSetupConfirmAction: 'それでも選択する'
       },
       browserRealProfile: {
+        unavailable:
+          '使用できません。Hermes を実行しているマシンに既定ブラウザとして Chrome、Edge、Brave、Chromium のいずれも設定されていないため、コピーするプロファイルがありません。クラウドエージェントには常にありません。',
+        unavailableNoProfile:
+          'まだ使用できません。Hermes を実行しているマシンの既定ブラウザが一度も起動されていないため、コピーするプロファイルがありません。一度起動してプロファイルを作成してから、もう一度お試しください。',
         label: '実際のブラウザプロファイルを使用',
         description:
           '既定ブラウザのログイン情報と Cookie を管理されたスナップショットにコピーし、エージェントはそれを使ってブラウジングします。アプリ内ブラウザにもそれでログインします。実際のプロファイルが直接開かれることはありません。新しいセッションに適用されます。',
@@ -3090,7 +3098,8 @@ export const jaOverrides = {
       updateFailed: 'モデルオプションの更新に失敗しました',
       fastFailed: '高速モードの更新に失敗しました',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Daybreak の更新に失敗しました'
+      daybreakFailed: 'Daybreak の更新に失敗しました',
+      extendedContext: (size: string) => `${size} コンテキスト`
     },
     gatewayMenu: {
       connectionLabel: '接続',
@@ -3605,6 +3614,8 @@ export const jaOverrides = {
       },
       contentRefusedNotice: 'このメッセージはモデルの安全フィルターによって拒否されました。別の内容でお試しください。',
       editMessage: 'メッセージを編集',
+      pinPrompts: 'プロンプトを固定',
+      unpinPrompts: 'プロンプトの固定を解除',
       stop: '停止',
       restorePrevious: '前のチェックポイントに戻す',
       restoreCheckpoint: 'チェックポイントを復元',
@@ -3632,6 +3643,7 @@ export const jaOverrides = {
       copyFile: 'ファイルをコピー',
       copyPath: 'パスをコピー',
       failedCalls: (count: number) => `失敗したツール呼び出し: ${count}`,
+      notRecordedCalls: (count: number) => `記録されていない追加のツール呼び出し: ${count}`,
       skillActivity: {
         loading: 'スキルを読み込み中',
         loaded: 'スキルを読み込みました',
@@ -3658,6 +3670,12 @@ export const jaOverrides = {
       resultUnavailable: '結果を取得できません',
       resultInterrupted: '中断されました',
       memoryWriteNoted: 'メモリへの書き込みを記録',
+      previewSummary: size => `プレビューを表示中（合計 ${size}）`,
+      previewSummaryUnknown: 'プレビューを表示中',
+      showAllOutput: 'すべて表示',
+      loadingFullOutput: '読み込み中…',
+      loadFullOutputFailed: '完全な出力を読み込めませんでした',
+      retryLoadFullOutput: '再試行',
       actions: {
         read: '読み取り完了',
         reading: '読み取り中',

@@ -600,6 +600,9 @@ export interface PaginatedSessions {
   errors?: Array<{ profile: string; error: string }>
   /** `{profile: 'corrupt'}` for each listed profile whose state.db is structurally damaged. */
   storage?: Record<string, 'corrupt'>
+  /** Saved gateways this all-profiles answer holds no rows from (not connected, or their read
+   *  failed): their known rows are kept, not dropped. Set by the native app's main process. */
+  uncovered_connections?: string[]
 }
 
 export interface SessionCreateResponse {
@@ -765,6 +768,13 @@ export interface SessionMessage {
    *  user-visible reply when `content` persisted empty (#68321). */
   codex_message_items?: unknown
   content: unknown
+  /** True when the backend sent a bounded preview of this tool result (`tool_preview_chars`);
+   *  fetch `GET /api/sessions/{id}/messages/{rowId}` on demand for the full body. */
+  content_truncated?: boolean
+  /** Full UTF-8 byte length of the stored content before preview truncation. */
+  content_bytes?: number
+  /** Full character length of the stored content before preview truncation. */
+  content_chars?: number
   /** Backend-projected user-visible content when a physical row also carries internal model scaffolding. */
   display_content?: unknown
   /** Sanitized, profile-authorized public commentary supplied by the history backend. Never recover this from raw replay. */
@@ -811,6 +821,12 @@ export interface SessionMessage {
   tool_call_id?: null | string
   tool_calls?: unknown
   tool_name?: string
+}
+
+export interface SessionMessageResponse {
+  message: SessionMessage
+  profile?: string
+  session_id: string
 }
 
 export interface SessionMessagesResponse {
@@ -1420,6 +1436,9 @@ export interface PlatformStatus {
 export interface StatusResponse {
   shared_profile_warning?: boolean
   active_sessions: number
+  /** False on a config backend with no config.yaml (Remote Config): backup and restore copy that
+   *  file and the backend refuses them. Signed-in callers only; absent on an older backend. */
+  config_file_tooling?: boolean
   config_path: string
   config_version: number
   env_path: string
@@ -1438,6 +1457,12 @@ export interface StatusResponse {
   gateway_updated_at: string | null
   hermes_home: string
   latest_config_version: number
+  /** Whether `browser.use_real_profile` can work on the machine running Hermes (a supported default
+   *  Chromium is installed there). Signed-in callers only; absent on an older backend. */
+  real_browser_profile?: boolean
+  /** Why `real_browser_profile` is false: no supported default Chromium, or one that has never been
+   *  launched and so has no profile to copy yet. Absent when it is true. */
+  real_browser_profile_blocker?: 'no_default_browser' | 'no_profile'
   release_date: string
   version: string
 }

@@ -363,8 +363,8 @@ the search. New chat (16292:15511) is a 40px radius-3 slab with rimless mono key
 agent picker at the end. The open destination's rail button folds its panel and brings it back: Chats folds the chat sidebar
 ("Hide chats" / "Show chats", `aria-expanded`), Agents, Schedules and Settings their page panel
 ("Hide panel" / "Show panel"); it stays the open destination either way, and ⌘B does the same. Picking
-a destination with a panel from elsewhere shows it whole; a destination without one leaves a folded
-panel alone. Page panels carry no fold button of their own. While a panel is folded on a wide window,
+a destination from elsewhere never unfolds its panel: a panel the user folded stays folded through a
+trip to any other page (HADESK-400). Page panels carry no fold button of their own. While a panel is folded on a wide window,
 Simple mode brings it back from one floating 44×40 button at the stage's top-leading corner, under the
 band (1061:7816, `app/shell/panel-reveal.tsx`), and Advanced from the band's sidebar button; below wide
 the band's button is the sheet's menu in both. Dragging the sidebar's sash 72px under its 280px minimum
@@ -489,7 +489,11 @@ is 13px at 1.6 leading before user scaling. A pinned prompt keeps 12px of cleara
 below its bubble so clipped reply lines never touch it, and reply lines dissolve over the two
 lines beneath it: a still strip at the prompt's edge repaints the stage and fades out downwards
 (`aui_sticky-prompt-edge`). Never soften that edge with a mask on the turns that scroll: it changes
-every frame and redraws each covered reply whole. Retain the current branded
+every frame and redraws each covered reply whole. Below 640px a pinned prompt clamps to one line that
+fades along its end, and carries a pin button (`store/prompt-pin.ts`) that unpins every prompt for
+this app or browser: unpinned prompts stay in flow, whole and unclipped, and scroll away with their
+turn. The button also shows at any width while prompts are unpinned, so the way back stays on screen;
+at 640px and wider a pinned prompt shows no pin. Retain the current branded
 body font, timestamp preference, and working message actions; enabled timestamps
 use caption ink and sit above the bubble. Collapsed tool runs, including
 single-tool runs, use the dashed [2,4] summary frame with a status dot. The stage is a
@@ -925,7 +929,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 |---|---|---|---|
 | `--portal-font-display` | `var(--dt-font-chosen, 'Oswald'), var(--dt-font-sans)` | ″ | H1, panel, dialog and drawer titles, the wordmark. |
 | `--portal-font-body` | `var(--dt-font-chosen, 'Mona Sans'), var(--dt-font-sans)` | ″ | Every other line of UI. |
-| `--portal-font-mono` | `var(--dt-font-mono)` | ″ | Paths, ids, code and an agent's own words (the SOUL preview, 877:4245): the theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. |
+| `--portal-font-mono` | `var(--dt-font-mono)` | ″ | Raw data only: code, paths, ids, slugs and backend output, where columns and glyph shapes carry meaning. The theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. |
+| `--portal-font-signal` | `var(--dt-font-chosen, var(--dt-font-mono)), var(--dt-font-mono)` | ″ | Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses, eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed, so a chosen font leads it too; without one it is the mono face Figma draws. |
 | `--portal-type-display-xl-size` | `2.5rem` | ″ | Page H1, agent name (1036:7378). |
 | `--portal-type-display-lg-size` | `1.875rem` | ″ | Panel title, sub-page H2, dialog and drawer title (1036:7476, 1038:7797). |
 | `--portal-type-display-sm-size` | `1.25rem` | ″ | Global nav brand mark (HADESK-265 / Figma 2659:20401: Oswald Light 20/24, -1%). |
@@ -1197,8 +1202,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-dot-gap` | `0.75rem` | ″ |  |
 | `--portal-sidebar-caption` | `0.625rem` | ″ | Tags, ages and statuses: Figma's Nous/Uppercase, the mono signal font at 10px, 0.6px tracking. |
 | `--portal-sidebar-caption-tracking` | `0.06em` | ″ |  |
-| `--portal-sidebar-meta-font` | `var(--portal-font-mono)` | ″ |  |
-| `--portal-sidebar-label-font` | `var(--portal-font-mono)` | ″ | Section captions: Nous/Metadata, the mono signal font in sentence case (16292:15526); 14px where Figma draws 13, as every 13px UI step (type.css › --portal-type-ui-size). |
+| `--portal-sidebar-meta-font` | `var(--portal-font-signal)` | ″ |  |
+| `--portal-sidebar-label-font` | `var(--portal-font-signal)` | ″ | Section captions: Nous/Metadata, the mono signal font in sentence case (16292:15526); 14px where Figma draws 13, as every 13px UI step (type.css › --portal-type-ui-size). |
 | `--portal-sidebar-label-size` | `var(--portal-type-ui-size)` | ″ |  |
 | `--portal-sidebar-label-line` | `1rem` | ″ |  |
 | `--portal-sidebar-label-glyph` | `1rem` | ″ |  |
@@ -1221,7 +1226,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-action-pad` | `0.75rem` | ″ |  |
 | `--portal-sidebar-action-gap` | `0.625rem` | ″ |  |
 | `--portal-sidebar-action-weight` | `500` | ″ |  |
-| `--portal-sidebar-key-font` | `var(--portal-font-mono)` | ″ |  |
+| `--portal-sidebar-key-font` | `var(--portal-font-signal)` | ″ |  |
 | `--portal-sidebar-key-ink` | `var(--ui-text-tertiary)` | ″ |  |
 | `--portal-sidebar-search-button` | `var(--portal-row-chrome)` | ″ |  |
 | `--portal-sidebar-machine-fill` | `var(--portal-raw-ink-2)` | ″ | An open machine is one card (set 16292:15581): radius 12, light/2, 5px in from the rows on each side, its header 16px over and under its name; its agents 6px inside it. |

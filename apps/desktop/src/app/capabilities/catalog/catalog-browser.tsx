@@ -81,6 +81,8 @@ interface CatalogBrowserProps {
   actions?: ReactNode
   headerActions?: ReactNode
   installedPending?: boolean
+  /** True when the installed list itself failed to load (distinct from an informational `notice`). */
+  installedFailed?: boolean
   notice?: ReactNode
   renderInstalledDetail?: (entry: CatalogEntry) => ReactNode
   renderInstalledAction?: (entry: CatalogEntry) => ReactNode
@@ -634,6 +636,7 @@ interface AgentCatalogProps extends Pick<
   | 'isInstalled'
   | 'actions'
   | 'headerActions'
+  | 'installedFailed'
   | 'notice'
   | 'installedOnly'
 > {
@@ -729,6 +732,7 @@ function AgentCatalog({
   isInstalled,
   actions,
   headerActions,
+  installedFailed,
   notice,
   installedOnly,
   entries,
@@ -858,7 +862,7 @@ function AgentCatalog({
       })}
       {entries.length === 0 && !pending && !error && (
         <AgentCatalogEmpty
-          failed={Boolean(notice)}
+          failed={installedFailed ?? Boolean(notice)}
           installedOnly={Boolean(installedOnly)}
           onClear={onClear}
           pending={installedPending}
@@ -900,6 +904,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   matchInstalled,
   actions,
   headerActions,
+  installedFailed,
   installedPending,
   notice,
   renderInstalledDetail,
@@ -1083,6 +1088,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         error={error}
         facets={facets}
         headerActions={headerActions}
+        installedFailed={installedFailed}
         installedOnly={installedOnly}
         installedPending={Boolean(installedPending)}
         isInstalled={isInstalled}

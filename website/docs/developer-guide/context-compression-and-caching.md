@@ -451,15 +451,20 @@ hermes config set compression.codex_gpt55_autoraise_notice false
 ### Codex large-context `-900k` picker variants (opt-in)
 
 The ChatGPT Codex backend *advertises* a 272K window for the gpt-5.4, gpt-5.6
-(Sol/Terra/Luna) and GPT-6 (Sol/Terra/Luna) families, but actually accepts ~911K input tokens
+(Sol/Terra/Luna) and GPT-6 (Sol/Terra/Luna) families (500K for GPT-6.1 Sol/Terra and
+GPT-6.2 Sol), but actually accepts ~911K input tokens
 for ChatGPT-subscription accounts (live-verified Aug 2026). Hermes keeps the
 **advertised 272K as the default** for the base slugs — a bigger window means
 more tokens per request and much faster subscription-usage burn, so the large
 window is strictly opt-in.
 
 To use the large window, pick the explicit `-900k` variant in `/model` (e.g.
-`gpt-6.1-sol-900k`, `gpt-6-sol-900k`, `gpt-6-luna-900k`, `gpt-5.6-sol-900k`,
-`gpt-5.6-terra-900k`, `gpt-5.6-luna-900k`, `gpt-5.4-900k`). These are Hermes-side aliases: the suffix is stripped before
+`gpt-6.2-sol-900k`; the desktop app shows it as a context switch in the model's Options). The account
+catalog decides which models get one: every visible slug whose row publishes a `max_context_window`
+larger than its `context_window` (`agent/model_metadata.py::codex_extended_window`), read per
+credential and endpoint. Without a readable catalog the known list applies (gpt-6.2 Sol/Astra,
+gpt-6.1 Sol/Terra, gpt-6 Sol/Luna/Astra, gpt-5.6 Sol/Terra/Luna, gpt-5.4), so saved `-900k`
+selections keep working. These are Hermes-side aliases: the suffix is stripped before
 the model id is sent to the backend, and pricing/usage accounting treats them
 as the base model. Slugs that genuinely enforce 272K (gpt-5.5, gpt-5.4-mini)
 have no `-900k` variant. When the authenticated Codex catalog publishes a

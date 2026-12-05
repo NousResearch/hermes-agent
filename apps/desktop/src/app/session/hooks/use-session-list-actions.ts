@@ -9,6 +9,7 @@ import {
   MESSAGING_SESSION_SOURCE_IDS,
   normalizeSessionSource
 } from '@/lib/session-source'
+import { latestCoveredRows } from '@/store/covered-session-rows'
 import { gatewayActivationEpoch } from '@/store/gateway'
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { captureIaPinCounts } from '@/store/ia-pin-metrics'
@@ -49,6 +50,7 @@ import {
   stampMessagingRowsWithListServer
 } from '@/store/session'
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
+import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -138,6 +140,34 @@ function dropRemovalRaced(sessions: SessionInfo[], snapshot: SessionTombstoneGen
   const kept = sessions.filter(session => !raced(session))
 
   return kept.length === sessions.length ? sessions : kept
+}
+
+/** Publish a messaging refresh page and report whether it hit the cap. A
+ *  capped page keeps the rows "Load more" paged in past it (see
+ *  {@link reconcileMessagingRefresh}); `fetched` is the raw page before the
+ *  messaging-source filter and any carried-forward rows: the cap applies to
+ *  its length and the window's edge is read from it. */
+function publishMessagingRefresh(
+  rows: SessionInfo[],
+  fetched: readonly SessionInfo[] | undefined,
+  profileScope: string,
+  sessionProfile: string,
+  listServer: MessagingListServer | null
+): boolean {
+  const windowEdge = messagingWindowEdge(fetched, MESSAGING_SECTION_LIMIT)
+
+  const scope = {
+    connectionId: listServer?.connectionId ?? null,
+    profile: botModeFetchScope(profileScope)?.displayProfile ?? sessionProfile
+  }
+
+  setMessagingSessions(prev => {
+    const next = reconcileMessagingRefresh(prev, rows, windowEdge, scope)
+
+    return sameCronSignature(prev, next) ? prev : next
+  })
+
+  return windowEdge !== null
 }
 
 // Rows a session refresh must preserve even if the aggregator omits them:
@@ -363,16 +393,20 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       // Drop any non-messaging source the broad exclude didn't catch (custom
       // sources) — those stay in local recents, not a platform section.
-      const rows = dropRemovalRaced(dropTombstoned(
-        stampMessagingRowsWithListServer(result.sessions.filter(s => isMessagingSource(s.source)), listServer)
-      ), removalSnapshot)
+      const page = stampMessagingRowsWithListServer(result.sessions.filter(s => isMessagingSource(s.source)), listServer)
+      const rows = dropRemovalRaced(dropTombstoned(carryForwardFailedProfileSessions(
+        latestCoveredRows('messaging', $messagingSessions.get(), page, result.uncovered_connections),
+        page,
+        null,
+        result.uncovered_connections
+      )), removalSnapshot)
 
       setMessagingListServer(listServer)
 
-      setMessagingSessions(prev => (sameCronSignature(prev, rows) ? prev : rows))
+      const truncated = publishMessagingRefresh(rows, result.sessions, profileScope, sessionProfile, listServer)
       // Hit the cap → at least one platform may have more on disk than loaded,
       // so platform sections offer their own per-platform "load more".
-      setMessagingTruncated(result.sessions.length >= MESSAGING_SECTION_LIMIT)
+      setMessagingTruncated(truncated)
     } catch {
       // Non-fatal: the messaging sections just stay empty/stale.
     }
@@ -450,14 +484,28 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         ...prev.filter(s => !inPlatform(s)),
         ...mergeSessionPage(
           prev.filter(inPlatform),
-          carryForwardFailedProfileSessions(prev.filter(inPlatform), incoming, result.errors),
+          carryForwardFailedProfileSessions(prev.filter(inPlatform), incoming, result.errors, result.uncovered_connections),
           sessionsToKeep(displayProfile)
         )
       ])
 
       const total = result.total ?? incoming.length
 
-      setMessagingPlatformTotals(prev => ({ ...prev, [requestKey]: Math.max(total, incoming.length) }))
+      // The all-profiles total spans every profile; each profile's share, stored under the key a
+      // concrete scope reads, says whose agent the unloaded chats page into (HADESK-268).
+      const shares =
+        displayProfile === 'all'
+          ? Object.entries(result.profile_totals ?? {}).map(([profile, count]) => [
+              messagingTotalsKey(normalizeProfileKey(profile), platform),
+              count
+            ])
+          : []
+
+      setMessagingPlatformTotals(prev => ({
+        ...prev,
+        ...Object.fromEntries(shares),
+        [requestKey]: Math.max(total, incoming.length)
+      }))
     },
     [profileScope]
   )
@@ -620,8 +668,15 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             // survive through the pin/selection/tile keep set. Start from the
             // authoritative page instead.
             const previous = snapshot.painted ? [] : prev
+            // A gateway this answer did not cover keeps the rows of the last answer that covered
+            // it, else its rows on screen (a cache-painted list included).
             const incoming = dropTombstoned(
-              carryForwardFailedProfileSessions(previous, recents.sessions ?? [], recents.errors ?? result.errors)
+              carryForwardFailedProfileSessions(
+                latestCoveredRows('recents', prev, recents.sessions ?? [], recents.uncovered_connections),
+                carryForwardFailedProfileSessions(previous, recents.sessions ?? [], recents.errors ?? result.errors),
+                null,
+                recents.uncovered_connections
+              )
             )
 
             // Filter AFTER the merge: the guard must also catch survivors
@@ -678,11 +733,14 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // optimistic tombstone applies here too — the batched page can carry
           // a cron run whose delete/archive RPC is still in flight (#50928).
           setCronSessions(prev => {
-            const incoming = carryForwardFailedProfileSessions(
-              prev,
-              dropRemovalRaced(dropTombstoned(result.cron.sessions ?? []), removalSnapshot),
-              result.cron.errors ?? result.errors
-            )
+            const page = dropRemovalRaced(dropTombstoned(result.cron.sessions ?? []), removalSnapshot)
+            // Filter the carried rows too: the remembered rows can hold a run whose removal is in flight.
+            const incoming = dropRemovalRaced(dropTombstoned(carryForwardFailedProfileSessions(
+              latestCoveredRows('cron', prev, page, result.cron.uncovered_connections),
+              carryForwardFailedProfileSessions(prev, page, result.cron.errors ?? result.errors),
+              null,
+              result.cron.uncovered_connections
+            )), removalSnapshot)
 
             return sameCronSignature(prev, incoming) ? prev : incoming
           })
@@ -691,15 +749,17 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // didn't catch (custom sources stay in local recents), then split per
           // platform in the UI.
           const messagingErrors = result.messaging.errors ?? result.errors
+          const messagingPage = stampMessagingRowsWithListServer(
+            (result.messaging.sessions ?? []).filter(s => isMessagingSource(s.source)), listServer
+          )
 
           const messagingRows = dropRemovalRaced(
             dropTombstoned(
               carryForwardFailedProfileSessions(
-                $messagingSessions.get(),
-                stampMessagingRowsWithListServer(
-                  (result.messaging.sessions ?? []).filter(s => isMessagingSource(s.source)), listServer
-                ),
-                messagingErrors
+                latestCoveredRows('messaging', $messagingSessions.get(), messagingPage, result.messaging.uncovered_connections),
+                carryForwardFailedProfileSessions($messagingSessions.get(), messagingPage, messagingErrors),
+                null,
+                result.messaging.uncovered_connections
               )
             ),
             removalSnapshot
@@ -707,11 +767,16 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
           setMessagingListServer(listServer)
 
-          setMessagingSessions(prev => (sameCronSignature(prev, messagingRows) ? prev : messagingRows))
-          // Hit the cap → at least one platform may have more on disk than loaded.
-          setMessagingTruncated(prev =>
-            messagingErrors?.length ? prev : result.messaging.sessions.length >= MESSAGING_SECTION_LIMIT
+          const messagingCapped = publishMessagingRefresh(
+            messagingRows,
+            result.messaging.sessions,
+            profileScope,
+            sessionProfile,
+            listServer
           )
+
+          // Hit the cap → at least one platform may have more on disk than loaded.
+          setMessagingTruncated(prev => (messagingErrors?.length ? prev : messagingCapped))
         }
       } catch (error) {
         noteSnapshotFailure(owns(), showLoading, snapshot)

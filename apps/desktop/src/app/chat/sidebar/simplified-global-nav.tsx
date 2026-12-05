@@ -53,7 +53,7 @@ import {
 } from '@/store/global-nav'
 import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
-import { $sidebarOpen, setSidebarOpen, toggleSidebarOpen } from '@/store/layout'
+import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
 import { openRouteTile } from '@/store/route-tiles'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
@@ -135,14 +135,6 @@ function usePanelToggle(): (area: string, active: boolean) => null | PanelToggle
   }
 }
 
-/** Picking a destination that has a panel shows it whole: a panel folded away elsewhere comes back
- *  with it. Below wide the panel is a sheet the band opens, so navigation leaves it closed. */
-function revealPanelFor(area: string) {
-  if (PANEL_AREAS.has(area) && $widthClass.get() === 'wide' && !$sidebarOpen.get()) {
-    setSidebarOpen(true)
-  }
-}
-
 interface RailButtonProps {
   active: boolean
   area: string
@@ -184,7 +176,8 @@ function RailButton({
       return
     }
 
-    revealPanelFor(area)
+    // Arriving never reopens a panel the user folded away: hiding the chat list is this window's
+    // choice and survives a trip through any other page; only the open destination's button folds it.
     onNavigate()
   }
 
@@ -599,8 +592,8 @@ function useGlobalNavResize() {
 
     const pointerId = event.pointerId
     const nav = navRef.current
-    const scale = browserUiScale(nav)
     const navRect = nav?.getBoundingClientRect()
+    const scale = browserUiScale(nav, navRect)
     const navTop = navRect?.top ?? 0
     const navHeight = navRect && navRect.height > 0 ? navRect.height / scale : 0
     const isRtl = getComputedStyle(document.documentElement).direction === 'rtl'

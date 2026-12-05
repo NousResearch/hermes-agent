@@ -1,14 +1,15 @@
-"""Keep the just-delivered assistant reply live across a compaction commit (#118900).
+"""What a compaction commit owes a just-delivered assistant reply: keep it live (#118900), and put no
+continuation marker after it.
 
 Sibling of ``agent/conversation_compression.py`` (the facade). The facade
-late-imports this module at its single call site in ``compress_context``; this
+late-imports this module at its call sites; this
 module must never import the facade at module level (import cycle).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from session_rules.turns import coalesce_tool_call_id
 from agent.model_metadata import estimate_messages_tokens_rough
@@ -134,6 +135,50 @@ def _ensure_compressed_keeps_last_assistant_reply(
     anchor[_DB_PERSISTED_MARKER] = True
     compressed.insert(index, anchor)
     return anchor
+
+
+def _is_todo_snapshot_row(message: Any) -> bool:
+    """A user row holding only a todo snapshot. Judged by content: the runtime flag is not stored, so a
+    chat read back from the store carries the row without it."""
+    from agent.conversation_compression_scaffolding import _strip_stale_todo_snapshot, _todo_snapshot_is_only_content
+
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return False
+    content = message.get("content")
+    stripped = _strip_stale_todo_snapshot(content)
+    return stripped != content and _todo_snapshot_is_only_content(content, stripped)
+
+
+def _continuation_marker_outcome(
+    original_messages: list, compressed: list,
+) -> Literal["nothing_in_flight", "placeholder_appended"]:
+    """``_ensure_compressed_has_user_turn`` when no human turn is left to restore.
+
+    The continuation marker keeps a user-role row in front of a model call that is about to run on
+    the compacted transcript. A transcript that ended on a finished assistant reply (text, no pending
+    tool calls: the rule ``ContextCompressor._find_inflight_user_task`` reads as "no request is still
+    owed an answer") was compacted between turns, and the next model call follows a user-role row of
+    its own. A marker there opens that message for the model ("no human user turn was available",
+    then what the human typed) and sits in the transcript as a message nobody sent, so none is added.
+    """
+    from agent.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
+    from agent.conversation_compression import _message_text
+    from agent.message_metadata import append_message
+    from session_rules.turns import is_compaction_summary_message
+
+    for message in reversed(original_messages):
+        if _is_todo_snapshot_row(message):
+            # Saved todo state a previous compaction put after the reply: it asks for nothing.
+            continue
+        if (
+            not isinstance(message, dict) or message.get("role") != "assistant"
+            or message.get("tool_calls") or is_compaction_summary_message(message)
+        ):
+            break
+        if _message_text(message).strip():
+            return "nothing_in_flight"
+    append_message(compressed, {"role": "user", "content": COMPRESSION_CONTINUATION_USER_CONTENT})
+    return "placeholder_appended"
 
 
 def _same_visible_content(left: dict, right: dict, right_text: str) -> bool:

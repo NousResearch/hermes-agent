@@ -328,7 +328,8 @@ export const zhHantChrome = {
       updateFailed: '模型選項更新失敗',
       fastFailed: '快速模式更新失敗',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Daybreak 更新失敗'
+      daybreakFailed: 'Daybreak 更新失敗',
+      extendedContext: (size: string) => `${size} 上下文`
     },
     gatewayMenu: {
       connectionLabel: '連線',

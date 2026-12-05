@@ -10,10 +10,11 @@ import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
 
 import { Thread } from '.'
 
-const observers = new Set<{ fire: () => void }>()
+const observers = new Set<TestResizeObserver>()
 
 class TestResizeObserver {
   private readonly callback: ResizeObserverCallback
+  readonly targets = new Set<Element>()
 
   constructor(callback: ResizeObserverCallback) {
     this.callback = callback
@@ -24,8 +25,7 @@ class TestResizeObserver {
     observers.delete(this)
   }
 
-  fire() {
-    const target = document.body
+  fire(target = [...this.targets][0]) {
     this.callback(
       [
         {
@@ -50,8 +50,13 @@ class TestResizeObserver {
     )
   }
 
-  observe() {}
-  unobserve() {}
+  observe(target: Element) {
+    this.targets.add(target)
+  }
+
+  unobserve(target: Element) {
+    this.targets.delete(target)
+  }
 }
 
 stubThreadEnvironment()
@@ -106,6 +111,17 @@ function fireContentResizes() {
   act(() => {
     for (const observer of [...observers]) {
       observer.fire()
+    }
+  })
+}
+
+/** Deliver a resize of `target` only to observers that actually observe it. */
+function fireResizeOf(target: Element) {
+  act(() => {
+    for (const observer of [...observers]) {
+      if (observer.targets.has(target)) {
+        observer.fire(target)
+      }
     }
   })
 }
@@ -248,5 +264,32 @@ describe('list post-settle restore vs composer-only resize', () => {
     fireContentResizes()
 
     expect(vp.scrollTop).toBe(viewportScrollHeight - viewportClientHeight)
+  })
+
+  it('follows the bottom when the viewport box shrinks under a still transcript, never yanking a reader', async () => {
+    const { container } = render(<ScrollHarness messages={sessionMessages('d')} sessionKey="d" />)
+    const vp = viewportEl(container)
+
+    await settleScroll()
+    expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
+
+    // Portal status rows appear above the card: the viewport loses 84px, the
+    // transcript (scrollHeight) is untouched, and only the viewport resizes.
+    expect([...observers].some(observer => observer.targets.has(vp))).toBe(true)
+    viewportClientHeight = CLIENT_H - 84
+    fireResizeOf(vp)
+
+    expect(vp.scrollTop).toBe(SCROLL_H - viewportClientHeight)
+
+    // CONTROL: a reader who scrolled up keeps their place when the rows expand.
+    act(() => {
+      vp.scrollTop = 1000
+      vp.dispatchEvent(new Event('scroll'))
+    })
+
+    viewportClientHeight = CLIENT_H - 240
+    fireResizeOf(vp)
+
+    expect(vp.scrollTop).toBe(1000)
   })
 })

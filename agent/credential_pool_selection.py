@@ -11,7 +11,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, cast, Iterator, Optional, TYPE_CHECKING, TypeVar
 
-from hermes_constants import get_hermes_home
 from utils.files import probe_atomic_write
 
 if TYPE_CHECKING:
@@ -137,8 +136,7 @@ class CredentialPoolSelectionMixin:
             try:
                 probe_atomic_write(target, 4096)  # room for the rotated pair, too
             except OSError as exc:
-                login = f"hermes -p {get_hermes_home().name} auth add {self.provider}"
-                hint = f", or give this profile its own login with '{login}'" if root else ""
+                hint = ", or give this profile its own login with 'hermes -p <profile> auth add <provider>'" if root else ""
                 logger.warning(
                     "%s: not refreshing an OAuth credential: its refresh token is single-use and the rotated one could "
                     "not be saved (%s). Make %s writable%s.",

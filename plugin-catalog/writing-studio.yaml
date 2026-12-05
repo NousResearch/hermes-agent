@@ -22,12 +22,12 @@ requires_hermes: ">=0.21.6"
 docs_url: https://github.com/rishiruben/hermes-writing-studio#readme
 readme: true
 version: "0.1.0"
-image: https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/ee1543976b59b951301daa87c6c6ff0ce9c02f0f/assets/studio-human-reframed.jpg
+image: https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/a2f07dc3c1d8dd3bd0304372091a25019f3cd6ea/assets/studio-human-reframed.jpg
 screenshots:
-  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/ee1543976b59b951301daa87c6c6ff0ce9c02f0f/assets/studio-full-dictation.jpg
-  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/ee1543976b59b951301daa87c6c6ff0ce9c02f0f/assets/studio-approval-gate.jpg
-  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/ee1543976b59b951301daa87c6c6ff0ce9c02f0f/assets/studio-human-reframed.jpg
-  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/ee1543976b59b951301daa87c6c6ff0ce9c02f0f/assets/studio-ai-provenance.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/a2f07dc3c1d8dd3bd0304372091a25019f3cd6ea/assets/studio-full-dictation.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/a2f07dc3c1d8dd3bd0304372091a25019f3cd6ea/assets/studio-approval-gate.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/a2f07dc3c1d8dd3bd0304372091a25019f3cd6ea/assets/studio-human-reframed.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/a2f07dc3c1d8dd3bd0304372091a25019f3cd6ea/assets/studio-ai-provenance.jpg
 platforms: []
 capabilities:
   provides_tools:

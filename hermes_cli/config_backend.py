@@ -471,6 +471,18 @@ def read_config_doc_readonly(config_path: PathLike) -> Any:
     return backend.read_user_doc_readonly(home)
 
 
+def read_config_doc_readonly_or_none(config_path: PathLike) -> Any:
+    """:func:`read_config_doc_readonly`, or None when :func:`config_exists` says there is no config
+    (an empty document is None too). For callers that asked ``config_exists`` before every read:
+    a present config costs one signature check instead of two; any other error is the read's."""
+    try:
+        return read_config_doc_readonly(config_path)
+    except OSError:
+        if not config_exists(config_path):
+            return None
+        raise
+
+
 # Leaf types a parsed config tree shares between copies: immutable, so a copy may alias them.
 _IMMUTABLE_CONFIG_LEAVES = frozenset({str, int, float, bool, type(None), bytes})
 

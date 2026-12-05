@@ -1517,17 +1517,17 @@ def _remediation_hint(source_name: str, error_kind, secrets_cfg: dict, *, scope:
 
 def _load_secrets_config(home_path: Path) -> dict:
     """Read just the ``secrets:`` section of config.yaml, isolated so a malformed config can't break dotenv."""
-    from hermes_cli.config_backend import config_exists, read_config_doc_readonly
+    from hermes_cli.config_backend import config_exists, read_config_doc_readonly_or_none
 
     config_path = home_path / "config.yaml"
-    if not config_exists(config_path):
-        return {}
     # Prefer the shared raw-config cache: this is the first config.yaml read of a normal startup, so
     # populating it lets main.py's early bridge and hermes_logging reuse one parse instead of 3-4.
     # read_raw_config() reads get_config_path(), which follows a routed task's home override, so it
     # is only this home's config when that path is ours; a routed task asking for the launch home
     # would otherwise get its own profile's secrets: section.
     if home_path == _process_hermes_home():
+        if not config_exists(config_path):
+            return {}
         try:
             from hermes_cli.config import get_config_path, read_raw_config
 
@@ -1538,7 +1538,7 @@ def _load_secrets_config(home_path: Path) -> dict:
             pass
     # Routed profiles re-enter their scope on every poll/turn; only re-parse after the file changed.
     try:
-        data = read_config_doc_readonly(config_path) or {}
+        data = read_config_doc_readonly_or_none(config_path) or {}
     except Exception:
         return {}
     return data.get("secrets") or {}

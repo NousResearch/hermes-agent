@@ -140,7 +140,7 @@ class RemoteKernel:
         authority for whose sandbox its commands may reach, never a caller's bound scope. With the
         owning sandbox already bound (a later turn of it: its own, newer fence) or never hosted
         this is the identity."""
-        from tools.environments.sandbox_scope import hosted_scope, sandbox_identity
+        from terminal_backends.hosted_scope import hosted_scope, sandbox_identity
         scope, bound = self.owner_scope, hosted_scope()
         if scope is None or (bound is not None and sandbox_identity(bound) == sandbox_identity(scope)):
             yield
@@ -299,7 +299,7 @@ def _acquire_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
                            idle_exit: int) -> tuple[Optional[RemoteKernel], bool, bool, bool]:
     """Find/respawn the owner's kernel: (kernel|None, reused, state_reset, state_lost); reaps
     idle-expired entries on the way in."""
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     owner_scope = hosted_scope()
     key = _kernel_key(owner, env_type, task_env_id, sandbox_tools)
     state_lost = state_reset = False

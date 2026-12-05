@@ -15,6 +15,7 @@ import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -46,6 +47,13 @@ _OAUTH_SCOPES = "org:create_api_key user:profile user:inference"
 # (_read_claude_code_credentials_from_keychain) and, since #98334, mirrors the
 # refresh write into it so the two stores stop diverging on a single-use rotation.
 _CLAUDE_CODE_KEYCHAIN_SERVICE = "Claude Code-credentials"
+# ``security -i`` reads its input in lines of at most 4095 bytes; a longer line is split in two and
+# the first fragment runs as the command, so a mirror line past this limit would overwrite the item
+# with a truncated payload instead of failing cleanly.
+_SECURITY_I_LINE_LIMIT = 4095
+# ``security find-generic-password`` exit status for errSecItemNotFound: the only failure that means
+# "no Claude Code item" rather than "an item Hermes cannot read".
+_SECURITY_ITEM_NOT_FOUND = 44
 
 
 def _getenv(name: str, default: str = "") -> str:
@@ -103,6 +111,11 @@ class CredentialPersistError(RuntimeError):
     def __init__(self, path: Any, cause: BaseException) -> None:
         super().__init__(f"failed to durably persist rotated Anthropic credentials to {path}: {cause}")
         self.path = path
+
+
+class KeychainUnreadableError(RuntimeError):
+    """The ``Claude Code-credentials`` Keychain item exists (or may exist) but Hermes could not read it, so it
+    cannot tell whether a refresh would spend the token Claude Code signs in with."""
 
 
 def _load_json_if_exists(path: Path, what: str) -> Optional[Any]:
@@ -244,7 +257,7 @@ def _claude_oauth_record(data: Any, source: str) -> Optional[dict[str, Any]]:
         return None
     return {
         "accessToken": access_token, "refreshToken": oauth_data.get("refreshToken", ""),
-        "expiresAt": oauth_data.get("expiresAt", 0), "source": source,
+        "expiresAt": _stored_expires_at_ms(oauth_data.get("expiresAt")), "source": source,
     }
 
 
@@ -271,6 +284,8 @@ def _find_claude_code_keychain_item() -> Optional[tuple[str, dict[str, Any]]]:
     One ``find-generic-password -g`` call: attributes on stdout, ``password: …`` on stderr. The
     account matters because ``add-generic-password -U`` matches on account AND service — writing
     under another account would create a second item instead of updating the one Claude Code reads.
+    None only when there is no item (errSecItemNotFound, or not macOS); an item that exists but cannot be
+    read or parsed raises ``KeychainUnreadableError`` so a refresh never mistakes it for "no item".
     """
     if platform.system() != "Darwin":
         return None
@@ -280,19 +295,21 @@ def _find_claude_code_keychain_item() -> Optional[tuple[str, dict[str, Any]]]:
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, stdin=subprocess.DEVNULL,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise KeychainUnreadableError(f"security find-generic-password failed: {e}") from e
+    if result.returncode == _SECURITY_ITEM_NOT_FOUND:
         return None
     if result.returncode != 0:
-        return None
+        raise KeychainUnreadableError(f"security find-generic-password exited {result.returncode}")
     account = _decode_keychain_attr(re.search(r'^\s*"acct"<blob>=' + _KEYCHAIN_ATTR + r"\s*$", result.stdout, re.MULTILINE))
     raw = _decode_keychain_attr(re.search(r"^password: " + _KEYCHAIN_ATTR + r"\s*$", result.stderr, re.MULTILINE))
-    if not account or not raw:
-        return None
     try:
-        payload = json.loads(raw)
+        payload = json.loads(raw) if account and raw else None
     except ValueError:
-        return None
-    return (account, payload) if isinstance(payload, dict) else None
+        payload = None
+    if not isinstance(payload, dict):
+        raise KeychainUnreadableError("the Keychain item's account or JSON payload could not be parsed")
+    return account, payload
 
 
 def _read_claude_code_keychain_payload() -> Optional[dict[str, Any]]:
@@ -384,8 +401,8 @@ def read_claude_code_credentials() -> Optional[dict[str, Any]]:
 
 
 def is_claude_code_token_valid(creds: dict[str, Any]) -> bool:
-    """Non-expired access token (60s buffer); no expiresAt means managed key → valid if present."""
-    expires_at = creds.get("expiresAt", 0)
+    """Non-expired access token (60s buffer); no expiresAt means managed key → valid if present; corrupt = expired."""
+    expires_at = _stored_expires_at_ms(creds.get("expiresAt"))
     return int(time.time() * 1000) < (expires_at - 60_000) if expires_at else bool(creds.get("accessToken"))
 
 
@@ -453,26 +470,62 @@ def _post_oauth_token(
     raise last_error or ValueError(f"Anthropic token {what} failed")
 
 
+def _finite_number(value: Any) -> Optional[float]:
+    """*value* as a finite float, None for non-numbers (bools and numeric strings included), NaN and ±inf."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:  # an int past float range
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _stored_expires_at_ms(value: Any) -> int:
+    """A stored ``expiresAt`` as int ms: 0 when absent (a managed key), -1 when corrupt so it reads as expired (#118714)."""
+    if value is None or (not isinstance(value, bool) and value == 0):
+        return 0
+    number = _finite_number(value)
+    return max(int(number), 1) if number is not None and number > 0 else -1
+
+
 def _oauth_token_state(result: dict[str, Any], *, fallback_refresh_token: str = "") -> dict[str, Any]:
-    """Token-endpoint JSON -> ``{access_token, refresh_token, expires_at_ms}`` (expires_in defaults to 3600s)."""
-    return {
+    """Token-endpoint JSON -> ``{access_token, refresh_token, expires_at_ms[, scopes]}``. A missing or corrupt
+    ``expires_in`` counts as 3600s; ``scopes`` is the granted ``scope`` string split on whitespace, kept because
+    Claude Code >=2.1.81 treats a stored login without ``user:inference`` as signed out (#148136)."""
+    expires_in = _finite_number(result.get("expires_in"))
+    expires_in = expires_in if expires_in is not None and 0 <= expires_in <= 10 * 365 * 86400 else 3600
+    state = {
         "access_token": result.get("access_token", ""),
         "refresh_token": result.get("refresh_token", fallback_refresh_token),
-        "expires_at_ms": int(time.time() * 1000) + (result.get("expires_in", 3600) * 1000),
+        "expires_at_ms": int(time.time() * 1000) + int(expires_in * 1000),
     }
+    scope = result.get("scope")
+    if isinstance(scope, str) and scope.split():
+        state["scopes"] = scope.split()
+    return state
+
+
+def granted_scopes_kwargs(refreshed: dict[str, Any]) -> dict[str, Any]:
+    """``{"scopes": [...]}`` for ``_write_claude_code_credentials`` when the endpoint granted scopes, else ``{}``
+    (the writer then keeps the stored ones)."""
+    return {"scopes": refreshed["scopes"]} if refreshed.get("scopes") else {}
 
 
 def refresh_anthropic_oauth_pure(refresh_token: str, *, use_json: bool = False) -> dict[str, Any]:
-    """Refresh an Anthropic OAuth token without mutating local credential files."""
+    """Refresh an Anthropic OAuth token without mutating local credential files (or spending a Claude Code token
+    whose Keychain item could not take the rotation, see ``claude_code_keychain_blocks_refresh``)."""
     import urllib.parse
     if not refresh_token:
         raise ValueError("refresh_token is required")
+    if claude_code_keychain_blocks_refresh(refresh_token):  # every refresh path (direct + pool) POSTs through here
+        raise ValueError("Claude Code Keychain item cannot take the rotated token; refresh refused")
     payload = {"grant_type": "refresh_token", "refresh_token": refresh_token, "client_id": _OAUTH_CLIENT_ID}
     encode, content_type = ((json.dumps, "application/json") if use_json
                             else (urllib.parse.urlencode, "application/x-www-form-urlencoded"))
     result = _post_oauth_token(encode(payload).encode(), content_type=content_type, timeout=10, what="refresh",
                                user_agent=_OAUTH_TOKEN_USER_AGENT)
-    if not result.get("access_token"):
+    if not isinstance(result, dict) or not result.get("access_token"):
         raise ValueError("Anthropic refresh response was missing access_token")
     return _oauth_token_state(result, fallback_refresh_token=refresh_token)
 
@@ -525,14 +578,14 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
             try:
                 _write_claude_code_credentials(
                     refreshed["access_token"], refreshed["refresh_token"], refreshed["expires_at_ms"],
-                    spent_refresh_token=refresh_token,
+                    spent_refresh_token=refresh_token, **granted_scopes_kwargs(refreshed),
                 )
             except Exception as e:
                 logger.error(
                     "Anthropic OAuth refresh rotated the single-use token but could not "
                     "commit it to %s (%s) — treating the refresh as failed; "
                     "run 'hermes auth add anthropic' to give Hermes its own login",
-                    cred_path, e,
+                    getattr(e, "path", cred_path), e,
                 )
                 mark_rotation_consumed_uncommitted(
                     refresh_token, creds.get("accessToken", ""), current.get("accessToken", ""),
@@ -551,28 +604,64 @@ def _write_claude_code_credentials(
     access_token: str, refresh_token: str, expires_at_ms: int, *, scopes: Optional[list] = None,
     spent_refresh_token: str = "",
 ) -> None:
-    """Commit refreshed credentials to ~/.claude/.credentials.json; ``CredentialPersistError`` on any failure (a
-    corrupt existing file included). *scopes* (or the previously stored scopes) are persisted because Claude Code
-    >=2.1.81 gates on ``"user:inference"`` being present."""
+    """Commit refreshed credentials to ~/.claude/.credentials.json, then to the Keychain item that held the spent
+    pair; ``CredentialPersistError`` on any failure (a corrupt existing file and an unmirrorable Keychain item
+    included; the file keeps the rotated pair either way, so it is not lost). *scopes* (or the spent login's
+    stored scopes) are persisted because Claude Code >=2.1.81 gates on ``"user:inference"`` being present."""
     cred_path = claude_code_credentials_path()
     try:
         existing = json.loads(cred_path.read_text(encoding="utf-8-sig")) if cred_path.exists() else {}
     except (OSError, ValueError) as e:
         logger.error("Failed to write refreshed credentials to %s: %s", cred_path, e)
         raise CredentialPersistError(cred_path, e) from e
-    oauth_data: dict[str, Any] = {"accessToken": access_token, "refreshToken": refresh_token, "expiresAt": expires_at_ms}
-    if scopes is not None:
-        oauth_data["scopes"] = scopes
-    elif "claudeAiOauth" in existing and "scopes" in existing["claudeAiOauth"]:
-        oauth_data["scopes"] = existing["claudeAiOauth"]["scopes"]
-    existing["claudeAiOauth"] = oauth_data
+    existing["claudeAiOauth"] = _rotated_claude_oauth_entry(
+        _record_of_spent_login(existing.get("claudeAiOauth"), spent_refresh_token),
+        access_token, refresh_token, expires_at_ms, scopes=scopes)
     _commit_private_json(cred_path, existing, "credentials")
     _mirror_claude_code_credentials_to_keychain(
-        access_token, refresh_token, expires_at_ms, spent_refresh_token=spent_refresh_token)
+        access_token, refresh_token, expires_at_ms, scopes=scopes, spent_refresh_token=spent_refresh_token)
+
+
+def _record_of_spent_login(file_record: Any, spent_refresh_token: str) -> Optional[dict[str, Any]]:
+    """The stored ``claudeAiOauth`` record whose metadata the rotation keeps: the file's when it holds the spent
+    refresh token, else the Keychain's when IT does, else nothing. Metadata is only ever copied from the record
+    of the login that was rotated: a tokenless record, or one for another login, would put that account's
+    ``accountUuid``/``subscriptionType`` beside the rotated tokens."""
+    if not spent_refresh_token:
+        return None
+    if isinstance(file_record, dict) and file_record.get("refreshToken") == spent_refresh_token:
+        return file_record
+    try:
+        item = _keychain_item_holding(spent_refresh_token)
+    except KeychainUnreadableError:
+        logger.debug("Keychain metadata lookup failed", exc_info=True)
+        return None
+    return item[1]["claudeAiOauth"] if item else None
+
+
+# Metadata describing the refresh token a rotation just spent; carrying it over would misdate the new one.
+_SPENT_REFRESH_TOKEN_KEYS = ("refreshTokenExpiresAt",)
+
+
+def _rotated_claude_oauth_entry(
+    existing_oauth: Any, access_token: str, refresh_token: str, expires_at_ms: int, *, scopes: Optional[list] = None
+) -> dict[str, Any]:
+    """Rotate the token triple over an existing ``claudeAiOauth`` entry, keeping the metadata Claude Code stores
+    beside it (``subscriptionType`` / ``rateLimitTier`` / ``scopes`` / account ids). Replacing the entry wholesale
+    drops ``subscriptionType`` and Claude Code then bills as an API key until the next ``/login`` (#83338).
+    Non-empty *scopes* (the grant the token endpoint just returned) replace the stored ones (#148136)."""
+    oauth = dict(existing_oauth) if isinstance(existing_oauth, dict) else {}
+    for key in _SPENT_REFRESH_TOKEN_KEYS:
+        oauth.pop(key, None)
+    oauth.update({"accessToken": access_token, "refreshToken": refresh_token, "expiresAt": expires_at_ms})
+    if scopes:
+        oauth["scopes"] = list(scopes)
+    return oauth
 
 
 def _merge_keychain_credential_payload(
-    existing_payload: dict[str, Any], access_token: str, refresh_token: str, expires_at_ms: int
+    existing_payload: dict[str, Any], access_token: str, refresh_token: str, expires_at_ms: int,
+    *, scopes: Optional[list] = None,
 ) -> dict[str, Any]:
     """Rotate the ``claudeAiOauth`` token triple over the existing Keychain payload,
     preserving its metadata (``subscriptionType`` / ``rateLimitTier`` / ``scopes``).
@@ -580,14 +669,72 @@ def _merge_keychain_credential_payload(
     Pure and host-agnostic so the merge semantics are unit-testable without a Keychain.
     """
     merged = dict(existing_payload)
-    oauth = dict(existing_payload.get("claudeAiOauth") or {})
-    oauth.update({"accessToken": access_token, "refreshToken": refresh_token, "expiresAt": expires_at_ms})
-    merged["claudeAiOauth"] = oauth
+    merged["claudeAiOauth"] = _rotated_claude_oauth_entry(
+        existing_payload.get("claudeAiOauth"), access_token, refresh_token, expires_at_ms, scopes=scopes)
     return merged
 
 
+def _keychain_item_holding(refresh_token: str) -> Optional[tuple[str, dict[str, Any]]]:
+    """The Claude Code Keychain item when it holds *refresh_token*, else None (no item, or non-macOS).
+    Raises ``KeychainUnreadableError`` when an item exists but cannot be read."""
+    if not refresh_token:
+        return None
+    item = _find_claude_code_keychain_item()
+    oauth = item[1].get("claudeAiOauth") if item else None
+    return item if isinstance(oauth, dict) and oauth.get("refreshToken") == refresh_token else None
+
+
+def _security_i_line_bytes(line: str) -> int:
+    """Size of a ``security -i`` command line as the tool reads it: UTF-8 bytes, newline excluded (a non-ASCII
+    account name is several bytes per character)."""
+    return len(line.rstrip("\n").encode("utf-8"))
+
+
+def _keychain_line_length(account: str, payload: dict[str, Any]) -> int:
+    return _security_i_line_bytes(_keychain_mirror_command(account, payload)[1])
+
+
+# Headroom for a rotated pair longer than the one it replaces (hex doubles every JSON byte).
+_KEYCHAIN_ROTATION_HEADROOM = 512
+
+
+def _is_claude_code_file_token(refresh_token: str) -> bool:
+    """Whether *refresh_token* is the one in Claude Code's credentials file, i.e. the borrowed login's."""
+    record = _read_claude_code_credentials_from_file()
+    return bool(record) and record.get("refreshToken") == refresh_token
+
+
+def claude_code_keychain_blocks_refresh(refresh_token: str) -> bool:
+    """True when spending *refresh_token* would leave the Claude Code Keychain item holding a spent token.
+
+    Checked BEFORE the refresh POST (#123184): the item holds *refresh_token* but is too big for one
+    ``security -i`` update line, or the item exists but cannot be read while *refresh_token* is Claude Code's
+    login (it may sit in that item too; Hermes's own login never does). Refusing keeps Claude Code's login
+    whole; Hermes adopts the token once Claude Code rotates it itself."""
+    try:
+        item = _keychain_item_holding(refresh_token)
+    except KeychainUnreadableError as e:
+        if not _is_claude_code_file_token(refresh_token):
+            return False
+        logger.warning(
+            "Not refreshing the Claude Code login: its macOS Keychain item could not be read (%s), so a refresh "
+            "might sign Claude Code out. Run 'hermes auth add anthropic' to give Hermes its own login.", e)
+        return True
+    if item is None or _keychain_line_length(*item) + _KEYCHAIN_ROTATION_HEADROOM <= _SECURITY_I_LINE_LIMIT:
+        return False
+    logger.warning(
+        "Not refreshing the Claude Code login: its macOS Keychain item is too large to update safely "
+        "(security -i line limit %d bytes), and refreshing without updating it would sign Claude Code out. "
+        "Run 'hermes auth add anthropic' to give Hermes its own login.", _SECURITY_I_LINE_LIMIT)
+    return True
+
+
+_KEYCHAIN_STORE = f"the macOS Keychain item {_CLAUDE_CODE_KEYCHAIN_SERVICE!r}"
+
+
 def _mirror_claude_code_credentials_to_keychain(
-    access_token: str, refresh_token: str, expires_at_ms: int, *, spent_refresh_token: str
+    access_token: str, refresh_token: str, expires_at_ms: int, *, spent_refresh_token: str,
+    scopes: Optional[list] = None,
 ) -> None:
     """After a Hermes refresh, write the rotated pair into the Claude Code Keychain item too (#98334).
 
@@ -595,30 +742,38 @@ def _mirror_claude_code_credentials_to_keychain(
     that only updates the file leaves the Keychain holding a spent token and Claude Code logs itself
     out. Only the item that held the pair we just spent is updated — a different pair there means a
     different login (``CLAUDE_CONFIG_DIR``) or a rotation Claude Code already made, and clobbering it
-    would be the bug in the other direction. Best-effort: never raises, never creates an item.
+    would be the bug in the other direction; no item (or not macOS) is a no-op, never a new item.
+
+    Raises ``CredentialPersistError`` when the item cannot be read, or holds the spent pair but cannot
+    take the rotation (a line past the ``security -i`` limit, a failed ``security`` call): that refresh
+    signed Claude Code out, so it must not be reported as a success.
     """
-    if platform.system() != "Darwin":
-        return
     try:
-        item = _find_claude_code_keychain_item()
-        if item is None:
-            return
-        account, existing = item
-        oauth = existing.get("claudeAiOauth")
-        if not isinstance(oauth, dict) or oauth.get("refreshToken") != spent_refresh_token:
-            logger.debug("Keychain mirror skipped: item does not hold the pair that was just rotated")
-            return
-        argv, line = _keychain_mirror_command(
-            account, _merge_keychain_credential_payload(existing, access_token, refresh_token, expires_at_ms))
+        item = _keychain_item_holding(spent_refresh_token)
+    except KeychainUnreadableError as e:
+        raise CredentialPersistError(_KEYCHAIN_STORE, e) from e
+    if item is None:
+        logger.debug("Keychain mirror skipped: no item holds the pair that was just rotated")
+        return
+    account, existing = item
+    argv, line = _keychain_mirror_command(account, _merge_keychain_credential_payload(
+        existing, access_token, refresh_token, expires_at_ms, scopes=scopes))
+    line_bytes = _security_i_line_bytes(line)
+    if line_bytes > _SECURITY_I_LINE_LIMIT:
+        # A truncated line would overwrite the item with an unparsable payload, so it is never sent.
+        raise CredentialPersistError(_KEYCHAIN_STORE, ValueError(
+            f"the security -i command line is {line_bytes} bytes, over the {_SECURITY_I_LINE_LIMIT}-byte "
+            "line limit (the item keeps the spent token; Claude Code needs /login)"))
+    try:
         result = subprocess.run(
             argv, input=line, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
             check=False,
         )
-    except Exception as e:  # the file commit already succeeded; a Keychain hiccup must not fail the rotation
-        logger.debug("Keychain mirror skipped (%s)", e)
-        return
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise CredentialPersistError(_KEYCHAIN_STORE, e) from e
     if result.returncode != 0:
-        logger.debug("Keychain mirror failed (rc=%s): %s", result.returncode, (result.stderr or "").strip()[:200])
+        raise CredentialPersistError(_KEYCHAIN_STORE, RuntimeError(
+            f"security -i exited {result.returncode}: {(result.stderr or '').strip()[:200]}"))
 
 
 # ── Resolution ──
@@ -678,6 +833,28 @@ def _resolve_anthropic_pool_token(*, skip_borrowed: bool = False) -> Optional[st
             logger.debug("Skipping Anthropic pool entry %s: rotated-but-uncommitted credential", getattr(entry, "id", "?"))
             continue
         return token
+    return None
+
+
+def refresh_anthropic_token_for_failed_key(failed_api_key: str) -> Optional[str]:
+    """Force-refresh the credential that issued *failed_api_key* after a 401; the new access token or ``None``.
+
+    Shared by the main agent's 401 recovery and the auxiliary client. ``resolve_anthropic_token`` reads the pool
+    without refreshing, so an agent with no bound pool would otherwise get its expired token back (#149065). A pool
+    entry refreshes through the pool (cross-process lock, write-back to auth.json); a Claude Code file login only
+    when its own token is the one that failed."""
+    token = (failed_api_key or "").strip()
+    if not token:
+        return None
+    from agent.credential_pool import load_pool
+    pool = load_pool("anthropic")
+    if pool.entry_id_for_api_key(token):
+        refreshed = pool.try_refresh_matching(api_key_hint=token)
+        return ((refreshed.access_token or "").strip() or None) if refreshed else None
+    creds = read_claude_code_credentials()
+    # Never spend an ambient login's refresh rotation for another request's key.
+    if isinstance(creds, dict) and creds.get("accessToken") == token and creds.get("refreshToken"):
+        return _refresh_oauth_token(creds)
     return None
 
 
@@ -820,7 +997,7 @@ def run_hermes_oauth_login_pure() -> Optional[dict[str, Any]]:
     except Exception as e:
         print(f"Token exchange failed: {e}")
         return None
-    if not result.get("access_token"):
+    if not isinstance(result, dict) or not result.get("access_token"):
         print("No access token in response.")
         return None
     return _oauth_token_state(result)

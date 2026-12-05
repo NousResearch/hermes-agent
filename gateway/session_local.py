@@ -386,6 +386,11 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
             if key is None or not hmac.compare_digest(key, params.get('api_key') or ''):
                 raise AuthorityRefusal('admission_conflict')
         return restore_local_session(authority, sid)
+    if params.get('project_id'):
+        from hermes_cli.projects_db import is_active_project_id
+        if not is_active_project_id(store.scope.profile_dir, params['project_id']):
+            raise AuthorityRefusal('invalid_project', field='project_id',
+                                   detail=f"unknown or archived project: {params['project_id']}")
     from gateway.session_policy import launch_skills
     if launch_skills(params) and skills_prompt is None:
         # `-s` is rendered off-loop by the RPC handler (render_launch_skills); a caller that
@@ -632,7 +637,7 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
         row = store.sessions.get(stored_id)
     yolo = bool(policy is not None and getattr(policy, 'yolo', False))
     with contextlib.suppress(Exception):
-        from tools.approval import is_session_yolo_enabled
+        from approval.gate import is_session_yolo_enabled
         yolo = yolo or is_session_yolo_enabled(live.route)
     api_mode = getattr(agent, 'api_mode', None) if agent is not None else None
     if api_mode is None and policy is not None:

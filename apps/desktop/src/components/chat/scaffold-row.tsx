@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 
 import { DisclosureRow } from '@/components/chat/disclosure-row'
 
@@ -31,18 +31,34 @@ export const SCAFFOLD_GLYPH_CLASS = 'grid size-3.5 shrink-0 place-items-center'
  * (meta, diff counts); `trailing` reserves a right-side slot for a live timer.
  */
 export function ScaffoldRow({
+  caretDurationMs,
+  caretEase,
   children,
+  instantMotion,
   onToggle,
   open = false,
+  toggleRef,
   trailing
 }: {
+  caretDurationMs?: number
+  caretEase?: string
   children: ReactNode
+  instantMotion?: boolean
   onToggle?: () => void
   open?: boolean
+  toggleRef?: Ref<HTMLButtonElement>
   trailing?: ReactNode
 }) {
   return (
-    <DisclosureRow onToggle={onToggle} open={open} trailing={trailing}>
+    <DisclosureRow
+      caretDurationMs={caretDurationMs}
+      caretEase={caretEase}
+      instantMotion={instantMotion}
+      onToggle={onToggle}
+      open={open}
+      toggleRef={toggleRef}
+      trailing={trailing}
+    >
       <span className="flex min-w-0 items-center gap-1.5">{children}</span>
     </DisclosureRow>
   )

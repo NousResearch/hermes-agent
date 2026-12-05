@@ -254,7 +254,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         # ``cd:`` line reads like a sandbox/mount fault at the requested path.
         cwd_error = ""
         if exit_code == 126 and "cd: " in output:
-            from tools.terminal_tool_config import _is_container_backend
+            from terminal_backends.config import _is_container_backend
             env_type = getattr(self.env, "env_type", None)
             hint = ("; for container backends use a path inside the container, e.g. /workspace"
                     if env_type and _is_container_backend(env_type) else "")
@@ -529,7 +529,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         host's). A host path under the configured workspace mount is rewritten
         to that container path first, so a Windows drive path is readable
         inside Docker. Must run BEFORE shell escaping — ~ doesn't expand in quotes."""
-        from tools.terminal_tool_config import translate_mounted_host_path
+        from terminal_backends.config import translate_mounted_host_path
         host_root = getattr(self.env, "host_cwd", None)
         container_root = getattr(self.env, "host_cwd_mount", None) or "/workspace"
         translated = translate_mounted_host_path(path, host_root or "", container_root)
@@ -570,7 +570,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         such as regex patterns. Backslash compensation applies only to the
         local Windows argv transport. Serialized shell text stays literal.
         """
-        from tools.environments.local import _IS_WINDOWS, _bash_safe_path
+        from terminal_backends.local import _IS_WINDOWS, _bash_safe_path
 
         if translate_path:
             arg = _bash_safe_path(arg)
@@ -584,7 +584,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         understand the MSYS ``/c/...`` form and Hermes disables MSYS argument
         conversion, so nothing translates it back (→ ``os error 3``). ``C:/Users/x``
         is accepted by every layer. Identical to ``_escape_shell_arg`` off Windows."""
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
         if _IS_WINDOWS and arg:
             arg = _msys_to_windows_path(arg).replace("\\", "/")
         return "'" + arg.replace("'", "'\"'\"'") + "'"
@@ -1278,7 +1278,8 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
                        f"{_RAW_READ_MAX_BYTES:,}). Read a range with offset/limit instead."))
         data, failed = self._read_exact_bytes(path, max_bytes=_RAW_READ_MAX_BYTES)
         if data is None:
-            return ReadResult(error=f"Failed to read file: {failed.stdout}",
+            err_out = failed.stdout if failed is not None else "unknown error"
+            return ReadResult(error=f"Failed to read file: {err_out}",
                               _too_large=isinstance(failed, _TooLarge))
         # V4A writes this back, so no display cleanup (nothing has emitted the __HERMES_FENCE_ wrapper it
         # targets since d684d7ee7e; it can only eat the file's own escape bytes), and surrogateescape
@@ -1311,7 +1312,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         compact = "".join(_strip_terminal_fence_leaks(encoded.stdout).split())
         try:
             base64.b64decode(compact, validate=True)
-        except (ValueError, base64.binascii.Error):
+        except (ValueError, binascii.Error):
             return ReadResult(error=f"Backend returned invalid binary data for: {path}")
         return ReadResult(base64_content=compact, file_size=file_size, is_binary=True)
 
@@ -1579,6 +1580,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         content_verified, verify_error = self._verify_written_hash(path, content_bytes)
         if verify_error is not None:
             return verify_error
+        self._record_tool_write(path, content)
 
         lint_result = self._check_lint_delta(path, pre_content=pre_content, post_content=content)
         # LSP diagnostics are a separate channel, fired only when the syntax tier is
@@ -1646,7 +1648,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return PatchResult(error=denied)
         data, failed = self._read_exact_bytes(path)
         if data is None:
-            return PatchResult(error=failed.cwd_error or f"Failed to read file: {path}")
+            return PatchResult(error=(failed.cwd_error if failed is not None else None) or f"Failed to read file: {path}")
         # Every line the replacement does not touch is written back, so read the exact bytes;
         # surrogateescape lets write_file restore any byte UTF-8 cannot decode (#79178).
         # Match and diff on BOM-stripped content (a phantom U+FEFF defeats an exact

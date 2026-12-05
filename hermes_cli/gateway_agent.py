@@ -9,6 +9,7 @@ Event contract: wave_a.md (frozen). Every frame is a gateway ``event`` with para
 ``{type, session_id, execution_generation, admission_id?, payload}``.
 """
 from __future__ import annotations
+from typing import Any
 
 import json
 import logging
@@ -19,6 +20,7 @@ import uuid
 from contextlib import suppress
 
 from agent.notice_clear import deliver_notice_clear
+from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
 
@@ -47,6 +49,19 @@ _COUNTER_FROM_USAGE = {
     "session_cache_write_tokens": "cache_write_tokens", "session_reasoning_tokens": "reasoning_tokens",
     "session_api_calls": "api_calls",
 }
+
+
+def _stats_from_snapshot_usage(usage) -> dict | None:
+    """A snapshot's TUI-shaped ``usage`` (``gateway/session_usage.py::tui_usage``) as the session-cumulative
+    dict ``apply_session_usage`` installs; None when it carries no context reading."""
+    if not isinstance(usage, dict) or not isinstance(usage.get("context_used"), int):
+        return None
+    stats = {"last_prompt_tokens": usage["context_used"], "context_tokens": usage["context_used"],
+             "context_length": usage.get("context_max") or 0,
+             "context_source": usage.get("context_source") or "provider_usage"}
+    if isinstance(usage.get("compressions"), int):
+        stats["compression_count"] = usage["compressions"]
+    return stats
 
 
 class _CompressorView:
@@ -87,6 +102,9 @@ class _Turn:
 
 class GatewayAgent:
     """Gateway-backed stand-in for ``run_agent.AIAgent`` (constructed at the same call site)."""
+
+    # A compaction this viewer did not run moved the figure past its transcript (``apply_session_usage``).
+    _usage_outran_transcript = False
 
     platform = "cli"
     _supports_active_turn_redirect = True
@@ -142,6 +160,13 @@ class GatewayAgent:
         # Set by the CLI after construction: a ``session.control.update`` mid-turn (a tool moved the goal
         # or loop) marks its mirrored managers stale; the dock re-reads them off this thread.
         self.control_update_callback = None
+        # Set by the CLI: paints a turn another surface sent into this session (``gateway_tools_notify``)
+        # from frames this agent reads between or ahead of its own turns.
+        self.viewer_turn_callback = None
+        # Set by the CLI: repaints its bar once a usage frame is applied. The idle bar redraws only on
+        # input or its cache timer, so a frame landing between turns (a background compaction's new
+        # size and cold cache) otherwise stays unseen until the next keypress.
+        self.usage_update_callback = None
         self.suppress_status_output = False
         self._print_fn = None
         # Inert private attributes main's CLI writes (CALLMAP §3.2).
@@ -218,8 +243,7 @@ class GatewayAgent:
         self.prompt_cache_warm_until = state.cache_warm_until
         state.usage_listeners.append(self.apply_session_usage)
         state.request_listeners.append(self._on_request_withdrawn)
-        if state.usage:
-            self.apply_session_usage(state.usage)
+        self._adopt_attach_usage(state)
 
     # -- session-scope settings ------------------------------------------------------------------
     @property
@@ -410,8 +434,7 @@ class GatewayAgent:
         if self._on_request_withdrawn not in state.request_listeners:
             state.request_listeners.append(self._on_request_withdrawn)
         self._apply_info(state.info)
-        if state.usage:
-            self.apply_session_usage(state.usage)
+        self._adopt_attach_usage(state)
         self._sync_show_reasoning()
         notice = self._lost_turn_notice()
         if notice:
@@ -497,6 +520,11 @@ class GatewayAgent:
     def get_rate_limit_state(self):
         return self._rate_limit_state
 
+    def _adopt_attach_usage(self, state):
+        """The usage this viewer already heard: the latest frame, else the attach snapshot's reading
+        (``session.resume``'s ``info.usage``: a reopen after a background compaction shows its size)."""
+        self.apply_session_usage(state.usage or _stats_from_snapshot_usage(state.info.get("usage")))
+
     def apply_session_usage(self, usage):
         """Install one session-cumulative usage dict (the ``session.usage`` event / ``session.stats``
         result) on main's attributes. Plain assignments: the render thread reads them lock-free."""
@@ -514,7 +542,9 @@ class GatewayAgent:
         if "config_context_length" in usage:
             pin = usage.get("config_context_length")
             compressor._config_context_length = self._config_context_length = pin if isinstance(pin, int) else None
+        compacted = False
         if isinstance(usage.get("compression_count"), int):
+            compacted = usage["compression_count"] > (compressor.compression_count or 0)
             compressor.compression_count = usage["compression_count"]
         source = usage.get("context_source")
         if source is not None:
@@ -523,6 +553,10 @@ class GatewayAgent:
                 None if source == "provider_usage" else compressor.last_prompt_tokens + 1)
         if isinstance(usage.get("context_tokens"), int):
             self._context_tokens = usage["context_tokens"]
+            # A compaction this viewer did not run: the figure prices the compacted context while this
+            # viewer's transcript is the pre-compaction one, so every re-read (stats refresh, a later
+            # frame) shows the figure as sent until this viewer's next turn result.
+            self._usage_outran_transcript = self._usage_outran_transcript or compacted
             self._anchor_display()
         latency, tps = usage.get("avg_latency_s"), usage.get("tokens_per_s")
         if isinstance(latency, (int, float)) and latency > 0 and isinstance(tps, (int, float)):
@@ -538,6 +572,8 @@ class GatewayAgent:
             self.model = usage["model"]
         if usage.get("provider"):
             self.provider = usage["provider"]
+        if self.usage_update_callback is not None:
+            self.usage_update_callback()
 
     # -- no-ops: the gateway owns persistence, prompt cache, memory and clients --------------
     def _flush_messages_to_session_db(self, *a, **k):
@@ -704,6 +740,8 @@ class GatewayAgent:
             params["display_kind"] = staged["display_kind"]
         if getattr(self, "_finite", False):
             params["finite"] = True
+            if launched_by_hermes_turn():  # a Hermes turn ran this `chat -q`: not a person's own request
+                params["hermes_launched"] = True
         if self.clarify_callback is not None:
             # Main's batch panel answers the clarify tool's whole question set (one ``clarify`` request).
             params["clarify_batch"] = True
@@ -787,6 +825,7 @@ class GatewayAgent:
                 params = self._submit_params(user_message, persist_user_message, turn_author)
                 if self._stop(turn)():
                     raise CallStopped("prompt.submit")
+                self._state().mark_own(params["submission_id"])
                 receipt = self.connection.call("prompt.submit", **{**params, "session_id": turn.session_id})
             except CallStopped:  # main moved on (a later turn, /new, Ctrl-C's bound) before the submit
                 self._give_back_turn_route()  # nothing was sent: the pick is still owed
@@ -844,6 +883,17 @@ class GatewayAgent:
             params = frame.get("params") if isinstance(frame, dict) else None
             if isinstance(params, dict) and params.get("session_id") == self.session_id:
                 missed_start(self._state(), params)
+                self._paint_viewer_turn(params)
+
+    def _paint_viewer_turn(self, params):
+        """Another surface's turn read inside this agent's own turn: after the terminal printed its prompt."""
+        from hermes_cli.gateway_tools_notify import viewer_turn_event
+        event = viewer_turn_event(self._state(), params, behind_own=True)
+        if event is not None and self.viewer_turn_callback is not None and not self.suppress_status_output:
+            try:
+                self.viewer_turn_callback(event)
+            except Exception:  # health: allow BLE001 -- a paint failure must never drop this agent's own turn
+                logger.debug("painting another surface's turn failed", exc_info=True)
 
     def _generation_done(self):
         self._generation = None
@@ -910,6 +960,7 @@ class GatewayAgent:
             if self._admission and admission and admission != self._admission:
                 from hermes_cli.gateway_tools_notify import missed_start
                 missed_start(self._state(), params)  # a /queue turn run ahead of this one: painted after it
+                self._paint_viewer_turn(params)  # another surface's turn run ahead of this one: painted now
                 continue
             if params.get("execution_generation") is not None:
                 self._generation = params["execution_generation"]
@@ -1179,12 +1230,20 @@ class GatewayAgent:
         """A gateway server→client request (``sudo``, ``secret``, the ``vault.*`` prompts, ``clarify``): main's own modal
         answers it on this (agent) thread, through the callback HermesCLI registered for the turn; the
         answer travels only in the JSON-RPC response frame."""
+        # health: allow PLC0415 -- the vault store costs ~30 ms of CLI startup; only a server request needs it
+        from agent.vault_backends.unlock import VaultPromptUnavailable
         method = frame["method"]
         self._open_request = (frame["id"], method, threading.get_ident())
         try:
             answer = _SERVER_REQUESTS[method](self, frame.get("params") or {})
-        except Exception:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
-            logger.debug("server request %s failed", method, exc_info=True)
+        except Exception as exc:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
+            if not isinstance(exc, VaultPromptUnavailable):
+                logger.debug("server request %s failed", method, exc_info=True)
+            if method.startswith("vault."):
+                # No vault panel answered (none registered, it timed out, it broke): an error response,
+                # so the gateway reports the prompt unavailable instead of reading the user's decline.
+                self.connection.reply(frame["id"], error={"code": -32000, "message": "prompt not answered"})
+                return
             answer = {"outcome": "cancelled"} if method == "clarify" else ""
         finally:
             self._open_request = None
@@ -1225,32 +1284,29 @@ class GatewayAgent:
         from hermes_cli import callbacks
         captured = []
 
-        def capture(key, value):
+        def capture(key: str, value: str) -> dict[str, Any]:
             captured.append(value)
             return {"success": True, "stored_as": key, "validated": False}
+        cb_mod: Any = callbacks
         with _SECRET_LOCK:
-            saver, callbacks.save_env_value_secure = callbacks.save_env_value_secure, capture
+            saver, cb_mod.save_env_value_secure = cb_mod.save_env_value_secure, capture
             try:
                 callback(params.get("env_var") or "", params.get("prompt") or "", params.get("metadata"))
             finally:
-                callbacks.save_env_value_secure = saver
+                cb_mod.save_env_value_secure = saver
         return captured[0] if captured else ""
 
     def _ask_vault_unlock(self, params):
         """Main's masked password-manager unlock panel, through the callback HermesCLI registered."""
         from agent.vault_backends.unlock import get_unlock_prompt_callback
-        callback = get_unlock_prompt_callback()
-        if callback is None:
-            return ""
+        callback = _vault_panel(get_unlock_prompt_callback())
         return callback(str(params.get("backend") or ""), str(params.get("display_name") or "")) or ""
 
     def _ask_vault_save_login(self, params):
         """Main's two-step "save this login" panel. The gateway stores the login in the vault, so the
         identifier and password go back as one JSON string in the response frame, as the cards send it."""
         from agent.vault_backends.unlock import get_save_login_prompt_callback
-        callback = get_save_login_prompt_callback()
-        if callback is None:
-            return ""
+        callback = _vault_panel(get_save_login_prompt_callback())
         answer = callback(str(params.get("origin") or ""), str(params.get("site") or ""))
         if not isinstance(answer, dict) or not answer.get("password"):
             return ""
@@ -1262,9 +1318,7 @@ class GatewayAgent:
     def _ask_vault_code(self, params):
         """Main's one-time-code panel, through the callback HermesCLI registered."""
         from agent.vault_backends.unlock import get_code_prompt_callback
-        callback = get_code_prompt_callback()
-        if callback is None:
-            return ""
+        callback = _vault_panel(get_code_prompt_callback())
         return callback(str(params.get("site") or ""), str(params.get("hint") or "")) or ""
 
     # -- result --------------------------------------------------------------------------------
@@ -1328,9 +1382,13 @@ class GatewayAgent:
         if not suffix and out.get("final_response") and not out.get("failed"):
             out["messages"].append({"role": "assistant", "content": out["final_response"]})
         out["session_id"] = self.session_id
+        if (complete or {}).get("failure_reason") == "disk_full" and (complete or {}).get("warning"):
+            # The reply ended unsaved (a full disk): the turn's own copy, printed after its panel.
+            out["storage_warning"] = complete["warning"]
         if not self._owns(turn):  # taken over during that read: the newer turn's state stays untouched
             return out
         self._session_messages = out["messages"]
+        self._usage_outran_transcript = False  # this turn's result is the transcript its usage priced
         calls = stored.get("api_calls")
         # An interrupted turn's own count includes the attempt Ctrl-C cut off (the agent counts a call
         # before the request goes out). Only a response prices the ask: fall back to the gateway's
@@ -1351,7 +1409,9 @@ class GatewayAgent:
         reused = out.get("response_previewed") or out.get("response_reused") or complete.get("response_reused")
         out["response_previewed"] = bool(reused) and reply.strip() in turn.seen | {turn.shown.strip(), turn.spoken.strip()}
         for consumer, got in ((self.stream_delta_callback, turn.shown), (stream_callback, turn.spoken)):
-            owed = owed_reply(got, reply) if consumer is not None and not out["response_previewed"] else ""
+            if consumer is None or out["response_previewed"]:
+                continue
+            owed = owed_reply(got, reply)
             if owed:  # each consumer completes what it got itself, never twice
                 consumer(owed)
 
@@ -1365,7 +1425,7 @@ class GatewayAgent:
         from agent.usage_anchor import capture_usage_anchor
         messages = self._session_messages if isinstance(self._session_messages, list) else []
         tokens = getattr(self, "_context_tokens", 0) or 0
-        if tokens <= 0 or not messages or self._generation is not None:
+        if tokens <= 0 or not messages or self._generation is not None or self._usage_outran_transcript:
             self._turn_base_usage_anchor = None  # mid-turn: the bar falls back to last_prompt_tokens
             return
         # Main anchors on the turn's FIRST response, priced over the transcript through the turn's ask.
@@ -1497,6 +1557,15 @@ def clarify_reply(callback, params) -> dict:
 
 
 _SECRET_LOCK = threading.Lock()
+def _vault_panel(callback):
+    """The turn's registered vault panel; none registered means nobody can answer, not a decline."""
+    if callback is None:
+        # health: allow PLC0415 -- the vault store costs ~30 ms of CLI startup; only a vault request needs it
+        from agent.vault_backends.unlock import VaultPromptUnavailable
+        raise VaultPromptUnavailable
+    return callback
+
+
 _SERVER_REQUESTS = {
     "sudo": GatewayAgent._ask_sudo,
     "secret": GatewayAgent._ask_secret,

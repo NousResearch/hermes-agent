@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from tools import context as tool_interrupt
@@ -60,8 +60,8 @@ _FILENAME_SEARCH_WAIT_SECONDS = 0.05
 
 def _normalized_filename_search_root(env: Any, root: str, fallback_cwd: str) -> str:
     """Normalize a filename-walk root without resolving remote paths locally."""
-    from tools.environments.base import env_uses_host_filesystem
-    from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+    from terminal_backends.environment import env_uses_host_filesystem
+    from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
 
     cwd = getattr(env, "cwd", None) or fallback_cwd
     if env_uses_host_filesystem(env):
@@ -539,6 +539,20 @@ class SearchMixin:
     ``_escape_native_tool_arg``, ``env``, ``cwd``, ``_command_cache``,
     ``_rg_resolution_cache`` and ``_rg_modified_capability`` from the host class."""
 
+    if TYPE_CHECKING:
+        env: Any
+        cwd: str
+        _rg_resolution_cache: dict[str, str]
+        _rg_modified_capability: dict[str, Optional[str]]
+
+        def _exec(self, command: str, cwd: Optional[str] = None, timeout: Optional[int] = None,
+                  stdin_data: Optional[str] = None) -> ExecuteResult: ...
+        def _has_command(self, cmd: str) -> bool: ...
+        def _expand_path(self, path: str) -> str: ...
+        def _escape_shell_arg(self, arg: str, translate_path: bool = True) -> str: ...
+        def _escape_native_tool_arg(self, arg: str) -> str: ...
+        def _native_read_enabled(self) -> bool: ...
+
     # --- rg resolution --------------------------------------------------------
 
     def _resolve_command(self, cmd: str) -> Optional[str]:
@@ -551,8 +565,8 @@ class SearchMixin:
         cached = self._rg_resolution_cache.get(cmd)
         if cached:
             return cached
-        from tools.environments.base import env_uses_host_filesystem
-        from tools.environments.local import _IS_WINDOWS
+        from terminal_backends.environment import env_uses_host_filesystem
+        from terminal_backends.local import _IS_WINDOWS
 
         # A host search is Hermes's own work, so it runs the pinned ripgrep, never the
         # first rg on the terminal PATH, where the user's tools come first.
@@ -626,7 +640,7 @@ class SearchMixin:
         stderr is drained on its own pipe so diagnostics never use up the
         ``fetch_limit`` lines meant for results; it is prepended to stdout. ``row_mark``
         prefixes each stdout line, like the shell path's ``| sed``."""
-        from tools.environments.local import _kill_process_group_posix, _make_run_env
+        from terminal_backends.local import _kill_process_group_posix, _make_run_env
         cwd = getattr(self.env, "cwd", None) or self.cwd
         args = shlex.split(" ".join(argv))
         try:
@@ -641,16 +655,21 @@ class SearchMixin:
         # poll and the kill below, and on macOS a not-yet-reaped child has no pgid any more. It is
         # rg's pid by construction (start_new_session), never a getpgid read-back that same race loses.
         from gateway.status import get_process_start_time
-        proc._hermes_pgid = proc.pid
-        proc._hermes_pgid_start = get_process_start_time(proc.pid)
+        proc._hermes_pgid = proc.pid  # ty: ignore[missing-attribute]  # dynamic pgid metadata read by _kill_process_group_posix
+        proc._hermes_pgid_start = get_process_start_time(proc.pid)  # ty: ignore[missing-attribute]  # dynamic pgid start time read by _kill_process_group_posix
 
         # Drain on a thread so a silent rg (huge tree, no hits yet) cannot pin the
         # caller past the deadline or past a /stop; the waiter below owns both.
+        stdout_pipe = proc.stdout
+        if stdout_pipe is None:
+            _kill_process_group_posix(proc)
+            proc.wait(timeout=5)
+            return ExecuteResult(stdout="rg: stdout pipe unavailable", exit_code=2)
         lines: list[bytes] = []
         bounded = threading.Event()
 
         def _drain() -> None:
-            for raw in proc.stdout:
+            for raw in stdout_pipe:
                 lines.append(raw)
                 if len(lines) >= fetch_limit:
                     bounded.set()
@@ -682,7 +701,7 @@ class SearchMixin:
             _kill_process_group_posix(proc)  # native lane is POSIX-only (gate above)
         proc.wait()
         drainer.join()
-        proc.stdout.close()
+        stdout_pipe.close()
         stdout = "".join(row_mark + raw.decode("utf-8", errors="replace") for raw in lines)
         if err_drainer is not None:
             err_drainer.join()
@@ -717,7 +736,7 @@ class SearchMixin:
         """Quote an executable without leaking controller path semantics."""
         if re.fullmatch(r"[A-Za-z0-9_.-]+", executable):
             return executable
-        from tools.environments.base import env_uses_host_filesystem
+        from terminal_backends.environment import env_uses_host_filesystem
 
         if env_uses_host_filesystem(self.env):
             return self._escape_native_tool_arg(executable)
@@ -971,8 +990,8 @@ class SearchMixin:
     def _is_broad_local_search_root(self, path: str) -> bool:
         """Whether a no-rg LOCAL root (filesystem root, $HOME or an ancestor of it) is
         unsafe for recursive find. Controller paths never classify remotes."""
-        from tools.environments.base import env_uses_host_filesystem
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+        from terminal_backends.environment import env_uses_host_filesystem
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
 
         if not env_uses_host_filesystem(self.env):
             return False
@@ -1216,8 +1235,8 @@ class SearchMixin:
         if failure is not None:
             return failure
 
-        from tools.environments.base import env_uses_host_filesystem
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+        from terminal_backends.environment import env_uses_host_filesystem
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
         if _IS_WINDOWS and env_uses_host_filesystem(self.env):
             raw_files = [_msys_to_windows_path(file_path) for file_path in raw_files]
         return SearchResult(

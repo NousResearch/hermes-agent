@@ -86,7 +86,7 @@ _LEDGER_PASSTHROUGH_KEYS = (
 # so the authority's ``message.complete`` carries the same error card the TUI path builds;
 # ``usage_window_message`` also marks a window-plan refusal for the chat rewording.
 _FAILURE_DESCRIPTOR_KEYS = (
-    "free_tier", "failure_retryable", "failure_resets_at", "usage_window_message", "primary_auth_failure")
+    "free_tier", "free_plan_limit", "failure_retryable", "failure_resets_at", "usage_window_message", "primary_auth_failure")
 
 
 def _finite_viewer_turn() -> bool:
@@ -172,6 +172,16 @@ def _settle_api_runtime_lock(agent, result, captured):
         result.update(final_response='', failed=True, completed=False, error=str(exc))
 
 
+def _cause_chain(exc: BaseException):
+    """``exc`` and every ``__cause__``/``__context__`` link below it, each once."""
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        yield link
+        link = link.__cause__ or link.__context__
+
+
 def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, str, bool]:
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
@@ -183,6 +193,17 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # The chosen model is configured; its local server is down. Not a credential verdict, so
         # the client must not offer "Update API key" or sign-in: the sentence names the fix.
         return f"⚠️ {exc}", exc.error_code, exc.retryable
+    if any(isinstance(link, AuthError) and link.code == "invalid_provider" for link in _cause_chain(exc)):
+        # The chat names a provider that is no longer registered (a renamed or removed custom
+        # provider kept in a session pin): pick another model, no key or sign-in can fix it (#151085).
+        # Checked down the chain: the gateway's channel resolver wraps it in a RuntimeError.
+        return f"⚠️ {exc}", "invalid_provider", False
+    no_provider = next((link for link in _cause_chain(exc)
+                        if isinstance(link, AuthError) and link.code == "no_provider_configured"), None)
+    if no_provider is not None:
+        # Nothing is selected, so the generic "use /login" reply misleads a named profile whose login
+        # is shared but whose provider choice is its own: the resolver's sentence names the fix (#88609).
+        return f"⚠️ {no_provider}", auth_permanent, False
     if isinstance(exc, AuthorityRefusal) and exc.reason == 'launch_credentials_unavailable':
         # The session's launch key is gone (a restart revoked a CLI --api-key, a route key changed):
         # the shared refusal copy names /new, never a resend.
@@ -202,14 +223,9 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # The local operator reads the terminal: the resolver's own sentence ("provider 'custom'
         # resolved without credentials ...") is the diagnosis; /login is not.
         return f"⚠️ {exc}", auth_permanent, False
-    seen: set[int] = set()
-    host = auth = False
-    link: BaseException | None = exc
-    while link is not None and id(link) not in seen:
-        seen.add(id(link))
-        host = host or isinstance(link, OSError)
-        auth = auth or isinstance(link, AuthError)
-        link = link.__cause__ or link.__context__
+    links = list(_cause_chain(exc))
+    host = any(isinstance(link, OSError) for link in links)
+    auth = any(isinstance(link, AuthError) for link in links)
     if host and not auth:
         # A host-side failure (a CA bundle deleted under a long-lived process, an unreadable file)
         # with no credential verdict: /login cannot fix it, the gateway log can (#140344).
@@ -668,7 +684,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         question, stop at the first the user never answers. The stream/typing re-arm waits for the
         last question — between two cards it only opens a bubble the next boundary closes."""
         from gateway.run_turn_runner_clarify_delivery import UNDELIVERED, UNDELIVERED_DECLINED, UNDELIVERED_NO_SURFACE
-        from tools.clarify_gateway import CANCELLED, SKIPPED
+        from approval.clarify_gateway import CANCELLED, SKIPPED
         if _finite_viewer_turn():
             # `chat -q` / `-z`: the viewer detaches on the first prompt, so nobody can answer.
             # Answer headless at once, as main's _single_query_clarify_callback did in process.
@@ -708,7 +724,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         Returns ``(response, answered)``; the caller decides what "no answer" means."""
         from gateway.run_turn_runner_clarify_delivery import (
             UNDELIVERED_NO_SURFACE, _clarify_send_then_wait, text_fallback_coro)
-        from tools import clarify_gateway as clarify_mod
+        from approval import clarify_gateway as clarify_mod
         import uuid
         ctx = self._ctx
         if not ctx._status_adapter:
@@ -1038,7 +1054,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 "history contains pending tool outputs from an interrupted turn. "
                 "IGNORE those pending results. Address the user's NEW message "
                 "below FIRST. Do NOT re-execute old tool calls from the history.]\n\n"
-                + ctx.message
+                + (ctx.message or "")
             )
         self._prepend_pending_note("_pending_skills_reload_notes")
         if api_text is not None:
@@ -1079,8 +1095,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         """Run the turn with the per-session gateway approval callback registered: dangerous-command
         approval blocks the agent thread (mirrors CLI input()); the callback bridges sync→async."""
         from gateway.run import _wrap_current_message_with_observed_context
-        from tools.approval import register_gateway_notify, unregister_gateway_notify
-        from tools.approval_context import reset_current_session_key, set_current_session_key
+        from approval.gate import register_gateway_notify, unregister_gateway_notify
+        from approval.context import reset_current_session_key, set_current_session_key
         ctx = self._ctx
         session_key = ctx.session_key or ""
         token = set_current_session_key(session_key)
@@ -1153,7 +1169,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # Cancel pending clarify entries so blocked agent threads don't hang past the end of the
             # run (interrupt, completion, gateway shutdown). Idempotent.
             with suppress(Exception):
-                from tools.clarify_gateway import clear_session
+                from approval.clarify_gateway import clear_session
                 clear_session(session_key)
             reset_current_session_key(token)
 
@@ -1240,11 +1256,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         "compression finished",
                         ctx.session_key or "?", ctx.session_id, entry_session_id,
                     )
-                else:
-                    entry.session_id = agent_session_id
-                    runner.session_store._save()
-                    runner.session_store._record_gateway_session_peer(agent_session_id, ctx.session_key, ctx.source)
-                    persisted = True
+                elif agent_session_id is not None:
+                    if runner.session_store.adopt_compression_child(ctx.session_key, ctx.session_id, agent_session_id):
+                        runner.session_store._record_gateway_session_peer(agent_session_id, ctx.session_key, ctx.source)
+                        persisted = True
+                    else:  # a /resume or /new took the key after the check above
+                        logger.info("Skipping session split sync for %s: the route moved off %s",
+                                    ctx.session_key or "?", ctx.session_id)
             # Only after this run published its split — a stale /stop→/new predecessor must not
             # mutate routing state.
             if persisted:
@@ -1377,7 +1395,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.session_policy import policy_for_source
         policy = policy_for_source(runner, ctx.source)
         if policy and policy.yolo and ctx.session_key:
-            from tools.approval_yolo import apply_launch_yolo
+            from approval.yolo import apply_launch_yolo
             apply_launch_yolo(ctx.session_key)
         platform_key = policy.platform if policy else ("cli" if ctx.source.platform == Platform.LOCAL else ctx.source.platform.value)
         combined_ephemeral = self._combined_ephemeral_prompt()

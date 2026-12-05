@@ -16,6 +16,8 @@ import stat
 import sys
 import tempfile
 import zipfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -175,17 +177,32 @@ def _restore_auth_json(src: Path, dst: Path) -> bool:
         return False
 
 
+_before_store_publish: ContextVar[Optional[Callable[[], None]]] = ContextVar("before_store_publish", default=None)
+
+
+@contextmanager
+def before_store_publish(fn: Callable[[], None]):
+    """Run *fn* inside every store-file restore in this block, right before the file first
+    changes and while no other connection can commit to it (``BackupAdmin.restore_from``)."""
+    token = _before_store_publish.set(fn)
+    try:
+        yield
+    finally:
+        _before_store_publish.reset(token)
+
+
 def _safe_restore_db(src: Path, dst: Path) -> bool:
     """Restore only while holding the destination authority's maintenance reservation.
 
     Returns ``False``, without touching *dst*, when *src* fails the SQLite
     integrity check, when the runtime owns the profile, or when a canonical
     ``state.db`` epoch floor cannot be proven. A store file is restored by its
-    store admin, which carries the runtime-epoch floor.
+    store admin, which carries the runtime-epoch floor and the ``before_store_publish`` hook.
     """
     if _is_store_file(dst):
         admin = open_store_admin(dst, read_only=False)
-        return not isinstance(admin, AdminUnsupported) and admin.restore_from(src)
+        return not isinstance(admin, AdminUnsupported) and admin.restore_from(
+            src, before_publish=_before_store_publish.get())
     from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
     from hermes_cli.backup import verify_sqlite_integrity
 
@@ -287,7 +304,15 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
         )
 
         try:
-            holders = _foreign_db_holder_pids(dst)
+            # The store admin's scan covers Linux, macOS and Windows and reports
+            # a scan it could not finish as a (-1, reason) holder. A backend
+            # with no admin cannot scan at all, which is unknown, not clear.
+            admin = open_store_admin(dst)
+            holders = (
+                [(-1, f"{admin.capability} is unsupported by the {admin.backend_kind} storage backend")]
+                if isinstance(admin, AdminUnsupported)
+                else admin.foreign_holders()
+            )
             if holders:
                 # Replacing the inode under a live holder is the #90950
                 # corruption class: the holder keeps writing through a
@@ -296,8 +321,9 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
                 # backup-API path above is the live-safe route; if it failed,
                 # fail closed rather than corrupt.
                 logger.error(
-                    "Refusing unlink+move restore of %s: process(es) %s still "
-                    "hold the database or its WAL open. Stop them and retry.",
+                    "Refusing unlink+move restore of %s: other processes hold "
+                    "the database or its WAL open, or the holder scan could not "
+                    "rule them out (%s). Stop them and retry.",
                     dst, holders,
                 )
                 return False
@@ -314,8 +340,18 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
             # lock across the whole swap so no new connection can appear
             # mid-replace.
             with offline_file_access(dst, what="unlink+move restore of"):
+                from hermes_cli.backup import verify_sqlite_integrity
+                from hermes_cli.backup_sqlite import _safe_copy_db
+
                 tmp = dst.parent / f".{dst.name}.snap_restore"
-                shutil.copy2(src, tmp)
+                tmp.unlink(missing_ok=True)
+                # Copied through SQLite, never byte for byte: a snapshot whose pages sit in its
+                # -wal has a main file that alone opens as an empty or unreadable database.
+                if not _safe_copy_db(src, tmp) or verify_sqlite_integrity(tmp)["valid"] is not True:
+                    tmp.unlink(missing_ok=True)
+                    logger.error("Refusing unlink+move restore of %s: no verified copy of %s", dst, src)
+                    return False
+                tmp.chmod(src.stat().st_mode)
                 dst.unlink(missing_ok=True)
                 # Drop the destination's sidecars before installing the
                 # snapshot. The snapshot is a checkpointed ``sqlite3.backup()``
@@ -494,25 +530,7 @@ def _extract_member_atomically(
     pre-replace ``fchmod`` nor the post-replace restore can re-elevate the
     target.
     """
-    # ``preserve_file_mode`` returns None when the target does not exist (or
-    # cannot be stat'd), in which case the umask-derived create-mode applies —
-    # the same shape as ``atomic_yaml_write``'s ``create_mode`` fallback.
-    mode = preserve_file_mode(target)
-    owner = preserve_file_owner(target)
-    if mode is None:
-        mode = new_file_mode
-    else:
-        # Deliberately NOT a faithful mode copy: setuid/setgid are dropped.
-        # ``preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve
-        # bits, and the content replacing this file comes from the archive.
-        # Carrying the elevated bits across would let archive-controlled bytes
-        # take over an existing setuid/setgid file, so ``hermes import`` would
-        # hand whoever produced the zip the identity that file runs as.  Nothing
-        # constrains that to Hermes' own state either: the ``_external/`` branch
-        # of ``run_import`` publishes members anywhere under ``$HOME``.  The
-        # sticky bit is kept — it is inert on a regular file.
-        mode &= ~(stat.S_ISUID | stat.S_ISGID)
-
+    owner, mode = _restored_file_metadata(target, new_file_mode)
     # Truncate the stem: mkstemp adds ~16 characters, and a member already near
     # NAME_MAX would otherwise fail here on a write that used to succeed.
     fd, tmp_name = mkstemp_beside(target, prefix=f".{target.name[:80]}.", suffix=".partial")
@@ -535,18 +553,46 @@ def _extract_member_atomically(
             dst.flush()
             os.fsync(dst.fileno())
         real_path = Path(atomic_replace(tmp_name, target))
-        # Owner first, mode second — the ordering ``atomic_yaml_write`` uses,
-        # because chown drops setuid/setgid and a mode restore that ran first
-        # would be partly undone.  Here ``mode`` no longer carries those bits,
-        # so the two agree: neither step can re-elevate the restored file.
-        restore_file_owner(real_path, owner)
-        restore_file_mode(real_path, mode)
+        _apply_restored_file_metadata(real_path, owner, mode)
     except BaseException:
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
         raise
+
+
+def _restored_file_metadata(target: Path, new_file_mode: Optional[int]) -> tuple[Optional[tuple[int, int]], Optional[int]]:
+    """The ``(owner, mode)`` a file restored onto *target* gets: the live file's owner and mode
+    (setuid/setgid dropped), or no owner and *new_file_mode* when there is no live file. Read it
+    before the replace."""
+    # ``preserve_file_mode`` returns None when the target does not exist (or
+    # cannot be stat'd), in which case the umask-derived create-mode applies —
+    # the same shape as ``atomic_yaml_write``'s ``create_mode`` fallback.
+    mode = preserve_file_mode(target)
+    owner = preserve_file_owner(target)
+    if mode is None:
+        return owner, new_file_mode
+    # Deliberately NOT a faithful mode copy: setuid/setgid are dropped.
+    # ``preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve
+    # bits, and the content replacing this file comes from the archive.
+    # Carrying the elevated bits across would let archive-controlled bytes
+    # take over an existing setuid/setgid file, so ``hermes import`` would
+    # hand whoever produced the zip the identity that file runs as.  Nothing
+    # constrains that to Hermes' own state either: the ``_external/`` branch
+    # of ``run_import`` publishes members anywhere under ``$HOME``.  The
+    # sticky bit is kept — it is inert on a regular file.
+    return owner, mode & ~(stat.S_ISUID | stat.S_ISGID)
+
+
+def _apply_restored_file_metadata(path: Path, owner: Optional[tuple[int, int]], mode: Optional[int]) -> None:
+    """Put :func:`_restored_file_metadata`'s result on the replaced file."""
+    # Owner first, mode second — the ordering ``atomic_yaml_write`` uses,
+    # because chown drops setuid/setgid and a mode restore that ran first
+    # would be partly undone.  Here ``mode`` no longer carries those bits,
+    # so the two agree: neither step can re-elevate the restored file.
+    restore_file_owner(path, owner)
+    restore_file_mode(path, mode)
 
 
 def _count_session_rows(path: Path) -> Optional[tuple[int, int]]:

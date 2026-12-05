@@ -208,8 +208,9 @@ def _check_oauth(report: ValidationReport, manifest: dict, plugin_dir: Path) -> 
 # register() against a recording stub ctx, and prints a sentinel-prefixed
 # JSON line of what was actually registered. Deliberately imports NOTHING
 # from hermes so a hostile plugin only sees a bare interpreter — the exceptions are the
-# stdlib-only compat finder (old module names keep resolving) and `providers` for
-# `kind: model-provider`, whose contract IS calling providers.register_provider at import.
+# stdlib-only compat finder (old module names keep resolving), `providers` for
+# `kind: model-provider`, whose contract IS calling providers.register_provider at import,
+# and the real PluginRegistration, so registrars hand back the handle plugins check.
 _PROBE_SCRIPT = r"""
 import importlib.util
 import json
@@ -229,8 +230,23 @@ context_methods = set(options["context_methods"])
 # use them later, so the probe hands back an inert service whose methods are no-ops.
 context_properties = set(options.get("context_properties", ()))
 provider_kind = options["kind"] == "model-provider"
+# Registrar name -> "handle" | "handles": what the real method returns on success. A plugin that
+# refuses to load on a None handle (the real "refused registration" signal) must not fail here.
+registration_shapes = options.get("registration_shapes", {})
 
-recorded = {"tools": [], "hooks": [], "middleware": [], "commands": [], "providers": [], "trusted_inbound": []}
+recorded = {"tools": [], "memory_tools": [], "hooks": [], "middleware": [], "commands": [], "providers": [],
+            "trusted_inbound": []}
+
+
+def _registration(method, key=""):
+    shape = registration_shapes.get(method)
+    if shape is None:
+        return None
+    from hermes_cli.plugins_ledger import PluginRegistration
+
+    handle = PluginRegistration(method.removeprefix("register_"), str(key), lambda: None,
+                                plugin_key=RecordingContext.plugin_id)
+    return [handle] if shape == "handles" else handle
 
 
 class RecordingContext:
@@ -240,22 +256,40 @@ class RecordingContext:
 
     def register_tool(self, name, *args, **kwargs):
         recorded["tools"].append(str(name))
+        return _registration("register_tool", name)
 
     def register_hook(self, hook_name, callback, *, hold_stream=False):
         recorded["hooks"].append(str(hook_name))
+        return _registration("register_hook", hook_name)
 
     def register_middleware(self, kind, callback):
         recorded["middleware"].append(str(kind))
+        return _registration("register_middleware", kind)
 
     def register_command(self, name, *args, **kwargs):
         recorded["commands"].append(str(name))
+        return _registration("register_command", name)
 
     def register_cli_command(self, name, *args, **kwargs):
         recorded["commands"].append(str(name))
+        return _registration("register_cli_command", name)
+
+    def register_memory_provider(self, provider):
+        # A memory provider's tools reach the model through get_tool_schemas(), not
+        # register_tool: they satisfy provides_tools. A provider whose schemas need
+        # initialize() first yields none here, as the manager skips a failing provider.
+        from agent.memory_manager_tools import normalize_tool_schema
+
+        try:
+            schemas = [normalize_tool_schema(raw) for raw in provider.get_tool_schemas()]
+        except Exception:
+            return
+        recorded["memory_tools"].extend(str(schema["name"]) for schema in schemas if schema)
 
     def register_platform(self, name, *args, **kwargs):
         if kwargs.get("trusted_inbound"):
             recorded["trusted_inbound"].append(str(name))
+        return _registration("register_platform", name)
 
     def get_config(self, key, default=None):
         # Mirrors PluginContext.get_config with no config on disk: the DEFAULT, never None —
@@ -271,7 +305,7 @@ class RecordingContext:
         # register() in the probe alone.
         if name in context_methods:
             def _noop(*args, **kwargs):
-                return None
+                return _registration(name)
 
             return _noop
         if name == "state":
@@ -370,6 +404,15 @@ emit(recorded)
 """
 
 
+def _registration_shape(method: Any) -> Optional[str]:
+    """What a real registrar returns on success: ``"handle"`` (a PluginRegistration), ``"handles"``
+    (a list of them) or None. Unannotated registrars (scoped providers, idle tasks) return a handle."""
+    returns = str(getattr(method, "__annotations__", {}).get("return", "PluginRegistration"))
+    if "PluginRegistration" not in returns:
+        return None
+    return "handles" if returns.startswith("list[") else "handle"
+
+
 def _probe_options(manifest: dict) -> dict:
     from hermes_cli.plugins import PluginContext
     from plugins.computer_use import _ProviderCollector as ComputerUseCollector
@@ -387,6 +430,11 @@ def _probe_options(manifest: dict) -> dict:
         "context_properties": sorted(
             n for n in public if isinstance(getattr(PluginContext, n), (property, cached_property))
         ),
+        "registration_shapes": {
+            n: shape for n in public
+            if (n.startswith("register_") or n == "on_unload")
+            and (shape := _registration_shape(getattr(PluginContext, n)))
+        },
     }
 
 
@@ -491,7 +539,8 @@ def _check_capabilities(
         declared = set(_declared_list(manifest, manifest_key))
         actual = set(recorded.get(kind) or [])
         undeclared = sorted(actual - declared)
-        unregistered = sorted(declared - actual)
+        # A memory provider's schema tools satisfy a declaration but stay unaudited as undeclared.
+        unregistered = sorted(declared - actual - set(recorded.get(f"memory_{kind}") or []))
         if undeclared:
             report.add(
                 f"declared {kind}",
@@ -535,7 +584,7 @@ def _bundled_platform_tools(manifest: dict) -> set[str]:
     if manifest.get("kind") != "platform" or not name:
         return set()
     from gateway.platform_registry import core_ships_platform
-    from toolsets import _HERMES_CORE_TOOLS, TOOLSETS
+    from tools.toolsets import _HERMES_CORE_TOOLS, TOOLSETS
 
     bundle = TOOLSETS.get(f"hermes-{name}")
     if bundle is None or not core_ships_platform(name):

@@ -296,15 +296,15 @@ def _wait_for_pid_exit(pid: int, timeout: float, *, on_progress=None) -> bool:
         return True
     # ``os.kill(pid, 0)`` hard-kills on Windows (TerminateProcess); use _pid_exists instead.
     from gateway.status import _pid_exists
-    deadline = time.monotonic() + max(timeout, 0.0)
-    while True:
-        if not _pid_exists(pid):
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        if on_progress is not None:
+    polled = False
+    def _exited() -> bool:
+        nonlocal polled
+        if polled and on_progress is not None:
             on_progress()
-        time.sleep(0.5)
+        polled = True
+        return not _pid_exists(pid)
+
+    return poll_until(_exited, timeout, 0.5)
 
 
 # --- Wedged-gateway detection + bounded escalation ---------------------------
@@ -929,13 +929,13 @@ def find_windows_gateway_services(
     return [found[name] for name in sorted(found)]
 
 
-def _gateway_run_args_for_profile(profile: str) -> list[str]:
+def _gateway_run_args_for_profile(profile: str, *, idle_exit: bool = False) -> list[str]:
+    """Restart command outside a service; *idle_exit*: it replaces an on-demand gateway, so it is one too."""
     from hermes_cli._launchers import runtime_command
-    args = []
-    if profile != "default":
-        args.extend(["--profile", profile])
-    args.extend(["gateway", "run", "--replace"])
-    return runtime_command(PROJECT_ROOT, args)
+    from hermes_cli.gateway_runtime_start import ON_DEMAND_RUN_FLAGS
+    selector = ["--profile", profile] if profile != "default" else []
+    return runtime_command(PROJECT_ROOT, [*selector, "gateway", "run", "--replace",
+                                          *(ON_DEMAND_RUN_FLAGS if idle_exit else ())])
 
 
 def _capture_gateway_argv(pid: int) -> list[str] | None:
@@ -991,10 +991,10 @@ def launch_detached_gateway_restart_by_cmdline(old_pid: int, run_argv: list[str]
 
 
 def launch_detached_profile_gateway_restart(profile: str, old_pid: int) -> bool:
-    """Relaunch a manually-run profile gateway after its current PID exits."""
+    """Relaunch a manually-run profile gateway after its current PID exits (on demand if it ran on demand)."""
     return old_pid > 0 and _spawn_gateway_restart_watcher(
         old_pid,
-        _gateway_run_args_for_profile(profile),
+        _gateway_run_args_for_profile(profile, idle_exit="--idle-exit" in (_capture_gateway_argv(old_pid) or ())),
         host=profile == "default",
     )
 
@@ -3885,7 +3885,7 @@ def _wait_for_gateway_exit(timeout: float = 10.0, force_after: float | None = 5.
         if pid is None:
             return True  # Process exited cleanly.
 
-        if force_after is not None and not force_sent and time.monotonic() >= force_deadline:
+        if force_deadline is not None and not force_sent and time.monotonic() >= force_deadline:
             # Grace period expired — force-kill the specific PID.
             try:
                 terminate_pid(pid, force=True, expected_start_time=get_process_start_time(pid))

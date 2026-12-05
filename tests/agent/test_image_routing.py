@@ -650,8 +650,8 @@ class TestProbeApiKeyForwarding:
 
 
 class TestCodexContextVariantVisionLookup:
-    """Issue #102189: a VALID Codex ``-900k`` picker variant is an alias of its base slug, so the
-    vision-capability lookup must key on the base while ineligible ``-900k`` strings gain nothing."""
+    """Issue #102189: a Codex ``-900k`` id is an alias of its base slug, so the vision-capability
+    lookup keys on the base (only the context budget needs evidence that the base extends)."""
 
     def test_valid_variant_resolves_against_base_slug(self, monkeypatch):
         from types import SimpleNamespace
@@ -667,6 +667,7 @@ class TestCodexContextVariantVisionLookup:
         monkeypatch.setattr(models_dev, "get_model_capabilities", fake_caps)
         assert image_routing._probe_models_dev("openai-codex", "gpt-5.6-sol-900k", {}) is True
         assert seen == ["gpt-5.6-sol"]
-        # Ineligible alias: looked up verbatim, no capability gained.
+        # Any -900k id means its base for everything but the budget: an invalid alias resolves vision
+        # against its base too (fake_caps knows only gpt-5.6-sol, so gpt-5.5 reports nothing).
         assert image_routing._probe_models_dev("openai-codex", "gpt-5.5-900k", {}) is None
-        assert seen[-1] == "gpt-5.5-900k"
+        assert seen[-1] == "gpt-5.5"

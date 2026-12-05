@@ -349,13 +349,17 @@ def clone_rows(namespace: dict[str, Any], transcript: _Transcript, originals: It
 
 
 def _display_key(row: _StoredRow) -> tuple[Any, ...]:
-    """A row's display identity (``SessionMessagesMixin._display_dedupe_key``): a tool-calling assistant row by its call ids, a user carrier by its live view, every other row by role, content, timestamp and tool columns."""
+    """A row's display identity (``SessionMessagesMixin._display_dedupe_key``): a tool-calling assistant row by its call ids, a user carrier by its live view, a steer row whose content holds the turn's prompt by the steer words in its sidecar, every other row by role, content, timestamp and tool columns."""
     m = row.message
     call_ids = tuple(policy.coalesce_tool_call_id(call) for call in m.tool_calls)
     if m.role == "assistant" and call_ids and all(call_ids):
         return ("assistant", None, m.timestamp, m.tool_call_id, call_ids, m.tool_name)
     content: Any = m.content
-    if m.role == "user":
+    steer = policy.sidecar_steer_text(
+        {"role": m.role, "content": m.content, "display_kind": m.display_kind, "api_content": m.api_content})
+    if steer is not None:
+        content = steer
+    elif m.role == "user":
         handoff, live = policy.split_user_originated_turn(
             {"role": "user", "content": m.content, "display_kind": m.display_kind, "display_metadata": m.display_metadata})
         if handoff is not None and live is not None:

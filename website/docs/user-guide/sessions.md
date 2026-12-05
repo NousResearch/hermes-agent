@@ -261,6 +261,10 @@ display:
 Session IDs follow the format `YYYYMMDD_HHMMSS_<hex>` — CLI/TUI sessions use a 6-char hex suffix (e.g. `20250305_091523_a1b2c3`), gateway sessions use an 8-char suffix (e.g. `20250305_091523_a1b2c3d4`). You can resume by ID (full or unique prefix) or by title — both work with `-c` and `-r`.
 :::
 
+## One Session on Several Surfaces
+
+The gateway owns a session, so the same conversation can be open in a classic `hermes` terminal, the TUI and Desktop at once, and a turn sent from any of them joins one history. A classic terminal shows the turns another surface sends while it is open: under a dim `── continued on Desktop ──` line (the surface the sender's app announced; `── continued elsewhere ──` when it named none) it prints that turn's prompt, its tool calls and its reply, whether the terminal sits at its prompt or is waiting for its own message to run after that turn. Turns the gateway runs for an automation (a background-process result, for example) keep their own notice line instead. A turn that was already running when the terminal attached is not shown as it finishes; resuming the session again shows it in the recap.
+
 ## Cross-Platform Handoff
 
 Use `/handoff <platform>` from a CLI session to transfer the live conversation to a messaging platform's home channel. The agent picks up exactly where the CLI left off — same session id, full role-aware transcript, tool calls and all.
@@ -561,11 +565,14 @@ same flag the Desktop sidebar's Pinned section uses — pin from either surface
 and both see it.
 
 Restoring a session export (the dashboard import, or a profile adopting a
-stranded session) keeps the pinned, archived and hidden flags, and whether an
-archive came from the `sessions.auto_archive` sweep. A restored pinned session
-stays exempt from retention cleanup, an adopted Bot Mode chat stays hidden, and
-a restored sweep archive still comes back when you resume it. Exports that
-predate these flags restore as ordinary, unpinned, visible sessions.
+stranded session) keeps the pinned, archived and hidden flags, whether an
+archive came from the `sessions.auto_archive` sweep, and the chat's project
+filing. A restored pinned session stays exempt from retention cleanup, an
+adopted Bot Mode chat stays hidden, and a restored sweep archive still comes
+back when you resume it. A chat you detached from its folder's project stays
+detached; a chat filed into a project stays there when this profile has that
+project and it is not archived, and is otherwise filed by its folder again.
+Exports that predate these flags restore as ordinary, unpinned, visible sessions.
 
 ```bash
 # Pin one or more sessions (unique ID prefixes work)

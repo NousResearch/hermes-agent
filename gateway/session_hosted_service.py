@@ -54,6 +54,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
     def __init__(self, authority, loop):
         self.authority, self.loop = authority, loop
         self.member_rpcs = {}
+        self._transport_installed = False
         super().__init__(None, store=authority_persistence(authority), placement='profile')
 
     def _make_rpc(self, server):
@@ -148,6 +149,8 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
 
     def bindings(self):
         owned = authority_persistence(self.authority).hosted_rooms.owned_rooms()
+        if not owned:
+            return ()  # no owned room: skip the shared room-store read on this idle tick
         return tuple(b for b in super().bindings() if b.room_id in owned)
 
     def _turn_lock(self, profile):

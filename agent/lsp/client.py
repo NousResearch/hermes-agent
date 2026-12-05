@@ -260,7 +260,7 @@ class LSPClient:
 
     async def _spawn(self) -> None:
         from agent.delegation_context import delegated_child_subprocess_env
-        from tools.environments.local import hermes_subprocess_env
+        from terminal_backends.local import hermes_subprocess_env
         cmd = self._command
         if sys.platform == "win32" and cmd[0].lower().endswith((".cmd", ".bat")):
             cmd = ["cmd.exe", "/c", *cmd]  # CreateProcess can't run .cmd/.bat shims directly
@@ -714,7 +714,7 @@ class LSPClient:
         if not isinstance(result, dict):
             return
         related = result.get("relatedDocuments")
-        reports = [(abs_path, result, sent_version)]
+        reports: list[tuple[str, Any, Optional[int]]] = [(abs_path, result, sent_version)]
         if isinstance(related, dict):
             # Related docs get the same send-anchored tagging: fresh only if unchanged since.
             reports += [(uri_to_path(uri), sub, None) for uri, sub in related.items()]

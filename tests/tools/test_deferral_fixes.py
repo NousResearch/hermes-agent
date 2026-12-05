@@ -20,6 +20,8 @@ The bugs, as reproduced before the fix:
    that cannot occur with the Lucene IDF variant.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import json
 import uuid
 from types import SimpleNamespace
@@ -27,7 +29,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.tool_dispatch_helpers import _plan_tool_batch_segments
-from tools.tool_search import build_catalog, search_catalog
+from tools.deferral import build_catalog, search_catalog
 from tools.tool_search_catalog import CATALOG_SUMMARY_MAX_CHARS, _short_desc
 
 
@@ -74,7 +76,7 @@ def mcp_pair(monkeypatch):
     deferability check passes) and marks the server parallel-safe through
     the real provenance maps in ``tools.mcp.client``.
     """
-    from tools.mcp import client as mcp_tool
+    from tools.mcp import connection as mcp_tool
     from tools.registry import registry
 
     names = ["mcp__pytestsrv__alpha_read", "mcp__pytestsrv__beta_read"]
@@ -85,15 +87,15 @@ def mcp_pair(monkeypatch):
             schema=_td(n, "Read-only test tool.")["function"],
             handler=lambda args, **kw: json.dumps({"ok": True}),
         )
-    with mcp_tool._lock:
+    with _mcp_store.lock:
         for n in names:
-            mcp_tool._mcp_tool_server_names[n] = "pytestsrv"
-        mcp_tool._parallel_safe_servers.add("pytestsrv")
+            _mcp_store.tool_server_names[n] = "pytestsrv"
+        _mcp_store.parallel_safe.add("pytestsrv")
     yield names
-    with mcp_tool._lock:
-        mcp_tool._parallel_safe_servers.discard("pytestsrv")
+    with _mcp_store.lock:
+        _mcp_store.parallel_safe.discard("pytestsrv")
         for n in names:
-            mcp_tool._mcp_tool_server_names.pop(n, None)
+            _mcp_store.tool_server_names.pop(n, None)
     for n in names:
         registry.deregister(n)
 
@@ -109,18 +111,18 @@ class TestBridgePeelInPlanner:
         assert _flatten_ids(segments) == ["a", "b"]
 
     def test_bridged_call_to_non_opted_in_tool_stays_sequential(self, mcp_pair):
-        from tools.mcp import client as mcp_tool
+        from tools.mcp import connection as mcp_tool
 
-        with mcp_tool._lock:
-            mcp_tool._parallel_safe_servers.discard("pytestsrv")
+        with _mcp_store.lock:
+            _mcp_store.parallel_safe.discard("pytestsrv")
         try:
             alpha, beta = mcp_pair
             calls = [_bridge_tc(alpha, call_id="a"), _bridge_tc(beta, call_id="b")]
             segments = _plan_tool_batch_segments(calls)
             assert _kinds(segments) == ["sequential"]
         finally:
-            with mcp_tool._lock:
-                mcp_tool._parallel_safe_servers.add("pytestsrv")
+            with _mcp_store.lock:
+                _mcp_store.parallel_safe.add("pytestsrv")
 
     def test_bridge_lookups_are_parallel_safe(self):
         calls = [

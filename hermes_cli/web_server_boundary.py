@@ -29,17 +29,25 @@ _DESKTOP_ATTACHMENT_WS_MAX_BYTES = 384 * 1024 * 1024
 class DashboardAuthRefusal(SystemExit):
     """The auth gate refused a gated bind because no sign-in provider is registered.
 
-    ``code`` is the actionable message, as for any ``SystemExit(<message>)``: the standalone
-    dashboard prints it and exits 1, and the gateway's Webapp listener reports it as its fallback
-    reason. The type lets the gateway tell this refusal apart from other exits: it leaves with
-    EX_CONFIG when the configuration decided it, and with 1 (restarted) when ``retryable``, i.e. a
-    plugin that could register a provider failed to load or plugin loading had not finished
-    (``gateway.run_bootstrap``).
+    ``code`` is the actionable message, as for any ``SystemExit(<message>)``; the gateway's Webapp
+    listener reports it as its fallback reason. The type lets both the gateway
+    (``gateway.run_bootstrap``) and the standalone dashboard (``main_dashboard``) leave with
+    ``exit_status``: EX_CONFIG when the configuration decided it, 1 (restarted) when
+    ``retryable``, i.e. a plugin that could register a provider failed to load or plugin loading
+    had not finished.
     """
 
     def __init__(self, message: str, *, retryable: bool = False):
         super().__init__(message)
         self.retryable = retryable
+
+    @property
+    def exit_status(self) -> int:
+        """1 when a restart may register a provider, else EX_CONFIG, which the generated gateway
+        units and the Docker dashboard slot park on instead of restarting into the same refusal."""
+        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
+
+        return 1 if self.retryable else GATEWAY_FATAL_CONFIG_EXIT_CODE
 
 
 def _dashboard_public_hosts() -> frozenset[str]:
@@ -230,7 +238,7 @@ def _loopback_origin(origin: str) -> Optional[tuple[str, str, int]]:
         port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme)
     except ValueError:  # malformed authority, out-of-range / non-numeric port
         return None
-    if parsed.scheme not in {"http", "https"} or parsed.hostname not in _LOOPBACK_HOST_VALUES:
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in _LOOPBACK_HOST_VALUES or parsed.hostname is None or port is None:
         return None
     return parsed.scheme, parsed.hostname, port
 

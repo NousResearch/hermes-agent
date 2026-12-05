@@ -630,6 +630,8 @@ gateway:
   yolo:
     disabled: "⚠️ YOLO mód **KI** ebben a munkamenetben — a veszélyes parancsok jóváhagyást igényelnek."
     enabled: "⚡ YOLO mód **BE** ebben a munkamenetben — minden parancs automatikusan jóváhagyva. Óvatosan használd."
+    admin_only: "A YOLO módot csak a gateway adminisztrátorai kapcsolhatják be."
+    shared_refused: "A YOLO mód nem kapcsolható be megosztott csevegésben vagy szálban — a többi tag is örökölné. Használj közvetlen üzenetet."
   shared:
     fallback_model_suffix: " — tartalék ehhez: `{primary}`"
     session_db_unavailable: "A munkamenet-adatbázis nem érhető el."
@@ -907,6 +909,8 @@ gateway:
     db_fts_corrupt: "⚠️ A munkamenet-adatbázis a keresőindexre (FTS5) korlátozódó sérülési hibát jelzett; az üzenettáblák nem sérültek. A javításig az üzenetek mentése sikertelen lehet: futtasd a `hermes {profile_arg}doctor --fix` parancsot, majd indítsd újra az átjárót. Ne futtass helyreállító eszközöket, és ne állíts vissza biztonsági mentést, hacsak a `hermes {profile_arg}doctor` nem igazol sérülést."
     db_then_restart: "{action} Ezután: `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ A munkamenet-adatbázis nem érhető el — az üzenetek mentése sikertelen lehet, és a /resume üres lesz. Ok: {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ Ennek az átjárónak a Nous Portal-bejelentkezése lejár: {when} (kb. {days} nap múlva). Ezután a Nous-modellek és a Tool Gateway eszközei itt nem működnek. A megújításhoz küldd el nekem a /login parancsot közvetlen üzenetben, vagy futtasd a gazdagépen: `hermes auth add nous --type oauth`."
   cron_store:
     unwritable: "⚠️ A(z) {store} cron tároló {since} óta nem írható ({error}). Az ütemezett feladatok kimaradnak, amíg újra el nem fogadja az írást. Javítás: {fix}."
     recovered: "✅ A(z) {store} cron tároló újra írható; {skipped} kihagyott futás, minden feladat egyszer pótlódik."
@@ -2382,7 +2386,7 @@ cli:
   secret:
     bell_sudo: "sudo jelszó"
     sudo_timeout: "⏱ Időtúllépés — folytatás sudo nélkül"
-    sudo_received: "✓ Jelszó megkapva (a munkamenetre eltárolva)"
+    sudo_received: "✓ Jelszó megkapva (a memóriában tárolva, ebben a munkamenetben a sudónak adva át, nem a modellnek; a parancs kimenete továbbra is a modellhez kerül)"
     sudo_skipped: "⏭ Kihagyva"
     bell_unlock: "{name} feloldása"
     stays_locked: "⏭ {name} zárolva marad"
@@ -2465,6 +2469,9 @@ cli:
     invalid_count: "(._.) Érvénytelen szám: {value} — használd: /undo vagy /undo N."
     removes_last_exchange: "Ez eltávolítja az utolsó felhasználó/asszisztens váltást az előzményekből."
     removes_last_turns: "Ez eltávolítja az utolsó {count} felhasználói kört az előzményekből."
+  viewer_turn:
+    continued_on: "── folytatva itt: {surface} ──"
+    continued_elsewhere: "── máshol folytatva ──"
   resume:
     tool_calls_one: "[{count} eszközhívás: {names}]"
     tool_calls_other: "[{count} eszközhívás: {names}]"
@@ -3747,9 +3754,9 @@ tips:
   t181: "A Camofox (észlelésgátló Firefox) mostantól bővítmény: hermes plugins install camofox."
   t182: "A browser_exec több böngészőlépést futtat egyetlen Python-hívásban — navigálás, kinyerés és kattintás együtt."
   t183: "A browser.dialog_policy határozza meg, hogyan kezelődnek az oldal natív párbeszédablakai: must_respond (az ügynök a browser_dialog eszközzel válaszol), auto_dismiss vagy auto_accept."
-  t184: "A hermes mcp interaktív választót nyit a Nous által jóváhagyott MCP-kből, amelyeket egy billentyűnyomással telepíthetsz."
-  t185: "A hermes mcp catalog kilistázza a repóval szállított, Nous által jóváhagyott MCP-szervereket."
-  t186: "A hermes mcp install <name> telepít egy katalógusbejegyzést, bekéri a hitelesítő adatokat, és kiválaszthatod, mely eszközeit engedélyezed."
+  t184: "A hermes mcp add <name> --url <url> --auth oauth csatlakoztat egy távoli MCP-szervert, és OAuth-tal bejelentkeztet."
+  t185: "A hermes mcp configure <name> egy jelölőlistát nyit, ahol kiválaszthatod, a szerver mely eszközeit látja az ügynök."
+  t186: "A hermes mcp test <name> csatlakozik egy beállított MCP-szerverhez, és kilistázza az eszközeit – gyors ellenőrzés hozzáadás után."
   t187: "Az MCP-szerverek a config.yaml fájlban konfigurálhatók – a stdio és a HTTP transport is támogatott."
   t188: "Szerverenkénti eszközszűrés: a tools.include engedélyezi, a tools.exclude kizárja a megadott eszközöket."
   t189: "Az MCP-szerverek futás közben automatikusan eszközkészleteket generálnak – a hermes tools platformonként kapcsolhatja őket."
@@ -3954,10 +3961,10 @@ tips:
     p10: "Állíts be emlékeztetőt, vagy ütemezz ismétlődő feladatot"
     p11: "Írj / jelet a parancsokhoz, vagy nyomj Ctrl+P-t a palettához"
 
-# Window plans (Nous subscription with included usage): picker words, limit lines, Large-model notice.
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "Ingyenes"
-  level_top_tier: "Nagy"
+  basis_line: "1× = {model} ára"
   resets_in: "visszaáll: {duration}"
   resets_soon: "hamarosan visszaáll"
   limit_reached: "Elérted a(z) {name} korlátot · {resets}"
@@ -3969,12 +3976,10 @@ plan_usage:
   then_credits_large: "a nagy modellek most a kreditjeidet használják (használat alapú fizetés)"
   then_wait: "addig csak ingyenes modellek"
   then_wait_large: "a nagy modellek addig szünetelnek"
-  large_notice: "Nagy modell: üzenetenként többet használ a csomagodból."
-  large_notice_credits: "Nagy modell: üzenetenként több kreditet használ (használat alapú fizetés)."
-  large_notice_limit: "Nagy modell: elérted a(z) {name} korlátot ({resets})."
-  large_notice_limit_stops: "Nagy modell: elérted a(z) {name} korlátot ({resets}), így addig nem fut."
-  large_notice_percent: "Nagy modell: üzenetenként többet használ a csomagodból. Nagy modellekre vonatkozó havi korlát: {percent} felhasználva."
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "A(z) '{profile}' profilhoz nincs modellszolgáltató beállítva. A szolgáltatót profilonként kell kiválasztani: futtasd a `hermes -p {profile} model` parancsot, vagy állítsd be a model.provider értékét itt: {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ A visszavont körökben módosított fájlok: {files}. Futtasd a /rollback parancsot az ellenőrzőpontok listázásához és egy visszaállításához."

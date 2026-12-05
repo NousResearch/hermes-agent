@@ -256,7 +256,7 @@ class TestWindowsMsysPathResolution:
         """Windows-only: ``_resolve_path_for_task`` hands the translated path
         to ``ntpath``/``Path``, and only a real Windows ``Path`` renders
         ``C:\\Users\\...`` — faking ``sys.platform`` left PosixPath in place."""
-        import tools.file_tools_paths as file_tools
+        import terminal_backends.workspace_paths as file_tools
 
         monkeypatch.setattr(file_tools, "_uses_container_paths", lambda task_id="default": False)
 
@@ -271,7 +271,7 @@ class TestWindowsMsysPathResolution:
         Windows-only: the translation this guards against only happens when
         the host really is Windows, so the negative is only meaningful there.
         """
-        import tools.file_tools_paths as file_tools
+        import terminal_backends.workspace_paths as file_tools
 
         monkeypatch.setattr(file_tools, "_uses_container_paths", lambda task_id="default": True)
         monkeypatch.setattr(
@@ -405,15 +405,12 @@ class TestSensitivePathCheck:
 
 class TestPatchSchemaShape:
     """The BASE schema is replace-only (V4A layers on for OpenAI-family
-    mains via _patch_schema_overrides — see test_patch_v4a_gate.py). The
-    kimi-k2.x per-mode-description concern now applies to the V4A LAYER,
-    whose composed variant still documents both modes' requirements."""
+    mains via _patch_schema_overrides — see test_patch_v4a_gate.py)."""
 
-
-    def test_v4a_layer_keeps_per_mode_documentation(self):
-        """When the V4A layer IS rendered (OpenAI-family), the strict-model
-        guidance survives: per-mode requirements in description text, no
-        anyOf/oneOf (breaks Anthropic/Fireworks/Kimi sanitizers)."""
+    def test_v4a_layer_adds_patch_without_combinators(self):
+        """When the V4A layer IS rendered (OpenAI-family), either shape is a
+        whole call: no required list and no anyOf/oneOf (breaks
+        Anthropic/Fireworks/Kimi sanitizers)."""
         from unittest.mock import patch as _p
 
         import tools.file_tools as ft
@@ -422,8 +419,8 @@ class TestPatchSchemaShape:
              _p("agent.auxiliary_client._read_main_model", return_value="gpt-5.2"):
             o = ft._patch_schema_overrides()
         params = o["parameters"]
-        assert params["required"] == ["mode"]
-        assert {"mode", "patch", "path", "old_string", "new_string"} <= set(params["properties"])
+        assert "required" not in params
+        assert {"patch", "path", "old_string", "new_string"} <= set(params["properties"])
         assert "anyOf" not in params and "oneOf" not in params
 
 
@@ -446,7 +443,7 @@ class TestSessionCwdSurvivesEnvRecreation:
     @patch("tools.terminal_tool._active_environments", new_callable=dict)
     @patch("tools.file_tools._file_ops_cache", new_callable=dict)
     @patch("tools.terminal_tool._get_env_config")
-    @patch("tools.terminal_tool_backends._create_environment")
+    @patch("terminal_backends.backends._create_environment")
     def test_recorded_cwd_used_for_recreated_env(
         self, mock_create_env, mock_config, mock_cache, mock_active
     ):
@@ -487,7 +484,7 @@ class TestSessionCwdSurvivesEnvRecreation:
     @patch("tools.terminal_tool._active_environments", new_callable=dict)
     @patch("tools.file_tools._file_ops_cache", new_callable=dict)
     @patch("tools.terminal_tool._get_env_config")
-    @patch("tools.terminal_tool_backends._create_environment")
+    @patch("terminal_backends.backends._create_environment")
     def test_stale_cache_cwd_rescued_into_record_on_cleanup_detection(
         self, mock_create_env, mock_config, mock_cache, mock_active
     ):
@@ -617,7 +614,7 @@ class TestDedupInvalidationTaskResolution:
 
         # The task resolves the relative path into the workspace; the default
         # task (the old buggy resolution) would resolve into proc.
-        from tools.file_tools_paths import _resolve_path_for_task
+        from terminal_backends.workspace_paths import _resolve_path_for_task
         from tools.file_tools_read_tracking import _read_tracker
         correct = str(_resolve_path_for_task("data.txt", task_id))
         buggy = str(_resolve_path_for_task("data.txt"))

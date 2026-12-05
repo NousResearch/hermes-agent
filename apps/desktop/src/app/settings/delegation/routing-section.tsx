@@ -1,18 +1,26 @@
 import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
 
-import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { DelegationRouting, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import type { DelegationRoutingTranslations } from '@/i18n/types_delegation_routing'
-import { AlertTriangle, Check, GitFork, Plug, SlidersHorizontal } from '@/lib/icons'
+import { AlertTriangle, Check, GitFork, Plug, RefreshCw, SlidersHorizontal } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import {
+  $agentPluginsPendingRestart,
+  agentPluginRestartNotificationId,
+  isAgentPluginRestartRequired
+} from '@/store/agent-plugin-restart'
+import { notify } from '@/store/notifications'
 import { $settingsRequestProfile } from '@/store/settings-scope'
+import { $gatewayRestarting, runGatewayRestart } from '@/store/system-actions'
 
 import { useOwnerCatalog } from '../delegation-model-provider-field'
 import { Pill, SectionHeading, SettingsSection } from '../primitives'
+import { settingsScopeProfile, useSettingsRequestScope } from '../profile-scope'
+import { useSettingsGatewayRequest } from '../settings-owner-request'
 
 import { ModelRoutesEditor } from './model-routes'
 import { enableAdvancedDelegation, installAdvancedDelegation, useAdvancedDelegationPlugin } from './plugin-actions'
@@ -254,12 +262,22 @@ function BlockedBanner({ message, action, scope }: { message: string; action?: R
 function AdvancedDelegationStatus({ blocked, scope }: { blocked: boolean; scope: ProfileScope }) {
   const { t } = useI18n()
   const r = t.settings.model.subagents.routing
-  const { requestGateway } = useGatewayRequest()
-  const owner = useStore($settingsRequestProfile) ?? null
+  // An agent page's plugin list, install and enable belong to its owner, never the app's active
+  // profile or the classic "Applies to" pick.
+  const requestGateway = useSettingsGatewayRequest()
+  const selectedProfile = useStore($settingsRequestProfile)
+  const owner = settingsScopeProfile(useSettingsRequestScope(selectedProfile ?? null))
   const { row, state } = useAdvancedDelegationPlugin(requestGateway, owner)
+  const restarting = useStore($gatewayRestarting)
 
   if (state === 'loading') {
     return blocked ? <BlockedBanner message={r.blockedMissing} scope={scope} /> : null
+  }
+
+  const restartForDelegation = async () => {
+    if (await runGatewayRestart(scope)) {
+      void refreshDelegationRouting(scope)
+    }
   }
 
   const action =
@@ -270,8 +288,24 @@ function AdvancedDelegationStatus({ blocked, scope }: { blocked: boolean; scope:
     ) : state === 'disabled' && row?.key ? (
       <Button
         onClick={() =>
-          void enableAdvancedDelegation(requestGateway, row.key!, owner, r.enableFailed).then(ok => {
-            if (ok) {
+          void enableAdvancedDelegation(requestGateway, row.key!, owner, r.enableFailed).then(result => {
+            if (result.ok) {
+              const pending = isAgentPluginRestartRequired(
+                $agentPluginsPendingRestart.get(),
+                row.key,
+                owner,
+                requestGateway.ownerKey
+              )
+
+              if (result.restartPending && pending) {
+                notify({
+                  id: agentPluginRestartNotificationId(row.key!, owner, requestGateway.ownerKey),
+                  kind: 'warning',
+                  message: t.skills.plugins.restartRequiredToast(row.name),
+                  action: { label: t.commandCenter.restartGateway, onClick: () => void restartForDelegation() }
+                })
+              }
+
               void refreshDelegationRouting(scope)
             }
           })
@@ -280,6 +314,11 @@ function AdvancedDelegationStatus({ blocked, scope }: { blocked: boolean; scope:
         variant="outline"
       >
         {r.enablePlugin}
+      </Button>
+    ) : state === 'not_loaded' ? (
+      <Button disabled={restarting} onClick={() => void restartForDelegation()} size="sm" variant="secondary">
+        <RefreshCw className={restarting ? 'animate-spin' : undefined} />
+        {restarting ? t.messaging.restarting : t.commandCenter.restartGateway}
       </Button>
     ) : null
 

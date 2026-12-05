@@ -36,6 +36,10 @@ LOG = logging.getLogger(__name__)
 # same rule boot_bootstrap._RecordLock states for home maintenance.
 INSTALL_LOCK_TIMEOUT_SECONDS = 10.0
 
+# Generation directories this process holds a lease on, with how many leases each. A long-lived
+# service reads it to learn whether it pins a generation the install has since replaced.
+_HELD: dict[Path, int] = {}
+
 # A lease file younger than this is never a prune candidate: its creator may still sit between
 # ``O_CREAT|O_EXCL`` and ``flock`` (two syscalls; the window is microseconds, the margin generous).
 @contextmanager
@@ -184,10 +188,15 @@ def lease_directory(generation: Path) -> Callable[[], None]:
         if lease.exists():
             break
         os.close(fd)
+    _HELD[generation] = _HELD.get(generation, 0) + 1
 
     def release() -> None:
         atexit.unregister(release)
         os.close(fd)
+        if _HELD.get(generation, 0) > 1:
+            _HELD[generation] -= 1
+        else:
+            _HELD.pop(generation, None)
         # Best effort: the collector ignores unlocked lease files, but one per
         # invocation would otherwise accumulate for the life of the generation.
         with suppress(OSError):
@@ -197,8 +206,19 @@ def lease_directory(generation: Path) -> Callable[[], None]:
     return release
 
 
-def collect_generations(project: Path, *, min_age_seconds: float = 86400) -> list[Path]:
-    """Remove unselected lease-managed generations after their readers exit."""
+def held_generations() -> list[Path]:
+    """The lease-managed generation directories this process currently holds a lease on."""
+    return list(_HELD)
+
+
+def collect_generations(
+    project: Path, *, min_age_seconds: float = 86400, leased_generations: list[Path] | None = None
+) -> list[Path]:
+    """Remove unselected lease-managed generations after their readers exit.
+
+    Generations skipped because a live lease still pins them are appended to
+    ``leased_generations`` when given, so a caller like ``pm gc`` can report them
+    instead of printing a bare zero that reads as "nothing to reclaim"."""
     from pm.environments import selected_venv
     removed = []
     root = install_state_dir(project)
@@ -216,9 +236,14 @@ def collect_generations(project: Path, *, min_age_seconds: float = 86400) -> lis
             if generation.is_symlink() or not generation.is_dir() or generation.resolve() == selected:
                 continue
             marker = generation / ".lease-managed"
-            if not marker.is_file() or time.time() - marker.stat().st_mtime < min_age_seconds:
+            if not marker.is_file():
                 continue
-            if not leases_held(generation):
+            # A pin is reported whatever the age: right after a plugin install the superseded
+            # generation is young, and that is exactly when "removed 0" needs explaining.
+            if leases_held(generation):
+                if leased_generations is not None:
+                    leased_generations.append(generation)
+            elif time.time() - marker.stat().st_mtime >= min_age_seconds:
                 shutil.rmtree(long_root(generation))
                 removed.append(generation)
         collect_lease_dirs(root / "leases" / "environments", generations)

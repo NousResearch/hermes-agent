@@ -14,7 +14,7 @@ import pytest
 from agent.subagents import background as ad
 from agent.subagents import spawn as delegate
 from agent.subagents import results
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 from tests.tools.test_delegate_output_schema import _StubChild, _StubParent
 from persistence_assembly import store_location
 

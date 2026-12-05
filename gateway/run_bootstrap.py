@@ -47,8 +47,8 @@ STOP_PATH_MODULES = (
     "gateway.stuck_loop_counts",
     "hermes_cli._launchers", "hermes_cli.nous_auth_keepalive", "hermes_cli.observability.shared_metrics_process",
     "persistence_assembly",
-    "agent.subagents.background", "browser.session_lifecycle", "tools.environments.base",
-    "tools.environments.local", "tools.process_registry", "tools.terminal_tool_lifecycle",
+    "agent.subagents.background", "browser.session_lifecycle", "terminal_backends.environment",
+    "terminal_backends.local", "terminal_backends.process_registry", "terminal_backends.lifecycle",
     "agent.subagents.resumable", "persistence.sqlite.services", "browser.session",
     "browser.session_cloud", "browser.launcher", "tui_gateway.launch_profile_policy",
     "hermes_cli.update_pause_record", "hermes_cli.plugins_session_env", "agent.terminal_env_registry",
@@ -329,7 +329,7 @@ async def _start_gateway_start_control_socket(runner):
         from gateway.run_platform_reconcile import reconcile_platforms_verb
         from gateway.run_active_work_verb import active_work_verb
         from gateway.relay.link import relay_link_verb
-        from gateway.cron_fire import FIRE_VERB, cron_fire_verb
+        from gateway.cron_fire import FIRE_VERB, RUN_NOW_VERB, cron_fire_verb, cron_run_now_verb
         from gateway.drain_control import RESTART_WAIT_REASON
         descriptor = runner.session_runtime_descriptor
 
@@ -419,7 +419,9 @@ async def _start_gateway_start_control_socket(runner):
                            "relay-link": relay_link_verb,
                            # The hosted dashboard hands each external-provider (Chronos) fire here, so
                            # scheduled jobs never depend on the API server channel.
-                           FIRE_VERB: cron_fire_verb(runner, _main_loop)})
+                           FIRE_VERB: cron_fire_verb(runner, _main_loop),
+                           # Its Run now, while serve relays its chats here (dashboard.sessions: gateway).
+                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
         _control_server.ticket_store = runner.session_ticket_store
         # The public client lookup answers from the same descriptor ``identify`` does.
         from gateway.control_resolve import resolve_profile_handler
@@ -759,8 +761,7 @@ async def _start_gateway_listener_and_runner(
         # could register a provider failed to load, or plugin loading had not finished) keeps status 1. The gateway leaves through
         # os._exit, which never prints a SystemExit, so print the message where a service manager
         # records it (journal, launchd's log file) even under --quiet.
-        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
-        code = 1 if refusal.retryable else GATEWAY_FATAL_CONFIG_EXIT_CODE
+        code = refusal.exit_status
         message = str(refusal.code)
         logger.error("Gateway exiting %d: %s", code, message.strip().splitlines()[0])
         print(message, file=sys.stderr, flush=True)
@@ -847,7 +848,7 @@ def _start_gateway_early_environment_probe() -> None:
         agent_cfg = load_config_readonly().get("agent")
         if isinstance(agent_cfg, dict) and not agent_cfg.get("environment_probe", True):
             return
-        from tools.env_probe import warm_environment_probe_async
+        from agent.environment_probe import warm_environment_probe_async
         warm_environment_probe_async()
     except Exception:
         logger.debug("early environment probe did not start", exc_info=True)

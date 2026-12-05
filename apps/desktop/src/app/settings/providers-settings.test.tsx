@@ -43,10 +43,17 @@ vi.mock('@/store/onboarding', () => ({
   startManualLocalEndpoint: (reason: null | string) => startManualLocalEndpoint(reason)
 }))
 
+// Local Models has its own pane and store coverage; here it only has to prove the tab reaches it
+// instead of falling back to the API-keys view.
+vi.mock('./local-models-settings', () => ({
+  LocalModelsSettings: () => <div data-testid="local-models-pane" />
+}))
+
 // Load once at module scope so no test's 15s budget pays the heavy transform
 // + import (the first-test timeout flake under CI load).
 const { ProvidersSettings } = await import('./providers-settings')
 const { $settingsScopeOverride } = await import('@/store/settings-scope')
+const { $localModelsEnabled } = await import('@/store/local-models-flag')
 const { SettingsOwnerContext } = await import('./profile-scope')
 const { $activeGatewayProfile, $profiles } = await import('@/store/profile')
 
@@ -179,6 +186,7 @@ describe('ProvidersSettings', () => {
   })
 
   it('keeps an agent-owned provider read, sign-in and removal on that agent', async () => {
+    $shellChoice.set(true)
     const owner = { connectionId: 'local', profile: 'research' }
 
     await act(async () => {
@@ -195,6 +203,8 @@ describe('ProvidersSettings', () => {
 
     fireEvent.click(await screen.findByText('Nous Portal'))
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', owner)
+    // The agent page draws the same account rows on the redesign's card as global Settings.
+    expect(screen.getByText('Nous Portal').closest('.global-settings-card')).toBeTruthy()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Nous Portal' }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
@@ -257,6 +267,53 @@ describe('ProvidersSettings', () => {
       expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', 'beta')
     } finally {
       $settingsScopeOverride.set(null)
+    }
+  })
+
+  it('cards the accounts and offers every provider sub-view on the standalone redesign page', async () => {
+    $shellChoice.set(true)
+    $localModelsEnabled.set(true)
+    const onViewChange = vi.fn()
+
+    try {
+      const { container } = await act(async () =>
+        render(
+          <ProvidersSettings
+            onClose={vi.fn()}
+            onViewChange={onViewChange}
+            showViewSwitcher
+            view="accounts"
+          />
+        )
+      )
+
+      expect(await screen.findByText('Nous Portal')).toBeTruthy()
+      const card = container.querySelector('.global-settings-card')!
+      expect(card.textContent).toContain('Nous Portal')
+
+      const tabs = screen.getAllByRole('tab').map(tab => tab.textContent)
+      expect(tabs).toEqual(['Accounts', 'API keys', 'Custom Endpoints', 'Local Models'])
+      fireEvent.click(screen.getByRole('tab', { name: 'API keys' }))
+      expect(onViewChange).toHaveBeenCalledWith('keys')
+    } finally {
+      $localModelsEnabled.set(false)
+    }
+  })
+
+  it('keeps the Local Models tab out of the API-keys fallback when no OAuth providers exist', async () => {
+    $shellChoice.set(true)
+    $localModelsEnabled.set(true)
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+    getEnvVars.mockResolvedValue({})
+
+    try {
+      const { container } = render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="local" />)
+
+      expect(await screen.findByTestId('local-models-pane')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Add key' })).toBeNull()
+      expect(container.querySelector('.provider-keys-card')).toBeNull()
+    } finally {
+      $localModelsEnabled.set(false)
     }
   })
 

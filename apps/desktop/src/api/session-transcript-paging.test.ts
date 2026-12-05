@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -10,7 +11,7 @@ import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcr
 import type { SessionMessagesResponse } from '@/types/hermes'
 
 import { setApiRequestConnection, setApiRequestLocalMode, setApiRequestProfile } from './client'
-import { getLatestSessionMessages, LATEST_SESSION_MESSAGES_LIMIT } from './sessions'
+import { getLatestSessionMessages, LATEST_SESSION_MESSAGES_LIMIT, TOOL_OUTPUT_PREVIEW_CHARS } from './sessions'
 
 // Zero timestamps use the conversion-time clock for IDs; keep fixtures stable.
 const row = (id: number) => ({ id, role: 'user' as const, content: `message ${id}`, timestamp: 1_000 + id })
@@ -75,7 +76,7 @@ describe('session transcript pagination ownership', () => {
       // Resolve the owner for lookup, but replay the exact ambient read route.
       expect(api).toHaveBeenLastCalledWith({
         ...(connectionId ? { connectionId } : {}),
-        path: `/api/sessions/stored-session/messages?limit=${LATEST_SESSION_MESSAGES_LIMIT}&offset=${tail.length}&order=latest&include_compacted=true`
+        path: `/api/sessions/stored-session/messages?limit=${LATEST_SESSION_MESSAGES_LIMIT}&offset=${tail.length}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}`
       })
       expect(messages.map(message => message.rowId)).toEqual([...older, ...tail].map(message => message.id))
       expect(transcriptBackfillAvailable('stored-session', owner)).toBe(false)
@@ -184,7 +185,7 @@ describe('session transcript pagination ownership', () => {
     // An explicit local pin would bypass Electron's per-profile remote override.
     expect.soft(api).toHaveBeenLastCalledWith({
       profile,
-      path: `/api/sessions/stored-session/messages?profile=${profile}&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true`
+      path: `/api/sessions/stored-session/messages?profile=${profile}&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}`
     })
     expect(transcriptBackfillAvailable('stored-session', owner)).toBe(true)
 
@@ -201,7 +202,7 @@ describe('session transcript pagination ownership', () => {
 
     expect(api).toHaveBeenLastCalledWith({
       profile,
-      path: `/api/sessions/stored-session/messages?profile=${profile}&limit=${LATEST_SESSION_MESSAGES_LIMIT}&offset=${tail.length}&order=latest&include_compacted=true`
+      path: `/api/sessions/stored-session/messages?profile=${profile}&limit=${LATEST_SESSION_MESSAGES_LIMIT}&offset=${tail.length}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}`
     })
     expect(applyOlderPage).toHaveBeenCalledWith(toChatMessages([row(1)]))
     expect(transcriptTailState('stored-session', owner)).toMatchObject({
@@ -259,7 +260,7 @@ describe('session transcript pagination ownership', () => {
     // Serving-profile metadata selects the cache entry, not the request route.
     expect(api).toHaveBeenLastCalledWith({
       connectionId: 'source-a',
-      path: `/api/sessions/stored-session/messages?limit=${LATEST_SESSION_MESSAGES_LIMIT}&offset=${tail.messages.length}&order=latest&include_compacted=true`
+      path: `/api/sessions/stored-session/messages?limit=${LATEST_SESSION_MESSAGES_LIMIT}&offset=${tail.messages.length}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}`
     })
     expect(applyOlderPage).toHaveBeenCalledWith(toChatMessages([row(0)]))
     expect(transcriptTailState('stored-session', ownerA)).toEqual({

@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path, PurePosixPath
 
+from agent.runtime_cwd import process_cwd
 from agent.runtime_self_protection import split_entry
 from terminal_backends.config import _is_container_backend
 
@@ -94,8 +95,10 @@ def _terminal_env_type_for_task(task_id: str = "default") -> str:
             name = env.__class__.__name__.lower()
             hint = next((h for h in _ENV_CLASS_NAME_HINTS if h in name), None)
             stamped = getattr(env, "_hermes_backend_name", None)
-            if hint or (isinstance(stamped, str) and stamped):
-                return hint or stamped
+            if hint:
+                return hint
+            if isinstance(stamped, str) and stamped:
+                return stamped
         return str(_get_env_config().get("env_type") or os.getenv("TERMINAL_ENV") or "local").lower()
     except Exception:
         return str(os.getenv("TERMINAL_ENV") or "local").lower()
@@ -324,8 +327,11 @@ def _resolve_base_dir(
             raise ValueError("Cannot resolve a relative path: the sandbox's working directory is not known. "
                              "Pass an absolute path.")
         return _anchor(text, os.getcwd, container_paths)
-    # A backend's relative cwd is anchored to the process cwd once, here.
-    return _anchor(_host_text(root or os.getcwd(), container_paths, task_id), os.getcwd, container_paths)
+    # A backend's relative cwd is anchored to the process cwd once, here; a deleted process
+    # cwd (removed worktree) falls back to home, like the terminal tool's _safe_getcwd.
+    def _cwd() -> str:
+        return process_cwd() or os.path.expanduser("~")
+    return _anchor(_host_text(root or _cwd(), container_paths, task_id), _cwd, container_paths)
 
 
 def _container_default_cwd(task_id: str = "default") -> str | None:

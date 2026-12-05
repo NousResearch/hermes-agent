@@ -31,7 +31,11 @@ const makeStreams = () => {
   Object.assign(stderr, { isTTY: false })
   stdout.on('data', () => {})
 
-  return { stderr, stdin, stdout }
+  return {
+    stderr: stderr as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream
+  }
 }
 
 const mountedSpan = (items: readonly Item[], virtualHistory: ReturnType<typeof useVirtualHistory>) => {
@@ -153,9 +157,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, height: 4, items, maxMounted: 80 }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -184,9 +188,9 @@ describe('useVirtualHistory offset cache reuse', () => {
       React.createElement(Harness, { columns: 40, expose, height: 10, items, maxMounted: 80 }),
       {
         patchConsole: false,
-        stderr: streams.stderr as NodeJS.WriteStream,
-        stdin: streams.stdin as NodeJS.ReadStream,
-        stdout: streams.stdout as NodeJS.WriteStream
+        stderr: streams.stderr,
+        stdin: streams.stdin,
+        stdout: streams.stdout
       }
     )
 
@@ -213,9 +217,9 @@ describe('useVirtualHistory offset cache reuse', () => {
       React.createElement(Harness, { columns: 70, expose, height: 18, items, maxMounted: 80 }),
       {
         patchConsole: false,
-        stderr: streams.stderr as NodeJS.WriteStream,
-        stdin: streams.stdin as NodeJS.ReadStream,
-        stdout: streams.stdout as NodeJS.WriteStream
+        stderr: streams.stderr,
+        stdin: streams.stdin,
+        stdout: streams.stdout
       }
     )
 
@@ -246,9 +250,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, items: tall }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -273,9 +277,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, items }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -304,9 +308,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items: before }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -339,9 +343,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -376,9 +380,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items: before }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -405,9 +409,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items: before }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -439,9 +443,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { columns: 40, expose, initialHeights, items }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -477,9 +481,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items: outgoing }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -522,9 +526,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -566,9 +570,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items: before }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -598,9 +602,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items: before }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -626,9 +630,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, items: beforeShrink }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {

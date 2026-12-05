@@ -7,6 +7,8 @@ discovering profile's registry overlay, so another profile's job sees the name b
 
 from __future__ import annotations
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 from pathlib import Path
@@ -72,7 +74,7 @@ def _run(job, tmp_path):
          patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
          patch("hermes_cli.env_loader.load_hermes_dotenv"), \
          patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-         patch("tools.mcp.discovery.discover_mcp_tools", return_value=[]), \
+         patch("tools.mcp.manager.discover_mcp_tools", return_value=[]), \
          patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value=dict(_RUNTIME)):
         agent_cls.return_value.run_conversation.return_value = {"final_response": "ok"}
         with cron_jobs.use_cron_store(tmp_path):
@@ -130,8 +132,8 @@ def _park_notion(home, *, ever_connected: bool, park_reason=None):
     ``park_reason`` is what ``_park`` recorded (permanent-error parks are not recovering).
     The connection is keyed the way the owner bridge resolves it: cron turns run inside
     ``_profile_runtime_scope(home)``, so the served profile's overlay owns the key."""
-    import tools.mcp.client as core
-    from tools.mcp.state import _resolve_server_key
+    import tools.mcp.connection as core
+    from tools.mcp.models import _resolve_server_key
     from tools.registry import registry
     from gateway.run import _profile_runtime_scope
 
@@ -141,8 +143,8 @@ def _park_notion(home, *, ever_connected: bool, park_reason=None):
     registry.register_toolset_alias("notion", "mcp-notion")
     with _profile_runtime_scope(Path(home).resolve()):
         key = _resolve_server_key("notion")
-    core._servers[key] = server
-    return lambda: core._servers.pop(key, None)
+    _mcp_store.servers[key] = server
+    return lambda: _mcp_store.servers.pop(key, None)
 
 def test_requested_mcp_server_reconnecting_runs_without_its_tools(tmp_path):
     """A server that connected in this process and is parked/self-probing after a network blip

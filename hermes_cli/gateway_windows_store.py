@@ -232,9 +232,10 @@ def task_launcher_script() -> Path:
     w = _w()
     if is_packaged_program(_python()):
         found = _launcher_identity(w._hermes_home(), w.get_task_name())
-        program = found[2] if found else None
-        if program and not _cannot_start(program) and not is_own_alias(program) and _exists(program):
-            return found[0].with_suffix(".cmd")
+        if found:
+            program = found[2]
+            if program and not _cannot_start(program) and not is_own_alias(program) and _exists(program):
+                return found[0].with_suffix(".cmd")
     return w._write_task_script()
 
 

@@ -425,12 +425,12 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.hook_output_spill` | `agent.hook_output_spill` |
 | `tools.interrupt` | `tools.context` |
 | `tools.mcp_oauth_manager` | `tools.mcp.auth.coordinator` |
-| `tools.mcp_tool` | `tools.mcp.client` |
-| `tools.mcp_tool_common` | `tools.mcp.state` |
-| `tools.mcp_tool_config` | `tools.mcp.config` |
+| `tools.mcp_tool` | `tools.mcp.connection` |
+| `tools.mcp_tool_common` | `tools.mcp.models` |
+| `tools.mcp_tool_config` | `tools.mcp.transport` |
 | `tools.mcp_tool_handlers` | `tools.mcp.handlers` |
 | `tools.mcp_tool_schema` | `tools.mcp.schema` |
-| `tools.mcp_tool_scope` | `tools.mcp.state` |
+| `tools.mcp_tool_scope` | `tools.mcp.models` |
 | `tools.path_security` | `utils.path_safety` |
 | `tools.process_registry` | `terminal_backends.process_registry` |
 | `tools.process_registry_awaiting` | `agent.completion_notices.awaiting` |

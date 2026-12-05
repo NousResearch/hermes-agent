@@ -120,7 +120,11 @@ export function PanelHeader({ actions, meta, subtitle, title, simplifiedTitle, h
         {subtitle ? <p className="truncate text-xs text-muted-foreground/80">{subtitle}</p> : null}
       </div>
       {meta ? <span className="panel-header-meta">{meta}</span> : null}
-      {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
+      {actions ? (
+        // The header rides up under the classic overlay's titlebar drag band;
+        // its controls carve themselves out (they never scroll here).
+        <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">{actions}</div>
+      ) : null}
     </header>
   )
 }

@@ -131,7 +131,7 @@ def _container_profile() -> str:
     override = get_hermes_home_override()
     session = _current_session_profile()
     bound = profile_name_for_home(override) if override else None
-    if bound and (bound != session if session else _is_routed_home(override)):
+    if bound and (bound != session if session else (override is not None and _is_routed_home(override))):
         return bound
     return session or home_profile_name()
 
@@ -1112,7 +1112,7 @@ def _resolve_command_cwd(
     if workdir:
         return coerce_ssh_remote_cwd(_container_visible_cwd(workdir, env_type, env), env_type)
     recorded = get_session_cwd(session_key)
-    if recorded and _is_container_backend(env_type) and _is_unusable_container_cwd(
+    if recorded and env_type and _is_container_backend(env_type) and _is_unusable_container_cwd(
         recorded, mounted_host=mounted_host
     ) and not _in_sandbox_home(recorded, env):
         visible = _container_visible_cwd(recorded, env_type, env)

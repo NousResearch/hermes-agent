@@ -29,6 +29,7 @@ import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introDe } from './intro-de'
+import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
@@ -446,6 +447,10 @@ export const deOverrides = {
       methodNotAllowed:
         'Das Desktop-Backend hat diese Anfrage abgelehnt (405 Method Not Allowed). Starten Sie Hermes Desktop neu.',
       microphonePermission: 'Die Mikrofonberechtigung wurde verweigert.',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'Der Server hat einen Fehler zurückgegeben. Versuchen Sie es erneut.'
+          : `Der Server hat einen Fehler zurückgegeben (${status}). Versuchen Sie es erneut.`,
       openaiRejectedApiKey:
         'OpenAI hat Ihren API-Key abgelehnt. Aktualisieren Sie ihn unter Einstellungen → Schlüssel und versuchen Sie es erneut.',
       openaiTtsNeedsKey: 'OpenAI-TTS braucht VOICE_TOOLS_OPENAI_KEY oder OPENAI_API_KEY.',
@@ -779,6 +784,8 @@ export const deOverrides = {
       mcp: 'MCP',
       archivedChats: 'Archivierte Chats',
       sessions: 'Sessions',
+      usage: 'Nutzung',
+      system: 'System',
       backup: 'Sicherung & Übertragung',
       backupOnly: 'Sicherung',
       about: 'Über',
@@ -798,6 +805,7 @@ export const deOverrides = {
         runtime: 'Laufzeit'
       },
       installModal: {
+        runInBackground: 'Im Hintergrund ausführen',
         installFromGit: 'Von Git installieren',
         reviewRepository: 'Repository prüfen',
         repoPlaceholder: 'https://github.com/owner/repo',
@@ -1890,7 +1898,14 @@ export const deOverrides = {
     },
     search: {
       placeholder: 'Alle Einstellungen durchsuchen…',
-      pill: 'Suchen'
+      pill: 'Suchen',
+      menuPlaceholder: 'Einstellungen durchsuchen…',
+      menuLabel: 'Einstellungen durchsuchen',
+      appearancePlaceholder: 'Darstellung durchsuchen…',
+      advancedPlaceholder: 'Erweitert durchsuchen…',
+      noResults: query => `Keine Einstellungen passen zu „${query}“.`,
+      searchAll: 'Alle Einstellungen durchsuchen',
+      agentPrefix: 'Agent'
     },
     profileScope: {
       appliesTo: 'Gilt für',
@@ -1944,7 +1959,7 @@ export const deOverrides = {
       perMonth: (amount: string) => `${amount}/Monat`,
       creditsPerMonth: (amount: string) => `${amount} Credits/Monat`,
       usageLabel: (label: string) => `${label}-Nutzung`,
-      freeTier: {
+  freeTier: {
         signIn: 'Anmelden',
         title: 'Sie nutzen den kostenlosen Nous-Tarif',
         message: 'Melden Sie sich mit einem Nous-Konto an, um weitere Modelle und Tools freizuschalten.',
@@ -2006,10 +2021,10 @@ export const deOverrides = {
         invoices: 'Rechnungen',
         plan: 'Tarif',
         paymentAndCredits: 'Zahlung & Credits',
-        usage: 'Nutzung'
+        usage: 'Tariflimits'
       },
       usage: {
-        title: 'Nutzung'
+        title: 'Tariflimits'
       },
       buyCredits: {
         customAmount: 'Eigener Credit-Betrag',
@@ -2548,6 +2563,13 @@ export const deOverrides = {
       emptyHint: 'Durchsuchen Sie unten den Katalog und installieren Sie ein geprüftes Plugin mit einem Klick.',
       loadFailed: 'Agent-Plugins konnten nicht geladen werden',
       toggleFailed: name => `${name} konnte nicht umgeschaltet werden`,
+      restartRequired: 'Neustart erforderlich',
+      restartRequiredTip: 'Starten Sie Hermes neu, damit dieses Plugin wirksam wird.',
+      restartRequiredToast: (name: string) => `${name} ist aktiviert. Starten Sie Hermes neu, damit es wirksam wird.`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} erfordert einen Neustart von Hermes, um wirksam zu werden.`
+          : `${count} Plugins erfordern einen Neustart von Hermes, um wirksam zu werden: ${names}.`,
       toolsetOn: (name: string, profile: string) => `${name}-Agent-Tools für ${profile} aktiviert`,
       toolsetOff: (name: string, profile: string) => `${name}-Agent-Tools für ${profile} deaktiviert`,
       toolsetToggleFailed: (name: string) =>
@@ -2745,6 +2767,15 @@ export const deOverrides = {
     commandCenter: 'Command Center',
     appearance: 'Darstellung',
     settings: 'Einstellungen',
+    allAgents: 'Alle Agenten',
+    agentLabel: 'Agent',
+    portalBilling: 'Abrechnung und Guthaben werden im Portal verwaltet',
+    status: 'Status',
+    troubleshooting: 'Fehlerbehebung',
+    logs: 'Protokolle',
+    thisDevice: 'Dieses Gerät',
+    activeChats: 'Aktive Chats',
+    versionLabel: 'Version',
     changeTheme: 'Design wechseln',
     changeColorMode: 'Farbmodus wechseln…',
     pets: {
@@ -3845,6 +3876,7 @@ export const deOverrides = {
     markAllRead: 'Alle als gelesen markieren'
   },
   composer: {
+    ...portalComposerCopy.de,
     message: 'Nachricht',
     switchingProfile: profile => `Wechsel zu ${profile}…`,
     switchingProfileSlow: 'Verbindung wird noch hergestellt. Nachrichten, die du jetzt sendest, warten und gehen an diesen Agenten.',
@@ -3893,6 +3925,7 @@ export const deOverrides = {
     stopDictation: 'Diktat stoppen',
     transcribingDictation: 'Transkribiert Diktat',
     voiceControls: 'Sprache',
+    sessionControls: 'Sitzungssteuerung',
     voiceEngine: 'Sprachchat-Engine',
     voiceEngineChained: 'Sprache-zu-Text + Hermes-Stimme',
     voiceEngineLive: 'GPT-Live (Vollduplex, delegiert an Hermes)',
@@ -4319,6 +4352,8 @@ export const deOverrides = {
     openDownloadPage: 'Download-Seite öffnen',
     latestBody: 'Sie verwenden die neueste Version.',
     latestBodyBackend: 'Das Backend läuft mit der neuesten Version.',
+    latestBodyBackendTrack: track => `Das Backend läuft mit der neuesten Version (${track}).`,
+    latestBodyBackendAhead: track => `Das Backend ist dem neuesten Release voraus (${track}).`,
     allSetTitle: 'Alles bereit',
     availableTitle: 'Neues Update verfügbar',
     availableBody: 'Eine neue Hermes-Version ist bereit zur Installation.',
@@ -4474,6 +4509,17 @@ export const deOverrides = {
     openLogs: 'Logs öffnen'
   },
   onboarding: deOnboarding,
+  pageDescriptions: {
+    library: 'Bilder, Dateien und Links, die deine Agenten erstellt oder gespeichert haben – alles an einem Ort.',
+    agent: 'Was dieser Agent kann, was er weiß und wann er selbstständig arbeitet.',
+    providers:
+      'Die KI-Dienste, auf denen deine Agenten laufen. Melde dich mit einem Konto an oder füge einen Schlüssel hinzu.',
+    toolsKeys: 'Schlüssel, mit denen deine Agenten externe Werkzeuge wie Websuche oder Sprache nutzen können.',
+    mainModel: 'Das Modell, mit dem neue Chats starten, und wie gründlich es nachdenkt.',
+    behavior: 'Wie deine Agenten mit dir sprechen und was sie in einem Chat anzeigen.',
+    projectsDiscovery:
+      'Wo deine Agenten auf diesem Computer arbeiten und welche Ordner Hermes nach Projekten durchsucht.'
+  },
   freeTier: {
     providerRowTitle: 'Nous · Gratis-Tarif',
     providerRowPitch: 'Melden Sie sich mit einem Nous-Konto an, um mehr Modelle und Tools freizuschalten.',
@@ -4633,7 +4679,8 @@ export const deOverrides = {
       updateFailed: 'Aktualisierung der Modelloptie schlug fehl',
       fastFailed: 'Aktualisierung des Schnell-Modus schlug fehl',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Aktualisierung von Daybreak schlug fehl'
+      daybreakFailed: 'Aktualisierung von Daybreak schlug fehl',
+      extendedContext: (size: string) => `${size} Kontext`
     },
     gatewayMenu: {
       connectionLabel: 'Verbindung',
@@ -5235,6 +5282,8 @@ export const deOverrides = {
         'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',
       editMessage: 'Nachricht bearbeiten',
       expandMessage: 'Nachricht aufklappen',
+      pinPrompts: 'Prompts anheften',
+      unpinPrompts: 'Prompts lösen',
       scrollToBottom: 'Nach unten scrollen',
       stop: 'Stopp',
       restorePrevious: 'Vorherigen Checkpoint wiederherstellen',
@@ -5315,6 +5364,7 @@ export const deOverrides = {
       copyFile: 'Datei kopieren',
       copyPath: 'Pfad kopieren',
       failedCalls: count => `${count} Tool-Aufruf${count === 1 ? '' : 'e'} fehlgeschlagen`,
+      notRecordedCalls: (count: number) => `${count} weitere${count === 1 ? 'r' : ''} Tool-Aufruf${count === 1 ? '' : 'e'} nicht aufgezeichnet`,
       skillActivity: {
         loading: 'Skill wird geladen',
         loaded: 'Skill geladen',
@@ -5341,6 +5391,12 @@ export const deOverrides = {
       resultUnavailable: 'Ergebnis nicht verfügbar',
       resultInterrupted: 'Unterbrochen',
       memoryWriteNoted: 'Speicher-Schreiben notiert',
+      previewSummary: size => `Vorschau (${size} gesamt)`,
+      previewSummaryUnknown: 'Vorschau wird angezeigt',
+      showAllOutput: 'Alles anzeigen',
+      loadingFullOutput: 'Wird geladen…',
+      loadFullOutputFailed: 'Vollständige Ausgabe konnte nicht geladen werden',
+      retryLoadFullOutput: 'Erneut versuchen',
       actions: {
         read: 'Lesen',
         reading: 'Liest',
@@ -5541,6 +5597,8 @@ export const deOverrides = {
     providerCredentialRequired:
       'Fügen Sie Anmeldedaten für einen Anbieter hinzu, bevor Sie Ihre erste Nachricht senden.',
     emptySlashCommand: 'leerer Slash-Befehl',
+    steerAttachmentsIgnoredBody:
+      'Steuern kann keine Anhänge mitnehmen; verwende /queue oder sende es nach dem Durchlauf.',
     desktopCommands: 'Desktop-Befehle',
     skillCommandsAvailable: count => `${count} Fähigkeitsbefehle verfügbar.`,
     warningLine: message => `Warnung: ${message}`,

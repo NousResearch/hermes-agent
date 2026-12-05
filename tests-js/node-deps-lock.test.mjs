@@ -65,7 +65,7 @@ test.skipIf(process.platform === 'win32')('a run that waited for the lock instal
   let output = ''
   waiter.stdout.on('data', data => { output += data })
   waiter.stderr.on('data', data => { output += data })
-  const exit = new Promise(done => waiter.on('exit', done))
+  const exit = new Promise(done => waiter.on('close', done))
 
   try {
     await until(() => output.includes('waiting up to'))
@@ -151,6 +151,7 @@ test.skipIf(process.platform === 'win32').each([
   let output = ''
   owner.stdout.on('data', data => { output += data })
   owner.stderr.on('data', data => { output += data })
+  const ownerClosed = new Promise(done => owner.on('close', done))
   await until(() => existsSync(join(dir, 'owner.pid')))
   const takeover = shim(
     'takeover',
@@ -166,7 +167,7 @@ test.skipIf(process.platform === 'win32').each([
   withLockTiming({ grace: 500, poll: 50, stale: 800 }, () => {
     prepareNodeDependencies({ env: takeover, nativeToolchain: 'second', reuse: true, source, workspaces: ['web'] })
   })
-  await new Promise(done => owner.on('exit', done))
+  await ownerClosed
   expect(readFileSync(join(dir, 'owner.exit'), 'utf8').trim()).not.toBe('0')
   expect(output).toMatch(/this run lost the checkout lock/)
   expect(output).not.toMatch(/restored the previously installed/)

@@ -1075,8 +1075,9 @@ export interface DesktopUpdateStatus {
   latestTag?: string | null
   /** Source stable: the release version the channel resolves to, e.g. `0.21.6`. */
   sourceVersion?: string
-  /** Source stable: true when forward-only (newer than the release); absent from older checkers. */
-  aheadOfRelease?: boolean
+  /** Source stable: true when forward-only and proven newer than the release; null when forward-only
+   *  kept this build without proof (shallow history, compare unreachable); absent from older checkers. */
+  aheadOfRelease?: boolean | null
   /** Source stable: the checkout already contains the release, so installing it moves back. */
   rollback?: boolean
   /** Source stable: `hermes update` would refuse the release (it predates the gateway runtime these

@@ -448,13 +448,17 @@ def build_tree(
     projects: list[dict], sessions: list[dict], discovered_repos: list[dict],
     resolve: Optional[Resolve] = None, *, preview_limit: int = 3, hydrate: bool = False,
     is_junk_root: Optional[Callable[[str], bool]] = None,
-    is_junk_cwd: Optional[Callable[[str], bool]] = None, exists: Optional[Exists] = None) -> dict:
+    is_junk_cwd: Optional[Callable[[str], bool]] = None, exists: Optional[Exists] = None,
+    only_project_id: Optional[str] = None) -> dict:
     """Build the authoritative project tree -> ``{"projects", "scoped_session_ids"}``.
 
     ``is_junk_root`` flags git roots that must never become an AUTO project; ``is_junk_cwd``
     is the narrower non-git policy (explicit projects are honored regardless); ``exists``
     keeps a DELETED workspace from becoming a phantom AUTO project (omit on remote backends).
     ``hydrate`` False empties lane ``sessions`` but keeps counts + ``previewSessions``.
+    ``only_project_id`` returns just that project's node, exactly as the full tree has it;
+    other explicit projects are not built, and an explicit target skips the auto tiers.
+    ``scoped_session_ids`` is then partial.
     """
     active_projects = [p for p in projects if not p.get("archived")]
     active_by_id = {p["id"]: p for p in active_projects if p.get("id")}
@@ -491,12 +495,17 @@ def build_tree(
     for project in active_projects:
         psessions = by_project.get(project["id"], [])
         _scope(psessions)
+        if only_project_id is not None and project["id"] != only_project_id:
+            continue
         repos = _build_repos(psessions, resolve, hydrate, include_unplaced=True)
         repos = _seed_folder_repos(repos, project.get("folders") or [], resolve)
         result.append(_project_node(
             project["id"], project.get("name") or project["id"], project.get("primary_path"), repos,
             len(psessions), _last_active(psessions), _previews(psessions), psessions,
             color=project.get("color"), icon=project.get("icon")))
+    # Auto projects never change an explicit project's node (Home's id is reserved).
+    if only_project_id is not None and result and only_project_id != NO_PROJECT_ID:
+        return {"projects": result, "scoped_session_ids": scoped_ids}
 
     # Tier 2: auto projects from leftover sessions.
     by_auto_root, homeless = _auto_buckets(unowned, resolve, _junk, _junk_cwd, _exists)
@@ -544,4 +553,6 @@ def build_tree(
         _scope(homeless)
         result.insert(0, _home_project(homeless, hydrate, _previews(homeless)))
 
+    if only_project_id is not None:
+        result = [p for p in result if p["id"] == only_project_id][:1]
     return {"projects": result, "scoped_session_ids": scoped_ids}

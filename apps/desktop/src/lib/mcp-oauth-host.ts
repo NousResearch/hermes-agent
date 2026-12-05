@@ -1,10 +1,19 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import { capabilityScoped } from '@/api/client'
 import { type McpOAuthFlow } from '@/api/mcp'
 
-import { completeMcpDesktopOAuth, type CompleteOptions, McpOAuthCancelled } from './mcp-dashboard-oauth'
-import { isBrowserHostedDesktop } from './platform'
+import {
+  completeMcpDesktopOAuth,
+  type CompleteOptions,
+  isLoopbackCallbackUri,
+  McpOAuthCancelled,
+  pinnedCallbackOnBackendHost
+} from './mcp-dashboard-oauth'
+import { type BrowserHostGlobals, isBrowserHostedDesktop } from './platform'
 
 const defaultSleep = (milliseconds: number) => new Promise<void>(resolve => window.setTimeout(resolve, milliseconds))
+const CALLBACK_SEGMENT = '/api/mcp/oauth/callback/'
 
 /** MCP OAuth for whichever host this page runs in.
  *
@@ -17,11 +26,12 @@ export function completeMcpOAuth(options: CompleteOptions): Promise<McpOAuthFlow
 }
 
 type DesktopApi = Window['hermesDesktop']['api']
+type BrowserScope = ReturnType<typeof capabilityScoped>
 
 interface BrowserFlow {
   api: DesktopApi
   flowId: string
-  profile: ReturnType<typeof capabilityScoped>['profile']
+  scope: BrowserScope
 }
 
 interface PollLimits {
@@ -31,15 +41,215 @@ interface PollLimits {
   sleep: (milliseconds: number) => Promise<void>
 }
 
+interface RelayedTarget {
+  base: URL | null
+  label: string
+}
+
 const flowPath = (flowId: string) => `/api/mcp/oauth/flows/${encodeURIComponent(flowId)}`
-const scopedTo = (profile: BrowserFlow['profile']) => (profile ? { profile } : {})
+
+function parseHttpUrl(raw: null | string | undefined): null | URL {
+  const text = String(raw || '').trim()
+
+  if (!text) {
+    return null
+  }
+
+  try {
+    const parsed = new URL(text)
+
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1'
+}
+
+function hasNoCallbackExtras(redirect: URL): boolean {
+  return !redirect.username && !redirect.password && !redirect.search && !redirect.hash
+}
+
+function servingGatewayBase(): URL {
+  const rawBase = String((window as Window & BrowserHostGlobals).__HERMES_BASE_PATH__ ?? '').trim()
+  const basePath = rawBase && rawBase !== '/' ? `/${rawBase.replace(/^\/+|\/+$/g, '')}` : ''
+
+  return new URL(`${window.location.origin}${basePath}`)
+}
+
+function matchesCallbackTail(pathname: string, prefix: string, serverName: string): boolean {
+  if (!pathname.startsWith(prefix)) {
+    return false
+  }
+
+  const encoded = pathname.slice(prefix.length)
+
+  if (!encoded) {
+    return false
+  }
+
+  try {
+    // Python's urllib.parse.quote(name, safe='') escapes `! ' ( ) *` whereas JS encodeURIComponent
+    // leaves them literal; compare decoded server names so both forms match identically.
+    return decodeURIComponent(encoded) === serverName
+  } catch {
+    return false
+  }
+}
+
+function matchesGatewayCallback(redirect: URL, expectedBase: URL, serverName: string): boolean {
+  if (redirect.origin !== expectedBase.origin || !hasNoCallbackExtras(redirect)) {
+    return false
+  }
+
+  const prefix = `${expectedBase.pathname.replace(/\/+$/, '')}${CALLBACK_SEGMENT}`
+
+  return matchesCallbackTail(redirect.pathname, prefix, serverName)
+}
+
+function hasGatewayCallbackPath(redirect: URL, serverName: string): boolean {
+  const marker = redirect.pathname.lastIndexOf(CALLBACK_SEGMENT)
+
+  if (marker < 0 || !hasNoCallbackExtras(redirect)) {
+    return false
+  }
+
+  return matchesCallbackTail(
+    redirect.pathname,
+    redirect.pathname.slice(0, marker + CALLBACK_SEGMENT.length),
+    serverName
+  )
+}
+
+function sameLoopbackPort(a: URL, b: URL): boolean {
+  return a.protocol === b.protocol && isLoopbackHost(a.hostname) && isLoopbackHost(b.hostname) && a.port === b.port
+}
+
+async function relayedConnectionTarget(connectionId: string): Promise<RelayedTarget> {
+  const list = window.hermesDesktop.connections?.list
+
+  if (!list) {
+    return { base: null, label: connectionId }
+  }
+
+  try {
+    const registry = await list()
+    const row = registry?.connections?.find(entry => entry.id === connectionId)
+    const label = row?.label?.trim() || connectionId
+    const parsed = row?.url ? parseHttpUrl(row.url) : null
+
+    return { base: parsed && !isLoopbackHost(parsed.hostname) ? parsed : null, label }
+  } catch {
+    return { base: null, label: connectionId }
+  }
+}
+
+async function validateRelayedCallback(
+  redirect: URL,
+  redirectUri: string,
+  serverName: string,
+  scope: BrowserScope
+): Promise<void> {
+  const target = await relayedConnectionTarget(scope.connectionId!)
+
+  if (isLoopbackHost(redirect.hostname)) {
+    if (isLoopbackCallbackUri(redirectUri)) {
+      throw new Error(pinnedCallbackOnBackendHost(serverName, redirectUri, scope.profile))
+    }
+
+    throw new Error(
+      `${serverName} returned a local callback (${redirectUri}) on ${target.label} that this browser cannot reach. Set webapp.public_url on that gateway, or use Hermes Desktop.`
+    )
+  }
+
+  const valid = target.base
+    ? matchesGatewayCallback(redirect, target.base, serverName)
+    : redirect.protocol === 'https:' && hasGatewayCallbackPath(redirect, serverName)
+
+  if (!valid) {
+    throw new Error(`${serverName} returned an unexpected OAuth callback URL (${redirectUri}) for ${target.label}.`)
+  }
+}
+
+function validateServingCallback(redirect: URL, redirectUri: string, serverName: string, profile?: string): void {
+  const servingBase = servingGatewayBase()
+  const browserOnLoopback = isLoopbackHost(window.location.hostname)
+  const expectedPrefix = `${servingBase.pathname.replace(/\/+$/, '')}${CALLBACK_SEGMENT}`
+
+  if (isLoopbackHost(redirect.hostname)) {
+    if (!browserOnLoopback) {
+      if (isLoopbackCallbackUri(redirectUri)) {
+        throw new Error(pinnedCallbackOnBackendHost(serverName, redirectUri, profile))
+      }
+
+      const expected = `${servingBase.origin}${servingBase.pathname.replace(/\/+$/, '')}`
+
+      throw new Error(
+        `${serverName} returned a local callback (${redirectUri}) that this browser cannot reach. Set webapp.public_url to ${expected} so OAuth callbacks return through this Webapp.`
+      )
+    }
+
+    const loopbackAllowed =
+      isLoopbackCallbackUri(redirectUri) ||
+      matchesGatewayCallback(redirect, servingBase, serverName) ||
+      (sameLoopbackPort(redirect, servingBase) &&
+        hasNoCallbackExtras(redirect) &&
+        matchesCallbackTail(redirect.pathname, expectedPrefix, serverName))
+
+    if (!loopbackAllowed) {
+      throw new Error(`${serverName} returned an unexpected local OAuth callback URL (${redirectUri}).`)
+    }
+
+    return
+  }
+
+  const publicAllowed =
+    matchesGatewayCallback(redirect, servingBase, serverName) ||
+    (browserOnLoopback && redirect.protocol === 'https:' && hasGatewayCallbackPath(redirect, serverName))
+
+  if (!publicAllowed) {
+    throw new Error(`${serverName} returned an unexpected OAuth callback URL (${redirectUri}).`)
+  }
+}
+
+async function validateBrowserAuthorizationUrl(
+  rawAuthUrl: string,
+  serverName: string,
+  scope: BrowserScope
+): Promise<string> {
+  const authUrl = parseHttpUrl(rawAuthUrl)
+
+  if (!authUrl) {
+    throw new Error('OAuth server returned an invalid authorization URL')
+  }
+
+  const redirects = authUrl.searchParams.getAll('redirect_uri')
+  const redirectUri = redirects.length === 1 ? redirects[0] : null
+  const redirect = parseHttpUrl(redirectUri)
+
+  if (!redirect || !hasNoCallbackExtras(redirect)) {
+    throw new Error('OAuth server did not provide a valid callback URL')
+  }
+
+  if (scope.connectionId && scope.connectionId !== LOCAL_CONNECTION_ID) {
+    await validateRelayedCallback(redirect, redirectUri!, serverName, scope)
+  } else {
+    validateServingCallback(redirect, redirectUri!, serverName, scope.profile)
+  }
+
+  return authUrl.toString()
+}
 
 /** Start the gateway-hosted flow. */
-function startBrowserFlow(api: DesktopApi, serverName: string, profile: BrowserFlow['profile']) {
+function startBrowserFlow(api: DesktopApi, serverName: string, scope: BrowserScope) {
   return api<McpOAuthFlow>({
+    ...scope,
     path: `/api/mcp/servers/${encodeURIComponent(serverName)}/auth`,
     method: 'POST',
-    ...scopedTo(profile),
     timeoutMs: 60_000
   })
 }
@@ -57,7 +267,7 @@ function authorizationOf(started: McpOAuthFlow): { authUrl: string; flowId: stri
 }
 
 /** Poll until the gateway reports the flow approved; throws on a provider error, cancel or timeout. */
-async function awaitBrowserFlow({ api, flowId, profile }: BrowserFlow, limits: PollLimits): Promise<McpOAuthFlow> {
+async function awaitBrowserFlow({ api, flowId, scope }: BrowserFlow, limits: PollLimits): Promise<McpOAuthFlow> {
   let pollFailures = 0
 
   for (;;) {
@@ -70,7 +280,7 @@ async function awaitBrowserFlow({ api, flowId, profile }: BrowserFlow, limits: P
     let current: McpOAuthFlow | undefined
 
     try {
-      current = await api<McpOAuthFlow>({ path: flowPath(flowId), ...scopedTo(profile) })
+      current = await api<McpOAuthFlow>({ ...scope, path: flowPath(flowId) })
       pollFailures = 0
     } catch (error) {
       if (++pollFailures >= limits.maxPollFailures) {
@@ -102,9 +312,15 @@ async function completeMcpBrowserOAuth({
 }: CompleteOptions): Promise<McpOAuthFlow> {
   const deadline = Date.now() + timeoutMs
   const api = window.hermesDesktop.api
-  const { profile } = capabilityScoped(requestedProfile)
-  // Opened now, while the click's user activation lasts; the URL arrives after an async start.
+  const scope = capabilityScoped(requestedProfile)
+  // Opened now, while the click's user activation lasts; detach opener immediately so the blank
+  // same-origin tab never exposes window.opener across the async start round-trip.
   const popup = window.open('', '_blank')
+
+  if (popup) {
+    popup.opener = null
+  }
+
   let flowId: string | undefined
   let approved = false
 
@@ -117,28 +333,28 @@ async function completeMcpBrowserOAuth({
   try {
     checkCancelled()
 
-    const started = await startBrowserFlow(api, serverName, profile)
+    const started = await startBrowserFlow(api, serverName, scope)
 
     flowId = started.flow_id
     checkCancelled()
 
     const { authUrl, flowId: startedFlowId } = authorizationOf(started)
+    const safeAuthUrl = await validateBrowserAuthorizationUrl(authUrl, serverName, scope)
 
     if (popup && !popup.closed) {
-      popup.opener = null
-      popup.location.href = authUrl
+      popup.location.href = safeAuthUrl
     } else {
-      await window.hermesDesktop.openExternal(authUrl)
+      await window.hermesDesktop.openExternal(safeAuthUrl)
     }
 
     const current = await awaitBrowserFlow(
-      { api, flowId: startedFlowId, profile },
+      { api, flowId: startedFlowId, scope },
       { checkCancelled, deadline, maxPollFailures, sleep }
     )
 
     approved = true
 
-    return { ...current, server_name: serverName, authorization_url: authUrl, error: null }
+    return { ...current, server_name: serverName, authorization_url: safeAuthUrl, error: null }
   } finally {
     if (!approved) {
       if (popup && !popup.closed) {
@@ -146,7 +362,7 @@ async function completeMcpBrowserOAuth({
       }
 
       if (flowId) {
-        await api({ path: flowPath(flowId), method: 'DELETE', ...scopedTo(profile) }).catch(() => {})
+        await api({ ...scope, path: flowPath(flowId), method: 'DELETE' }).catch(() => {})
       }
     }
   }

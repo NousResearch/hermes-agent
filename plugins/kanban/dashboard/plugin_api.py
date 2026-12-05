@@ -303,9 +303,14 @@ def get_board(
             workflow_template_id=workflow_template_id, current_step_key=current_step_key)
         # Link / comment / progress rollups are each one aggregate query rather than N per-task lookups.
         link_counts: dict[str, dict[str, int]] = {}
+        task_ids = {t.id for t in tasks}
+        edges: list[dict[str, str]] = []  # only links whose both ends are on the returned board
         for row in conn.execute("SELECT parent_id, child_id FROM task_links").fetchall():
             link_counts.setdefault(row["parent_id"], {"parents": 0, "children": 0})["children"] += 1
             link_counts.setdefault(row["child_id"], {"parents": 0, "children": 0})["parents"] += 1
+            if row["parent_id"] in task_ids and row["child_id"] in task_ids:
+                edges.append({"parent": row["parent_id"], "child": row["child_id"]})
+        edges.sort(key=lambda e: (e["parent"], e["child"]))
         comment_counts: dict[str, int] = {
             r["task_id"]: r["n"] for r in conn.execute("SELECT task_id, COUNT(*) AS n FROM task_comments GROUP BY task_id")}
         progress: dict[str, dict[str, int]] = {}  # per parent: children done / total, rendered as "N/M"
@@ -352,7 +357,8 @@ def get_board(
         assignees = [entry["name"] for entry in kanban_db.known_assignees(conn)]
         return {
             "columns": [{"name": name, "tasks": columns[name]} for name in columns], "tenants": tenants,
-            "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time())}
+            "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time()),
+            "edges": edges}
 
 
 _read_board = coalesced_read(get_board)
@@ -1149,15 +1155,23 @@ def _load_config_or_empty() -> dict:
         return {}
 
 
+# A tuple, not a set: ``in`` on a tuple never hashes, so an unhashable YAML value cannot raise.
+DEPENDENCY_LINE_MODES = ("off", "hover", "always")
+
+
 @router.get("/config")
 def get_config():
     """Kanban dashboard preferences from the ``dashboard.kanban`` config section."""
     k_cfg = (_load_config_or_empty().get("dashboard") or {}).get("kanban") or {}
+    dependency_lines = k_cfg.get("dependency_lines")
+    if dependency_lines is False:  # YAML 1.1 reads an unquoted `off` as False
+        dependency_lines = "off"
     return {
         "default_tenant": k_cfg.get("default_tenant") or "",
         "lane_by_profile": bool(k_cfg.get("lane_by_profile", True)),
         "include_archived_by_default": bool(k_cfg.get("include_archived_by_default", False)),
-        "render_markdown": bool(k_cfg.get("render_markdown", True))}
+        "render_markdown": bool(k_cfg.get("render_markdown", True)),
+        "dependency_lines": dependency_lines if dependency_lines in DEPENDENCY_LINE_MODES else "hover"}
 
 
 # --- Home-channel subscriptions (per-task, per-platform toggles) -------------

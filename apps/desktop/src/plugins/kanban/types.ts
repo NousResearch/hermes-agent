@@ -41,12 +41,19 @@ export interface KanbanColumn {
   tasks: KanbanTask[]
 }
 
+export interface KanbanEdge {
+  parent: string
+  child: string
+}
+
 export interface KanbanBoard {
   columns: KanbanColumn[]
   tenants: string[]
   assignees: string[]
   latest_event_id: number
   now: number
+  /** Additive: links whose both ends are on this board. Absent on older backends. */
+  edges?: KanbanEdge[]
 }
 
 /** A structured recovery action attached to a diagnostic. */

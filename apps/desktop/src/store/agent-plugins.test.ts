@@ -2,21 +2,23 @@ import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
-  $agentPlugins,
-  $agentPluginsOwnerKey,
   $agentPluginsPendingRestart,
-  $agentPluginsProfile,
-  type AgentPluginRow,
   clearAgentPluginRestartAfterGatewayRestart,
   clearAgentPluginRestartRequired,
+  isAgentPluginRestartRequired,
+  pendingRestartKeysInScope
+} from './agent-plugin-restart'
+import {
+  $agentPlugins,
+  $agentPluginsOwnerKey,
+  $agentPluginsProfile,
+  type AgentPluginRow,
   type GatewayRequest,
   inspectAgentPlugin,
   installAgentPlugin,
-  isAgentPluginRestartRequired,
   isDesktopRelevantPlugin,
   loadAgentPlugins,
   normalizeAgentPluginRow,
-  pendingRestartKeysInScope,
   removeAgentPlugin,
   saveAgentPluginSettings,
   toggleAgentPlugin

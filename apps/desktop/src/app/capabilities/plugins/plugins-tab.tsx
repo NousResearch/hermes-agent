@@ -29,25 +29,27 @@ import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizont
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
+import {
+  $agentPluginsPendingRestart,
+  agentPluginRestartNotificationId,
+  isAgentPluginRestartRequired,
+  pendingRestartKeysInScope
+} from '@/store/agent-plugin-restart'
 import { removeDesktopPluginHalf } from '@/store/agent-plugins'
 import {
   $agentPluginBusy,
   $agentPlugins,
   $agentPluginsError,
   $agentPluginsOwnerKey,
-  $agentPluginsPendingRestart,
   $agentPluginsProfile,
   $agentPluginsStatus,
-  agentPluginRestartNotificationId,
   type AgentPluginRow,
   type AgentPluginServerState,
   type AgentPluginToggleResult,
   type GatewayRequest,
-  isAgentPluginRestartRequired,
   isCurrentAgentPluginRequest,
   isDesktopRelevantPlugin,
   loadAgentPlugins,
-  pendingRestartKeysInScope,
   removeAgentPlugin,
   toggleAgentPlugin
 } from '@/store/agent-plugins'

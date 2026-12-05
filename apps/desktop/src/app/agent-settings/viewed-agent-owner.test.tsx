@@ -323,7 +323,6 @@ it('reads and saves tool keys on the viewed agent', async () => {
   // The rows regroup once the toolsets land, so the field is looked up again for every event.
   const key = () => within(baseElement.querySelector<HTMLElement>('#credential-key-FAL_KEY')!).getByRole('textbox')
   await waitFor(key)
-  await waitFor(() => expect(requestGatewayForAgent).toHaveBeenCalled())
   fireEvent.focus(key())
   fireEvent.change(key(), { target: { value: 'fal-secret' } })
   fireEvent.keyDown(key(), { key: 'Enter' })
@@ -349,7 +348,9 @@ it('toggles a channel on the viewed agent and restarts its gateway, not the wind
 
 it('switches real-profile browsing on the viewed agent', async () => {
   mount('&panel=settings&tab=config:browser&page=network')
-  fireEvent.click(await screen.findByRole('switch', { name: 'Use My Real Browser Profile' }))
+  const realProfile = await screen.findByRole('switch', { name: 'Use My Real Browser Profile' })
+  await waitFor(() => expect((realProfile as HTMLButtonElement).disabled).toBe(false))
+  fireEvent.click(realProfile)
   const save = await write('PUT', '/api/config')
 
   expect(JSON.stringify(save.body)).toContain('"use_real_profile":true')

@@ -74,6 +74,7 @@ export function useOpenAgentSettingsSection() {
     navigate({ pathname: location.pathname, search: agentSettingsSearch(location.search, next) }, { replace: true })
 }
 
+// health: allow CC -- HADESK-380: the editor's section switch is the page table; the chrome flag adds one guarded wrapper, not a second renderer
 function AgentSettingsEditorContent({
   chrome = true,
   owner,
@@ -120,7 +121,7 @@ function AgentSettingsEditorContent({
 
     const next = new URLSearchParams(location.search)
     next.set(key, value)
-    navigate({ pathname: location.pathname, search: `?${next}` }, { replace: true })
+    void navigate({ pathname: location.pathname, search: `?${next}` }, { replace: true })
   }
 
   const { capability, config: configSection } = section ? AGENT_SETTINGS_PAGES[section] : {}

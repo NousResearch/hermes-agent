@@ -706,7 +706,7 @@
 .agent-overview-row-description {
   min-width: 0;
   overflow: hidden;
-  color: var(--portal-row-description-ink, var(--ui-text-tertiary));
+  color: var(--ui-text-tertiary);
   font-family: var(--portal-font-body);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-regular);
@@ -719,7 +719,7 @@
   max-width: 50%;
   flex-shrink: 0;
   overflow: hidden;
-  color: var(--portal-row-value-ink, var(--ui-text-secondary));
+  color: var(--ui-text-secondary);
   font-family: var(--portal-font-body);
   font-size: var(--portal-type-ui-size);
   font-weight: var(--portal-weight-medium);
@@ -793,7 +793,7 @@
 .agent-overview-skeleton {
   display: block;
   height: 10px;
-  border-radius: 4px;
+  border-radius: var(--portal-radius-chip);
   background: var(--ui-bg-quaternary);
 }
 
@@ -820,7 +820,7 @@
 }
 
 .agent-open-chat:hover {
-  background: color-mix(in srgb, var(--portal-surface-brand) 90%, white);
+  background: var(--portal-surface-brand-hover);
 }
 
 .agent-open-chat:focus-visible {
@@ -840,7 +840,7 @@
   overflow-y: auto;
   border: 1px solid var(--portal-stroke-floating);
   border-radius: var(--portal-radius-frame);
-  background: rgb(15, 15, 32);
+  background: var(--portal-surface-elevated);
   box-shadow: var(--portal-shadow-floating);
   color: var(--portal-text-primary);
 }
@@ -974,7 +974,7 @@
 }
 
 .agent-choice-option[data-selected] .agent-choice-radio .codicon {
-  font-size: 11px;
+  font-size: var(--portal-type-meta-size);
 }
 
 .agent-name-color-card {
@@ -1155,7 +1155,7 @@
 /* Instructions leave dialog: the danger-solid action the Figma names. */
 .agent-discard-button {
   background: var(--portal-surface-danger-solid);
-  color: #fff;
+  color: var(--portal-text-on-danger);
 }
 
 .agent-discard-button:hover {

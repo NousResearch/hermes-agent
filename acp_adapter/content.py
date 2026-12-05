@@ -229,8 +229,15 @@ def _embedded_resource_to_parts(block: EmbeddedResourceContentBlock) -> list[dic
 
 
 def _extract_text(prompt: list[PromptBlock]) -> str:
-    """Extract plain text from ACP content blocks for display/commands."""
+    """Extract plain text from ACP content blocks for display."""
     return "\n".join(str(block.text) for block in prompt if hasattr(block, "text"))
+
+
+def _leading_text_block(prompt: list[PromptBlock]) -> str:
+    """Command text for a text-only prompt; later blocks can carry host context."""
+    if not all(isinstance(block, TextContentBlock) for block in prompt):
+        return ""
+    return next((block.text.lstrip() for block in prompt if block.text.strip()), "")
 
 
 def _image_block_to_openai_part(block: ImageContentBlock) -> dict[str, Any] | None:

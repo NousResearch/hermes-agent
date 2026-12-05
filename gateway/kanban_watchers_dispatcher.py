@@ -440,4 +440,8 @@ def _log_spawn_results(results: Optional[list]) -> bool:
                 res.promoted,
                 len(res.auto_blocked) if hasattr(res.auto_blocked, "__len__") else 0,
             )
+    # A capped board is waiting for a slot, not broken. The watcher logs that
+    # state itself, throttled to one line per window, so nothing is logged
+    # here: this function runs on every tick, and an unthrottled line would
+    # out-shout the throttled one it duplicates.
     return any_spawned

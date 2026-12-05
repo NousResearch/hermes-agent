@@ -1,55 +1,34 @@
-"""Locate where a request stopped extending the previous one, and say what kind of change ended it.
+"""Where a request stopped extending the previous answered one: a closed name for the first piece that changed.
 
 A provider prefix cache hits only while each request starts with the prompt the previous request
-rendered. This module cuts every primary request into ordered pieces (``model``, ``tools``,
-``system`` / ``instructions``, then one piece per message or input item) and compares each piece
-with the previous request's. The first piece that differs is where the cached prefix ended.
+rendered. :func:`request_pieces` cuts a request into ordered pieces (``model``, ``tools``,
+``system`` / ``instructions``, then one per message or Responses ``input`` item) and keeps a 16-byte
+digest of each. :func:`diverged_at` names the first piece of the previous request the new one no
+longer carries, by kind only (``tools``, ``system``, a message role), never by content.
 
-The comparison ignores what a provider never renders into the prompt: JSON key order, and moving a
-cache breakpoint (``cache_control`` keys appear or vanish, a message's string content is wrapped in
-or unwrapped from one text part). A live Claude route over Nous reads all of these as the same
-cached prefix. A change of model starts a new baseline.
+The digest ignores what a provider never renders into the prompt: JSON key order, and moving a cache
+breakpoint (``cache_control`` keys appear or vanish, a message's string content is wrapped in or
+unwrapped from one text part). A live Claude route over Nous reads all of these as the same cached
+prefix, and a run comparing raw bytes flagged a "break" there on every turn.
 
-Each break gets one label:
-
-- ``reformatted``: only the text of an embedded JSON string changed (tool-call ``arguments``
-  re-serialized with other spacing or key order). Same call, different text: routes that render
-  arguments verbatim (chat templates of open models) lose the cache for nothing.
-- ``content``: the piece really changed (compression, a rebuilt system prompt, an edited row).
-- ``truncated``: the request is shorter than the previous one at that point (compression, /undo).
-
-Nothing is sent anywhere; the verdict is one INFO log line naming the piece, never its text.
+``none`` means Hermes resent the whole previous prompt, so a cold read after it is the provider's.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
-import logging
-from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
-logger = logging.getLogger(__name__)
-
-_STATE_ATTR = "_prompt_prefix_baseline"
-_HEAD_KEYS = ("tools", "system", "instructions")
+_HEAD_KEYS = (("tools", "tools"), ("system", "system"), ("instructions", "system"))
 _BODY_KEYS = ("messages", "input")
+# Message roles and Responses item types -> the piece kind reported.
+_ITEM_KINDS = {
+    "system": "system", "developer": "system", "user": "user", "assistant": "assistant", "tool": "tool",
+    "function_call": "assistant", "reasoning": "assistant", "function_call_output": "tool",
+}
 
-DivergenceKind = Literal["reformatted", "content", "truncated"]
-
-
-@dataclass(frozen=True)
-class Piece:
-    label: str
-    raw: str
-
-
-@dataclass(frozen=True)
-class Divergence:
-    index: int
-    label: str
-    kind: DivergenceKind
-    previous_pieces: int
-    current_pieces: int
+Pieces = tuple[tuple[str, bytes], ...]
 
 
 def _rendered(value: Any) -> Any:
@@ -66,67 +45,35 @@ def _rendered(value: Any) -> Any:
     return value
 
 
-def _wire(value: Any) -> str:
-    return json.dumps(_rendered(value), ensure_ascii=False, separators=(",", ":"), sort_keys=True, default=str)
+def _digest(value: Any) -> bytes:
+    raw = json.dumps(_rendered(value), ensure_ascii=False, separators=(",", ":"), sort_keys=True, default=str)
+    return hashlib.blake2b(raw.encode("utf-8", "surrogatepass"), digest_size=16).digest()
 
 
-def _parsed_json_strings(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {k: _parsed_json_strings(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_parsed_json_strings(v) for v in value]
-    if isinstance(value, str) and value[:1] in "{[":
-        try:
-            return {"__json__": _parsed_json_strings(json.loads(value))}
-        except ValueError:
-            return value
-    return value
+def _item_kind(item: Any) -> str:
+    kind = item.get("role") or item.get("type") if isinstance(item, dict) else None
+    return _ITEM_KINDS.get(kind, "other") if isinstance(kind, str) else "other"
 
 
-def _piece_label(key: str, index: int, item: Any) -> str:
-    role = (item.get("role") or item.get("type")) if isinstance(item, dict) else None
-    return f"{key}[{index}]" + (f" ({role})" if role else "")
-
-
-def request_pieces(api_kwargs: dict[str, Any]) -> list[Piece]:
-    """The request in prefix order; pieces the request does not carry are left out."""
-    pieces = [Piece("model", _wire(api_kwargs.get("model")))]
-    pieces += [Piece(key, _wire(api_kwargs[key])) for key in _HEAD_KEYS if api_kwargs.get(key)]
+def request_pieces(api_kwargs: dict[str, Any]) -> Pieces:
+    """The request in prefix order as (kind, digest); pieces the request does not carry are left out."""
+    pieces = [("model", _digest(api_kwargs.get("model")))]
+    pieces += [(kind, _digest(api_kwargs[key])) for key, kind in _HEAD_KEYS if api_kwargs.get(key)]
     for key in _BODY_KEYS:
         items = api_kwargs.get(key)
         if isinstance(items, list):
-            pieces += [Piece(_piece_label(key, i, item), _wire(item)) for i, item in enumerate(items)]
-    return pieces
+            pieces += [(_item_kind(item), _digest(item)) for item in items]
+    return tuple(pieces)
 
 
-def find_divergence(previous: list[Piece], current: list[Piece]) -> Divergence | None:
-    """None while ``current`` still starts with every piece of ``previous``."""
+def diverged_at(previous: Pieces | None, current: Pieces) -> str:
+    """The kind of the first previous piece ``current`` lost: ``none`` while it extends ``previous``,
+    ``truncated`` when it is shorter, ``unknown`` with nothing to compare against."""
+    if not previous:
+        return "unknown"
     for index, before in enumerate(previous):
         if index >= len(current):
-            return Divergence(index, before.label, "truncated", len(previous), len(current))
-        after = current[index]
-        if after.raw == before.raw:
-            continue
-        same_call = _parsed_json_strings(json.loads(after.raw)) == _parsed_json_strings(json.loads(before.raw))
-        kind: DivergenceKind = "reformatted" if same_call else "content"
-        return Divergence(index, after.label, kind, len(previous), len(current))
-    return None
-
-
-def observe_request_prefix(agent: Any, api_kwargs: Any) -> Divergence | None:
-    """Compare a completed primary request with the previous one on this agent, log a break, keep it as the baseline."""
-    if not isinstance(api_kwargs, dict):
-        return None
-    current = request_pieces(api_kwargs)
-    previous = getattr(agent, _STATE_ATTR, None)
-    setattr(agent, _STATE_ATTR, current)
-    if not previous or previous[0] != current[0]:
-        return None
-    divergence = find_divergence(previous, current)
-    if divergence is not None:
-        logger.info(
-            "Prompt prefix diverged at piece %d/%d %s: %s (session=%s, now %d pieces)",
-            divergence.index, divergence.previous_pieces, divergence.label, divergence.kind,
-            getattr(agent, "session_id", None), divergence.current_pieces,
-        )
-    return divergence
+            return "truncated"
+        if current[index] != before:
+            return before[0]
+    return "none"

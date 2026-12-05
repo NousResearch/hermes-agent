@@ -219,4 +219,55 @@ describe('KeysSettings', () => {
     expect(screen.getByText('A variable with this name already exists.')).toBeTruthy()
     expect(add.hasAttribute('disabled')).toBe(true)
   })
+
+  it('adds a custom key for the selected profile through the env endpoint, then lists it as set', async () => {
+    // The issue's contract: a name typed into the Custom form plus a value is
+    // written via PUT /api/env scoped to the "Applies to" profile, and the row
+    // then shows as a stored key with reveal / replace / remove controls.
+    $settingsScopeOverride.set('profile-b')
+    setEnvVar.mockResolvedValue({ ok: true })
+    revealEnvVar.mockResolvedValue({ key: 'MY_SERVICE_TOKEN', value: 'secret-value' })
+    deleteEnvVar.mockResolvedValue({ ok: true })
+
+    try {
+      await renderKeysSettings('custom')
+      await waitFor(() => expect(getEnvVars).toHaveBeenCalledWith('profile-b'))
+
+      fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: ' my_service_token ' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+      expect(await screen.findByText('MY SERVICE')).toBeTruthy()
+      expect((screen.getByLabelText('Variable name') as HTMLInputElement).value).toBe('')
+
+      // Adding a name alone writes nothing: the value is the save.
+      expect(setEnvVar).not.toHaveBeenCalled()
+
+      const editor = (await screen.findByPlaceholderText('Paste MY SERVICE key')) as HTMLInputElement
+
+      expect(editor.type).toBe('password')
+      fireEvent.change(editor, { target: { value: 'secret-value' } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      })
+
+      expect(setEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'secret-value', 'profile-b')
+
+      // Stored now: masked, revealable for the same profile, and removable.
+      await act(async () => {
+        fireEvent.click(await screen.findByRole('button', { name: 'Reveal value' }))
+      })
+      expect(revealEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'profile-b')
+      expect(screen.getByDisplayValue('secret-value')).toBeTruthy()
+
+      fireEvent.focus(screen.getByDisplayValue('secret-value'))
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+      })
+      expect(deleteEnvVar).toHaveBeenCalledWith('MY_SERVICE_TOKEN', 'profile-b')
+      await waitFor(() => expect(screen.queryByText('MY SERVICE')).toBeNull())
+    } finally {
+      cleanup()
+      $settingsScopeOverride.set(null)
+    }
+  })
 })

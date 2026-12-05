@@ -100,6 +100,21 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     setVars(c => (c ? { ...c, [key]: { ...c[key], ...patch } } : c))
   }
 
+  // A removed catalog key stays listed as unset; a removed custom key no longer
+  // exists anywhere (GET /api/env only lists custom keys found on disk), so its
+  // row goes too instead of lingering as an unset entry until the next reload.
+  function dropOrUnsetVar(key: string) {
+    setVars(c => {
+      if (!c) {
+        return c
+      }
+
+      return asText(c[key]?.category) === 'custom'
+        ? withoutKey(c, key)
+        : { ...c, [key]: { ...c[key], is_set: false, redacted_value: null } }
+    })
+  }
+
   function clearLocalState(key: string, editKey = key) {
     setEdits(c => withoutKey(c, editKey))
     setRevealed(c => withoutKey(c, key))
@@ -196,7 +211,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
 
     try {
       await deleteEnvVar(key, profile)
-      patchVar(key, { is_set: false, redacted_value: null })
+      dropOrUnsetVar(key)
       clearLocalState(key, editKey)
       void queryClient.invalidateQueries({ queryKey: ['model-options'] })
       notify({ kind: 'success', title: toolsets.removedTitle, message: toolsets.removedMessage(key) })

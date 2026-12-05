@@ -1,6 +1,6 @@
 import { ComposerPrimitive } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type ClipboardEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef } from 'react'
+import { type ClipboardEvent, type CompositionEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
@@ -60,6 +60,7 @@ import { useComposerBusyInput } from './hooks/use-composer-busy-input'
 import { controlsDisabled, useComposerConnection } from './hooks/use-composer-connection'
 import { useComposerDraft } from './hooks/use-composer-draft'
 import { useComposerDrop } from './hooks/use-composer-drop'
+import { useComposerEditorFlush } from './hooks/use-composer-editor-flush'
 import { useComposerEscCancel } from './hooks/use-composer-esc-cancel'
 import { useComposerImageRequests } from './hooks/use-composer-image-requests'
 import { useComposerMetrics } from './hooks/use-composer-metrics'
@@ -275,10 +276,12 @@ function composerDockStyle(
 function useEditorBlurComposition({
   closeTrigger,
   composingRef,
+  editorRevisionRef,
   flushEditorToDraft
 }: {
   closeTrigger: () => void
   composingRef: { current: boolean }
+  editorRevisionRef: { current: number }
   flushEditorToDraft: (target: HTMLDivElement) => void
 }) {
   // The blur-close timer must not outlive the composer: an unmounted editor's
@@ -313,8 +316,11 @@ function useEditorBlurComposition({
         closeTrigger()
       }, 80)
     },
-    onCompositionEnd: (event: FormEvent<HTMLDivElement>) => {
+    onCompositionEnd: (event: CompositionEvent<HTMLDivElement>) => {
       composingRef.current = false
+      if (event.data) {
+        editorRevisionRef.current += 1
+      }
 
       // The input events fired *during* composition were skipped (they
       // carried uncommitted preedit text), and Chromium does NOT reliably
@@ -454,6 +460,7 @@ export function ChatBar({
   // engine writes it — an explicit shared handle, not a back-reference.
   const queueEditRef = useRef<QueueEditState | null>(null)
   const composingRef = useRef(false) // true during IME composition (CJK input)
+  const editorRevisionRef = useRef(0)
 
   const { availableThemes, themeName } = useTheme()
   const at = useAtCompletions({ gateway: gateway ?? null, sessionId: sessionId ?? null, cwd: cwd ?? null })
@@ -474,6 +481,8 @@ export function ChatBar({
   // The draft engine — detached source of truth (DOM + draftRef + edge
   // selectors); typing never re-renders the chrome. ChatBar owns `queueEditRef`
   // and threads it in so the draft↔queue coupling is an explicit dep, not a tangle.
+  const draft = useComposerDraft({ activeQueueSessionKey, focusKey, inputDisabled, queueEditRef, sessionId })
+
   const {
     activeQueueSessionKeyRef,
     clearDraft,
@@ -494,7 +503,7 @@ export function ChatBar({
     stashAt,
     syncDraftFromEditor,
     takeDraftRetry
-  } = useComposerDraft({ activeQueueSessionKey, focusKey, inputDisabled, queueEditRef, sessionId })
+  } = draft
 
   useComposerScreenshot({ sessionKey: activeQueueSessionKey, focusKey, onAttachImageBlob })
 
@@ -537,14 +546,13 @@ export function ChatBar({
     steerQueuedNow,
     stepQueuedEdit
   } = useComposerQueue({
+    ...draft,
     activeQueueSessionKey,
     attachments,
     backendSwitching: backendTransition !== null,
     busy,
-    clearDraft,
-    draftRef,
-    focusInput,
-    loadIntoComposer,
+    composingRef,
+    editorRevisionRef,
     onCancel,
     onSteer,
     onSubmit,
@@ -665,49 +673,10 @@ export function ChatBar({
     triggerLoading
   } = useComposerTrigger({ at, draftRef, editorRef, emoji, recordUndoPoint, requestMainFocus, setComposerText, slash })
 
-  // Pull the live contentEditable text into draftRef + the AUI composer state
-  // (which drives `hasComposerPayload` → the send button). Shared by the input
-  // and compositionend paths so committed IME text reaches state through either.
-  // A pending coalesced flush (rAF id). `composerPlainText` serializes the whole
-  // editor (O(n)), so running it on every event during a burst — holding a key,
-  // or holding Cmd+V into a growing editor — is O(n²) across the burst. The
-  // contentEditable DOM is the source of truth (submit + the compositionend /
-  // keydown paths re-read it synchronously), so collapsing the input/paste
-  // flushes to one per paint is lossless.
-  const flushRafRef = useRef<number | undefined>(undefined)
-
-  const flushEditorToDraft = (editor: HTMLDivElement, typing = false) => {
-    if (flushRafRef.current !== undefined) {
-      window.cancelAnimationFrame(flushRafRef.current)
-      flushRafRef.current = undefined
-    }
-
-    syncDraftFromEditor(typing, editor)
-
-    window.setTimeout(refreshTrigger, 0)
-  }
-
-  // Coalesce the high-frequency input/paste flushes to one per frame. Immediate
-  // paths (compositionend, Enter/keydown, submit) keep calling
-  // flushEditorToDraft directly, which cancels any pending coalesced run first.
-  const scheduleFlushEditorToDraft = (editor: HTMLDivElement) => {
-    if (flushRafRef.current !== undefined) {
-      return
-    }
-
-    flushRafRef.current = window.requestAnimationFrame(() => {
-      flushRafRef.current = undefined
-      flushEditorToDraft(editor, true)
-    })
-  }
-
-  useEffect(
-    () => () => {
-      if (flushRafRef.current !== undefined) {
-        window.cancelAnimationFrame(flushRafRef.current)
-      }
-    },
-    []
+  const { flushEditorToDraft, scheduleFlushEditorToDraft } = useComposerEditorFlush(
+    syncDraftFromEditor,
+    refreshTrigger,
+    editorRevisionRef
   )
 
   const handleEditorInput = (event: FormEvent<HTMLDivElement>) => {
@@ -1359,7 +1328,7 @@ export function ChatBar({
     hermes: t.composer.messageHermes
   })
   const inputWidthClass = composerInputWidthClassFor(redesigned, stacked)
-  const blurCompositionHandlers = useEditorBlurComposition({ closeTrigger, composingRef, flushEditorToDraft })
+  const blurCompositionHandlers = useEditorBlurComposition({ closeTrigger, composingRef, editorRevisionRef, flushEditorToDraft })
 
   const input = (
     <div className={cn('relative', inputWidthClass)}>

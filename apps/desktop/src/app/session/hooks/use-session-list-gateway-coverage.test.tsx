@@ -3,7 +3,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { _resetCoveredSessionRowsForTests } from '@/store/covered-session-rows'
-import { $cronSessions, $messagingSessions, $sessions, setConnection, setCronSessions, setMessagingSessions, setSessions } from '@/store/session'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessions,
+  setConnection,
+  setCronSessions,
+  setMessagingSessions,
+  setSessions
+} from '@/store/session'
 import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { _resetSidebarSnapshotForTests } from '@/store/sidebar-snapshot'
 import { makeSessionInfo } from '@/test/session-info'

@@ -1,9 +1,9 @@
 name: identyclaw-webhooks
 title: IdentyClaw Webhooks
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 06b38bc1e86566fa0f8c412e0fa6f8c807243cf1
+sha: c670f74b7a2d0213b9f72bf777f803483e9af627
 subdir: packages/webhooks
-version: "0.2.0"
+version: "0.2.2"
 description: >-
   RODiT-signed webhook ingress for Hermes on /hooks/wake and /hooks/agent
   (Ed25519 verified via the identyclaw-auth sidecar). Separate from Hermes HMAC

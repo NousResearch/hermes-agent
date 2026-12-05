@@ -1,0 +1,17 @@
+name: task-list
+repo: https://github.com/frendo22/hermes-task-list
+sha: c566a182cbdcf2dc3517d0c2468b9ec1c6f62c88
+description: A desktop pane of open work that your agent keeps current with a task_list tool, with optional GitHub PR/CI, subagent, checklist and worker sources.
+maintainer: frendo22
+tier: community
+category: desktop
+requires_hermes: ">=0.23.6"
+version: "1.0.0"
+capabilities:
+  provides_tools:
+    - task_list
+  provides_hooks:
+    - subagent_start
+    - subagent_stop
+  provides_middleware: []
+  requires_env: []

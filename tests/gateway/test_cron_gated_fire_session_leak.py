@@ -319,3 +319,41 @@ def test_settled_suppressed_fire_can_be_pruned_with_exact_retry_tombstone(owner)
             _stop(authority, db)
 
     asyncio.run(probe())
+
+
+def test_settled_fires_leave_the_live_registry_and_a_late_poll_retires_again(owner, monkeypatch):
+    """A fired job's local session has no viewer to close it: once its run settles at the drain's
+    idle exit it is retired, so a long-lived gateway does not keep one live session per fire."""
+    from gateway import session_cron, session_retirement
+    monkeypatch.setattr(session_retirement, 'RESTORED_IDLE_S', 0.05)
+    jobs = _jobs(owner.home)
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            fired = [
+                (jobs['real'], await _fire(owner, authority, db, jobs['real'], agent=True)),
+                (jobs['wake'], await _fire(owner, authority, db, jobs['wake'], script='wake', agent=True)),
+                (jobs['gate'], await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)),
+            ]
+            sids = [row['target_session_id'] for _job, row in fired]
+            assert len(set(sids)) == 3
+            # The scheduler's own last status poll can land after the drain's idle exit and bring a
+            # session back; that one retires again, so none stays in memory.
+            await async_wait_until(lambda: not set(sids) & set(authority.sessions), timeout=5)
+            assert set(sids) <= authority.retired_local
+            for job, row in fired:
+                sid = row['target_session_id']
+                receipt = dict(session_id=sid, admission_id=row['admission_id'])
+                # A firer's late poll brings the session back, and it retires again on its own.
+                assert (await session_cron.operation(authority, 'status', receipt))['status'] == 'terminal'
+                assert sid in authority.sessions
+                await async_wait_until(lambda sid=sid: sid not in authority.sessions, timeout=5)
+                params = dict(job_id=job['id'], request_id=row['request_id'].rsplit(':', 1)[-1], extra_prompt=None)
+                assert (await session_cron.operation(authority, 'recover', params))['status'] == 'terminal'
+                await async_wait_until(lambda sid=sid: sid not in authority.sessions, timeout=5)
+                assert sid in authority.retired_local
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())

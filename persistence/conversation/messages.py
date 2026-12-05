@@ -22,7 +22,6 @@ __all__ = [
     "CONTENT_REFUSED_METADATA_KEY",
     "CONTENT_REFUSED_NOTICE",
     "DB_PERSISTED_MARKER_KEY",
-    "DEFAULT_TOOL_PREVIEW_CHARS",
     "QUEUED_PROMPT_METADATA_KEY",
     "WHOLE_CARD_TOOL_NAMES",
     "AnchoredView",
@@ -74,9 +73,6 @@ __all__ = [
     "batch_progress",
     "stamp_live",
 ]
-
-#: Default opt-in character budget for SQL-truncated generic tool outputs on initial transcript pages.
-DEFAULT_TOOL_PREVIEW_CHARS = 2048
 
 #: Tool names whose results are consumed whole by structured Desktop cards and renderers
 #: (diffs, clarify answers, todos, generated images, delegate fan-outs, connectors, MCP setup,

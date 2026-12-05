@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
-from agent.error_classifier import FailoverReason
+from agent.error_classifier import FailoverReason, reports_upstream_daily_limit
 from agent.stream_max_lifetime import StreamLifetimeExceeded
 from hermes_constants import display_hermes_home
 from persistence.conversation.messages import (
@@ -443,6 +443,10 @@ def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, rese
                 f"on all {attempts} attempts. Raise agent.stream_max_lifetime, or set it to 0 to turn the "
                 "cap off, if this model legitimately streams this long.")
     first_attempt = attempts == 1 and reason in _EXHAUSTED_FIRST_ATTEMPT_LEADS
+    if reason == FailoverReason.overloaded.value and reports_upstream_daily_limit(error):
+        return (f"{label} reported an upstream daily rate limit (HTTP 429). "
+                "Retry after the upstream quota resets, or switch to a model with available quota using /model."
+                f"\n\nProvider said: {summary}")
     lead = (_EXHAUSTED_FIRST_ATTEMPT_LEADS if first_attempt else _EXHAUSTED_LEADS).get(
         reason, _EXHAUSTED_DEFAULT_LEAD).format(label=label, attempts=attempts)
     # The free-tier cutoff (one attempt) fires on any cooldown over a minute, so it always names the reset.

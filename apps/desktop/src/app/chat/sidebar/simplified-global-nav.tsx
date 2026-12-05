@@ -218,18 +218,51 @@ function RailButton({
   )
 }
 
-/** Blue Hermes wing badge (HADESK-265 §2: 16×28 vertical badge centred on the 16px icon column). */
-function GlobalNavWingBadge() {
+/** Blue Hermes wing badge (HADESK-265 §2: 16×28 vertical badge centred on the 16px icon column).
+ *  It doubles as the rail's collapse/expand control — except in compact, where the rail is always
+ *  the icon strip and the badge is decoration, not a control. */
+function GlobalNavWingBadge({
+  collapsed,
+  compact,
+  navId,
+  onToggle
+}: {
+  collapsed: boolean
+  compact: boolean
+  navId: string
+  onToggle: () => void
+}) {
+  const glyph = (
+    <span
+      aria-hidden
+      className="portal-nav-wing-glyph"
+      style={{
+        WebkitMaskImage: `url(${catalogWingRetro})`,
+        maskImage: `url(${catalogWingRetro})`
+      }}
+    />
+  )
+
+  if (compact) {
+    return (
+      <span aria-hidden className="portal-nav-wing-badge" data-slot="global-nav-badge">
+        {glyph}
+      </span>
+    )
+  }
+
   return (
-    <span aria-hidden className="portal-nav-wing-badge" data-slot="global-nav-badge">
-      <span
-        className="portal-nav-wing-glyph"
-        style={{
-          WebkitMaskImage: `url(${catalogWingRetro})`,
-          maskImage: `url(${catalogWingRetro})`
-        }}
-      />
-    </span>
+    <button
+      aria-controls={navId}
+      aria-expanded={!collapsed}
+      aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+      className="portal-nav-wing-badge"
+      data-slot="global-nav-badge"
+      onClick={onToggle}
+      type="button"
+    >
+      {glyph}
+    </button>
   )
 }
 
@@ -500,12 +533,18 @@ function useGlobalNavResize() {
   )
 
   const toggleNav = useCallback(() => {
+    // Compact lays the rail out at its icon width; there is no remembered width to open here, and
+    // toggling would only rewrite the stored preference a wide window should keep.
+    if (compact) {
+      return
+    }
+
     if (globalNavProgress($globalNavEffectiveWidth.get()) === 0) {
       startSnap(false, $globalNavWidth.get())
     } else {
       startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH)
     }
-  }, [startSnap])
+  }, [compact, startSnap])
 
   useEffect(() => {
     return () => {
@@ -801,6 +840,7 @@ function useGlobalNavResize() {
     ariaValueText,
     collapsed: progress === 0,
     collapsingPreview,
+    compact,
     direction,
     dragging,
     effectiveWidth,
@@ -816,7 +856,8 @@ function useGlobalNavResize() {
     progress,
     resizeHint,
     suppressHover,
-    tipOpen
+    tipOpen,
+    toggleNav
   }
 }
 
@@ -837,6 +878,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     ariaValueText,
     collapsed,
     collapsingPreview,
+    compact,
     direction,
     dragging,
     effectiveWidth,
@@ -852,7 +894,8 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     progress,
     resizeHint,
     suppressHover,
-    tipOpen
+    tipOpen,
+    toggleNav
   } = useGlobalNavResize()
   const routeView =
     pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
@@ -1041,7 +1084,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       style={{ ...navProgressStyle(effectiveWidth, direction), width: `${effectiveWidth}px` }}
     >
       <div className="portal-nav-header" data-slot="global-nav-header">
-        <GlobalNavWingBadge />
+        <GlobalNavWingBadge collapsed={collapsed} compact={compact} navId={navId} onToggle={toggleNav} />
         <span className="portal-nav-brand">Hermes Agent</span>
         <Tip label={t.titlebar.search}>
           <Button

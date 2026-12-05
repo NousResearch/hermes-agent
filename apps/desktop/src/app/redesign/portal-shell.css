@@ -309,6 +309,23 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   color: var(--portal-text-on-brand);
 }
 
+/* Compact renders the badge as a decorative span; only the control carries interaction affordances. */
+:root[data-shell='portal'] button.portal-nav-wing-badge {
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+:root[data-shell='portal'] button.portal-nav-wing-badge:hover {
+  background-color: var(--portal-surface-brand-hover);
+}
+
+:root[data-shell='portal'] button.portal-nav-wing-badge:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
 :root[data-shell='portal'] .portal-nav-wing-glyph {
   position: absolute;
   /* Figma 2676:31924: 12×24 Hermes wing centred cleanly inside the 20×28 blue badge.

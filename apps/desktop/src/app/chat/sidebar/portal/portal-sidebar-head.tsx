@@ -135,10 +135,24 @@ export function PortalSidebarSearchField({ search, query, pending, onChange }: P
         inputRef={search.inputRef}
         loading={pending}
         onChange={onChange}
+        onClear={() => {
+          onChange('')
+          search.close()
+          search.toggleRef.current?.focus()
+        }}
         onFocus={() => recordIaAction('ia.search.opened')}
         onKeyDown={event => {
-          if (event.key === 'Escape' && !query) {
-            event.preventDefault()
+          if (event.key !== 'Escape') {
+            return
+          }
+
+          event.preventDefault()
+          event.stopPropagation()
+
+          // One press, one thing: Escape clears the query first, the next puts the field away.
+          if (query) {
+            onChange('')
+          } else {
             search.close()
             search.toggleRef.current?.focus()
           }

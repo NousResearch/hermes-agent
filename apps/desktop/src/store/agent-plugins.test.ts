@@ -8,6 +8,7 @@ import {
   agentPluginRestartTarget,
   clearAgentPluginRestartAfterGatewayRestart,
   clearAgentPluginRestartRequired,
+  clearAgentPluginRestartsForConnectionSwitch,
   isAgentPluginRestartRequired,
   pendingRestartKeysInScope
 } from './agent-plugin-restart'
@@ -575,7 +576,7 @@ describe('a pending restart belongs to the gateway its toggle was sent to', () =
 
       const stale = toggleAgentPlugin(request, 'demo', staleEnable, 'Failed', null)
 
-      clearAgentPluginRestartRequired()
+      clearAgentPluginRestartsForConnectionSwitch()
       await toggleAgentPlugin(request, 'demo', true, 'Failed', null)
       expect(pending()).toBe(true)
 
@@ -585,11 +586,24 @@ describe('a pending restart belongs to the gateway its toggle was sent to', () =
     }
   )
 
+  it('marks a toggle that requestGateway re-sent on the recovered socket after a reconnect', async () => {
+    const { request, reply } = deferredToggle()
+    const toggled = toggleAgentPlugin(request, 'demo', true, 'Failed', null)
+
+    // The socket dropped and came back on the same route; the reply below is the re-sent request's.
+    $gatewayState.set('closed')
+    $gatewayState.set('open')
+    reply()
+
+    await expect(toggled).resolves.toMatchObject({ restartPending: true })
+    expect(pending()).toBe(true)
+  })
+
   it('records nothing for a reply that lands after the gateway connection was torn down', async () => {
     const { request, reply } = deferredToggle()
     const toggled = toggleAgentPlugin(request, 'demo', true, 'Failed', null)
 
-    clearAgentPluginRestartRequired()
+    clearAgentPluginRestartsForConnectionSwitch()
     reply()
     await toggled
 

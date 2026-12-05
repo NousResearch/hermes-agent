@@ -33,7 +33,7 @@ import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isMessagingSource } from '@/lib/session-source'
 import { activateWakeIndicator } from '@/lib/wake-indicator'
 import { playWakeSound } from '@/lib/wake-sound'
-import { clearAgentPluginRestartRequired } from '@/store/agent-plugin-restart'
+import { clearAgentPluginRestartsForConnectionSwitch } from '@/store/agent-plugin-restart'
 import { $billingSettingsRequest } from '@/store/billing-block'
 import { $desktopBoot } from '@/store/boot'
 import { requestVoiceConversationStart } from '@/store/composer'
@@ -916,7 +916,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       resetOverlayReturnRoute()
       resetProjectTreeState()
       closeAllTerminals()
-      clearAgentPluginRestartRequired()
+      clearAgentPluginRestartsForConnectionSwitch()
     },
     handleGatewayEvent: handleGatewayEventWithPlugins,
     handleServerRequest,

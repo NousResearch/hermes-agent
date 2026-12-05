@@ -77,10 +77,10 @@ async def _apply(authority, filters, never_active, ids=None, empty=False):
                                sessions_dir=sessions_dir)
         return outcome
 
-    def delete_named():  # the dashboard's bulk delete (``hermes_cli/web_routers/sessions.py``)
-        outcome = store.sessions.delete_many(ids, skip_guarded=True, include_compression_chain=True,
+    def delete_named(named_ids):  # the dashboard's bulk delete (``hermes_cli/web_routers/sessions.py``)
+        outcome = store.sessions.delete_many(named_ids, skip_guarded=True, include_compression_chain=True,
                                              media_root=media_root)
-        unique = list(dict.fromkeys(ids))
+        unique = list(dict.fromkeys(named_ids))
         after_sessions_removed(store, store.scope.profile_dir, outcome.removed_ids, reason='delete',
                                primary=unique[0] if len(unique) == 1 else None)
         return outcome
@@ -92,7 +92,7 @@ async def _apply(authority, filters, never_active, ids=None, empty=False):
         return removed
 
     if ids is not None:
-        outcome = await asyncio.to_thread(delete_named)
+        outcome = await asyncio.to_thread(delete_named, ids)
         retire_live_sessions(authority, list(outcome.removed_ids))
         return {'deleted': outcome.deleted, 'skipped_ids': list(outcome.skipped_guarded)}
     if empty:

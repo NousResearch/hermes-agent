@@ -425,6 +425,40 @@ def test_distinct_failing_terminal_commands_warn_but_never_halt():
     assert last.should_halt and last.code == "same_tool_failure_halt"
 
 
+def test_failure_tolerant_tool_halts_at_twice_the_limit():
+    # #163199: an unbounded streak of distinct failures with zero intervening
+    # progress must still halt when hard stops are on — at twice the limit,
+    # so the 12-command diagnostic sweep above stays warn-only.
+    c = _HARD()
+    for i in range(15):
+        d = c.after_call(
+            "execute_code", {"code": f"x = {i}/0"}, '{"status": "error"}', failed=True
+        )
+        assert not d.should_halt, f"halted on distinct failure #{i + 1}"
+    d = c.after_call("execute_code", {"code": "x = 15/0"}, '{"status": "error"}', failed=True)
+    assert d.should_halt and d.code == "same_tool_failure_halt"
+    assert c.halt_decision is not None
+    assert c.halt_decision.code == "same_tool_failure_halt"
+
+
+def test_intervening_success_resets_failure_tolerant_streak():
+    # #163199: a single intervening success resets the distinct-failure
+    # streak, so 15 + 1 success + 15 never reaches the doubled halt limit.
+    c = _HARD()
+    for i in range(15):
+        d = c.after_call(
+            "execute_code", {"code": f"x = {i}/0"}, '{"status": "error"}', failed=True
+        )
+        assert not d.should_halt, f"halted on distinct failure #{i + 1}"
+    c.after_call("execute_code", {"code": "x = 1"}, '{"status": "ok"}', failed=False)
+    for i in range(15):
+        d = c.after_call(
+            "execute_code", {"code": f"y = {i}/0"}, '{"status": "error"}', failed=True
+        )
+        assert not d.should_halt, f"halted on distinct failure #{i + 1} after reset"
+    assert c.halt_decision is None
+
+
 def test_browser_retry_after_action_is_not_a_replay():
     c = _HARD()
     nav = {"url": "https://example.test/app"}

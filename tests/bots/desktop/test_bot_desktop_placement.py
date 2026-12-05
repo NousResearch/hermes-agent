@@ -234,6 +234,33 @@ def test_sandbox_screen_that_cannot_come_up_is_an_error_not_a_host_browser(monke
     assert host_launches == []
 
 
+@pytest.mark.platforms("posix")  # the sandbox launcher is serialized with flock
+@pytest.mark.parametrize(("settings", "expected"), [({}, "us"), ({"keyboard_layout": "fr"}, "fr")])
+def test_sandbox_launcher_uses_the_profile_keyboard_layout(monkeypatch, isolated_home, settings, expected):
+    from bots.desktop import sandbox_host
+    from hermes_cli import config
+
+    monkeypatch.setattr(config, "load_config_readonly", lambda: {"bot_desktop": settings})
+    monkeypatch.setattr(runtime, "_sandbox_env", lambda *, create: _FakeDocker())
+    monkeypatch.setattr(sandbox_host, "chromium_executable", lambda env: None)
+    monkeypatch.setattr(sandbox_host, "_published", lambda env, rdir: {})
+    monkeypatch.setattr(sandbox_host, "stop", lambda env, profile: False)
+    monkeypatch.setattr(sandbox_host, "missing_binaries", lambda env: [])
+
+    class LaunchObserved(Exception):
+        pass
+
+    def execute(env, argv, *, child_env=None, **kwargs):
+        if child_env is not None:
+            assert child_env["HERMES_BD_KEYBOARD_LAYOUT"] == expected
+            raise LaunchObserved
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(streams, "run_in", execute)
+    with pytest.raises(LaunchObserved):
+        runtime._start_in_sandbox(20.0)
+
+
 def test_start_adopting_a_screen_the_sandbox_kept_records_the_marker(monkeypatch, isolated_home):
     """Host state can vanish while the sandbox keeps its Xvnc (fresh HERMES_HOME, a stop() whose kill missed
     the launcher). start() finding the display already published must record it like a fresh launch, or

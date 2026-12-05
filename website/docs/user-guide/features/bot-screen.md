@@ -339,6 +339,7 @@ forwarded over the same `docker exec` / `ssh` channel.
 
 ```yaml
 bot_desktop:
+  keyboard_layout: "us"     # XKB layout for this profile (for example, "fr" or "de")
   geometry: "1440x900"      # screen size; the viewer scales to fit the pane
   auto_start: false         # set true to start on the first computer_use call or headed browser use
   min_free_memory_mb: 1536  # refuse to start below this much free memory (0 = never check)
@@ -389,12 +390,10 @@ Xauthority, launcher log, per-profile xfconf).
   the printed install line on the gateway host (not on the machine running
   Hermes Desktop). The pane refuses a second install while one is running.
 - **Screen starts then stops** — read `<HERMES_HOME>/bot-desktop/launcher.log`.
-- **Typing produces wrong characters during a takeover** — the screen runs a
-  US keymap so RFB keysyms and cua-driver agree, and noVNC sends raw keycodes
-  (QEMU extended key events) once Xvnc offers them, so on a non-US physical
-  keyboard layout-dependent keys (Y/Z, symbols) land as their US counterparts
-  while you hold control. Type passwords with that in mind, or change the layout
-  with `setxkbmap` on that `DISPLAY`.
+- **Typing produces wrong characters during a takeover** — noVNC sends physical
+  keycodes when Xvnc offers extended key events. Set `bot_desktop.keyboard_layout`
+  to the XKB layout of your keyboard (for example, `fr` for French AZERTY), then
+  stop and start the screen. The default is `us`.
 - **Bot says `human_has_control` after you left** — click **Hand back** in the
   pane (or **Hand back (force)** after a reload). From a shell,
   `hermes computer-use screen stop --force` releases the lease and stops the

@@ -129,23 +129,21 @@ function sameLoopbackPort(a: URL, b: URL): boolean {
   return a.protocol === b.protocol && isLoopbackHost(a.hostname) && isLoopbackHost(b.hostname) && a.port === b.port
 }
 
+/** The saved row's public URL, or `base: null` for a row saved without one. The looser
+ *  any-HTTPS-host check is only for that second case: a list that can't be read or lacks the row
+ *  stops the flow rather than loosening the check. */
 async function relayedConnectionTarget(connectionId: string): Promise<RelayedTarget> {
   const list = window.hermesDesktop.connections?.list
+  const registry = list ? await list().catch(() => null) : null
+  const row = registry?.connections?.find(entry => entry.id === connectionId)
 
-  if (!list) {
-    return { base: null, label: connectionId }
+  if (!row) {
+    throw new Error(`Couldn't read saved connection ${connectionId} to check its OAuth callback. Try again.`)
   }
 
-  try {
-    const registry = await list()
-    const row = registry?.connections?.find(entry => entry.id === connectionId)
-    const label = row?.label?.trim() || connectionId
-    const parsed = row?.url ? parseHttpUrl(row.url) : null
+  const parsed = row.url ? parseHttpUrl(row.url) : null
 
-    return { base: parsed && !isLoopbackHost(parsed.hostname) ? parsed : null, label }
-  } catch {
-    return { base: null, label: connectionId }
-  }
+  return { base: parsed && !isLoopbackHost(parsed.hostname) ? parsed : null, label: row.label?.trim() || connectionId }
 }
 
 async function validateRelayedCallback(

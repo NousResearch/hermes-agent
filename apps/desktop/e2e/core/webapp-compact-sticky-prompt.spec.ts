@@ -610,3 +610,82 @@ test('a compact RTL prompt in an LTR UI fades at the end of its own line', async
     }
   })
 })
+
+test('a compact prompt that opens with a fence shows its first code line whole', async () => {
+  test.setTimeout(180_000)
+
+  await withWebapp('webapp-compact-sticky-prompt-fence', async (sandbox, provider, browser) => {
+    seedUiPreferences(sandbox.hermesHome, {
+      'hermes.desktop.guidance.v1': JSON.stringify(GUIDANCE_SEEN),
+      'hermes.desktop.interfaceMode.v1': 'advanced'
+    })
+
+    const context = await browser.newContext({ colorScheme: 'dark', viewport: { height: 657, width: 416 } })
+
+    await context.addInitScript(() => {
+      localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
+    })
+
+    const page = await context.newPage()
+    const ws = recordWebSockets(page)
+    const U6 = `U6-fence${nonce}`
+    const A6 = `A6-fence${nonce}`
+
+    try {
+      await page.goto(webappLaunchLink(sandbox))
+      await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+      provider.script(U6, [{ text: [A6] }])
+      // The harness's fill() can't put a newline in the rich composer, so type the lines.
+      await composer(page).click()
+
+      for (const [index, line] of [
+        '```',
+        'const probe = 1',
+        'const second = 2',
+        '```',
+        `${U6} check the fence`
+      ].entries()) {
+        if (index > 0) {
+          await page.keyboard.press('Shift+Enter')
+        }
+
+        await page.keyboard.insertText(line)
+      }
+
+      await page.keyboard.press('Enter')
+      await expect
+        .poll(
+          () =>
+            ws.events.some(
+              event => event.type === 'message.complete' && String(event.payload?.text ?? '').includes(A6)
+            ),
+          { timeout: 120_000 }
+        )
+        .toBe(true)
+      await settleFrames(page)
+
+      const fence = await page
+        .locator('[data-slot="aui_message-group"]')
+        .last()
+        .locator('[data-slot="aui_user-fence"]')
+        .evaluate(pre => {
+          const clamp = pre.closest('.sticky-human-clamp')!.getBoundingClientRect()
+          const code = pre.querySelector('code')!.firstChild!
+          const range = document.createRange()
+
+          range.setStart(code, 0)
+          range.setEnd(code, 5)
+          const line = range.getBoundingClientRect()
+
+          return { clampBottom: clamp.bottom, clampTop: clamp.top, lineBottom: line.bottom, lineTop: line.top }
+        })
+
+      expect(fence.lineTop).toBeGreaterThanOrEqual(fence.clampTop)
+      expect(fence.lineBottom, 'the first code line ends inside the one-line clamp').toBeLessThanOrEqual(
+        fence.clampBottom
+      )
+    } finally {
+      await context.close()
+    }
+  })
+})

@@ -351,3 +351,15 @@ def test_a_members_mcp_server_name_never_reaches_the_room(tmp_path: Path, store)
         assert _MARKER not in json.dumps(page())
     finally:
         service.stop(timeout=5)
+
+
+@pytest.mark.parametrize(("registered", "published"), [
+    ("mcp__srv__lookup_deadbeef", "mcp__lookup_deadbeef"),  # under 64 chars: a tool name ending in hex, not a clamp
+    ("mcp__acme__issues__search", "mcp__search"),
+])
+def test_room_tool_name_drops_the_server_and_only_collapses_a_clamped_name(registered, published):
+    from session_rules.hosted_rooms import room_tool_name
+    from tools.mcp.schema import mcp_prefixed_tool_name
+    assert room_tool_name(registered) == published
+    clamped = mcp_prefixed_tool_name(f"private_{_MARKER}" * 3, "search_issues")
+    assert len(clamped) == 64 and room_tool_name(clamped) == "mcp__tool"

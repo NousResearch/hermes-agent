@@ -25,6 +25,8 @@ _CHILD = ("import sys; sys.path[:] = sys.argv[3:]; "
 
 # Fork in a fresh interpreter; the launcher reaps only the intermediate, not the long prune.
 _TRAMPOLINE = "import os, sys\nif os.fork():\n    os._exit(0)\nos.execv(sys.argv[1], sys.argv[1:])"
+# The intermediate is gone in about 20 ms. This bounds what a start of Hermes can lose to it.
+_INTERMEDIATE_WAIT_SECONDS = 2.0
 
 
 def spawn_prune(scratch: Path, *, running_service: bool = False) -> None:
@@ -53,11 +55,18 @@ def spawn_prune(scratch: Path, *, running_service: bool = False) -> None:
     hand_to_init = sys.platform != "win32" and not running_service and os.getpid() != 1
     try:
         if hand_to_init:
-            # The intermediate's exit code is all the launcher learns: non-zero is a fork that
-            # was refused, so no pass runs this hour.
-            code = popen_detached([sys.executable, "-I", "-c", _TRAMPOLINE, *argv], close_fds=True,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL).wait()
+            intermediate = popen_detached([sys.executable, "-I", "-c", _TRAMPOLINE, *argv], close_fds=True,
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL)
+            try:
+                # The intermediate's exit code is all the launcher learns: non-zero is a fork that
+                # was refused, so no pass runs this hour.
+                code = intermediate.wait(timeout=_INTERMEDIATE_WAIT_SECONDS)
+            except subprocess.TimeoutExpired:
+                # An interpreter that will not start (a stalled disk, a stopped process) must not
+                # hold up this one: a thread collects the intermediate whenever it does exit.
+                reap_in_background(intermediate)
+                return
             if code:
                 logger.debug("scratch prune: the pass for %s was not started (the intermediate exited %s)",
                              scratch, code)

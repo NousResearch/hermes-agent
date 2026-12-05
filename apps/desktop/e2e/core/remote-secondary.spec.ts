@@ -4,7 +4,7 @@
  * default profile only) and has a second, REMOTE connection registered in
  * connections.json — a real `hermes serve` the test spawns under a different
  * HOME/HERMES_HOME (./remote-helpers.ts) that hosts the bot profile. The user
- * opens that bot from the Bots roster, so the chat is owned by the remote
+ * opens that bot from the Portal Agents list, so the chat is owned by the remote
  * secondary while the window's primary stays local. Only the LLM is faked.
  *
  * Attaching an image that exists only on the client must reach the remote
@@ -193,15 +193,12 @@ test('bot on a remote secondary connection: a client-only image reaches it as by
       )
     })
 
-    await test.step('open the remote bot from the Bots roster', async () => {
-      await page
-        .getByRole('button', { name: 'Bots', exact: true })
-        .or(page.getByRole('tab', { name: 'Bots', exact: true }))
-        .first()
-        .click()
-      const row = page.locator(`[data-slot="bots-roster"] [data-roster-key="${REMOTE_ID}::${BOT}"]`)
-      await expect(row, 'the remote connection enumerated its bot').toBeVisible({ timeout: 60_000 })
-      await row.click()
+    await test.step('open the remote bot from the Agents list', async () => {
+      // The Portal shell replaced the classic Bots roster with its Agents list; a bot is one of
+      // its agent cards. Clicking the card opens the bot's canonical chat on its owner.
+      const agent = page.locator(`[data-slot="agent-group"][aria-label^="${BOT} · "]`)
+      await expect(agent, 'the remote connection enumerated its agent').toBeVisible({ timeout: 60_000 })
+      await agent.getByRole('button', { name: BOT, exact: true }).click()
       // The bot's canonical chat is resumed on a socket to the REMOTE backend, scoped to the bot profile.
       await expect
         .poll(

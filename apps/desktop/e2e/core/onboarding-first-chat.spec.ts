@@ -186,7 +186,7 @@ test('onboarding (custom endpoint) then first chat renders exactly once', async 
     null,
     async ({ app, page, provider, ws }) => {
       await test.step('sessionless setup resumes and connects a custom endpoint', async () => {
-        const guide = page.getByRole('dialog', { name: 'Set up Hermes' })
+        const guide = page.getByRole('dialog', { name: 'Set up your agent' })
         await expect(guide).toBeVisible({ timeout: 180_000 })
         await guide.getByRole('button', { name: 'Continue', exact: true }).click()
         await expect(guide.getByRole('heading', { name: 'Choose a model' })).toBeVisible()

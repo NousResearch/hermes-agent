@@ -43,8 +43,9 @@ from persistence.sqlite._state.guard import (
     _STATE_DB_GUARD_BYPASS_ENV, _in_test_context, _is_production_state_db, _real_platform_state_root,
     _register_test_instance,
 )
+from persistence.sqlite._state import readpool as _readpool
 from persistence.sqlite._state.readpool import (
-    _READ_POOL_MAX, _READ_POOL_WAIT_S, _fd_headroom_ok, _proc_fd_targets, _read_budget_for,
+    _READ_POOL_MAX, _fd_headroom_ok, _proc_fd_targets, _read_budget_for,
     note_read_pool_exhausted,
 )
 from persistence.sqlite._state import holders as _state_holders
@@ -657,12 +658,13 @@ class StoreHolder:
         finally:
             self._read_budget.release()
 
-    def _checkout_read_conn(self, *, wait_s: float = _READ_POOL_WAIT_S) -> Optional[sqlite3.Connection]:
+    def _checkout_read_conn(self) -> Optional[sqlite3.Connection]:
         """Borrow a read connection, opening on a miss; wait briefly for a returned pooled slot
         before degrading to the locked writer connection. None when the read path is unavailable.
         A pool hit costs no permit (the connection already holds one)."""
         if not self._wal_active or self.read_only:
             return None
+        gen = _readpool.slot_generation()
         try:
             return self._read_pool.get_nowait()
         except queue.Empty:
@@ -676,15 +678,16 @@ class StoreHolder:
             closed = self._read_conns_closed
         if closed or backing_off:
             return None
+        wait_s = 0.0 if getattr(self._thread_read_conn, "no_wait", False) else _readpool._READ_POOL_WAIT_S
         if wait_s > 0 and _fd_headroom_ok():
             deadline = time.monotonic() + wait_s
             while True:
                 remaining = deadline - time.monotonic()
-                if remaining <= 0 or not self._read_budget.wait_for_slot(remaining):
-                    break
+                notified = _readpool.wait_for_slot_since(gen, remaining)
                 with self._read_conns_lock:
                     if self._read_conns_closed:
                         return None
+                gen = _readpool.slot_generation()
                 try:
                     return self._read_pool.get_nowait()
                 except queue.Empty:
@@ -692,6 +695,8 @@ class StoreHolder:
                 conn = self._get_read_conn(warn=False)
                 if conn is not None:
                     return conn
+                if not notified or time.monotonic() >= deadline:
+                    break
         note_read_pool_exhausted(self.db_path)
         return None
 
@@ -726,7 +731,14 @@ class StoreHolder:
             yield active
             return
         self._log_reopen_notice("read")
-        conn = self._checkout_read_conn(wait_s=0.0) if pooled_only else self._checkout_read_conn()
+        if pooled_only:
+            self._thread_read_conn.no_wait = True
+            try:
+                conn = self._checkout_read_conn()
+            finally:
+                self._thread_read_conn.no_wait = False
+        else:
+            conn = self._checkout_read_conn()
         if conn is not None:
             self._thread_read_conn.conn = conn
             try:
@@ -1430,6 +1442,7 @@ class StoreHolder:
         # Closed flag first: an in-flight reader then closes its own connection.
         with self._read_conns_lock:
             self._read_conns_closed = True
+        self._read_budget.notify_slot_returned()
         while self._evict_one_idle_read_conn():
             pass
         with self._lock:

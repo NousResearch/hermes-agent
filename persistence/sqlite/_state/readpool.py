@@ -67,6 +67,37 @@ _FD_USAGE_CACHE_SECONDS = 0.25
 
 _process_read_permits = threading.BoundedSemaphore(_READ_POOL_PROCESS_MAX)
 
+# Process-wide generation counter + Condition for overflow readers: incremented whenever ANY
+# holder on ANY path returns a pooled read connection, releases a permit, or closes. Coupling
+# the pre-check generation to wait_for_slot_since() eliminates lost wakeups and lets cross-path
+# process-permit releases wake waiting readers immediately.
+_slot_cond = threading.Condition()
+_slot_generation = 0
+
+
+def slot_generation() -> int:
+    with _slot_cond:
+        return _slot_generation
+
+
+def notify_slot_returned() -> None:
+    """Wake overflow readers waiting for a pooled connection or process permit."""
+    global _slot_generation
+    with _slot_cond:
+        _slot_generation += 1
+        _slot_cond.notify_all()
+
+
+def wait_for_slot_since(seen_generation: int, timeout_s: float) -> bool:
+    """Wait up to *timeout_s* for a slot event newer than *seen_generation*; True if one occurred."""
+    with _slot_cond:
+        if _slot_generation != seen_generation:
+            return True
+        if timeout_s <= 0:
+            return False
+        _slot_cond.wait(timeout=timeout_s)
+        return _slot_generation != seen_generation
+
 # Read opens refused for low descriptor headroom — the only visible signal the
 # guard fires. Guarded by _read_budgets_lock.
 _read_open_denied_fd_headroom = 0
@@ -168,22 +199,12 @@ class _PathReadBudget:
     def __init__(self) -> None:
         self.permits = threading.BoundedSemaphore(_READ_POOL_MAX)
         self._lock = threading.Lock()
-        self._slot_returned = threading.Condition()
         # Weak: a holder dropped without close() must not pin peers' budget.
         self._members: weakref.WeakSet[StoreHolder] = weakref.WeakSet()
         self._duplicate_handles_warned = False
 
     def notify_slot_returned(self) -> None:
-        """Wake overflow readers waiting for a pooled connection or permit."""
-        with self._slot_returned:
-            self._slot_returned.notify_all()
-
-    def wait_for_slot(self, timeout_s: float) -> bool:
-        """Sleep up to *timeout_s* seconds until a reader returns a slot; True if notified."""
-        if timeout_s <= 0:
-            return False
-        with self._slot_returned:
-            return self._slot_returned.wait(timeout=timeout_s)
+        notify_slot_returned()
 
     def register(self, db: "StoreHolder") -> None:
         with self._lock:

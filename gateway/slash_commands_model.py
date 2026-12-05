@@ -999,7 +999,6 @@ class GatewayModelCommandsMixin:
     async def _handle_reasoning_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /reasoning command — manage reasoning effort and display toggle."""
         from gateway.run import _platform_config_key
-        from hermes_constants import VALID_REASONING_EFFORTS
 
         raw_args = event.get_command_args().strip()
         args, persist_global = self._parse_reasoning_command_args(raw_args)
@@ -1046,6 +1045,9 @@ class GatewayModelCommandsMixin:
         else:
             current_effort = rc.get("effort", "medium")
             level = effort_display_label(current_effort, *_route)
+        from agent.reasoning_effort import offered_effort_levels
+        # A model that declares its levels (#164122) is offered only those.
+        _levels = offered_effort_levels(_route[0], _route[1], _model_cfg.get("base_url"))
         display_state = t("gateway.reasoning.display_on") if self._show_reasoning else t("gateway.reasoning.display_off")
         _rs_state = self._peek_session_state(session_key)
         has_session_override = _rs_state is not None and _rs_state.conversation.reasoning_override is not None
@@ -1071,7 +1073,7 @@ class GatewayModelCommandsMixin:
             choices=[
                 {"value": "none", "label": t("gateway.reasoning.choice_none"), "is_current": current_effort == "none"},
                 *({"value": lv, "label": effort_display_label(lv, *_route), "is_current": lv == current_effort}
-                  for lv in VALID_REASONING_EFFORTS),
+                  for lv in _levels[1:]),
                 *({"value": v, "label": t(f"gateway.reasoning.choice_{v}"), "is_current": False}
                   # `reset` clears the session override, which --global refuses as unsupported.
                   for v in (("show", "hide") if persist_global else ("reset", "show", "hide"))),
@@ -1080,7 +1082,8 @@ class GatewayModelCommandsMixin:
         )
         if picker_sent:
             return None  # Picker sent — adapter handles the response
-        return t("gateway.reasoning.status", level=level, scope=scope, display=display_state)
+        return t("gateway.reasoning.status", level=level, scope=scope, display=display_state,
+                 levels="|".join(_levels))
 
     def _apply_fast_selection(self, session_key: str, value: str, persist: bool = False) -> str:
         """Apply a /fast argument (typed or picked) and return the reply."""

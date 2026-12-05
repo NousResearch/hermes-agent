@@ -116,9 +116,9 @@ Contracts that do not change with the shell:
 - `host.state.viewport.narrow` is true below 640px in both.
 - `ctx.runAction` runs the same handlers; an action with nothing to act on in this
   shell (the status-bar toggle in the redesign) answers `{ ok: false, reason: 'unavailable' }`.
-- **Capabilities → Plugins**: one switch turns a package on or off whole — its
+- **Hermes Market → Plugins** (redesign; e.g., **Agents** for Bot Mode) / **Capabilities → Plugins** (classic; **Bots** for Bot Mode): one switch turns a package on or off whole — its
   desktop half and its agent half for the selected agent (and Kanban's agent
-  tools with its panel) — in both shells. In the redesign an agent's own
+  tools with its panel). In the redesign an agent's own
   settings page can switch the agent half for that agent alone.
 - Your plugin's own strings can carry a [redesign wording layer](#plugin-strings).
 

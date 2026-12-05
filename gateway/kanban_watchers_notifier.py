@@ -13,7 +13,7 @@ import re
 from functools import partial
 from pathlib import Path
 import weakref
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, NamedTuple, Optional
 
 from agent.i18n import t
 
@@ -245,12 +245,16 @@ def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profi
 class _Collector:
     """One tick's claim state: which profiles/platforms this gateway serves and the GC gate."""
 
-    def __init__(self, runner: Any, kb: Any, *, notifier_profile: Optional[str], gc_due: bool, gc_retention_days: int) -> None:
+    def __init__(self, runner: Any, kb: Any, *, notifier_profile: Optional[str], gc_due: bool, gc_retention_days: int,
+                 gate: Any = None) -> None:
         self.runner = runner
         self.kb = kb
         self.notifier_profile = notifier_profile
         self.gc_due = gc_due
         self.gc_retention_days = gc_retention_days
+        # ``kanban_notify_batch.BatchGate``: subscriptions it wants are peeked, not claimed, and
+        # claimed after every board was read only when their destination is not held.
+        self.gate = gate
         self.deliveries: list[dict] = []
         self.include_unowned = runner._owns_kanban_dispatcher_lock()
         self.profile_adapters = getattr(runner, "_profile_adapters", {})
@@ -291,7 +295,25 @@ class _Collector:
                     continue
                 seen_db_paths.add(resolved_db_path)
                 self.collect_board(slug)
+            if self.gate is not None:
+                self._claim_released()
         return self.deliveries
+
+    def _claim_released(self) -> None:
+        """Claim the peeked subscriptions whose destination the gate no longer holds."""
+        by_board: dict[str, list[dict]] = {}
+        for slug, sub in self.gate.released():
+            by_board.setdefault(slug, []).append(sub)
+        for slug, subs in by_board.items():
+            try:
+                conn = _kbc().connect(board=slug)
+            except Exception as exc:  # health: allow BLE001 -- as collect_board's open: its subs stay unclaimed for the next tick
+                logger.debug("kanban notifier: cannot reopen board %s: %s", slug, exc, exc_info=True)
+                continue
+            try:
+                self._claim_subs(conn, slug, subs)
+            finally:
+                conn.close()
 
     def _board_has_subs(self, slug: str) -> bool:
         """Cheap read-only probe before the writable connect() (schema init, WAL
@@ -318,17 +340,34 @@ class _Collector:
         except Exception as _gc_exc:
             logger.debug("kanban notifier: stale-sub GC failed for board %s: %s", slug, _gc_exc)
 
-    def _claim_for_sub(self, conn: Any, slug: str, sub: dict) -> Optional[dict]:
-        """Claim one subscription's unseen events; None when skipped or nothing new."""
+    def _routable(self, sub: dict) -> bool:
+        """Whether this gateway may deliver to the subscription's destination right now."""
         owner_profile = sub.get("notifier_profile") or None
         platform = (sub.get("platform") or "").lower()
         if platform not in self.active_platforms:
             logger.debug("kanban notifier: subscription for %s on %s skipped; adapter not connected",
                          sub.get("task_id"), platform or "<missing>")
-            return None
+            return False
         from gateway.config import Platform
         if _adapter_for_subscription(self.runner, Platform(platform), sub, owner_profile or self.notifier_profile) is None:
             _warn_anchorless_thread_sub_once(sub, platform)
+            return False
+        return True
+
+    def _peek_for_sub(self, conn: Any, slug: str, sub: dict) -> None:
+        """Hand one subscription's pending events to the gate without claiming them."""
+        if not self._routable(sub):
+            return
+        _cursor, events = _kbn().unseen_events_for_sub(
+            conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
+            thread_id=sub.get("thread_id") or "", kinds=TERMINAL_KINDS,
+        )
+        if events:
+            self.gate.note(slug, sub, events)
+
+    def _claim_for_sub(self, conn: Any, slug: str, sub: dict) -> Optional[dict]:
+        """Claim one subscription's unseen events; None when skipped or nothing new."""
+        if not self._routable(sub):
             return None
         old_cursor, cursor, events = _kbn().claim_unseen_events_for_sub(
             conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
@@ -359,28 +398,43 @@ class _Collector:
             subs = _kbn().list_notify_subs(conn, notifier_profiles=self.notifier_profiles, include_unowned=self.include_unowned)
             if not subs:
                 logger.debug("kanban notifier: board %s has no subscriptions", slug)
-            for sub in subs:
-                try:
-                    claimed = self._claim_for_sub(conn, slug, sub)
-                    if claimed is not None:
-                        self.deliveries.append(claimed)
-                except Exception as sub_exc:
-                    # One bad subscription must not block the rest of the tick.
-                    logger.warning("kanban notifier: subscription for %s on board %s failed: %s",
-                                   sub.get("task_id"), slug, sub_exc)
+            if self.gate is not None:
+                gated = [sub for sub in subs if self.gate.wants(sub)]
+                self._each_sub(slug, gated, partial(self._peek_for_sub, conn, slug))
+                subs = [sub for sub in subs if not self.gate.wants(sub)]
+            self._claim_subs(conn, slug, subs)
         finally:
             conn.close()
 
+    def _claim_subs(self, conn: Any, slug: str, subs: list[dict]) -> None:
+        def claim(sub: dict) -> None:
+            claimed = self._claim_for_sub(conn, slug, sub)
+            if claimed is not None:
+                self.deliveries.append(claimed)
+        self._each_sub(slug, subs, claim)
 
-def _notifier_collect(runner: Any, kb: Any, *, notifier_profile: Optional[str], gc_due: bool, gc_retention_days: int) -> list[dict]:
+    @staticmethod
+    def _each_sub(slug: str, subs: list[dict], step: Callable[[dict], None]) -> None:
+        for sub in subs:
+            try:
+                step(sub)
+            except Exception as sub_exc:  # health: allow BLE001 -- one bad subscription must not block the rest of the tick
+                logger.warning("kanban notifier: subscription for %s on board %s failed: %s",
+                               sub.get("task_id"), slug, sub_exc)
+
+
+def _notifier_collect(runner: Any, kb: Any, *, notifier_profile: Optional[str], gc_due: bool, gc_retention_days: int,
+                      gate: Any = None) -> list[dict]:
     """Claim unseen terminal events for every owned subscription on every board.
 
     Each gateway polls only subscriptions owned by profiles whose adapters it
     hosts; legacy rows without a profile stamp are visible only to the process
-    holding the singleton dispatcher lock.
+    holding the singleton dispatcher lock. ``gate`` (a ``kanban_notify_batch.BatchGate``)
+    defers the claim of the subscriptions it batches.
     """
     return _Collector(
         runner, kb, notifier_profile=notifier_profile, gc_due=gc_due, gc_retention_days=gc_retention_days,
+        gate=gate,
     ).collect()
 
 
@@ -507,6 +561,14 @@ _EVENT_FORMATTERS: dict[str, Callable[[Any, _KanbanNotification], tuple]] = {
 # --- Delivery of one claimed batch (one subscription, N events) ---
 
 
+class _WakePayload(NamedTuple):
+    """One wake a subscription owes: its own text and the events it covers."""
+    synth: str
+    diagnostic: bool
+    kinds: set
+    events: list
+
+
 class _KanbanNotification:
     """Deliver one subscription's claimed events, then settle the cursor.
 
@@ -543,6 +605,7 @@ class _KanbanNotification:
         self.adapter: Any = None
         self.is_push_adapter = True
         self.wake_kinds: set = set()
+        self.split_wakes = False
 
     # -- cursor / subscription ops (blocking, run in a fresh-context thread) --
 
@@ -648,20 +711,38 @@ class _KanbanNotification:
         return _async_profile_runtime_scope(runner._resolve_profile_home_for_source(source))
 
     async def wake(self) -> None:
-        """Wake the creator session (raises on failure): push adapters get a full SessionSource, non-push a raw self-post."""
-        from gateway.wake import deliver_wake
-        sub = self.sub
+        """Wake the creator session with this subscription's own text (raises on failure)."""
+        await self.wake_text(self.synth, diagnostic=self.wake_diagnostic, display_text=self.synth.partition("\n")[0])
+
+    async def wake_text(self, text: str, *, diagnostic: bool, display_text: str) -> None:
+        """Wake the creator session with ``text`` (raises on failure): push adapters get a full
+        SessionSource, non-push a raw self-post. A batch reuses its first member's destination."""
+        from gateway import wake as wake_mod
+        category = "diagnostic" if diagnostic else "result"
         if not self.is_push_adapter:
             # A served profile's raw-session wake runs in THAT profile's scope, in-process: the
             # shared listener's /p/<profile>/ self-post would need the profile's own
             # API_SERVER_KEY, which a route-only profile legitimately does not have, and an
             # unprefixed self-post would resume the session in the DEFAULT profile's store.
             async with self._owner_scope():
-                await deliver_wake(self.adapter, text=self.synth, session_id=self.session_key,
-                                   profile=self._served_wake_profile(),
-                                   notification_category="diagnostic" if self.wake_diagnostic else "result")
+                await wake_mod.deliver_wake(self.adapter, text=text, session_id=self.session_key,
+                                            profile=self._served_wake_profile(), notification_category=category)
             self._log_woke()
             return
+        source = self._push_source()
+        from gateway.run import _async_profile_runtime_scope
+        if self.sub_profile and getattr(getattr(self.runner, "config", None), "multiplex_profiles", False):
+            from hermes_cli.profiles import profile_exists
+            if not profile_exists(self.sub_profile):
+                raise RuntimeError(f"Kanban wake profile {self.sub_profile!r} no longer exists")
+        async with _async_profile_runtime_scope(self.runner._resolve_profile_home_for_source(source)):
+            await wake_mod.deliver_wake(self.adapter, text=text, session_id=self.session_key, source=source,
+                                        notification_category=category, display_text=display_text)
+        self._log_woke()
+
+    def _push_source(self) -> Any:
+        """The creator's SessionSource for a push adapter's synthetic wake event."""
+        sub = self.sub
         from gateway.session import SessionSource
         # Rebuild the creator's real session scope from the persisted chat_type:
         # build_session_key() keys DMs differently from group/thread, so a
@@ -681,16 +762,7 @@ class _KanbanNotification:
             parent_chat_id=_delivery_meta.get("parent_chat_id"),
         )
         _source._transport_adapter_ref = weakref.ref(self.adapter)
-        from gateway.run import _async_profile_runtime_scope
-        if self.sub_profile and getattr(getattr(self.runner, "config", None), "multiplex_profiles", False):
-            from hermes_cli.profiles import profile_exists
-            if not profile_exists(self.sub_profile):
-                raise RuntimeError(f"Kanban wake profile {self.sub_profile!r} no longer exists")
-        async with _async_profile_runtime_scope(self.runner._resolve_profile_home_for_source(_source)):
-            await deliver_wake(self.adapter, text=self.synth, session_id=self.session_key, source=_source,
-                               notification_category="diagnostic" if self.wake_diagnostic else "result",
-                               display_text=self.synth.partition("\n")[0])
-        self._log_woke()
+        return _source
 
     async def _send_event(self, ev: Any, msg: str) -> bool:
         """Send one text ping; raises on adapter exception or SendResult(success=False)."""
@@ -766,11 +838,20 @@ class _KanbanNotification:
         return True
 
     async def deliver(self) -> None:
+        payloads = await self.prepare()
+        if payloads is not None:
+            await self.finish(payloads)
+
+    async def prepare(self) -> Optional[list[_WakePayload]]:
+        """Recheck the route, send the passive pings and build the wake payloads.
+
+        ``None`` when this delivery already settled itself (advanced, rewound or dropped);
+        otherwise the wakes still owed, possibly none."""
         try:
             self.plat = self.platform_cls(self.platform_str)
         except ValueError:
             await self.advance()
-            return
+            return None
         # Recheck the exact route after claiming: config/adapters can change between ticks. The
         # recheck reads the served profile's session store for a stateless destination, so it runs
         # off the event loop (the claim path already collects in a worker thread).
@@ -813,6 +894,7 @@ class _KanbanNotification:
                 [ev for ev in original_events if diagnostic_event(ev)],
                 [ev for ev in original_events if not diagnostic_event(ev)],
             ])
+            self.split_wakes = split
             wake_payloads = []
             for events in wake_groups:
                 if not events:
@@ -823,34 +905,53 @@ class _KanbanNotification:
                     self.format_event(ev)
                 self.build_wake_text()
                 if self.wake_kinds:
-                    wake_payloads.append((self.synth, self.wake_diagnostic, self.wake_kinds))
+                    wake_payloads.append(_WakePayload(self.synth, self.wake_diagnostic, self.wake_kinds, events))
             self.d = {**self.d, "events": original_events}
-        is_push = self.is_push_adapter
-        from gateway.wake import WakeNotAccepted
+        return wake_payloads
 
+    async def _wake_each(self, payloads: list[_WakePayload]) -> None:
+        for self.synth, self.wake_diagnostic, self.wake_kinds, _events in payloads:
+            await self.wake()
+
+    async def finish(self, payloads: list[_WakePayload]) -> None:
+        """Deliver this subscription's own wakes, then settle it."""
         # A requested wake is required even when its passive ping already landed.
-        if wake_payloads:
-            try:
-                for self.synth, self.wake_diagnostic, self.wake_kinds in wake_payloads:
-                    await self.wake()
-                self.clear_failures()
-            except WakeNotAccepted:
-                # Startup / full queue is not a dead destination. Keep the durable
-                # subscription alive regardless of how long admission takes.
-                await self.rewind()
-                return
-            except Exception as _wk_err:
-                await self._wake_failed(
-                    "kanban notifier: wake-only delivery failed for %s (attempt %d/%d): %s" if is_push
-                    else "kanban notifier: wake self-post failed for %s (attempt %d/%d): %s",
-                    _wk_err,
-                )
-                return
+        if payloads and not await run_wakes([self], partial(self._wake_each, payloads)):
+            return
+        await self.settle()
 
-        # Delivery complete: advance the cursor (the dedup mechanism).
+    async def settle(self) -> None:
+        """Delivery complete: advance the cursor (the dedup mechanism)."""
         await self.advance()
-        if not is_push:
+        if not self.is_push_adapter:
             self.clear_failures()
         # Unsubscribe only on archive; ``done`` is reversible.
         if self.task and self.task.status == "archived":
             await self.unsub()
+
+
+async def run_wakes(members: list[_KanbanNotification], wakes: Callable[[], Awaitable[None]]) -> bool:
+    """Run ``wakes`` on behalf of every member; True when they were admitted.
+
+    On failure every member settles as a lone delivery would: a refused admission rewinds them
+    all, any other error counts against each member's subscription."""
+    from gateway.wake import WakeNotAccepted
+    try:
+        await wakes()
+    except WakeNotAccepted:
+        # Startup / full queue is not a dead destination. Keep the durable
+        # subscription alive regardless of how long admission takes.
+        for member in members:
+            await member.rewind()
+        return False
+    except Exception as wake_err:  # health: allow BLE001 -- any wake error counts against each sub; _wake_failed logs the traceback
+        for member in members:
+            await member._wake_failed(
+                "kanban notifier: wake-only delivery failed for %s (attempt %d/%d): %s" if member.is_push_adapter
+                else "kanban notifier: wake self-post failed for %s (attempt %d/%d): %s",
+                wake_err,
+            )
+        return False
+    for member in members:
+        member.clear_failures()
+    return True

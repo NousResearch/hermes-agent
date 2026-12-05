@@ -1095,6 +1095,9 @@ def cmd_mcp_list(args=None):
     from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- keep CLI startup lean
 
     for name, cfg in servers.items():
+        if not isinstance(cfg, dict):
+            print(f"  {name!s:<16} {'?':<30} {'-':<12} " + color("✗ invalid", Colors.RED))
+            continue
         if "url" in cfg:
             transport = redact_sensitive_text(str(cfg["url"]), force=True, redact_url_credentials=True)
         elif "command" in cfg:

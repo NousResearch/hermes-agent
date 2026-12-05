@@ -834,7 +834,123 @@ def _local_owner(authority, session_key):
     return None
 
 
-async def _reset_and_retarget_local(authority, runner, session_key, old_session_id, owner):
+_CARRYOVER_LIMIT_BYTES = 8192
+_CARRYOVER_HEADER = "Historical context from the previous conversation segment."
+_CARRYOVER_METADATA = "auto_reset_carryover"
+
+
+def _latest_committed_summary(store, session_id):
+    from persistence.conversation.messages import TranscriptRead
+
+    # Active rows are the committed model projection. Display may also contain
+    # archived or undone summaries that must not return to the model.
+    offset = 0
+    while True:
+        page = store.messages.read_transcript(session_id, TranscriptRead(limit=64, offset=offset, latest=True))
+        for row in reversed(page):
+            if row.compressed_summary:
+                return row
+        if len(page) < 64:
+            return None
+        offset += len(page)
+
+
+def _historical_open_items(raw):
+    from agent.redact import redact_derived_text
+
+    if raw is None:
+        return []
+    # latest_todo_result has already validated that this is a paired, visible Todo result.
+    items = []
+    for item in json.loads(raw)["todos"]:
+        if not isinstance(item, dict) or item.get("status") not in ("pending", "in_progress"):
+            continue
+        if not isinstance(item.get("content"), str) or not isinstance(item.get("id"), str):
+            continue
+        # Redact before clipping, so a cut through a secret cannot hide its pattern.
+        items.append({"id": redact_derived_text(item["id"])[:80], "status": item["status"],
+                      "description": redact_derived_text(item["content"])[:160]})
+        if len(items) == 6:
+            break
+    return items
+
+
+def _render_carryover(data):
+    from session_rules.turns import SUMMARY_PREFIX, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER
+
+    prefix = f"{SUMMARY_PREFIX}\n{_CARRYOVER_HEADER}\n"
+    suffix = f"\n{_SUMMARY_END_MARKER}"
+    body = data["summary"]
+
+    def render(keep):
+        summary = body[:keep] + ("…" if keep < len(body) else "")
+        payload = json.dumps({**data, "summary": summary}, ensure_ascii=False)
+        # JSON quotes history as data. Keep its text from closing or replacing the
+        # real compaction boundary, including after a wider role-alternation merge.
+        for marker in (_SUMMARY_END_MARKER, _MERGED_SUMMARY_DELIMITER):
+            payload = payload.replace(marker, f"\\u{ord(marker[0]):04x}" + marker[1:])
+        return (prefix + payload + suffix).encode("utf-8", "replace")
+
+    first = render(0)
+    if len(first) > _CARRYOVER_LIMIT_BYTES:
+        return None
+    low, high = 0, min(len(body), _CARRYOVER_LIMIT_BYTES)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(render(middle)) <= _CARRYOVER_LIMIT_BYTES:
+            low = middle
+        else:
+            high = middle - 1
+    return render(low).decode("utf-8")
+
+
+def _bot_chat_reset_carryover(store, session_id):
+    from hashlib import sha256
+    from agent.context_compressor import ContextCompressor
+    from agent.redact import redact_derived_text
+    from persistence.conversation.messages import NewMessage
+    from session_rules.turns import _content_text_for_contains
+    from tools.todo_tool import MAX_TODO_RESULT_CHARS
+
+    latest = _latest_committed_summary(store, session_id)
+    raw_todos = store.messages.latest_todo_result(session_id, max_chars=MAX_TODO_RESULT_CHARS)
+    carried = latest is not None and latest.message_uid and latest.message_uid.startswith("auto-reset:")
+    if carried and latest is not None and isinstance(latest.content, str) and raw_todos is None:
+        # An immediate second rotation should reuse the bounded data, not wrap the old envelope.
+        content = latest.content
+    else:
+        summary = ""
+        if latest:
+            text = _content_text_for_contains(latest.content)
+            if carried and _CARRYOVER_HEADER + "\n" in text:
+                # This row was seeded locally. Read its JSON body before replacing the Todo snapshot.
+                payload = text.split(_CARRYOVER_HEADER + "\n", 1)[1].split("\n", 1)[0]
+                try:
+                    summary = json.loads(payload).get("summary", "")
+                except (ValueError, AttributeError):
+                    summary = ""
+            else:
+                summary = ContextCompressor._strip_summary_prefix(text)
+        items = _historical_open_items(raw_todos)
+        if not summary and not items:
+            return None
+        content = _render_carryover({
+            "source_segment": session_id,
+            "source_summary_row": int(latest.id) if latest else None,
+            "summary": redact_derived_text(summary)[:_CARRYOVER_LIMIT_BYTES].encode("utf-8", "replace").decode(),
+            "open_items_at_source": items,
+            "todo_result_sha256": sha256(raw_todos.encode()).hexdigest() if items else None,
+        })
+    if not content or len(content.encode("utf-8")) > _CARRYOVER_LIMIT_BYTES:
+        return None
+    return NewMessage(role="user", content=content, compressed_summary=True,
+                      message_uid=f"auto-reset:{session_id}", display_metadata={_CARRYOVER_METADATA: {
+                          "reason": "compression_exhausted", "source_segment": session_id,
+                          "source_summary_row": int(latest.id) if latest else None,
+                      }})
+
+
+async def _reset_and_retarget_local(authority, runner, session_key, old_session_id, owner, *, carry_context=False):
     """A LOCAL route (the Bot Chat ``hermes peer dm`` lands in) keeps its FIFO owner across the
     reset, so nothing moves between FIFOs. Its queued automation rows (a DM that arrived while the
     exhausted turn ran) still name the pre-reset transcript and are retargeted at the fresh one,
@@ -846,7 +962,19 @@ async def _reset_and_retarget_local(authority, runner, session_key, old_session_
 
     def rotate_and_retarget():
         old_targets = store.lineage.lineage(old_session_id) or [old_session_id]
-        entry = runner.session_store.reset_session(session_key)
+        from gateway.session_authorities import served_profile_name
+        if carry_context and served_profile_name(store.scope.profile_dir) == "default":
+            titled = store.sessions.get_by_title("Bot Chat")
+            if (titled is not None and not titled.archived and titled.chat_id == owner.session_id
+                    and titled.session_key == session_key):
+                carryover = _bot_chat_reset_carryover(store, old_session_id)
+                entry = runner.session_store.reset_session(
+                    session_key, exhausted_parent=old_session_id, carryover=carryover,
+                )
+            else:
+                entry = runner.session_store.reset_session(session_key)
+        else:
+            entry = runner.session_store.reset_session(session_key)
         if entry is None or entry.session_id in old_targets:
             return entry, []
         return entry, store.admissions.retarget_local_automation(
@@ -860,7 +988,7 @@ async def _reset_and_retarget_local(authority, runner, session_key, old_session_
     return entry
 
 
-async def reset_and_rehome_messages(runner, session_key, old_session_id):
+async def reset_and_rehome_messages(runner, session_key, old_session_id, *, carry_context=False):
     """The compression-exhaustion auto-reset: rotate the route to a fresh session and move the old
     owner's still-queued native ``messaging:*`` rows onto it, same order and request ids. Left
     behind they pause the old FIFO (``admission_conflict``) and never run, while a later message
@@ -881,7 +1009,10 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
     live = authority.sessions.get(old.session_id) if old and old_session_id else None
     local = _local_owner(authority, session_key) if authority else None
     if local is not None:
-        return await _reset_and_retarget_local(authority, runner, session_key, old_session_id, local), lambda: None
+        entry = await _reset_and_retarget_local(
+            authority, runner, session_key, old_session_id, local, carry_context=carry_context,
+        )
+        return entry, lambda: None
     if live is None:
         return await runner.async_session_store.reset_session(session_key), lambda: None
     import asyncio

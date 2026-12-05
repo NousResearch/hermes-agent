@@ -25,7 +25,7 @@ from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent
 from gateway.session import (
-    SessionSource, _session_key_namespace, build_channel_continuity_note,
+    SessionSource, SessionStore, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
 )
 from gateway.session_detached import detached_route_of
@@ -57,6 +57,8 @@ def _acp_launch(runner, source) -> bool:
 
 
 class GatewayTurnPersistenceMixin:
+    session_store: SessionStore
+
     @staticmethod
     def _is_intentional_silence(agent_result, response) -> bool:
         try:
@@ -504,8 +506,15 @@ class GatewayTurnPersistenceMixin:
         logger.info("Auto-resetting session %s after compression exhaustion.", session_entry.session_id)
         from gateway.session_automation import move_route_wakes, reset_and_rehome_messages
         # Messages queued behind the exhausted turn still run, on the fresh session (unlike /new).
-        new_entry, release_fresh = await reset_and_rehome_messages(self, session_key, session_entry.session_id)
+        local = getattr(source, "platform", None) == Platform.LOCAL
+        new_entry, release_fresh = await reset_and_rehome_messages(
+            self, session_key, session_entry.session_id, carry_context=local,
+        )
         try:
+            if local and new_entry is None:
+                current = self.session_store.lookup_by_session_key(session_key)
+                if current is not None and current.session_id != session_entry.session_id:
+                    return current  # a retried callback must not move wakes or clear the new segment
             await move_route_wakes(self, session_key, session_entry.session_id)
             self._evict_cached_agent(session_key)
             # The /queue overflow behind the deferred head slot is queued user input, like the

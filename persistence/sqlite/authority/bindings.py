@@ -8,7 +8,7 @@ Each verb converts its typed parameters to its body's arguments, runs one body (
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from persistence.authority.runtime import HistoryActor
 from persistence.authority.admissions import AdmissionGate
@@ -25,6 +25,9 @@ from persistence.authority.bindings import (
 from persistence.authority.vocabulary import OwnerRule
 from persistence.core.identity import JsonValue, SessionId
 from session_rules.legacy_local import login_label
+
+if TYPE_CHECKING:
+    from persistence.conversation.messages import NewMessage
 
 from .._backend import SQLiteStore, register_repository
 from . import _binding_api, _binding_history, _local
@@ -66,9 +69,11 @@ class SQLiteSessionBindingRepository:
         with refused():
             _local.adopt_untracked_compression(self._store.holder(), epoch=epoch, session_id=session_id, expected=expected)
 
-    def reset_target(self, *, epoch: int, parent_session_id: SessionId, entry: Mapping[str, JsonValue]) -> None:
+    def reset_target(self, *, epoch: int, parent_session_id: SessionId, entry: Mapping[str, JsonValue],
+                     carryover: Optional[NewMessage] = None) -> None:
         with refused():
-            _local.reset_local_target(self._store.holder(), epoch=epoch, parent_session_id=parent_session_id, entry=dict(entry))
+            _local.reset_local_target(self._store.holder(), epoch=epoch, parent_session_id=parent_session_id,
+                                      entry=dict(entry), carryover=carryover)
 
     def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str) -> int:
         with refused():

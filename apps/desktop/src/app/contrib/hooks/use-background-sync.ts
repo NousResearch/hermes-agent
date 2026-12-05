@@ -1722,6 +1722,30 @@ export function useBackgroundSync({
     // not create a new request (and invalidate the old result) on every tick.
   }, [activeConnectionId, activeGatewayProfile, changeEventsAvailable, gatewayState, requestGateway])
 
+  // Keep the latest selection/callbacks in a ref so switching chats or
+  // profiles never tears down the throttled sessions.changed listener and
+  // drops an armed pendingBatch whose seq has already been consumed.
+  const sessionsSyncCtxRef = useRef({
+    activeConnectionId,
+    activeGatewayProfile,
+    activeSessionId,
+    activeStoredSessionId,
+    refreshMessagingSessions,
+    refreshSessions,
+    requestActiveTranscriptRefresh,
+    updateSessionState
+  })
+  sessionsSyncCtxRef.current = {
+    activeConnectionId,
+    activeGatewayProfile,
+    activeSessionId,
+    activeStoredSessionId,
+    refreshMessagingSessions,
+    refreshSessions,
+    requestActiveTranscriptRefresh,
+    updateSessionState
+  }
+
   // sessions.changed also means the *stored* list may have new rows (a cron
   // run's session, an inbound messaging turn creating a thread). The full list
   // refresh is heavier than the active_list snapshot, so trail it on a gap
@@ -1741,18 +1765,19 @@ export function useBackgroundSync({
       const batch = pendingBatch
       pendingBatch = createSessionsChangeBatch()
       lastRunAt = Date.now()
+      const ctx = sessionsSyncCtxRef.current
       executeScopedSessionsChangeBatch(batch, {
-        activeConnectionId,
-        activeGatewayProfile,
-        activeSessionId,
-        activeStoredSessionId,
-        refreshMessagingSessions,
-        refreshSessions,
-        requestActiveTranscriptRefresh,
+        activeConnectionId: ctx.activeConnectionId,
+        activeGatewayProfile: ctx.activeGatewayProfile,
+        activeSessionId: ctx.activeSessionId,
+        activeStoredSessionId: ctx.activeStoredSessionId,
+        refreshMessagingSessions: ctx.refreshMessagingSessions,
+        refreshSessions: ctx.refreshSessions,
+        requestActiveTranscriptRefresh: ctx.requestActiveTranscriptRefresh,
         tileRequestSequenceRef,
         tileRequestSequencesRef,
         tileSignatureRef,
-        updateSessionState
+        updateSessionState: ctx.updateSessionState
       })
     }
 
@@ -1786,13 +1811,14 @@ export function useBackgroundSync({
 
     const unsubscribe = $sessionsChangeTick.listen(tick => {
       const notice = sessionsChangeNoticeForTick(tick)
+      const ctx = sessionsSyncCtxRef.current
 
       if (
         !noticeRelevantToWindow(notice, {
-          activeConnectionId,
-          activeGatewayProfile,
-          activeSessionId,
-          activeStoredSessionId
+          activeConnectionId: ctx.activeConnectionId,
+          activeGatewayProfile: ctx.activeGatewayProfile,
+          activeSessionId: ctx.activeSessionId,
+          activeStoredSessionId: ctx.activeStoredSessionId
         })
       ) {
         return
@@ -1824,18 +1850,7 @@ export function useBackgroundSync({
         window.clearTimeout(typingDeferTimer)
       }
     }
-  }, [
-    activeConnectionId,
-    activeGatewayProfile,
-    activeSessionId,
-    activeStoredSessionId,
-    changeEventsAvailable,
-    gatewayState,
-    refreshMessagingSessions,
-    refreshSessions,
-    requestActiveTranscriptRefresh,
-    updateSessionState
-  ])
+  }, [changeEventsAvailable, gatewayState])
 
   // Keyboard warmth for the deferral above: capture phase on window. Any
   // keydown in this renderer (composer, modal, settings) counts — conservative

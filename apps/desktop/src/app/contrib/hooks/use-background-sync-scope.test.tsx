@@ -691,4 +691,82 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
 
     unmount()
   })
+
+  it('preserves a throttled pending change batch across active chat switches', async () => {
+    setSessions([
+      makeSession({ id: 's-def-1', last_active: 1000, title: 'Chat 1' }),
+      makeSession({ id: 's-def-2', last_active: 1000, title: 'Chat 2 v0' })
+    ])
+    mockState.getSession
+      .mockResolvedValueOnce(makeSession({ id: 's-def-2', last_active: 1500, title: 'Chat 2 v1' }))
+      .mockResolvedValueOnce(makeSession({ id: 's-def-2', last_active: 2500, title: 'Survived Chat Switch' }))
+
+    const { rerender, unmount } = renderHook(
+      ({ activeSessionId, activeStoredSessionId }) =>
+        useBackgroundSync({
+          activeConnectionId: 'local',
+          activeGatewayProfile: 'default',
+          activeIsMessaging: false,
+          activeSessionId,
+          activeStoredSessionId,
+          freshDraftReady: false,
+          gatewayState: 'open',
+          refreshActiveTranscript: noop,
+          refreshCronJobs: noop,
+          refreshCurrentModel: noop,
+          refreshHermesConfig: noop,
+          refreshMessagingSessions: noop,
+          refreshSessions: noop,
+          requestGateway: vi.fn().mockResolvedValue({ sessions: [] }),
+          updateSessionState: vi.fn()
+        }),
+      { initialProps: { activeSessionId: 'rt-1', activeStoredSessionId: 's-def-1' } }
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    // First notice executes immediately and arms the 10s trailing gap.
+    await act(async () => {
+      notifySessionsChanged(
+        {
+          broadcast_id: 'switch-1',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s-def-2'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect($sessions.get().find(r => r.id === 's-def-2')?.title).toBe('Chat 2 v1')
+
+    // Second notice arrives inside the throttle window and queues into pendingBatch.
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+      notifySessionsChanged(
+        {
+          broadcast_id: 'switch-2',
+          changes: [{ profile: 'default', seq: 2, session_ids: ['s-def-2'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+    })
+
+    // Switch active chats while the trailing timer is still armed.
+    rerender({ activeSessionId: 'rt-2', activeStoredSessionId: 's-def-2' })
+
+    // When the throttle window elapses, the queued batch must still flush.
+    await act(async () => {
+      vi.advanceTimersByTime(10_000)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect($sessions.get().find(r => r.id === 's-def-2')?.title).toBe('Survived Chat Switch')
+
+    unmount()
+  })
 })

@@ -7,7 +7,7 @@ import {
   transcriptBackfillAvailable
 } from '@/app/chat/transcript-backfill'
 import { toChatMessages } from '@/lib/chat-messages'
-import { $transcriptTailBySessionId, captureTranscriptTailRefresh, transcriptTailState } from '@/store/transcript-tail'
+import { $transcriptTailBySessionId, createTranscriptTailRefresh, transcriptTailState } from '@/store/transcript-tail'
 import type { SessionMessagesResponse } from '@/types/hermes'
 
 import { setApiRequestConnection, setApiRequestLocalMode, setApiRequestProfile } from './client'
@@ -452,9 +452,11 @@ describe('session transcript pagination ownership', () => {
       resolveBg = resolve
     })
     api.mockReturnValueOnce(bgPromise)
-    const [bgRefresh, bgRead] = captureTranscriptTailRefresh(() =>
-      getLatestSessionMessages('stored-session', owner, { passive: true })
-    )
+    const bgRefresh = createTranscriptTailRefresh()
+    const bgRead = getLatestSessionMessages('stored-session', owner, {
+      passive: true,
+      tailCapture: bgRefresh.sink
+    })
 
     // Concurrent foreground resume replaces the transcript with rows 181..300 and records cursor-181 immediately.
     api.mockResolvedValueOnce(cursorPage(181, 120, 'cursor-181'))
@@ -499,9 +501,10 @@ describe('session transcript pagination ownership', () => {
         resolveBeta = resolve
       })
     )
-    const [betaRefresh, betaRead] = captureTranscriptTailRefresh(() =>
-      getLatestSessionMessages('shared-id', betaOwner)
-    )
+    const betaRefresh = createTranscriptTailRefresh()
+    const betaRead = getLatestSessionMessages('shared-id', betaOwner, {
+      tailCapture: betaRefresh.sink
+    })
 
     api.mockResolvedValueOnce(cursorPage(181, 120, 'cursor-alpha-181', 'alpha'))
     await getLatestSessionMessages('shared-id', alphaOwner)

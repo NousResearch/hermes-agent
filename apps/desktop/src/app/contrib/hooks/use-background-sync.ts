@@ -65,7 +65,7 @@ import {
   setSessionTodos,
   todosForHydration
 } from '@/store/todos'
-import { captureTranscriptTailRefresh } from '@/store/transcript-tail'
+import { createTranscriptTailRefresh } from '@/store/transcript-tail'
 
 import type { ClientSessionState } from '../../types'
 import type { GatewayRequester } from '../types'
@@ -356,11 +356,12 @@ export async function reconcileTileTranscripts({
 
       // Passive: a hidden tile's refresh must never cold-start its owner
       // backend or hold a pool slot (#103375); no warm backend = retry next tick.
-      const [tailRefresh, latestPromise] = captureTranscriptTailRefresh(() =>
-        getLatestSessionMessages(storedSessionId, profileScope, { passive: true })
-      )
+      const tailRefresh = createTranscriptTailRefresh()
       try {
-        const latest = await latestPromise
+        const latest = await getLatestSessionMessages(storedSessionId, profileScope, {
+          passive: true,
+          tailCapture: tailRefresh.sink
+        })
         const replayAtReturn = pendingSessionReplay(runtimeSessionId)
 
         if (replayAtReturn && !(await replayAtReturn)) {
@@ -498,11 +499,11 @@ export async function hydrateStoredSessionTranscript({
       return
     }
 
-    const [tailRefresh, latestPromise] = captureTranscriptTailRefresh(() =>
-      getLatestSessionMessages(storedSessionId, storedProfile)
-    )
+    const tailRefresh = createTranscriptTailRefresh()
     try {
-      const latest = await latestPromise
+      const latest = await getLatestSessionMessages(storedSessionId, storedProfile, {
+        tailCapture: tailRefresh.sink
+      })
       const replayAtReturn = pendingSessionReplay(runtimeSessionId)
 
       if (replayAtReturn && !(await replayAtReturn)) {
@@ -655,11 +656,11 @@ export async function reconcileActiveTranscript({
   }
 
   const profileScope: ProfileScope = profileScopeForTranscriptSession(stored)
-  const [tailRefresh, latestPromise] = captureTranscriptTailRefresh(() =>
-    getLatestSessionMessages(storedSessionId, profileScope)
-  )
+  const tailRefresh = createTranscriptTailRefresh()
   try {
-    const latest = await latestPromise
+    const latest = await getLatestSessionMessages(storedSessionId, profileScope, {
+      tailCapture: tailRefresh.sink
+    })
     const replayAtReturn = pendingSessionReplay(runtimeSessionId)
 
     if (replayAtReturn && !(await replayAtReturn)) {

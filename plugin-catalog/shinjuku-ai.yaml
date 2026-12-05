@@ -1,7 +1,7 @@
 name: shinjuku-ai
 title: Shinjuku private AI
 repo: https://github.com/ShinjukuStaition/hermes-shinjuku-ai
-sha: 1dfa23ea9522bdd5e2a20542e4a644788cdf0846
+sha: dd84993f45a41f0382e00f1e6f3452f9622d5463
 description: >-
   Private AI models in Hermes, paid per request in USDC from your own Shinjuku wallet on this
   computer: no account and no card. Disclosure — sends

@@ -2,6 +2,7 @@ import type { MouseTrackingMode } from '@hermes/ink'
 import type { ConfigFullResponse, ConfigMtimeResponse, ReloadMcpResponse } from '@hermes/shared/gateway-types'
 import { useEffect, useRef } from 'react'
 
+import { VERBOSE_TRAIL_MAX_CHARS, VERBOSE_TRAIL_MAX_LINES } from '../config/limits.js'
 import { resolveDetailsMode, resolveSections } from '../domain/details.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { syncTuiLocale } from '../i18n/loader.js'
@@ -56,6 +57,11 @@ const BUSY_MODES = new Set<BusyInputMode>(['interrupt', 'queue', 'steer'])
 // opt out per-config; CLI / messaging adapters keep their `interrupt`
 // default unchanged.
 const TUI_BUSY_DEFAULT: BusyInputMode = 'queue'
+const TOOL_PROGRESS_MAX_CHARS_DEFAULT = VERBOSE_TRAIL_MAX_CHARS
+const TOOL_PROGRESS_MAX_LINES_DEFAULT = VERBOSE_TRAIL_MAX_LINES
+
+const normalizePositiveInteger = (raw: unknown, fallback: number): number =>
+  typeof raw === 'number' && Number.isFinite(raw) && Number.isInteger(raw) && raw > 0 ? raw : fallback
 
 export const normalizeBusyInputMode = (raw: unknown): BusyInputMode => {
   if (typeof raw !== 'string') {
@@ -376,7 +382,13 @@ export const applyDisplay = (
     streaming: d.streaming !== false,
     // The SAME key that stamps [HH:MM] on classic-CLI labels (#41531) —
     // no separate TUI knob.
-    timestamps: d.timestamps === true
+    timestamps: d.timestamps === true,
+    ...(cfg?.config
+      ? {
+          toolProgressMaxChars: normalizePositiveInteger(d.tool_progress_max_chars, TOOL_PROGRESS_MAX_CHARS_DEFAULT),
+          toolProgressMaxLines: normalizePositiveInteger(d.tool_progress_max_lines, TOOL_PROGRESS_MAX_LINES_DEFAULT)
+        }
+      : {})
   })
 }
 

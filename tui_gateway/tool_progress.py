@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 
 from .method_ctx import bind_module
 from .store_handles import _persistence_for
@@ -12,23 +13,43 @@ from .store_handles import _persistence_for
 # Bound copies resolve these on server.py; the module's own (imported directly) needs them too.
 logger = logging.getLogger(__name__)
 
-# Verbose tool text is capped to the Ink render budget (a hair more, so the "[omitted …]" label
-# stays informative): unbounded output fed a render-tree blowup that OOM-killed the TUI parent.
-# Full output stays in the agent context and the SQLite session, untouched.
-# Tool Args/Result text shipped to the TUI for the verbose trail line. The TUI renders only a small
-# persisted preview (ui-tui VERBOSE_TRAIL_MAX_CHARS), kept all session and expanded by default — so shipping
-# more than that is pure pipe waste AND feeds the Ink render-tree blowup that silently OOM-killed the TUI
-# parent (#34095).
-_TUI_VERBOSE_TEXT_MAX_CHARS = 1_000
-_TUI_VERBOSE_TEXT_MAX_LINES = 16
+# Tool Args/Result text shipped to the TUI follows the same display caps as its persisted verbose trail.
+# Full output stays in the agent context and SQLite session, untouched. Keeping the gateway and renderer
+# caps aligned avoids sending text the client must immediately discard and limits retained Ink nodes (#34095).
+_TUI_VERBOSE_TEXT_MAX_CHARS = 800
+_TUI_VERBOSE_TEXT_MAX_LINES = 12
 
 
-def _cap_tui_verbose_text(text: str) -> str:
-    if len(text) <= _TUI_VERBOSE_TEXT_MAX_CHARS and text.count("\n") < _TUI_VERBOSE_TEXT_MAX_LINES:
+def _positive_integer(value: object, fallback: int) -> int:
+    if isinstance(value, bool):
+        return fallback
+    if isinstance(value, int) and value > 0:
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer() and value > 0:
+        return int(value)
+    return fallback
+
+
+def _tui_verbose_text_limits() -> tuple[int, int]:
+    display = _display_cfg()
+    return (
+        _positive_integer(display.get("tool_progress_max_chars"), _TUI_VERBOSE_TEXT_MAX_CHARS),
+        _positive_integer(display.get("tool_progress_max_lines"), _TUI_VERBOSE_TEXT_MAX_LINES),
+    )
+
+
+def _cap_tui_verbose_text(
+    text: str,
+    max_chars: int | None = None,
+    max_lines: int | None = None,
+) -> str:
+    max_chars = _positive_integer(max_chars, _TUI_VERBOSE_TEXT_MAX_CHARS)
+    max_lines = _positive_integer(max_lines, _TUI_VERBOSE_TEXT_MAX_LINES)
+    if len(text) <= max_chars and text.count("\n") < max_lines:
         return text
     # Start of the last MAX_LINES lines, then pull forward to the char budget (never mid-line).
-    line_start = len(text) - len("\n".join(text.split("\n")[-_TUI_VERBOSE_TEXT_MAX_LINES:]))
-    start = max(line_start, len(text) - _TUI_VERBOSE_TEXT_MAX_CHARS)
+    line_start = len(text) - len("\n".join(text.split("\n")[-max_lines:]))
+    start = max(line_start, len(text) - max_chars)
     if start > line_start:
         next_break = text.find("\n", start)
         if 0 <= next_break < len(text) - 1:
@@ -40,34 +61,36 @@ def _cap_tui_verbose_text(text: str) -> str:
     return f"[showing verbose tail; omitted {omitted}]\n{tail}"
 
 
-def _redact_tui_verbose_text(text: str) -> str:
+def _redact_tui_verbose_text(text: str, max_chars: int | None = None, max_lines: int | None = None) -> str:
     try:
         from agent.redact import redact_sensitive_text
         redacted = redact_sensitive_text(str(text), force=True)
     except Exception:
         return ""
-    return _cap_tui_verbose_text(redacted)
+    return _cap_tui_verbose_text(redacted, max_chars, max_lines)
 
 
-def _verbose_text(render, fallback) -> str:
+def _verbose_text(render, fallback, max_chars: int | None = None, max_lines: int | None = None) -> str:
     """Redacted+capped ``render()``; ``fallback()`` when rendering raises."""
     try:
         raw = render()
     except Exception:
         raw = fallback()
-    return _redact_tui_verbose_text(raw)
+    return _redact_tui_verbose_text(raw, max_chars, max_lines)
 
 
-def _tool_args_text(args: dict) -> str:
-    return _verbose_text(lambda: json.dumps(args or {}, indent=2, ensure_ascii=False, default=str), lambda: str(args or {}))
+def _tool_args_text(args: dict, max_chars: int | None = None, max_lines: int | None = None) -> str:
+    return _verbose_text(
+        lambda: json.dumps(args or {}, indent=2, ensure_ascii=False, default=str),
+        lambda: str(args or {}), max_chars, max_lines)
 
 
-def _tool_result_text(result: object) -> str:
+def _tool_result_text(result: object, max_chars: int | None = None, max_lines: int | None = None) -> str:
     def render():
         from session_rules.turns import _multimodal_text_summary
         return _multimodal_text_summary(result)
 
-    return _verbose_text(render, lambda: str(result))
+    return _verbose_text(render, lambda: str(result), max_chars, max_lines)
 
 
 def _fmt_tool_duration(seconds: float | None) -> str:
@@ -306,8 +329,10 @@ def _on_tool_start(sid: str, tool_call_id: str, name: str, args: dict):
         # while the tool runs. args.todos may be a partial merge — tool.complete is the truth.
         if args:
             payload["args"] = args
-        if _session_verbose(sid) and (args_text := _tool_args_text(args)):
-            payload["args_text"] = args_text
+        if _session_verbose(sid):
+            max_chars, max_lines = _tui_verbose_text_limits()
+            if args_text := _tool_args_text(args, max_chars, max_lines):
+                payload["args_text"] = args_text
         _emit_tool_lifecycle("tool.start", sid, name, args, payload)
 
 
@@ -360,8 +385,10 @@ def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result
     from agent.terminal_image import tool_image_path
     if image_path := tool_image_path(name, args, payload["result"], is_error=_detect_tool_failure(name, result)[0]):
         payload["image_path"] = image_path
-    if _session_verbose(sid) and (result_text := _tool_result_text(result)):
-        payload["result_text"] = result_text
+    if _session_verbose(sid):
+        max_chars, max_lines = _tui_verbose_text_limits()
+        if result_text := _tool_result_text(result, max_chars, max_lines):
+            payload["result_text"] = result_text
     from tools.todo_tool import is_todo_tool_name
 
     todo_state = _normalize_todo_state(payload.get("result")) if is_todo_tool_name(name) else None

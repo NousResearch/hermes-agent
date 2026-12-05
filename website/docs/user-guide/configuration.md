@@ -2451,6 +2451,8 @@ This controls both the `text_to_speech` tool and spoken replies in voice mode (`
 ```yaml
 display:
   tool_progress: all      # off | new | all | verbose
+  tool_progress_max_chars: 800  # TUI completed verbose Args/Result preview character cap
+  tool_progress_max_lines: 12   # TUI completed verbose Args/Result preview line cap
   tool_progress_command: false  # Enable /verbose slash command in messaging gateway
   focus_view: false       # CLI focus view (/verbose focus) — reduced output, display-only
   platforms: {}           # Per-platform display overrides (see below)
@@ -2491,6 +2493,11 @@ display:
   cli_rebuild_scrollback_on_redraw: false  # Classic CLI: also wipe terminal scrollback (CSI 3J) on /redraw / Ctrl+L / width-change resize recovery. Enable when a terminal/tmux stack stamps stale prompt chrome into scrollback on maximize/restore.
   language: en            # UI language for static messages (approval prompts, some gateway replies). en | zh | zh-hant | ja | de | es | fr | tr | uk | af | ko | it | ga | pt | ru | hu
 ```
+
+`display.tool_progress_max_chars` and `display.tool_progress_max_lines` cap the Args and
+Result/Error blocks stored in completed verbose TUI tool-trail rows. Both must be positive
+integers; missing or invalid values use the defaults shown above. These settings do not change
+live-render limits or active-call Args rendering.
 
 ### Per-turn summary and spinner token flow
 

@@ -39,7 +39,8 @@ function toolTrailLines(
   labels: readonly ToolLabel[],
   summary: string,
   resultText: string,
-  took?: number
+  took: number | undefined,
+  limits: { maxChars: number; maxLines: number }
 ): string[] {
   const heads = labels.length ? labels.map(formatToolLabel) : [formatToolCall(name, done?.context || '')]
   const verbose = Boolean(done?.verboseArgs || resultText)
@@ -50,7 +51,7 @@ function toolTrailLines(
     }
 
     return verbose
-      ? verboseToolTrailLine(head, false, took, done?.verboseArgs, resultText || summary)
+      ? verboseToolTrailLine(head, false, took, done?.verboseArgs, resultText || summary, limits)
       : toolTrailLine(head, false, summary, took)
   })
 }
@@ -986,7 +987,12 @@ class TurnController {
     const fallbackDuration = done?.startedAt ? (Date.now() - done.startedAt) / 1000 : undefined
     const took = duration ?? fallbackDuration
 
-    const lines = toolTrailLines(done, name, labels, summary || '', resultText || '', took)
+    const ui = getUiState()
+
+    const lines = toolTrailLines(done, name, labels, summary || '', resultText || '', took, {
+      maxChars: ui.toolProgressMaxChars,
+      maxLines: ui.toolProgressMaxLines
+    })
 
     this.activeTools = this.activeTools.filter(tool => tool.id !== toolId)
 

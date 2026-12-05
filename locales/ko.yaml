@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  선택 해제를 저장하지 못했어요 — 이번 한 번만 진행해요."
     choice_prompt: "선택 [1/2/3]: "
     destructive_title: "⚠️  /{command} — 대화 상태를 삭제해요"
+    new_session_title: "⚠️  /{command} — 새 세션을 시작해요"
     approve_once: "한 번 승인"
     approve_once_detail: "이번만 진행"
     always_approve: "항상 승인"

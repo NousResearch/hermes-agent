@@ -2450,6 +2450,7 @@ cli:
     persist_failed_proceeding: "⚠️  Couldn't persist opt-out — proceeding once."
     choice_prompt: "Choice [1/2/3]: "
     destructive_title: "⚠️  /{command} — destroys conversation state"
+    new_session_title: "⚠️  /{command} — starts a new session"
     approve_once: "Approve Once"
     approve_once_detail: "proceed this time only"
     always_approve: "Always Approve"

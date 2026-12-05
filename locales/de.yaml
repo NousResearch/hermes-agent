@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  Abmeldung konnte nicht gespeichert werden — wird einmalig fortgesetzt."
     choice_prompt: "Auswahl [1/2/3]: "
     destructive_title: "⚠️  /{command} — zerstört den Konversationszustand"
+    new_session_title: "⚠️  /{command} — startet eine neue Sitzung"
     approve_once: "Einmalig genehmigen"
     approve_once_detail: "nur dieses Mal fortfahren"
     always_approve: "Immer genehmigen"

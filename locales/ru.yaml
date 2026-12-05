@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  Не удалось сохранить отказ от подтверждения — продолжаю один раз."
     choice_prompt: "Выбор [1/2/3]: "
     destructive_title: "⚠️  /{command} — уничтожает состояние разговора"
+    new_session_title: "⚠️  /{command} — начинает новый сеанс"
     approve_once: "Одобрить один раз"
     approve_once_detail: "продолжить только в этот раз"
     always_approve: "Одобрять всегда"

@@ -188,7 +188,8 @@ class TestConfirmDestructiveSlash:
             outcome = _run_on_daemon(
                 lambda: cli._confirm_destructive_slash(
                     "new",
-                    "This starts a fresh session.\nThe current conversation history will be discarded.",
+                    "This window switches to a new, empty session.\n"
+                    "The current session is kept; reopen it with /resume <title or id>.",
                 ),
                 cli,
                 response=response,

@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  Vazgeçme tercihi kalıcı olarak kaydedilemedi — bir kez devam ediliyor."
     choice_prompt: "Seçim [1/2/3]: "
     destructive_title: "⚠️  /{command} — konuşma durumunu yok eder"
+    new_session_title: "⚠️  /{command} — yeni bir oturum başlatır"
     approve_once: "Bir Kez Onayla"
     approve_once_detail: "yalnızca bu seferlik devam et"
     always_approve: "Her Zaman Onayla"

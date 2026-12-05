@@ -156,7 +156,7 @@ def test_classic_view_retry_undo_new_match_main(tmp_path):
         send("", "Undid 1 turn")
         # The removed message is back in the composer: Enter alone resubmits it.
         send("", "RECOVERY_ACK_second question", composer="second question")
-        send("/new Second Thread", "destroys conversation state")
+        send("/new Second Thread", "starts a new session")
         send("", "New session started")
         second = session_id()
         assert second != sid

@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  تعذّر حفظ إلغاء الاشتراك — جارٍ المتابعة مرة واحدة."
     choice_prompt: "الاختيار [1/2/3]: "
     destructive_title: "⚠️  /{command} — يدمّر حالة المحادثة"
+    new_session_title: "⚠️  /{command} — يبدأ جلسة جديدة"
     approve_once: "الموافقة مرة واحدة"
     approve_once_detail: "المتابعة هذه المرة فقط"
     always_approve: "الموافقة دائمًا"

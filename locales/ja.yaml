@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  オプトアウトを保存できませんでした — 今回のみ続行します。"
     choice_prompt: "選択 [1/2/3]: "
     destructive_title: "⚠️  /{command} — 会話の状態を破棄します"
+    new_session_title: "⚠️  /{command} — 新しいセッションを開始します"
     approve_once: "今回のみ承認"
     approve_once_detail: "今回だけ続行"
     always_approve: "常に承認"

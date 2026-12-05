@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  Impossibile salvare la disattivazione — si procede solo per questa volta."
     choice_prompt: "Scelta [1/2/3]: "
     destructive_title: "⚠️  /{command} — distrugge lo stato della conversazione"
+    new_session_title: "⚠️  /{command} — avvia una nuova sessione"
     approve_once: "Approva una volta"
     approve_once_detail: "procedi solo questa volta"
     always_approve: "Approva sempre"

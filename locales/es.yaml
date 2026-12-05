@@ -2354,6 +2354,7 @@ cli:
     persist_failed_proceeding: "⚠️  No se pudo guardar la exclusión — continuando una vez."
     choice_prompt: "Opción [1/2/3]: "
     destructive_title: "⚠️  /{command} — destruye el estado de la conversación"
+    new_session_title: "⚠️  /{command} — inicia una nueva sesión"
     approve_once: "Aprobar una vez"
     approve_once_detail: "continuar solo esta vez"
     always_approve: "Aprobar siempre"

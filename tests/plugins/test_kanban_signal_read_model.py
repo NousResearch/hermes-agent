@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import re
 import sqlite3
 import sys
+import threading
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.routing import WebSocketRoute
 from starlette.websockets import WebSocketDisconnect
 
 from hermes_cli import kanban_db as kb
@@ -964,3 +968,176 @@ def test_kanban_dashboard_modules_do_not_shadow_the_standard_library():
     dashboard = Path(__file__).resolve().parents[2] / "plugins" / "kanban" / "dashboard"
     stems = {path.stem for path in dashboard.glob("*.py")}
     assert stems.isdisjoint(sys.stdlib_module_names), stems & sys.stdlib_module_names
+
+
+def _change_active_signal_board(change, board, tmp_path):
+    if change in {"archive", "hard-delete", "recreate"}:
+        kb.remove_board(board, archive=change == "archive")
+        if change != "recreate":
+            return
+        kb.create_board(board)
+        with closing(kbc.connect(board=board)) as conn:
+            kb.create_task(conn, title="new board", assignee="qa")
+        return
+    kb.create_board("replacement")
+    replacement = tmp_path / "replacement.sqlite"
+    with closing(kbc.connect(board="replacement")) as source:
+        kb.create_task(source, title="restored board", assignee="qa")
+        with closing(sqlite3.connect(replacement)) as target:
+            source.backup(target)
+    with closing(sqlite3.connect(replacement)) as target:
+        target.execute("PRAGMA journal_mode=DELETE")
+    replacement.replace(kb.kanban_db_path(board=board))
+
+
+@pytest.mark.parametrize("change", ["archive", "hard-delete", "restore", "recreate"])
+def test_signal_active_socket_invalidates_changed_board(real_dashboard, monkeypatch, tmp_path, change):
+    """QA86856-01: a live writer must not keep an orphaned board observable."""
+    from hermes_cli import web_server
+    from hermes_cli.sqlite_safe_read import has_live_connection
+    from plugins.kanban.dashboard import signal_read_model as signal
+
+    client, token = real_dashboard
+    endpoint = next(r.endpoint for r in web_server.app.routes
+                    if isinstance(r, WebSocketRoute) and r.path == "/api/plugins/kanban/events")
+    monkeypatch.setitem(endpoint.__globals__, "_EVENT_POLL_SECONDS", 30)
+    opened = []
+    real_open = signal._open_signal_connection
+
+    def counting(board):
+        conn = real_open(board)
+        if threading.current_thread().name.startswith("kanban-signal"):
+            opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(signal, "_open_signal_connection", counting)
+    board = "active-observed"
+    kb.create_board(board)
+    path = kb.kanban_db_path(board=board)
+    query = f"view=signal&board={board}&profile=default&token={token}"
+    with closing(kbc.connect(board=board)) as old_writer:
+        old_writer.executemany(
+            "INSERT INTO task_events (task_id,kind,created_at) VALUES ('t_old','created',?)",
+            [(i,) for i in range(201)],
+        )
+        with client.websocket_connect(f"/api/plugins/kanban/events?{query}&since=0") as ws:
+            initial = ws.receive_json()
+            assert len(initial["events"]) == 200
+            old_writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            _change_active_signal_board(change, board, tmp_path)
+            response = client.get(f"/api/plugins/kanban/read-model/signal?board={board}&profile=default")
+            expected_http = 404 if change in {"archive", "hard-delete"} else 200
+            assert response.status_code == expected_http
+            if expected_http == 200:
+                assert response.json()["generation"] != initial["generation"]
+            ws.send_text("next-poll")
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_json()
+            assert exc.value.code == 1008
+        assert len(opened) == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            opened[0].in_transaction
+        if expected_http == 200:
+            reconnect = f"{query}&since={initial['cursor']}&generation={initial['generation']}"
+            with client.websocket_connect(f"/api/plugins/kanban/events?{reconnect}") as ws:
+                reset = ws.receive_json()
+            assert reset["reset"] and reset["events"] == []
+            assert reset["generation"] == response.json()["generation"]
+    assert not has_live_connection(path)
+    assert not any(t.name.startswith("kanban-signal") for t in threading.enumerate())
+
+
+@pytest.mark.parametrize("change", ["archive", "hard-delete", "restore", "recreate"])
+@pytest.mark.parametrize("initial_change", [True, False], ids=["initial", "next-poll"])
+def test_signal_discards_frame_invalidated_before_send(
+    real_dashboard, monkeypatch, tmp_path, change, initial_change,
+):
+    """Invalidation after the worker returns must still precede frame emission."""
+    from hermes_cli import web_server
+    from hermes_cli.sqlite_safe_read import has_live_connection
+    from plugins.kanban.dashboard import signal_read_model as signal
+
+    client, token = real_dashboard
+    endpoint = next(r.endpoint for r in web_server.app.routes
+                    if isinstance(r, WebSocketRoute) and r.path == "/api/plugins/kanban/events")
+    monkeypatch.setitem(endpoint.__globals__, "_EVENT_POLL_SECONDS", 30)
+    board = "inflight-observed"
+    kb.create_board(board)
+    real_frame = signal._SignalEventReader.frame
+
+    async def changed_after_read(self, cursor, *, initial, expected_generation):
+        frame = await real_frame(self, cursor, initial=initial, expected_generation=expected_generation)
+        if initial == initial_change:
+            _change_active_signal_board(change, board, tmp_path)
+        return frame
+
+    monkeypatch.setattr(signal._SignalEventReader, "frame", changed_after_read)
+    with closing(kbc.connect(board=board)) as old_writer:
+        old_writer.executemany(
+            "INSERT INTO task_events (task_id,kind,created_at) VALUES ('t_old','created',?)",
+            [(i,) for i in range(201)],
+        )
+        old_writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        url = f"/api/plugins/kanban/events?view=signal&board={board}&since=0&profile=default&token={token}"
+        with client.websocket_connect(url) as ws:
+            if not initial_change:
+                assert len(ws.receive_json()["events"]) == 200
+                ws.send_text("next-poll")
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_json()
+            assert exc.value.code == 1008
+        response = client.get(f"/api/plugins/kanban/read-model/signal?board={board}&profile=default")
+        assert response.status_code == (404 if change in {"archive", "hard-delete"} else 200)
+    assert not has_live_connection(kb.kanban_db_path(board=board))
+    assert not any(t.name.startswith("kanban-signal") for t in threading.enumerate())
+
+
+def test_signal_cancelled_cleanup_does_not_block_event_loop(signal_home, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from hermes_cli.sqlite_safe_read import has_live_connection
+    from plugins.kanban.dashboard import signal_read_model as signal
+
+    entered, release, queued, serviced, stalled = (threading.Event() for _ in range(5))
+    real_frame = signal._signal_event_frame
+
+    class Executor(ThreadPoolExecutor):
+        def submit(self, fn, *args, **kwargs):
+            future = super().submit(fn, *args, **kwargs)
+            if getattr(fn, "__name__", None) == "_close":
+                queued.set()
+            return future
+
+    def blocked_frame(*args, **kwargs):
+        entered.set()
+        assert release.wait(10), "poll release deadline"
+        return real_frame(*args, **kwargs)
+
+    def backstop():
+        if not serviced.wait(5):
+            stalled.set()
+            release.set()
+
+    async def probe():
+        from tests.waiting import async_wait_until
+
+        reader = signal._SignalEventReader("default")
+        polling = asyncio.create_task(reader.frame(0, initial=True, expected_generation=None))
+        await async_wait_until(entered.is_set, timeout=5)
+        cleanup = asyncio.create_task(reader.aclose())
+        await async_wait_until(queued.is_set, timeout=5)
+        monitor = threading.Thread(target=backstop)
+        monitor.start()
+        cleanup.cancel()
+        asyncio.get_running_loop().call_soon(lambda: (serviced.set(), release.set()))
+        with pytest.raises(asyncio.CancelledError):
+            await cleanup
+        await polling
+        monitor.join(10)
+        assert not monitor.is_alive()
+        assert not stalled.is_set(), "cleanup blocked the event loop while joining its worker"
+
+    monkeypatch.setattr(signal, "ThreadPoolExecutor", Executor)
+    monkeypatch.setattr(signal, "_signal_event_frame", blocked_frame)
+    asyncio.run(probe())
+    assert not has_live_connection(kb.kanban_db_path(board="default"))
+    assert not any(t.name.startswith("kanban-signal") for t in threading.enumerate())

@@ -7,6 +7,7 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, status
@@ -408,21 +409,44 @@ class _SignalEventReader:
     def __init__(self, board: str) -> None:
         self._board = board
         self._conn: sqlite3.Connection | None = None
+        self._identity: tuple[Path, int, int] | None = None
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="kanban-signal"
         )
 
+    def _check_board(self) -> None:
+        # Ending a WAL transaction does not unpin an unlinked/replaced SQLite file.
+        # Resolve tombstones and paths through the same owners as the HTTP view.
+        _resolve_signal_board(self._board)
+        try:
+            path = kanban_db.kanban_db_path(board=self._board).resolve(strict=True)
+            st = path.stat()
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            raise SignalUnavailable("board identity is unavailable") from exc
+        identity = (path, st.st_dev, st.st_ino)
+        if self._identity is None:
+            self._identity = identity
+        elif identity != self._identity:
+            raise FileNotFoundError("board database changed; reconnect required")
+
     def _frame(
         self, cursor: int, initial: bool, expected_generation: str | None
     ) -> dict:
+        self._check_board()
         if self._conn is None:
             self._conn = _open_signal_connection(self._board)
-        return _signal_event_frame(
-            self._conn,
-            cursor,
-            initial=initial,
-            expected_generation=expected_generation,
-        )
+        try:
+            return _signal_event_frame(
+                self._conn,
+                cursor,
+                initial=initial,
+                expected_generation=expected_generation,
+            )
+        finally:
+            # Also reject a change during open/read, before the frame can escape.
+            self._check_board()
 
     def _close(self) -> None:
         conn, self._conn = self._conn, None
@@ -437,16 +461,28 @@ class _SignalEventReader:
             partial(self._frame, cursor, initial, expected_generation),
         )
 
+    async def check_board(self) -> None:
+        await asyncio.get_running_loop().run_in_executor(self._executor, self._check_board)
+
     async def aclose(self) -> None:
-        # Queued behind any in-flight poll on the connection's own thread.
+        # Close on the connection's thread, queued behind any in-flight poll.
         closing = self._executor.submit(self._close)
-        try:
-            await asyncio.shield(asyncio.wrap_future(closing))
-        finally:
-            # A cancelled handler (server shutdown, or the ASGI server cancelling
-            # after disconnect) stops awaiting, but the connection must not
-            # outlive it: wait for the queued close, at most one poll behind.
-            self._executor.shutdown(wait=True)
+        # Joining can wait for that poll; never block the ASGI event loop, even
+        # when cancellation interrupts cleanup. The shared pool only joins;
+        # all SQLite work stays on the socket's one dedicated worker.
+        joined = asyncio.get_running_loop().run_in_executor(
+            None, partial(self._executor.shutdown, wait=True)
+        )
+        cancelled = False
+        while not joined.done():
+            try:
+                await asyncio.shield(joined)
+            except asyncio.CancelledError:
+                cancelled = True
+        joined.result()
+        closing.result()
+        if cancelled:
+            raise asyncio.CancelledError
 
 
 async def _stream_signal_events(
@@ -462,6 +498,7 @@ async def _stream_signal_events(
         frame = await reader.frame(
             cursor, initial=True, expected_generation=expected_generation
         )
+        await reader.check_board()
         await ws.send_json(frame)
         cursor = int(frame["cursor"])
         generation = str(frame["generation"])
@@ -478,6 +515,7 @@ async def _stream_signal_events(
                 cursor, initial=False, expected_generation=generation
             )
             if frame["reset"] or frame["events"]:
+                await reader.check_board()
                 await ws.send_json(frame)
                 cursor = int(frame["cursor"])
                 generation = str(frame["generation"])

@@ -914,9 +914,12 @@ Unavailable boards answer with stable codes and never create, initialize, or mig
 
 | Board state | `GET`/`HEAD` | Signal WebSocket |
 |---|---|---|
-| Unknown slug, archived (tombstone `board.json`), or no `kanban.db` | `404` | close `1008` before accept |
+| Unknown slug, archived (tombstone `board.json`), or no `kanban.db` | `404` | close `1008` before accept, or when an active stream detects removal |
+| Board recreated, or database path/file identity replaced while streaming | Current board's snapshot | existing socket closes `1008`; reconnect required |
 | Database written by an older Hermes without the event generation | `503` | accept, then close `1011` |
 | Read failure while streaming | — | close `1011` (`1008` if the board disappeared) |
+
+Each signal socket retains one query-only connection on one dedicated SQLite thread, not a new connection per poll. The reader checks the canonical board metadata/path and database device/inode before and after each bounded snapshot and again before sending a frame. Removal or replacement discards the pending frame, closes the old connection, and ends that socket; it never silently follows the replacement. Cleanup waits for the connection's worker without blocking the event loop, including during cancellation. Reconnect through the canonical authentication gate with the previous cursor/generation; a new history produces `reset: true` even for an empty batch, requiring a fresh HTTP snapshot before applying events.
 
 **Mixed versions.** Only writers from this release rotate the generation. An older Hermes binary still writing to a board (a gateway, dispatcher, or CLI started before the upgrade) can garbage-collect, delete, renumber, or import event history without rotating it, so a reconnecting client may resume across that change without `reset`. Boards that binary creates stay `503` until a current binary opens them. After upgrading, restart the gateway and other long-running Hermes processes so only current writers touch the boards.
 

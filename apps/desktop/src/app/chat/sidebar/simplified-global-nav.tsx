@@ -218,18 +218,36 @@ function RailButton({
   )
 }
 
-/** Blue Hermes wing badge (HADESK-265 §2: 16×28 vertical badge centred on the 16px icon column). */
-function GlobalNavWingBadge() {
+/** Blue Hermes wing badge (HADESK-265 §2: 16×28 vertical badge centred on the 16px icon column).
+ *  It doubles as the rail's collapse/expand control: the one target that never moves between widths. */
+function GlobalNavWingBadge({
+  collapsed,
+  navId,
+  onToggle
+}: {
+  collapsed: boolean
+  navId: string
+  onToggle: () => void
+}) {
   return (
-    <span aria-hidden className="portal-nav-wing-badge" data-slot="global-nav-badge">
+    <button
+      aria-controls={navId}
+      aria-expanded={!collapsed}
+      aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+      className="portal-nav-wing-badge"
+      data-slot="global-nav-badge"
+      onClick={onToggle}
+      type="button"
+    >
       <span
+        aria-hidden
         className="portal-nav-wing-glyph"
         style={{
           WebkitMaskImage: `url(${catalogWingRetro})`,
           maskImage: `url(${catalogWingRetro})`
         }}
       />
-    </span>
+    </button>
   )
 }
 
@@ -816,7 +834,8 @@ function useGlobalNavResize() {
     progress,
     resizeHint,
     suppressHover,
-    tipOpen
+    tipOpen,
+    toggleNav
   }
 }
 
@@ -852,7 +871,8 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     progress,
     resizeHint,
     suppressHover,
-    tipOpen
+    tipOpen,
+    toggleNav
   } = useGlobalNavResize()
   const routeView =
     pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
@@ -1041,7 +1061,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       style={{ ...navProgressStyle(effectiveWidth, direction), width: `${effectiveWidth}px` }}
     >
       <div className="portal-nav-header" data-slot="global-nav-header">
-        <GlobalNavWingBadge />
+        <GlobalNavWingBadge collapsed={collapsed} navId={navId} onToggle={toggleNav} />
         <span className="portal-nav-brand">Hermes Agent</span>
         <Tip label={t.titlebar.search}>
           <Button

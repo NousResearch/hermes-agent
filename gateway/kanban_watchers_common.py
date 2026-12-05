@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 from contextvars import Context
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -94,6 +95,58 @@ def _resolve_auto_decompose_settings(load_config: Callable[[], Any]) -> tuple[bo
     except (TypeError, ValueError):
         per_tick = 3
     return bool(kcfg.get("auto_decompose", True)), max(per_tick, 1)
+
+
+_DEFAULT_AUTO_DECOMPOSE_SKIP_AUTHORS: tuple[str, ...] = ("cortex", "main", "brian")
+_DEFAULT_AUTO_DECOMPOSE_HOLD_PATTERNS: tuple[str, ...] = (
+    r"\bDO\s+NOT\s+EXECUTE\b",
+    r"\bPERMANENT\s+HOLD\b",
+    r"\bDO-NOT-[A-Za-z0-9_-]+",
+)
+
+
+def _resolve_auto_decompose_skip(
+    load_config: Callable[[], Any],
+) -> tuple[frozenset[str], tuple[re.Pattern[str], ...]]:
+    """Live ``(skip_authors, hold_title_patterns)`` for the auto-decompose sweeper.
+
+    The sweeper's prompt carries only ``task_id`` / ``title`` / ``body`` — comments are
+    invisible to it — and when the model returns no fan-out it falls back to the specify
+    path, which replaces the card's title and body and promotes triage -> todo. A card
+    that carries a coordinator/owner ruling is therefore not safe to sweep: the rewrite
+    silently discards the ruling, and any children it creates dispatch immediately.
+
+    ``kanban.auto_decompose_skip_authors`` (default ``cortex, main, brian``) lists comment
+    authors that mark a card as ruled; ``kanban.auto_decompose_hold_title_patterns``
+    (regex, case-insensitive) lists title markers such as ``DO NOT EXECUTE`` or
+    ``PERMANENT HOLD``. A skipped card stays in triage for a human
+    ``hermes kanban decompose <id>``.
+
+    Fails safe to the defaults on a config read error: this is a guard, and a guard that
+    fails open rewrites the very card it exists to protect.
+    """
+    authors: tuple[str, ...] = _DEFAULT_AUTO_DECOMPOSE_SKIP_AUTHORS
+    patterns: tuple[str, ...] = _DEFAULT_AUTO_DECOMPOSE_HOLD_PATTERNS
+    try:
+        cfg = load_config()
+        kcfg = cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
+        raw_authors = kcfg.get("auto_decompose_skip_authors")
+        if isinstance(raw_authors, str):
+            raw_authors = [a for a in re.split(r"[,\s]+", raw_authors) if a]
+        if isinstance(raw_authors, (list, tuple)):
+            authors = tuple(str(a) for a in raw_authors)
+        raw_patterns = kcfg.get("auto_decompose_hold_title_patterns")
+        if isinstance(raw_patterns, str):
+            raw_patterns = [raw_patterns]
+        if isinstance(raw_patterns, (list, tuple)):
+            patterns = tuple(str(x) for x in raw_patterns)
+    except Exception:
+        pass
+    compiled: list[re.Pattern[str]] = []
+    for pattern in patterns:
+        with contextlib.suppress(re.error):
+            compiled.append(re.compile(pattern, re.IGNORECASE))
+    return frozenset(a.strip().lower() for a in authors if a.strip()), tuple(compiled)
 
 
 def _gc_retention_days() -> int:

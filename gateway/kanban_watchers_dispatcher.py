@@ -8,13 +8,50 @@ the singleton lock and the health telemetry; everything that only needs the
 from __future__ import annotations
 
 import contextlib
+import re
 import sqlite3
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Collection, Optional, Sequence
 
 from gateway.kanban_watchers_common import _board_slugs, _cap_int, _positive_int_setting, logger
+
+def _auto_decompose_skip_reason(
+    kb: Any,
+    tid: str,
+    skip_authors: Collection[str],
+    hold_patterns: Sequence[re.Pattern[str]],
+    db_path: Optional[Any] = None,
+) -> str:
+    """Why the auto-decompose sweeper must leave *tid* alone (``""`` = safe to sweep).
+
+    Two guards, both read from the live board rather than the aux prompt (which sees only
+    the title and body): a hold marker in the title, and any comment written by a
+    protected author. A read error returns ``""`` so a transient DB fault cannot wedge the
+    sweeper — the title/comment guards are best-effort protection, not a gate.
+    """
+    try:
+        # Use the exact DB file the sweeper is working on, frozen by the caller: inside the
+        # profile secret scope a fresh board-less connection can resolve to another board and
+        # hide the very card we are guarding (``get_task`` -> None would silently fail open).
+        with _kbc().connect_closing(db_path=db_path) as conn:
+            task = kb.get_task(conn, tid)
+            if task is None:
+                return ""
+            title = task.title or ""
+            for pattern in hold_patterns:
+                if pattern.search(title):
+                    return f"hold marker in title ({pattern.pattern})"
+            if skip_authors:
+                for comment in kb.list_comments(conn, tid):
+                    author = (comment.author or "").strip().lower()
+                    if author in skip_authors:
+                        return f"ruling comment from {comment.author}"
+    except Exception:
+        return ""
+    return ""
+
 
 
 def _kbc():
@@ -343,7 +380,13 @@ class _KanbanDispatcher:
                             conn.close()
         return False
 
-    def auto_decompose_tick(self, auto_decompose_per_tick: int) -> int:
+    def auto_decompose_tick(
+        self,
+        auto_decompose_per_tick: int,
+        *,
+        skip_authors: Optional[Collection[str]] = None,
+        hold_patterns: Optional[Sequence[re.Pattern[str]]] = None,
+    ) -> int:
         """Auto-decompose up to N triage tasks across all boards into ready workgraphs.
 
         Runs before dispatch fans out; the per-tick cap keeps a bulk triage
@@ -357,6 +400,15 @@ class _KanbanDispatcher:
             return 0
         attempted = 0
         successes = 0
+        if skip_authors is None or hold_patterns is None:
+            # Resolve the held-card guard from live config when the caller did not inject it, so
+            # every entry point (gateway loop, tests, future callers) honours it by default.
+            from gateway.kanban_watchers_common import _resolve_auto_decompose_skip
+            from hermes_cli.config import load_config_readonly
+
+            _resolved_authors, _resolved_patterns = _resolve_auto_decompose_skip(load_config_readonly)
+            skip_authors = _resolved_authors if skip_authors is None else skip_authors
+            hold_patterns = _resolved_patterns if hold_patterns is None else hold_patterns
         from hermes_cli import kanban_db as _kb
         with _default_profile_secret_scope(), _kb.pin_first_board_resolution():
             for slug in self._board_slugs():
@@ -366,6 +418,7 @@ class _KanbanDispatcher:
                 # env pin is process-wide, so for the whole aux-LLM call every gateway turn, kanban tool
                 # and spawned subprocess that names no board would resolve this one instead.
                 with scoped_current_board(slug):
+                    _ad_db_path = _kb.kanban_db_path()
                     try:
                         triage_ids = _decomp.list_triage_ids()
                     except Exception as exc:
@@ -374,6 +427,15 @@ class _KanbanDispatcher:
                     for tid in triage_ids:
                         if attempted >= auto_decompose_per_tick:
                             break
+                        # A ruled/held card must not be rewritten (the prompt cannot see its
+                        # comments) nor fanned out into children that dispatch at once. Skipping
+                        # does not spend the per-tick aux budget, so scan past it.
+                        skip = _auto_decompose_skip_reason(
+                            _kb, tid, skip_authors, hold_patterns, _ad_db_path
+                        )
+                        if skip:
+                            logger.info("kanban auto-decompose [%s]: %s left alone: %s", slug, tid, skip)
+                            continue
                         attempted += 1
                         successes += self._decompose_one(_decomp, slug, tid)
         return successes

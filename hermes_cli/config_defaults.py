@@ -1884,6 +1884,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max triage tasks decomposed per tick, bounding the aux-LLM burst from a bulk load. Excess
         # defers to the next tick.
         "auto_decompose_per_tick": 3,
+        # Comment authors whose ruling makes a triage card ineligible for the
+        # auto-decompose sweep (the aux prompt sees only title/body, so a rewrite
+        # silently discards a ruling recorded in comments). Lowercase, matched
+        # case-insensitively; empty list disables the author guard.
+        "auto_decompose_skip_authors": ["cortex", "main", "brian"],
+        # Title markers (case-insensitive regex) that keep a triage card out of the
+        # auto-decompose sweep — a held card must stay parked until a human runs
+        # `hermes kanban decompose <id>`. Empty list disables the title guard.
+        "auto_decompose_hold_title_patterns": [
+            r"\bDO\s+NOT\s+EXECUTE\b",
+            r"\bPERMANENT\s+HOLD\b",
+            r"\bDO-NOT-[A-Za-z0-9_-]+",
+        ],
         # Running tasks with no heartbeat (last_heartbeat_at) for this many seconds are reclaimed to
         # ready on the next tick; a still-running local worker is terminated first. 0 = off.
         "dispatch_stale_timeout_seconds": 14400,

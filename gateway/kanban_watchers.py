@@ -10,6 +10,7 @@ in ``kanban_watchers_common``.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import time
 from pathlib import Path
@@ -20,6 +21,7 @@ from gateway.kanban_watchers_common import (
     _kanban_dispatch_allowed,
     _release_singleton_lock,
     _resolve_auto_decompose_settings,
+    _resolve_auto_decompose_skip,
     _gc_retention_days,
     _to_thread_process_service,
     logger,
@@ -302,13 +304,18 @@ class GatewayKanbanWatchersMixin:
                     # Re-read the auto-decompose toggle live so disabling it
                     # takes effect on the next tick, not on restart.
                     _ad_enabled, _ad_per_tick = _resolve_auto_decompose_settings(_load_config)
+                    _ad_skip_authors, _ad_hold_patterns = _resolve_auto_decompose_skip(_load_config)
                     # Same agreement for the concurrency caps — an edit to
                     # kanban.max_in_progress must apply without a restart, which
                     # is what strands in-flight workers.
                     await _to_thread_process_service(dispatcher.refresh_caps, _load_config)
                     # See #49638.
                     if _ad_enabled:
-                        await _to_thread_process_service(dispatcher.auto_decompose_tick, _ad_per_tick)
+                        await _to_thread_process_service(
+                            functools.partial(
+                                dispatcher.auto_decompose_tick, _ad_per_tick,
+                                skip_authors=_ad_skip_authors, hold_patterns=_ad_hold_patterns,
+                            ))
                     results = await _to_thread_process_service(dispatcher.tick_once)
                     any_spawned = _log_spawn_results(results)
                     ready_pending = await _to_thread_process_service(dispatcher.ready_nonempty)

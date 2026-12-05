@@ -151,13 +151,18 @@ function publishMessagingRefresh(
   rows: SessionInfo[],
   fetched: readonly SessionInfo[] | undefined,
   profileScope: string,
-  sessionProfile: string
+  sessionProfile: string,
+  listServer: MessagingListServer | null
 ): boolean {
   const windowEdge = messagingWindowEdge(fetched, MESSAGING_SECTION_LIMIT)
-  const scopeProfile = botModeFetchScope(profileScope)?.displayProfile ?? sessionProfile
+
+  const scope = {
+    connectionId: listServer?.connectionId ?? null,
+    profile: botModeFetchScope(profileScope)?.displayProfile ?? sessionProfile
+  }
 
   setMessagingSessions(prev => {
-    const next = reconcileMessagingRefresh(prev, rows, windowEdge, scopeProfile)
+    const next = reconcileMessagingRefresh(prev, rows, windowEdge, scope)
 
     return sameCronSignature(prev, next) ? prev : next
   })
@@ -398,7 +403,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       setMessagingListServer(listServer)
 
-      const truncated = publishMessagingRefresh(rows, result.sessions, profileScope, sessionProfile)
+      const truncated = publishMessagingRefresh(rows, result.sessions, profileScope, sessionProfile, listServer)
       // Hit the cap → at least one platform may have more on disk than loaded,
       // so platform sections offer their own per-platform "load more".
       setMessagingTruncated(truncated)
@@ -766,7 +771,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             messagingRows,
             result.messaging.sessions,
             profileScope,
-            sessionProfile
+            sessionProfile,
+            listServer
           )
 
           // Hit the cap → at least one platform may have more on disk than loaded.

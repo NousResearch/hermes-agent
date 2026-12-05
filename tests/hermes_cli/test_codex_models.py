@@ -117,15 +117,16 @@ def test_retired_chatgpt_codex_slugs_are_never_offered(monkeypatch, tmp_path):
     assert _finalize_picker_rows(rows, {}, "gpt-5.5")[0]["models"] == ["gpt-6-sol"]
 
 
-def test_picker_synthesizes_900k_for_both_gpt61_tiers():
-    """Sol and Terra are both exact-slug eligible on the 6.1 tier: the Codex
-    catalog publishes the identical 500K default / 872K ceiling for the pair,
-    so leaving Terra out capped it at its advertised 500K with no opt-in."""
+def test_picker_synthesizes_900k_for_the_current_codex_lineup():
+    """The 6.1 and 6.2 tiers publish an 872K ``max_context_window`` on the Codex
+    catalog and accepted 860K input live, so each base gets its ``-900k`` row;
+    leaving one out capped it at its advertised 272K/500K with no opt-in."""
     from hermes_cli.codex_models import _finalize_codex_models
 
-    out = _finalize_codex_models(["gpt-6.1-sol", "gpt-6.1-terra"])
+    lineup = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra"]
+    out = _finalize_codex_models(lineup)
 
-    for base in ("gpt-6.1-sol", "gpt-6.1-terra"):
+    for base in lineup:
         assert f"{base}-900k" in out
         assert out.index(f"{base}-900k") == out.index(base) + 1
 

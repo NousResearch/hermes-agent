@@ -611,10 +611,8 @@ class TestCodexOAuthContextLength:
         assert ctx == 272_000
 
     def test_advertisement_outside_the_stale_band_is_trusted_verbatim(self):
-        """Only a value in the stale band (>= the 272K floor, below the live-verified
-        cap) is a stale advertisement. A value BELOW the floor is a real downgrade and
-        one at or above the verified cap is a real upgrade: both are trusted as-is,
-        even for an explicit ``-900k`` opt-in variant."""
+        """Below the 272K floor (a real downgrade) or at/above the verified cap (a real upgrade),
+        an advertisement is trusted as-is, even for an explicit ``-900k`` opt-in variant."""
         from agent.model_metadata import get_model_context_length
 
         for advertised in (200_000, 1_050_000):
@@ -636,46 +634,15 @@ class TestCodexOAuthContextLength:
                 )
             assert ctx == advertised, f"advertised {advertised} must be trusted"
 
-    @pytest.mark.parametrize("catalog_max,expected", [(872_000, 872_000), (None, 900_000)])
-    def test_raised_advertisement_below_the_verified_cap_still_bumps(self, catalog_max, expected):
-        """A catalog raise that stays under the verified cap is still a stale advertisement.
-
-        gpt-6.1-sol moved from 272K to a 500K advertisement while the backend kept
-        accepting ~920K (live 2026-10-29). Under an exact-272K rule the ``-900k`` opt-in
-        silently stopped bumping and the flagship model was left on the SMALLEST window
-        of the set; here the same raise must reach the verified cap, clamped by the
-        catalog's own ``max_context_window`` when it publishes one.
-        """
-        from agent.model_metadata import get_model_context_length
-
-        item = {"slug": "gpt-6.1-sol", "context_window": 500_000}
-        if catalog_max is not None:
-            item["max_context_window"] = catalog_max
-        fake_response = MagicMock()
-        fake_response.status_code = 200
-        fake_response.json.return_value = {"models": [item]}
-        import agent.model_metadata as mm
-        mm._codex_oauth_context_cache = {}
-        with patch("agent.model_metadata.model_metadata_http.get", return_value=fake_response), \
-             patch("agent.model_metadata.get_cached_context_length", return_value=None), \
-             patch("agent.model_metadata.save_context_length"):
-            ctx = get_model_context_length(
-                model="gpt-6.1-sol-900k",
-                base_url="https://chatgpt.com/backend-api/codex",
-                api_key=_codex_jwt("fake-token"),
-                provider="openai-codex",
-            )
-        assert ctx == expected
-
-    @pytest.mark.parametrize("base", ["gpt-5.6-luna", "gpt-6.1-sol"])
+    @pytest.mark.parametrize("base,advertised", [("gpt-5.6-luna", 272_000), ("gpt-6.1-sol", 500_000), ("gpt-6.2-astra", 272_000), ("gpt-6.2-sol", 500_000)])
     @pytest.mark.parametrize("catalog_max,expected", [(872_000, 872_000), (None, 900_000), (1_050_000, 900_000)])
-    def test_opted_in_variant_capped_at_live_catalog_max(self, base, catalog_max, expected):
+    def test_opted_in_variant_capped_at_live_catalog_max(self, base, advertised, catalog_max, expected):
         """An explicit ``-900k`` opt-in resolves to min(900K, catalog ``max_context_window``):
         gpt-5.6 advertises 272K with an 872K max (#105443); a catalog without the field or one
-        above the live-verified cap keeps 900K. The 900K table entry is only the fallback."""
+        above the live-verified cap keeps 900K; so does a raised 500K advertisement (6.1/6.2 Sol)."""
         from agent.model_metadata import get_model_context_length
 
-        item = {"slug": base, "context_window": 272_000}
+        item = {"slug": base, "context_window": advertised}
         if catalog_max is not None:
             item["max_context_window"] = catalog_max
         fake_response = MagicMock()
@@ -833,10 +800,7 @@ class TestCodexOAuthContextLength:
         ("gpt-5.5-900k",                  False, 272_000, "gpt-5.5-900k"),
         # arbitrary future family descendants are not auto-eligible
         ("gpt-5.6-nova-900k",             False, 272_000, "gpt-5.6-nova-900k"),
-        # the 6.1 tier is exact-slug eligible: Sol and Terra publish the same
-        # 500K/872K pair on the Codex catalog, so both opt in by name.
-        ("gpt-6.1-sol-900k",              True,  900_000, "gpt-6.1-sol"),
-        ("gpt-6.1-terra-900k",            True,  900_000, "gpt-6.1-terra"),
+        *((f"{b}-900k", True, 900_000, b) for b in ("gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra")),  # 860K accepted live
     ]
 
     @pytest.mark.parametrize("model_id,valid,expected_ctx,wire", _900K_TABLE)

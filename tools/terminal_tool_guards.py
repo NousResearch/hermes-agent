@@ -12,13 +12,14 @@ keeps resolving.
 import functools
 import json
 import logging
+import os
 import re
 import shlex
 import stat
 from pathlib import Path
 from typing import Any, Optional
 
-from tools.shell_heredoc import strip_inert_heredoc_bodies
+from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
 logger = logging.getLogger("tools.terminal_tool")
 
@@ -470,14 +471,17 @@ def _strip_trailing_amp(command: str) -> str:
 
 
 def _approval_identity(command: str) -> tuple:
-    """Everything the approval path keys a decision on for *command*: hardline verdict, the
-    dangerous pattern key/description (what session/permanent approvals are stored under), the
-    sudo-stdin floor, runtime self-delete, the user's deny rules and the permanent allowlist."""
+    """Everything the approval path keys a decision on for *command*: hardline verdict and whether
+    that scan finished (an unfinished one asks for a one-shot approval), the dangerous pattern
+    key/description (what session/permanent approvals are stored under), the sudo-stdin floor,
+    runtime self-delete, the user's deny rules and the permanent allowlist."""
     from agent.runtime_self_protection import command_deletes_runtime
-    from tools.approval import _command_matches_permanent_allowlist, _match_user_deny_rule
-    from tools.approval_detection import _check_sudo_stdin_guard, detect_dangerous_command, detect_hardline_command
+    from approval.gate import _command_matches_permanent_allowlist, _match_user_deny_rule
+    from approval.detection.patterns import (
+        _check_sudo_stdin_guard, detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete)
     return (
         tuple(detect_hardline_command(command)),
+        hardline_scan_incomplete(command),
         tuple(detect_dangerous_command(command)),
         tuple(_check_sudo_stdin_guard(command)),
         command_deletes_runtime(command),
@@ -576,8 +580,8 @@ def gateway_lifecycle_block(
     a self-restart into a respawn loop, so it passes too.
     Returns the JSON error string when blocked, else None.
     """
-    from tools.environments.sandbox_scope import hosted_scope
-    from tools.process_registry import _is_supervised_gateway_process
+    from terminal_backends.hosted_scope import hosted_scope
+    from gateway.systemd_scope import _is_supervised_gateway_process
     from tools.terminal_tool import _resolve_command_cwd, get_session_cwd
 
     # A hosted command runs in the agent's remote sandbox, which cannot reach this gateway; the
@@ -616,6 +620,9 @@ def gateway_lifecycle_block(
     unsafe, refusal = scan_gateway_lifecycle(
         command,
         cwd=guard_cwd,
+        # Local backend only: the command shares this process's PID namespace, and the probe above
+        # proved this process IS the supervised gateway (#149944).
+        gateway_pid=os.getpid() if env_type == "local" else None,
         read_remote_script=lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES),
     )
     if unsafe and refusal:
@@ -660,7 +667,7 @@ def self_repo_block(
     backends cannot reach that checkout. Returns the JSON error string when
     blocked, else None.
     """
-    from tools.self_repo_guard import detect_self_repo_git_mutation, guard_active
+    from approval.detection.self_repo_guard import detect_self_repo_git_mutation, guard_active
     from tools.terminal_tool import _resolve_command_cwd
 
     if not guard_active():
@@ -670,7 +677,7 @@ def self_repo_block(
     if not hit:
         return None
     logger.warning("Blocked self-repo git mutation (command: %s)", _safe_command_preview(command))
-    return _blocked_json(msg, "blocked")
+    return _blocked_json(msg or "Blocked self-repo git mutation.", "blocked")
 
 
 def locked_skill_block(*, command: str, cwd: str, workdir: Optional[str], session_key: str) -> Optional[str]:

@@ -15,11 +15,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from agent.file_safety import HOME_CREDENTIAL_DIRS
+from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
-from hermes_cli._subprocess_compat import IS_WINDOWS, harden_git_argv, noninteractive_git_env, windows_hide_flags
+from hermes_cli._subprocess_compat import (
+    FILTER_DISCOVERY_FAILED,
+    IS_WINDOWS,
+    harden_git_argv,
+    noninteractive_repo_git_env,
+    windows_hide_flags,
+)
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
 from hermes_cli.sizefmt import format_bytes
+from hermes_platform.resolver.git import inspect_git
 
 # ── Plugin context-reference provider API ────────────────────────────────────
 
@@ -227,7 +234,7 @@ async def preprocess_context_references_async(
     refs = parse_context_references(message, plugins=plugins)
     if not refs:
         return ContextReferenceResult(message=message, original_message=message)
-    from tools.hosted_tool_policy import host_feature_refusal
+    from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("context_references", "@-references"):
         return ContextReferenceResult(message=message, original_message=message, references=refs,
                                       warnings=[refusal], blocked=True)
@@ -468,9 +475,16 @@ def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None)
 
 
 def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], label: str) -> Expansion:
+    if not inspect_git(cwd=cwd).usable:
+        return f"{ref.raw}: git is not available", None
+    # The repository's named clean/smudge/process filters run during `diff` on a stat-dirty file:
+    # their commands are emptied, and git is not spawned when they cannot be discovered.
+    env = noninteractive_repo_git_env(cwd)
+    if env is None:
+        return f"{ref.raw}: {FILTER_DISCOVERY_FAILED}", None
     try:
         # Repo-supplied config/attributes must never execute code (GHSA-7x36-8jrh-v4pw).
-        result = _run_quiet(["git", *harden_git_argv(args)], cwd, 30, env=noninteractive_git_env())
+        result = _run_quiet(["git", *harden_git_argv(args)], cwd, 30, env=env)
     except subprocess.TimeoutExpired:
         return f"{ref.raw}: git command timed out (30s)", None
     if result.returncode != 0:
@@ -488,8 +502,19 @@ async def _fetch_url_content(url: str, *, url_fetcher: UrlFetcher = None) -> str
 
 async def _default_url_fetcher(url: str) -> str:
     from tools.web_tools import web_extract_tool
-    docs = json.loads(await web_extract_tool([url], format="markdown")).get("results", [])
-    return str(docs[0].get("content") or docs[0].get("raw_content") or "").strip() if docs else ""
+    payload = json.loads(await web_extract_tool([url], format="markdown"))
+    docs = payload.get("results", [])
+    if not docs:
+        if payload.get("error"):  # refused before any fetch (secret in the URL, no backend)
+            raise ValueError(payload["error"])
+        return ""
+    page = docs[0]
+    if page.get("blocked_by_policy"):
+        raise ValueError(page.get("error") or "Blocked by website policy")
+    content = str(page.get("content") or page.get("raw_content") or "").strip()
+    if not content and page.get("error"):  # SSRF refusal or a failed fetch
+        raise ValueError(page["error"])
+    return content
 
 
 def _is_under(path: Path, root: Path) -> bool:
@@ -526,7 +551,7 @@ def _agent_staged_path(path: Path) -> bool:
     backend-visible path via ``to_agent_visible_cache_path``.
     """
     try:
-        from tools.credential_files import get_cache_directory_mounts
+        from terminal_backends.credential_files import get_cache_directory_mounts
         return any(_is_under(path, Path(entry["host_path"]).expanduser().resolve())
                    for entry in get_cache_directory_mounts())
     except Exception:
@@ -554,9 +579,10 @@ def _ensure_reference_path_allowed(path: Path) -> None:
     home, hermes_home = Path(os.path.expanduser("~")).resolve(), get_hermes_home().resolve()
     blocked_exact = {home / rel for rel in _SENSITIVE_HOME_FILES} | {hermes_home / ".env"}
     blocked_dirs = [home / rel for rel in HOME_CREDENTIAL_DIRS] + [hermes_home / rel for rel in _SENSITIVE_HERMES_DIRS]
-    if path in blocked_exact:
+    # deny_key: macOS/Windows open ~/.ssh for ~/.SSH while resolve() keeps the typed case (#51474).
+    if deny_key(path) in {deny_key(p) for p in blocked_exact}:
         raise ValueError("path is a sensitive credential file and cannot be attached")
-    if any(_is_under(path, blocked_dir) for blocked_dir in blocked_dirs):
+    if any(deny_path_under(path, blocked_dir) for blocked_dir in blocked_dirs):
         raise ValueError("path is a sensitive credential or internal Hermes path and cannot be attached")
     # Anchor to the canonical read deny-list (agent/file_safety.get_read_block_error): the
     # narrow list above never caught auth.json, .anthropic_oauth.json, mcp-tokens/, webhook
@@ -665,7 +691,7 @@ def _agent_visible_path(path: Path) -> str:
     try:
         from tools.terminal_tool import _ensure_terminal_env_bridged
         _ensure_terminal_env_bridged()
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
         return to_agent_visible_cache_path(str(path))
     except Exception:
         return str(path)

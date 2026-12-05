@@ -8,6 +8,7 @@ from contextlib import suppress
 from typing import Any
 
 from agent.agent_init_params import _GATEWAY_IDENTITY_PARAMS
+from agent.agent_init_session import agent_interface
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger("run_agent")
@@ -53,9 +54,13 @@ def _warn_memory_provider_unavailable(name: str, reason: str = "", say=None) -> 
     ), say=say)
 
 
-def resolve_memory_provider(name: str, say=None):
-    """The configured provider ready to add, or None after telling the user why not (once per home)."""
-    from plugins.memory import find_provider_dir, load_memory_provider, parked_provider_notice
+def resolve_memory_provider(name: str, say=None, *, agent=None):
+    """The configured provider ready to add, or None after telling the user why not (once per home).
+    When *agent* runs unattended (a cron run) nobody sees this start, so a migration's outcome waits in
+    the home for its next watched turn (``deliver_kept_startup_notices``) instead of going to *say*."""
+    from agent.side_question_lease import is_unattended_turn
+    attended = agent is None or not is_unattended_turn(agent)
+    from plugins.memory import find_provider_dir, load_memory_provider, missing_dependencies_notice, parked_provider_notice
 
     provider = load_memory_provider(name)
     if provider is None:
@@ -68,13 +73,13 @@ def resolve_memory_provider(name: str, say=None):
             # The provider left core for the catalog (or was never installed): fetch it once.
             from hermes_cli.memory_provider_migration import recover_at_startup
 
-            if recover_at_startup(name, say=say):
+            if recover_at_startup(name, say=say if attended else None):
                 provider = load_memory_provider(name)
         # Installed (now or before) yet not loading: neither "not installed" nor an install notice explains that.
         if provider is None and find_provider_dir(name) is not None:
+            fix = missing_dependencies_notice(name) or "The log names the error; `hermes memory status` shows the plugin's state."
             _warn_once(name, f"⚠ Memory provider '{name}' is installed but failed to load, so external memory is off "
-                             "for this session (built-in memory still works). The log names the error; "
-                             "`hermes memory status` shows the plugin's state.", say=say, kind="load")
+                             f"for this session (built-in memory still works). {fix}", say=say, kind="load")
     if provider is None or provider.is_available():
         return provider
     if _unavailable_warning_key(name) not in _warned_unavailable_providers:
@@ -84,7 +89,7 @@ def resolve_memory_provider(name: str, say=None):
             reason = provider.unavailable_reason()
         except Exception:  # health: allow BLE001 -- a provider's own hint must never break agent init
             logger.debug("unavailable_reason() failed for %s", name, exc_info=True)
-        _warn_memory_provider_unavailable(name, reason, say=say)
+        _warn_memory_provider_unavailable(name, " ".join(filter(None, (reason, missing_dependencies_notice(name)))), say=say)
     return None
 
 
@@ -97,8 +102,14 @@ def _stored_transcript_kwargs(agent) -> dict[str, Any]:
     count, resumed = 0, False
     if db:
         with suppress(Exception):
-            count = int((db.get_session_list_row(sid) or {}).get("message_count") or 0)
-            resumed = count > 0 and db.latest_message_row_id(sid, role="assistant", require_text=False) is not None
+            store = agent_interface(agent)
+            if store is not None:
+                row = store.sessions.list_row(sid)
+                count = int(row.message_count or 0) if row is not None else 0
+                resumed = count > 0 and store.messages.latest_row_id(sid, role="assistant", require_text=False) is not None
+            else:
+                count = int((db.get_session_list_row(sid) or {}).get("message_count") or 0)
+                resumed = count > 0 and db.latest_message_row_id(sid, role="assistant", require_text=False) is not None
     return {"resumed": resumed, "message_count": count}
 
 
@@ -124,12 +135,15 @@ def _memory_provider_init_kwargs(agent, platform) -> dict[str, Any]:
     # Session title (e.g. honcho derives chat-scoped session keys from it).
     if agent._session_db:
         with suppress(Exception):
-            _st = agent._session_db.get_session_title(agent.session_id)
+            store = agent_interface(agent)
+            _st = (store.sessions.get_title(agent.session_id) if store is not None
+                   else agent._session_db.get_session_title(agent.session_id))
             if _st:
                 kwargs["session_title"] = _st
-                _source = agent._session_db.get_session_title_source(agent.session_id)
+                _source = (store.sessions.get_title_source(agent.session_id) if store is not None
+                           else agent._session_db.get_session_title_source(agent.session_id))
                 if _source:
-                    kwargs["session_title_source"] = _source
+                    kwargs["session_title_source"] = _source.value if store is not None else _source
     # Gateway user/chat identity for per-user scoping (gateway_session_key: stable per-chat
     # Honcho session isolation).
     for _ident in _GATEWAY_IDENTITY_PARAMS:

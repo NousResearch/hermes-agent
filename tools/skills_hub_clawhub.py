@@ -71,9 +71,6 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
     ZIP_DOWNLOAD_CHUNK_BYTES = 64 * 1024
     _SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*$")
 
-    _query_terms = staticmethod(_query_terms)
-    _dedupe_results = staticmethod(_dedupe_results)
-    _search_score = staticmethod(_search_score)
     _get_json = staticmethod(_get_json)
 
     @staticmethod
@@ -248,7 +245,8 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
             return None
         slug, skill_data = detail
         # Keep the requested identity even when the detail payload omits its owner.
-        owner = self._parse_identifier(identifier)[1] or self._owner_from_payload(skill_data)
+        parsed_id = self._parse_identifier(identifier)
+        owner = (parsed_id[1] if parsed_id is not None else None) or self._owner_from_payload(skill_data)
         owner_params = {"owner": owner} if owner else None
         latest_version = self._resolve_latest_version(slug, skill_data, owner=owner)
         if not latest_version:
@@ -272,7 +270,8 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
                 "ClawHub fetch for %s resolved version %s but could not retrieve file content", slug, latest_version,
             )
             return None
-        return SkillBundle(name=slug, files=files, source="clawhub",
+        bundle_files: dict[str, str | bytes] = dict(files)
+        return SkillBundle(name=slug, files=bundle_files, source="clawhub",
                            identifier=f"@{owner}/{slug}" if owner else slug, trust_level="community")
 
     def inspect(self, identifier: str) -> Optional[SkillMeta]:
@@ -281,7 +280,8 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
             return None
         slug, data = detail
         meta = self._item_to_meta({**data, "slug": data.get("slug") or slug})
-        owner = self._parse_identifier(identifier)[1] or self._owner_from_payload(data)
+        parsed_id = self._parse_identifier(identifier)
+        owner = (parsed_id[1] if parsed_id is not None else None) or self._owner_from_payload(data)
         if meta is not None and owner:
             meta.identifier = f"@{owner}/{slug}"
             meta.extra["owner"] = owner
@@ -390,6 +390,8 @@ class ClawHubSource(GuardedFetchMixin, SkillSource):
             delay = 2.0 * (2 ** attempt)
             try:
                 resp = hub()._skills_hub_http_get(url, timeout=20)
+            except hub().SkillsHubFetchBlocked:
+                return None
             except (httpx.HTTPError, OSError):
                 reason = "transport error"
             else:

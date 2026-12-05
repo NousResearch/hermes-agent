@@ -15,8 +15,10 @@ import itertools
 
 from scripts.code_health.py_ast import _FUNCS, Ctx, _call_name, _deferred_parts, _dotted, _eager
 from scripts.code_health.py_rules_error_predicate import private_error_predicate
+from scripts.code_health.py_rules_log_content import user_content_in_log
 from scripts.code_health.py_rules_sleep import wall_clock_sleep
 from scripts.code_health.py_rules_sqlite import untracked_state_connect
+from scripts.code_health.py_rules_utils_imports import product_reach
 
 _CAPTURE_CALLS = {
     "get_hermes_home",
@@ -877,6 +879,9 @@ def raw_thread(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
 _LEGACY_PROFILE_SETTERS = frozenset({
     "hermes_constants.set_hermes_home_override",
     "agent.secret_scope.set_secret_scope",
+    "terminal_backends.terminal_scope.set_terminal_scope",
+    "terminal_backends.terminal_scope.install_profile_terminal_scope",
+    # The old module name still imports (a generated file forwards it), so a call through it is still a setter call.
     "tools.terminal_scope.set_terminal_scope",
     "tools.terminal_scope.install_profile_terminal_scope",
 })
@@ -920,4 +925,6 @@ CHECKERS: dict[str, Callable[[ast.Module, Ctx], Iterable[int]]] = {
     "HX014": private_error_predicate,
     "HX015": untracked_state_connect,
     "HX016": legacy_profile_setter,
+    "HX017": user_content_in_log,
+    "HX018": product_reach,
 }

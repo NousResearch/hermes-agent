@@ -58,7 +58,8 @@ import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
 
 export type MessageGroup = { id: string; weight: number } & (
-  { index: number; kind: 'standalone' } | { ids: string[]; indices: number[]; kind: 'turn' }
+  | { index: number; kind: 'standalone' }
+  | { ids: string[]; indices: number[]; kind: 'turn' }
 )
 
 // DOM is bounded by a render-cost budget, not a message/turn count. The
@@ -1542,7 +1543,16 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         setRestoreGrowTick(tick => tick + 1)
       }
     }
-  }, [anchorBeforePrepend, expandWindow, growBudget, paneBudget, paneVisible, releaseParkedRestore, setRenderBudget, structuralSignature])
+  }, [
+    anchorBeforePrepend,
+    expandWindow,
+    growBudget,
+    paneBudget,
+    paneVisible,
+    releaseParkedRestore,
+    setRenderBudget,
+    structuralSignature
+  ])
 
   // Prepend an older page while preserving the on-screen position. The user is
   // scrolled up (reading history) so the stick-to-bottom lock is escaped and

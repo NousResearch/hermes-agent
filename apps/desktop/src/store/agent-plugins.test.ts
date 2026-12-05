@@ -466,10 +466,16 @@ describe('toggleAgentPlugin restart-required outcome (HADESK-215)', () => {
     await toggleAgentPlugin(ownerA as GatewayRequest, 'demo', true, 'Failed', 'workbot')
     await toggleAgentPlugin(ownerA as GatewayRequest, 'other', true, 'Failed', 'workbot')
 
-    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(true)
-    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'default', ownerA.ownerKey)).toBe(false)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(
+      true
+    )
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'default', ownerA.ownerKey)).toBe(
+      false
+    )
     expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', null, ownerA.ownerKey)).toBe(false)
-    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerB.ownerKey)).toBe(false)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerB.ownerKey)).toBe(
+      false
+    )
     expect(pendingRestartKeysInScope($agentPluginsPendingRestart.get(), 'workbot', ownerA.ownerKey)).toEqual([
       'demo',
       'other'
@@ -477,23 +483,33 @@ describe('toggleAgentPlugin restart-required outcome (HADESK-215)', () => {
 
     // Toggling demo back OFF clears only demo even though backend returns restart_required: true on disable.
     await toggleAgentPlugin(ownerA as GatewayRequest, 'demo', false, 'Failed', 'workbot')
-    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(false)
-    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'other', 'workbot', ownerA.ownerKey)).toBe(true)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(
+      false
+    )
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'other', 'workbot', ownerA.ownerKey)).toBe(
+      true
+    )
 
     // Uninstalling other clears its pending-restart entry.
     await removeAgentPlugin(ownerA as GatewayRequest, 'other', 'Failed', 'workbot')
-    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'other', 'workbot', ownerA.ownerKey)).toBe(false)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'other', 'workbot', ownerA.ownerKey)).toBe(
+      false
+    )
 
     // Re-enabling demo and loading a list where demo is still enabled preserves pending state,
     // while a list where demo was externally disabled prunes it.
     await toggleAgentPlugin(ownerA as GatewayRequest, 'demo', true, 'Failed', 'workbot')
     ownerA.mockResolvedValueOnce({ plugins: [row({ key: 'demo', status: 'enabled' })] })
     await loadAgentPlugins(ownerA as GatewayRequest, 'workbot')
-    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(true)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(
+      true
+    )
 
     ownerA.mockResolvedValueOnce({ plugins: [row({ key: 'demo', status: 'disabled' })] })
     await loadAgentPlugins(ownerA as GatewayRequest, 'workbot')
-    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(false)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(
+      false
+    )
 
     // Connection-scoped clearing clears conn-a without touching conn-b, and gateway disconnect->open clears all.
     await toggleAgentPlugin(ownerA as GatewayRequest, 'demo', true, 'Failed', 'workbot')
@@ -505,8 +521,12 @@ describe('toggleAgentPlugin restart-required outcome (HADESK-215)', () => {
     await toggleAgentPlugin(ownerB as GatewayRequest, 'demo', true, 'Failed', 'workbot')
 
     clearAgentPluginRestartAfterGatewayRestart(agentPluginRestartTarget({ connectionId: 'conn-a', profile: 'workbot' }))
-    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(false)
-    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerB.ownerKey)).toBe(true)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(
+      false
+    )
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerB.ownerKey)).toBe(
+      true
+    )
 
     $gatewayState.set('closed')
     $gatewayState.set('open')

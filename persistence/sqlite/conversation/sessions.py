@@ -451,6 +451,10 @@ class SQLiteSessionRepository:
         model_config: Optional[Mapping[str, Any]] = None,
         system_prompt: Optional[str] = None,
         title: Optional[str] = None,
+        project_id: Optional[str] = None,
+        cwd: Optional[str] = None,
+        git_branch: Optional[str] = None,
+        git_repo_root: Optional[str] = None,
     ) -> SessionRecord:
         holder = self._store.holder()
         model_config = dict(model_config) if model_config else None
@@ -460,10 +464,11 @@ class SQLiteSessionRepository:
                 return None, conflict
             conn.execute(
                 """INSERT INTO sessions (
-                   id, source, model, model_config, system_prompt, started_at
-                ) VALUES (?, ?, ?, ?, ?, ?)""",
+                   id, source, model, model_config, system_prompt, started_at,
+                   project_id, cwd, git_branch, git_repo_root
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (session_id, source, model, json.dumps(model_config) if model_config else None,
-                 system_prompt, time.time()))
+                 system_prompt, time.time(), project_id, cwd, git_branch, git_repo_root))
             if title is not None:
                 clean_title = sanitize_title(str(title))
                 if clean_title:
@@ -901,6 +906,7 @@ class SQLiteSessionRepository:
                 compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
                 include_hidden=query.include_hidden, include_subagents=query.include_subagents,
                 local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
+                project_id=query.project_id,
             )
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
 

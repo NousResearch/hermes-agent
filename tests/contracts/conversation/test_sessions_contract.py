@@ -1962,6 +1962,8 @@ def test_create_exclusive_writes_the_bare_row_once(backend, scope_a):
     with pytest.raises(ValueError):
         store_a.sessions.create_exclusive(SessionId("sess-ex4"), source="cli", title="x" * (MAX_TITLE_LENGTH + 1))
     assert store_a.sessions.get(SessionId("sess-ex4")) is None
+    # CONTRACT: without a project or workspace the row is unfiled (folder-infer) and has no cwd.
+    assert (bare.project_id, bare.cwd, bare.git_branch, bare.git_repo_root) == (None, None, None, None)
 
 
 def test_create_exclusive_refuses_a_held_title_before_writing(backend, scope_a):

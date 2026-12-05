@@ -207,6 +207,9 @@ class SessionListingMixin:
         workspace = getattr(query, "workspace_key", None)
         if workspace and not _in_workspace(row, workspace):
             return False
+        project_id = getattr(query, "project_id", None)
+        if project_id and row["project_id"] != project_id:
+            return False
         if query.min_message_count > 0 and not any(  # the floor counts the compression lineage, not one segment
                 self._counter(scope, sid) >= query.min_message_count for sid in self._chain_members(table, row["session_id"])):
             return False

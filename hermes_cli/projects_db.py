@@ -501,6 +501,43 @@ def project_for_path(conn: sqlite3.Connection, path: str, *, include_archived: b
     return get_project(conn, max(owners, key=lambda r: len(r["folder"]))["pid"]) if owners else None
 
 
+def project_folder(project: Project) -> Optional[str]:
+    """The folder a session filed in ``project`` works in: the primary path, else the first folder."""
+    return project.primary_path or next(
+        (f.path for f in project.folders if f.is_primary), project.folders[0].path if project.folders else None)
+
+
+def session_project_ref(project: Project) -> dict:
+    """The compact ``project`` object an API session payload carries."""
+    return {"id": project.id, "slug": project.slug, "name": project.name, "icon": project.icon,
+            "color": project.color, "folder": project_folder(project), "board_slug": project.board_slug}
+
+
+def resolve_active_project(home: Path | str, id_or_slug: str) -> Optional[Project]:
+    """The ACTIVE project ``id_or_slug`` names in ``<home>/projects.db`` (id first, then slug);
+    ``None`` for an unknown or archived one, or when the profile has no projects.db (never created here)."""
+    db_path = Path(home) / "projects.db"
+    ref = str(id_or_slug or "").strip()
+    if not ref or not db_path.is_file():
+        return None
+    with connect_closing(db_path) as conn:
+        project = get_project(conn, ref)
+    return None if project is None or project.archived else project
+
+
+def session_project_refs(home: Path | str, project_ids: Iterable[Optional[str]]) -> dict[str, dict]:
+    """``{project_id: session_project_ref}`` for the given ids in ``<home>/projects.db`` (archived
+    included: a session stays labelled with the project it was filed in). Ids naming nothing are
+    omitted; projects.db is opened only for at least one id and never created here."""
+    wanted = sorted({str(pid) for pid in project_ids if pid})
+    db_path = Path(home) / "projects.db"
+    if not wanted or not db_path.is_file():
+        return {}
+    with connect_closing(db_path) as conn:
+        return {pid: session_project_ref(p) for pid in wanted
+                if (p := get_project(conn, pid)) is not None and p.id == pid}
+
+
 def branch_name_for(project: Project, task_id: str, *, title: str = "") -> str:
     """Deterministic ``<project-slug>/<task-id>[-<title-slug>]`` branch name for a project-linked kanban
     task (stable and human-meaningful, replacing the random ``wt/<task-id>`` fallback)."""

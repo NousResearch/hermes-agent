@@ -492,6 +492,10 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         model_config: Optional[Mapping[str, JsonValue]] = None,
         system_prompt: Optional[str] = None,
         title: Optional[str] = None,
+        project_id: Optional[str] = None,
+        cwd: Optional[str] = None,
+        git_branch: Optional[str] = None,
+        git_repo_root: Optional[str] = None,
     ) -> SessionRecord:
         scope = self._backend.scope
         table = self._table(scope)
@@ -504,8 +508,9 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         if clean:
             self._resolve_title_conflict(scope, table, session_id, clean)
         row = blank_session_row(session_id, lineage_kind=SessionLineageKind.NONE, model_config=model_config)
-        # An API-server create sets only the source, model, model config, system prompt and title on a blank row.
-        row.update(source=source, model=model, system_prompt=system_prompt, title=clean)
+        # An API-server create sets only the source, model, model config, system prompt, title, project and workspace on a blank row.
+        row.update(source=source, model=model, system_prompt=system_prompt, title=clean, project_id=project_id,
+                   cwd=cwd, git_branch=git_branch, git_repo_root=git_repo_root)
         sync_lineage_markers(row)
         table[session_id] = row
         return self._record(scope, row)

@@ -18,6 +18,34 @@ from urllib.parse import quote
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _PR = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
+# Reserved owner placeholder: a card may declare ``OWNER/<repo>`` when the
+# concrete owner is only known at publication time. It is a placeholder, NOT a
+# GitHub owner: it binds a PR of the SAME repository name, whatever owner the
+# PR URL carries. A contract with a concrete owner only ever matches that owner.
+_CONTRACT_OWNER_PLACEHOLDER = "OWNER"
+
+
+def contract_accepts_pr(contract: str, pr_repo: str) -> bool:
+    """Whether a persisted ``completion_contract`` covers a PR in ``pr_repo``.
+
+    Two accepted forms, both narrow on purpose:
+
+    * the contract names the exact repository (``acme/repo``) — the PR must be
+      in that very repository;
+    * the contract uses the reserved placeholder owner (``OWNER/repo``) — the
+      PR must be in a repository with that NAME; the owner comes from the PR
+      URL.
+
+    A concrete owner never matches a different owner, and the placeholder never
+    matches a different repository name.
+    """
+    if contract == pr_repo:
+        return True
+    c_owner, _, c_name = contract.partition("/")
+    p_owner, _, p_name = pr_repo.partition("/")
+    if not (c_name and p_name):
+        return False
+    return c_owner == _CONTRACT_OWNER_PLACEHOLDER and c_name == p_name
 
 
 def validate_contract(value: str | None) -> str:
@@ -146,7 +174,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
         declared = _PR.fullmatch(contract)
         url = contract if declared else published_pr
         match = _PR.fullmatch(url or "")
-        if not match or (not declared and match[1] != contract) or (declared and published_pr and published_pr != contract):
+        if not match or (not declared and not contract_accepts_pr(contract, match[1])) or (declared and published_pr and published_pr != contract):
             receipt["detail"] = "Supply metadata.published_pr matching the persisted completion contract."
             return receipt
         repo, number = match[1], int(match[2])

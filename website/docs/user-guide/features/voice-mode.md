@@ -489,6 +489,35 @@ DISCORD_ALLOWED_USERS=284102345871466496
 
 ## Configuration Reference
 
+### ElevenLabs word-confidence marks
+
+For ElevenLabs **file transcription**, set `stt.elevenlabs.flag_below_logprob` to a
+finite number (for example `-1.0`) to append `[?]` to word tokens whose
+[`words[].logprob`](https://elevenlabs.io/docs/api-reference/speech-to-text/convert)
+is strictly below that threshold: `cash` becomes `cash[?]`. The marker lets the
+agent identify uncertain speech and ask for confirmation; it does not correct a
+word or guarantee that the agent will ask.
+
+The default is `null` (off), which preserves the plain transcript and the existing
+request. A score equal to the threshold is not marked. Spacing and audio events
+are not marked; punctuation and separate spacing tokens are preserved. Missing,
+nonnumeric or non-finite scores leave the affected token unchanged. For Scribe
+JSON object responses, absent or empty word lists, entries without string text,
+and token sequences that do not reproduce the normalized transcript leave the
+plain transcript unchanged. Blank word tokens are never marked, so silence keeps
+the existing no-speech result. A nonblank word token with leading or trailing
+whitespace also leaves the entire plain transcript unchanged rather than placing
+a mark across a word/spacing boundary. This setting does
+not affect realtime streaming or direct-to-provider Desktop dictation; use the
+gateway relay (`voice.client_direct: false`) for Desktop file transcription.
+
+```yaml
+stt:
+  provider: elevenlabs
+  elevenlabs:
+    flag_below_logprob: -1.0  # null to disable; zero is also a valid threshold
+```
+
 ### config.yaml
 
 ```yaml

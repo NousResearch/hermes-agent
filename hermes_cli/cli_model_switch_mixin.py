@@ -123,9 +123,33 @@ def _main_slot_serves(model) -> bool:
 
 def _heal_bare_custom_provider(provider, *, base_url, model):
     """Bare ``custom`` is a billing class, not a routable identity, and an empty provider names none
-    (#132648): recover the durable ``custom:<name>`` menu key from the endpoint or model, else None."""
-    if str(provider or "").strip().lower() not in ("", "custom"):
-        return provider
+    (#132648): recover the durable ``custom:<name>`` menu key from the endpoint or model, else None.
+
+    A NAMED ``custom:<name>`` entry that was deleted or renamed after the row was persisted is
+    equally unroutable: the CLI resolve path hard-fails agent init with "Unknown provider
+    '<name>'" and ``/model`` cannot recover, because the switch resolves the stored provider
+    before the new pick applies — a dead-ended session (#75128's heal covers the TUI gateway
+    only). Heal through the same shared ladder (endpoint -> model -> configured custom entry);
+    when no entry serves the row, drop the route so resume opens on the configured default and
+    the user can re-pick, instead of bricking the session."""
+    name = str(provider or "").strip().lower()
+    if name not in ("", "custom"):
+        if not name.startswith("custom:"):
+            return provider
+        from hermes_cli.runtime_provider import is_routable_provider
+        if is_routable_provider(name):
+            return provider
+        # ``custom:<built-in>`` (e.g. custom:opencode-zen persisted by a picker switch under an
+        # explicit endpoint) is routable through the suffix provider and the row's own base_url —
+        # only heal slugs whose name spells nothing routable.
+        suffix = name.split(":", 1)[1].strip()
+        if suffix and is_routable_provider(suffix):
+            return provider
+        try:
+            from hermes_cli.runtime_provider import canonical_custom_identity
+            return canonical_custom_identity(base_url=base_url or None, model=model or None) or None
+        except Exception:
+            return None
     if not str(provider or "").strip():
         if _main_slot_serves(model):
             return None

@@ -1,5 +1,7 @@
 import { externalUrlTarget } from '@hermes/shared'
 
+import { providerDisplayName } from './model-status-label'
+
 // Structured turn-error descriptor forwarded by the gateway (see
 // agent/error_surface.py). Names WHICH layer of the stack failed and the
 // classifier's failure code so the error card can say what happened in plain
@@ -188,13 +190,13 @@ function freePlanFields(raw: { billing_url?: unknown; code?: unknown; org_id?: u
 // OAuth-only providers never take a pasted API key; an older backend that
 // omitted `auth_kind` (or dropped `provider` on a pre-agent resolution
 // failure) must still route to sign-in instead of Settings → API keys.
-const OAUTH_ONLY_PROVIDER_LABELS: Readonly<Record<string, string>> = {
-  'minimax-oauth': 'MiniMax',
-  nous: 'Nous Portal',
-  'openai-codex': 'ChatGPT or Codex Subscription',
-  'qwen-oauth': 'Qwen Code',
-  'xai-oauth': 'xAI Grok'
-}
+const OAUTH_ONLY_PROVIDERS: ReadonlySet<string> = new Set([
+  'minimax-oauth',
+  'nous',
+  'openai-codex',
+  'qwen-oauth',
+  'xai-oauth'
+])
 
 const OAUTH_AUTH_ERROR_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bnot logged into nous portal\b|\bno (?:access|refresh) token found for nous portal\b/i, 'nous'],
@@ -222,12 +224,12 @@ export function resolveAuthErrorSurface(
 
   const normalizedProvider = surface.provider?.trim().toLowerCase()
 
-  if (normalizedProvider && normalizedProvider in OAUTH_ONLY_PROVIDER_LABELS) {
+  if (normalizedProvider && OAUTH_ONLY_PROVIDERS.has(normalizedProvider)) {
     return {
       ...surface,
       authKind: 'oauth',
       provider: normalizedProvider,
-      providerLabel: surface.providerLabel || OAUTH_ONLY_PROVIDER_LABELS[normalizedProvider]
+      providerLabel: surface.providerLabel || providerDisplayName(normalizedProvider)
     }
   }
 
@@ -241,7 +243,7 @@ export function resolveAuthErrorSurface(
         ...surface,
         authKind: 'oauth',
         provider: slug,
-        providerLabel: surface.providerLabel || OAUTH_ONLY_PROVIDER_LABELS[slug]
+        providerLabel: surface.providerLabel || providerDisplayName(slug)
       }
     }
   }

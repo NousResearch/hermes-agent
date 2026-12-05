@@ -56,8 +56,12 @@
     // 401s in gated mode (the token isn't injected there). fetchJSON throws
     // Error("<status>: <body>") on non-2xx — the call sites' .catch() relies
     // on that to surface errors, so we let it propagate (don't swallow).
-    const url = "/api/plugins/hermes-achievements" + path;
-    return SDK.fetchJSON(url, options);
+    let fullPath = "/api/plugins/hermes-achievements" + path;
+    const urlProfile = new URLSearchParams(window.location.search).get("profile");
+    if (urlProfile) {
+      fullPath += (fullPath.indexOf("?") >= 0 ? "&" : "?") + "profile=" + encodeURIComponent(urlProfile);
+    }
+    return SDK.fetchJSON(fullPath, options);
   }
 
   function AchievementIcon({ icon }) {

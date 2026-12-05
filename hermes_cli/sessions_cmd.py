@@ -7,6 +7,7 @@ import — must run without opening the session store, which a malformed schema 
 """
 
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -15,9 +16,13 @@ from functools import partial
 from pathlib import Path
 
 from hermes_cli.cli_output import print_truncated
+from hermes_cli.config_defaults import SESSION_LIST_SORT_DEFAULT, SESSION_LIST_SORT_VALUES
 from hermes_cli.sessions_cmd_browse import _relative_time, _session_browse_picker
 from persistence.core.errors import PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
 from persistence.housekeeping.maintenance import PruneCriteria
+
+
+logger = logging.getLogger(__name__)
 
 
 def get_hermes_home():
@@ -338,16 +343,17 @@ def _default_exclude(args):
 _AUTOMATED_SOURCES = ("cron", "webhook", "push", "kanban", "tool", "oneshot")
 
 
-def _listing_scope(args) -> dict:
+def _listing_scope(args, *, order_by_last_active=True) -> dict:
     """``list_sessions_rich`` scope of ``sessions list`` / ``browse``: human threads ranked by their
-    last message, one row per compression lineage (the tip you resume). ``--all`` brings back
+    last message (``sessions list`` passes ``--sort`` / ``sessions.list_sort`` through to rank by
+    creation instead), one row per compression lineage (the tip you resume). ``--all`` brings back
     automated (``tool`` included) and empty rows; an explicit ``--source`` does for its own rows."""
     source = getattr(args, "source", None)
     show_all = getattr(args, "all", False)
     unfiltered = show_all or bool(source)
     exclude = None if show_all else _default_exclude(args) if source else list(_AUTOMATED_SOURCES)
     return dict(source=source, exclude_sources=exclude, min_message_count=0 if unfiltered else 1,
-                order_by_last_active=True)
+                order_by_last_active=order_by_last_active)
 
 
 def _surface_reader(store):
@@ -358,11 +364,25 @@ def _surface_reader(store):
 
 def _cmd_list(args, *, persistence=None):
     from persistence.conversation.sessions import workspace_key as _ws_key
+    # CLI --sort wins; otherwise use the user's runtime config, then the default.
+    sort_order = getattr(args, "sort", None)
+    sort_source = "--sort"
+    if sort_order is None:
+        from hermes_cli.config import load_config
+        sort_order = load_config().get("sessions", {}).get("list_sort", SESSION_LIST_SORT_DEFAULT)
+        sort_source = "sessions.list_sort"
+    if sort_order not in SESSION_LIST_SORT_VALUES:
+        logger.warning(
+            "Ignoring invalid %s=%r; expected one of %s; using %r",
+            sort_source, sort_order, ", ".join(SESSION_LIST_SORT_VALUES), SESSION_LIST_SORT_DEFAULT,
+        )
+        sort_order = SESSION_LIST_SORT_DEFAULT
     # LIMIT lives in the query, so probe one row past the cap: it is the only way to know the
     # page was cut without a second COUNT query (``--limit 0`` is ``LIMIT 0``: no rows, no probe).
     limit = getattr(args, "limit", 20)
     sessions = _surface_reader(persistence).list_sessions_rich(
-        limit=limit + 1 if limit > 0 else limit, **_listing_scope(args))
+        limit=limit + 1 if limit > 0 else limit,
+        **_listing_scope(args, order_by_last_active=(sort_order == SESSION_LIST_SORT_DEFAULT)))
     truncated = limit > 0 and len(sessions) > limit
     sessions = sessions[:limit] if truncated else sessions
 

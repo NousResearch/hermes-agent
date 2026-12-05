@@ -580,7 +580,8 @@ def ensure_hermes_home():
 
 # ---- Config loading/saving ----
 
-from hermes_cli.config_defaults import DEFAULT_CONFIG, OPTIONAL_ENV_VARS
+from hermes_cli.config_defaults import (  # re-exported: callers/tests use hermes_cli.config.<name>
+    DEFAULT_CONFIG, OPTIONAL_ENV_VARS, SESSION_LIST_SORT_DEFAULT, SESSION_LIST_SORT_VALUES)
 from hermes_cli import config_provider_env as _config_provider_env
 from hermes_cli.config_provider_env import core_declared_env_names
 from hermes_cli.config_model_section import _normalize_root_model_keys  # re-exported: frozen compat name
@@ -1057,9 +1058,10 @@ def validate_config_structure(config: Optional[dict[str, Any]] = None) -> list[C
             return [config_load_issue(exc)]
 
     from hermes_cli.config_value_checks import (
-        _validate_quoted_containers, _validate_timezone, _validate_voice)
+        _validate_quoted_containers, _validate_sessions, _validate_timezone, _validate_voice)
     issues: list[ConfigIssue] = []
     _validate_voice(config, issues)
+    _validate_sessions(config, issues)
     _validate_timezone(config, issues)
     cp = config.get("custom_providers")
     fb = config.get("fallback_model")

@@ -12,6 +12,7 @@ viewer's response frame.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import threading
 import uuid
@@ -24,8 +25,23 @@ REQUEST_TIMEOUT_S = 120  # main: ``_ask("sudo", ..., timeout=120)``
 _POLL_S = 0.25
 
 
+# A client answers this when none of its windows shows the request's session (main's sidecar:
+# tui_gateway/server_requests.py::NOT_SHOWN_CODE; apps/shared json-rpc-channel.ts). A decline is one
+# client's vote, not an answer: the request stays open for the window that shows the chat and settles
+# with NOT_SHOWN_MESSAGE only once every attached client declined (#113348, #119333).
+NOT_SHOWN_CODE = 4404
+NOT_SHOWN_MESSAGE = ("No Hermes Desktop window is showing this chat, so its preview, terminal and tour are out "
+                     "of reach. Ask the user to open this chat in the Desktop app, then retry.")
+
+
+def _is_not_shown(frame) -> bool:
+    error = frame.get("error")
+    return isinstance(error, dict) and error.get("code") == NOT_SHOWN_CODE
+
+
 class _Pending:
-    __slots__ = ("event", "events", "locked", "method", "params", "qids", "replay", "result", "session_id", "value")
+    __slots__ = ("declined", "event", "events", "locked", "method", "params", "qids", "replay", "result",
+                 "session_id", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True):
         self.event = threading.Event()
@@ -43,6 +59,8 @@ class _Pending:
         # A batch clarify: its question ids and the answers ``clarify.lock`` has locked so far.
         self.qids = tuple(qids) if qids else None
         self.locked = {}
+        # Client transports that declined with NOT_SHOWN_CODE (no window there shows this session).
+        self.declined = []
 
 
 _lock = threading.Lock()
@@ -78,8 +96,10 @@ def is_response_frame(frame) -> bool:
             and frame["id"].startswith("srq-") and ("result" in frame or "error" in frame))
 
 
-def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None) -> bool:
+def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None, transport=None) -> bool:
     """Settle the open request *frame* answers; False when nothing (here) waits for that id.
+    A NOT_SHOWN_CODE decline from *transport* (the client connection it arrived on) is recorded, not
+    settled: see :func:`_decline`.
     ``session_ok(session_id, events)`` lets the caller refuse an answer from a connection not entitled
     to that session: the caller's own authority must own ``events``, the stream the request was sent on
     (session ids are only unique per profile, and ``_open`` is process-wide). ``answered(session_id)``
@@ -91,7 +111,11 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None)
         pending = _open.get(frame["id"])
         if pending is None or not session_ok(pending.session_id, pending.events):
             return False
-        _open.pop(frame["id"], None)
+    if _is_not_shown(frame):
+        return _decline(frame["id"], pending, transport)
+    with _lock:
+        if _open.pop(frame["id"], None) is not pending:
+            return True  # settled meanwhile
         locked = dict(pending.locked) if pending.qids is not None else None
     result = frame.get("result") if "error" not in frame else None
     if locked is not None:
@@ -105,6 +129,27 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None)
             answered(pending.session_id)
         except Exception:  # health: allow BLE001 -- observing an answer never changes its settlement
             logger.debug("answered() failed for %s", frame["id"], exc_info=True)
+    pending.event.set()
+    return True
+
+
+def _decline(request_id, pending, transport) -> bool:
+    """One client's "no window here shows this session". Settles only once every client attached to the
+    stream declined: a bystander window must not beat the one showing the chat (#113348), and with no
+    such window the asker hears so now rather than at its deadline (#119333). A decline from an unknown
+    transport is recorded nowhere and the wait goes on (main's sidecar ``_decline``)."""
+    if transport is None:
+        return True
+    attached = pending.events.fanout.transports() if pending.events is not None else []
+    with _lock:
+        if _open.get(request_id) is not pending:
+            return True  # settled meanwhile
+        if not any(seen is transport for seen in pending.declined):
+            pending.declined.append(transport)
+        if not attached or not all(any(seen is client for seen in pending.declined) for client in attached):
+            return True
+        _open.pop(request_id, None)
+    pending.value = json.dumps({"success": False, "error": NOT_SHOWN_MESSAGE})
     pending.event.set()
     return True
 

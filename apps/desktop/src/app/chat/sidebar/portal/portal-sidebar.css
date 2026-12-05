@@ -398,7 +398,7 @@
    only. Rows bleed 12px past the caption's 32px inset so their fills hold the leading dot, which
    stands on the inset; their titles start 12px after it. */
 
-.portal-section {
+.portal-sidebar .portal-section {
   display: flex;
   min-height: 0;
   flex-direction: column;
@@ -445,7 +445,7 @@
 
 /* A chat held over Pinned (session-pin-drag.ts): the section wears the focus ring, inset so the
    sidebar's own clip keeps it whole. */
-.portal-section[data-session-drop-hover='true'] {
+.portal-sidebar .portal-section[data-session-drop-hover='true'] {
   border-radius: var(--portal-radius-control);
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-inset);

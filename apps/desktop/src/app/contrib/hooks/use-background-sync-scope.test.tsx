@@ -769,4 +769,90 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
 
     unmount()
   })
+
+  it('invalidates an in-flight delta GET when a later sequence gap starts a full refresh', async () => {
+    setSessions([
+      makeSession({ id: 's-def-1', last_active: 1000, title: 'Chat 1' }),
+      makeSession({ id: 's-def-2', last_active: 1000, title: 'Deleted later' })
+    ])
+
+    let resolveStaleGet!: (row: SessionInfo) => void
+    mockState.getSession.mockImplementationOnce(
+      () =>
+        new Promise<SessionInfo>(resolve => {
+          resolveStaleGet = resolve
+        })
+    )
+
+    const refreshSessions = vi.fn(() => {
+      // Full refresh observes that s-def-2 was deleted.
+      setSessions([makeSession({ id: 's-def-1', last_active: 1000, title: 'Chat 1' })])
+    })
+
+    const { unmount } = renderHook(() =>
+      useBackgroundSync({
+        activeConnectionId: 'local',
+        activeGatewayProfile: 'default',
+        activeIsMessaging: false,
+        activeSessionId: 'rt-1',
+        activeStoredSessionId: 's-def-1',
+        freshDraftReady: false,
+        gatewayState: 'open',
+        refreshActiveTranscript: noop,
+        refreshCronJobs: noop,
+        refreshCurrentModel: noop,
+        refreshHermesConfig: noop,
+        refreshMessagingSessions: noop,
+        refreshSessions,
+        requestGateway: vi.fn().mockResolvedValue({ sessions: [] }),
+        updateSessionState: vi.fn()
+      })
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    refreshSessions.mockClear()
+
+    // 1. seq=1 starts a slow single-row delta GET for s-def-2.
+    await act(async () => {
+      notifySessionsChanged(
+        {
+          broadcast_id: 'gap-race-1',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s-def-2'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await Promise.resolve()
+    })
+    expect(mockState.getSession).toHaveBeenCalledTimes(1)
+
+    // 2. seq=5 creates a sequence gap, forcing a full refresh that drops s-def-2.
+    await act(async () => {
+      vi.advanceTimersByTime(10_100)
+      notifySessionsChanged(
+        {
+          broadcast_id: 'gap-race-5',
+          changes: [{ profile: 'default', seq: 5, session_ids: ['s-def-1'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await Promise.resolve()
+    })
+    expect(refreshSessions).toHaveBeenCalledTimes(1)
+    expect($sessions.get().some(r => r.id === 's-def-2')).toBe(false)
+
+    // 3. The older delta GET resolves last — it must NOT resurrect s-def-2.
+    await act(async () => {
+      resolveStaleGet(makeSession({ id: 's-def-2', last_active: 1500, title: 'Zombie row' }))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect($sessions.get().some(r => r.id === 's-def-2')).toBe(false)
+
+    unmount()
+  })
 })

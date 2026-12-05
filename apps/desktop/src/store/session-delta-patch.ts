@@ -31,9 +31,29 @@ import { $archivedSessions } from '@/store/sidebar-archive'
 const NON_SIDEBAR_LOCAL_SOURCES = new Set(['acp', 'kanban', 'oneshot', 'subagent', 'tool'])
 const MAX_DELTA_FENCE_KEYS = 2048
 const deltaWriteEpochBySession = new Map<string, number>()
+const ownerFullRefreshEpoch = new Map<string, number>()
+let globalFullRefreshEpoch = 0
 
 function deltaFenceKey(owner: { connectionId: null | string; profile: string }, sessionId: string): string {
   return `${changeNoticeOwnerKey(owner.connectionId, owner.profile)}\u0000${sessionId}`
+}
+
+/** Fence out any already-in-flight single-row delta GETs before starting a full
+ *  session list refresh so a slower pre-refresh GET cannot reinsert a deleted row
+ *  or overwrite fresh rows after the full refresh lands. */
+export function invalidateSessionDeltaWrites(
+  owners?: readonly { connectionId: null | string; profile: string }[]
+): void {
+  if (!owners || owners.length === 0) {
+    globalFullRefreshEpoch += 1
+
+    return
+  }
+
+  for (const owner of owners) {
+    const key = changeNoticeOwnerKey(owner.connectionId, owner.profile)
+    ownerFullRefreshEpoch.set(key, (ownerFullRefreshEpoch.get(key) ?? 0) + 1)
+  }
 }
 
 function advanceDeltaWriteFence(owner: { connectionId: null | string; profile: string }, sessionId: string): number {
@@ -57,10 +77,16 @@ function isDeltaWriteCurrent(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
   expectedEpoch: number,
-  expectedBootGeneration: number
+  expectedBootGeneration: number,
+  expectedGlobalRefreshEpoch: number,
+  expectedOwnerRefreshEpoch: number
 ): boolean {
+  const ownerKey = changeNoticeOwnerKey(owner.connectionId, owner.profile)
+
   return (
     $gatewayBootGeneration.get() === expectedBootGeneration &&
+    globalFullRefreshEpoch === expectedGlobalRefreshEpoch &&
+    (ownerFullRefreshEpoch.get(ownerKey) ?? 0) === expectedOwnerRefreshEpoch &&
     deltaWriteEpochBySession.get(deltaFenceKey(owner, sessionId)) === expectedEpoch
   )
 }
@@ -312,6 +338,8 @@ async function applySingleSessionDelta(
   activeConnectionId: null | string
 ): Promise<SessionDeltaPatchResult> {
   const bootGeneration = $gatewayBootGeneration.get()
+  const refreshEpoch = globalFullRefreshEpoch
+  const ownerRefreshEpoch = ownerFullRefreshEpoch.get(changeNoticeOwnerKey(owner.connectionId, owner.profile)) ?? 0
   const writeEpoch = advanceDeltaWriteFence(owner, sessionId)
   const tombstoneSnapshot = captureSessionTombstoneGenerations()
   const membershipEpoch = captureMembershipWriteEpoch()
@@ -321,7 +349,7 @@ async function applySingleSessionDelta(
   try {
     fetched = await getSession(sessionId, fetchScopeFor(owner, activeConnectionId))
   } catch (err) {
-    if (!isDeltaWriteCurrent(owner, sessionId, writeEpoch, bootGeneration)) {
+    if (!isDeltaWriteCurrent(owner, sessionId, writeEpoch, bootGeneration, refreshEpoch, ownerRefreshEpoch)) {
       return { fallbackToFullRefresh: false, touchedArchived: false }
     }
 
@@ -334,7 +362,7 @@ async function applySingleSessionDelta(
     return { fallbackToFullRefresh: true, touchedArchived: false }
   }
 
-  if (!isDeltaWriteCurrent(owner, sessionId, writeEpoch, bootGeneration)) {
+  if (!isDeltaWriteCurrent(owner, sessionId, writeEpoch, bootGeneration, refreshEpoch, ownerRefreshEpoch)) {
     return { fallbackToFullRefresh: false, touchedArchived: false }
   }
 

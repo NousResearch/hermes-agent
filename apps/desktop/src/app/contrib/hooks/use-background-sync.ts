@@ -70,7 +70,7 @@ import {
   sessionMatchesStoredId,
   setCurrentCwd
 } from '@/store/session'
-import { applySessionsChangeDelta } from '@/store/session-delta-patch'
+import { applySessionsChangeDelta, invalidateSessionDeltaWrites } from '@/store/session-delta-patch'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import {
@@ -1209,6 +1209,7 @@ function executeScopedSessionsChangeBatch(
   }
 ): void {
   const runFullListRefresh = () => {
+    invalidateSessionDeltaWrites()
     void ctx.refreshSessions()
     void ctx.refreshMessagingSessions()
 
@@ -1533,6 +1534,7 @@ export function useBackgroundSync({
 
     void refreshCurrentModel()
     void refreshActiveProfile()
+    invalidateSessionDeltaWrites()
     void refreshSessions()
 
     // A RELATIVE workspace cwd (config `terminal.cwd: .`) renders as "." in the

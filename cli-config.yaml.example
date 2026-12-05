@@ -1519,6 +1519,12 @@ platform_toolsets:
   signal: [hermes-signal]
   # Plugin platforms (teams, google_chat, ...) need no row: they default to hermes-<platform> once loaded.
 
+# For each platform named here, its saved platform_toolsets list is the whole set: no plugin toolsets,
+# MCP servers, x_search or context_engine unless the list names them, no newly shipped toolsets. A
+# composite (hermes-discord) still expands fully. A named platform without a saved list gets no
+# toolsets. Default: [] (lists stay open).
+# platform_toolsets_exact: [discord]
+
 # =============================================================================
 # Gateway Platform Settings
 # =============================================================================

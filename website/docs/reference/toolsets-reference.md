@@ -127,6 +127,20 @@ This creates a `mcp-github` toolset you can reference in `--toolsets` or platfor
 
 In `platform_toolsets.<platform>`, a list that names no MCP server gets every enabled server, a list that names servers gets only those, and `no_mcp` drops them all. An explicitly empty list (`email: []`) gets no MCP servers.
 
+### Exact platform lists
+
+A saved list is not always the whole set: besides the names in it, Hermes adds plugin toolsets the platform has not seen yet, every enabled MCP server when the list names none, `x_search` when xAI credentials exist and the list names no single toolset, `context_engine` for a non-default engine, and toolsets shipped after the list was saved. `platform_toolsets_exact` turns that off per platform:
+
+```yaml
+platform_toolsets:
+  discord: [web, vision]
+platform_toolsets_exact: [discord]
+```
+
+For each listed platform the saved list is the whole set: plugin toolsets (a plugin platform's own included), MCP servers, `context_engine` and `x_search` count only when the list names them. Names resolve as above, so a composite such as `hermes-discord` still expands to everything it covers, and `agent.disabled_toolsets` still applies last. A listed platform without a saved list gets no toolsets. Platform names match without case and may also be written as one string separated by commas or spaces, read like `gateway.require_profile_route`; `*` names every platform. A value that cannot be read as names (`true`, a mapping, an array string that does not parse) makes every platform exact and logs a warning. Other platforms of the same profile keep their own resolution.
+
+The setting governs the list Hermes resolves for the platform's turns. Selections made elsewhere are not covered: a cron job's own `enabled_toolsets`, the coding posture of a workspace, the surface toolsets the TUI and Desktop add to `cli`, and `bot_room` in API-server rooms. It does not limit what a loaded plugin does in its own code. If `config.yaml` stops parsing, Hermes keeps reading its last good copy (with the key as it was); with no good copy it runs on defaults, where the key is unset.
+
 ### Plugin toolsets
 
 Plugins can register their own toolsets via `ctx.register_tool()` during plugin initialization. These appear alongside built-in toolsets and can be enabled/disabled the same way.

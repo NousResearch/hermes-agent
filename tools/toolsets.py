@@ -854,10 +854,11 @@ def _platform_default_keys() -> set[str]:
 
 def _explicit_toolsets(
     toolset_names: list[str], explicit_known_keys: set[str], config: dict, platform: str,
-    explicitly_configured: bool) -> set[str]:
+    explicitly_configured: bool, exact: bool = False) -> set[str]:
     """Enabled set when the saved list names configurable/plugin keys directly (subset inference over
     ``hermes-cli`` would re-enable disabled toolsets). A mixed list (``[hermes-cli, discord]``) still expands the
-    composite; _DEFAULT_OFF_TOOLSETS applies to that implicit expansion only."""
+    composite; _DEFAULT_OFF_TOOLSETS applies to that implicit expansion only. An exact list
+    (``platform_toolsets_exact``) gets no recently shipped toolsets."""
 
     enabled = {ts for ts in toolset_names if ts in explicit_known_keys and _toolset_allowed_for_platform(ts, platform)}
     composite_tools = {
@@ -866,18 +867,21 @@ def _explicit_toolsets(
         for t in _resolve_preset(ts_name)}
     if composite_tools:
         enabled |= _configurable_subset_of(composite_tools, platform) - _default_off_toolsets(platform, explicitly_configured)
-    _enable_recently_shipped_toolsets(enabled, config, platform)
+    if not exact:
+        _enable_recently_shipped_toolsets(enabled, config, platform)
     return enabled
 
 
-def _composite_toolsets(toolset_names: list[str], platform: str, explicitly_configured: bool) -> set[str]:
+def _composite_toolsets(
+    toolset_names: list[str], platform: str, explicitly_configured: bool, exact: bool = False) -> set[str]:
     """Enabled set inferred from composite names by reverse-mapping tool names (only while no explicit list is
-    saved). ``x_search`` is not in any composite, so inject it when xAI creds exist and exempt it from default-off."""
+    saved). ``x_search`` is not in any composite, so inject it when xAI creds exist and exempt it from default-off
+    (not into an exact list, ``platform_toolsets_exact``)."""
 
     all_tool_names = {t for ts_name in toolset_names for t in _resolve_preset(ts_name)}
     enabled = _configurable_subset_of(all_tool_names, platform)
     default_off = _default_off_toolsets(platform, explicitly_configured)
-    if _toolset_allowed_for_platform("x_search", platform) and _xai_credentials_present():
+    if not exact and _toolset_allowed_for_platform("x_search", platform) and _xai_credentials_present():
         enabled.add("x_search")
         default_off.discard("x_search")
     return enabled - default_off
@@ -925,16 +929,55 @@ def _coerce_platform_toolsets_value(value, platform: str):
     return value
 
 
+# Warnings about ``platform_toolsets_exact`` already logged (warn once, not per resolution).
+_warned_exact_platform_toolsets: set[str] = set()
+
+
+def _platform_list_is_exact(config: dict, platform: str) -> bool:
+    """True when ``platform_toolsets_exact`` names ``platform``: its saved ``platform_toolsets`` list is then the
+    whole set, and the resolver adds nothing beside it (plugin toolsets and MCP servers the list does not name,
+    ``x_search``, ``context_engine``, recently shipped or platform-native toolsets). Read like
+    ``gateway.require_profile_route`` (:func:`agent.skill_utils.parse_platform_names`): names match without case,
+    ``*`` names every platform, and a value that cannot be read as names reads as naming every platform
+    (restrictive, warned once)."""
+    from agent.skill_utils import parse_platform_names
+    value = config.get("platform_toolsets_exact")
+    names = parse_platform_names(value)
+    if names is not None:
+        return platform in names or "*" in names
+    if "platform_toolsets_exact" not in _warned_exact_platform_toolsets:
+        _warned_exact_platform_toolsets.add("platform_toolsets_exact")
+        logger.warning(
+            "platform_toolsets_exact is %r, expected a YAML list of platform names (e.g. [discord]) - "
+            "every platform's saved toolset list is read as exact until it is fixed.", value)
+    return True
+
+
+def _warn_exact_without_saved_list(platform: str) -> None:
+    if platform not in _warned_exact_platform_toolsets:
+        _warned_exact_platform_toolsets.add(platform)
+        logger.warning(
+            "platform_toolsets_exact names '%s' but platform_toolsets.%s is not a saved list - the platform "
+            "gets no toolsets. Run `hermes tools` to save one.", platform, platform)
+
+
 def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_servers: bool = True) -> set[str]:
     """Resolve which individual toolset names are enabled for a platform."""
     platform_toolsets = config.get("platform_toolsets") or {}
-    toolset_names = _coerce_platform_toolsets_value(platform_toolsets.get(platform), platform)
+    exact = _platform_list_is_exact(config, platform)
+    raw_toolsets = platform_toolsets.get(platform)
+    toolset_names = (parse_platform_toolsets_value(raw_toolsets) if exact
+                     else _coerce_platform_toolsets_value(raw_toolsets, platform))
     # An explicitly saved list (even a composite like ``hermes-discord``) is an opt-in to the platform's
     # native default-off toolsets — see _default_off_toolsets.
     # Track whether the user explicitly saved a toolset list for this platform (vs. falling back to the
     # platform default). See #35527.
     explicitly_configured = isinstance(toolset_names, list)
-    if not explicitly_configured:
+    # An exact platform without a saved list reads as an empty one, never as the platform default.
+    if exact and not explicitly_configured:
+        _warn_exact_without_saved_list(platform)
+        toolset_names, explicitly_configured = [], True
+    if not isinstance(toolset_names, list):
         toolset_names = [_platform_default_toolset(platform)]
     # YAML may parse bare numeric names (``12306:``) as int; normalise so sorted() never mixes types.
     toolset_names = [str(ts) for ts in toolset_names]
@@ -968,25 +1011,33 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     explicit_known_keys = configurable_keys | plugin_ts_keys
 
     if any(ts in explicit_known_keys for ts in toolset_names):
-        enabled_toolsets = _explicit_toolsets(toolset_names, explicit_known_keys, config, platform, explicitly_configured)
+        enabled_toolsets = _explicit_toolsets(
+            toolset_names, explicit_known_keys, config, platform, explicitly_configured, exact)
     else:
-        enabled_toolsets = _composite_toolsets(toolset_names, platform, explicitly_configured)
+        enabled_toolsets = _composite_toolsets(toolset_names, platform, explicitly_configured, exact)
 
-    _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
-    if plugin_ts_keys:
+    # An exact list is the whole set: the platform's own static toolsets only through its named composite, a
+    # plugin toolset (a plugin platform's own included) only when named, and no context engine beside it.
+    if not exact or _platform_default_toolset(platform) in toolset_names:
+        _recover_platform_native_toolsets(
+            enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
+    if exact:
+        enabled_toolsets |= plugin_ts_keys.intersection(toolset_names)
+    elif plugin_ts_keys:
         enabled_toolsets |= _enabled_plugin_toolsets(config, platform, toolset_names, plugin_ts_keys, scoped)
 
     # Context-engine tools are runtime-provided, not in any static composite: keep them for a non-default
     # engine even after an explicit save. An explicit EMPTY list means none, unless ``context_engine`` is added by hand.
-    if _context_engine_active(config) and not (explicitly_configured and not toolset_names):
+    if _context_engine_active(config) and not exact and not (explicitly_configured and not toolset_names):
         enabled_toolsets.add("context_engine")
 
     # Explicit non-configurable entries (custom toolsets, MCP server names) pass through.
     explicit_passthrough = {ts for ts in toolset_names if ts not in explicit_known_keys and ts not in platform_default_keys}
     # An explicitly saved empty list means zero toolsets with no MCP merge
-    # (#82010); falling through to every enabled server would be fail-open.
+    # (#82010); falling through to every enabled server would be fail-open. An exact list gets only the servers it names.
     if not (explicitly_configured and not toolset_names):
-        enabled_toolsets |= _merge_mcp_servers(config, toolset_names, explicit_passthrough, include_default_mcp_servers)
+        enabled_toolsets |= _merge_mcp_servers(
+            config, toolset_names, explicit_passthrough, include_default_mcp_servers and not exact)
 
     # Legacy profile opt-in is a fallback only. A saved platform list (even
     # empty) is authoritative, so a later disable cannot silently re-enable it.

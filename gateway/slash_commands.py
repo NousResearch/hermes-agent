@@ -333,7 +333,7 @@ class GatewaySlashCommandsMixin(
 
     async def _handle_whoami_command(self, event: MessageEvent) -> str:
         """Handle /whoami — platform, DM-vs-group scope, tier and runnable commands (always allowed)."""
-        from gateway.slash_access import display_command, policy_for_runner_source
+        from gateway.slash_access import ALWAYS_ALLOWED_FOR_USERS, display_command, policy_for_runner_source
         source = event.source
         policy = policy_for_runner_source(self, source)
         platform = source.platform.value if source and source.platform else "?"
@@ -345,9 +345,8 @@ class GatewaySlashCommandsMixin(
             return head + t("gateway.whoami.tier_unrestricted")
         if policy.is_admin(user_id):
             return head + t("gateway.whoami.tier_admin")
-        # Non-admin: floor first (mirrors slash_access._ALWAYS_ALLOWED_FOR_USERS), then operator
-        # additions, deduped in order.
-        runnable = list(dict.fromkeys(["help", "whoami"] + sorted(policy.user_runnable_commands)))
+        # Non-admin: the slash-access floor first, then operator additions, deduped in order.
+        runnable = list(dict.fromkeys([*ALWAYS_ALLOWED_FOR_USERS, *sorted(policy.user_runnable_commands)]))
         runnable_str = ", ".join(map(display_command, runnable)) if runnable else t("gateway.shared.none_marker")
         return head + t("gateway.whoami.tier_user", commands=runnable_str)
 
@@ -650,13 +649,13 @@ class GatewaySlashCommandsMixin(
         """``allowed_commands`` for /help and /commands when the caller is a gated non-admin:
         the slash-access floor + ``user_allowed_commands`` (mirrors /whoami), so the catalog
         never advertises commands ``_check_slash_access`` would refuse. Admins / ungated -> {}."""
-        from gateway.slash_access import policy_for_runner_source
+        from gateway.slash_access import ALWAYS_ALLOWED_FOR_USERS, policy_for_runner_source
         source = event.source
         # Partially-constructed runners (``GatewayRunner.__new__`` in tests) have no ``config``;
         # policy_for_source treats None as ungated.
         policy = policy_for_runner_source(self, source)
         if policy.enabled and not policy.is_admin(source.user_id if source else None):
-            return {"allowed_commands": {"help", "whoami", *policy.user_runnable_commands}}
+            return {"allowed_commands": {*ALWAYS_ALLOWED_FOR_USERS, *policy.user_runnable_commands}}
         return {}
 
     async def _handle_help_command(self, event: MessageEvent) -> str:

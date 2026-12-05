@@ -15,10 +15,13 @@ ENTRY = 'name: {name}\nrepo: https://github.com/o/{name}\nsha: "{sha}"\n'
 TEKNIUM, MARK, OTHER = {"id": 127238744}, {"id": 274530371}, {"id": 1}
 
 
-def _pr(number: int, files: list[dict], reviews: list[dict], changed_files: int | None = None) -> dict:
-    return {"number": number, "state": "open", "base": {"sha": "b"}, "head": {"sha": "h"},
+def _pr(number: int, files: list[dict], reviews: list[dict], changed_files: int | None = None,
+        into: str = "main", fork: bool = False) -> dict:
+    """An open PR on head ``h``; a fork PR is invisible to the commit lookup, as on GitHub."""
+    return {"number": number, "state": "open", "base": {"sha": "b", "ref": into},
+            "head": {"sha": "h", "ref": "topic", "repo": {"owner": {"login": "fork" if fork else "o"}}},
             "changed_files": len(files) if changed_files is None else changed_files,
-            "_files": files, "_reviews": reviews}
+            "_files": files, "_reviews": reviews, "_fork": fork}
 
 
 def _github(base: dict[str, str], head: dict[str, str], prs: list[dict]):
@@ -38,7 +41,9 @@ def _github(base: dict[str, str], head: dict[str, str], prs: list[dict]):
                 return 404, None
             return 200, {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
         page_one = "page=1" in query
-        if route in ("/repos/o/r/commits/h/pulls", "/repos/o/r/pulls"):
+        if route == "/repos/o/r/commits/h/pulls":
+            return 200, [pr for pr in prs if not pr["_fork"]] if page_one else []
+        if route == "/repos/o/r/pulls":
             return 200, prs if page_one else []
         if route.startswith("/repos/o/r/compare/"):
             return 200, {"merge_base_commit": {"sha": "mb"}}
@@ -51,10 +56,13 @@ def _github(base: dict[str, str], head: dict[str, str], prs: list[dict]):
     return fetch, posted
 
 
-def _status(monkeypatch, fetch, posted) -> str:
+def _status(monkeypatch, fetch, posted, relayed: int = 7) -> str | None:
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.delenv("RUN_URL", raising=False)
-    assert gate.main(["--head", "o:b", "--sha", "h"], fetch=fetch) == 0
+    argv = ["--sha", "h", "--base", "main", "--relay-title", f"Relay PR {relayed}"]
+    assert gate.main(argv, fetch=fetch) == 0
+    if not posted:
+        return None
     # Pending goes up before judging, so a run that dies leaves the head blocked.
     assert posted[0]["state"] == "pending" and posted[-1]["context"] == gate.CONTEXT
     return posted[-1]["state"]
@@ -108,13 +116,18 @@ def test_status_needs_every_pr_on_the_head_and_a_named_standing_approval(monkeyp
     assert gate.approved_by([review(MARK, "CHANGES_REQUESTED"), review(MARK, "APPROVED")]) == [
         "unsupportedpastels"]
 
-    # Two open PRs share head h: the ungated one must not turn the shared status green for the
-    # gated one; a named approval on the gated one does.
+    # A fork PR (found only through the relayed number) shares head h with a PR into a side
+    # branch that already holds the entry: the side-branch PR never speaks for the status, so
+    # only a named approval on the fork PR turns it green.
     base = {"plugin-catalog/x.yaml": ENTRY.format(name="x", sha="a" * 40)}
     head = {"plugin-catalog/x.yaml": base["plugin-catalog/x.yaml"] + "tier: verified\n"}
     promotion = [{"filename": "plugin-catalog/x.yaml", "status": "modified"}]
-    ungated = _pr(8, [], [])
-    fetch, posted = _github(base, head, [ungated, _pr(7, promotion, [review(OTHER, "APPROVED")])])
-    assert _status(monkeypatch, fetch, posted) == "failure"
-    fetch, posted = _github(base, head, [ungated, _pr(7, promotion, [review(MARK, "APPROVED")])])
-    assert _status(monkeypatch, fetch, posted) == "success"
+    side = _pr(8, [], [], into="side")
+    fetch, posted = _github(base, head, [side])
+    assert _status(monkeypatch, fetch, posted, relayed=8) is None
+    for reviewer, expected in ((OTHER, "failure"), (MARK, "success")):
+        gated = _pr(7, promotion, [review(reviewer, "APPROVED")], fork=True)
+        fetch, posted = _github(base, head, [side, gated])
+        assert _status(monkeypatch, fetch, posted, relayed=8) == expected
+        fetch, posted = _github(base, head, [side, gated])
+        assert _status(monkeypatch, fetch, posted, relayed=7) == expected

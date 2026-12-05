@@ -14,7 +14,7 @@ plugin-catalog-trusted-tier.yml, which runs from the default branch (``workflow_
 plugin-catalog-review-relay.yml on every PR push and review): everything here reads the PR through the API and never checks out or runs PR
 code, so a PR cannot rewrite the gate judging it.
 
-    catalog_trusted_tier_approval.py --head OWNER:BRANCH --sha SHA
+    catalog_trusted_tier_approval.py --sha SHA --base main --relay-title 'Relay PR N'
 
 Env: ``GITHUB_REPOSITORY``, ``GH_TOKEN`` (statuses: write), optional ``RUN_URL``.
 """
@@ -25,6 +25,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -160,17 +161,27 @@ def verdict(fetch: Fetch, repo: str, pr: dict) -> tuple[str, str]:
     return "failure", f"PR #{pr['number']}: {len(gated)} trusted-tier change(s) need approval from {names}"
 
 
-def find_prs(fetch: Fetch, repo: str, head: str, sha: str) -> list[dict]:
-    """Every open PR whose head is ``sha``: the status is keyed by commit, so it is shared by all
-    of them. Empty once the head has moved."""
+def find_prs(fetch: Fetch, repo: str, sha: str, base: str, number: int | None) -> list[dict]:
+    """Every open PR into ``base`` whose head is ``sha``; empty once the head has moved.
+
+    The status is keyed by commit, so it speaks for every such PR at once and is green only when
+    each passes. PRs into other branches are left out: the ruleset guards only ``base``, and a PR
+    into a side branch that already holds an entry would otherwise vouch for one into ``base``.
+    ``number`` is the PR the relay ran for. It is needed for fork PRs, which the commit lookup
+    does not return; it is only a lookup hint, since every candidate is re-read and filtered.
+    """
     candidates = _pages(fetch, f"/repos/{repo}/commits/{sha}/pulls")
-    if not head.startswith(":"):  # a deleted fork has no owner
-        query = urllib.parse.urlencode({"state": "open", "head": head})
-        candidates += _pages(fetch, f"/repos/{repo}/pulls?{query}")
-    found = {pr["number"]: pr for pr in candidates
-             if pr["state"] == "open" and pr["head"]["sha"] == sha}
+    if number is not None:
+        named = _get(fetch, f"/repos/{repo}/pulls/{number}")
+        owner = (named["head"].get("repo") or {}).get("owner", {}).get("login")
+        candidates.append(named)
+        if owner:  # other PRs from the same fork branch share the head
+            query = urllib.parse.urlencode({"state": "open", "head": f"{owner}:{named['head']['ref']}"})
+            candidates += _pages(fetch, f"/repos/{repo}/pulls?{query}")
+    found = {pr["number"] for pr in candidates
+             if pr["state"] == "open" and pr["head"]["sha"] == sha and pr["base"]["ref"] == base}
     # The list endpoints omit changed_files; the single-PR read carries it.
-    return [_get(fetch, f"/repos/{repo}/pulls/{number}") for number in sorted(found)]
+    return [_get(fetch, f"/repos/{repo}/pulls/{n}") for n in sorted(found)]
 
 
 def _post(fetch: Fetch, repo: str, sha: str, state: str, description: str) -> None:
@@ -184,13 +195,16 @@ def _post(fetch: Fetch, repo: str, sha: str, state: str, description: str) -> No
 
 def main(argv: list[str] | None = None, fetch: Fetch | None = None) -> int:
     parser = argparse.ArgumentParser(description="Post the trusted-tier approval status.")
-    parser.add_argument("--head", required=True, help="OWNER:BRANCH of the PR head")
     parser.add_argument("--sha", required=True, help="the head commit to judge")
+    parser.add_argument("--base", required=True, help="the branch the ruleset guards")
+    parser.add_argument("--relay-title", default="", help="the relay run's title, 'Relay PR <n>'")
     args = parser.parse_args(argv)
     repo = os.environ["GITHUB_REPOSITORY"]
     fetch = fetch or github_fetch(os.environ["GH_TOKEN"])
 
-    prs = [pr for pr in find_prs(fetch, repo, args.head, args.sha) if pr["head"]["sha"] == args.sha]
+    named = re.fullmatch(r"Relay PR (\d+)", args.relay_title)
+    prs = [pr for pr in find_prs(fetch, repo, args.sha, args.base, int(named[1]) if named else None)
+           if pr["head"]["sha"] == args.sha]
     if not prs:
         print("No open PR has that head any more; the newer head's own run sets the status.")
         return 0

@@ -464,8 +464,8 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
                                 task_id: str | None = None, host_spill: bool = False) -> str | None:
     """Translate a host cache path for the active backend, or None for an unmounted Docker cache.
 
-    Mirrors ``_agent_cache_base_for_env`` in tools/image_generation_tool.py: docker/modal mount at
-    ``/root/.hermes``; ssh/daytona/vercel_sandbox under ``~/.hermes``; plugin backends declare
+    ``_agent_cache_base_for_env`` below answers the same for a live env, from its own hints. Here:
+    docker/modal mount at ``/root/.hermes``; ssh/daytona/vercel_sandbox under ``~/.hermes``; plugin backends declare
     ``cache_path_base`` (None = host paths stay correct, e.g. the singularity plugin); local/unknown
     unchanged.
 
@@ -497,6 +497,51 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
             Path(host_path).resolve().is_relative_to(get_default_hermes_root().resolve() / "composer-pastes")):
         return _docker_cache_path(host_path, mapped, task_id)
     return mapped if mapped is not None else host_path
+
+
+_CONTAINER_HOME_ENVS = {"DockerEnvironment", "ModalEnvironment"}
+# No env yet: only deterministic cache roots translate side-effect free (SSH: tilde path; its
+# first sync uploads the cache file).
+_CACHE_BASE_BY_BACKEND = {"docker": "/root/.hermes", "modal": "/root/.hermes", "ssh": "~/.hermes"}
+
+
+def _agent_cache_base_for_env(env) -> Optional[str]:
+    if env is not None:
+        remote_home = getattr(env, "_remote_home", None)
+        if remote_home:
+            return f"{str(remote_home).rstrip('/')}/.hermes"
+        if env.__class__.__name__ in _CONTAINER_HOME_ENVS:
+            return "/root/.hermes"
+    return _CACHE_BASE_BY_BACKEND.get(_terminal_backend())
+
+
+def agent_visible_cache_artifact(host_path: str, env, task_id: Optional[str] = None) -> Optional[str]:
+    """Where the agent's terminal *env* (None before one starts) sees the host cache file *host_path*,
+    or None when it reads the host path itself or, on Docker, does not mount it. A file-synced env is
+    synced first so the file is there; a failed sync still returns the path, which the next sync fills."""
+    cache_base = _agent_cache_base_for_env(env)
+    if not cache_base:
+        return None
+    try:
+        # Docker answers from the mounts of *task_id*'s own container (to_agent_visible_cache_path). A live env
+        # with a remote home is not that container, even under a profile that configures Docker.
+        in_docker = not getattr(env, "_remote_home", None) and _terminal_backend() == "docker"
+        agent_path = (to_agent_visible_cache_path(host_path, task_id=task_id) if in_docker
+                      else map_cache_path_to_container(host_path, container_base=cache_base))
+    # health: allow BLE001 -- the mapping reads the terminal policy and a container's mounts, each with its own errors; a failed hint must not fail the tool that made the file
+    except Exception:
+        logger.debug("Could not translate cache path %s for backend", host_path, exc_info=True)
+        return None
+    if not agent_path or agent_path == host_path:
+        return None
+    sync_manager = getattr(env, "_sync_manager", None)
+    if sync_manager is not None:
+        try:
+            sync_manager.sync(force=True)
+        # health: allow BLE001 -- each backend's sync raises its own transport errors; a failed sync must not fail the tool that made the file
+        except Exception:
+            logger.warning("Could not force-sync cache artifact %s", host_path, exc_info=True)
+    return agent_path
 
 
 def iter_cache_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:

@@ -232,9 +232,11 @@ def _is_workspace_key(key: str) -> bool:
     return ":ws:" in str(key or "")
 
 
-def get_active_env(task_id: str):
+def get_active_env(task_id: str, *, exact: bool = False):
     """Return the active BaseEnvironment for *task_id* on its planned backend, or None
-    (an env another terminal policy cached under the same key is not this task's)."""
+    (an env another terminal policy cached under the same key is not this task's). *exact* skips the
+    fallback to the raw task id, which can hold another profile's env, for callers that write to the
+    env they get."""
     from terminal_backends.hosted_scope import admit_env, hosted_scope
     from tools.terminal_tool import (  # health: allow PLC0415 -- tools.terminal_tool imports this module; the cache is read at call time
         _cached_env_on_backend, _env_lock, _planned_backends, _resolve_container_task_id)
@@ -243,6 +245,8 @@ def get_active_env(task_id: str):
     with _env_lock:
         if hosted_scope() is not None:
             return admit_env(_cached_env_on_backend(lookup, backends))
+        if exact:
+            return _cached_env_on_backend(lookup, backends)
         return _cached_env_on_backend(lookup, backends) or _cached_env_on_backend(task_id, backends)
 
 

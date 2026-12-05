@@ -65,6 +65,7 @@ def _make_adapter(**overrides):
     adapter._webhook_path = "/whatsapp/webhook"
     adapter._health_path = "/health"
     adapter._api_version = overrides.pop("api_version", "v20.0")
+    adapter._graph_api_base = overrides.pop("graph_api_base", "https://graph.facebook.com")
     adapter._runner = None
     adapter._http_client = None
 
@@ -1562,3 +1563,47 @@ async def test_media_cache_skips_a_deleted_or_renamed_profile_home(tmp_path, mov
     with _patch.object(wac, "_INBOUND_MEDIA_CACHE", home / "platforms" / "whatsapp_cloud" / "media"):
         assert await adapter._download_media_to_cache("media_dead") == (None, None)
     assert not home.exists()
+
+
+# ---------------------------------------------------------------------------
+# Configurable Graph API base (WHATSAPP_CLOUD_GRAPH_API_BASE)
+# ---------------------------------------------------------------------------
+
+class TestGraphApiBase:
+    """Outbound Graph calls go to ``graph_api_base``; Meta stays the default."""
+
+    @staticmethod
+    def _adapter(**extra):
+        from gateway.config import PlatformConfig
+        from plugins.platforms.whatsapp_cloud.adapter import WhatsAppCloudAdapter
+
+        base = {"phone_number_id": "111", "access_token": "t", "api_version": "v21.0"}
+        return WhatsAppCloudAdapter(PlatformConfig(enabled=True, extra={**base, **extra}))
+
+    def test_defaults_to_meta(self):
+        assert self._adapter()._graph_url("messages") == "https://graph.facebook.com/v21.0/111/messages"
+
+    def test_override_is_used_and_trailing_slash_trimmed(self):
+        adapter = self._adapter(graph_api_base=" http://relay.test:8095/graph/ ")
+        assert adapter._graph_url("/media") == "http://relay.test:8095/graph/v21.0/111/media"
+
+    @pytest.mark.asyncio
+    async def test_media_lookup_uses_override(self):
+        adapter = _make_adapter(graph_api_base="http://relay.test/graph")
+        adapter._http_client = MagicMock()
+        missing = MagicMock(status_code=404)
+        missing.json = MagicMock(return_value={})
+        adapter._http_client.get = AsyncMock(return_value=missing)
+
+        assert await adapter._download_media_to_cache("media_1") == (None, None)
+        assert adapter._http_client.get.await_args.args[0] == "http://relay.test/graph/v20.0/media_1"
+
+    def test_env_var_reaches_adapter_config(self, monkeypatch):
+        from gateway.config import GatewayConfig, _apply_env_overrides
+
+        monkeypatch.setenv("WHATSAPP_CLOUD_PHONE_NUMBER_ID", "111")
+        monkeypatch.setenv("WHATSAPP_CLOUD_ACCESS_TOKEN", "t")
+        monkeypatch.setenv("WHATSAPP_CLOUD_GRAPH_API_BASE", "http://relay.test/graph")
+        config = GatewayConfig()
+        _apply_env_overrides(config)
+        assert config.platforms[Platform.WHATSAPP_CLOUD].extra["graph_api_base"] == "http://relay.test/graph"

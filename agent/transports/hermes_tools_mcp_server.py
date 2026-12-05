@@ -247,6 +247,18 @@ def _unavailable(tool_name: str) -> Any:
     return CallToolResult(content=[TextContent(type="text", text=payload)])
 
 
+def exposed_tools_available() -> list[str]:
+    """``EXPOSED_TOOLS`` entries this process may actually serve.
+
+    The registry's ``check_fn`` decides: a tool whose toolset is not enabled here, or whose
+    dependency is missing, is skipped rather than advertised, so the stateless surface
+    cannot hand an MCP client a tool the session was never granted.
+    """
+    from tools.registry import registry
+
+    return [name for name in EXPOSED_TOOLS if registry.get_definitions({name}, quiet=True)]
+
+
 def _build_server() -> Any:
     """Create the MCP server with Hermes tools attached (lazy imports: importable without ``mcp``)."""
     try:
@@ -271,7 +283,17 @@ def _build_server() -> Any:
         _consume_bootstrap_secret()
     _ensure_exposed_tools_discovered()
 
+    # Availability gate: a tool whose ``check_fn`` fails — toolset not enabled in this
+    # session, dependency missing — must not be handed to an MCP client merely because it
+    # is listed in EXPOSED_TOOLS. Registering the full tuple unconditionally puts the
+    # stateless server outside the toolset boundary, so a session that was never granted
+    # kanban could still dispatch ``kanban_create`` through this path.
+    available = exposed_tools_available()
+
     for name in EXPOSED_TOOLS:
+        if name not in available:
+            logger.debug("skipping %s — not registered in this Hermes process", name)
+            continue
         description, parameters = _exposed_spec(name)
         props = parameters.get("properties") if isinstance(parameters, dict) else None
         declared_params = frozenset(props.keys()) if isinstance(props, dict) else frozenset()
@@ -294,7 +316,7 @@ def _build_server() -> Any:
 
     mcp.list_tools = list_tools
     mcp.call_tool = call_tool
-    logger.info("hermes-tools MCP server registered %d/%d tools", len(EXPOSED_TOOLS), len(EXPOSED_TOOLS))
+    logger.info("hermes-tools MCP server registered %d/%d tools", len(available), len(EXPOSED_TOOLS))
     return mcp
 
 

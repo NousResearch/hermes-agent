@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from agent.transports.delegated_mcp_tools import SESSION_TOOL_NAMES
-from agent.transports.hermes_tools_mcp_server import EXPOSED_TOOLS
+from agent.transports.hermes_tools_mcp_server import EXPOSED_TOOLS, exposed_tools_available
 
 _LINUX_ONLY = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
@@ -69,14 +69,14 @@ def _text(result) -> str:
     return result.content[0].text
 
 
-def test_no_listener_lists_19_only(monkeypatch):
+def test_no_listener_lists_only_available_tools(monkeypatch):
     monkeypatch.delenv("HERMES_DELEGATED_MCP_SOCKET", raising=False)
     monkeypatch.delenv("HERMES_DELEGATED_MCP_BOOTSTRAP", raising=False)
     from agent.transports.hermes_tools_mcp_server import _build_server
 
     server = _build_server()
     names = _names(server)
-    assert names == list(EXPOSED_TOOLS)
+    assert names == exposed_tools_available()
     assert not (set(names) & set(SESSION_TOOL_NAMES))
     text = server.instructions or ""
     assert "memory" not in text
@@ -163,7 +163,7 @@ def test_list_retries_within_one_second(monkeypatch, _short_uds_home):
     monkeypatch.delenv("HERMES_DELEGATED_MCP_SOCKET", raising=False)
     monkeypatch.delenv("HERMES_DELEGATED_MCP_BOOTSTRAP", raising=False)
     server = server_mod._build_server()
-    assert _names(server) == list(EXPOSED_TOOLS)
+    assert _names(server) == exposed_tools_available()
 
     class _Agent:
         session_id = "list-agent"
@@ -187,7 +187,7 @@ def test_list_retries_within_one_second(monkeypatch, _short_uds_home):
         assert time.monotonic() - started < 2
         assert timeouts == [uds.LIST_CONNECT_BUDGET_S]
         assert timeouts[0] <= 1.0
-        assert [name for name in names if name in EXPOSED_TOOLS] == list(EXPOSED_TOOLS)
+        assert [name for name in names if name in EXPOSED_TOOLS] == exposed_tools_available()
         assert [name for name in names if name not in EXPOSED_TOOLS] == list(SESSION_TOOL_NAMES)
     finally:
         client = getattr(server_mod, "_BRIDGE_CLIENT", None)
@@ -320,7 +320,7 @@ def test_hello_failure_omits_session_tools(monkeypatch, _short_uds_home):
         monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", str(uds.bridge_path()))
         monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP", "wrong-bootstrap")
         server = server_mod._build_server()
-        assert _names(server) == list(EXPOSED_TOOLS)
+        assert _names(server) == exposed_tools_available()
         result = asyncio.run(server.call_tool("todo_list", {}))
         assert json.loads(_text(result)) == {
             "error": "session_tool_unavailable",
@@ -446,7 +446,7 @@ def test_cold_subprocess_exposed_tools_have_real_schemas():
     parsed = [json.loads(line) for line in lines]  # fails if any non-MCP bytes leaked
     list_resp = next(msg for msg in parsed if msg.get("id") == 2)
     tools = list_resp["result"]["tools"]
-    assert [tool["name"] for tool in tools] == list(EXPOSED_TOOLS)
+    assert [tool["name"] for tool in tools] == exposed_tools_available()
     for tool in tools:
         name = tool["name"]
         props = (tool.get("inputSchema") or {}).get("properties") or {}
@@ -835,7 +835,7 @@ def test_bootstrap_fifo_fails_closed_fast_in_subprocess_server_startup(_short_ud
         assert payload["bootstrap_elapsed"] < 1.0
         assert wall < 15.0
         tool_names = payload["tool_names"]
-        assert tool_names == list(EXPOSED_TOOLS)
+        assert tool_names == exposed_tools_available()
         assert not (set(tool_names) & set(SESSION_TOOL_NAMES))
         assert fifo_path.exists()
     finally:

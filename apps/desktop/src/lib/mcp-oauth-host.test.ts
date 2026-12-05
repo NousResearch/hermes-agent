@@ -426,6 +426,16 @@ describe('browser-hosted MCP OAuth', () => {
     expect(popup.close).toHaveBeenCalled()
   })
 
+  it('throws the cancel when the user cancels while the approving poll is pending', async () => {
+    const { api } = harness({ statuses: ['approved'] })
+    const polled = () =>
+      api.mock.calls.some(([request]) => request.path === '/api/mcp/oauth/flows/f1' && !request.method)
+
+    await expect(
+      completeMcpOAuth({ serverName: 'reports', cancelled: polled, sleep: async () => {} })
+    ).rejects.toBeInstanceOf(McpOAuthCancelled)
+  })
+
   it.each([
     ['the popup', true],
     ['openExternal', false]

@@ -1,0 +1,20 @@
+name: multimodel-delegation
+repo: https://github.com/Thomas-Koselak/hermes-multimodel-delegation
+sha: 367640c606f1d742b3c7f82b104a19440c2a2080
+description: Heterogeneous delegation backend that routes each delegate_task subagent to its own model, provider, or profile.
+maintainer: Thomas Koselak
+tier: community
+category: models
+requires_hermes: ">=0.23"
+docs_url: https://github.com/Thomas-Koselak/hermes-multimodel-delegation
+version: "1.0.0"
+title: Multi-Model Delegation
+readme: true
+platforms: []
+known_issues:
+  - "After setting delegation.backend to multimodel, start a new Hermes session so delegate_task exposes the per-task routing parameters."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

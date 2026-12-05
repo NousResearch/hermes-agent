@@ -52,6 +52,7 @@ from hermes_time import now as _hermes_now, safe_strftime
 from agent.delegation_context import (
     enter_non_dispatcher_owned_context, exit_non_dispatcher_owned_context)
 from agent.memory_provider import ctx_bound
+from approval.context import reset_current_session_key, set_current_session_key
 from agent.session_activity import AwakeIdleMeter
 from agent.turn_failure_copy import is_max_iteration_handoff
 from hermes_cli._startup_fast import project_root_str
@@ -2234,6 +2235,10 @@ class _CronRunScope:
         from tools.terminal_tool import record_session_cwd
 
         self._var_map = _VAR_MAP
+        # A run the model starts from a chat (cronjob action="run") can arrive with that chat's
+        # approval key bound. The run is its own session: without this its directory record, and
+        # every tool's lookup of it, would be the chat's.
+        self._approval_token = set_current_session_key("")
         # Resolve workdir BEFORE set_session_vars so it owns the _SESSION_CWD set/clear.
         self.workdir = _resolve_job_workdir(job, job_id)
         self._ctx_tokens = set_session_vars(
@@ -2284,6 +2289,7 @@ class _CronRunScope:
         from tools.terminal_tool import clear_session_cwd
 
         clear_session_cwd(self.task_id)
+        reset_current_session_key(self._approval_token)
         clear_session_vars(self._ctx_tokens)  # also clears _SESSION_CWD
         if self._cron_session_token is not None:
             self._cron_session_var.reset(self._cron_session_token)

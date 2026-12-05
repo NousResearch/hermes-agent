@@ -9,6 +9,7 @@ string for both, which is why this only showed in gateway chats.
 
 import json
 import os
+import types
 
 import pytest
 
@@ -69,3 +70,37 @@ def test_each_gateway_chat_follows_its_own_cd_and_a_chat_that_never_moved_stays(
         chat.call("write_file", {"path": "whose.txt", "content": chat.session_key})
         assert (directory / "whose.txt").read_text() == chat.session_key
         assert os.path.samefile(chat.call("terminal", {"command": "pwd"})["output"].strip(), directory)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.usefixtures("child_env")
+def test_code_that_names_a_record_from_outside_its_session_acts_on_that_record(tmp_path):
+    """A session move, a parent reading its child's directory, and a cron run the chat started all
+    run with the chat's key bound; none of them may read, move or drop the chat's own record."""
+    from agent.subagents.resumable import _child_cwd
+    from cron.scheduler import _CronRunScope
+    from tools.terminal_tool import clear_session_cwd, get_session_cwd, record_session_cwd
+
+    chat, other = _GatewayChat("301", "20261205_303030_aaaaaa"), _GatewayChat("302", "20261205_303030_bbbbbb")
+    chat.cd("mine")
+    other.cd("theirs")
+    (tmp_path / "job").mkdir()
+    token = set_current_session_key(chat.session_key)
+    try:
+        record_session_cwd("child-1", str(tmp_path / "theirs"), exact=True)  # a parent seeding its child
+        child = _child_cwd(types.SimpleNamespace(child=types.SimpleNamespace(), child_task_id="child-1"))
+        clear_session_cwd(other.session_key, exact=True)  # a session move drops the record it names
+        cron = _CronRunScope({"workdir": str(tmp_path / "job")}, "job-1", "run-1")
+        try:
+            cron.enter()
+            ran = json.loads(handle_function_call("terminal", {"command": "pwd"}, task_id=cron.task_id))
+        finally:
+            cron.exit()
+    finally:
+        reset_current_session_key(token)
+
+    assert os.path.samefile(child, tmp_path / "theirs")
+    assert get_session_cwd(other.session_key, exact=True) is None
+    assert os.path.samefile(ran["output"].strip(), tmp_path / "job")  # the run's own directory, not the chat's
+    assert os.path.samefile(chat.script_directory(), tmp_path / "mine")
+    assert os.path.samefile(chat.call("terminal", {"command": "pwd"})["output"].strip(), tmp_path / "mine")

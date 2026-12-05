@@ -1,7 +1,7 @@
 name: writing-studio
 title: Writing Studio
 repo: https://github.com/rishiruben/hermes-writing-studio
-sha: c35e8de9f9de19a58871bff6802898792b9d49bf
+sha: ee1543976b59b951301daa87c6c6ff0ce9c02f0f
 description: >-
   Long-form editorial writing canvas for Hermes Desktop with live agent collaboration, voice
   dictation, and three-tier AIP/0.1 provenance tracking (human-typed/dictated, human ideas
@@ -22,12 +22,12 @@ requires_hermes: ">=0.21.6"
 docs_url: https://github.com/rishiruben/hermes-writing-studio#readme
 readme: true
 version: "0.1.0"
-image: https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/c35e8de9f9de19a58871bff6802898792b9d49bf/assets/studio-human-reframed.jpg
+image: https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/ee1543976b59b951301daa87c6c6ff0ce9c02f0f/assets/studio-human-reframed.jpg
 screenshots:
-  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/c35e8de9f9de19a58871bff6802898792b9d49bf/assets/studio-full-dictation.jpg
-  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/c35e8de9f9de19a58871bff6802898792b9d49bf/assets/studio-approval-gate.jpg
-  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/c35e8de9f9de19a58871bff6802898792b9d49bf/assets/studio-human-reframed.jpg
-  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/c35e8de9f9de19a58871bff6802898792b9d49bf/assets/studio-ai-provenance.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/ee1543976b59b951301daa87c6c6ff0ce9c02f0f/assets/studio-full-dictation.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/ee1543976b59b951301daa87c6c6ff0ce9c02f0f/assets/studio-approval-gate.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/ee1543976b59b951301daa87c6c6ff0ce9c02f0f/assets/studio-human-reframed.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/ee1543976b59b951301daa87c6c6ff0ce9c02f0f/assets/studio-ai-provenance.jpg
 platforms: []
 capabilities:
   provides_tools:

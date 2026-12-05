@@ -1126,7 +1126,37 @@ function legacyBackendReachedTarget(
 
 let backendUpdateInFlight: Promise<DesktopUpdateApplyResult> | null = null
 
+// The update runs on the connection the press reached. A window that moved to another one while
+// the progress was hidden stops following it: its polls would read that backend's status as this
+// update's outcome. Pressing Update there again rejoins (the backend answers already_running).
+function assertPressedConnection(connectionId: null | string): void {
+  if ($apiRequestScope.get().connectionId !== connectionId) {
+    throw new Error('connection-changed')
+  }
+}
+
+function backendUpdateThrew(error: unknown, connectionId: null | string): DesktopUpdateApplyResult {
+  if ($apiRequestScope.get().connectionId !== connectionId) {
+    $backendUpdateApply.set(IDLE)
+
+    return { ok: false, error: 'connection-changed' }
+  }
+
+  const message = error instanceof Error ? error.message : String(error)
+  $backendUpdateApply.set({
+    ...$backendUpdateApply.get(),
+    applying: false,
+    stage: 'error',
+    error: 'apply-failed',
+    message
+  })
+  showBackendProgress()
+
+  return { ok: false, error: 'apply-failed', message }
+}
+
 async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
+  const connectionId = $apiRequestScope.get().connectionId
   dismissNotification(UPDATE_TOAST_ID)
   $backendUpdateApply.set({
     ...IDLE,
@@ -1144,6 +1174,7 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
       : undefined
 
     const started = await updateHermes()
+    assertPressedConnection(connectionId)
     const applyStartedAtMs = Date.now()
 
     if (!started.ok) {
@@ -1174,9 +1205,12 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
 
     while (Date.now() < deadline) {
       await new Promise(resolve => globalThis.setTimeout(resolve, BACKEND_ACTION_POLL_MS))
+      assertPressedConnection(connectionId)
 
       try {
         last = await getActionStatus(started.name, 2000)
+        // An answer that lands after the window moved is dropped, and the next pass stops.
+        assertPressedConnection(connectionId)
         ingestBackendActionStatus(last)
       } catch {
         if (!reconnecting) {
@@ -1223,6 +1257,7 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
       if (!started.action_id && last.exit_code === null) {
         try {
           const status = await checkHermesUpdate(true)
+          assertPressedConnection(connectionId)
 
           if (legacyBackendReachedTarget(status, requestedTargetSha, previousVersion)) {
             return finishBackendApply(true)
@@ -1237,23 +1272,16 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
       }
     }
 
+    // A poll that answered after the window moved can end the loop at the deadline.
+    assertPressedConnection(connectionId)
+
     return failBackendApply(
       { shown: translateNow('updates.applyStatus.failed'), result: 'Backend update failed.' },
       last,
       started.action_id
     )
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    $backendUpdateApply.set({
-      ...$backendUpdateApply.get(),
-      applying: false,
-      stage: 'error',
-      error: 'apply-failed',
-      message
-    })
-    showBackendProgress()
-
-    return { ok: false, error: 'apply-failed', message }
+    return backendUpdateThrew(error, connectionId)
   }
 }
 
@@ -1261,6 +1289,7 @@ export function applyBackendUpdate(): Promise<DesktopUpdateApplyResult> {
   if (cloudOwnsUpdates('backend')) {
     return Promise.resolve(CLOUD_OWNED)
   }
+
   if (backendUpdateInFlight) {
     return backendUpdateInFlight
   }

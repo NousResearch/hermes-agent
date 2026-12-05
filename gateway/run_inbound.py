@@ -1695,6 +1695,12 @@ class GatewayInboundMixin(
             own = bool(getattr(event, "reply_to_is_own_message", False))
             replied_to = (source.platform, source.chat_id, event.reply_to_message_id)
             message_text = f"{reply_pointer(str(reply_text), own_message=own, replied_to=replied_to)}\n\n{message_text}"
+        elif getattr(event, "reply_to_message_id", None):
+            # Unresolved reply context: the user replied to a message whose text could not
+            # be recovered from history or sent store. Inject a clear indicator so the model
+            # knows a quote was attempted and can ask for clarification instead of guessing (#163653).
+            msg_id = event.reply_to_message_id
+            message_text = f"[The user replied to message ID {msg_id}; its text could not be recovered. Ask which message they mean if your answer depends on it.]\n\n{message_text}"
 
         # Discord: the triggering message id goes on the per-turn user message, never the cached
         # system prompt — it changes every turn and would bust the agent-cache signature. It is

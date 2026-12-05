@@ -101,3 +101,35 @@ def test_managed_bare_string_model_flattens_to_default_on_load(homes):
     _write(managed / "config.yaml", "model: managed/bare\n")
     cfg = load_config()
     assert cfg_get(cfg, "model", "default") == "managed/bare"
+
+
+def test_cached_config_follows_the_managed_file_and_its_directory(homes):
+    """The merged-config cache is re-validated against the managed file on every load, with no cache
+    reset: the file appearing, changing, vanishing, and its whole directory going away and coming
+    back each change what the next load returns."""
+    import os
+    import shutil
+    import time
+
+    from hermes_cli.config import cfg_get, load_config
+
+    home, managed = homes
+    _write(home / "config.yaml", "model:\n  default: user/model\n")
+    assert cfg_get(load_config(), "model", "default") == "user/model"
+
+    def managed_writes(body, *, stamp):
+        (managed / "config.yaml").write_text(body, encoding="utf-8")
+        os.utime(managed / "config.yaml", (stamp, stamp))  # distinct signatures, no racy window
+
+    old = time.time() - 600
+    managed_writes("model:\n  default: managed/one\n", stamp=old)
+    assert cfg_get(load_config(), "model", "default") == "managed/one"
+    managed_writes("model:\n  default: managed/two\n", stamp=old + 60)
+    assert cfg_get(load_config(), "model", "default") == "managed/two"
+    shutil.rmtree(managed)
+    assert cfg_get(load_config(), "model", "default") == "user/model"
+    managed.mkdir()
+    managed_writes("model:\n  default: managed/three\n", stamp=old + 120)
+    assert cfg_get(load_config(), "model", "default") == "managed/three"
+    (managed / "config.yaml").unlink()
+    assert cfg_get(load_config(), "model", "default") == "user/model"

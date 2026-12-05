@@ -3,8 +3,8 @@
 DISTINCT from ``hermes_cli.config.is_managed()`` / ``HERMES_MANAGED`` (a coarse package-manager
 write-lock that blocks all mutation); this layer injects specific immutable values. The two are
 independent and may coexist. v1 enforcement is filesystem permissions only (see
-``docs/design/managed-scope.md`` §7); ``get_managed_dir()`` is the single seam for adding
-macOS / Windows native locations later.
+``docs/design/managed-scope.md`` §7); ``_managed_dir_candidate()`` (behind ``get_managed_dir()``) is
+the single seam for adding macOS / Windows native locations later.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from utils import fast_safe_load, file_cache_version, file_signature  # file_sig
 
 logger = logging.getLogger(__name__)
 
-# POSIX default. Other-platform locations belong ONLY inside get_managed_dir().
+# POSIX default. Other-platform locations belong ONLY inside _managed_dir_candidate().
 _DEFAULT_MANAGED_DIR = Path("/etc/hermes")
 
 _CACHE_LOCK = threading.Lock()
@@ -49,14 +49,36 @@ def get_managed_dir() -> Optional[Path]:
     honored only when non-empty AND the directory exists), then ``/etc/hermes`` when it exists.
     A missing directory resolves to None — the common case, so it must be cheap + side-effect-free.
     """
+    p = _managed_dir_candidate()
+    return p if p is not None and p.is_dir() else None
+
+
+def _managed_dir_candidate() -> Optional[Path]:
+    """The directory :func:`get_managed_dir` would answer if it exists, without checking that it does."""
     override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
     if override:
-        p = Path(override)
-    elif _under_pytest():
+        return Path(override)
+    if _under_pytest():
         return None
-    else:
-        p = _DEFAULT_MANAGED_DIR
-    return p if p.is_dir() else None
+    return _DEFAULT_MANAGED_DIR
+
+
+def managed_file_signature(name: str) -> tuple:
+    """``file_cache_version`` of the managed scope's *name*, or ``(0, 0, 0, 0, "")`` when there is no
+    managed scope or no such file. One stat: a file found inside the directory proves it exists, so a
+    cache re-validated on every read does not check the directory first."""
+    managed_dir = _managed_dir_candidate()
+    if managed_dir is None:
+        return _NO_MANAGED_FILE
+    path = os.path.join(managed_dir, name)
+    try:
+        st = os.stat(path)  # the bare call: hosts without a managed scope take this miss on every check
+    except OSError:
+        return _NO_MANAGED_FILE
+    return file_cache_version(path, st)
+
+
+_NO_MANAGED_FILE = (0, 0, 0, 0, "")
 
 
 def _raise_if_managed_dir_unreadable() -> None:

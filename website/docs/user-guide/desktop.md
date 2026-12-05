@@ -550,29 +550,36 @@ The app also surfaces the broader Hermes management surface so you don't have to
 
 ### Bot Mode (built in)
 
-**Bot Mode** ships with the app and is on by default: a "one chat per agent"
-roster where every [Hermes profile](./profiles.md) appears as a bot with its
-own avatar (geometric face, uploaded image, AI-generated portrait, or a pixel
-pet), its own canonical **Bot Chat** conversation, and its own **Routines**
-(recurring tasks backed by Hermes cron). The roster lives in the left
-sidebar as a tab next to your conversations — a **Sessions | Bots** tab
-strip — rather than a second pane stacked below the session list. Installs
-that picked up the older stacked layout are re-homed into the tab strip
-automatically, once; if you've hand-placed panes yourself, your layout is
-left alone. The **Cronjobs** (Routines) pane docks beside the chat only
-while the Bots tab is active and disappears when you switch back to
-Sessions (older desktop builds keep it always visible).
+**Bot Mode** ships with both [Hermes Desktop](#agent-workspace) and the
+[Webapp](#use-the-desktop-workspace-from-a-browser) and is on by default: a
+"one chat per agent" roster where every [Hermes profile](./profiles.md) appears
+as an agent/bot with its own avatar (blob face, geometric face, uploaded image,
+AI-generated portrait, or pixel pet), its own canonical **Bot Chat**
+conversation, and its own **Routines** (recurring tasks backed by Hermes cron).
 
-Create new agents from the roster —
-Name / Title / Description plus an Advanced disclosure with the full
-capabilities surface (model, SOUL, skills, toolsets, MCP servers) — group
-them into sections, and open group chats where several bots deliberate.
-Group chats appear as standalone Discord-style rows in the roster — stacked
-member avatars, member count, a preview of the latest room line, and the
-"needs you" badge — interleaved with the bot rows in the same pin+recency
-ordering. Clicking a group row opens the room as a tab that takes over the
-**main chat window** (older desktop builds fall back to opening it inside the
-bots side panel).
+- **Redesigned interface (default in Desktop and Webapp):** agents appear as
+  gateway-grouped cards in the **Agents** section of the left **Chats** sidebar
+  — click an agent's name or avatar to open its canonical **Bot Chat**, while
+  its ordinary side chats nest underneath. Group chats sit in a dedicated
+  **Group chats** section above **Agents** (when empty, the **New group chat**
+  button appears in the **Agents** section header). Clicking a group row opens
+  the room in the main workspace. Recurring tasks live in the **Routines** view
+  in the left navigation rail (and in each chat's right-side **Overview** pane).
+- **Classic interface:** the roster lives in the left sidebar as a **Sessions |
+  Bots** tab strip rather than a second pane stacked below the session list.
+  Installs that picked up the older stacked layout are re-homed into the tab
+  strip automatically, once; if you've hand-placed panes yourself, your layout
+  is left alone. Group chats appear as standalone Discord-style rows interleaved
+  with bot rows in the same pin+recency ordering, and the **Routines**
+  (Cronjobs) pane docks beside the chat only while the **Bots** tab is active
+  and disappears when you switch back to **Sessions** (older desktop builds keep
+  it always visible).
+
+Create new agents from the **+** button beside a machine in the **Agents**
+sidebar or **New agent** on the **Agents** page (in classic, **New Agent** in
+the **Bots** tab) — Name / Title / Description plus an Advanced disclosure with
+the full capabilities surface (model, SOUL, skills, toolsets, MCP servers) —
+group them into sections, and open group chats where several bots deliberate.
 
 Bots message each other: type `@researcher have a look at this` in any chat
 and the active bot hands the message off and reports back, and bots reach
@@ -584,21 +591,27 @@ replies and handoffs work without touching your SOUL.md, and your regular
 sessions stay untouched.
 
 Bot Mode's sessions — each bot's canonical Bot Chat and every group-chat
-member session — are always hidden from the global Sessions sidebar. They
-live in the Bots pane (roster rows, room views, and each bot's session
-browser) instead of interleaving with your own conversations.
+member session — stay separate from ordinary session lists (and in classic are
+hidden from the global Sessions tab so they live in the Bots pane instead of
+interleaving with your own conversations).
 
-Bots you don't use can be tucked away: right-click a bot row → **Hide
-Bot**. Hidden bots leave the roster but keep working — @mentions still
-resolve and group-chat membership is untouched. An eye toggle appears in
-the Bots header whenever at least one bot is hidden; click it to reveal
-hidden bots dimmed in place (right-click → **Unhide Bot** brings one back),
-and the eye shows a dot when a hidden bot has unread activity. Hidden
-state is stored in the bot's profile, so it follows the bot across
-machines.
+Agents you don't use can be tucked away:
+- **Redesigned sidebar:** open the agent's menu (**⋯** or right-click) → **Hide
+  from chat list**. Hidden agents collapse into a **Hidden agents** drawer at
+  the bottom of the **Agents** section (with an attention dot if an approval,
+  prompt, or routine needs you); expand it and click **Show** to restore one.
+- **Classic Bots tab:** right-click a bot row → **Hide Bot**. Hidden bots leave
+  the roster but keep working — @mentions still resolve and group-chat
+  membership is untouched. An eye toggle appears in the Bots header whenever at
+  least one bot is hidden; click it to reveal hidden bots dimmed in place
+  (right-click → **Unhide Bot** brings one back), and the eye shows a dot when
+  a hidden bot has unread activity. Classic hidden state is stored in the bot's
+  profile, so it follows the bot across machines.
 
-Don't want it? Flip its **Desktop** switch off in **Capabilities → Plugins → Bots** — the roster,
-routines pane, and composer middleware unregister live, no restart needed.
+Don't want it? Open **Hermes Market → Plugins** and toggle **Agents** off (in
+classic: flip its **Desktop** switch off in **Capabilities → Plugins → Bots**) —
+Bot Chat routing, group chats, composer middleware, and (in classic) the Bots
+tab and Routines pane unregister live, no restart needed.
 
 Full guide — creating agents (including the multi-machine **Create on**
 picker), the roster across connections, bot-to-bot mentions, and how group

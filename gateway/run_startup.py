@@ -1000,17 +1000,33 @@ class GatewayStartupMixin:
                 self._restart_drain_timeout,
                 getattr(self, "_cron_drain_timeout", DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT),
             )
-            if _alignment is not None and _alignment.get("mismatch"):
-                logger.warning(
-                    "Stale systemd unit detected: %s has TimeoutStopSec=%.0fs but drain_timeout=%.0fs "
-                    "cron_drain_timeout=%.0fs (expected >=%.0fs). systemd may SIGKILL the gateway "
-                    "mid-drain. Run `hermes gateway install --force` to regenerate the unit, or shorten "
-                    "agent.restart_drain_timeout / agent.cron_drain_timeout.",
-                    _alignment.get("unit", "(unknown)"), _alignment["timeout_stop_sec"],
-                    _alignment["drain_timeout"],
-                    _alignment.get("cron_drain_timeout", DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT),
-                    _alignment["expected_min"],
+            if _alignment is None:
+                return
+            if _alignment.get("undeterminable"):
+                # The unit's stop timeout could not be read (no systemctl, the
+                # unit is not at either manager, an unreadable value, ...).
+                # Not a fault — but the check cannot run, so leave a trace
+                # instead of disappearing silently.
+                logger.debug(
+                    "systemd stop-timeout check skipped for %s: %s",
+                    _alignment.get("unit", "(unknown)"), _alignment["undeterminable"],
                 )
+                return
+            if not _alignment.get("mismatch"):
+                return
+            _timeout_stop_sec = _alignment.get("timeout_stop_sec")
+            if _timeout_stop_sec is None:
+                return
+            logger.warning(
+                "Stale systemd unit detected: %s has TimeoutStopSec=%.0fs but drain_timeout=%.0fs "
+                "cron_drain_timeout=%.0fs (expected >=%.0fs). systemd may SIGKILL the gateway "
+                "mid-drain. Run `hermes gateway install --force` to regenerate the unit, or shorten "
+                "agent.restart_drain_timeout / agent.cron_drain_timeout.",
+                _alignment.get("unit", "(unknown)"), _timeout_stop_sec,
+                _alignment["drain_timeout"],
+                _alignment.get("cron_drain_timeout", DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT),
+                _alignment["expected_min"],
+            )
 
     # Builtin platforms whose ``<P>_ALLOWED_USERS`` / ``<P>_ALLOW_ALL_USERS`` env vars count as an
     # allowlist / open-access opt-in; plugin platforms are appended at check time.

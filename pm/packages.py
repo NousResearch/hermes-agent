@@ -1045,6 +1045,22 @@ class Nodejs(_BionicDebArm, BinaryPackage, DebPackage):
         # lockfile is written rather than selecting glibc bytes on musl.
         return node_latest_versions()
 
+    def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
+        """Drop node's bundled npm: npm is its own pinned package, and the copy inside node
+        lags it (with its advisories) and wins on any PATH that lists node's dir first."""
+        super().stage(store, staged, version, target)
+        if target.startswith("win32"):
+            root, bundled = staged, ["node_modules/npm", "npm", "npm.cmd", "npm.ps1", "npx", "npx.cmd", "npx.ps1"]
+        else:
+            root = staged / self.prefix_rel if target == "linux-arm64-bionic" else staged
+            bundled = ["lib/node_modules/npm", "bin/npm", "bin/npx"]
+        for rel in bundled:
+            path = root / rel
+            if path.is_dir() and not path.is_symlink():
+                remove_tree(path)
+            else:
+                retry_held(lambda: path.unlink(missing_ok=True))
+
     def repair_staged_verification(self, entry: Path, target: str, reason: str) -> tuple[str, str]:
         """Repair the host library needed by official Linux Node, then re-probe.
 
@@ -1142,14 +1158,13 @@ class Npm(BinaryPackage):
     url = "https://registry.npmjs.org/npm/-/npm-{version}.tgz"
 
     def unpack(self, archive: Path, staged: Path, target: str) -> None:
-        """npm installs itself using the node it extends: a plain unpack
-        resolves the cli from dirname(process.execPath) and finds node's
-        bundled npm instead. --offline pins the bytes to the verified
-        tarball; --ignore-scripts + a sanitized env keep user npm/node
-        config out of the staging."""
-        if target == "linux-arm64-bionic":
-            from pm.store import extract
+        """npm installs itself: the cli from the verified tarball runs under the node it
+        extends (whose bundled npm Nodejs.stage drops). --offline pins the bytes to that
+        tarball; --ignore-scripts + a sanitized env keep user npm/node config out of the
+        staging."""
+        from pm.store import extract
 
+        if target == "linux-arm64-bionic":
             unpacked = staged / ".unpacked"
             extract(archive, unpacked)
             package = unpacked / "package"
@@ -1183,14 +1198,6 @@ class Npm(BinaryPackage):
         node_bin = node.binary(store.entry(node_fact["entry"]), target)
         if node_bin is None or not node_bin.is_file():
             raise InstallError(self.name, "node's entry is missing its binary")
-        win = target.startswith("win32")
-        bundled_cli = (
-            node_bin.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
-            if win
-            else node_bin.parent.parent / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"
-        )
-        if not bundled_cli.is_file():
-            raise InstallError(self.name, "node's entry is missing its bundled npm-cli.js")
 
         staged.mkdir(parents=True, exist_ok=True)
         npm_global_root(staged, target).mkdir(parents=True, exist_ok=True)
@@ -1198,18 +1205,23 @@ class Npm(BinaryPackage):
         # store's download entry, which must hold only the archive: a cache
         # there turns its removal into a tree delete that fails on Windows
         # while Defender still holds the fresh copy (WinError 145). Cleanup
-        # of this throwaway cache must never fail the install.
-        with tempfile.TemporaryDirectory(prefix="hermes-npm-cache-", ignore_cleanup_errors=True) as cache:
+        # of these throwaway dirs must never fail the install.
+        with tempfile.TemporaryDirectory(prefix="hermes-npm-", ignore_cleanup_errors=True) as tmp:
+            scratch = long_root(Path(tmp))
+            extract(archive, scratch / "source")
+            cli = scratch / "source" / "package" / "bin" / "npm-cli.js"
+            if not cli.is_file():
+                raise InstallError(self.name, "the npm tarball has no bin/npm-cli.js")
             proc = subprocess.run(
                 [
-                    native(node_bin), native(bundled_cli), "install", "--global",
+                    native(node_bin), native(cli), "install", "--global",
                     "--prefix", native(staged), "--offline", "--ignore-scripts",
                     "--no-audit", "--no-fund", native(archive),
                 ],
                 capture_output=True,
                 text=True,
                 timeout=900,
-                env=npm_env(Path(cache)),
+                env=npm_env(Path(tmp) / "cache"),
                 check=False,
             )
         if proc.returncode != 0:

@@ -54,6 +54,7 @@ import {
   primeRoster,
   resolveRosterMentions
 } from './data'
+import { watchBotProfileEditRequests } from './edit-profile-request'
 import {
   $groupChats,
   $groupChatWorkspace,
@@ -131,6 +132,11 @@ export default {
     startBotRelay()
     // Opt-in per bot: raise a bot's Screen tab on its first live screen tool call.
     const stopScreenAutoRaise = startScreenAutoRaise()
+    // Another plugin asking for Bot Mode's real profile editor. Registered here, not
+    // in the pane: the pane is parked whenever another tab owns its zone, and that is
+    // exactly when the request arrives. The listener reveals the pane and leaves the
+    // wish where the pane picks it up.
+    const stopProfileEditRequests = watchBotProfileEditRequests()
 
     // Disabling the plugin (or a hot reload) must actually stop the clock —
     // before this, the rAF loop + 1Hz document scan ran until app restart.
@@ -139,6 +145,7 @@ export default {
       ctx.onDispose(stopFaceClock)
       ctx.onDispose(stopBotRelay)
       ctx.onDispose(stopScreenAutoRaise)
+      ctx.onDispose(stopProfileEditRequests)
     }
 
     // @-mention autocomplete: typing "@rese…" in ANY composer offers the

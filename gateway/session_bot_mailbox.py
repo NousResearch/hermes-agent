@@ -175,6 +175,16 @@ def track_receipt_task(authority, task):
 
 def wake_bot_receipts(authority, session_id):
     """Re-arm paused receipts from owner publication, without making external pollers dial RPC."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        loop = getattr(authority, '_loop', None)
+        if loop is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(wake_bot_receipts, authority, session_id)
+            except RuntimeError:
+                pass
+        return
     pending = getattr(authority, '_bot_receipt_refreshes', None)
     if pending is None:
         pending = authority._bot_receipt_refreshes = {}

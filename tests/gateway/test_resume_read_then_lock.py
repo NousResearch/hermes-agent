@@ -167,3 +167,56 @@ async def test_publish_pending_never_emits_an_overtaken_stale_snapshot(tmp_path,
     overtaking = False
     await asyncio.wait_for(published.wait(), 2.0)
     assert len(info_frames) == 1  # coalesced retry converges once contention subsides
+
+
+@pytest.mark.asyncio
+async def test_pending_retry_wakes_bot_receipts_on_event_loop(tmp_path, monkeypatch):
+    """When ``_schedule_pending_retry`` runs ``_publish_pending`` in a worker thread,
+    ``wake_bot_receipts`` hops back onto ``authority._loop`` instead of crashing with
+    ``RuntimeError: no running event loop``."""
+    from gateway import session_bot
+
+    authority, _, ref, _ = await _local_session(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    refreshed = asyncio.Event()
+    calls = []
+
+    async def fake_refresh(auth, home, key):
+        calls.append((home, key))
+        refreshed.set()
+
+    monkeypatch.setattr(session_bot, 'refresh_receipt', fake_refresh)
+    authority._bot_receipt_index = {'k1': ('home1', ref.session_id)}
+
+    real_handle = authority._handle
+    overtaking = True
+
+    def overtake_then_clear(ref_arg):
+        h = real_handle(ref_arg)
+        if overtaking:
+            live.event_stream.publish(ref.session_id, {'text': 'durable'})
+        return h
+
+    monkeypatch.setattr(authority, '_handle', overtake_then_clear)
+    authority._publish_pending(ref)
+    overtaking = False
+    await asyncio.wait_for(refreshed.wait(), 2.0)
+    assert calls == [('home1', 'k1')]
+
+
+@pytest.mark.asyncio
+async def test_stop_authority_work_cancels_pending_retry_timer(tmp_path, monkeypatch):
+    """Profile shutdown cancels armed ``pending_retry_timer`` handles and prevents new retries."""
+    from gateway.run_runtime import _authority_tasks
+    from gateway.session_runtime_workers import stop_authority_work
+
+    authority, _, ref, _ = await _local_session(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    authority._schedule_pending_retry(live, ref)
+    # Yield once so call_soon_threadsafe(_arm_timer) installs live.pending_retry_timer.
+    await asyncio.sleep(0)
+    assert live.pending_retry_timer is not None
+    stop_authority_work(authority)
+    assert live.pending_retry_timer is None
+    assert live.pending_retry_scheduled is False
+    assert _authority_tasks(authority) is not None

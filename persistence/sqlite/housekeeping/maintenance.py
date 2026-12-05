@@ -421,7 +421,9 @@ class SQLiteSessionMaintenance(SessionPortability):
                             return []
                         retired = retire_prunable(conn, still_empty, media_root=media_root)
                         for chunk in _id_chunks(retired):
-                            conn.execute(f"DELETE FROM sessions WHERE id IN ({_placeholders(chunk)})", chunk)
+                            cph = _placeholders(chunk)
+                            conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
+                            conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
                         return retired
                     removed_ids.extend(holder._execute_write(_do_batch))
             except sqlite3.OperationalError as exc:

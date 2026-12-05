@@ -144,3 +144,31 @@ def test_per_profile_isolation(tmp_path):
         b.close()
 
 
+@pytest.mark.parametrize(
+    "title",
+    [
+        "verify: word_budget.sh re-bites",  # a dot inside the slug
+        "review the docs and OpenAPI.",  # a trailing dot
+        "gate flake: concurrent go test ./... runs",  # '..' anywhere
+        "Fix a.lock handling",  # '.lock' material
+        "a title long enough to be cut at forty characters and then some",  # truncation
+    ],
+)
+def test_branch_name_for_never_emits_a_ref_git_rejects(conn, title, git_accepts_ref):
+    pid = pdb.create_project(conn, name="App", folders=["/www/app"])
+    project = pdb.get_project(conn, pid)
+
+    ref = pdb.branch_name_for(project, "t_abc123", title=title)
+
+    assert git_accepts_ref(ref), f"git rejects {ref!r} for title {title!r}"
+    assert ".." not in ref
+    assert not ref.endswith((".", ".lock"))
+
+
+def test_branch_name_for_is_unchanged_for_a_plain_title(conn):
+    pid = pdb.create_project(conn, name="App", folders=["/www/app"])
+    project = pdb.get_project(conn, pid)
+
+    assert pdb.branch_name_for(project, "t_abc123", title="Fix the thing") == (
+        "app/t_abc123-fix-the-thing"
+    )

@@ -52,7 +52,7 @@ def client(monkeypatch):
     monkeypatch.setattr(web_server.app.state, "auth_required", False, raising=False)
     http = TestClient(web_server.app, base_url="http://127.0.0.1:8080")
     http.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
-    return SimpleNamespace(get=http.get, post=http.post, spawned=spawned)
+    return SimpleNamespace(get=http.get, post=http.post, spawned=spawned, app=web_server.app)
 
 
 def test_remote_config_agent_advertises_no_config_file_and_refuses_backup(plane, client):
@@ -108,3 +108,12 @@ def test_file_backend_keeps_restore_upload(tmp_path, monkeypatch, client):
     assert client.spawned[0][:2] == ["import", upload.json()["archive"]] and "--force" in client.spawned[0]
 
     assert client.post("/api/ops/import-upload", data={"force": "true"}).status_code == 422
+
+
+def test_config_backend_shape_is_for_signed_in_callers_only(plane, client):
+    """``/api/status`` is public; which config backend an agent runs is deployment detail, so an
+    unauthenticated probe does not learn it (Desktop and the dashboard always ask signed in)."""
+    anonymous = TestClient(client.app, base_url="http://127.0.0.1:8080").get("/api/status")
+    assert anonymous.status_code == 200
+    assert "config_file_tooling" not in anonymous.json()
+    assert client.get("/api/status").json()["config_file_tooling"] is False

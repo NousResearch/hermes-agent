@@ -1437,7 +1437,7 @@ export interface StatusResponse {
   shared_profile_warning?: boolean
   active_sessions: number
   /** False on a config backend with no config.yaml (Remote Config): backup and restore copy that
-   *  file and the backend refuses them. Absent on an older backend. */
+   *  file and the backend refuses them. Signed-in callers only; absent on an older backend. */
   config_file_tooling?: boolean
   config_path: string
   config_version: number

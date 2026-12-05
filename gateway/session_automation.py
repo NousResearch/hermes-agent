@@ -739,8 +739,9 @@ def restore_local_automation(authority, ref, row):
 async def admit_automation(authority, adapter, event, identity, replaces=None, fold=None, *, replay=None,
                            coalesce=None, check=None):
     """``coalesce``: a predicate over the session's rows; a queued row it accepts answers this
-    admission instead of a new write, checked inside the same ordered write. ``replaces``: a queued automation row of the same session this input supersedes (a liveness
-    tick carrying the output of the one still waiting). Its cancellation commits in this admission's
+    admission instead of a new write, checked inside the same ordered write. ``replaces``: a queued
+    automation row of the same session this input supersedes (a liveness tick carrying the output
+    of the one still waiting). Its cancellation commits in this admission's
     own transaction, so neither lands without the other. ``fold``: ``replaces`` is a completion this
     batch absorbs (``QueuedFold``), given the tick admission ids it may sit behind. ``replay``: an
     ``AdmissionReplay`` the write stamps with created-versus-existing. ``check`` fences the producer
@@ -794,9 +795,15 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
                 if replay is not None:
                     replay.created = False
                 return admission_row(waiting)
-        gate = authority.gate_refusal(check)
-        if gate is None and replay is not None and replay.existing_only:
-            gate = _EXISTING_ONLY
+
+        def replay_gate():
+            gate = authority.gate_refusal(check)
+            if gate is None and replay is not None and replay.existing_only:
+                return _EXISTING_ONLY
+            return gate
+
+        gate = (replay_gate if check is not None or (replay is not None and replay.existing_only)
+                else authority.gate_refusal())
         decision = AdmissionHold()
         row, created = store.admissions.admit(
             epoch=authority.epoch, principal_id='automation:' + entry.session_key, session_id=ref.session_id,

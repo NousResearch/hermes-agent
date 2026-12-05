@@ -55,13 +55,19 @@ class DisplayAdmissions:
         if not isinstance(result, dict) or result.get("path") != _DISPLAY_PATH:
             return
         if isinstance(ticket := result.get("ticket"), str) and ticket:
-            now = time.monotonic()
-            self._by_ticket = {key: value for key, value in self._by_ticket.items() if value[0] > now}
-            self._by_ticket[ticket] = (now + _ADMISSION_TTL_S, admitted)
+            self._prune()
+            self._by_ticket[ticket] = (time.monotonic() + _ADMISSION_TTL_S, admitted)
 
-    def take(self, ticket: str) -> str | None:
-        entry = self._by_ticket.pop(ticket, None)
-        return entry[1] if entry is not None and entry[0] > time.monotonic() else None
+    def get(self, ticket: str) -> str | None:
+        """Kept for the ticket's whole life, not taken: a retry after a sign-out or a gateway that was
+        briefly away must meet the same check, and the gateway's ticket is single-use anyway."""
+        self._prune()
+        entry = self._by_ticket.get(ticket)
+        return entry[1] if entry is not None else None
+
+    def _prune(self) -> None:
+        now = time.monotonic()
+        self._by_ticket = {key: value for key, value in self._by_ticket.items() if value[0] > now}
 
 
 def display_ws_url(api_origin: str, ticket: str) -> str:
@@ -98,11 +104,10 @@ async def relay_display(relay: Any, ws: Any, ticket: str) -> None:
     from hermes_cli.web_server_session_relay import GatewayUnavailable, _reason_text
     from hermes_cli.web_session_sockets import track
 
-    if (admitted := relay.display_admissions.take(ticket)) is not None:
-        if not is_current(admitted):
-            await ws.close(code=_CLOSE_BAD_TICKET, reason="Signed out")
-            return
-        track(ws, admitted)
+    admitted = relay.display_admissions.get(ticket)
+    if admitted is not None and not is_current(admitted):
+        await ws.close(code=_CLOSE_BAD_TICKET, reason="Signed out")
+        return
     try:
         upstream = await dial_display(relay._home_for(ws), ticket)
     except GatewayUnavailable as exc:
@@ -110,8 +115,18 @@ async def relay_display(relay: Any, ws: Any, ticket: str) -> None:
         # 4401 sends the viewer back to ``display.observe``, which names what is wrong.
         await ws.close(code=_CLOSE_BAD_TICKET, reason=_reason_text(f"gateway_unavailable: {exc.reason}"))
         return
+    if admitted is not None:
+        if not is_current(admitted):  # signed out while dialing: the gateway's bridge keeps the lease
+            with contextlib.suppress(Exception):
+                await upstream.close(code=_CLOSE_BAD_TICKET, reason="Signed out")
+            await ws.close(code=_CLOSE_BAD_TICKET, reason="Signed out")
+            return
+        track(ws, admitted)  # closes the viewer at once if a sign-out lands from here on
     try:
         await _pipe(ws, upstream)
+    except asyncio.CancelledError:
+        _abort(upstream)  # this process is going away, not the viewer: the human keeps the lease
+        raise
     finally:
         with contextlib.suppress(Exception):  # cancelled mid-pipe (shutdown): never leak the gateway socket
             await asyncio.shield(upstream.close())
@@ -129,7 +144,7 @@ async def _pipe(ws: Any, upstream: Any) -> None:
         while True:
             msg = await ws.receive()
             if msg["type"] == "websocket.disconnect":
-                return "client", int(msg.get("code") or 1000), str(msg.get("reason") or "")
+                return "client", int(msg.get("code") or 1006), str(msg.get("reason") or "")
             data = msg.get("bytes")
             if data is None:
                 data = msg.get("text")
@@ -157,12 +172,26 @@ async def _pipe(ws: Any, upstream: Any) -> None:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
     _log.debug("display relay: %s closed code=%s", side, code)
-    if side == "client" and code == 1006:
-        upstream.transport.abort()  # a dropped viewer reaches the gateway as a dropped link
+    if side == "client":
+        # Only a close the viewer sent with a code goes on as that close. A drop or a code-less close
+        # (1005/1006, uvicorn reports a TCP drop as 1005) reaches the gateway as a dropped link, so its
+        # bridge keeps the human's lease as it would for a direct viewer.
+        if code in _UNSENDABLE:
+            _abort(upstream)
+            return
+        try:
+            await upstream.close(code=code, reason=_reason_text(reason))
+        except Exception:  # health: allow BLE001 -- a code the client library refuses to send is a drop
+            _abort(upstream)
         return
-    sendable = code if code not in _UNSENDABLE else (1000 if side == "client" else CLOSE_GATEWAY_LOST)
+    if side == "relay":
+        _abort(upstream)  # the viewer leg broke (a send to a dropped viewer): not a clean close either
+    sendable = code if code not in _UNSENDABLE else CLOSE_GATEWAY_LOST
     with contextlib.suppress(Exception):
-        await upstream.close(code=sendable if side == "client" else 1000, reason=_reason_text(reason))
-    if side != "client":
-        with contextlib.suppress(Exception):
-            await ws.close(code=sendable, reason=_reason_text(reason))
+        await ws.close(code=sendable, reason=_reason_text(reason))
+
+
+def _abort(upstream: Any) -> None:
+    """Drop the gateway leg without a close frame: the gateway sees 1006, never a clean close."""
+    if (transport := getattr(upstream, "transport", None)) is not None:
+        transport.abort()

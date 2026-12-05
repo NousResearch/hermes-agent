@@ -519,15 +519,27 @@ _BLOCKED_PROC_SUFFIXES = (
     "/mem", "/auxv", "/pagemap")
 
 
+def posix_match_forms(path: str) -> tuple[str, ...]:
+    """Normalized *path*, plus its ``/``-separated spelling where ``os.sep`` is ``\\``.
+
+    ``os.path.normpath`` turns ``/etc/hosts`` into ``\\etc\\hosts`` on Windows, so a guard built
+    from POSIX literals (``/etc/``, ``/dev/zero``) must also see the POSIX form: the path may still
+    reach a POSIX filesystem (Git Bash, WSL, container backends). A native Windows path is drive- or
+    UNC-anchored, so its POSIX form never matches a ``/``-rooted literal."""
+    normalized = os.path.normpath(path)
+    posix_form = normalized.replace(os.sep, "/")
+    return (normalized,) if posix_form == normalized else (normalized, posix_form)
+
+
 def is_blocked_device_path(path: str) -> bool:
     """True for a concrete device/fd/proc path that can hang reads or leak process state.
 
-    Path-only (no I/O, no ``~`` expansion): callers pass an expanded path. POSIX spellings only, so
-    after ``normpath`` a Windows path never matches."""
-    normalized = os.path.normpath(path)
-    if normalized in _BLOCKED_DEVICE_PATHS:
-        return True
-    return normalized.startswith("/proc/") and normalized.endswith(_BLOCKED_PROC_SUFFIXES)
+    Path-only (no I/O, no ``~`` expansion): callers pass an expanded path. The list holds POSIX
+    spellings, so every form from :func:`posix_match_forms` is checked."""
+    return any(
+        form in _BLOCKED_DEVICE_PATHS
+        or (form.startswith("/proc/") and form.endswith(_BLOCKED_PROC_SUFFIXES))
+        for form in posix_match_forms(path))
 
 
 def is_project_env_basename(name: str) -> bool:

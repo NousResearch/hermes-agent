@@ -3181,11 +3181,11 @@ class _StreamingCall(StreamingWaitMonitor):
                     if finish_reason is None:
                         has_truncated_tool_args = True
                     else:
-                        # Repair before flagging (GLM via Ollama); "{}" = unrepairable.
+                        # Repair first (GLM via Ollama); unrepairable "{}" closed by }/] off a length finish = model's bad JSON.
                         repaired = _repair_tool_call_arguments(arguments, tc["function"]["name"] or "?")
                         if repaired != "{}":
                             arguments = repaired
-                        else:
+                        elif finish_reason == FINISH_REASON_LENGTH or not arguments.rstrip().endswith(("}", "]")):
                             has_truncated_tool_args = True
                 # Parseable JSON does not prove that a dropped stream completed its
                 # action. Treat degenerate argument loops as partial calls too.

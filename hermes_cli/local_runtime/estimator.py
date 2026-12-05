@@ -46,8 +46,10 @@ _RECURRENT_STATE_PER_LAYER = 4 << 20
 # architectures whose attention scores the whole window each microbatch. qwen4exp's QSA indexer:
 # measured on b11370 with the router's unified KV (every slot sees the full window), device plus
 # host buffers, target and MTP head contexts alike (39.5 + 6.1 B; 5.9 GiB per context at 256K and
-# -ub 512, ~23 GiB at -ub 2048).
-_WINDOW_COMPUTE_BYTES = {"qwen4exp": 46}
+# -ub 512, ~23 GiB at -ub 2048). inkling2_loop: measured on b12833 Metal with the same unified KV
+# and q8_0 cache at -ub 512, 64K and 144K (202 B device + 6 B host; 14.4 GiB at 144K, and already
+# ~13.5 GiB at 32K with -ub 2048).
+_WINDOW_COMPUTE_BYTES = {"qwen4exp": 46, "inkling2_loop": 208}
 
 
 class LayerKind(Enum):

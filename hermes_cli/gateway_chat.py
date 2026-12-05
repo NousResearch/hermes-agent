@@ -161,20 +161,20 @@ async def _resume(client, args, **params):
         raise
 
 
-async def _resume_latest(client, args):
+async def _resume_latest(client, args, **resume_options):
     """Bare ``-c``: this terminal's breadcrumb session when the owner still has it, else (and for
     ``--resume latest``) the owner's most recent CLI session, this workspace first."""
     from hermes_cli.terminal_breadcrumbs import read_breadcrumb
     crumb = (read_breadcrumb() or {}).get("session_id") if getattr(args, "continue_last", None) is True else None
     if isinstance(crumb, str) and crumb:
         try:
-            return await _resume(client, args, session_id=crumb)
+            return await _resume(client, args, session_id=crumb, **resume_options)
         except GatewayClientError as exc:
             if str(exc) not in RESUME_REFUSALS:
                 raise
     workspace = await asyncio.to_thread(_workspace_key, _caller_cwd(args))
     try:
-        return await _resume(client, args, latest="cli", **({"workspace": workspace} if workspace else {}))
+        return await _resume(client, args, latest="cli", **({"workspace": workspace} if workspace else {}), **resume_options)
     except GatewayClientError as exc:
         if str(exc) != "not_found":
             raise
@@ -192,24 +192,26 @@ async def run_gateway_chat(args, emitter=None):
     # Finite: answer one prompt and exit (-z, --oneshot, -Q, stream-json, or -q off a TTY).
     oneshot = bool(oneshot_prompt or getattr(args, "oneshot_exit", False) or quiet or
                    (query and not (sys.stdin.isatty() and sys.stdout.isatty())))
+    # Quiet clients do not display past turns. Keep the resume reply small while the gateway retains context.
+    resume_options = {"omit_messages": True} if quiet else {}
     async with connect_gateway() as client:
         description = await client.rpc("runtime.describe")
         title = continue_title(args)
         create_if_missing = bool(title and getattr(args, "create_if_missing", False))
         latest = wants_latest(args)
         if latest:
-            snapshot = await _resume_latest(client, args)
+            snapshot = await _resume_latest(client, args, **resume_options)
             check_resume_policy(args, snapshot)
         elif getattr(args, "resume", None) or (title and not create_if_missing):
             name = getattr(args, "resume", None) or title
             try:
                 # Exact id first, then title (latest lineage continuation), as the classic CLI did.
-                snapshot = await _resume(client, args, session_id=name)
+                snapshot = await _resume(client, args, session_id=name, **resume_options)
             except GatewayClientError as exc:
                 if str(exc) != "not_found":
                     raise
                 try:
-                    snapshot = await _resume(client, args, title=name)
+                    snapshot = await _resume(client, args, title=name, **resume_options)
                 except GatewayClientError as exc:
                     if str(exc) != "not_found":
                         raise

@@ -129,6 +129,47 @@ class TestSupportsVisionOverride:
         cfg = {"model": {"supports_vision": False}}
         assert _supports_vision_override(cfg, "custom", "my-llava") is False
 
+    def test_top_level_applies_when_no_default_configured(self):
+        """Legacy flag-only shape keeps its historical meaning (no default to scope against)."""
+        cfg = {"model": {"supports_vision": True}}
+        assert _supports_vision_override(cfg, "custom", "anything") is True
+
+    def test_top_level_scoped_to_default_model_gh161016(self):
+        """#161016 — ``model.supports_vision`` must not leak onto whatever model
+        ``/model`` later switched to; it describes the configured default."""
+        cfg = {
+            "model": {
+                "provider": "gw-vision",
+                "default": "vision-model",
+                "supports_vision": True,
+            },
+            "providers": {
+                "gw-vision": {"models": {"vision-model": {"supports_vision": True}}},
+                "gw-text": {"models": {"text-only-model": {"supports_vision": False}}},
+            },
+        }
+        # The configured default model: the flag applies.
+        assert _supports_vision_override(cfg, "custom", "vision-model", requested_provider="gw-vision") is True
+        # A model switched to: the default's flag must not apply — per-model map wins.
+        assert _supports_vision_override(cfg, "custom", "text-only-model", requested_provider="gw-text") is False
+        # Neither the flag nor a per-model entry: unknown, so models.dev decides.
+        assert _supports_vision_override(cfg, "custom", "another-model", requested_provider="gw-text") is None
+
+    def test_top_level_scoped_with_dict_default(self):
+        """Dict-form ``model.default: {model, provider}`` is handled the same way."""
+        cfg = {
+            "model": {
+                "default": {"model": "vision-model", "provider": "gw-vision"},
+                "supports_vision": False,
+            },
+            "providers": {
+                "gw-vision": {"models": {"vision-model": {"supports_vision": False}}},
+                "gw-other": {"models": {"llava": {"supports_vision": True}}},
+            },
+        }
+        assert _supports_vision_override(cfg, "custom", "vision-model", requested_provider="gw-vision") is False
+        assert _supports_vision_override(cfg, "custom", "llava", requested_provider="gw-other") is True
+
 
 
 
@@ -169,6 +210,23 @@ class TestLookupSupportsVisionOverride:
         # Caller didn't pass cfg at all — old call sites must still work.
         with patch("agent.models_dev.get_model_capabilities", return_value=None):
             assert _lookup_supports_vision("openrouter", "x", None) is None
+
+    def test_default_flag_does_not_leak_after_model_switch_gh161016(self):
+        """#161016 end-to-end — the default model's ``supports_vision`` must not keep
+        applying after a ``/model`` switch to a text-only model."""
+        cfg = {
+            "model": {
+                "provider": "gw-vision",
+                "default": "vision-model",
+                "supports_vision": True,
+            },
+            "providers": {
+                "gw-vision": {"models": {"vision-model": {"supports_vision": True}}},
+                "gw-text": {"models": {"text-only-model": {"supports_vision": False}}},
+            },
+        }
+        assert _lookup_supports_vision("gw-vision", "vision-model", cfg, requested_provider="gw-vision") is True
+        assert _lookup_supports_vision("gw-text", "text-only-model", cfg, requested_provider="gw-text") is False
 
 
 # ─── _should_probe_ollama_vision ──────────────────────────────────────────────

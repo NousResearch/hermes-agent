@@ -138,6 +138,40 @@ def _custom_provider_list(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
 
 
+def _top_level_supports_vision_in_scope(
+    model_cfg: dict[str, Any],
+    model: str,
+    provider: str,
+    requested_provider: str,
+) -> bool:
+    """Whether ``model.supports_vision`` describes the model being queried.
+
+    Mirrors ``_scope_context_length_to_default_runtime``: the top-level flag
+    describes the configured default model, so it must not leak onto whatever
+    model ``/model`` later switched to (#161016). With no default model
+    configured the flag is the user's only declaration and keeps its historical
+    meaning.
+    """
+    default_model = model_cfg.get("default", model_cfg.get("model"))
+    if isinstance(default_model, dict):
+        from hermes_cli.config import split_model_config_default
+        default_model, _ = split_model_config_default(default_model)
+    default_model = str(default_model or "").strip()
+    if not default_model:
+        return True
+    active = str(model or "").strip()
+    if active and active == default_model:
+        return True
+    from hermes_cli.model_normalize import normalize_model_for_provider
+    for prov in dict.fromkeys(p for p in (requested_provider, provider) if p):
+        try:
+            if normalize_model_for_provider(active, prov) == normalize_model_for_provider(default_model, prov):
+                return True
+        except Exception:  # pragma: no cover - normalize is documented as never-raises
+            continue
+    return False
+
+
 def _supports_vision_override(
     cfg: Optional[dict[str, Any]],
     provider: str,
@@ -147,8 +181,9 @@ def _supports_vision_override(
 ) -> Optional[bool]:
     """Resolve user-declared vision capability from config.yaml; None when unset.
 
-    First hit wins: ``model.supports_vision`` → ``providers.<p>.models.<model>``
-    → legacy ``custom_providers[].models.<model>``. Named custom providers are
+    First hit wins: ``model.supports_vision`` (scoped to the configured default
+    model — #161016) → ``providers.<p>.models.<model>`` → legacy
+    ``custom_providers[].models.<model>``. Named custom providers are
     rewritten to ``provider="custom"`` at runtime while config keeps the user's
     name under ``model.provider``, so the requested, runtime and config
     identities are all tried, plus the bare ``<name>`` of any ``custom:<name>``.
@@ -157,8 +192,10 @@ def _supports_vision_override(
         return None
     model_cfg = _dict_or_empty(cfg.get("model"))
     top = _coerce_capability_bool(model_cfg.get("supports_vision"))
-    if top is not None:
+    if top is not None and _top_level_supports_vision_in_scope(model_cfg, model, provider, requested_provider):
         return top
+    # ``model.supports_vision`` describes the configured default model; for any
+    # other model the per-model maps (or models.dev) decide (#161016).
 
     candidates: list[str] = []
     for candidate in filter(None, (requested_provider, provider, _clean_str(model_cfg.get("provider")))):

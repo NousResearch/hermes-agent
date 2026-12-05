@@ -201,6 +201,46 @@ describe('tool output previews and on-demand Show all (HADESK-352)', () => {
     })
   })
 
+  it('reports Copy failed instead of copying the clipped preview when the full output cannot be fetched', async () => {
+    const hydrated = toChatMessages([
+      {
+        content: '',
+        id: 22,
+        role: 'assistant',
+        timestamp: 2200,
+        tool_calls: [
+          {
+            function: { arguments: JSON.stringify({ command: 'cat big.log' }), name: 'terminal' },
+            id: 'call-copy-offline',
+            type: 'function'
+          }
+        ]
+      },
+      {
+        content: JSON.stringify({ exit_code: 0, output: 'C'.repeat(2048) }),
+        content_bytes: 9000,
+        content_chars: 9000,
+        content_truncated: true,
+        id: 101,
+        role: 'tool',
+        timestamp: 2201,
+        tool_call_id: 'call-copy-offline',
+        tool_name: 'terminal'
+      } as never
+    ])
+
+    const props = hydrated[0]!.parts[0] as unknown as ComponentProps<typeof ToolFallback>
+    setToolDisclosureOpen(toolEntryDisclosureId('msg-preview', props), true)
+    api.mockRejectedValueOnce(new Error('gateway unreachable'))
+    render(<ToolFallback {...props} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /copy output/i }))
+
+    expect(await screen.findByRole('button', { name: /copy failed/i })).toBeTruthy()
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(writeClipboardText).not.toHaveBeenCalled()
+  })
+
   it('shows an error and Try again when fetching the full output fails, then recovers on retry', async () => {
     const previewOutput = 'E'.repeat(2048)
     const fullOutput = `${previewOutput}\nRECOVERED_TAIL`

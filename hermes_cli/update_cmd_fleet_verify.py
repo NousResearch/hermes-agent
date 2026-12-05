@@ -90,11 +90,21 @@ def _without_idle_on_demand(plan, restart):
                                      if not (getattr(runtime, "kind", None) == "gateway" and runtime.pid in idle)])
 
 
+def _process_gone(pid: int, started) -> bool:
+    """The process that had *pid* and start time *started* is gone: no such pid, or the pid now belongs to a
+    process with another start time. A start time that cannot be read on either side proves nothing."""
+    from gateway.status import _pid_exists, get_process_start_time, start_time_fingerprints_match
+    if not _pid_exists(pid):
+        return True
+    now = get_process_start_time(pid)
+    return started is not None and now is not None and not start_time_fingerprints_match(started, now)
+
+
 def _settle_idle_on_demand_gone(restart, runtimes, outcomes) -> None:
     """A planned gateway nothing accounts for that was an idle on-demand one and is gone now: it ended
     (``stopped``); whoever needs it starts it again, on the new code."""
-    from gateway.status import _pid_exists
-    gone = {pid for pid in getattr(restart, "idle_on_demand_pids", None) or () if not _pid_exists(pid)}
+    started = getattr(restart, "idle_on_demand_started", None) or {}
+    gone = {pid for pid in getattr(restart, "idle_on_demand_pids", None) or () if _process_gone(pid, started.get(pid))}
     for runtime, outcome in zip(runtimes, outcomes):
         if outcome["outcome"] == "unaccounted" and getattr(runtime, "kind", None) == "gateway" and runtime.pid in gone:
             outcome["outcome"] = "stopped"

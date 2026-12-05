@@ -1193,6 +1193,9 @@ export const deOverrides = {
       agent: {
         maxTurns: 'Maximale Agent-Schritte',
         imageInputMode: 'Bildanhänge',
+        pdfInputMode: 'PDF-Anhänge',
+        audioInputMode: 'Audioanhänge',
+        videoInputMode: 'Videoanhänge',
         apiMaxRetries: 'API-Wiederholungen',
         serviceTier: 'Service-Stufe',
         toolUseEnforcement: 'Tool-Nutzungs-Durchsetzung'
@@ -1371,6 +1374,12 @@ export const deOverrides = {
       },
       agent: {
         imageInputMode: 'Steuert, wie Bildanhänge an das Modell gesendet werden.',
+        pdfInputMode:
+          'Steuert, wie PDF-Anhänge an das Modell gesendet werden (nativ überspringt bei Unterstützung die Textextraktion).',
+        audioInputMode:
+          'Steuert, wie Audioanhänge an das Modell gesendet werden (nativ sendet Audio bei Unterstützung direkt und überspringt die Transkription).',
+        videoInputMode:
+          'Steuert, wie Videoanhänge an das Modell gesendet werden (nativ sendet Video bei Unterstützung direkt und überspringt die Hilfsanalyse).',
         maxTurns: 'Obergrenze für Tool-Aufruf-Runden, bevor Hermes einen Lauf stoppt.'
       },
       terminal: {

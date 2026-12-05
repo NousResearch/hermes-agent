@@ -1199,6 +1199,9 @@ export const frOverrides = {
       agent: {
         maxTurns: "Étapes max. de l'agent",
         imageInputMode: "Pièces jointes d'image",
+        pdfInputMode: 'Pièces jointes PDF',
+        audioInputMode: 'Pièces jointes audio',
+        videoInputMode: 'Pièces jointes vidéo',
         apiMaxRetries: 'Nouveaux essais API',
         serviceTier: 'Niveau de service',
         toolUseEnforcement: "Contrôle de l'utilisation des outils"
@@ -1378,6 +1381,12 @@ export const frOverrides = {
       },
       agent: {
         imageInputMode: 'Contrôle la façon dont les pièces jointes image sont envoyées au modèle.',
+        pdfInputMode:
+          "Contrôle la façon dont les pièces jointes PDF sont envoyées au modèle (le mode natif ignore l'extraction de texte lorsqu'il est pris en charge).",
+        audioInputMode:
+          "Contrôle la façon dont les pièces jointes audio sont envoyées au modèle (le mode natif envoie l'audio directement lorsqu'il est pris en charge, sans transcription).",
+        videoInputMode:
+          "Contrôle la façon dont les pièces jointes vidéo sont envoyées au modèle (le mode natif envoie la vidéo directement lorsqu'elle est prise en charge, sans analyse auxiliaire).",
         maxTurns: "Limite supérieure de tours d'appel d'outils avant que Hermes n'arrête une exécution."
       },
       terminal: {

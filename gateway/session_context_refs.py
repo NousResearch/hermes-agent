@@ -5,12 +5,19 @@ model-switch and skills notes) and managed workers (``--safe-mode`` / ``--ignore
 which never pass the inbound step) all expand here. A local session's refusal is the turn's reply:
 its adapter delivers through settlement, so a side ``send`` would never reach the viewer.
 """
+import asyncio
 import logging
 import os
 from contextlib import suppress
 from functools import partial
 
+from agent.native_media_refs import (
+    mask_handled_file_refs,
+    merge_masked_context_expansion,
+    native_media_guidance_notes,
+)
 from gateway.config import Platform
+from gateway.run_inbound_native_media import queue_local_file_ref_native_media
 
 logger = logging.getLogger(__name__)
 
@@ -68,10 +75,38 @@ async def turn_references(runner, event, source, session_key, text):
     if "@" not in target:
         return text
     if source.platform == Platform.LOCAL:
-        expanded, refusal = await inbound_references(runner, source, session_key, target)
-        if refusal is not None:
-            event._gateway_turn_refusal = refusal
-            return None
+        queued: list[dict[str, str]] = []
+        handled_spans: set[tuple[int, int]] = set()
+        if "@file:" in target or "@url:" in target:
+            queued, handled_spans = await asyncio.to_thread(
+                queue_local_file_ref_native_media,
+                runner,
+                source,
+                session_key,
+                target,
+                _inbound_cwd(runner, source),
+            )
+        if queued:
+            persistent = runner._session_state(session_key).persistent
+            existing = list(persistent.native_media_attachments or [])
+            persistent.native_media_attachments = [*existing, *queued]
+            masked = mask_handled_file_refs(target, handled_spans)
+            if "@" in masked:
+                masked_expanded, refusal = await inbound_references(runner, source, session_key, masked)
+                if refusal is not None:
+                    event._gateway_turn_refusal = refusal
+                    return None
+                expanded = merge_masked_context_expansion(target, masked, masked_expanded)
+            else:
+                expanded = target
+            notes = "\n".join(native_media_guidance_notes(queued))
+            if notes:
+                expanded = f"{expanded}\n\n{notes}" if expanded else notes
+        else:
+            expanded, refusal = await inbound_references(runner, source, session_key, target)
+            if refusal is not None:
+                event._gateway_turn_refusal = refusal
+                return None
     elif (expanded := await runner._expand_inbound_context_references(source, session_key, target)) is None:
         return None
     if api_text is None:

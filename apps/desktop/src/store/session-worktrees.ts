@@ -68,7 +68,9 @@ export function liveSessionBranches(
     }
   }
 
-  const folderPath = folder?.path ? trimSlash(folder.path) : null
+  // The composer's folder can sit inside a checkout (a chat started in `repo/src`): it is that
+  // checkout's row, the deepest recorded one containing it, not a second branch of its own.
+  const folderPath = folder?.path ? checkoutOf(trimSlash(folder.path), rows) : null
 
   if (folder && folderPath) {
     byPath.set(folderPath, { branch: folder.branch, lanes: [], path: folderPath, repo: folderPath })
@@ -116,6 +118,21 @@ export function liveSessionBranches(
         return bucket !== 'merged' && bucket !== 'closed'
       })
   )
+}
+
+function checkoutOf(folder: string, rows: readonly SessionWorktree[]): string {
+  let best: null | string = null
+
+  for (const row of rows) {
+    const path = trimSlash(row.path)
+    const inside = folder === path || folder.startsWith(`${path}/`) || folder.startsWith(`${path}\\`)
+
+    if (inside && (!best || path.length > best.length)) {
+      best = path
+    }
+  }
+
+  return best ?? folder
 }
 
 /** Branch lookups for every recorded checkout, grouped per repository (one `gh` call each). */

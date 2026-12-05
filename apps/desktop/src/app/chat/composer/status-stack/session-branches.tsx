@@ -9,12 +9,11 @@ import { useI18n } from '@/i18n'
 import { displayPath, pathLeaf } from '@/lib/display-path'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { registerRepoStatusCwd, repoStatusForCwd } from '@/store/coding-status'
-import { $pullRequestsByBranch, refreshPullRequests } from '@/store/pull-requests'
+import { $pullRequestsByBranch } from '@/store/pull-requests'
 import {
   $sessionWorktreesBySession,
   liveSessionBranches,
   type SessionBranch,
-  sessionBranchLookups,
   sessionBranchPr
 } from '@/store/session-worktrees'
 
@@ -41,7 +40,6 @@ export function SessionBranchesChip({ folderBranch, folderPath, sessionId }: Ses
   const rows = useSessionSlice($sessionWorktreesBySession, sessionId ?? null)
   const prs = useStore($pullRequestsByBranch)
   const branches = liveSessionBranches(rows, prs, folderPath ? { branch: folderBranch, path: folderPath } : undefined)
-  usePullRequestsFor(sessionBranchLookups(rows))
 
   if (branches.length <= 1) {
     return null
@@ -71,22 +69,6 @@ export function SessionBranchesChip({ folderBranch, folderPath, sessionId }: Ses
       </PopoverContent>
     </Popover>
   )
-}
-
-/** Ask GitHub about every recorded branch, one request per repository. The store's staleness is per
- *  branch, so a lane that appears later is asked about at once while known ones wait out their TTL. */
-function usePullRequestsFor(lookups: Record<string, string[]>) {
-  const key = JSON.stringify(
-    Object.entries(lookups)
-      .map(([repo, names]) => [repo, [...names].sort()] as const)
-      .sort(([a], [b]) => a.localeCompare(b))
-  )
-
-  useEffect(() => {
-    if (key !== '[]') {
-      void refreshPullRequests(Object.fromEntries(JSON.parse(key) as [string, string[]][]))
-    }
-  }, [key])
 }
 
 function SessionBranchItem({ branch }: { branch: SessionBranch }) {

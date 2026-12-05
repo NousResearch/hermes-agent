@@ -923,7 +923,11 @@ button.portal-section-title:hover {
   background: var(--portal-machine-tone);
 }
 
-.portal-sidebar [data-slot='gateway-heading']:is(:hover, :has(.portal-machine-status[data-state='open'])) {
+.portal-sidebar [data-slot='gateway-heading']:is(
+    :hover,
+    :has(:focus-visible),
+    :has(.portal-machine-status[data-state='open'])
+  ) {
   background: var(--portal-sidebar-hover);
 }
 
@@ -946,6 +950,7 @@ button.portal-section-title:hover {
 
 /* The folded row's agent count: the machine's listed agents, never its chats (HADESK-435). */
 .portal-machine-count {
+  flex-shrink: 0;
   margin-inline-start: auto;
   overflow: hidden;
   color: var(--portal-sidebar-meta);
@@ -1038,16 +1043,34 @@ button.portal-section-title:hover {
 .portal-status-value,
 .portal-status-more {
   position: absolute;
-  inset: 0;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.portal-status-value {
+  inset: 0;
+  color: var(--portal-machine-tone);
+}
+
+[data-tone='pending'] .portal-status-value {
+  color: var(--portal-status-pending);
+}
+
+[data-tone='offline'] .portal-status-value {
+  color: var(--portal-sidebar-meta);
+}
+
+/* The ellipsis is its own 28px target on the slot's right edge, not an 88px bar. */
 .portal-status-more {
+  inset: 0 0 0 auto;
+  width: 1.75rem;
+  height: 1.75rem;
+  justify-content: center;
+  border-radius: var(--portal-radius-surface);
   color: var(--portal-sidebar-meta);
   opacity: 0;
 }
@@ -1055,6 +1078,11 @@ button.portal-section-title:hover {
 .portal-status-more svg {
   width: 1rem;
   height: 1rem;
+}
+
+.portal-machine-status[data-state='open'] .portal-status-more {
+  background: var(--portal-raw-ink-10);
+  color: var(--ui-text-primary);
 }
 
 /* Focus-visible, not focus: a mouse click's leftover focus must not pin the ellipsis (HADESK-209). */
@@ -1076,19 +1104,21 @@ button.portal-section-title:hover {
   opacity: 1;
 }
 
-.portal-machine-status[data-state='open'] {
-  background: var(--portal-raw-ink-10);
-  color: var(--ui-text-primary);
+
+/* Touch and pen have no hover: the ellipsis is directly visible, and the status text yields the slot. */
+@media (hover: none), (pointer: coarse) {
+  .portal-machine-status .portal-status-value {
+    opacity: 0;
+  }
+
+  .portal-machine-status .portal-status-more {
+    opacity: 1;
+  }
 }
 
 .portal-machine-status:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-offset);
-}
-
-/* The tone belongs to the row's leading dot; the slot's text keeps its own success ink. */
-[data-tone='offline'] .portal-status-value {
-  color: var(--portal-sidebar-meta);
 }
 
 /* The card: 5px wider than the rows on each side, its own padding putting the header's dot back on
@@ -1130,6 +1160,7 @@ button.portal-section-title:hover {
 
 .portal-sidebar [data-slot='gateway-group'][data-open='true'] > [data-slot='gateway-heading']:is(
     :hover,
+    :has(:focus-visible),
     :has(.portal-machine-status[data-state='open'])
   ) {
   --portal-machine-head-state: var(--portal-sidebar-hover);

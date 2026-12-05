@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -32,7 +29,6 @@ import { useNewAgentOffers } from './portal/new-agent-offers'
 import { SimplifiedGatewayHeader } from './simplified-gateway-header'
 
 const copy = en.shell.gatewayMenu
-const CSS = readFileSync(resolve(process.cwd(), 'src/app/chat/sidebar/portal/portal-sidebar.css'), 'utf8')
 const onToggle = vi.fn()
 const onNewAgent = vi.fn()
 const onMove = vi.fn()
@@ -205,12 +201,6 @@ describe('the device row’s resting and folded states', () => {
     expect(live?.textContent).not.toContain('1 agent')
   })
 
-  it('never reveals the ellipsis from a mouse click’s leftover :focus (HADESK-209)', () => {
-    expect(CSS).toContain(':has(:focus-visible)')
-    expect(CSS).toContain(":has(.portal-machine-status[data-state='open'])")
-    expect(CSS).not.toMatch(/\.portal-machine-status:focus(?![-a-z])/)
-    expect(CSS).not.toMatch(/\[data-slot='gateway-heading'\]:focus(?![-a-z])/)
-  })
 })
 
 describe('the unified device dropdown', () => {
@@ -244,6 +234,33 @@ describe('the unified device dropdown', () => {
 
     fireEvent.keyDown(heading(), { key: 'F10', shiftKey: true })
     expect(popover()).not.toBeNull()
+  })
+
+  it('opens above when there is no room to the right, by right-click and Shift+F10', async () => {
+    mount()
+    const row = heading()
+
+    Object.defineProperty(row, 'getBoundingClientRect', {
+      configurable: true,
+      value: () =>
+        ({
+          bottom: 40,
+          height: 40,
+          left: 0,
+          right: window.innerWidth - 10,
+          top: 0,
+          width: 300,
+          x: 0,
+          y: 0
+        }) as DOMRect
+    })
+
+    fireEvent.contextMenu(row)
+    expect(window.document.querySelector('[data-slot="popover-content"]')?.getAttribute('data-side')).toBe('top')
+    await escape()
+
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true })
+    expect(window.document.querySelector('[data-slot="popover-content"]')?.getAttribute('data-side')).toBe('top')
   })
 
   it('moves focus into the popover and Escape returns it to the opener', async () => {

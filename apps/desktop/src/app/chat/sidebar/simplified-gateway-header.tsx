@@ -78,23 +78,23 @@ export function SimplifiedGatewayHeader({
   const menuLabel = copy.deviceActions(label)
   const status = useMachineStatusText()[state]
 
+  // Open the one dropdown and re-decide its side first: right-click and Shift+F10 take the same
+  // constrained-viewport path as the ellipsis (never left over the agent list).
+  const handleOpenChange = (next: boolean) => {
+    setMenuSide(preferredMenuSide(rowRef.current?.getBoundingClientRect().right ?? 0, window.innerWidth))
+    setMenuOpen(next)
+  }
+
   const onHeadingKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     // Shift+F10 is the keyboard's context-menu key: same one dropdown, never a second tray.
     if (event.key === 'F10' && event.shiftKey) {
       event.preventDefault()
-      setMenuOpen(true)
+      handleOpenChange(true)
     }
   }
 
   return (
-    <Popover
-      modal={false}
-      onOpenChange={next => {
-        setMenuSide(preferredMenuSide(rowRef.current?.getBoundingClientRect().right ?? 0, window.innerWidth))
-        setMenuOpen(next)
-      }}
-      open={menuOpen}
-    >
+    <Popover modal={false} onOpenChange={handleOpenChange} open={menuOpen}>
       {/* The whole row is the anchor: the panel opens 12px to its right, top-aligned, not 12px from
           the status slot inside it. */}
       <PopoverAnchor asChild>
@@ -108,7 +108,7 @@ export function SimplifiedGatewayHeader({
             // The heading's own right-click opens the unified dropdown. Agent cards and chat rows sit
             // outside this element and keep their own context menus untouched.
             event.preventDefault()
-            setMenuOpen(true)
+            handleOpenChange(true)
           }}
           onKeyDown={onHeadingKeyDown}
           ref={rowRef}

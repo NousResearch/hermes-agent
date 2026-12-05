@@ -45,7 +45,6 @@ import { PanelEmpty } from '../overlays/panel'
 import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
 import { AgentConfigFields } from './agent-config-fields'
 import { type ConfigSettingsDraft, ConfigSettingsDraftContext } from './config-draft'
-import { ConfigField } from './config-field'
 import { configSubpageForField } from './config-subpages'
 import { ConfigTransferGroup } from './config-transfer'
 import { DELEGATION_ROUTE_COMPANION_KEY, DelegationRouteRow } from './delegation-route-row'
@@ -63,6 +62,7 @@ import {
   setConfigField,
   voiceFieldVisible
 } from './helpers'
+import { HostGatedConfigField } from './host-gated-config-field'
 import { MemoryConnect } from './memory/connect'
 import { MemoryLayersSlot } from './memory/memory-layers'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
@@ -660,7 +660,7 @@ function ConfigSettingsInner({
           <DelegationRouteRow config={config} onConfigChange={updateConfig} scope={writeScope ?? scopeProfile} />
         </SubagentModelGate>
       ) : (
-        <ConfigField
+        <HostGatedConfigField
           descriptionExtra={
             key === 'memory.provider' && isExternalMemoryProvider(getNested(config, key)) ? (
               <MemoryConnect profile={scopeProfile} provider={String(getNested(config, key))} />
@@ -687,6 +687,7 @@ function ConfigSettingsInner({
                 ? VOICE_MODE_LABELS
                 : undefined
           }
+          profile={writeScope ?? requestScope}
           schema={field}
           schemaKey={key}
           segmented={compactAgent && key === 'voice.voice_chat_mode'}

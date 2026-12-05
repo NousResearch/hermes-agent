@@ -17,6 +17,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { PathText } from '@/components/ui/path-text'
 import { RowButton } from '@/components/ui/row-button'
 import { CountSkeleton } from '@/components/ui/skeleton'
+import { OverflowTip } from '@/components/ui/tooltip'
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
@@ -31,7 +32,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
-import { $activeGatewayProfile, $profiles, ensureGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profiles, defaultAgentDisplayName, ensureGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import type { HermesConfigRecord, ProfileInfo } from '@/types/hermes'
 
@@ -103,6 +104,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const [opening, setOpening] = useState(false)
   const { owner } = props
 
+  const { label, machine } = useAgentMachine(owner)
   const sameConnection = owner.connectionId === agentMachine(apiScope.connectionId ?? active)
   const ownerActive = sameConnection && profile === owner.profile
 
@@ -137,7 +139,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
         <PageBreadcrumb
           items={[
             { label: t.simplifiedAgents.agents, onClick: () => navigate(PROFILES_ROUTE) },
-            { label: owner.profile }
+            { label }
           ]}
           label={t.simplifiedAgents.agents}
         />
@@ -149,7 +151,13 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
           }
           className="mt-6"
           description={error ? <span role="alert">{error}</span> : c.openAgentDescription}
-          title={owner.profile}
+          // Every machine's default agent is "Hermes": the machine badge says which one this is.
+          title={
+            <span className="agent-management-gated-title">
+              {label}
+              <MachineBadge name={machine} />
+            </span>
+          }
         />
       </Panel>
     )
@@ -337,6 +345,26 @@ function SettingRow({
   )
 }
 
+interface MachineBadgeProps {
+  children?: ReactNode
+  connected?: boolean
+  name: string
+}
+
+/** The agent's machine as a chip. A long name ends in an ellipsis (agent-settings.css), and two
+ *  machines that differ only at the end ("… East" / "… West") would read the same: the full name
+ *  opens on hover and on keyboard focus whenever the chip is cut. */
+function MachineBadge({ children, connected, name }: MachineBadgeProps) {
+  return (
+    <OverflowTip label={name}>
+      <span className="agent-management-machine" data-connected={connected} tabIndex={0}>
+        {name}
+        {children}
+      </span>
+    </OverflowTip>
+  )
+}
+
 interface AgentManagementHeaderProps {
   breadcrumb: ReactNode
   gateway: string
@@ -364,10 +392,9 @@ function AgentManagementHeader({ breadcrumb, gateway, onOpenChat, owner, profile
       }
       // The machine beside the name (18563:12863): green while this window's gateway is connected.
       badge={
-        <span className="agent-management-machine" data-connected={connected}>
-          {gateway}
+        <MachineBadge connected={connected} name={gateway}>
           <span className="sr-only">{connected ? c.connected : c.disconnected}</span>
-        </span>
+        </MachineBadge>
       }
       breadcrumb={breadcrumb}
       // The page's one-line description, after the default-agent chip (HADESK-387).
@@ -391,7 +418,8 @@ function AgentManagementHeader({ breadcrumb, gateway, onOpenChat, owner, profile
 }
 
 /** The agent's machine: the roster's label (what the chat opener records) and the label the chat
- *  sidebar shows ("Hermes host"), never the raw serving address. */
+ *  sidebar shows ("Hermes host"), never the raw serving address; plus the agent's own name as the
+ *  Agents list shows it ("Hermes" for a default). */
 function useAgentMachine(owner: AgentRouteOwner) {
   const { t } = useI18n()
   const roster = useStore($fleetRoster)
@@ -402,11 +430,15 @@ function useAgentMachine(owner: AgentRouteOwner) {
     roster?.sources.find(source => source.connectionId === owner.connectionId)?.label ??
     gatewayLabel(owner.connectionId, registry, t.settings.gateway.webappHostTitle)
 
-  const machine =
-    agents.find(agent => agent.profile === owner.profile && agentMachine(agent.connectionId) === owner.connectionId)
-      ?.gateway ?? gateway
+  const agent = agents.find(
+    item => item.profile === owner.profile && agentMachine(item.connectionId) === owner.connectionId
+  )
 
-  return { gateway, machine }
+  return {
+    gateway,
+    label: agent?.label ?? defaultAgentDisplayName(owner.profile),
+    machine: agent?.gateway ?? gateway
+  }
 }
 
 /** Recent activity before (or without) rows: the query asks for five, so loading reserves five and

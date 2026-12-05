@@ -8,6 +8,8 @@ import os
 import json
 import threading
 from pathlib import Path
+
+from persistence.core.io_guard import MemoryLock
 from datetime import datetime, timedelta
 from dataclasses import dataclass, field, fields
 from typing import Dict, List, Optional, Any
@@ -873,7 +875,7 @@ class SessionStore(
         # A fallback-only initial load is reconciled with state.db once the handle recovers.
         self._routing_db_loaded = False
         self._routing_fallback_baseline: Optional[dict[str, Any]] = None
-        self._lock = threading.Lock()  # guards _entries / _loaded only
+        self._lock = MemoryLock('session_store', threading.Lock())  # guards _entries / _loaded only
         self._save_lock = threading.Lock()  # whole-index persistence, never held with _lock
         # Fast (single-entry) and full saves share one generation counter so they are totally
         # ordered; _fast_persisted_entries: key -> (revision, entry_json) since the last rewrite.

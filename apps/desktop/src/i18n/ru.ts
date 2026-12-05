@@ -1396,8 +1396,16 @@ export const ruOverrides = {
       updateDirFailed: 'Не удалось обновить папку по умолчанию',
       clearDirFailed: 'Не удалось очистить папку по умолчанию'
     },
+    backup: {
+      unavailableHere:
+        'Недоступно для этого агента: его настройки хранятся в удалённой конфигурации, а не в файле настроек на его машине, а резервная копия и перенос копируют этот файл.'
+    },
     toolsets: {
       browserRealProfile: {
+        unavailable:
+          'Недоступно: на машине, где работает Hermes, браузером по умолчанию не выбран Chrome, Edge, Brave или Chromium, поэтому копировать нечего. У облачных агентов такого профиля не бывает.',
+        unavailableNoProfile:
+          'Пока недоступно: браузер по умолчанию на машине, где работает Hermes, ещё ни разу не открывали, поэтому у него нет профиля для копирования. Откройте его один раз, чтобы создать профиль, и вернитесь.',
         reimportSignins: 'Импортировать входы заново',
         signinsImportedTitle: 'Входы во встроенном браузере',
         signinsImported: count => `Встроенный браузер вошёл с cookie из профиля браузера: ${count}.`,
@@ -3341,7 +3349,8 @@ export const ruOverrides = {
       updateFailed: 'Не удалось обновить опцию модели',
       fastFailed: 'Не удалось обновить быстрый режим',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Не удалось обновить Daybreak'
+      daybreakFailed: 'Не удалось обновить Daybreak',
+      extendedContext: (size: string) => `Контекст ${size}`
     },
     gatewayMenu: {
       connectionLabel: 'Подключение',

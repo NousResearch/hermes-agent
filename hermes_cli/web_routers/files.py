@@ -27,6 +27,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from agent.file_safety import (
     HOME_CREDENTIAL_DIRS, HOME_CREDENTIAL_FILES, deny_key, deny_path_under, get_nt_namespace_error,
@@ -1047,7 +1048,7 @@ def upload_managed_file(payload: ManagedFileUpload, request: Request):
 
 
 async def stream_upload_to_path(
-    file: UploadFile,
+    file: StarletteUploadFile,  # a parsed form's part, or FastAPI's subclass
     target: Path,
     *,
     too_large: str,

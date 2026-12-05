@@ -72,6 +72,9 @@ A small, deterministic Electron suite that guards three issue classes end to end
   enough profiles to condense the sidebar rail; the profile menu lists the
   ACTIVE gateway's default (checked, home glyph) on both sides of a switch
   (#106017, #131632).
+  `remote-agent-gated-card.spec.ts`: a remote agent with a 64-character
+  unbroken display name; its "Open agent" card keeps the title and the button
+  inside the card at a narrow and a wide window (#164470).
 - **Transcript images** — `transcript-image-frame.spec.ts`: a portrait image
   reply, reloaded so it mounts cold in its reserved 4:3 frame, scales into the
   frame instead of painting over the text below it (#154409).

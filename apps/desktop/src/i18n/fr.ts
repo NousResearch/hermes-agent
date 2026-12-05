@@ -2340,6 +2340,10 @@ export const frOverrides = {
       updateDirFailed: 'Impossible de mettre à jour le répertoire par défaut',
       clearDirFailed: 'Impossible de vider le répertoire par défaut'
     },
+    backup: {
+      unavailableHere:
+        'Indisponible pour cet agent : ses réglages sont stockés dans une configuration distante plutôt que dans un fichier de réglages sur sa machine, et la sauvegarde comme le transfert copient ce fichier.'
+    },
     toolsets: {
       loadingConfig: 'Chargement de la configuration',
       savedTitle: 'Identifiant enregistré',
@@ -2439,6 +2443,10 @@ export const frOverrides = {
           "Les commandes de terminal s'exécutent maintenant localement. S'applique aux nouvelles sessions."
       },
       browserRealProfile: {
+        unavailable:
+          "Indisponible : la machine qui exécute Hermes n'a ni Chrome, ni Edge, ni Brave, ni Chromium comme navigateur par défaut, il n'y a donc aucun profil à copier. Les agents cloud n'en ont jamais.",
+        unavailableNoProfile:
+          "Pas encore disponible : le navigateur par défaut de la machine qui exécute Hermes n'a jamais été ouvert, il n'a donc aucun profil à copier. Ouvrez-le une fois pour en créer un, puis revenez.",
         label: 'Utiliser mon profil de navigateur réel',
         description:
           "Copie les identifiants de connexion et les cookies de votre navigateur par défaut dans un instantané géré que l'agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n'est jamais ouvert directement. S'applique aux nouvelles sessions.",
@@ -4689,7 +4697,8 @@ export const frOverrides = {
       updateFailed: "Échec de la mise à jour de l'option du modèle",
       fastFailed: 'Échec de la mise à jour du mode rapide',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Échec de la mise à jour de Daybreak'
+      daybreakFailed: 'Échec de la mise à jour de Daybreak',
+      extendedContext: (size: string) => `Contexte ${size}`
     },
     gatewayMenu: {
       connectionLabel: 'Connexion',

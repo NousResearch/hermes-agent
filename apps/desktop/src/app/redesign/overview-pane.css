@@ -204,7 +204,7 @@
   border-radius: var(--portal-radius-round);
   background: var(--portal-raw-brand-8);
   color: var(--portal-text-brand);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   line-height: 1.25;
@@ -260,7 +260,7 @@
 }
 
 .portal-overview-filter-chip > span {
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   opacity: 0.75;
 }
 .portal-overview-empty {
@@ -400,7 +400,7 @@
 .portal-overview-row-meta {
   margin-inline-start: auto;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   line-height: 1;

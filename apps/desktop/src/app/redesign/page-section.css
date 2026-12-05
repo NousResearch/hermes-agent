@@ -4,8 +4,10 @@
    (24px, 16px under 640px) and pad inward by the same inset with 8px block padding and no border.
    Gated under :root[data-shell='portal'] so Classic stays untouched. */
 
-:root[data-shell='portal'] .portal-section {
+/* Scoped off .portal-sidebar .portal-section, which shrinks inside the sidebar flex column. */
+:root[data-shell='portal'] :is([data-page-surface] .portal-section, .portal-section[data-slot='portal-section']) {
   display: flex;
+  flex-shrink: 0;
   flex-direction: column;
   min-width: 0;
   gap: 0.75rem;

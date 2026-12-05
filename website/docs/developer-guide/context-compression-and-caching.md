@@ -459,8 +459,12 @@ more tokens per request and much faster subscription-usage burn, so the large
 window is strictly opt-in.
 
 To use the large window, pick the explicit `-900k` variant in `/model` (e.g.
-`gpt-6.2-sol-900k`, `gpt-6.2-astra-900k`, `gpt-6.1-sol-900k`, `gpt-6.1-terra-900k`, `gpt-6-sol-900k`, `gpt-6-luna-900k`, `gpt-5.6-sol-900k`,
-`gpt-5.6-terra-900k`, `gpt-5.6-luna-900k`, `gpt-5.4-900k`). These are Hermes-side aliases: the suffix is stripped before
+`gpt-6.2-sol-900k`; the desktop app shows it as a context switch in the model's Options). The account
+catalog decides which models get one: every visible slug whose row publishes a `max_context_window`
+larger than its `context_window` (`agent/model_metadata.py::codex_extended_window`), read per
+credential and endpoint. Without a readable catalog the known list applies (gpt-6.2 Sol/Astra,
+gpt-6.1 Sol/Terra, gpt-6 Sol/Luna/Astra, gpt-5.6 Sol/Terra/Luna, gpt-5.4), so saved `-900k`
+selections keep working. These are Hermes-side aliases: the suffix is stripped before
 the model id is sent to the backend, and pricing/usage accounting treats them
 as the base model. Slugs that genuinely enforce 272K (gpt-5.5, gpt-5.4-mini)
 have no `-900k` variant. When the authenticated Codex catalog publishes a

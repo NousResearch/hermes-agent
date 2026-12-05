@@ -835,7 +835,9 @@ export interface SessionMessagesResponse {
   profile?: string
   messages: SessionMessage[]
   pagination?: {
+    has_more?: boolean
     limit: number
+    next_cursor?: null | string
     offset: number
     /** Order the backend actually applied, echoed back from the request.
      *  Absent on backends that predate the `order` param: they answered from
@@ -1436,6 +1438,9 @@ export interface PlatformStatus {
 export interface StatusResponse {
   shared_profile_warning?: boolean
   active_sessions: number
+  /** False on a config backend with no config.yaml (Remote Config): backup and restore copy that
+   *  file and the backend refuses them. Signed-in callers only; absent on an older backend. */
+  config_file_tooling?: boolean
   config_path: string
   config_version: number
   env_path: string
@@ -1454,6 +1459,12 @@ export interface StatusResponse {
   gateway_updated_at: string | null
   hermes_home: string
   latest_config_version: number
+  /** Whether `browser.use_real_profile` can work on the machine running Hermes (a supported default
+   *  Chromium is installed there). Signed-in callers only; absent on an older backend. */
+  real_browser_profile?: boolean
+  /** Why `real_browser_profile` is false: no supported default Chromium, or one that has never been
+   *  launched and so has no profile to copy yet. Absent when it is true. */
+  real_browser_profile_blocker?: 'no_default_browser' | 'no_profile'
   release_date: string
   version: string
 }

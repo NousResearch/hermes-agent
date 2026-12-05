@@ -139,6 +139,9 @@ async def append_transfer_chunk(request: Request, profile: Optional[str] = None)
         raise HTTPException(status_code=413, detail="Chunk is too large")
     create = not upload_id
     if create:
+        # The restore at the end would refuse; refuse before a many-GB upload instead.
+        from hermes_cli.web_routers.ops import refuse_without_config_file
+        refuse_without_config_file("Receiving a transfer")
         if offset:
             raise HTTPException(status_code=400, detail="A new upload starts at offset 0")
         upload_id = secrets.token_hex(_UPLOAD_ID_LEN // 2)

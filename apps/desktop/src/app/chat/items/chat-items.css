@@ -51,7 +51,7 @@
 .chat-items-section-head h3 span {
   margin-inline-start: 0.375rem;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
 }
@@ -183,7 +183,7 @@
 
 .chat-items-meta {
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
 }

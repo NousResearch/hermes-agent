@@ -44,6 +44,7 @@ interface SimplifiedAgentListProps {
   onToggle: (id: string, open: boolean) => void
   onResumeSession: (id: string, row?: SessionInfo) => void
   renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
+  hasMore?: (agent: SimplifiedAgent) => boolean
 }
 
 function useOpenAgent(owner: string | null) {

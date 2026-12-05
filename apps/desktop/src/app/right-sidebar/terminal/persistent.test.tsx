@@ -477,6 +477,32 @@ describe('PersistentTerminal rect tracking', () => {
     }
   })
 
+  it('covers the slot at 150% when the layout box only knows whole pixels (WebKit, no currentCSSZoom)', () => {
+    installRaf()
+    // A narrow right pane at 600,40 sized 333.4 x 500.3 layout px, measured at 150%. offsetWidth and
+    // offsetHeight round to 333 x 500, so a factor taken from them (1.5009) is not the real 1.5.
+    const slotRect = rect(60, 900, 500.1, 750.45)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(slotRect)
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(333)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(500)
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+
+    try {
+      mount.render(<Harness />)
+
+      const overlay = mount.container!.lastElementChild as HTMLElement
+      const px = (value: string) => Number.parseFloat(value) * 1.5
+      const left = px(overlay.style.left)
+      const top = px(overlay.style.top)
+      expect(left).toBeLessThanOrEqual(slotRect.left)
+      expect(top).toBeLessThanOrEqual(slotRect.top)
+      expect(left + px(overlay.style.width)).toBeGreaterThanOrEqual(slotRect.right)
+      expect(top + px(overlay.style.height)).toBeGreaterThanOrEqual(slotRect.bottom)
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+    }
+  })
+
   it('keeps the zoom settle pass when the zoom lands behind an already queued measure', () => {
     const raf = installRaf()
     const zoom = installZoomBridge()

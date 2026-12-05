@@ -616,6 +616,17 @@ describe('Hermes REST helpers', () => {
     })
   })
 
+  it('requests older pages by before_cursor without offset when a cursor is supplied', async () => {
+    api.mockResolvedValue({ messages: [], session_id: 'session-1' })
+
+    await getOlderSessionMessages('session-1', 'xiaoxuxu', 240, LATEST_SESSION_MESSAGES_LIMIT, 'tok-240')
+
+    expect(api).toHaveBeenCalledWith({
+      path: `/api/sessions/session-1/messages?profile=xiaoxuxu&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}&before_cursor=tok-240`,
+      profile: 'xiaoxuxu'
+    })
+  })
+
   it('loads complete transcripts through bounded oldest-first pages', async () => {
     api
       .mockResolvedValueOnce({

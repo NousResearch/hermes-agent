@@ -1,0 +1,222 @@
+"""``session.resume`` reads storage with no stream lock and joins under it (``SessionEvents.read_then_lock``).
+
+The stream lock is the one the owner loop takes for every frame, approval and session list: it guards
+in-memory state only (``persistence.core.io_guard``). A resume used to read the transcript, receipts and
+pending rows under it, so a slow SQLite read stalled the loop until the liveness watchdog restarted the
+gateway. The read now runs in a worker; the join is checked against the durable watermark, which per-token
+chunks do not move.
+
+Real store, authority, local session and ``AuthorityConnection.resume`` (tests/gateway/test_resume_omit_messages).
+"""
+import asyncio
+import threading
+import time
+
+import pytest
+
+from persistence.core.io_guard import held_sections
+from tests.fixtures.storage_seed import seed_messages
+from tests.gateway.test_resume_omit_messages import _local_session, _resume
+
+pytestmark = pytest.mark.usefixtures("authority_cwd_in_tmp")
+
+
+def _reads(monkeypatch, authority, during=None):
+    """Count ``_read_attach`` calls; *during(n)* runs in the worker after read *n* (0-based)."""
+    read_attach, calls = authority._read_attach, []
+
+    def counted(*args):
+        assert held_sections() == (), 'the resume read storage under an in-memory lock'
+        facts = read_attach(*args)
+        calls.append(threading.get_ident())
+        if during is not None:
+            during(len(calls) - 1)
+        return facts
+    monkeypatch.setattr(authority, '_read_attach', counted)
+    return calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('omit', [False, True])
+async def test_resume_joins_on_its_first_read_while_the_reply_streams_tokens(tmp_path, monkeypatch, omit):
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    seed_messages(authority.persistence, physical, {'role': 'user', 'content': 'Q'})
+    stream = authority.sessions[ref.session_id].event_stream
+
+    def stream_tokens(_):
+        for event_type in ('message.delta', 'reasoning.delta', 'thinking.delta'):
+            stream.publish(ref.session_id, {'text': 't'}, event_type=event_type)
+    calls = _reads(monkeypatch, authority, stream_tokens)
+    reply = await _resume(authority, actor, ref, omit_messages=omit)
+    assert len(calls) == 1 and calls[0] != threading.get_ident()  # one read, in a worker
+    assert [row['content'] for row in reply['messages']] == ([] if omit else ['Q'])
+    assert reply['last_sequence'] == stream.sequence  # joins after the chunks it read past
+
+
+@pytest.mark.asyncio
+async def test_a_durable_frame_during_the_read_makes_the_resume_read_again(tmp_path, monkeypatch):
+    """A message completing during the read may be missing from it while its frame is already past the join:
+    the resume reads again rather than lose it."""
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    stream = authority.sessions[ref.session_id].event_stream
+
+    def completes_once(n):
+        if n == 0:
+            seed_messages(authority.persistence, physical, {'role': 'assistant', 'content': 'A'})
+            stream.publish(ref.session_id, {'text': 'A'})  # message.complete
+    calls = _reads(monkeypatch, authority, completes_once)
+    reply = await _resume(authority, actor, ref)
+    assert len(calls) == 2
+    assert [row['content'] for row in reply['messages']] == ['A']
+    assert reply['last_sequence'] == stream.sequence
+
+
+@pytest.mark.asyncio
+async def test_a_resume_overtaken_on_every_read_answers_storage_unavailable(tmp_path, monkeypatch):
+    from gateway.session_events import READ_THEN_LOCK_READS
+    from persistence.core.errors import AuthorityRefusal
+    authority, actor, ref, _ = await _local_session(tmp_path, monkeypatch)
+    stream = authority.sessions[ref.session_id].event_stream
+    calls = _reads(monkeypatch, authority, lambda _: stream.publish(ref.session_id, {'text': 'x'}))
+    with pytest.raises(AuthorityRefusal) as refused:
+        await _resume(authority, actor, ref)
+    assert refused.value.reason == 'storage_unavailable' and len(calls) == READ_THEN_LOCK_READS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('omit', [False, True])
+async def test_a_slow_resume_read_never_holds_the_stream_lock_other_loop_work_needs(tmp_path, monkeypatch, omit):
+    """The watchdog stall: the read waits on SQLite while the loop serves another request that takes the
+    session's stream lock (a session list's prompt snapshot)."""
+    authority, actor, ref, _ = await _local_session(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    reading, release = threading.Event(), threading.Event()
+
+    def slow_storage(_):
+        reading.set()
+        release.wait(5)
+    _reads(monkeypatch, authority, slow_storage)
+    resume = asyncio.create_task(_resume(authority, actor, ref, omit_messages=omit))
+    try:
+        assert await asyncio.to_thread(reading.wait, 5)
+        started = time.monotonic()
+        live.controls.snapshot(ref.session_id, None)  # takes the stream lock on the loop
+        assert time.monotonic() - started < 2.0
+    finally:
+        release.set()
+    reply = await asyncio.wait_for(resume, 10)
+    assert reply['stored_session_id'] == ref.session_id
+
+
+@pytest.mark.asyncio
+async def test_concurrent_pending_publishes_never_paint_an_older_read_over_a_newer_one(tmp_path, monkeypatch):
+    """``_publish_pending`` reads with no lock; the read that started last wins even when it finishes first."""
+    authority, _, ref, _ = await _local_session(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    frames, revisions = [], iter(['old', 'new'])
+    handle, slow_started, release = authority._handle, threading.Event(), threading.Event()
+
+    def handle_with(ref_arg):
+        revision = next(revisions)
+        if revision == 'old':
+            slow_started.set()
+            release.wait(5)
+        return handle(ref_arg).__class__(**{**handle(ref_arg).__dict__, 'revision': revision})
+    monkeypatch.setattr(authority, '_handle', handle_with)
+    monkeypatch.setattr(live.event_stream, 'publish', lambda sid, payload, **k: frames.append(payload['revision']))
+    older = threading.Thread(target=authority._publish_pending, args=(ref,))
+    older.start()
+    assert await asyncio.to_thread(slow_started.wait, 5)
+    await asyncio.to_thread(authority._publish_pending, ref)
+    release.set()
+    await asyncio.to_thread(older.join, 5)
+    assert frames == ['new']
+
+
+@pytest.mark.asyncio
+async def test_publish_pending_never_emits_an_overtaken_stale_snapshot(tmp_path, monkeypatch):
+    """When a durable frame overtakes every read, ``_publish_pending`` must not paint the known-stale
+    snapshot as the final ``session.info`` frame."""
+    authority, _, ref, _ = await _local_session(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    info_frames = []
+    loop = asyncio.get_running_loop()
+    published = asyncio.Event()
+    real_publish = live.event_stream.publish
+
+    def record_publish(sid, payload, **kwargs):
+        if kwargs.get('event_type') == 'session.info':
+            info_frames.append(payload)
+            loop.call_soon_threadsafe(published.set)
+        return real_publish(sid, payload, **kwargs)
+
+    monkeypatch.setattr(live.event_stream, 'publish', record_publish)
+    real_handle = authority._handle
+
+    overtaking = True
+
+    def overtake_while_busy(ref_arg):
+        h = real_handle(ref_arg)
+        if overtaking:
+            real_publish(ref.session_id, {'text': 'durable'})  # advances durable_sequence mid-read
+        return h
+
+    monkeypatch.setattr(authority, '_handle', overtake_while_busy)
+    authority._publish_pending(ref)
+    assert info_frames == []  # never emits a known-stale snapshot
+    overtaking = False
+    await asyncio.wait_for(published.wait(), 2.0)
+    assert len(info_frames) == 1  # coalesced retry converges once contention subsides
+
+
+@pytest.mark.asyncio
+async def test_pending_retry_wakes_bot_receipts_on_event_loop(tmp_path, monkeypatch):
+    """When ``_schedule_pending_retry`` runs ``_publish_pending`` in a worker thread,
+    ``wake_bot_receipts`` hops back onto ``authority._loop`` instead of crashing with
+    ``RuntimeError: no running event loop``."""
+    from gateway import session_bot
+
+    authority, _, ref, _ = await _local_session(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    refreshed = asyncio.Event()
+    calls = []
+
+    async def fake_refresh(auth, home, key):
+        calls.append((home, key))
+        refreshed.set()
+
+    monkeypatch.setattr(session_bot, 'refresh_receipt', fake_refresh)
+    authority._bot_receipt_index = {'k1': ('home1', ref.session_id)}
+
+    real_handle = authority._handle
+    overtaking = True
+
+    def overtake_then_clear(ref_arg):
+        h = real_handle(ref_arg)
+        if overtaking:
+            live.event_stream.publish(ref.session_id, {'text': 'durable'})
+        return h
+
+    monkeypatch.setattr(authority, '_handle', overtake_then_clear)
+    authority._publish_pending(ref)
+    overtaking = False
+    await asyncio.wait_for(refreshed.wait(), 2.0)
+    assert calls == [('home1', 'k1')]
+
+
+@pytest.mark.asyncio
+async def test_stop_authority_work_cancels_pending_retry_timer(tmp_path, monkeypatch):
+    """Profile shutdown cancels armed ``pending_retry_timer`` handles and prevents new retries."""
+    from gateway.run_runtime import _authority_tasks
+    from gateway.session_runtime_workers import stop_authority_work
+
+    authority, _, ref, _ = await _local_session(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    authority._schedule_pending_retry(live, ref)
+    # Yield once so call_soon_threadsafe(_arm_timer) installs live.pending_retry_timer.
+    await asyncio.sleep(0)
+    assert live.pending_retry_timer is not None
+    stop_authority_work(authority)
+    assert live.pending_retry_timer is None
+    assert live.pending_retry_scheduled is False
+    assert _authority_tasks(authority) is not None

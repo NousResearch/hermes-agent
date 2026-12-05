@@ -123,7 +123,7 @@ const TOOL_HEADER_GLYPH_WRAP_CLASS = cn(SCAFFOLD_GLYPH_CLASS, 'self-center')
 // Glass-style section label that sits above any pre/JSON/output block.
 // Lowercase tracking + tiny size so it reads as a quiet field label rather
 // than a chrome heading. Used for "stdout", "stderr", "Search results", etc.
-const TOOL_SECTION_LABEL_CLASS = 'mb-1 text-[0.65rem] font-medium uppercase tracking-[0.08em] text-(--ui-text-tertiary)'
+const TOOL_SECTION_LABEL_CLASS = 'mb-1 text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] font-medium uppercase tracking-[0.08em] text-(--ui-text-tertiary)'
 
 // Inset scroll surface for any detail body. The expanded tool row owns the
 // border; the payload itself is just clipped raw text.
@@ -132,10 +132,10 @@ const TOOL_SECTION_SURFACE_CLASS =
 
 const TOOL_EXPANDED_SHELL_CLASS = 'rounded-[0.3125rem] border border-(--ui-stroke-tertiary)'
 
-const TOOL_SECTION_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[0.7rem] leading-relaxed')
+const TOOL_SECTION_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-relaxed')
 
 // Raw args/result dump — reference material, so a notch smaller than a body.
-const TOOL_PAYLOAD_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[0.65rem] leading-relaxed')
+const TOOL_PAYLOAD_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-relaxed')
 
 /**
  * Technical-mode raw payload, behind a chevron disclosure.
@@ -781,7 +781,7 @@ function ToolEntry({ part }: ToolEntryProps) {
             />
             {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
             {showDiffStats && diffStats && (
-              <span className="flex shrink-0 items-center gap-1 font-mono text-[0.625rem] tabular-nums">
+              <span className="flex shrink-0 items-center gap-1 font-mono text-[length:calc(0.625rem*var(--conversation-meta-scale,1))] tabular-nums">
                 {diffStats.added > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>}
                 {diffStats.removed > 0 && <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>}
               </span>
@@ -829,14 +829,14 @@ function ToolDetailBody({ detailSections, maxRenderChars, renderDetailAsCode, vi
   return (
     view.status === 'error' ? (
       detailSections.summary || detailSections.body ? (
-        <div className="max-w-full text-xs leading-relaxed text-destructive">
+        <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-destructive">
           {detailSections.summary && (
             <LinkifiedText className="block font-medium" text={detailSections.summary} />
           )}
           {detailSections.body && (
             <pre
               className={cn(
-                'max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-[0.7rem] leading-[1.55] text-(--ui-text-secondary)',
+                'max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-[1.55] text-(--ui-text-secondary)',
                 detailSections.summary && 'mt-1.5'
               )}
             >
@@ -849,7 +849,7 @@ function ToolDetailBody({ detailSections, maxRenderChars, renderDetailAsCode, vi
       // Stdout + stderr split: render both as labeled blocks. stderr
       // is intentionally NOT painted destructive — many CLIs log
       // informational output there.
-      <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
+      <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)">
         {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
         {view.stdout && (
           <div className="space-y-0.5">
@@ -882,7 +882,7 @@ function ToolDetailBody({ detailSections, maxRenderChars, renderDetailAsCode, vi
         )}
       </div>
     ) : (
-      <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
+      <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)">
         {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
         {renderDetailAsCode ? (
           <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
@@ -975,7 +975,7 @@ function ToolEntryBody({
         </div>
       )}
       {hasSearchHits && view.searchHits && (
-        <div className="max-w-full text-xs leading-relaxed text-(--ui-text-secondary)">
+        <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)">
           {view.searchQuery && (
             <p className="mb-1 flex min-w-0 gap-1.5 wrap-anywhere">
               <span className="shrink-0 font-medium text-(--ui-text-tertiary)">Search</span>
@@ -1022,7 +1022,7 @@ function TerminalTranscript({ command, exitCode }: TerminalTranscriptProps) {
   }
 
   return (
-    <div className="flex min-w-0 items-center gap-2 rounded-[0.25rem] border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) px-2 py-1.5 font-mono text-[0.7rem] leading-relaxed">
+    <div className="flex min-w-0 items-center gap-2 rounded-[0.25rem] border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) px-2 py-1.5 font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-relaxed">
       {command && (
         <code className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere text-(--ui-text-secondary)">
           <span aria-hidden className="select-none text-(--ui-accent-secondary)">
@@ -1034,7 +1034,7 @@ function TerminalTranscript({ command, exitCode }: TerminalTranscriptProps) {
       {exitCode !== undefined && (
         <span
           className={cn(
-            'shrink-0 rounded bg-(--ui-bg-tertiary) px-1 py-px text-[0.6rem] tabular-nums',
+            'shrink-0 rounded bg-(--ui-bg-tertiary) px-1 py-px text-[length:calc(0.6rem*var(--conversation-meta-scale,1))] tabular-nums',
             exitCode === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
           )}
         >

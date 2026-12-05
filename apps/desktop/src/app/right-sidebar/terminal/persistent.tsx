@@ -127,8 +127,8 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
       }
 
       markRightPanePerf('terminal-measure', reason)
-      const scale = browserUiScale(slot)
       const r = slot.getBoundingClientRect()
+      const scale = browserUiScale(slot, r)
       // floor top/left + ceil right/bottom in layout (CSS) px: overlay always
       // covers the slot's full pixel footprint without double-scaling under
       // Webapp CSS zoom. A tiny epsilon absorbs IEEE-754 division jitter

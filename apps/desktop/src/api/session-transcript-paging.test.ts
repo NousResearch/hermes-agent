@@ -7,7 +7,7 @@ import {
   transcriptBackfillAvailable
 } from '@/app/chat/transcript-backfill'
 import { toChatMessages } from '@/lib/chat-messages'
-import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcript-tail'
+import { $transcriptTailBySessionId, createTranscriptTailRefresh, transcriptTailState } from '@/store/transcript-tail'
 import type { SessionMessagesResponse } from '@/types/hermes'
 
 import { setApiRequestConnection, setApiRequestLocalMode, setApiRequestProfile } from './client'
@@ -270,5 +270,255 @@ describe('session transcript pagination ownership', () => {
     })
     expect(transcriptTailState('stored-session', { connectionId: 'source-a', profile: 'default' })).toBe(defaultA)
     expect(transcriptTailState('stored-session', ownerB)).toBe(defaultB)
+  })
+
+  it('pages older messages by before_cursor when the gateway advertises next_cursor and keeps C1 previews', async () => {
+    setApiRequestConnection('local')
+    const owner = { connectionId: 'local', profile: 'default' }
+    const oldest = Array.from({ length: 40 }, (_, index) => row(index + 1))
+    const middle = Array.from({ length: LATEST_SESSION_MESSAGES_LIMIT }, (_, index) => row(41 + index))
+    const tail = Array.from({ length: LATEST_SESSION_MESSAGES_LIMIT }, (_, index) => row(161 + index))
+
+    api.mockResolvedValueOnce({
+      session_id: 'stored-session',
+      profile: 'default',
+      messages: tail,
+      pagination: {
+        limit: LATEST_SESSION_MESSAGES_LIMIT,
+        offset: 0,
+        order: 'latest',
+        returned: tail.length,
+        has_more: true,
+        next_cursor: 'cursor-before-161'
+      }
+    })
+
+    await getLatestSessionMessages('stored-session', owner)
+    expect(transcriptBackfillAvailable('stored-session', owner)).toBe(true)
+
+    let messages = toChatMessages(tail)
+
+    api.mockResolvedValueOnce({
+      session_id: 'stored-session',
+      profile: 'default',
+      messages: middle,
+      pagination: {
+        limit: LATEST_SESSION_MESSAGES_LIMIT,
+        offset: 0,
+        order: 'latest',
+        returned: middle.length,
+        has_more: true,
+        next_cursor: 'cursor-before-41'
+      }
+    })
+
+    expect(
+      await backfillOlderTranscriptPage({
+        storedSessionId: 'stored-session',
+        profile: owner,
+        isCurrent: () => true,
+        applyOlderPage: earlier => {
+          messages = mergeOlderTranscriptPage(messages, earlier)
+        }
+      })
+    ).toBe(true)
+
+    expect(api).toHaveBeenLastCalledWith({
+      connectionId: 'local',
+      profile: 'default',
+      path: `/api/sessions/stored-session/messages?profile=default&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}&before_cursor=cursor-before-161`
+    })
+
+    api.mockResolvedValueOnce({
+      session_id: 'stored-session',
+      profile: 'default',
+      messages: oldest,
+      pagination: {
+        limit: LATEST_SESSION_MESSAGES_LIMIT,
+        offset: 0,
+        order: 'latest',
+        returned: oldest.length,
+        has_more: false,
+        next_cursor: null
+      }
+    })
+
+    expect(
+      await backfillOlderTranscriptPage({
+        storedSessionId: 'stored-session',
+        profile: owner,
+        isCurrent: () => true,
+        applyOlderPage: earlier => {
+          messages = mergeOlderTranscriptPage(messages, earlier)
+        }
+      })
+    ).toBe(true)
+
+    expect(api).toHaveBeenLastCalledWith({
+      connectionId: 'local',
+      profile: 'default',
+      path: `/api/sessions/stored-session/messages?profile=default&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}&before_cursor=cursor-before-41`
+    })
+    expect(messages.map(message => message.rowId)).toEqual([...oldest, ...middle, ...tail].map(message => message.id))
+    expect(transcriptBackfillAvailable('stored-session', owner)).toBe(false)
+  })
+
+  it('retires Show earlier immediately when has_more is false even on a full page', async () => {
+    setApiRequestConnection('local')
+    const owner = { connectionId: 'local', profile: 'default' }
+    const exact = Array.from({ length: LATEST_SESSION_MESSAGES_LIMIT }, (_, index) => row(index + 1))
+
+    api.mockResolvedValueOnce({
+      session_id: 'stored-session',
+      profile: 'default',
+      messages: exact,
+      pagination: {
+        limit: LATEST_SESSION_MESSAGES_LIMIT,
+        offset: 0,
+        order: 'latest',
+        returned: exact.length,
+        has_more: false,
+        next_cursor: null
+      }
+    })
+
+    await getLatestSessionMessages('stored-session', owner)
+    expect(transcriptBackfillAvailable('stored-session', owner)).toBe(false)
+  })
+
+  it('falls back cleanly to offset paging against a legacy gateway that omits cursor fields', async () => {
+    setApiRequestConnection('local')
+    const owner = { connectionId: 'local', profile: 'default' }
+    const older = Array.from({ length: 15 }, (_, index) => row(index + 1))
+    const tail = Array.from({ length: LATEST_SESSION_MESSAGES_LIMIT }, (_, index) => row(16 + index))
+
+    api.mockResolvedValueOnce(page(tail, 0))
+    await getLatestSessionMessages('stored-session', owner)
+    expect(transcriptBackfillAvailable('stored-session', owner)).toBe(true)
+
+    api.mockResolvedValueOnce(page(older, tail.length))
+    const applied = vi.fn()
+    expect(
+      await backfillOlderTranscriptPage({
+        storedSessionId: 'stored-session',
+        profile: owner,
+        isCurrent: () => true,
+        applyOlderPage: applied
+      })
+    ).toBe(true)
+
+    expect(api).toHaveBeenLastCalledWith({
+      connectionId: 'local',
+      profile: 'default',
+      path: `/api/sessions/stored-session/messages?profile=default&limit=${LATEST_SESSION_MESSAGES_LIMIT}&offset=${tail.length}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}`
+    })
+    expect(applied).toHaveBeenCalledWith(toChatMessages(older))
+    expect(transcriptBackfillAvailable('stored-session', owner)).toBe(false)
+  })
+
+  it('does not let an in-flight background refresh intercept a concurrent foreground resume', async () => {
+    setApiRequestConnection('local')
+    const owner = { connectionId: 'local', profile: 'default' }
+    const rows = (start: number, count: number) => Array.from({ length: count }, (_, i) => row(start + i))
+    const cursorPage = (start: number, count: number, nextCursor: null | string, profile = 'default') => ({
+      session_id: 'stored-session',
+      profile,
+      messages: rows(start, count),
+      pagination: {
+        limit: LATEST_SESSION_MESSAGES_LIMIT,
+        offset: 0,
+        order: 'latest' as const,
+        returned: count,
+        has_more: nextCursor !== null,
+        next_cursor: nextCursor
+      }
+    })
+
+    // Hydrate page 1 (181..300) and backfill page 2 (61..180) so live tail is at cursor-61.
+    api.mockResolvedValueOnce(cursorPage(181, 120, 'cursor-181'))
+    await getLatestSessionMessages('stored-session', owner)
+    api.mockResolvedValueOnce(cursorPage(61, 120, 'cursor-61'))
+    await backfillOlderTranscriptPage({
+      storedSessionId: 'stored-session',
+      profile: owner,
+      isCurrent: () => true,
+      applyOlderPage: vi.fn()
+    })
+    expect(transcriptTailState('stored-session', owner)?.nextCursor).toBe('cursor-61')
+
+    // Start a deferred background refresh that stays in flight while a foreground resume runs.
+    let resolveBg!: (value: SessionMessagesResponse) => void
+    const bgPromise = new Promise<SessionMessagesResponse>(resolve => {
+      resolveBg = resolve
+    })
+    api.mockReturnValueOnce(bgPromise)
+    const bgRefresh = createTranscriptTailRefresh()
+    const bgRead = getLatestSessionMessages('stored-session', owner, {
+      passive: true,
+      tailCapture: bgRefresh.sink
+    })
+
+    // Concurrent foreground resume replaces the transcript with rows 181..300 and records cursor-181 immediately.
+    api.mockResolvedValueOnce(cursorPage(181, 120, 'cursor-181'))
+    await getLatestSessionMessages('stored-session', owner)
+    expect(transcriptTailState('stored-session', owner)?.nextCursor).toBe('cursor-181')
+
+    // Background refresh finishes stale and cancels: foreground resume's cursor-181 stays intact.
+    resolveBg(cursorPage(196, 120, 'cursor-196'))
+    await bgRead
+    bgRefresh.cancel()
+    expect(transcriptTailState('stored-session', owner)?.nextCursor).toBe('cursor-181')
+  })
+
+  it('isolates background refresh tail capture strictly by effective profile owner across same-id sessions', async () => {
+    setApiRequestConnection('local')
+    const alphaOwner = { connectionId: 'local', profile: 'alpha' }
+    const betaOwner = { connectionId: 'local', profile: 'beta' }
+    const rows = (start: number, count: number) => Array.from({ length: count }, (_, i) => row(start + i))
+    const cursorPage = (start: number, count: number, nextCursor: null | string, profile: string) => ({
+      session_id: 'shared-id',
+      profile,
+      messages: rows(start, count),
+      pagination: {
+        limit: LATEST_SESSION_MESSAGES_LIMIT,
+        offset: 0,
+        order: 'latest' as const,
+        returned: count,
+        has_more: nextCursor !== null,
+        next_cursor: nextCursor
+      }
+    })
+
+    // Alpha already holds a cursor-backed tail for shared-id; beta has none yet.
+    api.mockResolvedValueOnce(cursorPage(61, 120, 'cursor-alpha-61', 'alpha'))
+    await getLatestSessionMessages('shared-id', alphaOwner)
+    expect(transcriptTailState('shared-id', alphaOwner)?.nextCursor).toBe('cursor-alpha-61')
+
+    // Beta starts its first background refresh while alpha runs a foreground hydration.
+    let resolveBeta!: (value: SessionMessagesResponse) => void
+    api.mockReturnValueOnce(
+      new Promise<SessionMessagesResponse>(resolve => {
+        resolveBeta = resolve
+      })
+    )
+    const betaRefresh = createTranscriptTailRefresh()
+    const betaRead = getLatestSessionMessages('shared-id', betaOwner, {
+      tailCapture: betaRefresh.sink
+    })
+
+    api.mockResolvedValueOnce(cursorPage(181, 120, 'cursor-alpha-181', 'alpha'))
+    await getLatestSessionMessages('shared-id', alphaOwner)
+    expect(transcriptTailState('shared-id', alphaOwner)?.nextCursor).toBe('cursor-alpha-181')
+
+    resolveBeta(cursorPage(10, 120, 'cursor-beta-10', 'beta'))
+    await betaRead
+    betaRefresh.commit(
+      [],
+      rows(10, 120).map(r => ({ rowId: r.id, serverRowSpan: 1 }))
+    )
+
+    // Alpha keeps alpha's cursor; beta records beta's cursor under betaOwner only.
+    expect(transcriptTailState('shared-id', alphaOwner)?.nextCursor).toBe('cursor-alpha-181')
+    expect(transcriptTailState('shared-id', betaOwner)?.nextCursor).toBe('cursor-beta-10')
   })
 })

@@ -35,6 +35,8 @@ import { ensureGatewayAgent } from '@/store/profile'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { useHostSupport } from '../hooks/use-host-support'
+
 import { CLOUD_AGENT_PARAM } from './backup-palette'
 import { AgentList, ConfirmPanel, OrgPicker, Outcome, ProgressSteps } from './backup-transfer-views'
 import { SettingsContent, SettingsSection } from './primitives'
@@ -63,8 +65,24 @@ type Phase =
   | { kind: 'undone'; agent: DesktopCloudAgent }
   | { kind: 'error'; message: string; retry: () => void; undo?: () => void }
 
-/** `hermes backup` of the whole Hermes home, saved to a file the user picks. */
-function BackupCard({ copy, owner }: { copy: Copy; owner: TransferEndpoint }) {
+/** Why a card's action is off on this machine, under the card's own help line. */
+function UnavailableNote({ copy }: { copy: Copy }) {
+  return <p className="mt-2 text-xs text-muted-foreground">{copy.unavailableHere}</p>
+}
+
+/** `hermes backup` of the whole Hermes home, saved to a file the user picks. Off, with the reason,
+ *  where the backend has no config.yaml to copy (`unavailable`). */
+function BackupCard({
+  copy,
+  owner,
+  pending,
+  unavailable
+}: {
+  copy: Copy
+  owner: TransferEndpoint
+  pending: boolean
+  unavailable: boolean
+}) {
   const [busy, setBusy] = useState(false)
   const [lastLine, setLastLine] = useState('')
   const [result, setResult] = useState<{ archive: string; saved: boolean } | null>(null)
@@ -87,10 +105,11 @@ function BackupCard({ copy, owner }: { copy: Copy; owner: TransferEndpoint }) {
     <SettingsSection icon={Archive} title={copy.backupTitle}>
       <div className="flex items-start gap-3">
         <p className="min-w-0 flex-1 text-xs text-muted-foreground">{copy.backupHelp}</p>
-        <Button disabled={busy} onClick={() => void run()} variant="secondary">
+        <Button disabled={busy || pending || unavailable} onClick={() => void run()} variant="secondary">
           {busy ? copy.backupRunning : copy.backup}
         </Button>
       </div>
+      {unavailable && <UnavailableNote copy={copy} />}
       {busy && lastLine && <p className="mt-2 truncate font-mono text-xs text-muted-foreground">{lastLine}</p>}
       {result && (
         <p className="mt-2 text-xs text-muted-foreground">
@@ -369,6 +388,10 @@ export function BackupSettings() {
   const hint = useMemo(() => (new URLSearchParams(search).get(CLOUD_AGENT_PARAM) ?? '').trim(), [search])
   const transfer = transferAvailable()
   const redesign = usePortalShell()
+  // Backup is also the first leg of a transfer: both copy config.yaml. Until the machine answers,
+  // neither starts (Transfer's card opens a cloud sign-in on mount).
+  const support = useHostSupport(profile)
+  const unavailable = !support.configFile
 
   return (
     <SettingsContent>
@@ -378,8 +401,16 @@ export function BackupSettings() {
         ) : (
           <p className="mb-4 pt-2 text-xs text-muted-foreground">{copy.intro}</p>
         ))}
-      <BackupCard copy={copy} owner={owner} />
-      {transfer && <TransferCard copy={copy} hint={hint} owner={owner} />}
+      <BackupCard copy={copy} owner={owner} pending={support.pending} unavailable={unavailable} />
+      {transfer &&
+        (unavailable ? (
+          <SettingsSection icon={CloudUpload} title={copy.transferTitle}>
+            <p className="text-xs text-muted-foreground">{copy.transferHelp}</p>
+            <UnavailableNote copy={copy} />
+          </SettingsSection>
+        ) : support.pending ? null : (
+          <TransferCard copy={copy} hint={hint} owner={owner} />
+        ))}
     </SettingsContent>
   )
 }

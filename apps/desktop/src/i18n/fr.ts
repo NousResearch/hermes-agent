@@ -559,6 +559,8 @@ export const frOverrides = {
     exitHud: 'Quitter le mode HUD',
     resetHudLayout: 'Réinitialiser la taille et la position du HUD',
     layoutEditor: 'Éditeur de disposition',
+    resizePrompt: 'Hauteur du champ de prompt',
+    resizePromptHelp: 'Faites glisser pour régler jusqu’où le champ de prompt peut grandir. Flèches : une ligne ; Entrée ou double-clic réinitialise',
     layoutEditorTitle: mod => `Éditeur de disposition — ${mod}-clic réinitialise la disposition`
   },
   keybinds: {

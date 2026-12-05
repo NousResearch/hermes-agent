@@ -41,6 +41,18 @@ describe('isActivateOnEnterTarget', () => {
     expect(isActivateOnEnterTarget(child)).toBe(true)
     expect(isActivateOnEnterTarget(document.createElement('div'))).toBe(false)
   })
+
+  it('leaves Enter to a focusable splitter, but not to a plain divider', () => {
+    const splitter = document.createElement('div')
+    splitter.setAttribute('role', 'separator')
+    splitter.tabIndex = 0
+    const divider = document.createElement('div')
+    divider.setAttribute('role', 'separator')
+    document.body.append(splitter, divider)
+
+    expect(isActivateOnEnterTarget(splitter)).toBe(true)
+    expect(isActivateOnEnterTarget(divider)).toBe(false)
+  })
 })
 
 describe('composerFocusBlockedBySurface', () => {

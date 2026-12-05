@@ -505,6 +505,11 @@ brand-blue primary actions and the shell's corner radius through root-scoped
 rules; their classic defaults remain unchanged. Route overlays and body-portalled dialogs are siblings of the
 chat shell, so their redesign styles must not require the shell as an ancestor.
 
+The docked card's top edge carries the prompt-height grip, a WAI-ARIA window splitter with the
+`grip` primitive's 48×16 target and a ridge shown on hover or focus. It sets a ceiling for the
+editor (not a height), held to the room its stage leaves, and is not offered on the landing, popped
+out, in the HUD, in short or phone-width windows, or under `(hover: none), (pointer: coarse)`.
+
 Redesigned setup is a sessionless preferences/model guide. It resumes from
 root `onboarding.run` / `onboarding.step`, retains a working provider, and offers
 the free model only when the backend reports eligibility. Finishing settles setup

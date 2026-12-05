@@ -571,6 +571,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     exitHud: string
     resetHudLayout: string
     layoutEditor: string
+    /** The grip's accessible name; its help (drag, keys, reset) is `resizePromptHelp`. */
+    resizePrompt: string
+    resizePromptHelp: string
     layoutEditorTitle: (modifier: string) => string
   }
 

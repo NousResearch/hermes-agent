@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -267,6 +268,34 @@ def test_messages_around_supports_opt_in_tool_preview_chars(preview_client):
     assert prev_tool["content_truncated"] is True
     assert prev_tool["content_bytes"] == len(big_output.encode("utf-8"))
     assert "AROUND_TAIL" not in prev_tool["content"]
+
+
+def test_in_process_handler_calls_that_omit_tool_preview_chars_read_full_output(preview_client):
+    """Called as plain coroutines, both page handlers default to no preview, like the HTTP routes."""
+    from hermes_cli.web_routers import sessions
+
+    db, _, _ = preview_client
+    big_output = json.dumps({"output": "Q" * 9000 + "DIRECT_TAIL", "exit_code": 0})
+    _append_batch(db, "preview-sess", [
+        {"role": "user", "content": "direct prompt"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c-d", "type": "function", "function": {"name": "terminal", "arguments": '{"command":"run"}'}}
+        ]},
+        {"role": "tool", "content": big_output, "tool_call_id": "c-d", "tool_name": "terminal"},
+    ])
+    anchor_id = transcript_rows(db, "preview-sess")[0]["id"]
+
+    async def read_both():
+        page = await sessions.get_session_messages(
+            "preview-sess", profile=None, limit=120, offset=0, order="latest", include_compacted=True)
+        around = await sessions.get_session_messages_around(
+            "preview-sess", row_id=anchor_id, profile=None, limit=10)
+        return page, around
+
+    for result in asyncio.run(read_both()):
+        tool = next(m for m in result["messages"] if m["role"] == "tool")
+        assert tool["content"] == big_output
+        assert "content_truncated" not in tool
 
 
 def test_multi_profile_scoping_for_preview_and_single_message_fetch(tmp_path, monkeypatch):

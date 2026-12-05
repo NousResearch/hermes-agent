@@ -33,6 +33,9 @@ export function useHostSupport(profile?: ProfileScope): HostSupport {
   const { data } = useQuery({
     queryKey: ['host-support', connectionId ?? '', profileScopeKey(profile)],
     queryFn: () => getStatus(profile),
+    // The fix for a disabled control happens outside Hermes (open the browser once, install one),
+    // so coming back to the window always asks again, fresh or not; the app default never does.
+    refetchOnWindowFocus: 'always',
     staleTime: 60_000
   })
 

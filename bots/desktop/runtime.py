@@ -871,11 +871,12 @@ def _start_in_sandbox(wait_seconds: float) -> DesktopStatus:
     with _flocked(sd / "start.lock"):
         # The dock's Browser icon runs the sandbox's own Playwright Chromium on the profile the agent's browser
         # uses there: the human's browser is the bot's browser, as on the host.
-        from browser.desktop_profile import dock_exec_line
+        from browser.desktop_profile import dock_exec_line, terminal_chromium_sandbox_bypass
         exe = sandbox_host.chromium_executable(env)
-        browser = (exe, dock_exec_line(exe, sandbox_host.browser_profile_dir(env), sandbox_bypass=True)) if exe else (None, None)
+        line = dock_exec_line(exe, sandbox_host.browser_profile_dir(env),
+                              sandbox_bypass=terminal_chromium_sandbox_bypass()) if exe else None
         published = sandbox_host.start(env, _profile_name(), geometry=geometry(), wait_seconds=max(wait_seconds, 20.0),
-                                       browser_exec=browser[0], browser_exec_line=browser[1])
+                                       browser_exec=exe, browser_exec_line=line)
     (sd / "env").write_text("".join(f"{k}={v}\n" for k, v in published.items()), encoding="utf-8")
     touch_activity()
     return status()

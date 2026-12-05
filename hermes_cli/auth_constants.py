@@ -137,6 +137,8 @@ class AuthError(RuntimeError):
         # "retryable, no hint" for transport-shaped errors and as terminal for auth refusals.
         self.retry_after = retry_after
         self.retryable = retryable
+        # "provider/model: reason" per fallback entry that also failed, set by resolve_runtime_with_fallback.
+        self.fallback_failures: list[str] = []
 
 
 def _provider_error_factory(provider: str) -> Callable[..., AuthError]:

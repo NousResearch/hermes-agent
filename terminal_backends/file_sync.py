@@ -5,6 +5,8 @@ remote environments transactionally.  Used by SSH, Modal, and Daytona.
 Docker uses bind mounts (live host FS view) and doesn't need this.
 """
 
+import contextlib
+import contextvars
 import hashlib
 import logging
 import os
@@ -22,7 +24,7 @@ try:
 except ImportError:
     fcntl = None  # Windows — file locking skipped
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import psutil
 
@@ -42,6 +44,21 @@ _monotonic = time.monotonic
 
 _SYNC_INTERVAL_SECONDS = 5.0
 _FORCE_SYNC_ENV = "HERMES_FORCE_FILE_SYNC"
+
+_SKIP_SYNC: contextvars.ContextVar[bool] = contextvars.ContextVar("hermes_skip_file_sync", default=False)
+
+
+@contextlib.contextmanager
+def without_file_sync() -> Iterator[None]:
+    """Commands run inside this block skip the pre-command file sync. For read-only probes that
+    never read the synced tree (skills, credentials, caches); everything else must keep syncing."""
+    token = _SKIP_SYNC.set(True)
+    try:
+        yield
+    finally:
+        _SKIP_SYNC.reset(token)
+
+
 # Synced-state key no stat result equals (see _plan_sync): forces a content check next sync.
 _RACY_SYNC_KEY = (-1, -1, -1, -1)
 
@@ -225,6 +242,8 @@ class FileSyncManager:
         state is committed only if ALL operations succeed; on failure it rolls back so the
         next cycle retries everything. Skipped (returning normally) while the owning profile's
         config is unavailable: another profile's files are never uploaded in its place."""
+        if not force and _SKIP_SYNC.get() and not os.environ.get(_FORCE_SYNC_ENV):
+            return
         with self._transaction_lock, self._owner_scope() as in_owner:
             if in_owner:
                 self._skip_warned = False

@@ -1,4 +1,25 @@
-import { type ChatMessage, chatMessageText, withUniqueToolCallIdsWithinMessage } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  mediaCardTagsFromText,
+  stripMediaTagsForComparison,
+  stripMediaTagsPreservingBoundaries,
+  withUniqueToolCallIdsWithinMessage
+} from '@/lib/chat-messages'
+import { generatedImageEchoSources } from '@/lib/generated-images'
+
+function rawMessageText(message: ChatMessage): string {
+  return message.parts.map(part => (part.type === 'text' ? (part.mediaSource ?? part.text) : '')).join('')
+}
+
+function comparableMessageReplyText(message: ChatMessage): string {
+  return stripMediaTagsForComparison(rawMessageText(message))
+}
+
+function messageMediaCards(message: ChatMessage) {
+  return mediaCardTagsFromText(rawMessageText(message))
+}
+
+export const comparableReplyText = stripMediaTagsForComparison
 
 export interface DuplicateFinalCollapse {
   /** The surviving bubble replaces the removed stream id at completion. */
@@ -12,6 +33,8 @@ export function collapseDuplicateFinalAfterToolInterim(
   streamIndex: number,
   options: {
     completeMessage: (message: ChatMessage) => ChatMessage
+    finalComparableText: string
+    finalMediaCards: string[]
     finalText: string
     hasFailure: boolean
     interimBoundaryPending: boolean
@@ -27,9 +50,9 @@ export function collapseDuplicateFinalAfterToolInterim(
     return null
   }
 
-  const liveText = chatMessageText(live).trim()
+  const liveText = comparableMessageReplyText(live)
 
-  if (liveText && liveText !== options.finalText) {
+  if (liveText && liveText !== options.finalComparableText) {
     return null
   }
 
@@ -39,11 +62,15 @@ export function collapseDuplicateFinalAfterToolInterim(
 
   const prior = messages[priorIndex]
 
-  if (prior?.role !== 'assistant' || !prior.interim || chatMessageText(prior).trim() !== options.finalText) {
+  if (
+    prior?.role !== 'assistant' ||
+    !prior.interim ||
+    comparableMessageReplyText(prior) !== options.finalComparableText
+  ) {
     return null
   }
 
-  return mergeLiveIntoKept(messages, streamIndex, priorIndex, options.completeMessage)
+  return mergeLiveIntoKept(messages, streamIndex, priorIndex, options.completeMessage, options.finalMediaCards)
 }
 
 /** Fold the live bubble's non-text parts into the kept bubble, then drop the live one. */
@@ -51,16 +78,69 @@ function mergeLiveIntoKept(
   messages: ChatMessage[],
   streamIndex: number,
   keptIndex: number,
-  completeMessage: (message: ChatMessage) => ChatMessage
+  completeMessage: (message: ChatMessage) => ChatMessage,
+  finalMediaCards: string[] = []
 ): DuplicateFinalCollapse {
   const kept = messages[keptIndex]
-  const next = messages.slice()
-  next[keptIndex] = completeMessage(
+  const live = messages[streamIndex]
+  const mediaCards = [kept, live].flatMap(messageMediaCards)
+
+  // A media-free final must not mistake the same prose with its card removed
+  // for an earlier, distinct response. Strip cards for the merge, then restore
+  // whichever distinct cards the final did not already retain.
+  const keptForCompletion: ChatMessage = mediaCards.length
+    ? {
+        ...kept,
+        parts: kept.parts
+          .map(part =>
+            part.type === 'text'
+              ? {
+                  ...part,
+                  text: stripMediaTagsPreservingBoundaries(part.mediaSource ?? part.text),
+                  mediaSource: undefined
+                }
+              : part
+          )
+          .filter(part => part.type !== 'text' || Boolean(part.text))
+      }
+    : kept
+
+  const completed = completeMessage(
     withUniqueToolCallIdsWithinMessage({
-      ...kept,
-      parts: [...kept.parts, ...messages[streamIndex].parts.filter(part => part.type !== 'text')]
+      ...keptForCompletion,
+      parts: [...keptForCompletion.parts, ...live.parts.filter(part => part.type !== 'text')]
     })
   )
+
+  const completedCards = new Set(finalMediaCards)
+  const generatedSources = generatedImageEchoSources(completed.parts)
+
+  const cardsToRestore = [...new Map(mediaCards.map(entry => [entry.card, entry] as const)).values()]
+    .filter(entry => !completedCards.has(entry.card) && !generatedSources.includes(entry.path))
+    .map(entry => entry.card)
+
+  const next = messages.slice()
+
+  if (cardsToRestore.length) {
+    const parts = completed.parts.slice()
+    const textIndex = parts.findLastIndex(part => part.type === 'text')
+    const finalText = parts[textIndex]
+
+    if (finalText?.type === 'text') {
+      parts[textIndex] = {
+        ...finalText,
+        text: [finalText.text.trimEnd(), ...cardsToRestore].filter(Boolean).join('\n\n'),
+        mediaSource: undefined
+      }
+    } else {
+      parts.push({ type: 'text', text: cardsToRestore.join('\n\n') })
+    }
+
+    next[keptIndex] = { ...completed, parts }
+  } else {
+    next[keptIndex] = completed
+  }
+
   next.splice(streamIndex, 1)
 
   return { keptId: kept.id, messages: next }
@@ -99,7 +179,7 @@ export function identicalInterimSiblingIndex(
   messages: ChatMessage[],
   boundaryIndex: number,
   finalText: string,
-  options: { interimBoundaryPending: boolean; excludeIndex?: number; hasFailure?: boolean }
+  options: { finalComparableText: string; interimBoundaryPending: boolean; excludeIndex?: number; hasFailure?: boolean }
 ): number {
   if (!finalText || !options.interimBoundaryPending || options.hasFailure) {
     return -1
@@ -122,7 +202,7 @@ export function identicalInterimSiblingIndex(
       return -1
     }
 
-    return chatMessageText(message).trim() === finalText ? index : -1
+    return comparableMessageReplyText(message) === options.finalComparableText ? index : -1
   }
 
   return -1
@@ -135,14 +215,16 @@ export function collapseDuplicateFinalOntoIdenticalInterim(
   interimIndex: number,
   options: {
     completeMessage: (message: ChatMessage) => ChatMessage
+    finalComparableText: string
+    finalMediaCards: string[]
     finalText: string
   }
 ): DuplicateFinalCollapse | null {
   // Callers pass a live streamIndex; a non-negative interimIndex already implies
   // a non-empty finalText and no failure.
-  if (interimIndex < 0 || chatMessageText(messages[streamIndex]).trim() !== options.finalText) {
+  if (interimIndex < 0 || comparableMessageReplyText(messages[streamIndex]) !== options.finalComparableText) {
     return null
   }
 
-  return mergeLiveIntoKept(messages, streamIndex, interimIndex, options.completeMessage)
+  return mergeLiveIntoKept(messages, streamIndex, interimIndex, options.completeMessage, options.finalMediaCards)
 }

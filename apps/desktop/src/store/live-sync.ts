@@ -605,10 +605,12 @@ export function mergeSessionsChangeBatch(batch: MergedSessionsChangeBatch, notic
       existing.deletedIds.clear()
     } else if (!existing.fullRefresh) {
       for (const id of change.sessionIds ?? []) {
+        existing.deletedIds.delete(id)
         existing.sessionIds.add(id)
       }
 
       for (const id of change.deletedIds ?? []) {
+        existing.sessionIds.delete(id)
         existing.deletedIds.add(id)
       }
     }

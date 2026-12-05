@@ -231,4 +231,49 @@ describe('live-sync scoped change notices (HADESK-357)', () => {
     mergeProjectsChangeBatch(pBatch, pNotice)
     expect(pBatch.owners.size).toBe(1)
   })
+
+  it('keeps sessionIds and deletedIds mutually exclusive in arrival order during batch merges', () => {
+    notifySessionsChanged(
+      {
+        broadcast_id: 'del-then-create-1',
+        changes: [
+          {
+            deleted_ids: ['s-recreated'],
+            profile: 'default',
+            seq: 1,
+            session_ids: ['s-then-deleted'],
+            tree_changed: true
+          }
+        ],
+        profiles: ['default']
+      },
+      { connectionId: 'local', replayEpoch: 'ep-1' }
+    )
+    const n1 = sessionsChangeNoticeForTick($sessionsChangeTick.get())
+
+    notifySessionsChanged(
+      {
+        broadcast_id: 'del-then-create-2',
+        changes: [
+          {
+            deleted_ids: ['s-then-deleted'],
+            profile: 'default',
+            seq: 2,
+            session_ids: ['s-recreated'],
+            tree_changed: true
+          }
+        ],
+        profiles: ['default']
+      },
+      { connectionId: 'local', replayEpoch: 'ep-1' }
+    )
+    const n2 = sessionsChangeNoticeForTick($sessionsChangeTick.get())
+
+    const batch = createSessionsChangeBatch()
+    mergeSessionsChangeBatch(batch, n1)
+    mergeSessionsChangeBatch(batch, n2)
+    const entry = [...batch.byOwner.values()][0]
+    expect([...(entry?.sessionIds ?? [])]).toEqual(['s-recreated'])
+    expect([...(entry?.deletedIds ?? [])]).toEqual(['s-then-deleted'])
+  })
 })

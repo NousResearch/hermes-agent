@@ -75,6 +75,9 @@ interface SessionFoldState {
   shown: SessionInfo[]
   hiddenCount: number
   isExpanded: boolean
+  /** Show less is offered only when folding back would hide a chat: a page that brought in no
+   *  more of this list leaves it expanded with nothing to fold. */
+  collapsible: boolean
   foldable: boolean
 }
 
@@ -87,7 +90,7 @@ function resolveSessionFold(
   now: number
 ): SessionFoldState {
   if (!cap || searching) {
-    return { foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
+    return { collapsible: false, foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
   }
 
   const softKeep = (row: SessionInfo) =>
@@ -104,9 +107,10 @@ function resolveSessionFold(
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
   const isExpanded = cap.showAll || extra > 0
-  const foldable = hiddenCount > 0 || Boolean(cap.loadMore) || (isExpanded && baseFolded.length < ordered.length)
+  const collapsible = isExpanded && baseFolded.length < ordered.length
+  const foldable = hiddenCount > 0 || Boolean(cap.loadMore) || collapsible
 
-  return { foldable, hiddenCount, isExpanded, shown }
+  return { collapsible, foldable, hiddenCount, isExpanded, shown }
 }
 
 function SessionFoldBar({
@@ -147,7 +151,7 @@ function SessionFoldBar({
           </RowButton>
         )
       )}
-      {fold.isExpanded && (
+      {fold.collapsible && (
         <RowButton
           aria-expanded={true}
           className="portal-session-more portal-session-less"

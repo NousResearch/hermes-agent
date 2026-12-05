@@ -1931,6 +1931,39 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         turn_ctx._status_thread_metadata = _status_thread_metadata
         return _status_thread_metadata
 
+    def _heartbeat_delivery_adapter(self, source, fallback=None, *, report=True):
+        """The adapter that can actually carry a progress notice to *source*'s chat.
+
+        ``_delivery_adapter_for`` answers with the adapter that owns the source's ROUTE. A source
+        whose conversation is DETACHED (the chat moved on with ``/new``/``/resume``/``/branch``)
+        answers through the LOCAL adapter, whose ``send``/``edit_message`` are no-ops that report
+        success — a progress notice sent there is swallowed with no trace and no error. A detached
+        conversation answers its app viewers, never the chat, so the local adapter stays correct for
+        it and the notice is reported as app-only. A chat-bound source must answer through its own
+        platform's adapter, so a notice never lands in a void.
+        """
+        from gateway.session_detached import detached_route_of
+        adapter = self._delivery_adapter_for(source) or fallback
+        if adapter is None:
+            return None
+        platform = getattr(source, "platform", None)
+        if detached_route_of(source) is not None:
+            if report:
+                logger.info(
+                    "[heartbeat] progress notice is app-only (conversation detached from chat %s)",
+                    getattr(source, "chat_id", None),
+                )
+            return adapter
+        native = self._authorization_adapter(platform, getattr(source, "profile", None))
+        if native is not None and native is not adapter:
+            if report:
+                logger.warning(
+                    "[heartbeat] delivery adapter %s cannot reach platform %s — using %s instead",
+                    type(adapter).__name__, platform, type(native).__name__,
+                )
+            return native
+        return adapter
+
     async def _run_agent_notify_long_running(
         self, disp: GatewayRunner._RunAgentDisplay, turn_ctx: TurnContext, _executor_task_holder: list,
     ) -> None:
@@ -1939,61 +1972,96 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         bound just after this task is scheduled (reads as None until then).
 
         Interval: agent.gateway_notify_interval / HERMES_AGENT_NOTIFY_INTERVAL (default 180s; 0 or
-        long_running_notifications=off disables)."""
+        long_running_notifications=off disables).
+
+        Every tick reports its outcome (sent / edited / refused / failed). A notice that does not
+        reach the chat used to leave no trace: the upstream edit/send failures were DEBUG-only and a
+        refused send was never logged at all, so a stall was indistinguishable from a silent agent.
+        A transient failure also no longer kills the loop — the next tick retries."""
         from gateway.run import _float_env, _interim_metadata, _non_conversational_metadata
         _notify_start = time.time()
         _NOTIFY_INTERVAL = _float_env("HERMES_AGENT_NOTIFY_INTERVAL", 180)
         _long_running_mode = disp._display_surface_mode("long_running_notifications", default=True, allow_generic=True)
         if _NOTIFY_INTERVAL <= 0 or _long_running_mode == "off":
+            logger.info("[heartbeat] disabled (interval=%s mode=%s)", _NOTIFY_INTERVAL, _long_running_mode)
             return
         source, session_key, agent_holder = turn_ctx.source, turn_ctx.session_key, turn_ctx.agent_holder
         _status_thread_metadata = turn_ctx._status_thread_metadata
-        if not (_notify_adapter := self._delivery_adapter_for(source)):
+        _notify_adapter = self._heartbeat_delivery_adapter(source)
+        if not _notify_adapter:
+            logger.warning(
+                "[heartbeat] no delivery adapter for platform=%s chat=%s — progress notice cannot be delivered",
+                getattr(source, "platform", None), getattr(source, "chat_id", None),
+            )
             return
         _heartbeat_msg_id: Optional[str] = None
+        _adapter_name = type(_notify_adapter).__name__
+        _misses = 0
         while True:
             await asyncio.sleep(_NOTIFY_INTERVAL)
-            if not self._should_emit_long_running_notification(
-                session_key, agent_holder[0], _executor_task_holder[0]
-            ):
-                break
-            _notify_adapter = self._delivery_adapter_for(source) or _notify_adapter  # reconnects retire it (#138133)
-            _elapsed_mins = int((time.time() - _notify_start) // 60)
-            # Terse heartbeat by default; the iteration counter is gated on busy_ack_detail.
-            _status_detail = ""
-            _want_iteration_detail = bool(
-                disp.resolve_display_setting(disp.user_config, disp.platform_key, "busy_ack_detail", True)
-            )
-            _a = self._agent_activity_summary(agent_holder[0])
-            with suppress(Exception):
-                if _a:
-                    _parts = []
-                    if _want_iteration_detail:
-                        _parts.append(format_iteration_progress(_a["api_call_count"], _a["max_iterations"]))
-                    _action = _a.get("current_tool") or _a.get("last_activity_desc")
-                    if _action:
-                        _parts.append(str(_action))
-                    if _parts:
-                        _status_detail = " — " + ", ".join(_parts)
-            _heartbeat_text = (
-                disp._generic_status_phrase("status")
-                if _long_running_mode == "generic"
-                else t("gateway.progress.working_heartbeat", minutes=_elapsed_mins, detail=_status_detail)
-            )
             try:
+                if not self._should_emit_long_running_notification(
+                    session_key, agent_holder[0], _executor_task_holder[0]
+                ):
+                    logger.info("[heartbeat] stopped: this turn no longer owns the live run")
+                    break
+                # Reconnects retire the old adapter (#138133); re-resolve every tick and keep the
+                # notice on the chat's own platform adapter.
+                _resolved = self._heartbeat_delivery_adapter(source, _notify_adapter, report=False)
+                if _resolved is not None and type(_resolved).__name__ != _adapter_name:
+                    logger.warning(
+                        "[heartbeat] delivery adapter changed %s -> %s (chat=%s)",
+                        _adapter_name, type(_resolved).__name__, getattr(source, "chat_id", None),
+                    )
+                    _adapter_name = type(_resolved).__name__
+                _notify_adapter = _resolved or _notify_adapter
+                _elapsed_mins = int((time.time() - _notify_start) // 60)
+                # Terse heartbeat by default; the iteration counter is gated on busy_ack_detail.
+                _status_detail = ""
+                _want_iteration_detail = bool(
+                    disp.resolve_display_setting(disp.user_config, disp.platform_key, "busy_ack_detail", True)
+                )
+                _a = self._agent_activity_summary(agent_holder[0])
+                with suppress(Exception):
+                    if _a:
+                        _parts = []
+                        if _want_iteration_detail:
+                            _parts.append(format_iteration_progress(_a["api_call_count"], _a["max_iterations"]))
+                        _action = _a.get("current_tool") or _a.get("last_activity_desc")
+                        if _action:
+                            _parts.append(str(_action))
+                        if _parts:
+                            _status_detail = " — " + ", ".join(_parts)
+                _heartbeat_text = (
+                    disp._generic_status_phrase("status")
+                    if _long_running_mode == "generic"
+                    else t("gateway.progress.working_heartbeat", minutes=_elapsed_mins, detail=_status_detail)
+                )
                 _notify_res = None
                 if _heartbeat_msg_id:
                     try:
                         _notify_res = await _notify_adapter.edit_message(source.chat_id, _heartbeat_msg_id, _heartbeat_text)
                     except Exception as _ee:
-                        logger.debug("Heartbeat edit failed: %s", _ee)
+                        logger.warning("[heartbeat] edit failed (chat=%s): %s", source.chat_id, _ee)
                         _notify_res = None
+                    else:
+                        if getattr(_notify_res, "success", False):
+                            logger.info(
+                                "[heartbeat] progress notice edited in place (chat=%s msg=%s elapsed=%ss)",
+                                source.chat_id, _heartbeat_msg_id, int(time.time() - _notify_start),
+                            )
+                        else:
+                            logger.warning(
+                                "[heartbeat] edit refused (chat=%s msg=%s): %s",
+                                source.chat_id, _heartbeat_msg_id, getattr(_notify_res, "error", None),
+                            )
                 if not (_notify_res and getattr(_notify_res, "success", False)):
                     # The edit above awaited; a drain/restart notice may have gone out meanwhile, and
                     # a fresh "Working" bubble after it reads as a contradiction (#10990).
                     if not self._should_emit_long_running_notification(
                         session_key, agent_holder[0], _executor_task_holder[0]
                     ):
+                        logger.info("[heartbeat] stopped: this turn no longer owns the live run")
                         break
                     _notify_res = await _notify_adapter.send(
                         source.chat_id, _heartbeat_text,
@@ -2001,10 +2069,28 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     )
                     if getattr(_notify_res, "success", False) and getattr(_notify_res, "message_id", None):
                         _heartbeat_msg_id = str(_notify_res.message_id)
+                        _misses = 0
+                        logger.info(
+                            "[heartbeat] progress notice sent (chat=%s msg=%s elapsed=%ss)",
+                            source.chat_id, _heartbeat_msg_id, int(time.time() - _notify_start),
+                        )
                         if turn_ctx._cleanup_progress:
                             turn_ctx._cleanup_msg_ids.append(_heartbeat_msg_id)
-            except Exception as _ne:
-                logger.debug("Long-running notification error: %s", _ne)
+                    else:
+                        _misses += 1
+                        logger.warning(
+                            "[heartbeat] progress notice NOT delivered (chat=%s): %s (miss #%d)",
+                            source.chat_id, getattr(_notify_res, "error", None), _misses,
+                        )
+            except asyncio.CancelledError:
+                raise
+            except Exception as _hb_err:
+                # A transient failure must not end the notice: the next tick retries.
+                _misses += 1
+                logger.warning(
+                    "[heartbeat] iteration failed (chat=%s): %r (miss #%d)",
+                    getattr(source, "chat_id", None), _hb_err, _misses,
+                )
 
     async def _run_agent_inner(
         self, message: str, context_prompt: str, history: list[dict[str, Any]],
@@ -2086,6 +2172,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             None if (scheduled_heartbeat or turn_ctx.mute_notification_reply or not automatic_notices_allowed(source))
             else spawn(self._run_agent_notify_long_running(disp, turn_ctx, _executor_task_holder))
         )
+        if _notify_task is None:
+            # A turn with no notice leaves the user waiting in silence: say why (a muted diagnostic
+            # wake, a scheduled heartbeat, a bot peer) so a missing notice is never unexplained.
+            logger.info(
+                "[heartbeat] no progress notice for this turn (scheduled_heartbeat=%s mute=%s bot_peer=%s)",
+                scheduled_heartbeat, turn_ctx.mute_notification_reply, not automatic_notices_allowed(source),
+            )
 
         try:
             # run_sync is TurnRunner.run_sync (bound method; executor call unchanged).

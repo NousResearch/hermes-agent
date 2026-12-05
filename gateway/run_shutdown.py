@@ -1195,9 +1195,12 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         """
         if agent is None or (executor_task is not None and executor_task.done()):
             return False
-        # Drain/restart already told the chat the task will be interrupted; a "still working"
-        # heartbeat after that notice reads as a contradiction (#10990).
-        if getattr(self, "_draining", False) or getattr(self, "_restart_requested", False):
+        # The drain/restart NOTICE is what a "still working" heartbeat would contradict (#10990).
+        # That notice goes out when the teardown starts (``_draining``), NOT when a restart is
+        # requested: a graceful restart waits for the running turn to finish while still serving
+        # normally, so gating on ``_restart_requested`` silenced every heartbeat for as long as that
+        # wait lasted (observed: 40+ min) — the user was left waiting with no progress notice at all.
+        if getattr(self, "_draining", False):
             return False
         if session_key:
             _hb_state = self._peek_session_state(session_key)

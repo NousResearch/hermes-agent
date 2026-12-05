@@ -27,6 +27,7 @@ You need at least one way to connect to an LLM. Use `hermes model` to switch pro
 | **Kimi / Moonshot (China)** | `KIMI_CN_API_KEY` in `~/.hermes/.env` (provider: `kimi-coding-cn`; aliases: `kimi-cn`, `moonshot-cn`) |
 | **Arcee AI** | `ARCEEAI_API_KEY` in `~/.hermes/.env` (provider: `arcee`; aliases: `arcee-ai`, `arceeai`) |
 | **GMI Cloud** | `GMI_API_KEY` in `~/.hermes/.env` (provider: `gmi`; aliases: `gmi-cloud`, `gmicloud`) |
+| **Jalapeno Cloud** | `JALAPENO_API_KEY` in `~/.hermes/.env` (provider: `jalapeno`; aliases: `jalapenocloud`, `jalapeno-cloud`; falls back to `JALAPENO_CLOUD_API_KEY`) |
 | **Nebius Token Factory** | `NEBIUS_API_KEY` in `~/.hermes/.env` (provider: `nebius-token-factory`; aliases: `nebius`, `nebius-tf`, `tokenfactory`) |
 | **Actual Computer** | `ACTUAL_API_KEY` in `~/.hermes/.env` for the hosted relay; set `model.base_url` in `config.yaml` for a local daemon (no key needed on loopback). Provider: `actual`; aliases: `actual-computer`, `actualcomputer`, `aci`. |
 | **MiniMax** | `MINIMAX_API_KEY` in `~/.hermes/.env` (provider: `minimax`) |
@@ -285,6 +286,10 @@ hermes chat --provider meta-ai --model muse-spark-1.2
 hermes chat --provider gmi --model zai-org/GLM-5.1-FP8
 # Requires: GMI_API_KEY in ~/.hermes/.env
 
+# Jalapeno Cloud (model IDs match the live /v1/models catalog)
+hermes chat --provider jalapeno --model DeepSeek-V4-Pro
+# Requires: JALAPENO_API_KEY in ~/.hermes/.env
+
 # Nebius Token Factory
 hermes chat --provider nebius --model deepseek-ai/DeepSeek-V4-Pro
 # Requires: NEBIUS_API_KEY in ~/.hermes/.env
@@ -299,7 +304,7 @@ model:
   default: "zai-org/GLM-5.1-FP8"
 ```
 
-Base URLs can be overridden with `NOVITA_BASE_URL`, `GLM_BASE_URL`, `KIMI_BASE_URL`, `MINIMAX_BASE_URL`, `MINIMAX_CN_BASE_URL`, `DASHSCOPE_BASE_URL`, `XIAOMI_BASE_URL`, `GMI_BASE_URL`, `META_BASE_URL`, or `TOKENHUB_BASE_URL` environment variables.
+Base URLs can be overridden with `NOVITA_BASE_URL`, `GLM_BASE_URL`, `KIMI_BASE_URL`, `MINIMAX_BASE_URL`, `MINIMAX_CN_BASE_URL`, `DASHSCOPE_BASE_URL`, `XIAOMI_BASE_URL`, `GMI_BASE_URL`, `JALAPENO_BASE_URL`, `META_BASE_URL`, or `TOKENHUB_BASE_URL` environment variables.
 
 :::note Meta contributor tier
 `muse-spark-1.2-contributor` and `muse-spark-1.3-contributor` are Meta's contributor tiers — Meta may train on your prompts and completions, so [interactive model selection asks for confirmation](../user-guide/configuring-models.md) before using either. For current pricing and rate limits, see [Meta Model API pricing and rate limits](https://dev.meta.ai/docs/pricing-rate-limits/). Use the standard `muse-spark-1.2` / `muse-spark-1.3` (no training) for confidential work.
@@ -622,6 +627,25 @@ model:
 ```
 
 The base URL can be overridden with `GMI_BASE_URL` (default: `https://api.gmi-serving.com/v1`).
+
+### Jalapeno Cloud
+
+Multi-model inference via [Jalapeno Cloud](https://www.jalapeno-cloud.ai/) — OpenAI-compatible API, API key authentication. Thinking is toggled with `chat_template_kwargs.thinking` (Hermes maps `/reasoning` on/off onto that flag; it does not send `reasoning_effort`).
+
+```bash
+# Jalapeno Cloud
+hermes chat --provider jalapeno --model DeepSeek-V4-Pro
+# Requires: JALAPENO_API_KEY in ~/.hermes/.env
+```
+
+Or set it permanently in `config.yaml`:
+```yaml
+model:
+  provider: "jalapeno"
+  default: "DeepSeek-V4-Pro"
+```
+
+Get an API key at [jalapeno-cloud.ai](https://www.jalapeno-cloud.ai/). The base URL can be overridden with `JALAPENO_BASE_URL` (default: `https://api.jalapeno-cloud.ai/v1`). `JALAPENO_CLOUD_API_KEY` is accepted as a fallback env name. Aliases: `jalapenocloud`, `jalapeno-cloud`.
 
 ### Actual Computer
 

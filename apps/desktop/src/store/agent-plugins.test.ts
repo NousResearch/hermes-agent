@@ -564,3 +564,38 @@ describe('a pending restart belongs to the gateway its toggle was sent to', () =
     expect(pending()).toBe(false)
   })
 })
+
+describe('uninstall clears the restart of the row it removed', () => {
+  it('reads the canonical key before the remove RPC, not from the list loaded when it answers', async () => {
+    const fal = row({ key: 'image_gen/fal', name: 'fal', status: 'enabled' })
+    let answer: (value: unknown) => void = () => undefined
+
+    const request = vi.fn((_method: string, params?: Record<string, unknown>) => {
+      if (params?.action === 'remove') {
+        return new Promise(resolve => {
+          answer = resolve
+        })
+      }
+
+      return Promise.resolve(
+        params?.action === 'toggle' ? { ok: true, restart_required: true, plugin: fal } : { plugins: [fal] }
+      )
+    }) as unknown as GatewayRequest
+
+    const pending = () =>
+      isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'image_gen/fal', 'workbot', undefined)
+
+    await loadAgentPlugins(request, 'workbot')
+    await toggleAgentPlugin(request, 'image_gen/fal', true, 'Failed', 'workbot')
+    expect(pending()).toBe(true)
+
+    const removed = removeAgentPlugin(request, 'fal', 'Failed', 'workbot')
+
+    // Another owner's inventory loads while the removal is in flight.
+    $agentPlugins.set([row({ key: 'other', name: 'other' })])
+    answer({ ok: true })
+
+    await expect(removed).resolves.toBe(true)
+    expect(pending()).toBe(false)
+  })
+})

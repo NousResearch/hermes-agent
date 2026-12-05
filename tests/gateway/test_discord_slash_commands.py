@@ -226,6 +226,25 @@ async def test_auto_registers_plugin_commands_for_discord(adapter):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("followup,expected", [("📝 On it", "📝 On it"), (True, "/ask-ai plan my week")])
+async def test_plugin_command_followup_keeps_the_deferred_reply(adapter, followup, expected):
+    """register_command(followup=...) reaches _run_simple_slash, which edits the deferred reply to it
+    (True echoes the invocation) instead of deleting it."""
+    adapter._run_simple_slash = AsyncMock()
+
+    with patch(
+        "hermes_cli.plugins.get_plugin_commands",
+        return_value={"ask-ai": {"handler": lambda _a: None, "description": "Ask", "args_hint": "<task>",
+                                 "plugin": "p", "followup": followup}},
+    ):
+        adapter._register_slash_commands()
+
+    interaction = SimpleNamespace()
+    await adapter._client.tree.commands["ask-ai"].callback(interaction, args="plan my week")
+    adapter._run_simple_slash.assert_awaited_once_with(interaction, "/ask-ai plan my week", expected)
+
+
+@pytest.mark.asyncio
 async def test_plugin_command_name_conflict_skipped(adapter):
     """A plugin command that collides with a built-in must not override it."""
     adapter._run_simple_slash = AsyncMock()

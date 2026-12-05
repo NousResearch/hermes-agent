@@ -986,7 +986,10 @@ memory:
   memory_char_limit: 2200   # ~800 tokens
   user_char_limit: 1375     # ~500 tokens
   write_approval: false     # true = require approval for memory-tool writes
+  external_prefetch_timeout: 8.0  # seconds to wait for external memory recall
 ```
+
+`memory.external_prefetch_timeout` controls how long Hermes waits for an external memory provider to finish prefetching before proceeding without that recall. It defaults to `8.0` seconds and does not affect built-in memory. Increase it for a slow external provider if you are willing to wait longer for the turn to start. Use a positive, finite number within the platform's thread wait limit; invalid values log a warning and fall back to `8.0`. Changes apply to newly initialized sessions.
 
 With `memory.write_approval: true`, writes made through the `memory` tool need your approval before they land: interactive CLI turns prompt inline; messaging sessions and the background self-improvement review stage the write for `/memory pending` → `/memory approve <id>` / `/memory reject <id>` review. Toggle at runtime with `/memory approval on|off`. See [Controlling memory writes](./features/memory.md#controlling-memory-writes-write_approval).
 

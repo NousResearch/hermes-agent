@@ -1268,9 +1268,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "user_char_limit": 1375,     # ~500 tokens at 2.75 chars/token
         # Periodic built-in memory review; 0 when an external provider auto-extracts.
         "nudge_interval": 10,
-        # One catalog-installed external provider (honcho, hindsight, supermemory, mem0,
-        # openviking, holographic). Empty = built-in only.
-        "provider": "",
+        "provider": "",  # One catalog-installed external provider; empty = built-in only.
+        "external_prefetch_timeout": 8.0,  # Seconds to wait for external recall.
     },
     # Subagent delegation: `backend` = task-routing strategy ("default": keys below), `backends.<name>` = its settings.
     "delegation": {

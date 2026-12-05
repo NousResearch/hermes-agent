@@ -33,6 +33,7 @@ import {
 import { writeBootPalette } from './boot-palette'
 import { $chatFontFamily, chosenChatFontFamily, resolveChatFontFamily } from './chat-font'
 import { harmonize, normalizeHex, readableInk } from './color'
+import { enforceThemeColors } from './contrast'
 import {
   BUILTIN_THEME_LIST,
   DEFAULT_TYPOGRAPHY,
@@ -168,7 +169,7 @@ function synthLightColors(seed: DesktopTheme): DesktopThemeColors {
   const border = mix('#ececef', accent, 0.14)
   const midground = seed.colors.midground ?? accent
 
-  return {
+  return enforceThemeColors({
     background: '#ffffff',
     foreground: '#161616',
     card: '#ffffff',
@@ -194,7 +195,7 @@ function synthLightColors(seed: DesktopTheme): DesktopThemeColors {
     sidebarBorder: border,
     userBubble: soft,
     userBubbleBorder: border
-  }
+  })
 }
 
 /** Returns the seed palette for a given skin + mode (no overrides applied). */

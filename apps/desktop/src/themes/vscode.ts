@@ -18,6 +18,7 @@
 import { ensureContrast, mix } from '@hermes/shared/color'
 
 import { luminance, normalizeHex, readableInk } from './color'
+import { enforceThemeColors } from './contrast'
 import type { DesktopTerminalPalette, DesktopTheme, DesktopThemeColors } from './types'
 
 // Section headers / sidebar labels render in --theme-primary directly on the
@@ -319,7 +320,7 @@ export function convertVscodeColorTheme(raw: VscodeColorTheme, opts: ConvertOpti
   const accentSoft = mix(accent, background, dark ? 0.82 : 0.88)
   const secondary = mix(accent, background, dark ? 0.72 : 0.86)
 
-  const palette: DesktopThemeColors = {
+  const palette: DesktopThemeColors = enforceThemeColors({
     background,
     foreground,
     card,
@@ -346,7 +347,7 @@ export function convertVscodeColorTheme(raw: VscodeColorTheme, opts: ConvertOpti
     sidebarBorder: border,
     userBubble: mix(card, accent, dark ? 0.18 : 0.12),
     userBubbleBorder: border
-  }
+  })
 
   const label = (opts.label ?? raw.name ?? 'VS Code Theme').trim()
   const slug = opts.slug ?? vscodeThemeSlug(label)

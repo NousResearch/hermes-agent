@@ -166,14 +166,14 @@ describe('retintTheme', () => {
   })
 
   it('does not brand a slot that never tracked the accent', () => {
-    // mono's ring is a neutral gray on purpose.
+    // mono's ring is a neutral gray on purpose (here #808080 clears AA on light).
     const neutralRing = {
       ...nousTheme,
-      colors: { ...nousTheme.colors, ring: '#9a9a9a' },
+      colors: { ...nousTheme.colors, ring: '#808080' },
       darkColors: undefined
     }
 
-    expect(retintTheme(neutralRing, '#8250df').colors.ring).toBe('#9a9a9a')
+    expect(retintTheme(neutralRing, '#8250df').colors.ring).toBe('#808080')
   })
 
   // A theme may shade its accent across slots rather than repeating one hex —

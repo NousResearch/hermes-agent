@@ -267,8 +267,9 @@
   --portal-stroke-divider: var(--portal-raw-ink-10);
   /* The chat sidebar's edge and header rule (Var1 147:7470: light/10). */
   --portal-stroke-edge: var(--portal-raw-ink-10);
-  --portal-stroke-control: color-mix(in srgb, var(--ui-base) 18%, transparent);
-  --portal-stroke-field: color-mix(in srgb, var(--ui-base) 24%, transparent);
+  /* Interactive button/input borders clear WCAG AA non-text contrast (>= 3.0:1) on dark stage/card surfaces. */
+  --portal-stroke-control: color-mix(in srgb, var(--ui-base) 38%, transparent);
+  --portal-stroke-field: color-mix(in srgb, var(--ui-base) 42%, transparent);
   /* Selects, checkbox and radio at rest. */
   --portal-stroke-strong: var(--portal-raw-ink-28);
   --portal-stroke-selected: var(--portal-raw-ink-5);
@@ -395,8 +396,9 @@
   --portal-stroke-divider: var(--portal-raw-ink-10);
   --portal-stroke-hairline: var(--portal-raw-ink-10);
   --portal-surface-elevated: var(--portal-raw-elevated-light);
-  --portal-stroke-control: color-mix(in srgb, var(--ui-base) 26%, transparent);
-  --portal-stroke-field: color-mix(in srgb, var(--ui-base) 32%, transparent);
+  /* Interactive button/input borders clear WCAG AA non-text contrast (>= 3.0:1) on light stage/card surfaces. */
+  --portal-stroke-control: color-mix(in srgb, var(--ui-base) 48%, transparent);
+  --portal-stroke-field: color-mix(in srgb, var(--ui-base) 52%, transparent);
   --portal-status-online: var(--portal-raw-mint-deep);
   --portal-status-pending: color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black));
   --portal-status-attention: var(--portal-raw-badge-amber);

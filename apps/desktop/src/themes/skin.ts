@@ -19,6 +19,7 @@ import { ensureContrast, mix } from '@hermes/shared/color'
 import type { HermesSkin, SkinColors } from '@hermes/shared/skin'
 
 import { luminance, normalizeHex, readableInk } from './color'
+import { enforceThemeColors } from './contrast'
 import type { DesktopTheme, DesktopThemeColors } from './types'
 
 // The accent labels the sidebar in small uppercase text, so it must clear WCAG AA
@@ -77,7 +78,7 @@ export function skinToDesktopTheme(skin: HermesSkin): DesktopTheme | null {
 
   const destructive = pick(colors, ['ui_error'], background) ?? '#e25563'
 
-  const palette: DesktopThemeColors = {
+  const palette: DesktopThemeColors = enforceThemeColors({
     background,
     foreground,
     card: mix(background, foreground, dark ? 0.04 : 0.025),
@@ -104,7 +105,7 @@ export function skinToDesktopTheme(skin: HermesSkin): DesktopTheme | null {
     sidebarBorder: border,
     userBubble: mix(background, accent, dark ? 0.18 : 0.12),
     userBubbleBorder: border
-  }
+  })
 
   return {
     name,

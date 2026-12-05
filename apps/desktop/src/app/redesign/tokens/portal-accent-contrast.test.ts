@@ -427,3 +427,26 @@ describe('status attention amber contrast', () => {
     expect(resolveRgb('--portal-sidebar-orange', mode)).not.toEqual(resolveRgb('--portal-sidebar-amber', mode))
   })
 })
+
+describe('interactive control border contrast (HADESK-309)', () => {
+  const UI_AA = 3.0
+  const interactiveStrokes = ['--portal-stroke-control', '--portal-stroke-field'] as const
+
+  it.each(interactiveStrokes)('%s clears 3.0:1 against dark stage and card surfaces', token => {
+    const table = tokenTable('dark', 'blue')
+    const [r, g, b, a] = evaluateCssColor(`var(${token})`, table)
+
+    for (const panel of darkPanels) {
+      expect(contrast(mix([r, g, b], panel, a), panel)).toBeGreaterThanOrEqual(UI_AA)
+    }
+  })
+
+  it.each(interactiveStrokes)('%s clears 3.0:1 against light stage and card surfaces', token => {
+    const table = tokenTable('light', 'blue')
+    const [r, g, b, a] = evaluateCssColor(`var(${token})`, table)
+
+    for (const panel of lightPanels) {
+      expect(contrast(mix([r, g, b], panel, a), panel)).toBeGreaterThanOrEqual(UI_AA)
+    }
+  })
+})

@@ -200,3 +200,127 @@ class TestStreamStaleCircuitBreaker:
         kills = sum("Stream stale for" in r.getMessage() for r in caplog.records)
         assert kills >= 2, f"scenario needs the timer to re-fire; saw {kills} kill(s)"
         assert agent._consecutive_stale_streams == 1
+
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_sse_drop_during_retry_backoff_does_not_advance_streak(self, monkeypatch, caplog):
+        """An attempt that exits on its own with an upstream SSE disconnect must not be
+        counted as a stale-stream kill when the stale threshold expires during retry backoff."""
+        import time
+        from agent import chat_completion_helpers as h
+        from agent.chat_completion_stream_monitor import StreamingWaitMonitor
+
+        monkeypatch.setenv("HERMES_STREAM_STALE_TIMEOUT", "0.05")
+        monkeypatch.setenv("HERMES_STREAM_STALE_GIVEUP", "5")
+        monkeypatch.setenv("HERMES_STREAM_RETRIES", "1")
+
+        in_backoff = threading.Event()
+        monitor_polled = threading.Event()
+        orig_check_lifetime = StreamingWaitMonitor._check_stream_lifetime
+        orig_kill_stale = h._StreamingCall._kill_stale_stream
+
+        def _observe_kill(call_self, elapsed):
+            orig_kill_stale(call_self, elapsed)
+            if in_backoff.is_set():
+                monitor_polled.set()
+
+        def _observe_poll(mon_self):
+            orig_check_lifetime(mon_self)
+            if in_backoff.is_set() and (time.time() - mon_self.last_chunk_time["t"]) > mon_self._stream_stale_timeout:
+                monitor_polled.set()
+
+        def _hold_backoff(_a, _d):
+            in_backoff.set()
+            assert monitor_polled.wait(timeout=3.0), "monitor never polled past stale threshold during backoff"
+            in_backoff.clear()
+
+        monkeypatch.setattr(h._StreamingCall, "_kill_stale_stream", _observe_kill)
+        monkeypatch.setattr(StreamingWaitMonitor, "_check_stream_lifetime", _observe_poll)
+        monkeypatch.setattr(h, "_wait_stream_retry_backoff", _hold_backoff)
+
+        agent = _make_anthropic_agent()
+        agent._consecutive_stale_streams = 0
+
+        def _sse_drop_gen():
+            yield SimpleNamespace(
+                type="content_block_delta",
+                delta=SimpleNamespace(type="thinking_delta", thinking="plan"),
+            )
+            raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+
+        def _stream_side_effect(*args, **kwargs):
+            cm = MagicMock()
+            stream = MagicMock()
+            stream.__iter__ = MagicMock(return_value=_sse_drop_gen())
+            cm.__enter__ = MagicMock(return_value=stream)
+            cm.__exit__ = MagicMock(return_value=False)
+            return cm
+
+        agent._anthropic_client.messages.stream.side_effect = _stream_side_effect
+        with caplog.at_level("WARNING", logger="agent.chat_completion_helpers"), pytest.raises(httpx.RemoteProtocolError):
+            agent._interruptible_streaming_api_call({})
+
+        assert agent._anthropic_client.messages.stream.call_count == 2
+        assert agent._consecutive_stale_streams == 0
+        kills = sum("Stream stale for" in r.getMessage() for r in caplog.records)
+        assert kills == 0
+
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_post_attempt_teardown_and_call_done_wakeup_do_not_advance_streak(self, monkeypatch, caplog):
+        """Once an attempt has exited _call_wire (error cleanup or _call_done wakeup),
+        crossing the stale threshold during teardown must not count a phantom stale kill."""
+        import time
+        from agent import chat_completion_helpers as h
+        from agent.chat_completion_stream_monitor import StreamingWaitMonitor
+
+        monkeypatch.setenv("HERMES_STREAM_STALE_TIMEOUT", "0.05")
+        monkeypatch.setenv("HERMES_STREAM_STALE_GIVEUP", "5")
+        monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
+
+        agent = _make_anthropic_agent()
+        agent._consecutive_stale_streams = 0
+
+        in_teardown = threading.Event()
+        monitor_polled = threading.Event()
+        orig_check_lifetime = StreamingWaitMonitor._check_stream_lifetime
+        orig_kill_stale = h._StreamingCall._kill_stale_stream
+        orig_close_once = h._RequestClientRegistry.close_once
+
+        def _observe_kill(call_self, elapsed):
+            orig_kill_stale(call_self, elapsed)
+            if in_teardown.is_set():
+                monitor_polled.set()
+
+        def _observe_poll(mon_self):
+            orig_check_lifetime(mon_self)
+            if in_teardown.is_set() and (time.time() - mon_self.last_chunk_time["t"]) > mon_self._stream_stale_timeout:
+                monitor_polled.set()
+
+        def _slow_teardown(rc_self, reason):
+            if reason == "stream_error_cleanup":
+                in_teardown.set()
+                assert monitor_polled.wait(timeout=3.0), "monitor never polled past stale threshold during teardown"
+            return orig_close_once(rc_self, reason)
+
+        monkeypatch.setattr(h._StreamingCall, "_kill_stale_stream", _observe_kill)
+        monkeypatch.setattr(StreamingWaitMonitor, "_check_stream_lifetime", _observe_poll)
+        monkeypatch.setattr(h._RequestClientRegistry, "close_once", _slow_teardown)
+
+        def _fast_fail_gen():
+            raise httpx.RemoteProtocolError("incomplete chunked read")
+            yield
+
+        def _stream_side_effect(*args, **kwargs):
+            cm = MagicMock()
+            stream = MagicMock()
+            stream.__iter__ = MagicMock(return_value=_fast_fail_gen())
+            cm.__enter__ = MagicMock(return_value=stream)
+            cm.__exit__ = MagicMock(return_value=False)
+            return cm
+
+        agent._anthropic_client.messages.stream.side_effect = _stream_side_effect
+        with caplog.at_level("WARNING", logger="agent.chat_completion_helpers"), pytest.raises(httpx.RemoteProtocolError):
+            agent._interruptible_streaming_api_call({})
+
+        assert agent._consecutive_stale_streams == 0
+        kills = sum("Stream stale for" in r.getMessage() for r in caplog.records)
+        assert kills == 0

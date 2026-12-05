@@ -33,7 +33,21 @@ class StreamingWaitMonitor:
     _liveness_withheld_at = None
     _lifetime = StreamLifetime(0.0)  # opt-in agent.stream_max_lifetime; real clock set when the monitor starts
     _lifetime_kill = None  # (attempt id, elapsed s) of the latest cap kill
-    _released_attempt = 0  # the attempt the worker's except path last caught (it let go of it)
+    _released_attempt = 0  # latest attempt id that exited _call_wire (backoff or teardown)
+
+    def _release_stream_attempt(self, attempt_id: int) -> None:
+        with self.stream_attempt_lock:
+            self._released_attempt = attempt_id
+
+    def _stale_kill_suppressed(self) -> bool:
+        """True once the call is done or the started attempt has already exited ``_call_wire``
+        (into retry backoff or post-attempt teardown). Pre-dispatch (``attempt == 0``) stays live."""
+        call_done = getattr(self, "_call_done", None)
+        if call_done is not None and call_done.is_set():
+            return True
+        with self.stream_attempt_lock:
+            attempt = int(self.stream_attempt_state["current"])
+            return bool(attempt) and attempt == self._released_attempt
 
     def _claims_liveness(self) -> bool:
         since = self._liveness_withheld_at
@@ -274,7 +288,8 @@ class StreamingWaitMonitor:
         logger.debug("stream watchdog armed: stale=%.0fs cap=%.0fs model=%s", self._stream_stale_timeout,
                      self._lifetime.cap, self.api_kwargs.get("model", "unknown"))
         while not self._call_done.is_set():
-            self._call_done.wait(timeout=0.3)
+            if self._call_done.wait(timeout=0.3):
+                break
             if sleep_watch is not None:
                 self._skip_sleep(sleep_watch.slept())
             _hb_now = time.time()
@@ -291,7 +306,7 @@ class StreamingWaitMonitor:
                 self._mon.last_heartbeat = _hb_now
                 self._heartbeat(int(_hb_now - self.last_chunk_time["t"]))
             _stale_elapsed = time.time() - self.last_chunk_time["t"]
-            if _stale_elapsed > self._stream_stale_timeout:
+            if _stale_elapsed > self._stream_stale_timeout and not self._stale_kill_suppressed():
                 self._mon.wait_notice_started_ts = None  # Reconnect status has its own owner.
                 self._mon.wait_notice.reset()
                 self._kill_stale_stream(_stale_elapsed)

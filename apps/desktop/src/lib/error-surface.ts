@@ -194,7 +194,6 @@ const OAUTH_ONLY_PROVIDERS: ReadonlySet<string> = new Set([
   'minimax-oauth',
   'nous',
   'openai-codex',
-  'qwen-oauth',
   'xai-oauth'
 ])
 
@@ -202,8 +201,7 @@ const OAUTH_AUTH_ERROR_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bnot logged into nous portal\b|\bno (?:access|refresh) token found for nous portal\b/i, 'nous'],
   [/\bno codex credentials\b|\bhermes auth add openai-codex\b/i, 'openai-codex'],
   [/\bno xai oauth credentials\b|\bnot logged into xai oauth\b/i, 'xai-oauth'],
-  [/\bnot logged into minimax oauth\b|\bno minimax oauth credentials\b/i, 'minimax-oauth'],
-  [/\bqwen cli credentials not found\b/i, 'qwen-oauth']
+  [/\bnot logged into minimax oauth\b|\bno minimax oauth credentials\b/i, 'minimax-oauth']
 ]
 
 /** Fill missing OAuth identity on an auth-layer surface from known OAuth-only

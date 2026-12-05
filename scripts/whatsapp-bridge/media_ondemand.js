@@ -614,7 +614,7 @@ export function createMediaOnDemand({
         log(`[media-ondemand] write failed ${row.messageId}: ${err.message}`);
         return { ok: false, error: 'fetch_failed', messageId, detail: 'write failed' };
       }
-      const fetchedAt = Math.floor(Date.now() / 1000);
+      const fetchedAt = Math.floor(now() / 1000);
       const entry = {
         messageId: row.messageId,
         chatId: row.chatId,

@@ -81,11 +81,11 @@ def _group_lineage_batches(
         if ra != rb:
             uf[rb] = ra
 
-    seen_conversations: set[tuple[str, ...]] = set()
+    seen_conversations: set[int] = set()
     for sid in session_ids:
         whole = conversations.get(sid)
-        if whole is not None and whole not in seen_conversations:
-            seen_conversations.add(whole)
+        if whole is not None and id(whole) not in seen_conversations:
+            seen_conversations.add(id(whole))
             present = [member for member in whole if member in candidate_set]
             for member in present[1:]:
                 union(present[0], member)
@@ -108,6 +108,23 @@ def _group_lineage_batches(
     if current:
         batches.append(current)
     return batches
+
+
+def _continuation_parents(conn, candidate_ids: list[str]) -> dict[str, str]:
+    """Map candidate child id -> parent id ONLY along compression continuation edges
+    (``_CONTINUATION_EDGE_SQL``), so independent subagent/branch trees never collapse into one batch."""
+    if not candidate_ids:
+        return {}
+    edges: dict[str, str] = {}
+    for chunk in _id_chunks(candidate_ids):
+        rows = conn.execute(
+            f"SELECT c.id, p.id FROM sessions c JOIN sessions p ON p.id = c.parent_session_id "
+            f"WHERE c.id IN ({_placeholders(chunk)}) AND {_CONTINUATION_EDGE_SQL}",
+            chunk,
+        ).fetchall()
+        for child_id, parent_id in rows:
+            edges[child_id] = parent_id
+    return edges
 
 
 def _select_matching_ids(conn, batch: list[str], sql_template: str, extra_params: tuple = ()) -> list[str]:
@@ -332,11 +349,9 @@ class SQLiteSessionMaintenance(SessionPortability):
             holder = self._store.holder()
             # Phase 1: scan candidates and lineage map on a pooled read connection (no writer mutex).
             with holder._read_ctx() as rconn:
-                rows = rconn.execute(
-                    f"SELECT s.id, s.parent_session_id FROM sessions s WHERE {where}", where_params
-                ).fetchall()
-                parents = {row["id"]: row["parent_session_id"] for row in rows}
-                candidate_ids = sorted(parents)
+                rows = rconn.execute(f"SELECT s.id FROM sessions s WHERE {where}", where_params).fetchall()
+                candidate_ids = sorted({row["id"] for row in rows})
+                parents = _continuation_parents(rconn, candidate_ids)
                 conversations = _local_conversations(rconn)[0] if candidate_ids else {}
             batches = _group_lineage_batches(candidate_ids, conversations, parents=parents)
             # Phase 2: commit each batch in its own short write transaction so concurrent writers
@@ -388,11 +403,10 @@ class SQLiteSessionMaintenance(SessionPortability):
         with translated():
             holder = self._store.holder()
             with holder._read_ctx() as rconn:
-                rows = rconn.execute(
-                    f"SELECT id, parent_session_id FROM sessions WHERE {_GHOST_PREDICATE}", (cutoff,)
-                ).fetchall()
-                parents = {r[0]: r[1] for r in rows}
-                candidate_ids = list(parents)
+                candidate_ids = [r[0] for r in rconn.execute(
+                    f"SELECT id FROM sessions WHERE {_GHOST_PREDICATE}", (cutoff,)
+                ).fetchall()]
+                parents = _continuation_parents(rconn, candidate_ids)
                 conversations = _local_conversations(rconn)[0] if candidate_ids else {}
             try:
                 for batch in _group_lineage_batches(candidate_ids, conversations, parents=parents):
@@ -436,11 +450,10 @@ class SQLiteSessionMaintenance(SessionPortability):
             )
             stale_params = (*srcs, cutoff, cutoff)
             with holder._read_ctx() as rconn:
-                rows = rconn.execute(
-                    f"SELECT id, parent_session_id FROM sessions WHERE {stale_predicate}", stale_params
-                ).fetchall()
-                parents = {r[0]: r[1] for r in rows}
-                candidate_ids = list(parents)
+                candidate_ids = [r[0] for r in rconn.execute(
+                    f"SELECT id FROM sessions WHERE {stale_predicate}", stale_params
+                ).fetchall()]
+                parents = _continuation_parents(rconn, candidate_ids)
                 conversations = _local_conversations(rconn)[0] if candidate_ids else {}
             try:
                 for batch in _group_lineage_batches(candidate_ids, conversations, parents=parents):

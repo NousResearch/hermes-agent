@@ -40,6 +40,29 @@ def kanban_home(tmp_path, monkeypatch):
 
 
 
+def test_kanban_max_turns_reads_goals_config(monkeypatch):
+    """A goal-mode card without ``goal_max_turns`` uses ``goals.max_turns``.
+
+    The kanban loop fell back to the hard-coded DEFAULT_MAX_TURNS (20) and
+    ignored ``goals.max_turns`` entirely; the config value now wins, with 40
+    only as the last resort when the key is absent or unparsable.
+    """
+    import hermes_cli.config as cfgmod
+
+    monkeypatch.setattr(
+        cfgmod, "load_config", lambda *a, **k: {"goals": {"max_turns": 12}},
+    )
+    assert goals.configured_kanban_max_turns() == 12
+
+    monkeypatch.setattr(cfgmod, "load_config", lambda *a, **k: {})
+    assert goals.configured_kanban_max_turns() == 40
+
+    monkeypatch.setattr(
+        cfgmod, "load_config", lambda *a, **k: {"goals": {"max_turns": "lots"}},
+    )
+    assert goals.configured_kanban_max_turns() == 40
+
+
 def test_legacy_db_migrates_goal_columns(tmp_path, monkeypatch):
     """A tasks table created without goal columns must gain them on init."""
     home = tmp_path / ".hermes"

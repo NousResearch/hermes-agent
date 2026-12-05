@@ -82,11 +82,15 @@ const row = (id: string, over: Partial<SessionInfo> = {}): SessionInfo =>
 // separate listAllProfileSessions calls (each of which reopened every profile
 // DB) — #66377-adjacent perf work from the desktop audit canvas.
 const sidebar = (
-  recents: { sessions: SessionInfo[]; profiles_truncated?: Record<string, boolean> },
+  recents: {
+    errors?: Array<{ error: string; profile: string }>
+    profiles_truncated?: Record<string, boolean>
+    sessions: SessionInfo[]
+  },
   cron: SessionInfo[] = [],
   messaging: SessionInfo[] = []
 ): SidebarSessionsResponse => ({
-  recents: { sessions: recents.sessions, profiles_truncated: recents.profiles_truncated },
+  recents: { errors: recents.errors, profiles_truncated: recents.profiles_truncated, sessions: recents.sessions },
   cron: { sessions: cron },
   messaging: { sessions: messaging }
 })
@@ -1829,5 +1833,73 @@ describe('live rows stay on the backend that runs them', () => {
     expect(deltaResult.touchedArchived).toBe(true)
     expect($archivedSessions.get().some(s => s.id === 's-sec-unarch')).toBe(false)
     expect($sessions.get().find(s => s.id === 's-sec-unarch')?.title).toBe('Restored in recents')
+  })
+
+  it('excludes structured { profile, error } failed profiles from recents watermark commits', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    setSessions([
+      row('s-def-1', { profile: 'default', title: 'Default initial' }),
+      row('s-cod-1', { profile: 'coder', title: 'Coder initial' })
+    ])
+
+    const coderDelta = deferred<SessionInfo>()
+    const defaultDelta = deferred<SessionInfo>()
+    getSession.mockReset()
+    getSession.mockReturnValueOnce(coderDelta.promise).mockReturnValueOnce(defaultDelta.promise)
+
+    const pendingCoderDelta = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'coder',
+          sessionIds: new Set(['s-cod-1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    const pendingDefaultDelta = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-def-1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // Unified recents refresh succeeds for default but reports a structured error for coder.
+    listSidebarSessions.mockResolvedValueOnce(
+      sidebar({
+        errors: [{ error: 'database is locked', profile: 'coder' }],
+        sessions: [
+          row('s-def-1', { last_active: 3000, profile: 'default', title: 'Default fresh from list' }),
+          row('s-cod-1', { last_active: 1000, profile: 'coder', title: 'Coder carried forward stale' })
+        ]
+      })
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    coderDelta.resolve(
+      row('s-cod-1', { last_active: 2500, profile: 'coder', title: 'Coder updated via delta' })
+    )
+    defaultDelta.resolve(
+      row('s-def-1', { last_active: 1500, profile: 'default', title: 'Default stale delta' })
+    )
+    await Promise.all([pendingCoderDelta, pendingDefaultDelta])
+
+    // Failed profile's delta must still land; succeeded profile's stale delta must be fenced.
+    expect($sessions.get().find(s => s.id === 's-cod-1')?.title).toBe('Coder updated via delta')
+    expect($sessions.get().find(s => s.id === 's-def-1')?.title).toBe('Default fresh from list')
   })
 })

@@ -309,7 +309,21 @@ function failedProfileNames(errors: unknown): string[] | undefined {
   }
 
   if (Array.isArray(errors)) {
-    return errors.map(item => String(item))
+    const names: string[] = []
+
+    for (const item of errors) {
+      if (typeof item === 'string' && item) {
+        names.push(item)
+      } else if (item && typeof item === 'object' && typeof (item as { profile?: unknown }).profile === 'string') {
+        const profile = (item as { profile: string }).profile
+
+        if (profile) {
+          names.push(profile)
+        }
+      }
+    }
+
+    return names.length > 0 ? names : undefined
   }
 
   return typeof errors === 'object' ? Object.keys(errors as Record<string, unknown>) : undefined

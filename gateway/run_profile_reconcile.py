@@ -39,6 +39,9 @@ _PROFILE_SIGNATURE_FILES = (".env",)  # config.yaml: the config backend's versio
 # read it can end in has no timeout of its own — on Windows the named pipe stalls there until
 # its peer answers — so the await needs one. A healthy identify answers in milliseconds.
 _OWN_GATEWAY_PROBE_TIMEOUT_SECS = 5.0
+# The served-profile scan is a directory walk that stats every profile home; it runs off the loop
+# and this bounds the await, so a stalled filesystem costs one cycle instead of the gateway.
+_PROFILE_SCAN_TIMEOUT_SECS = 5.0
 
 
 def _stat_signature(path: Path) -> Optional[tuple]:
@@ -201,7 +204,19 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             return {**result, "pending": True, "served_profiles": self.served_profile_names()}
         async with self._reconcile_lock():
             active = getattr(self, "_primary_profile_name", None) or "default"
-            live = {str(name): Path(home) for name, home in profiles_to_serve(multiplex=True)}
+            # The directory walk behind ``profiles_to_serve`` stats every profile home and its
+            # ``gateway.parked`` marker. A filesystem that stalls there — antivirus, a vanished
+            # network path — freezes the loop, and the liveness watchdog then hard-kills the
+            # gateway: the main thread was parked in ``Path.exists`` under this very call when that
+            # happened. Scan off the loop and bound the await, like the own-gateway probe below.
+            try:
+                pairs = await asyncio.wait_for(
+                    self._run_housekeeping_in_executor(profiles_to_serve, True),
+                    timeout=_PROFILE_SCAN_TIMEOUT_SECS)
+            except TimeoutError:
+                logger.warning("Served-profile scan timed out; skipping this cycle")
+                return {**result, "pending": True, "served_profiles": self.served_profile_names()}
+            live = {str(name): Path(home) for name, home in pairs}
             listed = set(live)  # a probe skip below is not a deletion: it never clears a parked verdict
             known = dict(self._served_profile_homes or {})
             from gateway.status import live_gateway_pid_for_home

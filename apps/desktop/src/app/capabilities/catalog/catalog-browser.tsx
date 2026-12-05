@@ -84,8 +84,8 @@ interface CatalogBrowserProps {
   /** True when the installed list itself failed to load (distinct from an informational `notice`). */
   installedFailed?: boolean
   notice?: ReactNode
-  /** Classic two-pane list layout bottom pane (docked on MasterDetail outside DetailColumn scroll). */
-  detailPane?: ReactNode
+  /** Classic two-pane list layout bottom pane for the currently selected entry (docked outside DetailColumn scroll). */
+  renderDetailPane?: (entry: CatalogEntry) => ReactNode
   /** Return true when an inline detail sub-mode (e.g. SKILL.md editor) consumes Escape so the dialog stays open. */
   onDetailEscape?: () => boolean
   /** Called when the detail dialog closes or the selected catalog entry changes. */
@@ -905,6 +905,16 @@ function useCatalogCardView(twoRow: boolean) {
   return { cardView: twoRow || saved, savedCardView: saved }
 }
 
+/** Exits detail sub-modes (e.g. SKILL.md editor) whenever the actual selected entry changes or unmounts. */
+function useDetailExitOnChange(entryId: string | undefined, onDetailExit?: () => void) {
+  useEffect(
+    () => () => {
+      onDetailExit?.()
+    },
+    [entryId, onDetailExit]
+  )
+}
+
 // Props take no destructuring defaults: React Compiler 1.0 skips components that have them.
 export const CatalogBrowser = memo(function CatalogBrowser({
   kind,
@@ -920,7 +930,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   installedFailed,
   installedPending,
   notice,
-  detailPane,
+  renderDetailPane,
   onDetailEscape,
   onDetailExit,
   renderInstalledDetail,
@@ -958,7 +968,6 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     setLimit(PAGE_SIZE)
     setSelectedId(null)
     setDetailOpen(false)
-    onDetailExit?.()
   }
 
   const filters = useCatalogFilters(kind, resetSelection)
@@ -1004,16 +1013,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const related = detailRelated(filtered, selected, !cardView || detailOpen)
   const inDialog = Boolean(agentLayout || cardView)
 
-  const handleSelect = useCallback(
-    (nextId: string) => {
-      if (nextId !== selected?.id) {
-        onDetailExit?.()
-      }
-
-      setSelectedId(nextId)
-    },
-    [onDetailExit, selected?.id]
-  )
+  useDetailExitOnChange(selected?.id, onDetailExit)
 
   const handleDetailOpenChange = useCallback(
     (open: boolean) => {
@@ -1032,9 +1032,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
       setLimit(PAGE_SIZE)
       setSelectedId(null)
       setDetailOpen(false)
-      onDetailExit?.()
     },
-    [onDetailExit, onQueryChange]
+    [onQueryChange]
   )
 
   const clearFilters = () => {
@@ -1042,17 +1041,10 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     filters.clear()
   }
 
-  const openEntry = useCallback(
-    (entry: CatalogEntry) => {
-      if (entry.id !== selected?.id) {
-        onDetailExit?.()
-      }
-
-      setSelectedId(entry.id)
-      setDetailOpen(true)
-    },
-    [onDetailExit, selected?.id]
-  )
+  const openEntry = useCallback((entry: CatalogEntry) => {
+    setSelectedId(entry.id)
+    setDetailOpen(true)
+  }, [])
 
   const loadMore = useCallback(() => setLimit(value => value + PAGE_SIZE), [])
   // Installed entries get the owner's switch + ⋯ menu; the rest get a one-way +.
@@ -1118,7 +1110,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
       kind={kind}
       management={renderInstalledDetail?.(selected, inDialog)}
       onCategory={filters.chooseCategory}
-      onRelated={entry => handleSelect(entry.id)}
+      onRelated={entry => setSelectedId(entry.id)}
       onSearch={searchFor}
       onTag={filters.toggleTag}
       related={related}
@@ -1127,6 +1119,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const toggleView = () => {
     setDetailOpen(false)
+    onDetailExit?.()
     $catalogCardView.set(!savedCardView)
   }
   // Row 2's Sort is standalone (after Filters) and skills-only; classic keeps its popover select.
@@ -1158,7 +1151,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         onMore={() => setLimit(value => value + PAGE_SIZE)}
         onQueryChange={onQueryChange}
         onRetry={() => void refetch()}
-        onSelect={handleSelect}
+        onSelect={setSelectedId}
         pending={isPending}
         query={query}
         renderAction={entryAction}
@@ -1227,7 +1220,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                     }
                   }}
                   onOpenChange={handleDetailOpenChange}
-                  onSelect={handleSelect}
+                  onSelect={setSelectedId}
                   open={detailOpen}
                   order={pageOrder}
                   selectedId={selected.id}
@@ -1240,7 +1233,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                 className={cn('h-full min-h-0', detailOpen ? '[&_aside]:max-sm:hidden' : '[&_main]:max-sm:hidden')}
                 data-catalog-list={kind}
               >
-                <MasterDetail pane={detailPane} resizeId="capabilities-split" split="wide">
+                <MasterDetail pane={renderDetailPane?.(selected)} resizeId="capabilities-split" split="wide">
                   <ListColumn key={`${filterKey}:${deferredQuery}`}>
                     {filtered.slice(0, limit).map(entry => (
                       <CatalogListRow
@@ -1261,7 +1254,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                   </ListColumn>
                   <DetailColumn footer={c.snapshotHint}>
                     <div className="sm:hidden">
-                      <Button onClick={() => setDetailOpen(false)} size="sm" variant="text">
+                      <Button onClick={() => handleDetailOpenChange(false)} size="sm" variant="text">
                         <Codicon name="arrow-left" />
                         {c.back}
                       </Button>

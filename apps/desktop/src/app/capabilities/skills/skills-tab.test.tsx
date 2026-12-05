@@ -329,4 +329,31 @@ describe('HADESK-420: Hermes Market skill detail lock toggle and Edit visibility
     expect(masterDetail.contains(editorTextbox)).toBe(true)
     expect(detailColumn.contains(editorTextbox)).toBe(false)
   })
+
+  it('closes the Classic skill editor when search changes the selected skill', async () => {
+    $shellChoice.set(false)
+    $catalogCardView.set(false)
+
+    const { container } = await renderMarketSkills({ surface: 'all' })
+
+    await screen.findByRole('heading', { name: 'path-simulation' })
+    const detailColumn = container.querySelector('main')!
+    fireEvent.click(within(detailColumn).getByRole('button', { name: TRANSLATIONS.en.skills.edit }))
+
+    expect(await screen.findByRole('textbox', { name: 'SKILL.md editor' })).toBeTruthy()
+    expect(screen.getByText('path-simulation/SKILL.md')).toBeTruthy()
+
+    // Searching for another skill switches the detail pane to arxiv and must close path-simulation's editor.
+    const search = screen.getByRole('textbox', { name: TRANSLATIONS.en.catalog.searchSkills })
+    fireEvent.change(search, { target: { value: 'arxiv' } })
+
+    await screen.findByRole('heading', { name: 'arxiv' })
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'SKILL.md editor' })).toBeNull())
+    expect(screen.queryByText('path-simulation/SKILL.md')).toBeNull()
+
+    // Clearing search back to path-simulation must not resurrect the stale editor draft.
+    fireEvent.change(search, { target: { value: '' } })
+    await screen.findByRole('heading', { name: 'path-simulation' })
+    expect(screen.queryByRole('textbox', { name: 'SKILL.md editor' })).toBeNull()
+  })
 })

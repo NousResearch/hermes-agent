@@ -26,7 +26,7 @@ interface SkillCatalogProps {
   actions?: ReactNode
   installedPending?: boolean
   notice?: ReactNode
-  detailPane?: ReactNode
+  renderDetailPane?: (skill: SkillInfo) => ReactNode
   onDetailEscape?: () => boolean
   onDetailExit?: () => void
   renderInstalledDetail: (skill: SkillInfo, inDialog?: boolean) => ReactNode
@@ -202,7 +202,7 @@ function ScopedSkillCatalog({
   actions,
   installedPending,
   notice,
-  detailPane,
+  renderDetailPane,
   onDetailEscape,
   onDetailExit,
   renderInstalledDetail,
@@ -317,7 +317,6 @@ function ScopedSkillCatalog({
     <CatalogBrowser
       actions={actions}
       agentLayout={agentLayout}
-      detailPane={detailPane}
       installedEntries={catalog.entries}
       installedPending={installedPending || identityPending}
       isInstalled={catalog.isInstalled}
@@ -359,6 +358,11 @@ function ScopedSkillCatalog({
       onInstall={install}
       onQueryChange={onQueryChange}
       query={query}
+      renderDetailPane={entry => {
+        const skill = catalog.skillsById.get(entry.id)
+
+        return skill && renderDetailPane ? renderDetailPane(skill) : null
+      }}
       renderInstalledAction={(entry, surface) => {
         const skill = catalog.skillsById.get(entry.id)
 

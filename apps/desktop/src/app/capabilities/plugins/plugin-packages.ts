@@ -146,3 +146,81 @@ export function mergePluginPackages(
     return a.name.localeCompare(b.name)
   })
 }
+
+/** What this machine's copy of a package's Desktop half is, measured against the agent row. */
+export type DesktopHalfState = 'missing' | 'stale'
+
+export interface DesktopHalfPlan {
+  key: string
+  name: string
+  /** What Electron's installer takes: a repo, or the repo plus the package root it sits in. */
+  identifier: string
+  /** The exact commit the agent half is installed at. */
+  sha: string
+  state: DesktopHalfState
+}
+
+/** The commit the backend reports for this package's installed tree. */
+function installedRevision(row: AgentPluginRow): string | undefined {
+  return row.installed_sha || row.pinned_sha || undefined
+}
+
+/** `owner/repo` (or a URL) plus an optional package root -> the identifier
+ *  `resolvePluginGitUrl` reads back into (gitUrl, subdir). A bare `#subdir` on a GitHub URL is
+ *  dropped by that resolver's GitHub arm, so a GitHub subdir rides the `/tree/HEAD/<dir>` form. */
+export function desktopHalfIdentifier(repo: string, subdir?: null | string): null | string {
+  const trimmed = repo.trim()
+
+  if (!trimmed) {
+    return null
+  }
+
+  const dir = (subdir ?? '').trim().replace(/^\/+|\/+$/g, '')
+  const github = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s#]+?)(?:\.git)?$/.exec(trimmed)
+
+  const short =
+    !trimmed.includes(':') && !trimmed.includes('://')
+      ? /^([^/\s]+)\/([^/\s#]+?)(?:\.git)?$/.exec(trimmed)
+      : null
+
+  const ownerRepo = github ? `${github[1]}/${github[2]}` : short ? `${short[1]}/${short[2]}` : null
+
+  if (ownerRepo) {
+    return dir ? `https://github.com/${ownerRepo}/tree/HEAD/${dir}` : `https://github.com/${ownerRepo}.git`
+  }
+
+  return dir ? `${trimmed}#${dir}` : trimmed
+}
+
+/** The repair this machine needs for a package's Desktop half, or null when it has it (or the row
+ *  cannot prove which tree to install). Missing = no copy here; stale = the copy records a
+ *  different commit than the backend has installed. A half with no recorded origin is never
+ *  planned: hand-installed folders are the user's. */
+export function desktopHalfPlan(pkg: PluginPackage): null | DesktopHalfPlan {
+  const { agent, desktop } = pkg
+
+  if (!agent?.has_desktop_half) {
+    return null
+  }
+
+  const sha = installedRevision(agent)
+  const repo = agent.installed_repo || desktop?.packageOrigin?.repo
+
+  if (!sha || !repo) {
+    return null
+  }
+
+  const identifier = desktopHalfIdentifier(repo, agent.installed_subdir)
+
+  if (!identifier) {
+    return null
+  }
+
+  if (!desktop) {
+    return pkg.desktopMissing ? { identifier, key: pkg.key, name: pkg.name, sha, state: 'missing' } : null
+  }
+
+  const local = desktop.packageOrigin?.sha
+
+  return local && local !== sha ? { identifier, key: pkg.key, name: pkg.name, sha, state: 'stale' } : null
+}

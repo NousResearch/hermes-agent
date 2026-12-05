@@ -96,6 +96,56 @@ def pinned_revision(name: str, metadata: Optional[dict] = None) -> Optional[str]
     return None
 
 
+_GITHUB_HTTPS_RE = re.compile(r"^https://github\.com/(?P<owner>[^/\s]+)/(?P<repo>[^/\s#]+?)(?:\.git)?$")
+
+
+def source_to_repo_subdir(source: str) -> tuple[Optional[str], Optional[str]]:
+    """Turn a recorded install-metadata source into (repo-or-url, subdir)."""
+    if not source:
+        return None, None
+    base, _, subdir = source.partition("#")
+    subdir = subdir.strip("/") or None
+    match = _GITHUB_HTTPS_RE.match(base.strip())
+    if match:
+        return f"{match.group('owner')}/{match.group('repo')}", subdir
+    return base.strip() or None, subdir
+
+
+def install_origin(name: str, metadata: Optional[dict] = None) -> dict[str, str]:
+    """Where a git install came from, as the desktop client needs it to repair a missing half:
+    a ``repo`` (``owner/repo`` for GitHub, else the URL), an optional ``subdir`` package root, and
+    the ``revision`` the agent half is actually at. Empty for bundled/project/pip plugins, whose
+    origin is not a clone this app may repeat."""
+    entry = (metadata if metadata is not None else _pc()._read_install_metadata()).get(name)
+    if not isinstance(entry, dict):
+        return {}
+    source = entry.get("source")
+    repo, subdir = source_to_repo_subdir(source) if isinstance(source, str) else (None, None)
+    origin: dict[str, str] = {}
+    if repo:
+        origin["repo"] = repo
+    if subdir:
+        origin["subdir"] = subdir
+    revision = entry.get("revision")
+    if isinstance(revision, str) and _EXACT_COMMIT_RE.match(revision):
+        origin["revision"] = revision
+    return origin
+
+
+def install_origin_fields(name: str, metadata: Optional[dict] = None) -> dict[str, str]:
+    """``install_origin`` spelled as ``plugins.manage`` row fields. Catalog fields merge after
+    this dict, so a catalog row's sidecar ``installed_sha`` still wins over the metadata revision."""
+    origin = install_origin(name, metadata)
+    fields: dict[str, str] = {}
+    if origin.get("repo"):
+        fields["installed_repo"] = origin["repo"]
+    if origin.get("subdir"):
+        fields["installed_subdir"] = origin["subdir"]
+    if origin.get("revision"):
+        fields["installed_sha"] = origin["revision"]
+    return fields
+
+
 def _pin_annotation(name: str, metadata: dict) -> Optional[str]:
     sha = pinned_revision(name, metadata)
     return f"git pinned@{sha[:8]}" if sha else None

@@ -1649,7 +1649,7 @@ def _plugin_rows() -> list[dict]:
             "settings_schema": _tools_mod("hermes_cli.plugins_settings").plugin_settings_fields(key, _dir_path),
             "servers": _plugin_server_rows(_dir_path, key, portable=portable, catalog_titles=titles),
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
-            "tools": owned_tools.get(key, []),
+            "tools": owned_tools.get(key, []), **pc.install_origin_fields(name, ref_pins),
             **cat.catalog_row_fields(_dir, pins, versions),
             **({"update_available": True, "update_target": target}
                if _dir_path and (target := git_updates.get(_dir_path.name)) else {}),

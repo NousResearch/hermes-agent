@@ -220,6 +220,7 @@ class SessionAuthority:
         self.executing = {}  # session id -> generation whose execution is in progress (publish fence)
         self._loop = None
         self._stopping = False
+        self._pending_retry_tasks = set()
         # session id -> end_reason of a last-viewer close still waiting for an idle FIFO
         # (gateway/session_viewer_close); a viewer attaching again cancels it.
         self.pending_closes = {}
@@ -623,8 +624,10 @@ class SessionAuthority:
 
                 task = asyncio.create_task(asyncio.to_thread(_run))
                 live.pending_retry_task = task
+                self._pending_retry_tasks.add(task)
 
             def _done(done_task):
+                self._pending_retry_tasks.discard(done_task)
                 rerun_local = False
                 rerun_pending = False
                 with live.event_stream.lock:

@@ -3722,7 +3722,8 @@ def _manifest_env_info(manifests) -> dict[str, dict[str, Any]]:
         for name, is_secret, meta in _platform_manifest_env_entries(manifest):
             info.setdefault(name, {"description": meta.get("description") or f"{label} configuration",
                                    "prompt": meta.get("prompt") or name, "url": meta.get("url") or None,
-                                   "password": is_secret, "category": meta.get("category") or "messaging"})
+                                   "password": is_secret, "category": meta.get("category") or "messaging",
+                                   **{key: meta[key] for key in ("default", "options", "visible_when", "config_key") if key in meta}})
     return info
 
 

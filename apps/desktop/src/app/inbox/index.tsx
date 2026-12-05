@@ -137,14 +137,13 @@ export function InboxView(props: InboxViewProps) {
         <PageLoader label={copy.loading} />
       ) : items.length === 0 ? (
         // A page surface, like the sibling pages' empty states: the redesign caps the line width there.
-        <div className="h-full" data-page-surface="">
+        <div className="grid h-full place-items-center px-6" data-page-surface="">
           <EmptyState
             action={
               <Button onClick={() => navigate(CRON_ROUTE)} size="sm" variant="outline">
                 {t.sidebar.nav.cron}
               </Button>
             }
-            className="h-full px-6"
             description={copy.emptyDesc}
             title={copy.emptyTitle}
           />

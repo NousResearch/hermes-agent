@@ -57,18 +57,20 @@ def test_a_childs_worktree_is_listed_under_its_parent_conversation(tmp_path, mon
                                          model=None, max_iterations=4, task_count=1, parent_agent=parent)
         child._ensure_db_session()
         _run_tool(parent, "parent-task", "terminal", {"command": "git status --short", "workdir": str(repo)})
-        # The child's work follows its own `cd`: the session rows of both still name only their start folder.
-        _run_tool(child, "child-task", "terminal", {"command": f"cd {lane} && git status --short"})
+        # The child's work follows its own `cd`, under a per-command workdir too (the cwd record ignores that one):
+        # the session rows of both still name only their start folder.
+        _run_tool(child, "child-task", "terminal", {"command": f"cd {lane} && git status --short", "workdir": str(repo)})
 
         authority = SimpleNamespace(sessions={"parent": SimpleNamespace(source=None)}, persistence=db)
         rows = _read(authority, SimpleNamespace(session_id="parent"))["worktrees"]
-        assert sorted((r["path"], r["branch"], r["repo"], r["subagent_id"], r["goal"]) for r in rows) == [
+        assert {(r["path"], r["branch"], r["repo"], r["subagent_id"], r["goal"]) for r in rows} == {
             (str(repo), "main", str(repo), None, None),
+            (str(repo), "main", str(repo), child._subagent_id, "Fix lane one"),
             (str(lane), "feat/lane-1", str(repo), child._subagent_id, "Fix lane one"),
-        ], rows
+        }, rows
 
         _git(repo, "worktree", "remove", str(lane))  # a removed worktree is finished work: its row drops
-        assert [r["path"] for r in _read(authority, SimpleNamespace(session_id="parent"))["worktrees"]] == [str(repo)]
+        assert {r["path"] for r in _read(authority, SimpleNamespace(session_id="parent"))["worktrees"]} == {str(repo)}
     finally:
         for agent in (child, parent):
             if agent is not None:

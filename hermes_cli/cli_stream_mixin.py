@@ -15,6 +15,7 @@ import time
 
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 from rich.markup import escape as _escape
 
 from agent.i18n import t
@@ -51,6 +52,12 @@ def _terminal_columns(default: int = 80) -> int:
 
 class CLIStreamMixin:
     """Streaming output, reasoning preview, tool progress callbacks, and busy-command spinner for the interactive CLI"""
+
+    if TYPE_CHECKING:
+        _modern_layout: bool
+        show_reasoning: bool
+
+        def _invalidate(self, min_interval: float = 0.25) -> None: ...
 
     def _remember_stream_preview(self, text: str) -> None:
         lines = getattr(self, "_cli_stream_preview_lines", 0)

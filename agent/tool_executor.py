@@ -963,10 +963,13 @@ def _run_sequential_tool_execution_middleware(
     if prepared is None:
         authorization_gate = _ConcurrentToolAuthorizationGate()
         worker_tid: list[int] = []
+    abandoned = threading.Event()  # set before the abandon path interrupts ``worker_tid``
 
     def _run() -> _ManagedToolResult:
         with _registered_tool_worker(agent) as tid:
             worker_tid.append(tid)
+            if abandoned.is_set():  # too late for that interrupt: never start a tool already reported abandoned
+                return _ManagedToolResult(_ToolCancelledResult(""), ref.args, ref.trace, blocked=False, dispatched=False)
             return _run_agent_tool_execution_middleware(agent, authorization_gate=authorization_gate, **kwargs)
 
     if ref.trace is None:
@@ -976,7 +979,6 @@ def _run_sequential_tool_execution_middleware(
         future = executor.submit(propagate_context_to_thread(_run))
     deadline = time.monotonic() + timeout_s if timeout_s is not None else None
     started = time.monotonic()
-    abandoned = False
     try:
         state, result = _poll_sequential_future(agent, future, function_name, deadline, started, authorization_gate)
         if state == "done":
@@ -1005,7 +1007,7 @@ def _run_sequential_tool_execution_middleware(
             result_cls, outcome = _ToolTimeoutResult, dict(
                 duration_ms=int(timeout_s * 1000), status="timeout", error_type="tool_timeout", error_message=message,
             )
-        abandoned = True
+        abandoned.set()
         if prepared is not None:
             # A timed-out shell may still be unwinding. Never release a later
             # prepared command into overlapping execution.
@@ -1023,7 +1025,7 @@ def _run_sequential_tool_execution_middleware(
     finally:
         # Never join a wedged worker (daemon pool also keeps it out of the atexit join).
         if prepared is None:
-            executor.shutdown(wait=not abandoned, cancel_futures=abandoned)
+            executor.shutdown(wait=not abandoned.is_set(), cancel_futures=abandoned.is_set())
 
 
 def _safe_callback(callback, label: str, *args, **kwargs) -> None:

@@ -694,6 +694,44 @@ def _build(builder, **overrides):
         return builder(agent)
 
 
+class TestSlackNativeTablesHint:
+    """The Slack hint's "tables are NOT supported" is superseded only when Block Kit renders pipe tables."""
+
+    def _stable(self, cfg):
+        agent = _make_agent(platform="slack")
+        with patch("hermes_cli.config.load_config_readonly", return_value=cfg):
+            return _stable_prompt(agent)
+
+    def test_no_table_override_by_default(self):
+        stable = self._stable({"platforms": {"slack": {"extra": {}}}})
+        assert "tables are NOT supported" in stable
+        assert "native Slack table" not in stable
+
+    def test_rich_blocks_supersedes_no_tables_advice(self):
+        stable = self._stable({"platforms": {"slack": {"extra": {"rich_blocks": True}}}})
+        assert "native Slack table" in stable
+        assert stable.index("does not apply") > stable.index("tables are NOT supported")
+
+    def test_string_flag_and_markdown_blocks_count(self):
+        assert "native Slack table" in self._stable({"platforms": {"slack": {"extra": {"rich_blocks": "true"}}}})
+        assert "native Slack table" in self._stable(
+            {"gateway": {"platforms": {"slack": {"extra": {"markdown_blocks": True}}}}})
+
+    def test_top_level_false_overrides_gateway_true(self):
+        stable = self._stable({
+            "gateway": {"platforms": {"slack": {"extra": {"rich_blocks": True}}}},
+            "platforms": {"slack": {"extra": {"rich_blocks": False}}},
+        })
+        assert "native Slack table" not in stable
+
+    def test_config_read_failure_keeps_base_hint(self):
+        agent = _make_agent(platform="slack")
+        with patch("hermes_cli.config.load_config_readonly", side_effect=OSError("boom")):
+            stable = _stable_prompt(agent)
+        assert "tables are NOT supported" in stable
+        assert "native Slack table" not in stable
+
+
 class TestSkillsInVolatileBand:
     """The skills index is runtime-mutable, so it lives in the volatile band,
     not the stable band, to keep the cached stable prefix reusable when a

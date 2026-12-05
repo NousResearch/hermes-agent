@@ -3,6 +3,7 @@ import './connections.css'
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 
+import { useSheetExitPayload } from '@/components/ui/sheet'
 import type { ProfileScope } from '@/hermes'
 import { $interfaceMode } from '@/store/interface-mode'
 
@@ -11,7 +12,6 @@ import type { WriteOutcome } from '../data/mutations'
 import type { HostedConnectorsView } from '../data/queries'
 import { cardKey } from '../derive'
 import type { PendingRename } from '../hosted-dialog'
-import type { InstallField } from '../local-server-control'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
 import { ConnectionsCategoryDetail } from './category-detail'
@@ -29,9 +29,6 @@ export interface ConnectionsViewProps {
   controller: McpServersController
   hosted: HostedConnectorsView
   hostedFailed?: boolean
-  /** The catalog fields a local install needs, resolved for the app the sheet is showing. */
-  installFieldsFor?: (card: ConnectorCardModel) => readonly InstallField[] | undefined
-  installingKey?: null | string
   loading?: boolean
   notices?: ReactNode
   onAddServer?: () => void
@@ -39,8 +36,8 @@ export interface ConnectionsViewProps {
   onConnect: (card: ConnectorCardModel, alias?: string) => Promise<WriteOutcome | void>
   onDisconnectApp: (card: ConnectorCardModel) => Promise<WriteOutcome>
   onGiveUp: (opId: string) => void
-  onInstall: (card: ConnectorCardModel, env: Record<string, string>) => void
   onOpenCard: (card: ConnectorCardModel) => void
+  onOpenPlugins?: (plugin: string) => void
   onPrefetch?: (card: ConnectorCardModel) => void
   onReconnect: (card: ConnectorCardModel, account?: AccountRow) => void
   onRemoveAccount: (card: ConnectorCardModel, account: AccountRow) => Promise<WriteOutcome>
@@ -75,8 +72,6 @@ export function ConnectionsView({
   controller,
   hosted,
   hostedFailed = false,
-  installFieldsFor,
-  installingKey = null,
   loading = false,
   notices,
   onAddServer,
@@ -84,8 +79,8 @@ export function ConnectionsView({
   onConnect,
   onDisconnectApp,
   onGiveUp,
-  onInstall,
   onOpenCard,
+  onOpenPlugins,
   onPrefetch,
   onReconnect,
   onRemoveAccount,
@@ -118,6 +113,10 @@ export function ConnectionsView({
   )
   const inSubview = activeCategory !== null || toolsCard !== null
   const wantsDisconnect = openCard !== null && disconnectKey !== null && disconnectKey === cardKey(openCard)
+  const sheetOpen = toolsCard === null && openCard !== null
+  const { payload: activeSheet, release: releaseSheet } = useSheetExitPayload(
+    sheetOpen ? { card: openCard, wantsDisconnect } : null
+  )
 
   useEffect(() => {
     onSubviewChange?.(inSubview)
@@ -130,7 +129,8 @@ export function ConnectionsView({
     setToolsCardKey(null)
     setDisconnectKey(null)
     setDisconnectOriginToolsKey(null)
-  }, [profile])
+    releaseSheet()
+  }, [profile, releaseSheet])
 
   useEffect(() => {
     if (openCard === null && disconnectKey !== null) {
@@ -187,16 +187,13 @@ export function ConnectionsView({
   }
 
   const handleCta = (card: ConnectorCardModel) => {
-    const local = card.ways.local
-    const needsFields = local !== null && card.ways.hosted === null && local.needsEnv === true
-
-    if (cardCtaKind(card) === 'manage' || needsFields) {
+    if (cardCtaKind(card) === 'manage') {
       openSheet(card)
 
       return
     }
 
-    // Connect/install starts the operation and opens the drawer itself.
+    // Connect starts the operation and opens the drawer itself.
     onVerb(card)
   }
 
@@ -211,6 +208,12 @@ export function ConnectionsView({
           key={cardKey(toolsCard)}
           onBack={() => setToolsCardKey(null)}
           onDisconnect={() => disconnectFromTools(toolsCard)}
+          onOpenApp={() => {
+            // The app's sheet owns the screen again: drop the tools page before it opens.
+            setToolsCardKey(null)
+            openSheet(toolsCard)
+          }}
+          onOpenPlugins={onOpenPlugins}
           onReconnect={() => onReconnect(toolsCard)}
           onRemoveLocalServer={() => onRemoveLocalServer(toolsCard)}
           profile={profile}
@@ -249,33 +252,33 @@ export function ConnectionsView({
         />
       )}
 
-      {toolsCard === null && openCard !== null ? (
+      {activeSheet !== null ? (
         <ConnectionSheet
           agentControls={agentControls}
-          card={openCard}
+          card={activeSheet.card}
           controller={controller}
           hosted={hosted}
-          initialDisconnect={wantsDisconnect}
-          installFields={installFieldsFor?.(openCard)}
-          installing={installingKey === cardKey(openCard)}
-          key={cardKey(openCard)}
+          initialDisconnect={activeSheet.wantsDisconnect}
+          key={cardKey(activeSheet.card)}
           onClose={closeSheet}
-          onConnect={alias => onConnect(openCard, alias)}
-          onDisconnectApp={() => onDisconnectApp(openCard)}
+          onConnect={alias => onConnect(activeSheet.card, alias)}
+          onDisconnectApp={() => onDisconnectApp(activeSheet.card)}
           onDisconnectDismiss={dismissDisconnect}
+          onExitComplete={releaseSheet}
           onGiveUp={onGiveUp}
-          onInstall={env => onInstall(openCard, env)}
+          onOpenPlugins={onOpenPlugins}
           onOpenToolsPage={openToolsPage}
-          onReconnect={account => onReconnect(openCard, account)}
-          onRemoveAccount={account => onRemoveAccount(openCard, account)}
-          onRemoveLocalServer={() => onRemoveLocalServer(openCard)}
+          onReconnect={account => onReconnect(activeSheet.card, account)}
+          onRemoveAccount={account => onRemoveAccount(activeSheet.card, account)}
+          onRemoveLocalServer={() => onRemoveLocalServer(activeSheet.card)}
           onRenameAccount={onRenameAccount}
           onRenameOpened={onRenameOpened}
           onStopWaiting={onStopWaiting}
-          onToggleForMe={onToggleForMe === undefined ? undefined : next => onToggleForMe(openCard, next)}
+          onToggleForMe={onToggleForMe === undefined ? undefined : next => onToggleForMe(activeSheet.card, next)}
+          open={sheetOpen}
           pendingRename={pendingRename}
           profile={profile}
-          togglePending={togglePendingKey === openCard.slug}
+          togglePending={togglePendingKey === activeSheet.card.slug}
         />
       ) : null}
     </>

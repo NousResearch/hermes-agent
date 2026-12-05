@@ -85,7 +85,7 @@ describe('generic PKCE account card', () => {
       })
     )
 
-    expect(screen.getByPlaceholderText('Paste authorization code')).toBeTruthy()
+    expect(screen.getByPlaceholderText('Paste authorization code or callback URL')).toBeTruthy()
     expect(screen.getByText('Requests follow your Example plan terms.')).toBeTruthy()
     expect((screen.getByRole('link', { name: 'Example terms' }) as HTMLAnchorElement).href).toBe(
       'https://legal.example/terms'
@@ -95,7 +95,8 @@ describe('generic PKCE account card', () => {
   it('renders no notice or extra links when the provider declares none', () => {
     renderAwaiting(pkceProvider())
 
-    expect(screen.getByPlaceholderText('Paste authorization code')).toBeTruthy()
+    expect(screen.getByPlaceholderText('Paste authorization code or callback URL')).toBeTruthy()
+    expect(screen.getByText(/full callback URL from the browser's address bar/)).toBeTruthy()
     expect(screen.getAllByRole('link').map(link => link.textContent)).toEqual(['Re-open authorization page'])
   })
 })

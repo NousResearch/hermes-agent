@@ -938,8 +938,10 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
         provider_name=custom_provider.get("provider_key") or custom_provider.get("name"),
     )
     if pool_result:
-        # The pool doesn't know the custom_providers fields — propagate them here too.
+        # The pool doesn't know the custom_providers fields — propagate them here too, and the route's
+        # name as the non-pool result carries it: the client binds this entry's headers by it.
         _apply_custom_provider_extras(custom_provider, target_model, pool_result)
+        pool_result.setdefault("requested_provider", requested_provider)
         return pool_result
     # An explicit --api-key wins as the one-off recovery escape hatch. ``key_cmd`` credentials are
     # minted per request (short-lived bearers would go stale mid-session); both wire clients accept a

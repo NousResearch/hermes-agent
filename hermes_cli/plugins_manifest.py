@@ -167,7 +167,7 @@ def _parse_manifest_v2_fields(data: Mapping, key: str) -> dict[str, Any]:
     """
     # manifest_version — absent means v1 (supported forever); api_version is the independent API generation.
     mv = _manifest_int(data.get("manifest_version", 1), key,
-                       "Plugin %s: manifest_version %r is not an integer; treating as 1", 1)
+                       "Plugin %s: manifest_version %r is not an integer; treating as 1", 1) or 1
     if mv > SUPPORTED_MANIFEST_VERSION:
         logger.warning(
             "Plugin %s: manifest_version %d is newer than this Hermes "

@@ -144,6 +144,10 @@ const api = vi.fn(async ({ path, method }: Request): Promise<unknown> => {
     }
   }
 
+  if (pathname === '/api/providers/oauth') {
+    return { providers: [], connections: [] }
+  }
+
   return {}
 })
 
@@ -388,60 +392,24 @@ it.each([
   ['Overview', ''],
   ['History', '&panel=history'],
   ['Settings', '&panel=settings&tab=agent:general']
-])('keeps the agents list in the page sidebar on the %s tab, with no way back to agents', async (_tab, search) => {
+])('renders full-page Agent %s without a 340px sidebar panel and with an Agents breadcrumb (HADESK-265)', async (_tab, search) => {
   profilesBackend([profileRow('default'), profileRow('research')])
   $profiles.set([profileRow('default'), profileRow('research')])
   mount(`/settings?agentProfile=default&connection=beta${search}`)
 
-  // The sidebar is the agents list on every tab, Settings included.
-  const sidebar = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
-  expect(await within(sidebar).findByRole('button', { name: 'research · beta' })).toBeTruthy()
-  expect(within(sidebar).getByRole('button', { name: 'Hermes · beta' }).getAttribute('aria-current')).toBe('page')
-  // One way back: the tabs. Nothing in the sidebar names another level.
-  expect(screen.queryByText(/Back to agents/)).toBeNull()
+  expect(screen.queryByRole('complementary', { name: en.simplifiedAgents.agents })).toBeNull()
+  const breadcrumb = await screen.findByRole('navigation', { name: en.simplifiedAgents.agents })
+  expect(within(breadcrumb).getByRole('button', { name: en.simplifiedAgents.agents })).toBeTruthy()
 })
 
-it('keeps the agents list in place when the Settings tab is chosen from the Overview', async () => {
+it('navigates back to the full-page Agents directory from the Agents breadcrumb (HADESK-265)', async () => {
   profilesBackend([profileRow('default'), profileRow('research')])
   $profiles.set([profileRow('default'), profileRow('research')])
-  mount('/settings?agentProfile=default&connection=beta')
+  const route = mountWithRoute('/settings?agentProfile=default&connection=beta')
 
-  const sidebar = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
-  const other = await within(sidebar).findByRole('button', { name: 'research · beta' })
-
-  const tabs = screen.getByRole('tablist', { name: en.simplifiedAgents.settings })
-  fireEvent.click(within(tabs).getByRole('tab', { name: en.commandCenter.settings }))
-  await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('panel=settings'))
-
-  // The same sidebar element, not a replacement: choosing a tab never trades the agents away.
-  const after = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
-  expect(after).toBe(sidebar)
-  expect(within(after).getByRole('button', { name: 'research · beta' })).toBe(other)
-  expect(screen.queryByText(/Back to agents/)).toBeNull()
-})
-
-it('switches agents from the sidebar while on Settings and stays on the tab and its section', async () => {
-  profilesBackend([profileRow('default'), profileRow('research')])
-  $profiles.set([profileRow('default'), profileRow('research')])
-  const route = mountWithRoute('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
-  await screen.findByRole('textbox', { name: 'Instructions editor' })
-
-  const sidebar = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
-  fireEvent.click(await within(sidebar).findByRole('button', { name: 'research · beta' }))
-
-  await waitFor(() => {
-    const params = new URLSearchParams(route().split('?')[1])
-    expect(params.get('agentProfile')).toBe('research')
-    expect(params.get('panel')).toBe('settings')
-    expect(params.get('tab')).toBe('agent:instructions')
-  })
-
-  // Still on Settings, still in the same section, now editing the newly chosen agent.
-  expect(await screen.findByRole('textbox', { name: 'Instructions editor' })).toBeTruthy()
-  const tabs = screen.getByRole('tablist', { name: en.simplifiedAgents.settings })
-  expect(within(tabs).getByRole('tab', { name: en.commandCenter.settings }).getAttribute('aria-selected')).toBe('true')
-  const moved = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
-  expect(within(moved).getByRole('button', { name: 'research · beta' }).getAttribute('aria-current')).toBe('page')
+  const breadcrumb = await screen.findByRole('navigation', { name: en.simplifiedAgents.agents })
+  fireEvent.click(within(breadcrumb).getByRole('button', { name: en.simplifiedAgents.agents }))
+  await waitFor(() => expect(route()).toBe('/profiles'))
 })
 
 it('draws the settings section list inside the Settings tab, below the tabs', async () => {
@@ -452,10 +420,8 @@ it('draws the settings section list inside the Settings tab, below the tabs', as
   const tabs = await screen.findByRole('tablist', { name: en.simplifiedAgents.settings })
   expect(within(tabs).getByRole('tab', { name: en.commandCenter.settings }).getAttribute('aria-selected')).toBe('true')
 
-  const sidebar = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
+  expect(screen.queryByRole('complementary', { name: en.simplifiedAgents.agents })).toBeNull()
   const navigation = screen.getByRole('navigation', { name: en.commandCenter.settings })
-  // The sections are the tab's own menu: not the page sidebar, and after the tab bar.
-  expect(sidebar.contains(navigation)).toBe(false)
   expect(Boolean(tabs.compareDocumentPosition(navigation) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
   for (const group of ['Profile', 'Behavior', 'Capabilities', 'Access', 'Runtime']) {
     expect(within(navigation).getByRole('heading', { name: group })).toBeTruthy()
@@ -467,6 +433,24 @@ it('draws the settings section list inside the Settings tab, below the tabs', as
   await waitFor(() =>
     expect(within(navigation).getByRole('button', { name: 'Model' }).getAttribute('aria-current')).toBe('page')
   )
+})
+
+it('opens this agent’s Providers & Keys from the Overview Behavior card (HADESK-371)', async () => {
+  profilesBackend([profileRow('default')])
+  const route = mountWithRoute('/settings?agentProfile=default&connection=beta')
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Providers & Keys' }))
+
+  await waitFor(() => {
+    const params = new URLSearchParams(route().split('?')[1])
+    expect(params.get('panel')).toBe('settings')
+    expect(params.get('tab')).toBe('agent:providers')
+  })
+
+  // The agent page shows every provider surface the removed sidebar used to switch between.
+  expect(await screen.findByRole('heading', { name: en.settings.nav.providerAccounts })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: en.settings.nav.providerApiKeys })).toBeTruthy()
+  expect(screen.getByText(en.settings.sections.advanced, { selector: 'summary *' })).toBeTruthy()
 })
 
 function profileRow(name: string, extra: Record<string, unknown> = {}) {
@@ -576,6 +560,35 @@ it('opens the Routines page from the Overview’s Routines row, as its neighbour
   fireEvent.click((await screen.findAllByRole('button', { name: new RegExp(`^${en.cron.title}`) }))[0])
 
   expect(screen.getByTestId('location').textContent).toBe('/cron')
+})
+
+it('lists a routine once in Recent activity: its delivery chat, not its runs', async () => {
+  const rows = [
+    { id: 'run-2', source: 'cron', title: 'Weekly report · Dec 04 12:10', last_active: 400, started_at: 400 },
+    { id: 'run-1', source: 'cron', title: 'Weekly report · Dec 04 12:05', last_active: 300, started_at: 300 },
+    { id: 'bot-chat', source: 'cli', title: 'Bot Chat', last_active: 390, started_at: 100 },
+    { id: 'trip', source: 'desktop', title: 'Trip planning', last_active: 200, started_at: 200 }
+  ]
+
+  // The real endpoint honors `exclude_sources`; this fake does the same.
+  api.mockImplementation(async (request: Request) => {
+    const [pathname, query = ''] = request.path.split('?')
+
+    if (pathname !== '/api/profiles/sessions') {
+      return defaultApi(request)
+    }
+
+    const excluded = new URLSearchParams(query).get('exclude_sources')?.split(',') ?? []
+    const sessions = rows.filter(row => !excluded.includes(row.source))
+
+    return { sessions, total: sessions.length, limit: 5, offset: 0 }
+  })
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  mount('/settings?agentProfile=default')
+
+  expect(await screen.findByText('Bot Chat')).toBeTruthy()
+  expect(screen.getByText('Trip planning')).toBeTruthy()
+  expect(screen.queryByText(/^Weekly report ·/)).toBeNull()
 })
 
 const screenControls = () => screen.findAllByRole('button', { name: new RegExp(`^${botsText().screen.portalTitle}`) })

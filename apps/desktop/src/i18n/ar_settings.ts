@@ -122,6 +122,8 @@ export const arSettings = {
       mcp: 'MCP',
       archivedChats: 'المحادثات المؤرشفة',
       sessions: 'الجلسات',
+      usage: 'الاستخدام',
+      system: 'النظام',
       backup: 'النسخ الاحتياطي والنقل',
       backupOnly: 'النسخ الاحتياطي',
       about: 'حول',
@@ -212,6 +214,7 @@ export const arSettings = {
       failed: 'فشل',
       kinds: { bundled: 'مضمّنة', disk: 'على القرص', runtime: 'وقت التشغيل' },
       installModal: {
+        runInBackground: 'التشغيل في الخلفية',
         installUncertain:
           'توقف Hermes عن انتظار نتيجة التثبيت، لكن قد يستمر تثبيت المكوّن الإضافي. أغلق هذه النافذة وأعد فحص قائمة المكوّنات الإضافية قبل محاولة التثبيت مرة أخرى.',
         toolsConnected: n => `تم توصيل ${n} من الأدوات`,
@@ -335,7 +338,7 @@ export const arSettings = {
         description: 'مساحة عمل منخفضة الوهج'
       },
       system: {
-        label: 'النظام',
+        label: 'تلقائي',
         description: 'اتباع مظهر نظام التشغيل'
       }
     },
@@ -599,7 +602,10 @@ export const arSettings = {
     },
     about: {
       updates: 'التحديثات',
-      channel: arUpdateChannel
+      channel: arUpdateChannel,
+      prestageTitle: 'تحضير التحديثات في الخلفية',
+      prestageDesc: 'تنزيل تحديثات التطبيق وتجهيزها أثناء تشغيل Hermes لتسريع إعادة التشغيل خلال ثوانٍ.',
+      prestageFailed: 'تعذر حفظ إعداد تحضير التحديثات في الخلفية'
     },
 
     config: {
@@ -807,13 +813,27 @@ export const arSettings = {
         noLan: 'لا يملك هذا الحاسوب عنوان شبكة يمكن للأجهزة الأخرى الوصول إليه.',
         modePublic: 'عنواني الخاص',
         modePublicDetail: port =>
-          `عنوان HTTPS تديره بالفعل، مثل Tailscale Serve أو نفق، يحوّل إلى http://127.0.0.1:${port}.`
+          `عنوان HTTPS تديره بالفعل، مثل Tailscale Serve أو نفق، يحوّل إلى http://127.0.0.1:${port}.`,
+        multiAccount: providers =>
+          `قد يسمح تسجيل الدخول عبر ${providers} بأكثر من حساب. كل من يسجّل الدخول يتصرّف باسمك، بالمحادثات والذاكرة والوكيل والطرفية نفسها. امنح كل شخص ملفًا شخصيًا خاصًا به أو نسخة Hermes خاصة به.`,
+        multiAccountDocs: 'مالك واحد لكل Hermes'
       }
     },
     keys: {
       loading: 'جار تحميل مفاتيح API وبيانات الاعتماد...',
       failedLoad: 'فشل تحميل مفاتيح API',
       empty: 'لا يوجد شيء مضبوط في هذه الفئة بعد.'
+    },
+    search: {
+      placeholder: 'ابحث في جميع الإعدادات...',
+      pill: 'بحث',
+      menuPlaceholder: 'ابحث في الإعدادات...',
+      menuLabel: 'البحث في الإعدادات',
+      appearancePlaceholder: 'ابحث في المظهر...',
+      advancedPlaceholder: 'ابحث في الإعدادات المتقدمة...',
+      noResults: query => `لا توجد إعدادات مطابقة لـ "${query}"`,
+      searchAll: 'البحث في جميع الإعدادات',
+      agentPrefix: 'الوكيل'
     },
     profileScope: {
       appliesTo: 'ينطبق على',
@@ -854,6 +874,8 @@ export const arSettings = {
       moaAggregator: 'نموذج التجميع',
       moaAggregatorBilled: 'النموذج المنفّذ · تُحتسب عليه تكلفة التشغيل',
       moaReferenceHint: 'يقدّم المشورة مرة واحدة لكل رسالة افتراضياً',
+      moaNotConnected: 'غير متصل',
+      moaOpenProviders: 'فتح المزودين',
       setupProviderFallback: 'الموفّر',
       setUpProvider: name => `إعداد ${name}`,
       staleAuxBefore: (count, names) => `المهام المساعدة (${count}: ${names}) ما زالت تعمل لدى `,

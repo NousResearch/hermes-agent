@@ -272,7 +272,7 @@ AUX_TASKS = _CatalogValues("aux_task_names", extra=frozenset({"none", "other"}))
 SLASH_COMMANDS = _CatalogValues("slash_command_names", extra=frozenset({"plugin", "skill", "unknown"}))
 SKILL_NAMES = _CatalogValues("bundled_skill_names", extra=frozenset({"custom"}))
 EXTENSION_NAMES = _CatalogValues(
-    "bundled_skill_names", "mcp_catalog_names", "plugin_catalog_names", extra=frozenset({"custom"})
+    "bundled_skill_names", "plugin_catalog_names", extra=frozenset({"custom"})
 )
 DISPLAY_LANGUAGES = _CatalogValues("display_languages", extra=frozenset({"other"}))
 # ---- v4 model ----
@@ -444,7 +444,7 @@ FEATURE_DISABLED_NAME_MAX_LENGTH = 64
 # ---- iuf c1 ----
 # Why an extension install failed, named at each failure exit of the three emitters
 # (hermes_cli/skills_hub.py::_install_skill, hermes_cli/plugins_cmd_install.py::recorded_install,
-# hermes_cli/mcp_catalog.py::recorded_catalog_install / record_mcp_install); ``none`` on success.
+# hermes_cli/mcp_config.py::record_mcp_install); ``none`` on success.
 # A raised exception with no class of its own is classified by its TYPE: network / permission /
 # filesystem_error, anything else ``exception:<Type>``, which keeps only the ``exception`` prefix
 # (as on compression rows). Never the error message.
@@ -694,7 +694,9 @@ DESKTOP_FEATURE_AREAS = DESKTOP_SETTINGS_AREAS | {
     # overlays and pickers
     "command_palette", "find_in_page", "model_picker", "session_picker", "session_switcher",
     # first-class features
-    "bot_mode", "classic_sidebar", "simplified_sidebar", "projects", "session_search", "skins", "voice_conversation", "voice_dictation",
+    "bot_mode", "classic_sidebar", "simplified_sidebar", "projects", "session_search", "skins",
+    "voice_conversation", "voice_dictation", "voice_read_aloud_on", "voice_read_aloud_played",
+    "voice_wake_word_fired", "voice_wake_word_on",
     # full pages (APP_ROUTES in apps/desktop/src/app/routes.ts, plus contributed plugin pages)
     "agents", "artifacts", "capabilities", "command_center", "cron", "extension_page", "kanban", "messaging",
     "profiles", "session_import", "starmap", "webhooks",
@@ -756,7 +758,8 @@ DESKTOP_FLOW_IDS = frozenset({
 })
 DESKTOP_FEATURE_TOGGLES = frozenset({
     "backdrop", "bot_activity_toasts", "composer_popout_gestures", "intro_splash", "native_notifications",
-    "notification_kind", "reactions", "simplified_sidebar", "thread_timeline", "tips", "tours", "vibe_hearts", "other",
+    "notification_kind", "reactions", "read_aloud", "simplified_sidebar", "thread_timeline", "tips", "tours",
+    "vibe_hearts", "wake_word", "other",
 })
 DESKTOP_UNDO_TARGETS = frozenset({"closed_tab", "restored_draft", "other"})
 DESKTOP_DISLIKE_TARGETS: dict[str, frozenset[str]] = {
@@ -849,7 +852,7 @@ _LEGACY_MODEL_FAMILIES = frozenset({
     "unknown",
 })
 
-_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
+_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues | _AdapterPlatforms]] = {
     CLIENT_ACTIVE_METRIC: {},
     # Retained only so pre-v2 pending rows remain packageable.
     LEGACY_MODEL_CALL_METRIC: {
@@ -1435,7 +1438,8 @@ def _task_end_counter(event: Any, metric_name: str) -> tuple[str, dict[str, str]
         name: _bounded_dimensions(name, {f: data[f] for f in _METRIC_FIELDS[name]})
         for name in (TASK_FINISHED_METRIC, TASK_DURATION_METRIC)
     }
-    return (metric_name, projections[metric_name]) if all(projections.values()) else None
+    selected = projections[metric_name]
+    return (metric_name, selected) if selected is not None and all(projections.values()) else None
 
 
 def tool_call_dimensions(event: Any) -> dict[str, str] | None:

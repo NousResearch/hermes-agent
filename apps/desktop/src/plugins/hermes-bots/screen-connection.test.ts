@@ -12,7 +12,7 @@ import type { RosterRow } from './types'
 const routeMock = vi.fn<() => { connectionId: string; profile: string; targetProfile?: string } | null>(() => null)
 
 vi.mock('@hermes/plugin-sdk', () => ({
-  host: { requestProfile: vi.fn() },
+  host: { requestProfile: vi.fn(), retainProfile: vi.fn() },
   resolveSiblingWsUrl: vi.fn()
 }))
 
@@ -46,7 +46,14 @@ vi.mock('./routing', async importOriginal => {
 
 import { host, resolveSiblingWsUrl } from '@hermes/plugin-sdk'
 
-import { displayRequest, isEventForBotScreen, resolveScreenWsUrl } from './screen-connection'
+import {
+  displayRequest,
+  isEventForBotScreen,
+  isEventFromBotConnection,
+  isStatusEventForBotScreen,
+  resolveScreenWsUrl,
+  tryRetainBotScreen
+} from './screen-connection'
 
 const bot = { name: 'ops' } as RosterRow
 const orphan = { name: 'ops', remoteSource: true } as RosterRow
@@ -75,6 +82,73 @@ describe('isEventForBotScreen', () => {
 
     // Runs for EVERY display.* event, so a throw here would kill the listener for a stale sidebar row.
     expect(isEventForBotScreen(orphan, { payload: { profile_key: '/x' } } as never, '/x')).toBe(false)
+  })
+})
+
+describe('isEventFromBotConnection & isStatusEventForBotScreen', () => {
+  beforeEach(() => {
+    routeMock.mockReturnValue(null)
+  })
+
+  it('matches bare local bots to both untagged and explicit local events', () => {
+    expect(isEventFromBotConnection(bot, { connectionId: undefined })).toBe(true)
+    expect(isEventFromBotConnection(bot, { connectionId: 'local' })).toBe(true)
+    expect(isEventFromBotConnection(bot, { connectionId: 'conn-b' })).toBe(false)
+    expect(isEventFromBotConnection(orphan, { connectionId: 'local' })).toBe(false)
+  })
+
+  it('matches pre-settlement display.status pushes by (connection, targetProfile) and falls back to profile_key once known', () => {
+    routeMock.mockReturnValue({ connectionId: 'conn-a', profile: 'alias', targetProfile: 'default' })
+
+    expect(
+      isStatusEventForBotScreen(
+        bot,
+        { type: 'display.status', connectionId: 'conn-a', payload: { profile: 'default', profile_key: key } },
+        undefined
+      )
+    ).toBe(true)
+    expect(
+      isStatusEventForBotScreen(
+        bot,
+        { type: 'display.status', connectionId: 'conn-b', payload: { profile: 'default', profile_key: key } },
+        undefined
+      )
+    ).toBe(false)
+    expect(
+      isStatusEventForBotScreen(
+        bot,
+        { type: 'display.status', connectionId: 'conn-a', payload: { profile: 'other', profile_key: key } },
+        undefined
+      )
+    ).toBe(false)
+    expect(
+      isStatusEventForBotScreen(
+        bot,
+        { type: 'display.status', connectionId: 'conn-a', payload: { profile: 'default', profile_key: '/other' } },
+        key
+      )
+    ).toBe(false)
+  })
+})
+
+describe('tryRetainBotScreen', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    routeMock.mockReturnValue(null)
+  })
+
+  it('returns null for owner_removed and delegates resolved routes to host.retainProfile', async () => {
+    await expect(tryRetainBotScreen(orphan)).resolves.toBeNull()
+    expect(host.retainProfile).not.toHaveBeenCalled()
+
+    const release = vi.fn()
+    routeMock.mockReturnValue({ connectionId: 'conn-b', profile: 'ops' })
+    vi.mocked(host.retainProfile).mockResolvedValueOnce(release)
+
+    await expect(tryRetainBotScreen(bot)).resolves.toBe(release)
+    expect(host.retainProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'conn-b', profile: 'ops', targetProfile: 'ops' })
+    )
   })
 })
 

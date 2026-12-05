@@ -152,6 +152,11 @@ import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
 import { adoptNewSessionDraft } from './draft-adoption'
+import {
+  buildSendSessionCreate,
+  createGatewaySessionForSend,
+  settlePendingProjectAfterCreate
+} from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
 import { provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
 import { rememberedOwnerForResume } from './remembered-owner'
@@ -183,7 +188,8 @@ import {
   liveTurnSettledDuringResume,
   reconcileAuthoritativeChatMessages,
   reconcileAuthoritativeMessages,
-  resumedStreamTarget
+  resumedStreamTarget,
+  resumedViewMessages
 } from './resume-reconcile'
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
 import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
@@ -408,7 +414,7 @@ export function useSessionActions({
   const focusedStoredSessionId = useStore($focusedStoredSessionId)
   const routedStoredSessionId = getRoutedStoredSessionId()
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (!storedIdRotation) {
       return
@@ -612,24 +618,13 @@ export function useSessionActions({
         // different socket than the one that minted the runtime.
         const capturedRoute = resolveNewChatOwnerRoute()
         const capturedProfile = $newChatProfile.get() || normalizeProfileKey($activeGatewayProfile.get())
-        const legacyProfileIntent = isLegacyNewChatProfile(capturedProfile)
-
-        const params = {
-          ...(await desktopSessionCreateParams(cwd, capturedRoute, capturedProfile, legacyProfileIntent)),
-          request_id: createIntent
-        }
-
-        // Lease the owner socket for the whole create → owner-publication
-        // sequence (#93602 primitive). The per-request lease inside
-        // requestGatewayForAgent ends when session.create returns; the
-        // foreground hold below takes over from that point until the created
-        // chat is selected. Between the two, nothing may close the socket
-        // that just minted the runtime.
-        //
-        // 'foreground' spawn priority (#102281 primitive): this is the user
-        // hitting send on a fresh chat, so a cold spawn must not queue behind
-        // background roster hydration on a saturated pool. The retain is the
-        // first dial, so it carries the tag as well as the create RPC.
+        const { params, pendingProject } = await buildSendSessionCreate(
+          cwd,
+          capturedRoute,
+          capturedProfile,
+          isLegacyNewChatProfile(capturedProfile),
+          createIntent
+        )
         const releaseCreateLease = capturedRoute
           ? await retainGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, {
               spawnPriority: 'foreground'
@@ -640,7 +635,7 @@ export function useSessionActions({
         let stored: null | string
 
         try {
-          created = await createGatewaySession(capturedRoute, params, requestGateway)
+          created = await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
 
           stored = created.stored_session_id ?? null
 
@@ -720,6 +715,7 @@ export function useSessionActions({
           // The row carries the create route's exact owner (backend profile +
           // connection), never the ambient profile — see upsertOptimisticSession.
           upsertOptimisticSession(created, stored, null, preview?.trim() || null, null, undefined, capturedRoute)
+          settlePendingProjectAfterCreate(pendingProject, stored)
           adoptNewSessionDraft(stored)
           createOverrides?.onComposerScopeAssigned?.(stored)
           // Hold creatingSessionRef until the route lands on `stored` (release
@@ -1795,11 +1791,11 @@ export function useSessionActions({
                 pendingConnection
               )
 
-              const visibleActivatedMessages =
-                pendingConnectionProjection?.messages ??
-                pendingClarifyProjection?.messages ??
-                clearedClarifyProjection?.messages ??
-                activatedMessages
+              const visibleActivatedMessages = resumedViewMessages(activatedMessages, running, [
+                pendingConnectionProjection,
+                pendingClarifyProjection,
+                clearedClarifyProjection
+              ])
 
               if (!running) {
                 restoreSessionTodosFromSnapshot(
@@ -2262,11 +2258,8 @@ export function useSessionActions({
           pendingConnection
         )
 
-        const visibleMessagesForView =
-          pendingConnectionProjection?.messages ??
-          pendingClarifyProjection?.messages ??
-          clearedClarifyProjection?.messages ??
-          messagesForView
+        const projections = [pendingConnectionProjection, pendingClarifyProjection, clearedClarifyProjection]
+        const visibleMessagesForView = resumedViewMessages(messagesForView, resumedRunning, projections)
 
         // The eagerly painted REST page is persisted-display authority: stamp
         // its provenance so the next warm switch to this session paints it

@@ -23,6 +23,7 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { activeGatewayConnectionId } from '@/store/gateway'
+import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { notify } from '@/store/notifications'
 import {
   $portalProjectOrderByAgent,
@@ -33,12 +34,22 @@ import {
 } from '@/store/portal-agent-order'
 import {
   $pendingPortalProjectForNewChat,
+  $portalAgentProjects,
+  $portalProjectBackendSupport,
   $portalProjectExpanded,
+  $portalProjectImportDismissed,
+  activePortalProjects,
+  agentPortalProjectsFor,
   armPortalProjectNewChat,
+  dismissPortalProjectImport,
+  legacyPortalProjectImportCandidates,
+  ownerSupportsProjectMembership,
   PORTAL_PROJECT_NAME_MAX,
   type PortalProject,
   setPortalProjectExpanded
 } from '@/store/portal-projects'
+import { $portalProjectImporting, importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
+import { fetchLocalPortalProjectSessions } from '@/store/portal-projects-local'
 import {
   addPortalProjectFolderSynced,
   deletePortalProjectSynced,
@@ -60,6 +71,8 @@ import { ProjectAppearancePicker } from '../projects/project-appearance'
 import { startSimplifiedAgentSession } from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
 
+import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
+import { useCollapsedLiveSummary } from './portal-live-mark'
 import { usePortalProjectsCopy } from './portal-projects-copy'
 
 /** Custom MIME type keeps project reorders from claiming agent, machine, or session drags. */
@@ -222,6 +235,7 @@ function PortalProjectMenu({
 
 interface ProjectRowHeaderProps {
   checkTruncation: (node: HTMLSpanElement | null) => void
+  collapsedLive: ReturnType<typeof useCollapsedLiveSummary>
   count: number
   draft: string
   onCancelRename: () => void
@@ -239,6 +253,7 @@ interface ProjectRowHeaderProps {
 /** The project's name row: an inline rename field or the disclosure button. */
 function ProjectRowHeader({
   checkTruncation,
+  collapsedLive,
   count,
   draft,
   onCancelRename,
@@ -252,8 +267,10 @@ function ProjectRowHeader({
   rowTooltip,
   truncated
 }: ProjectRowHeaderProps) {
+  const { t } = useI18n()
   const iconName = project.icon || 'folder'
   const iconStyle = project.color ? { color: project.color } : undefined
+  const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
   const labelSpan = (
     <span className="portal-project-name" onMouseEnter={event => checkTruncation(event.currentTarget)}>
       {project.name}
@@ -290,8 +307,10 @@ function ProjectRowHeader({
   return (
     <button
       aria-expanded={open}
+      aria-label={rollupSpoken ? `${project.name}, ${rollupSpoken}` : undefined}
       className="portal-project-row"
       data-slot="portal-project-row"
+      data-working={collapsedLive.workingAttr}
       onClick={onToggle}
       onFocus={event => checkTruncation(event.currentTarget.querySelector('.portal-project-name'))}
       type="button"
@@ -304,6 +323,12 @@ function ProjectRowHeader({
       ) : (
         labelSpan
       )}
+      <PortalCollapsedRollup
+        align="end"
+        className="portal-collapsed-rollup--project"
+        slotKey={`project:${project.id}`}
+        summary={collapsedLive.summary}
+      />
       <span className="portal-project-count">{count}</span>
       <ChevronRight aria-hidden className="portal-project-chevron" />
     </button>
@@ -400,6 +425,7 @@ function PortalProjectRow({
   const p = t.sidebar.projects
   const copy = usePortalProjectsCopy()
   const hasDraftHere = useStoreSelector($pendingPortalProjectForNewChat, pending => pending?.projectId === project.id)
+  const collapsedLive = useCollapsedLiveSummary(open, sessions)
   const [truncated, setTruncated] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
@@ -419,8 +445,21 @@ function PortalProjectRow({
     void fetchPortalProjectSessions(owner, project.id)
   }, [failed, gatewayOpen, hydrated, loading, open, owner, project.backend, project.id, searching])
 
+  // A remote owner still refreshing after its connect would answer lookups unreliably; wait for it.
+  const ownerConnecting = useStoreSelector($hydratingSecondaryConnections, ids =>
+    Boolean(owner.connectionId && ids.has(owner.connectionId))
+  )
+
+  useEffect(() => {
+    if (open && !project.backend && !searching && gatewayOpen && !ownerConnecting) {
+      void fetchLocalPortalProjectSessions(owner, project.id)
+    }
+  }, [gatewayOpen, open, owner, ownerConnecting, project.backend, project.id, searching])
+
   const startChatInProject = () => {
-    armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get())
+    armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {
+      backend: Boolean(project.backend)
+    })
 
     if (project.path) {
       requestStartWorkSession(project.path, undefined, {
@@ -431,7 +470,7 @@ function PortalProjectRow({
         }
       })
     } else {
-      startSimplifiedAgentSession(agent)
+      startSimplifiedAgentSession(agent, { preservePendingProject: true })
     }
 
     requestComposerFocus()
@@ -498,6 +537,7 @@ function PortalProjectRow({
       >
         <ProjectRowHeader
           checkTruncation={checkTruncation}
+          collapsedLive={collapsedLive}
           count={count}
           draft={draft}
           onCancelRename={cancelRename}
@@ -600,14 +640,24 @@ export function PortalAgentProjects({
 }: PortalAgentProjectsProps) {
   const expanded = useStore($portalProjectExpanded)
   const projectOrder = useStore($portalProjectOrderByAgent)
+  const allProjects = useStore($portalAgentProjects)
+  const backendSupport = useStore($portalProjectBackendSupport)
+  const importDismissed = useStore($portalProjectImportDismissed)
+  const importing = useStore($portalProjectImporting)
+  const copy = usePortalProjectsCopy()
   const [dragProject, setDragProject] = useState<null | string>(null)
   const [dropTarget, setDropTarget] = useState<null | string>(null)
   const ownerKey = agentSidebarKey(owner)
-  const ordered = sortPortalProjects(projects, projectOrder[ownerKey])
+  const ordered = sortPortalProjects(activePortalProjects(projects), projectOrder[ownerKey])
   const keys = ordered.map(project => project.id)
   const reorderable = keys.length > 1
+  const entry = agentPortalProjectsFor(allProjects, owner)
+  const backendSupported = ownerSupportsProjectMembership(owner, undefined, backendSupport)
+  const legacyCandidates = legacyPortalProjectImportCandidates(entry, backendSupported)
+  const showImportBanner = !searching && legacyCandidates.length > 0 && !importDismissed[ownerKey]
+  const isImporting = Boolean(importing[ownerKey])
 
-  if (projects.length === 0) {
+  if (ordered.length === 0 && !showImportBanner) {
     return null
   }
 
@@ -689,6 +739,29 @@ export function PortalAgentProjects({
 
   return (
     <div className="portal-agent-projects" data-slot="portal-agent-projects">
+      {showImportBanner && (
+        <div className="portal-project-import-banner" data-slot="portal-project-import-banner" role="region">
+          <span className="portal-project-import-text">{copy.importPrompt(legacyCandidates.length)}</span>
+          <div className="portal-project-import-actions">
+            <Button
+              disabled={isImporting}
+              onClick={() => void importLegacyPortalProjectMemberships(owner)}
+              size="xs"
+              variant="secondary"
+            >
+              {isImporting ? copy.importSyncing : copy.importSync}
+            </Button>
+            <Button
+              disabled={isImporting}
+              onClick={() => dismissPortalProjectImport(owner)}
+              size="xs"
+              variant="ghost"
+            >
+              {copy.importDismiss}
+            </Button>
+          </div>
+        </div>
+      )}
       {ordered.map((project, index) => {
         const chats = sessionsByProject.get(project.id) ?? []
         const count = projectCounts?.get(project.id) ?? chats.length

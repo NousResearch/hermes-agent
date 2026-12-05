@@ -242,7 +242,39 @@ def _running_backends() -> list[tuple[int, str]]:
     if _windows_without_wmic():
         from hermes_cli.gateway_migrate_backends_windows import drop_launchers
         found = drop_launchers(found)  # hermes.exe runs the backend as a child with the same argv
+    elif os_family() != "win32":
+        from hermes_cli.dashboard_procs import _process_ppid
+        found = _drop_osascript_wrappers(found, _process_ppid)
     return found
+
+
+def _args_after_entry(cmd: str) -> Optional[list[str]]:
+    """The tokens after the ``hermes`` / ``-m hermes_cli.main`` entry in a ``ps`` row (subcommand, flags)."""
+    tokens = cmd.split()
+    for i, token in enumerate(tokens):
+        if token.rsplit("/", 1)[-1] == "hermes" or (token == "hermes_cli.main" and i and tokens[i - 1] == "-m"):
+            return tokens[i + 1:]
+    return None
+
+
+def _drop_osascript_wrappers(rows: list[tuple[int, str]], ppid_of) -> list[tuple[int, str]]:
+    """*rows* without a LaunchAgent's ``osascript`` wrapper (gateway_launchd.launchd_program_arguments,
+    #163028). Its ``-e`` source names the backend's command, so the scan matches it as well as the child
+    it runs; only the child listens. A parent is dropped only when it is ``osascript`` and its source runs
+    exactly the child's arguments (subcommand, profile, host, port) as ``exec … >>``. A hermes or python
+    parent is never dropped: a backend can start another backend (#163028 review)."""
+    cmds = dict(rows)
+    tails = {pid: _args_after_entry(cmd) for pid, cmd in rows}
+    wrappers = set()
+    for pid, cmd in rows:
+        parent = ppid_of(pid)
+        child_args, wrapper_args = tails[pid], tails.get(parent)
+        if parent == pid or not child_args or wrapper_args is None:
+            continue
+        if os.path.basename(cmds[parent].split(" ", 1)[0]) == "osascript" and \
+                wrapper_args[:len(child_args) + 1] == [*child_args, ">>"]:
+            wrappers.add(parent)
+    return [(pid, cmd) for pid, cmd in rows if pid not in wrappers]
 
 
 def _windows_without_wmic() -> bool:

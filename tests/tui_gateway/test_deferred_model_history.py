@@ -154,7 +154,8 @@ def test_model_hydration_discards_stale_results_and_closes_owned_db(tmp_path, mo
     monkeypatch.setattr(server, "_emit", lambda *args: events.append(args))
     monkeypatch.setattr(server, "_start_agent_build", lambda *args: builds.append(args))
     try:
-        server._schedule_resume_hydration("hydrating", "stored", db, close_db=True, model_history_only=True)
+        server._schedule_resume_hydration(
+            "hydrating", "stored", db, max_resume_messages=20_000, close_db=True, model_history_only=True)
         assert started.wait(5)
         assert not closed.is_set()
         if outcome == "replaced":

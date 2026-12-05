@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestProfile } from '@/api/client'
 import type * as HermesApi from '@/hermes'
 import {
   $agentPluginsPendingRestart,
@@ -8,6 +9,7 @@ import {
   isAgentPluginRestartRequired,
   toggleAgentPlugin
 } from '@/store/agent-plugins'
+import { settleConfirm } from '@/store/confirm'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 
 // The REST layer is the only seam these flows own; the confirm dialog and
@@ -15,11 +17,12 @@ import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 // confirmSharedGatewayRestart() takes the silent no-dialog path.
 const getActionStatus = vi.fn()
 const restartGateway = vi.fn()
+const getStatus = vi.fn(async (): Promise<Record<string, unknown>> => ({}))
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<typeof HermesApi>()),
   getActionStatus: (name: string, timeout?: number) => getActionStatus(name, timeout),
-  getStatus: async () => ({}),
+  getStatus: () => getStatus(),
   restartGateway: () => restartGateway()
 }))
 
@@ -166,6 +169,95 @@ describe('runGatewayRestart during the restart window (#123111)', () => {
     await settlePollWindow()
     await expect(succeeded).resolves.toBe(true)
     expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', undefined)).toBe(false)
+  })
+})
+
+describe('a confirmed restart clears only the plugin restarts its gateway covered', () => {
+  const remote = JSON.stringify(['conn-b', 'workbot'])
+  const pluginRow = { key: 'demo', name: 'demo', source: 'git', status: 'enabled', version: '1.0.0', description: '' }
+
+  const pluginGateway = (ownerKey?: string) =>
+    Object.assign(
+      vi.fn(async (_method: string, params?: Record<string, unknown>) =>
+        params?.action === 'toggle' ? { ok: true, restart_required: true, plugin: pluginRow } : { plugins: [pluginRow] }
+      ),
+      { ownerKey }
+    ) as unknown as GatewayRequest
+
+  // [active profile (no explicit scope), workbot, research] on this window's connection, then workbot on conn-b.
+  const stillPending = () =>
+    [
+      [null, undefined],
+      ['workbot', undefined],
+      ['research', undefined],
+      ['workbot', remote]
+    ].map(([profile, ownerKey]) =>
+      isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', profile, ownerKey ?? undefined)
+    )
+
+  beforeEach(async () => {
+    clearAgentPluginRestartRequired()
+    backendDownUntil(2)
+
+    for (const profile of [null, 'workbot', 'research']) {
+      await toggleAgentPlugin(pluginGateway(), 'demo', true, 'Failed', profile)
+    }
+
+    await toggleAgentPlugin(pluginGateway(remote), 'demo', true, 'Failed', 'workbot')
+    expect(stillPending()).toEqual([true, true, true, true])
+  })
+
+  afterEach(() => clearAgentPluginRestartRequired())
+
+  it('keeps other profiles on the same connection when one standalone gateway restarts', async () => {
+    const outcome = runGatewayRestart('workbot')
+
+    await settlePollWindow()
+    await expect(outcome).resolves.toBe(true)
+    expect(stillPending()).toEqual([true, false, true, true])
+  })
+
+  it('treats an unscoped restart as the active profile on the active connection, not every connection', async () => {
+    const outcome = runGatewayRestart()
+
+    await settlePollWindow()
+    await expect(outcome).resolves.toBe(true)
+    expect(stillPending()).toEqual([false, true, true, true])
+  })
+
+  it('resolves an unscoped restart to the profile active when it ran, not the one a toggle saw', async () => {
+    setApiRequestProfile('research')
+
+    try {
+      const outcome = runGatewayRestart()
+
+      await settlePollWindow()
+      await expect(outcome).resolves.toBe(true)
+      // The unscoped toggle reached `default` (active then), so research's restart leaves it pending.
+      expect(stillPending()).toEqual([true, true, false, true])
+    } finally {
+      setApiRequestProfile(null)
+    }
+  })
+
+  it('clears every profile a shared multiplexer serves, and still nothing on another connection', async () => {
+    getStatus.mockResolvedValueOnce({ gateway_shared_with: ['default', 'workbot', 'research'] })
+
+    const outcome = runGatewayRestart('workbot')
+
+    await vi.advanceTimersByTimeAsync(0)
+    settleConfirm(true)
+    await settlePollWindow()
+    await expect(outcome).resolves.toBe(true)
+    expect(stillPending()).toEqual([false, false, false, true])
+  })
+
+  it('clears only its own profile after a backend-spawned restart', async () => {
+    const outcome = watchGatewayRestartOutcome('research')
+
+    await settlePollWindow()
+    await expect(outcome).resolves.toBe(true)
+    expect(stillPending()).toEqual([true, true, false, true])
   })
 })
 

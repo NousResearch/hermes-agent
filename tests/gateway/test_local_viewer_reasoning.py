@@ -76,6 +76,36 @@ def test_reasoning_show_and_hide_apply_mid_turn_on_ink_and_desktop(tmp_path):
     assert [p['text'] for kind, p in published if kind == 'reasoning.delta'] == ['one', 'three']
 
 
+def test_hidden_reasoning_peek_stays_off_other_sockets_and_replay():
+    from queue import Queue
+
+    from gateway import local_viewer_events
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_events import SessionEvents
+
+    stream = SessionEvents()
+    stream.execution = {'admission_id': 'adm', 'execution_generation': 1}
+    peeked, other = Queue(), Queue()
+    stream.fanout.attach(SimpleNamespace(cli_reasoning_peek=True, write=lambda frame: peeked.put(frame) or True))
+    stream.fanout.attach(SimpleNamespace(write=lambda frame: other.put(frame) or True))
+    live = SimpleNamespace(show_reasoning=False, event_stream=stream)
+    authority = object.__new__(SessionAuthority)
+    authority.sessions, authority.executing = {'s': live}, {'s': 1}
+    turn = _turn(Platform.LOCAL, [], live=live)
+    turn._approval_owner = (authority, 's', 1)
+    del turn._publish_execution  # exercise the generation fence and both delivery paths
+    agent = SimpleNamespace()
+    local_viewer_events.wire(turn, agent)
+
+    agent.reasoning_callback('private thought')
+    live.show_reasoning = True
+    agent.reasoning_callback('visible thought')
+    assert peeked.get(timeout=3)['params']['payload'] == {'text': 'private thought'}
+    assert peeked.get(timeout=3)['params']['payload'] == {'text': 'visible thought'}
+    assert other.get(timeout=3)['params']['payload'] == {'text': 'visible thought'}
+    assert [frame['payload'] for frame in stream.since(stream.epoch, 0)['events']] == [{'text': 'visible thought'}]
+
+
 @pytest.mark.parametrize(('config', 'streams'), [
     ({'display': {'show_reasoning': None}}, False),  # main read bool(display.get('show_reasoning', True))
     ({'display': 'not a mapping'}, True),  # a malformed display section counts as empty
@@ -147,7 +177,8 @@ async def test_config_get_reports_the_reasoning_display_the_session_streams(tmp_
                              _cached_agent_for=lambda route: None)
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
     authority = await initialize_session_authority(runner, profile_id=str(home), instance_id='first')
-    connection = AuthorityConnection(authority, object(), {'user_id': 'human'})
+    transport = SimpleNamespace()
+    connection = AuthorityConnection(authority, transport, {'user_id': 'human'})
 
     async def call(method, **params):
         reply = await connection.dispatch({'id': 1, 'method': method, 'params': params})
@@ -156,6 +187,9 @@ async def test_config_get_reports_the_reasoning_display_the_session_streams(tmp_
 
     try:
         sid = (await call('session.create', request_id='r', source='gui', cwd=str(tmp_path)))['session_id']
+        assert (await call('config.get', session_id=sid, key='show_reasoning'))['value'] == value
+        peek = await call('config.set', session_id=sid, key='cli_reasoning_peek', value='1')
+        assert peek['scope'] == 'connection' and transport.cli_reasoning_peek is True
         assert (await call('config.get', session_id=sid, key='show_reasoning'))['value'] == value
     finally:
         await connection.close()

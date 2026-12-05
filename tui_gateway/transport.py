@@ -281,21 +281,23 @@ class FanoutTransport:
         except Exception:
             logger.debug("fanout overflow close failed; membership already dropped", exc_info=True)
 
-    def write(self, obj: dict, *, overflow: Callable[[Transport], Optional[dict]] | None = None) -> bool:
+    def write(self, obj: dict, *, overflow: Callable[[Transport], Optional[dict]] | None = None,
+              only: Callable[[Transport], bool] | None = None) -> bool:
         """Fan *obj* out. A peer whose bounded backlog is full loses its subscription; *overflow*
         (called with its transport, under the membership lock) may return one final frame that
         replaces the dropped backlog, so a socket that is still healthy learns it must resume
         rather than silently continuing with partial history. Without such a notice the peer's
-        transport is closed so the client notices, reconnects and replays."""
+        transport is closed so the client notices, reconnects and replays. *only* limits recipients."""
         # Freeze the queued frame so a caller cannot mutate it after admission. Same serialization
         # guard as the single-peer transports: an unserializable frame reaches every peer as -32603.
         encoded = serialize_frame(obj, "fanout", logger)
         size = len(encoded.encode("utf-8", errors="surrogatepass"))
         frame = json.loads(encoded)
         overflowed: list[Transport] = []
+        delivered = False
         with self._lock:
             for peer in list(self._peers):
-                if not peer.attached:
+                if not peer.attached or (only is not None and not only(peer.transport)):
                     continue
                 if (len(peer.pending) >= self._MAX_PENDING_FRAMES
                         or peer.pending_bytes + size > self._MAX_PENDING_BYTES):
@@ -315,14 +317,14 @@ class FanoutTransport:
                     continue
                 peer.pending.append((frame, size))
                 peer.pending_bytes += size
+                delivered = True
                 if not peer.writing:
                     peer.writing = True
                     threading.Thread(target=self._drain, args=(peer,),
                                      name="tui-fanout", daemon=True).start()
-            remaining = any(peer.attached for peer in self._peers)
         for transport in overflowed:
             self._signal_overflow_detach(transport)
-        return remaining
+        return delivered
 
     def close(self) -> None:
         """Detach without closing sockets owned by the connection handlers."""

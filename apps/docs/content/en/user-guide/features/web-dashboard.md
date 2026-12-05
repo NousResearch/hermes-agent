@@ -877,6 +877,10 @@ are coarse (whole MB, whole-percent) since `/api/status` is public.
 
 Directories a fresh Chat-tab session may start in: the agent's projects (with folders) and discovered git repositories (`root`, `label`, `sessions`, `last_active`), plus `default_cwd` (where a chat lands when nothing is picked) and `home`. `?scan=1` rescans `desktop.repo_scan_roots` on the host first. Pair with `/api/pty?cwd=<path>`, which fails closed on a missing directory.
 
+### GET /api/pty/status
+
+Whether the `/api/pty` WebSocket would reattach a live keep-alive PTY or spawn a new one. `?channel=<id>&attach=<token>` (both required) returns `{"retained": false}`, or `{"retained": true, "session_id": "<id or null>", "attach": "<key>"}` when a live PTY keyed by that attach token is writing that channel's active-session marker. `session_id` is the marker's current value (`null` while the TUI is still booting or switching sessions); `attach` is the key to hand back to `/api/pty?attach=` so it reattaches instead of spawning — an opaque string that may contain NUL separators (`token\0profile\0resume`), so send it percent-encoded and keep polling with the token you generated rather than with this key. The answer describes the instant of the call: `/api/pty` has no attach-only mode, so a PTY reaped before the upgrade is spawned fresh there. Read-only: nothing is spawned, attached, reaped or allocated. An invalid `channel` or `attach` returns `422`.
+
 ### GET /api/sessions
 
 Returns the 20 most recent sessions with metadata (model, token counts, timestamps, preview).

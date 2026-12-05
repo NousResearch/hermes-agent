@@ -218,7 +218,14 @@ def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
 
     if provider in _DOT_TO_HYPHEN_PROVIDERS:
         bare = _strip_matching_provider_prefix(name, provider)
-        return bare if "/" in bare else _dots_to_hyphens(bare)
+        if "/" in bare or not bare.lower().startswith("claude-"):
+            # Only Claude ids hyphenate on Anthropic's wire (claude-opus-4.6 -> claude-opus-4-6).
+            # Third-party names reaching an anthropic-wire endpoint are the user's as typed:
+            # z.ai's Anthropic-compatible API serves dotted ids (glm-5.4), and hyphenating
+            # them mints a nonexistent model. Same bug fixed in anthropic_message_convert
+            # (#17171); this covers the picker/agent_init path.
+            return bare
+        return _dots_to_hyphens(bare)
 
     # A profile that owns its id space (alias table, dash-to-dot repair) answers first; a wrong
     # notation otherwise hits HTTP 400 model_not_supported. See issue #6879.

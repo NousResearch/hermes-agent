@@ -1555,19 +1555,40 @@ def _merge_unexpected_disk_jobs(
     return jobs + recovered
 
 
+_PRESERVE_CONTROL_LEDGER = object()
+
+
+def _load_control_ledger_unlocked() -> list[dict[str, Any]]:
+    """Read the profile's control receipts while the caller holds ``_jobs_lock``."""
+    jobs_file = _current_cron_store().jobs_file
+    if not jobs_file.exists():
+        return []
+    data, _ = _parse_jobs_file(jobs_file)
+    if not isinstance(data, dict):
+        return []
+    ledger = data.get("control_ledger", [])
+    return ledger if isinstance(ledger, list) else []
+
+
 def _unlink_quiet(path: Optional[str]) -> None:
     if path is not None:
         with contextlib.suppress(OSError):
             os.unlink(path)
 
 
-def _stage_jobs_payload(jobs_file: Path, jobs: list[dict[str, Any]]) -> str:
-    """Serialize the store payload to a fsynced temp file beside the resolved *jobs_file*; return its path."""
+def _stage_jobs_payload(
+    jobs_file: Path, jobs: list[dict[str, Any]], control_ledger: list[dict[str, Any]],
+) -> str:
+    """Serialize jobs and control receipts to one fsynced, atomically replaceable payload."""
     fd, tmp_path = mkstemp_beside(jobs_file, suffix=".tmp", prefix=".jobs_")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(
-                {"jobs": jobs, "updated_at": _hermes_now().isoformat()},
+                {
+                    "jobs": jobs,
+                    "control_ledger": control_ledger,
+                    "updated_at": _hermes_now().isoformat(),
+                },
                 f, indent=2, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
@@ -1583,10 +1604,14 @@ _SAVE_JOBS_MERGE_ATTEMPTS = 5
 def _save_jobs_unlocked(
     jobs: list[dict[str, Any]], *, removed_ids: Optional[Collection[str]] = None,
     replace: bool = False,
+    control_ledger: Any = _PRESERVE_CONTROL_LEDGER,
 ):
-    """Save all jobs; caller must hold _jobs_lock(). ``removed_ids`` = intentional deletes;
-    ``replace=True`` skips the shrink-merge guard and the corrupt-store refusal (wholesale
-    rewrite for tests, disaster recovery and load_jobs' auto-repair of unmergeable shapes)."""
+    """Save all jobs; caller must hold _jobs_lock().
+
+    ``control_ledger`` replaces the durable receipt ledger in the same atomic file commit. Ordinary
+    job writers preserve the current ledger. ``removed_ids`` and ``replace`` retain their existing
+    shrink-merge semantics.
+    """
     jobs_file = _current_cron_store().jobs_file
     ensure_dirs()
     # Owner snapshot BEFORE replace so a root writer can hand the file back to the gateway user.
@@ -1595,6 +1620,8 @@ def _save_jobs_unlocked(
         with contextlib.suppress(OSError):
             _stat_before = os.stat(probe)
             break
+    if control_ledger is _PRESERVE_CONTROL_LEDGER:
+        control_ledger = _load_control_ledger_unlocked()
 
     # Shrink-merge loop: merge, stage, re-peek, repeat; the last attempt writes without a re-peek.
     tmp_path = None
@@ -1602,7 +1629,7 @@ def _save_jobs_unlocked(
         for attempt in range(_SAVE_JOBS_MERGE_ATTEMPTS + 1):
             if not replace:
                 jobs = _merge_unexpected_disk_jobs(jobs, removed_ids=removed_ids)
-            tmp_path = _stage_jobs_payload(jobs_file, jobs)
+            tmp_path = _stage_jobs_payload(jobs_file, jobs, control_ledger)
             # Verify-after-stage: a sibling landing during serialization forces another merge round.
             if (
                 not replace

@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { dismissAutoProject, restoreAutoProject } from '@/store/layout'
 import { notify } from '@/store/notifications'
-import { revealPath } from '@/store/projects'
+import { archiveProjectGroup, revealPath } from '@/store/projects'
 
 import { ProjectMenu } from './project-menu'
 import type { SidebarProjectTree } from './workspace-groups'
@@ -35,7 +35,11 @@ vi.mock('@/i18n', () => ({
         projects: {
           copyPath: 'Copy path',
           deleteConfirm: 'This cannot be undone.',
+          archiveGroupBody: (n: number) => `${n} chats will be archived`,
+          archiveGroupConfirm: 'Archive',
+          archiveGroupTitle: (name: string) => `Archive group ${name}?`,
           menu: 'Actions',
+          menuArchiveGroup: 'Archive group…',
           menuAddFolder: 'Add folder',
           menuAppearance: 'Appearance',
           menuDelete: 'Delete',
@@ -71,6 +75,16 @@ vi.mock('@/store/notifications', () => ({
 }))
 
 vi.mock('@/store/projects', () => ({
+  $projectsRpcAvailable: {
+    get: () => true,
+    listen: () => () => {},
+    subscribe: (fn: (v: boolean) => void) => {
+      fn(true)
+
+      return () => {}
+    }
+  },
+  archiveProjectGroup: vi.fn().mockResolvedValue(undefined),
   copyPath: vi.fn(),
   deleteProject: vi.fn(),
   openProjectAddFolder: vi.fn(),
@@ -86,7 +100,8 @@ const project = {
   id: 'p1',
   isAuto: false,
   label: 'Test D',
-  path: '/repo'
+  path: '/repo',
+  sessionCount: 3
 } as unknown as SidebarProjectTree
 
 const autoProject = {
@@ -165,5 +180,28 @@ describe('ProjectMenu', () => {
     expect(reveal.getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(reveal)
     expect(revealPath).not.toHaveBeenCalled()
+  }, 15000)
+
+  it('archives the whole group only after confirming, for explicit projects', async () => {
+    render(<ProjectMenu isActive={false} project={project} />)
+    openTriggerMenu(screen.getByRole('button', { name: 'Actions' }))
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive group…' }))
+
+    expect(archiveProjectGroup).not.toHaveBeenCalled()
+    expect(await screen.findByText('3 chats will be archived')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+
+    await waitFor(() => expect(archiveProjectGroup).toHaveBeenCalledWith('p1'))
+  }, 15000)
+
+  it('does not offer group archiving for an auto project', async () => {
+    render(<ProjectMenu isActive={false} project={autoProject} />)
+    openTriggerMenu(screen.getByRole('button', { name: 'Actions' }))
+
+    await screen.findByRole('menuitem', { name: 'Remove from sidebar' })
+
+    expect(screen.queryByRole('menuitem', { name: 'Archive group…' })).toBeNull()
   }, 15000)
 })

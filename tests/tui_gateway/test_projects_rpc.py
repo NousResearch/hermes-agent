@@ -149,6 +149,65 @@ def test_update_and_archive(tmp_path):
     assert all(p["id"] != pid or p["archived"] for p in payload["projects"])
 
 
+def _group_fixture(tmp_path):
+    """Two explicit projects as sibling folders of ONE git repo, one chat in each (plus one the user
+    archived earlier in A)."""
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    repo = tmp_path / "work"
+    (repo / ".git").mkdir(parents=True)
+    ids = {}
+    for name in ("a", "b"):
+        folder = repo / name
+        folder.mkdir()
+        ids[name] = _call("projects.create", {"name": name.upper(), "folders": [str(folder)]})["project"]["id"]
+    db = server._get_db()
+    for sid, name, archived in (("chat-a", "a", None), ("chat-a-old", "a", True), ("chat-b", "b", None)):
+        seed_session(db, sid, "desktop", cwd=str(repo / name), archived=archived)
+        seed_messages(db, sid, {"role": "user", "content": sid})
+    return ids
+
+
+def _tree_labels():
+    return {p["label"]: p for p in _call("projects.tree")["projects"]}
+
+
+def test_archive_group_takes_only_its_own_chats_and_restore_returns_them(tmp_path):
+    ids = _group_fixture(tmp_path)
+
+    result = _call("projects.archive", {"id": ids["a"], "include_sessions": True})
+
+    assert (result["sessions"], result["skipped_running"]) == (1, 0)
+    labels = _tree_labels()
+    assert "A" not in labels and labels["B"]["sessionIds"] == ["chat-b"]
+    # The archived chats must not resurface under an auto project keyed by the parent repo.
+    assert all(not p["sessionIds"] for p in labels.values() if p["isAuto"])
+
+    restored = _call("projects.archive", {"id": ids["a"], "restore": True, "include_sessions": True})
+
+    assert restored["sessions"] == 1
+    # chat-a-old was archived by the user before the group action, so it stays archived.
+    assert _tree_labels()["A"]["sessionIds"] == ["chat-a"]
+
+
+def test_archive_group_leaves_a_running_chat_alone(tmp_path, monkeypatch):
+    ids = _group_fixture(tmp_path)
+    monkeypatch.setitem(server._sessions, "rt1", {"session_key": "chat-a", "running": True})
+
+    result = _call("projects.archive", {"id": ids["a"], "include_sessions": True})
+
+    assert (result["sessions"], result["skipped_running"]) == (0, 1)
+    assert server._get_db().sessions.get("chat-a").archived is False
+
+
+def test_archive_without_include_sessions_keeps_chats(tmp_path):
+    ids = _group_fixture(tmp_path)
+
+    _call("projects.archive", {"id": ids["a"]})
+
+    assert server._get_db().sessions.get("chat-a").archived is False
+
+
 def test_get_unknown_returns_error():
     resp = server._methods["projects.get"](1, {"id": "nope"})
     assert "error" in resp

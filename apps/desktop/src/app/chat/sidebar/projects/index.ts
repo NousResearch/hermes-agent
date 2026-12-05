@@ -1,4 +1,5 @@
 // Public surface of the project/worktree sidebar, consumed by the sidebar root.
+export { ArchivedGroups } from './archived-groups'
 export { EnteredProjectContent } from './entered-content'
 export { enteredProjectLiveRows } from './gateway-project-rows'
 export {

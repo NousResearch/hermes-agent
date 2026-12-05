@@ -26,6 +26,8 @@ import { cn } from '@/lib/utils'
 import { $panesFlipped, dismissAutoProject, restoreAutoProject } from '@/store/layout'
 import { notify } from '@/store/notifications'
 import {
+  $projectsRpcAvailable,
+  archiveProjectGroup,
   copyPath,
   deleteProject,
   openProjectAddFolder,
@@ -61,6 +63,9 @@ function useProjectActions({
   const p = t.sidebar.projects
   const target = { id: project.id, name: project.label }
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
+  const [confirmArchiveOpen, setConfirmArchiveOpen] = useState(false)
+  // An older backend has no projects RPC at all; hide the action rather than fail on click.
+  const projectsRpc = useStore($projectsRpcAvailable)
 
   const removeAuto = () => {
     // Capture the id now: the row unmounts (and, when scoped, the scope exits)
@@ -151,19 +156,43 @@ function useProjectActions({
         variant: 'destructive'
       }
 
+  // Archives the project AND its chats in one step (explicit projects only).
+  const archiveItem: ActionItemSpec | null =
+    project.isAuto || projectsRpc === false
+      ? null
+      : { icon: 'archive', key: 'archive-group', label: p.menuArchiveGroup, onSelect: () => setConfirmArchiveOpen(true) }
+
+  const confirmArchive = async () => {
+    await archiveProjectGroup(project.id)
+
+    if (scoped) {
+      onExitScope?.()
+    }
+  }
+
   const confirmDialog = (
-    <ConfirmDialog
-      confirmLabel={p.menuDelete}
-      description={p.deleteConfirm}
-      destructive
-      onClose={() => setConfirmDeleteOpen(false)}
-      onConfirm={confirmDelete}
-      open={confirmDeleteOpen}
-      title={`${p.menuDelete} "${project.label}"?`}
-    />
+    <>
+      <ConfirmDialog
+        confirmLabel={p.menuDelete}
+        description={p.deleteConfirm}
+        destructive
+        onClose={() => setConfirmDeleteOpen(false)}
+        onConfirm={confirmDelete}
+        open={confirmDeleteOpen}
+        title={`${p.menuDelete} "${project.label}"?`}
+      />
+      <ConfirmDialog
+        confirmLabel={p.archiveGroupConfirm}
+        description={p.archiveGroupBody(project.sessionCount)}
+        onClose={() => setConfirmArchiveOpen(false)}
+        onConfirm={confirmArchive}
+        open={confirmArchiveOpen}
+        title={p.archiveGroupTitle(project.label)}
+      />
+    </>
   )
 
-  return { confirmDialog, dangerItem, identityItems, pathItems }
+  return { archiveItem, confirmDialog, dangerItem, identityItems, pathItems }
 }
 
 // Per-project actions. The kebab keeps its row-anchored Appearance popover; the
@@ -195,7 +224,7 @@ export function ProjectMenu({
   // when the panes are flipped (sidebar on the right).
   const panesFlipped = useStore($panesFlipped)
 
-  const { confirmDialog, dangerItem, identityItems, pathItems } = useProjectActions({
+  const { archiveItem, confirmDialog, dangerItem, identityItems, pathItems } = useProjectActions({
     isActive,
     onExitScope,
     project,
@@ -280,6 +309,7 @@ export function ProjectMenu({
           )}
           {pathItems.map(item => renderActionItem(DROPDOWN_KIT, item))}
           <DropdownMenuSeparator />
+          {archiveItem && renderActionItem(DROPDOWN_KIT, archiveItem)}
           {renderActionItem(DROPDOWN_KIT, dangerItem)}
         </DropdownMenuContent>
       </DropdownMenu>
@@ -324,7 +354,7 @@ export function ProjectContextMenu({
   const { t } = useI18n()
   const p = t.sidebar.projects
 
-  const { confirmDialog, dangerItem, identityItems, pathItems } = useProjectActions({
+  const { archiveItem, confirmDialog, dangerItem, identityItems, pathItems } = useProjectActions({
     isActive,
     onExitScope,
     project,
@@ -360,6 +390,7 @@ export function ProjectContextMenu({
       {(identityItems.length > 0 || canTheme) && <kit.Separator />}
       {pathItems.map(item => renderActionItem(kit, item))}
       <kit.Separator />
+      {archiveItem && renderActionItem(kit, archiveItem)}
       {renderActionItem(kit, dangerItem)}
     </>
   )

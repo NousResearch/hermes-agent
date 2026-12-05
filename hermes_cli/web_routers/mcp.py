@@ -124,7 +124,9 @@ async def add_mcp_server(body: MCPServerCreate, profile: Optional[str] = None):
                 raise HTTPException(status_code=409, detail=f"Server '{name}' already exists")
             if bearer_token is not None:
                 env_write_allowed_or_409(_env_key_for_server(name), "set")
-                server_config["headers"] = _save_bearer_auth_token(name, bearer_token)
+                saved_headers = _save_bearer_auth_token(name, bearer_token)
+                if server_config.get("auth") != "query":
+                    server_config["headers"] = saved_headers
             return _save_mcp_server(name, server_config)
 
     def _run():

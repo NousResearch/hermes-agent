@@ -2,6 +2,7 @@
 from dataclasses import asdict
 
 from acp_adapter.catalog import catalog_sessions, logical_session_id
+from gateway.owner_identity import host_owner_subject
 from persistence.authority.runtime import parse_mutation
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import session_row
@@ -15,13 +16,13 @@ def _acp_local_session(db, epoch, cwd):
     from gateway.session_lifecycle import _now
     from persistence.authority.bindings import local_session_id
     from gateway.session_policy import build_policy
-    sid = local_session_id('profile', 'human', 'editor')
-    source = SessionSource(platform=Platform.LOCAL, chat_id=sid, user_id='human', chat_type='dm')
+    sid = local_session_id('profile', host_owner_subject(), 'editor')
+    source = SessionSource(platform=Platform.LOCAL, chat_id=sid, user_id=host_owner_subject(), chat_type='dm')
     entry = SessionEntry('local:' + sid, sid, _now(), _now(), origin=source, platform=Platform.LOCAL)
     policy = build_policy({'source': 'acp', 'cwd': str(cwd), 'model': 'm', 'toolsets': []},
                           {'platform_toolsets': {'acp': []}}, private_secrets={})
     commit_local_session(db, epoch=epoch, receipt={
-        'profile_id': 'profile', 'principal_id': 'human', 'request_id': 'editor', 'session_id': sid,
+        'profile_id': 'profile', 'principal_id': host_owner_subject(), 'request_id': 'editor', 'session_id': sid,
         'route': entry.session_key, 'entry': entry.to_dict(), 'policy': asdict(policy)})
     return sid
 
@@ -33,7 +34,7 @@ def test_reset_child_maps_to_its_owner_while_legacy_reset_histories_stay_indepen
         sid = _acp_local_session(db, epoch, tmp_path)
         seed_messages(db, sid, {'role': 'user', 'content': 'before reset'})
         row = session_row(db, sid)
-        child = db.runtime.mutate(epoch, principal_id='human', session_id=sid,
+        child = db.runtime.mutate(epoch, principal_id=host_owner_subject(), session_id=sid,
             request_id='reset', command=parse_mutation('reset', {}), expected_revision=row['runtime_revision'],
             expected_generation=row['runtime_generation'], owner=None).result['target_session_id']
         seed_messages(db, child, {'role': 'user', 'content': 'after reset'})

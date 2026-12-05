@@ -47,7 +47,11 @@ class CatalogPlatform:
     install_command: str
 
     def to_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "blocked_reason": BLOCKED_SENTENCES.get(self.blocked, "")}
+        from hermes_cli.plugin_catalog_presence import first_sentence
+
+        preview = first_sentence(self.disclosure)
+        return {**asdict(self), "disclosure": preview, "disclosure_more": self.disclosure[len(preview):].lstrip(),
+                "blocked_reason": BLOCKED_SENTENCES.get(self.blocked, "")}
 
 
 def badge_for(entry: Any) -> Optional[Badge]:
@@ -133,7 +137,7 @@ def available_catalog_platforms(provided: Optional[Collection[str]] = None) -> l
     from hermes_cli.default_plugins import fetch_allowed
     from hermes_cli.memory_provider_migration import _install_command
     from hermes_cli.plugin_catalog import load_catalog_live, match_removed, resolved_removed_entries
-    from hermes_cli.plugin_catalog_presence import disclosure, first_sentence
+    from hermes_cli.plugin_catalog_presence import first_sentence, full_disclosure
     from hermes_constants import get_hermes_home
 
     home = get_hermes_home()
@@ -149,7 +153,7 @@ def available_catalog_platforms(provided: Optional[Collection[str]] = None) -> l
     removed = resolved_removed_entries()
     blocked = "" if fetch_allowed(home) else LAZY_OFF
     rows = [CatalogPlatform(name=e.name, title=e.title or e.name, badge=badge,
-                            summary=first_sentence(e.description), disclosure=disclosure(e.description),
+                            summary=first_sentence(e.description), disclosure=full_disclosure(e.description),
                             blocked=blocked, install_command=_install_command(e.name, home))
             for e, badge in offered
             if not (match_removed(e.name, removed) or match_removed(e.repo, removed)) and _runs_here(e)]

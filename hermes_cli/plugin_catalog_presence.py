@@ -183,10 +183,15 @@ def presence_for(names: list[str]) -> list[dict[str, Any]]:
             for entry, state in zip(entries, found)]
 
 
+def full_disclosure(text: str) -> str:
+    """Everything after the catalog disclosure marker, including later sentences."""
+    match = _DISCLOSURE.search(" ".join(str(text or "").split()))
+    return match.group(1) if match else ""
+
+
 def disclosure(text: str) -> str:
     """The sentence after the description's ``Disclosure:`` (or ``Disclosure —``) marker; empty when absent."""
-    match = _DISCLOSURE.search(" ".join(str(text or "").split()))
-    return first_sentence(match.group(1)) if match else ""
+    return first_sentence(full_disclosure(text))
 
 
 def first_sentence(text: str) -> str:

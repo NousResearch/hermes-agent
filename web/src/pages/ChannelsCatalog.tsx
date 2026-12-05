@@ -114,10 +114,17 @@ export function AvailablePlatforms({
                 {row.summary && (
                   <span className="text-xs text-muted-foreground">{row.summary}</span>
                 )}
-                {row.disclosure && (
-                  <span className="text-xs text-muted-foreground">
-                    {copy.disclosure} {row.disclosure}
-                  </span>
+                {row.disclosure_more ? (
+                  <details className="text-xs text-muted-foreground">
+                    <summary className="cursor-pointer">{copy.disclosure} {row.disclosure}</summary>
+                    <p>{row.disclosure_more}</p>
+                  </details>
+                ) : (
+                  row.disclosure && (
+                    <span className="text-xs text-muted-foreground">
+                      {copy.disclosure} {row.disclosure}
+                    </span>
+                  )
                 )}
                 {row.blocked && (
                   <>

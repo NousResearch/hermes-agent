@@ -187,10 +187,19 @@ export function CatalogPlatformDetail({
             <span className={CAPTION}>{c.notInstalled}</span>
           </div>
           <p className={cn('mt-1', CAPTION)}>{row.summary}</p>
-          {row.disclosure && (
-            <p className={cn('mt-1', CAPTION)}>
-              <span className="font-medium">{c.disclosure}</span> {row.disclosure}
-            </p>
+          {row.disclosure_more ? (
+            <details className={cn('mt-1', CAPTION)} key={row.name}>
+              <summary className="cursor-pointer">
+                <span className="font-medium">{c.disclosure}</span> {row.disclosure}
+              </summary>
+              <p>{row.disclosure_more}</p>
+            </details>
+          ) : (
+            row.disclosure && (
+              <p className={cn('mt-1', CAPTION)}>
+                <span className="font-medium">{c.disclosure}</span> {row.disclosure}
+              </p>
+            )
           )}
         </div>
       </header>

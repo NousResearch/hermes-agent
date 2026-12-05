@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- this module sits exactly at its cap on main (4190); persisting `summary` as `result` in complete_task is a 9-line behaviour fix at the existing chokepoint, and splitting kanban_db.py into a package is a separate change
 """SQLite-backed Kanban board shared across profiles (the cross-profile coordination primitive).
 
 Lives under the shared Hermes root: ``default`` board DB at ``<root>/kanban.db`` (pre-boards
@@ -2620,6 +2621,15 @@ def complete_task(
     auditable event. Approving a card out of ``review`` stays exempt.
     """
     now = int(time.time())
+    # A close that carried only ``summary`` used to land with ``result`` NULL:
+    # the evidence gate accepts a stripped ``summary``, but the UPDATE below
+    # writes ``result`` verbatim, so the card read mute — ``result_len: 0`` on
+    # its ``completed`` event — and the summary was the only surviving record.
+    # The summary IS the closing reason, so persist it as ``result`` when no
+    # substantive ``result`` was given. Nothing is invented: a close with
+    # neither field is still refused by ``_gate_empty_completion``.
+    if not (isinstance(result, str) and result.strip()) and isinstance(summary, str) and summary.strip():
+        result = summary
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
     if not _parents_satisfied(conn, task_id):
         return False

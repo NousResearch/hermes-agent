@@ -45,7 +45,10 @@ export function sessionBranchPr(
 
 /**
  * The conversation's live checkouts, one per folder: the composer's own folder
- * first, then each lane's in the order the backend first saw it. A checkout
+ * first, then each lane's in the order the backend first saw it. A subagent is
+ * listed under the checkout it reached last: every lane starts in the folder
+ * its parent gave it, and naming all twenty under that folder says nothing
+ * (another checkout no lane ended in keeps the lanes that touched it). A checkout
  * whose PR merged or closed is finished work and drops out (a removed folder
  * is already gone from the backend's answer), so a 20-lane fan-out lists only
  * the lanes still in flight.
@@ -56,10 +59,19 @@ export function liveSessionBranches(
   folder?: { branch: null | string; path: string }
 ): SessionBranch[] {
   const byPath = new Map<string, SessionBranch>()
+  const passedThrough = new Map<string, SessionLane[]>()
+  const lastPath = new Map<string, string>()
 
-  if (folder?.path) {
-    const path = trimSlash(folder.path)
-    byPath.set(path, { branch: folder.branch, lanes: [], path, repo: path })
+  for (const row of rows) {
+    if (row.subagent_id) {
+      lastPath.set(row.subagent_id, trimSlash(row.path))
+    }
+  }
+
+  const folderPath = folder?.path ? trimSlash(folder.path) : null
+
+  if (folder && folderPath) {
+    byPath.set(folderPath, { branch: folder.branch, lanes: [], path: folderPath, repo: folderPath })
   }
 
   for (const row of rows) {
@@ -76,19 +88,34 @@ export function liveSessionBranches(
     entry.repo = row.repo || entry.repo
     entry.branch = row.branch ?? entry.branch
     const subagentId = row.subagent_id ?? null
+    const lane = { goal: row.goal ?? null, subagentId }
+    const lanes = subagentId && lastPath.get(subagentId) !== path ? (passedThrough.get(path) ?? []) : entry.lanes
 
-    if (!entry.lanes.some(lane => lane.subagentId === subagentId)) {
-      entry.lanes.push({ goal: row.goal ?? null, subagentId })
+    if (!lanes.some(known => known.subagentId === subagentId)) {
+      lanes.push(lane)
+    }
+
+    if (lanes !== entry.lanes) {
+      passedThrough.set(path, lanes)
     }
 
     byPath.set(path, entry)
   }
 
-  return [...byPath.values()].filter(entry => {
-    const bucket = pullRequestBucket(sessionBranchPr(entry, prs))
+  return (
+    [...byPath.values()]
+      // The composer's own folder with no lane of its own is the chat's ("This chat").
+      .map(entry =>
+        entry.lanes.length || entry.path === folderPath
+          ? entry
+          : { ...entry, lanes: passedThrough.get(entry.path) ?? [] }
+      )
+      .filter(entry => {
+        const bucket = pullRequestBucket(sessionBranchPr(entry, prs))
 
-    return bucket !== 'merged' && bucket !== 'closed'
-  })
+        return bucket !== 'merged' && bucket !== 'closed'
+      })
+  )
 }
 
 /** Branch lookups for every recorded checkout, grouped per repository (one `gh` call each). */

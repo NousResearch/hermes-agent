@@ -427,6 +427,20 @@ describe('Portal sidebar', () => {
     expect(await within(hermes()).findByRole('button', { name: 'Load more' })).toBeTruthy()
   })
 
+  it('keeps an agent whose loaded chats are all pinned foldable while its older chats are unloaded', async () => {
+    // Research's only loaded chat is pinned, so its own list starts empty: the page still waiting on
+    // the backend is what the list holds, and the agent folds over it.
+    $sessionProfilesTruncated.set({ research: true })
+    mount()
+    const research = () => screen.getByRole('group', { name: /^Research ·/ })
+
+    expect(await within(research()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+    fireEvent.click(within(research()).getByRole('button', { name: 'Collapse: Research' }))
+    expect(within(research()).queryByRole('button', { name: 'Load more' })).toBeNull()
+    fireEvent.click(within(research()).getByRole('button', { name: 'Expand: Research' }))
+    expect(await within(research()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+  })
+
   it('retains agent expansion across navigation remounts and hide/show', () => {
     $sessions.set([
       ...$sessions.get(),

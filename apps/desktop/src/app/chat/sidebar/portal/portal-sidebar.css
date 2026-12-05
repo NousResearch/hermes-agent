@@ -1267,6 +1267,12 @@ button.portal-section-title:hover {
   display: none;
 }
 
+/* Its pager for chats still on the backend is content too (HADESK-268): an agent whose loaded chats
+   are all pinned still pages in the older ones. */
+.portal-agent-sessions:has([data-load-more]) {
+  display: block;
+}
+
 /* The agent's live Screen is a chat-shaped row that stands without chats: its list always shows.
    With chats under it the two lists read as one, on the chat rows' pitch: the padding between
    them goes. */

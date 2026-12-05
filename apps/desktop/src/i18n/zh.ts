@@ -4454,7 +4454,21 @@ export const zhOverrides = {
     page: {
       copyPageUrl: '复制页面 URL',
       inspectElement: '检查元素'
+    },
+    selection: {
+      askInSideChat: '在侧边对话中提问'
     }
+  },
+
+  sideChat: {
+    title: '侧边对话',
+    description: '第二条对话，可以读取当前对话；回答只留在这里，不会写入主对话。',
+    questionLabel: '问题',
+    questionPlaceholder: '就这段对话提问…',
+    shareContext: '把当前对话作为上下文',
+    start: '开始侧边对话',
+    open: '打开侧边对话',
+    failed: '侧边对话启动失败'
   },
 
   assistant: {

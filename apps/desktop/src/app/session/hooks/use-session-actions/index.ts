@@ -779,7 +779,11 @@ export function useSessionActions({
   )
 
   const submitTextToNewSession = useCallback(
-    async (text: string, owner?: string): Promise<{ runtimeSessionId: string; sessionId: string }> => {
+    async (
+      text: string,
+      owner?: string,
+      options?: { navigate?: boolean }
+    ): Promise<{ runtimeSessionId: string; sessionId: string }> => {
       // IPC delivers the quick-entry submit as one task, and the drift guard
       // classifies by route/selection tokens. Capture them BEFORE the create:
       // the session.create round-trip is seconds long, and this call's own
@@ -864,7 +868,11 @@ export function useSessionActions({
           throw error
         }
 
-        navigate(sessionRoute(stored), { replace: true })
+        // A side chat mints its session in the background: the main thread stays
+        // put, and the caller opens the new session as a tile beside it.
+        if (options?.navigate !== false) {
+          navigate(sessionRoute(stored), { replace: true })
+        }
 
         return { runtimeSessionId: created.session_id, sessionId: stored }
       } finally {
@@ -924,7 +932,7 @@ export function useSessionActions({
         route?: AgentProfileRoute | null
         workspaceScope?: SessionTileWorkspaceScope
       }
-    ) => {
+    ): Promise<string | undefined> => {
       const listed = options?.listed ?? true
 
       try {
@@ -1077,7 +1085,7 @@ export function useSessionActions({
           await closeCreated.catch(() => undefined)
           notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
 
-          return
+          return undefined
         }
 
         markSessionCreatedThisRun(stored)
@@ -1119,8 +1127,14 @@ export function useSessionActions({
         if (listed) {
           broadcastSessionsChanged()
         }
+
+        // The id is the caller's handle on what it just opened — a side chat
+        // records it against its main conversation (store/side-chat).
+        return stored
       } catch (error) {
         notifyError(error, copy.createSessionFailed)
+
+        return undefined
       }
     },
     [copy, requestGateway, updateSessionState]

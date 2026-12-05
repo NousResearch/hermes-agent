@@ -4043,6 +4043,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       copyPageUrl: string
       inspectElement: string
     }
+    selection: {
+      askInSideChat: string
+    }
+  }
+
+  sideChat: {
+    title: string
+    description: string
+    questionLabel: string
+    questionPlaceholder: string
+    shareContext: string
+    start: string
+    open: string
+    failed: string
   }
 
   assistant: {

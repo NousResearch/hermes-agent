@@ -9,7 +9,7 @@ type OpenNewSessionTile = ReturnType<typeof useSessionActions>['openNewSessionTi
 // reuse check cannot see it. Clicks meanwhile belong to that pending draft
 // (the create fronts it when it lands) rather than each starting a twin. The
 // latch is per window, like the tab strip, and clears on success or failure.
-let pendingDraftCreate: null | Promise<void> = null
+let pendingDraftCreate: null | Promise<unknown> = null
 
 /**
  * The tab-strip "+" and ⌘T: open a new session as its own tab (stacked into

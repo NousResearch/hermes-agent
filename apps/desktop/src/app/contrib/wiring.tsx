@@ -31,6 +31,7 @@ import { emitGatewayEvent } from '@/contrib/events'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isMessagingSource } from '@/lib/session-source'
+import { buildSideChatPrompt } from '@/lib/side-chat-prompt'
 import { activateWakeIndicator } from '@/lib/wake-indicator'
 import { playWakeSound } from '@/lib/wake-sound'
 import { clearAgentPluginRestartsForConnectionSwitch } from '@/store/agent-plugin-restart'
@@ -80,8 +81,15 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { $sessionStates, openSessionTile } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
+import {
+  rememberSideChatSession,
+  setSideChatDelegate,
+  type SideChatSeed,
+  sideChatSessionFor
+} from '@/store/side-chat'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { armWakeWord, stopClientCapture } from '@/store/wake-word'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows'
@@ -737,6 +745,70 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     },
     [branchCurrentSession, refreshSessions]
   )
+
+  // SIDE CHAT — a second conversation seeded with this one, docked beside it.
+  //
+  // The seed rides the FIRST message of a real session (see
+  // lib/side-chat-prompt.ts) rather than living in renderer state, so the
+  // thread keeps working — model, tools, streaming — with no second chat
+  // engine, and the handoff is a one-way snapshot: nothing the side chat says
+  // ever reaches the main conversation.
+  const startSideChat = useCallback(
+    async (seed: SideChatSeed | null) => {
+      const mainStoredId = selectedStoredSessionIdRef.current
+      const existing = sideChatSessionFor(mainStoredId)
+
+      // "Open my side chat": front the thread this conversation already has,
+      // or start an empty one beside the conversation — no prompt in between.
+      // A side chat is a place to think next to the main thread, so asking for
+      // its first question before it exists is a dialog for nothing: the tile
+      // opens with an empty composer and the user types there.
+      if (!seed) {
+        if (existing && $sessions.get().some(row => sessionMatchesStoredId(row, existing))) {
+          openSessionTile(existing, 'right')
+
+          return
+        }
+
+        // Unlisted: a side chat is a reading companion, not a row in the
+        // conversation list. Closing the tile deletes it either way.
+        const created = await openNewSessionTile('right', { listed: false })
+
+        if (created && mainStoredId) {
+          rememberSideChatSession(mainStoredId, created)
+        }
+
+        return
+      }
+
+      const runtimeId = activeSessionIdRef.current
+
+      const messages = runtimeId ? ($sessionStates.get()[runtimeId]?.messages ?? []) : $messages.get()
+
+      try {
+        const created = await submitTextToNewSession(
+          buildSideChatPrompt(seed.question, seed.shareContext ? messages : []),
+          `side-chat-${mainStoredId ?? 'draft'}`,
+          { navigate: false }
+        )
+
+        if (mainStoredId) {
+          rememberSideChatSession(mainStoredId, created.sessionId)
+        }
+
+        openSessionTile(created.sessionId, 'right')
+      } catch (error) {
+        notifyError(error, translateNow('sideChat.failed'))
+      }
+    },
+    [activeSessionIdRef, openNewSessionTile, selectedStoredSessionIdRef, submitTextToNewSession]
+  )
+
+  useEffect(() => {
+    setSideChatDelegate({ start: startSideChat })
+
+    return () => setSideChatDelegate(null)
+  }, [startSideChat])
 
   const handleSkinCommand = useSkinCommand()
 

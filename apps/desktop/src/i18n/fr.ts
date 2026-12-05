@@ -5049,7 +5049,22 @@ export const frOverrides = {
     page: {
       copyPageUrl: "Copier l'URL de la page",
       inspectElement: "Inspecter l'élément"
+    },
+    selection: {
+      askInSideChat: 'Demander dans le chat latéral'
     }
+  },
+
+  sideChat: {
+    title: 'Chat latéral',
+    description:
+      'Une seconde conversation qui lit celle-ci. Les réponses restent ici — rien n’est ajouté à la conversation principale.',
+    questionLabel: 'Question',
+    questionPlaceholder: 'Poser une question sur cette conversation…',
+    shareContext: 'Inclure cette conversation comme contexte',
+    start: 'Démarrer le chat latéral',
+    open: 'Ouvrir le chat latéral',
+    failed: 'Impossible de démarrer le chat latéral'
   },
   assistant: {
     thread: {

@@ -549,7 +549,7 @@ export const en: Translations = {
     exitHud: 'Exit HUD mode',
     resetHudLayout: 'Reset HUD size and position',
     layoutEditor: 'Layout editor',
-    layoutEditorTitle: mod => `Layout editor — ${mod}-click resets the layout`
+    layoutEditorTitle: mod => `Layout editor — ${mod}-click resets the layout`,
   },
 
   keybinds: {
@@ -4629,7 +4629,22 @@ export const en: Translations = {
     page: {
       copyPageUrl: 'Copy page URL',
       inspectElement: 'Inspect element'
+    },
+    selection: {
+      askInSideChat: 'Ask in side chat'
     }
+  },
+
+  sideChat: {
+    title: 'Side chat',
+    description:
+      'A second conversation that reads this one. Answers stay here — nothing is added to the main conversation.',
+    questionLabel: 'Question',
+    questionPlaceholder: 'Ask about this conversation…',
+    shareContext: 'Include this conversation as context',
+    start: 'Start side chat',
+    open: 'Open side chat',
+    failed: 'Could not start the side chat'
   },
 
   assistant: {

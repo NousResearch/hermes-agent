@@ -119,6 +119,14 @@ class DispatchResult:
     """Memory pressure that restricted this tick: ``"critical"`` (no new
     workers), ``"elevated"`` (at most one), ``None`` (no restriction).
     Reclaim/promotion bookkeeping still ran; deferred tasks stay queued."""
+    slot_wait: Optional[str] = None
+    """Why this tick waited for a free concurrency slot instead of spawning.
+
+    Set only when a board/host concurrency cap was already full, e.g.
+    ``"max_in_progress:3/running:3"`` (host-wide — other boards count too) or
+    ``"max_spawn:2/running:2"`` (this board). NOT a failure: the ready tasks
+    stay queued and are picked up on a later tick. Lets health telemetry tell
+    "waiting for a slot" apart from "dispatcher stuck"."""
 
 
 def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
@@ -130,9 +138,17 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
     CLI daemon and the embedded gateway dispatcher, which otherwise report a
     bare zero-spawn count while ``hermes kanban tail`` is the only place the
     guard reason is written (#111910).
+
+    ``waiting_for_slot=<cap>/running:<n>`` names a full concurrency cap (see
+    :attr:`DispatchResult.slot_wait`). Per-task buckets that are NOT holds are
+    deliberately absent — ``skipped_nonspawnable`` is the documented steady
+    state (control-plane lanes), and ``skipped_per_profile_capped`` is the
+    per-profile variant of the same idea — so neither would belong on a line
+    that answers "why was nothing spawned".
     """
     counts: dict[str, int] = {}
     pressure: Optional[str] = None
+    slot_waits: list[str] = []
     for res in results:
         if res is None:
             continue
@@ -144,10 +160,70 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
             counts["skipped_locked"] = counts.get("skipped_locked", 0) + 1
         if res.memory_pressure:
             pressure = res.memory_pressure
+        if res.slot_wait:
+            slot_waits.append(res.slot_wait)
+        if res.reconciled_orphans:
+            counts["reconciled_orphans"] = counts.get("reconciled_orphans", 0) + len(
+                res.reconciled_orphans
+            )
     parts = [f"{k}={v}" for k, v in sorted(counts.items())]
     if pressure:
         parts.append(f"memory_pressure={pressure}")
+    if slot_waits:
+        parts.append("waiting_for_slot=" + ",".join(sorted(set(slot_waits))))
     return ", ".join(parts)
+
+
+def is_slot_wait_only(results: Iterable[Optional[DispatchResult]]) -> bool:
+    """True iff this tick held ready work back ONLY because a cap is full.
+
+    A board whose concurrency cap is full is *waiting for a slot*, not a
+    broken dispatcher: the ready tasks stay queued and go out on a later tick.
+    Health telemetry uses this to keep the "dispatcher stuck" warning for real
+    faults only.
+
+    Pure slot wait = at least one board reports ``slot_wait``; no board
+    spawned anything; and no board reports real activity or a real hold. A
+    real fault must NEVER be masked by a full cap, so any
+    of ``respawn_guarded`` / ``rate_limited`` / ``skipped_locked`` /
+    ``skipped_unassigned`` / ``crashed`` / ``auto_blocked`` / ``stale`` /
+    ``timed_out`` / ``reconciled_orphans`` breaks the classification — **on
+    the same result as the ``slot_wait`` as well as on any other board**. The
+    reclaim phase runs
+    before the cap is evaluated, so one ``DispatchResult`` can carry both
+    ``slot_wait`` and a real fault flag; such a tick is a fault, not a wait.
+    ``reconciled_orphans`` counts because a requeued orphan is a real
+    bookkeeping fault: without it, a board whose orphans keep requeuing itself
+    could report a pure slot wait indefinitely and never be flagged.
+    Boards that merely had nothing to
+    do (no ``slot_wait``, nothing held) do NOT break it — they contribute
+    nothing to the tick. ``skipped_nonspawnable`` is deliberately NOT listed:
+    it is the documented steady state (control-plane lanes), not a fault.
+    """
+    slot_waits: list[str] = []
+    for res in results:
+        if res is None:
+            continue
+        if res.spawned:
+            return False
+        # Real-fault flags are checked BEFORE the slot_wait branch: a result
+        # that carries both a real fault and a slot_wait is a fault, never a
+        # pure slot wait.
+        if (
+            res.respawn_guarded
+            or res.rate_limited
+            or res.skipped_locked
+            or res.skipped_unassigned
+            or res.crashed
+            or res.auto_blocked
+            or res.stale
+            or res.timed_out
+            or res.reconciled_orphans
+        ):
+            return False
+        if res.slot_wait:
+            slot_waits.append(res.slot_wait)
+    return bool(slot_waits)
 
 
 # Bounded registry of recently-reaped worker exits, filled by the reap loop in
@@ -2060,12 +2136,27 @@ def _tick_spawn_budget(
     # Both ready and review loops consume from the same budget.
     if max_spawn is not None:
         if running_count >= max_spawn:
+            # Cap full is NOT a fault: the ready tasks stay queued and are
+            # picked up on a later tick. Record why so health telemetry can
+            # tell "waiting for a slot" from "dispatcher stuck".
+            result.slot_wait = f"max_spawn:{max_spawn}/running:{running_count}"
+            _kb._log.debug(
+                "kanban dispatch: concurrency slot full (max_spawn=%s, running=%s); "
+                "deferring spawn to a later tick",
+                max_spawn, running_count,
+            )
             return False, None
         spawn_budget = max_spawn - running_count
 
     if max_in_progress is not None:
         total_running = running_count + count_running_tasks_other_boards(board)
         if total_running >= max_in_progress:
+            result.slot_wait = f"max_in_progress:{max_in_progress}/running:{total_running}"
+            _kb._log.debug(
+                "kanban dispatch: concurrency slot full (max_in_progress=%s, running=%s); "
+                "deferring spawn to a later tick",
+                max_in_progress, total_running,
+            )
             return False, None
         remaining = max_in_progress - total_running
         if spawn_budget is None or spawn_budget > remaining:

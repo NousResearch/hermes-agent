@@ -1752,13 +1752,12 @@ def count_running_tasks(conn: sqlite3.Connection) -> int:
         return 0
 
 
-def count_running_tasks_other_boards(board: Optional[str] = None) -> int:
-    """Total ``running`` tasks across every board EXCEPT ``board``.
+def _iter_other_board_connections(board: Optional[str] = None):
+    """Yield ``(slug, conn)`` for every board DB other than *board*'s.
 
-    Caps bound the HOST, but each board's tick only sees its own DB; without
-    this a derived cap of N gets multiplied by the number of active boards.
     Boards are matched by resolved DB path, so ``HERMES_KANBAN_DB`` (pins every
-    board to one file) yields 0. Fails open per board.
+    board to one file) yields nothing. Fails open per board: a broken board is
+    skipped, never raised.
     """
     try:
         current_path = str(_kb.kanban_db_path(board=board).expanduser().resolve())
@@ -1767,8 +1766,7 @@ def count_running_tasks_other_boards(board: Optional[str] = None) -> int:
     try:
         boards = _kb.list_boards(include_archived=False)
     except Exception:
-        return 0
-    total = 0
+        return
     for meta in boards:
         slug = meta.get("slug") or _kb.DEFAULT_BOARD
         try:
@@ -1778,15 +1776,53 @@ def count_running_tasks_other_boards(board: Optional[str] = None) -> int:
                 continue
             if not path.exists():
                 continue
-            other = _kbc.connect(board=slug)
-            try:
-                total += count_running_tasks(other)
-            finally:
-                with contextlib.suppress(Exception):
-                    other.close()
+            yield slug, _kbc.connect(board=slug)
         except Exception:
             continue
+
+
+def count_running_tasks_other_boards(board: Optional[str] = None) -> int:
+    """Total ``running`` tasks across every board EXCEPT ``board``.
+
+    Caps bound the HOST, but each board's tick only sees its own DB; without
+    this a derived cap of N gets multiplied by the number of active boards.
+    Fails open per board.
+    """
+    total = 0
+    for _slug, other in _iter_other_board_connections(board):
+        try:
+            total += count_running_tasks(other)
+        finally:
+            with contextlib.suppress(Exception):
+                other.close()
     return total
+
+
+def count_running_tasks_other_boards_by_assignee(
+    board: Optional[str] = None,
+) -> dict[str, int]:
+    """``running`` tasks per assignee across every board EXCEPT ``board``.
+
+    ``kanban.max_in_progress_per_profile`` bounds a profile on the HOST, but the
+    per-profile counters in :func:`dispatch_once` are read from this board's DB
+    alone — three boards then let one profile hold three slots. Same fail-open
+    contract as :func:`count_running_tasks_other_boards`.
+    """
+    counts: dict[str, int] = {}
+    for _slug, other in _iter_other_board_connections(board):
+        try:
+            for prow in other.execute(
+                "SELECT assignee, COUNT(*) AS n FROM tasks "
+                "WHERE status = 'running' AND assignee IS NOT NULL "
+                "GROUP BY assignee"
+            ):
+                counts[prow["assignee"]] = counts.get(prow["assignee"], 0) + int(prow["n"])
+        except Exception:
+            continue
+        finally:
+            with contextlib.suppress(Exception):
+                other.close()
+    return counts
 
 
 def _memory_pressure_level(sample: Optional[Mapping[str, Any]] = None) -> str:
@@ -2208,6 +2244,11 @@ def _dispatch_once_locked(
             "GROUP BY assignee"
         ):
             per_profile_running[prow["assignee"]] = int(prow["n"])
+        # The profile cap bounds the HOST, so running workers of the same
+        # assignee on OTHER boards count too — otherwise three boards let one
+        # profile hold three slots (same gap the total cap already closed).
+        for assignee, extra in count_running_tasks_other_boards_by_assignee(board).items():
+            per_profile_running[assignee] = per_profile_running.get(assignee, 0) + extra
     # Review-lane reservation: the ready loop runs first and would otherwise
     # consume the ENTIRE shared budget, starving reviews under a sustained ready
     # backlog. When spawnable review work exists and there is any budget, hold

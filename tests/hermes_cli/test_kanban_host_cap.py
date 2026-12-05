@@ -157,6 +157,34 @@ def test_max_in_progress_partial_budget_across_boards(
     assert len(res.spawned) == 1
 
 
+def test_per_profile_cap_counts_other_boards(
+    kanban_home, all_assignees_spawnable,
+):
+    """A profile busy on ANOTHER board cannot take a slot here.
+
+    ``kanban.max_in_progress_per_profile`` bounds a profile on the host, but the
+    per-profile counters were read from this board's DB alone — with three
+    boards one profile could hold three slots.
+    """
+    kb.create_board("second")
+
+    with kbc.connect(board="second") as conn:
+        tid = kb.create_task(conn, title="busy", assignee="alice")
+        assert kb.claim_task(conn, tid) is not None
+
+    spawns: list = []
+    with kbc.connect() as conn:
+        kb.create_task(conn, title="wants-to-run", assignee="alice")
+        res = kbd.dispatch_once(
+            conn, spawn_fn=_fake_spawn_factory(spawns),
+            max_in_progress_per_profile=1,
+        )
+
+    # alice is already running on "second" → her one host slot is spent.
+    assert not spawns
+    assert not res.spawned
+
+
 def test_count_running_tasks_other_boards_fails_open(
     kanban_home, monkeypatch,
 ):

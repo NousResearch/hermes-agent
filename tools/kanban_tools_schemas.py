@@ -554,3 +554,18 @@ KANBAN_LINK_SCHEMA = _schema(
     },
     ["parent_id", "child_id"],
 )
+
+KANBAN_ALLOWED_PROFILES_SCHEMA = _schema(
+    "kanban_allowed_profiles",
+    (
+        "Discover which agent profiles are eligible to receive and execute tasks "
+        "on the current (or specified) Kanban board. Returns the board's profile "
+        "policy (unrestricted, restricted, or empty), eligible profiles with "
+        "descriptions, unavailable configured profiles, and effective eligibility "
+        "after global dispatch restrictions. Orchestrators MUST call this before "
+        "decomposing work or assigning tasks, and must only assign eligible "
+        "profiles. Read-only."
+    ),
+    {},
+    [],
+)

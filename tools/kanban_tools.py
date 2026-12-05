@@ -22,6 +22,7 @@ from tools.registry import no_cache_check_fn, registry, tool_error
 from hermes_cli.config import cfg_get, load_config
 from hermes_cli.kanban_db_project_link import same_dir_workspace
 from tools.kanban_tools_schemas import (
+    KANBAN_ALLOWED_PROFILES_SCHEMA,
     KANBAN_ATTACH_SCHEMA,
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
     KANBAN_COMPLETE_SCHEMA, KANBAN_CREATE_SCHEMA, KANBAN_HEARTBEAT_SCHEMA, KANBAN_LINK_SCHEMA,
@@ -744,6 +745,43 @@ def _handle_list(args: dict, **kw) -> str:
             "promoted": promoted})
 
 
+@_kanban_handler("kanban_allowed_profiles")
+def _handle_allowed_profiles(args: dict, **kw) -> str:
+    _require_orchestrator_tool("kanban_allowed_profiles")
+    board_arg = args.get("board")
+    with _board(board_arg) as (kb, conn):
+        board_slug = board_arg if board_arg else kb.get_current_board()
+        # validate board exists
+        if not kb.board_exists(board_slug):
+            raise _Reject(f"board {board_slug!r} does not exist")
+        from hermes_cli import kanban_db_boards as kbb
+        state = kbb.board_profile_policy_state(board_slug)
+        if state == "invalid":
+            raise _Reject(
+                f"board {board_slug!r} profile policy is invalid; all profiles are denied. "
+                "Repair board.json or recreate the board."
+            )
+        configured = kbb._configured_profile_names(board_slug)
+        effective = kbb.effective_board_profiles(board_slug)
+        unavailable = kbb.unavailable_board_profiles(board_slug)
+        meta = kb.read_board_metadata(board_slug)
+        allowed_list = [
+            {"name": n, "description": kbb.profile_description(n)}
+            for n in effective
+        ]
+        payload = {
+            "board": board_slug,
+            "name": meta.get("name"),
+            "policy": state,
+            "allowed_profiles": allowed_list,
+            "unavailable_profiles": unavailable,
+            "count": None if state == "unrestricted" else len(allowed_list),
+        }
+        # For restricted/empty, also include configured? Already in allowed.
+        # Global info not necessary in tool? Include effective only.
+        return json.dumps(payload)
+
+
 @_kanban_handler("kanban_complete")
 def _handle_complete(args: dict, **kw) -> str:
     """Mark the current task done with a structured handoff."""
@@ -1317,10 +1355,11 @@ def _handle_link(args: dict, **kw) -> str:
 # --- Registration (order preserved: it is the order tools appear in the schema) ---
 
 # kanban_list / kanban_unblock route the board and are hidden from task workers.
-_ORCHESTRATOR_TOOLS = frozenset({"kanban_list", "kanban_unblock"})
+_ORCHESTRATOR_TOOLS = frozenset({"kanban_list", "kanban_unblock", "kanban_allowed_profiles"})
 _TOOLS = (
     ("kanban_show", KANBAN_SHOW_SCHEMA, _handle_show, "📋"),
     ("kanban_list", KANBAN_LIST_SCHEMA, _handle_list, "📋"),
+    ("kanban_allowed_profiles", KANBAN_ALLOWED_PROFILES_SCHEMA, _handle_allowed_profiles, "📋"),
     ("kanban_complete", KANBAN_COMPLETE_SCHEMA, _handle_complete, "✔"),
     ("kanban_block", KANBAN_BLOCK_SCHEMA, _handle_block, "⏸"),
     ("kanban_schedule", KANBAN_SCHEDULE_SCHEMA, _handle_schedule, "⏰"),

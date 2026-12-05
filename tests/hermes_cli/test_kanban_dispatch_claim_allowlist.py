@@ -34,11 +34,12 @@ def test_allowlist_without_default_skips_default_card(kanban_home, all_assignees
     """Fail-closed: the allowlist is set and ``default`` is not on it, so the
     card is neither spawnable (wake-up telemetry) nor claimed (spawn gate),
     even though every profile exists locally."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="foreign card", assignee="default")
     (kanban_home / "config.yaml").write_text(
         "kanban:\n  dispatch_profiles:\n    - sage\n", encoding="utf-8",
     )
     with kbc.connect() as conn:
-        tid = kb.create_task(conn, title="foreign card", assignee="default")
         assert kbd.has_spawnable_ready(conn) is False
         res = kbd.dispatch_once(conn, dry_run=True)
     assert res.spawned == []
@@ -83,11 +84,12 @@ def test_profiles_import_failure_with_allowlist_claims_nothing(kanban_home, monk
     """The gate could not be built (``hermes_cli.profiles`` unimportable) while
     an allowlist is configured: fail closed, claim nothing — a broken import
     state must not widen this home's claim scope to every assignee."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="foreign card", assignee="default")
     (kanban_home / "config.yaml").write_text(
         "kanban:\n  dispatch_profiles:\n    - sage\n", encoding="utf-8",
     )
     with kbc.connect() as conn:
-        tid = kb.create_task(conn, title="foreign card", assignee="default")
         monkeypatch.setitem(sys.modules, "hermes_cli.profiles", None)
         assert kbd.has_spawnable_ready(conn) is False
         assert kbd.dispatch_profile_allowlist_summary().startswith("none (fail-closed: profiles unavailable")
@@ -125,11 +127,12 @@ def test_present_blank_or_null_allowlist_skips_all_cards(
     and must say so once in the log so an upgraded home that copied the old
     ``dispatch_profiles: null`` example is not silently idle (#113620)."""
     rendered = "" if value is None else ' ""'
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="foreign card", assignee="default")
     (kanban_home / "config.yaml").write_text(
         f"kanban:\n  dispatch_profiles:{rendered}\n", encoding="utf-8",
     )
     with kbc.connect() as conn, caplog.at_level("WARNING", logger="hermes_cli.kanban_db"):
-        tid = kb.create_task(conn, title="foreign card", assignee="default")
         res = kbd.dispatch_once(conn, dry_run=True)
     assert res.spawned == []
     assert res.skipped_nonspawnable == [tid]
@@ -146,9 +149,10 @@ def test_allowlist_config_read_failure_skips_all_cards(
     def raise_read_error(**_kwargs):
         raise OSError("config unavailable")
 
-    monkeypatch.setattr(config_effective, "load_user_config_effective", raise_read_error)
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="foreign card", assignee="default")
+    monkeypatch.setattr(config_effective, "load_user_config_effective", raise_read_error)
+    with kbc.connect() as conn:
         res = kbd.dispatch_once(conn, dry_run=True)
     assert res.spawned == []
     assert res.skipped_nonspawnable == [tid]
@@ -168,11 +172,12 @@ def test_non_mapping_config_root_does_not_widen_claims(
     from hermes_cli.config import read_raw_config
     from hermes_cli.config_effective import load_user_config_effective
 
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="foreign card", assignee="default")
     (kanban_home / "config.yaml").write_text(root, encoding="utf-8")
     if warm:
         {"effective": load_user_config_effective, "raw": read_raw_config}[warm]()
     with kbc.connect() as conn, caplog.at_level("WARNING", logger="hermes_cli.kanban_db"):
-        tid = kb.create_task(conn, title="foreign card", assignee="default")
         assert kbd.has_spawnable_ready(conn) is False
         res = kbd.dispatch_once(conn, dry_run=True)
     assert res.spawned == []
@@ -192,9 +197,10 @@ def test_non_mapping_kanban_section_skips_all_cards(
     """A ``kanban`` section that parses into a non-mapping is present-but-unusable,
     not absent: it must fail closed like an unreadable config (#113620) instead of
     widening this home's claim scope to every existing profile (#147532)."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="foreign card", assignee="default")
     (kanban_home / "config.yaml").write_text(section, encoding="utf-8")
     with kbc.connect() as conn, caplog.at_level("WARNING", logger="hermes_cli.kanban_db"):
-        tid = kb.create_task(conn, title="foreign card", assignee="default")
         assert kbd.has_spawnable_ready(conn) is False
         res = kbd.dispatch_once(conn, dry_run=True)
     assert res.spawned == []

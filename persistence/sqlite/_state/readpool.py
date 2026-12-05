@@ -161,6 +161,8 @@ class _PathReadBudget:
 
     def __init__(self) -> None:
         self.permits = threading.BoundedSemaphore(_READ_POOL_MAX)
+        # Reserve reader capacity so long searches do not spill onto the writer.
+        self.search_permits = threading.BoundedSemaphore(max(1, _READ_POOL_MAX // 2))
         self._lock = threading.Lock()
         # Weak: a holder dropped without close() must not pin peers' budget.
         self._members: weakref.WeakSet[StoreHolder] = weakref.WeakSet()

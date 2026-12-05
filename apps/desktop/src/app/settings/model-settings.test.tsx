@@ -1257,6 +1257,22 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
     expect(getUnconfiguredModelOptions).toHaveBeenCalledTimes(2)
   })
 
+  it('reads the status only after the page has loaded its own catalog', async () => {
+    // Both are full catalog builds on one backend; run together, the page's own read (and so its
+    // skeleton) waits on the status build too.
+    let loadPage: (value: unknown) => void = () => {}
+    getGlobalModelOptions.mockImplementation(() => new Promise(resolve => (loadPage = resolve)))
+    act(() => $shellChoice.set(true))
+    renderMoa()
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    await act(async () => {})
+
+    expect(getUnconfiguredModelOptions).not.toHaveBeenCalled()
+    await act(async () => loadPage({ providers: [nous] }))
+    expect((await screen.findAllByText(en.moaNotConnected)).length).toBeGreaterThan(0)
+    expect(getUnconfiguredModelOptions).toHaveBeenCalledTimes(1)
+  })
+
   it('marks a slot whose provider lost its credentials but still lists its saved model', async () => {
     // The server's row for a configured provider with no credentials.
     answer([

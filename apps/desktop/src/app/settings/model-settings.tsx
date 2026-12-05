@@ -168,6 +168,10 @@ function useMoaProviderStatus(enabled: boolean, scopeProfile: ProfileScope | und
   return { reload, rows: enabled && settled ? (query.data.providers ?? []) : null }
 }
 
+// The status read waits for the page's first load (the condition of its skeleton): beside it, the
+// two catalog builds share one backend and the page's own read takes more than twice as long.
+const moaStatusReady = (showMoa: boolean, loading: boolean, mainModel: unknown) => showMoa && !(loading && !mainModel)
+
 // Redesign only: a MoA preset names its providers whether or not they are set up (the stock preset
 // ships providers a fresh install has no credentials for), so a slot on one is flagged with the way
 // to fix it. The saved preset is left as it is. `pendingSave` is the editor's debounced autosave,
@@ -552,7 +556,8 @@ export function ModelSettings({
   const customModels = useStore($customModels)
   const providers = useMemo(() => withCustomModels(catalogProviders, customModels), [catalogProviders, customModels])
   const moaPendingSave = useRef<(() => void) | null>(null)
-  const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(showMoa, scopeProfile, agentLayout, moaPendingSave)
+  const moaRead = moaStatusReady(showMoa, loading, mainModel)
+  const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(moaRead, scopeProfile, agentLayout, moaPendingSave)
   const [selectedProvider, setSelectedProvider] = useState('')
   const [selectedModel, setSelectedModel] = useState('')
   const [auxiliary, setAuxiliary] = useState<AuxiliaryModelsResponse | null>(null)

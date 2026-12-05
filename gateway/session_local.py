@@ -509,7 +509,7 @@ def publish_local_session_info(authority, ref, payload=None, *, live=None):
                 ref.session_id)
             schedule_retry = getattr(authority, '_schedule_pending_retry', None)
             if callable(schedule_retry):
-                schedule_retry(target, ref)
+                schedule_retry(target, ref, include_local_info=True)
             return None
     info = dict(local_session_info(authority, ref) if payload is None else payload)
     if callable(handle_fn):

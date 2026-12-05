@@ -114,6 +114,8 @@ class LiveSession:
     pending_published: int = 0
     pending_retry_scheduled: bool = False
     pending_retry_dirty: bool = False
+    pending_retry_pending: bool = False
+    pending_retry_local_info: bool = False
     pending_retry_task: object = None
     # ``(execution stamp,)`` the last viewer close completed at: a drain alive then retires the closed
     # conversation at its idle exit unless a turn claimed since (gateway/session_retirement.py).
@@ -570,12 +572,13 @@ class SessionAuthority:
         from gateway.session_bot_mailbox import wake_bot_receipts
         wake_bot_receipts(self, ref.session_id)
 
-    def _schedule_pending_retry(self, live, ref):
-        """All reads of ``_publish_pending`` were overtaken by durable frames (e.g. rapid tool events):
-        never paint a known-stale snapshot, and schedule one coalesced fresh retry on the owner loop."""
+    def _schedule_pending_retry(self, live, ref, *, include_local_info=False):
+        """All reads of ``_publish_pending`` or ``publish_local_session_info`` were overtaken by durable
+        frames (e.g. rapid tool events): never paint a known-stale snapshot, and schedule one coalesced
+        single-flight fresh retry on the owner loop."""
         import logging
         logging.getLogger(__name__).warning(
-            'Pending snapshot for %s overtaken %d times; scheduling fresh publish',
+            'Snapshot publish for %s overtaken %d times; scheduling fresh publish',
             ref.session_id, READ_THEN_LOCK_READS)
         try:
             loop = asyncio.get_running_loop()
@@ -584,6 +587,10 @@ class SessionAuthority:
         if loop is None or loop.is_closed():
             return
         with live.event_stream.lock:
+            if include_local_info:
+                live.pending_retry_local_info = True
+            else:
+                live.pending_retry_pending = True
             if live.pending_retry_scheduled or live.pending_retry_task is not None:
                 live.pending_retry_dirty = True
                 return
@@ -593,25 +600,42 @@ class SessionAuthority:
             with live.event_stream.lock:
                 live.pending_retry_scheduled = False
                 live.pending_retry_dirty = False
-            if self.sessions.get(ref.session_id) is not live:
-                return
-            task = asyncio.create_task(asyncio.to_thread(self._publish_pending, ref))
-            with live.event_stream.lock:
+                if self.sessions.get(ref.session_id) is not live:
+                    live.pending_retry_pending = False
+                    live.pending_retry_local_info = False
+                    return
+                run_pending = live.pending_retry_pending
+                run_local = live.pending_retry_local_info
+                live.pending_retry_pending = False
+                live.pending_retry_local_info = False
+
+                def _run():
+                    if run_pending:
+                        self._publish_pending(ref)
+                    if run_local:
+                        from gateway.session_local import publish_local_session_info
+                        publish_local_session_info(self, ref, live=live)
+
+                task = asyncio.create_task(asyncio.to_thread(_run))
                 live.pending_retry_task = task
 
             def _done(done_task):
-                rerun = False
+                rerun_local = False
+                rerun_pending = False
                 with live.event_stream.lock:
                     if live.pending_retry_task is done_task:
                         live.pending_retry_task = None
                     if live.pending_retry_dirty and self.sessions.get(ref.session_id) is live:
                         live.pending_retry_dirty = False
-                        rerun = True
+                        rerun_local = live.pending_retry_local_info
+                        rerun_pending = live.pending_retry_pending
                 if not done_task.cancelled() and done_task.exception() is not None:
                     logging.getLogger(__name__).warning(
                         'Pending snapshot retry failed for %s: %r', ref.session_id, done_task.exception())
-                if rerun:
+                if rerun_pending:
                     self._schedule_pending_retry(live, ref)
+                elif rerun_local:
+                    self._schedule_pending_retry(live, ref, include_local_info=True)
 
             task.add_done_callback(_done)
 
@@ -621,6 +645,8 @@ class SessionAuthority:
             with live.event_stream.lock:
                 live.pending_retry_scheduled = False
                 live.pending_retry_dirty = False
+                live.pending_retry_pending = False
+                live.pending_retry_local_info = False
 
     def _schedule(self, ref):
         from gateway.session_retirement import restore_retired

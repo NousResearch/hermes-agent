@@ -44,7 +44,9 @@ def _fake_worker_factory(recorded: list[dict]):
             )
             await flow.publish_authorization_url(auth_url)
             try:
-                code, returned_state, iss = await flow.wait_for_callback(timeout=5.0)
+                # A deadline, not a delay: a test's callback or cancel ends the wait. Tests assert the
+                # flow is still pending after several requests, so this must outlast a slow runner.
+                code, returned_state, iss = await flow.wait_for_callback(timeout=60.0)
                 recorded[-1]["callback"] = {"code": code, "iss": iss, "state": returned_state}
                 flow.tools = [{"description": f"Tool on {flow.server_name}", "name": f"{flow.server_name}_tool"}]
                 flow.mark_approved()
@@ -104,7 +106,6 @@ def test_webapp_public_url_callback_completes_flow_and_rejects_replay(mcp_webapp
 
     wait_until(
         lambda: mcp_webapp.browser.get(f"/api/mcp/oauth/flows/{body['flow_id']}").json()["status"] == "approved",
-        timeout=5.0,
     )
     polled = mcp_webapp.browser.get(f"/api/mcp/oauth/flows/{body['flow_id']}")
     assert polled.status_code == 200
@@ -139,7 +140,6 @@ def test_server_name_with_slash_starts_and_completes_over_http(mcp_webapp):
     assert cb.status_code == 200, cb.text
     wait_until(
         lambda: mcp_webapp.browser.get(f"/api/mcp/oauth/flows/{body['flow_id']}").json()["status"] == "approved",
-        timeout=5.0,
     )
 
 
@@ -190,7 +190,6 @@ def test_named_profile_flow_is_isolated_across_poll_cancel_and_round_trip(mcp_we
             f"/api/mcp/oauth/flows/{work_flow_id}", params={"profile": "work"}
         ).json()["status"]
         == "approved",
-        timeout=5.0,
     )
 
     # Return to A (default) works without leakage from work.

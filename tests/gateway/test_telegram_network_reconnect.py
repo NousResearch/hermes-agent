@@ -77,13 +77,11 @@ async def test_reconnect_self_schedules_on_start_polling_failure():
 
 
 @pytest.mark.asyncio
-async def test_retry_exhaustion_queues_reconnect_before_child_disconnect(tmp_path):
-    """Fatal teardown must not cancel the gateway's reconnect handoff.
+async def test_retry_exhaustion_starts_reprobe_without_gateway_restart(tmp_path):
+    """Exhausting the reconnect ladder must keep the adapter and re-probe on a slow cadence.
 
-    The gateway runs ``disconnect()`` in a bounded child task.  If the current
-    polling-recovery owner remains in ``_polling_error_task``, Telegram teardown
-    cancels that parent while it is still awaiting the fatal handler, so the
-    handler never gets to queue background reconnection.
+    A gateway restart costs minutes and an operator; the route is usually back long before.
+    The adapter must stay registered and own recovery itself.
     """
     config = GatewayConfig(
         platforms={
@@ -94,20 +92,55 @@ async def test_retry_exhaustion_queues_reconnect_before_child_disconnect(tmp_pat
     runner = GatewayRunner(config)
     adapter = _make_adapter()
     adapter._polling_network_error_count = 10  # MAX_NETWORK_RETRIES
+    adapter._app = MagicMock()
     adapter.set_fatal_error_handler(runner._handle_adapter_fatal_error)
     runner.adapters = {Platform.TELEGRAM: adapter}
     runner.delivery_router.adapters = runner.adapters
 
-    recovery_task = asyncio.create_task(
-        adapter._handle_polling_network_error(Exception("still failing"))
-    )
-    adapter._polling_error_task = recovery_task
-    result = await asyncio.gather(recovery_task, return_exceptions=True)
+    await adapter._handle_polling_network_error(Exception("still failing"))
 
-    assert result == [None]
-    assert runner.adapters == {}
-    assert Platform.TELEGRAM in runner._failed_platforms
-    assert runner._failed_platforms[Platform.TELEGRAM]["attempts"] == 0
+    assert runner.adapters == {Platform.TELEGRAM: adapter}
+    assert Platform.TELEGRAM not in runner._failed_platforms
+    probe = adapter._polling_reprobe_task
+    assert probe is not None and not probe.done(), "Expected the slow re-probe loop to own recovery"
+    probe.cancel()
+    await asyncio.gather(probe, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_reprobe_recovers_polling_and_logs_one_recovery_line(caplog):
+    """One slow re-probe that gets a real getUpdates round-trip ends recovery.
+
+    The recovery line must come from the shared progress recorder, exactly once, and the
+    degraded send path plus the network-error count must clear.
+    """
+    adapter = _make_adapter()
+    adapter._polling_network_error_count = 10
+    adapter._send_path_degraded = True
+    adapter._app = MagicMock()
+
+    class _Progress:
+        async def wait(self):
+            return True
+
+    async def fake_start_polling_once(app, **kwargs):
+        generation, _event = adapter._begin_polling_generation()
+        adapter._record_polling_progress(generation)  # the observed getUpdates round-trip
+        return generation, _Progress()
+
+    with patch.object(adapter, "_stop_updater_or_go_fatal", AsyncMock(return_value=True)), \
+            patch.object(adapter, "_drain_polling_connections", AsyncMock()), \
+            patch.object(adapter, "_start_polling_once", AsyncMock(side_effect=fake_start_polling_once)), \
+            patch.object(tg_adapter, "_NETWORK_REPROBE_INTERVAL", 0), \
+            patch("asyncio.sleep", new_callable=AsyncMock), \
+            caplog.at_level("INFO", logger="plugins.platforms.telegram.adapter"):
+        await adapter._reprobe_polling_until_recovered()
+
+    lines = [r.getMessage() for r in caplog.records if "getUpdates progressing" in r.getMessage()]
+    assert len(lines) == 1, f"Expected exactly one recovery line, got {lines}"
+    assert "recovered" in lines[0]
+    assert adapter._polling_network_error_count == 0
+    assert adapter._send_path_degraded is False
 
 
 # ---------------------------------------------------------------------------

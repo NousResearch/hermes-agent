@@ -63,7 +63,7 @@ export function MessagingField({
     <>
       {field.url && (
         <Tip label={m.openDocs}>
-          <Button asChild className="size-8 shrink-0" variant="ghost">
+          <Button asChild className="size-9 shrink-0" variant="ghost">
             <a href={field.url} rel="noreferrer" target="_blank">
               <ExternalLink className="size-3.5" />
             </a>
@@ -74,7 +74,7 @@ export function MessagingField({
       {field.is_set && !field.is_list && (
         <Tip label={m.clearField(field.key)}>
           <Button
-            className="size-8 shrink-0"
+            className="size-9 shrink-0"
             disabled={saving === `clear:${field.key}`}
             onClick={() => onClear(field.key)}
             variant="ghost"
@@ -207,7 +207,7 @@ export function MessagingPortalSkeleton({ label }: { label: string }) {
           <PageCard>
             <div className="conn-grid msg-grid">
               {[0, 1, 2, 3].map(row => (
-                <div className="conn-app-row msg-app-row" key={row}>
+                <div className="conn-app-row msg-app-row conn-skeleton-row" key={row}>
                   <span className="conn-skeleton-tile" />
                   <span className="conn-skeleton-lines">
                     <span className="conn-skeleton-line" />

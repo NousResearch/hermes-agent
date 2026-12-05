@@ -178,76 +178,78 @@ export function MessagingToolbar({
   const active = activeFilter !== 'all' ? counts[activeFilter] : 0
 
   return (
-    <div className="conn-toolbar msg-toolbar">
-      <div className="conn-search msg-search" data-slot="search-field">
-        <Codicon aria-hidden className="conn-search-icon" name="search" size="1rem" />
-        <input
-          aria-label={placeholder}
-          onChange={event => onQueryChange(event.target.value)}
-          placeholder={placeholder}
-          type="text"
-          value={query}
-        />
-        {query ? (
-          <button
-            aria-label={m.clearSearch}
-            className="conn-search-clear"
-            onClick={() => onQueryChange('')}
-            type="button"
-          >
-            <Codicon aria-hidden name="close" size="0.75rem" />
-          </button>
+    <div className="conn-toolbar-wrap">
+      <div className="conn-toolbar msg-toolbar">
+        <div className="conn-search msg-search" data-slot="search-field">
+          <Codicon aria-hidden className="conn-search-icon" name="search" size="1rem" />
+          <input
+            aria-label={placeholder}
+            onChange={event => onQueryChange(event.target.value)}
+            placeholder={placeholder}
+            type="text"
+            value={query}
+          />
+          {query ? (
+            <button
+              aria-label={m.clearSearch}
+              className="conn-search-clear"
+              onClick={() => onQueryChange('')}
+              type="button"
+            >
+              <Codicon aria-hidden name="close" size="0.75rem" />
+            </button>
+          ) : null}
+        </div>
+
+        {showFilter ? (
+          <Popover onOpenChange={setOpen} open={open}>
+            <PopoverAnchor>
+              <PopoverTrigger asChild>
+                <button
+                  aria-expanded={open}
+                  className={cn('conn-filter-btn msg-filter-btn', (open || activeFilter !== 'all') && 'is-active')}
+                  type="button"
+                >
+                  <span>{m.filter}</span>
+                  {activeFilter === 'all' ? null : <span className="conn-filter-badge msg-filter-dot">·</span>}
+                  {activeFilter === 'all' ? null : (
+                    <span className="conn-filter-badge msg-filter-count">{active}</span>
+                  )}
+                  <Codicon aria-hidden className="msg-filter-chevron" name="chevron-down" size="0.75rem" />
+                </button>
+              </PopoverTrigger>
+            </PopoverAnchor>
+            <PopoverContent align="end" className="msg-filter-popover" sideOffset={8} variant="menu">
+              <p className="msg-filter-label">{m.filterShow}</p>
+              <div aria-label={m.filter} className="msg-filter-options" role="radiogroup">
+                {(['all', ...tones] as const).map(tone => {
+                  const selected = activeFilter === tone
+
+                  return (
+                    <button
+                      aria-checked={selected}
+                      className={cn('msg-filter-option', selected && 'is-selected')}
+                      key={tone}
+                      onClick={() => {
+                        onFilterChange(tone)
+                        setOpen(false)
+                      }}
+                      role="radio"
+                      type="button"
+                    >
+                      <span aria-hidden className="msg-filter-check">
+                        {selected ? <Codicon name="check" size="0.875rem" /> : null}
+                      </span>
+                      <span className="msg-filter-option-label">{m.statusFilter[tone]}</span>
+                      <span className="msg-filter-option-count">{counts[tone]}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </PopoverContent>
+          </Popover>
         ) : null}
       </div>
-
-      {showFilter ? (
-        <Popover onOpenChange={setOpen} open={open}>
-          <PopoverAnchor>
-            <PopoverTrigger asChild>
-              <button
-                aria-expanded={open}
-                className={cn('conn-filter-btn msg-filter-btn', open && 'is-active')}
-                type="button"
-              >
-                {m.filter}
-                {activeFilter === 'all' ? null : <span className="conn-filter-badge msg-filter-dot">·</span>}
-                {activeFilter === 'all' ? null : (
-                  <span className="conn-filter-badge msg-filter-count">{active}</span>
-                )}
-                <Codicon aria-hidden className="msg-filter-chevron" name="chevron-down" size="0.75rem" />
-              </button>
-            </PopoverTrigger>
-          </PopoverAnchor>
-          <PopoverContent align="end" className="msg-filter-popover" sideOffset={8} variant="menu">
-            <p className="msg-filter-label">{m.filterShow}</p>
-            <div aria-label={m.filter} className="msg-filter-options" role="radiogroup">
-              {(['all', ...tones] as const).map(tone => {
-                const selected = activeFilter === tone
-
-                return (
-                  <button
-                    aria-checked={selected}
-                    className={cn('msg-filter-option', selected && 'is-selected')}
-                    key={tone}
-                    onClick={() => {
-                      onFilterChange(tone)
-                      setOpen(false)
-                    }}
-                    role="radio"
-                    type="button"
-                  >
-                    <span aria-hidden className="msg-filter-check">
-                      {selected ? <Codicon name="check" size="0.875rem" /> : null}
-                    </span>
-                    <span className="msg-filter-option-label">{m.statusFilter[tone]}</span>
-                    <span className="msg-filter-option-count">{counts[tone]}</span>
-                  </button>
-                )
-              })}
-            </div>
-          </PopoverContent>
-        </Popover>
-      ) : null}
     </div>
   )
 }

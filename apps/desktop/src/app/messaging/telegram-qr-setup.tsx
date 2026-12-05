@@ -273,12 +273,12 @@ export function TelegramQrSetup({
 
   const readyActions = (
     <div className="flex flex-wrap gap-2">
+      <Button disabled={phase === 'applying'} onClick={() => void cancel()} size="sm" variant="ghost">
+        {t.common.cancel}
+      </Button>
       <Button disabled={phase === 'applying'} onClick={() => void apply()} size="sm">
         <Save />
         {phase === 'applying' ? q.applying : q.saveAndRestart}
-      </Button>
-      <Button disabled={phase === 'applying'} onClick={() => void cancel()} size="sm" variant="ghost">
-        {t.common.cancel}
       </Button>
     </div>
   )

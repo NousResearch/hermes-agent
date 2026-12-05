@@ -282,18 +282,18 @@
   --portal-status-attention: var(--portal-raw-amber);
   --portal-status-error-ink: var(--portal-raw-danger-soft);
   /* Messaging platform status chips (HADESK-411, Figma 2937:10668). */
-  --msg-chip-good-fill: #005a2e;
-  --msg-chip-good-ink: #e2f5ea;
-  --msg-chip-warn-fill: #4d4a00;
-  --msg-chip-warn-ink: #faf6c8;
-  --msg-chip-attention-fill: #6b4000;
-  --msg-chip-attention-ink: #fdf0dc;
-  --msg-chip-danger-fill: #931a25;
-  --msg-chip-danger-ink: #fce7e8;
-  --msg-chip-neutral-fill: #4a4a55;
-  --msg-chip-neutral-ink: #ededf0;
-  --msg-chip-brand-fill: #0000f2;
-  --msg-chip-brand-ink: #e8e8ff;
+  --msg-chip-good-fill: var(--portal-raw-msg-chip-good-fill);
+  --msg-chip-good-ink: var(--portal-raw-msg-chip-good-ink);
+  --msg-chip-warn-fill: var(--portal-raw-msg-chip-warn-fill);
+  --msg-chip-warn-ink: var(--portal-raw-msg-chip-warn-ink);
+  --msg-chip-attention-fill: var(--portal-raw-msg-chip-attention-fill);
+  --msg-chip-attention-ink: var(--portal-raw-msg-chip-attention-ink);
+  --msg-chip-danger-fill: var(--portal-raw-msg-chip-danger-fill);
+  --msg-chip-danger-ink: var(--portal-raw-msg-chip-danger-ink);
+  --msg-chip-neutral-fill: var(--portal-raw-msg-chip-neutral-fill);
+  --msg-chip-neutral-ink: var(--portal-raw-msg-chip-neutral-ink);
+  --msg-chip-brand-fill: var(--portal-surface-brand);
+  --msg-chip-brand-ink: var(--portal-text-on-brand);
   --portal-focus-ring-color: var(--portal-text-brand);
   /* Interactive control state fills and strokes. */
   --portal-surface-brand-pressed: color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-raw-black));
@@ -343,6 +343,7 @@
 /* Light: Brand rev 491 + AA. The same alphas over #f2f2f2; strokes take one step more to stay visible. */
 :root[data-shell='portal']:not(.dark) {
   --portal-text-brand: var(--portal-raw-accent-ink-light);
+  --portal-text-danger: var(--portal-raw-danger);
   --portal-surface-brand-selected: var(--portal-raw-brand-12);
   --portal-text-secondary: color-mix(in srgb, var(--ui-base) 80%, transparent);
   --portal-text-tertiary: color-mix(in srgb, var(--ui-base) 72%, transparent);

@@ -80,6 +80,11 @@
   padding-block: 0;
 }
 
+/* The 50px logo tile is the full row height; the shared 4px inset would clip it top and bottom. */
+:root[data-shell='portal'] .conn-app-row.msg-app-row::before {
+  inset: -0.375rem -0.5rem;
+}
+
 :root[data-shell='portal'] .msg-app-row .conn-app-trigger {
   gap: 0.625rem;
 }
@@ -108,7 +113,26 @@
   min-width: max-content;
   align-items: center;
   justify-content: center;
+  background-color: var(--portal-raw-ink-10);
   cursor: pointer;
+}
+
+:root[data-shell='portal']:not(.dark) .conn-cta-btn.msg-row-action {
+  background-color: var(--portal-raw-ink-7);
+  box-shadow: inset 0 0 0 1px var(--portal-stroke-control);
+}
+
+:root[data-shell='portal'] .conn-cta-btn.msg-row-action:hover:not(:disabled) {
+  background-color: var(--portal-raw-ink-14);
+}
+
+:root[data-shell='portal']:not(.dark) .conn-cta-btn.msg-row-action:hover:not(:disabled) {
+  background-color: var(--portal-raw-ink-10);
+}
+
+:root[data-shell='portal'] .conn-cta-btn.msg-row-action:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
 }
 
 /* ── Chips (2937:10668) ─────────────────────────────────────────────────────────────────── */
@@ -163,6 +187,8 @@
 :root[data-shell='portal'] .msg-chip-dot {
   width: 0.375rem;
   height: 0.375rem;
+  flex-shrink: 0;
+  border-radius: var(--portal-radius-round);
   background-color: currentColor;
   opacity: 0.85;
 }
@@ -200,6 +226,11 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
+}
+
+:root[data-shell='portal'] .conn-filter-btn.msg-filter-btn:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
 }
 
 :root[data-shell='portal'] .msg-filter-dot {
@@ -267,12 +298,8 @@
 }
 
 :root[data-shell='portal'] .msg-filter-option.is-selected {
-  background: color-mix(in srgb, var(--portal-raw-pure-white) 6%, transparent);
+  background: var(--portal-surface-selected);
   color: var(--portal-text-primary);
-}
-
-:root[data-shell='portal']:not(.dark) .msg-filter-option.is-selected {
-  background: var(--portal-surface-control);
 }
 
 :root[data-shell='portal'] .msg-filter-option:focus-visible {
@@ -425,6 +452,12 @@
   padding: 1.25rem 3.125rem 3rem;
 }
 
+/* The Team Gateway card is a PageCard inside the sheet: match the sibling msg-sheet-card geometry. */
+:root[data-shell='portal'] .msg-sheet-body .portal-card[data-bleed='false'] {
+  padding: 0.875rem 2rem;
+  border-radius: var(--portal-radius-frame);
+}
+
 :root[data-shell='portal'] .msg-sheet-section {
   display: flex;
   flex-direction: column;
@@ -532,7 +565,7 @@
   padding: 0.125rem 0.375rem;
   border: 0;
   border-radius: var(--portal-radius-control);
-  background: color-mix(in srgb, var(--portal-raw-pure-white) 10%, transparent);
+  background-color: var(--portal-raw-ink-10);
   color: var(--portal-text-primary);
   cursor: pointer;
   font-family: var(--portal-font-body);
@@ -542,11 +575,16 @@
 }
 
 :root[data-shell='portal']:not(.dark) .msg-row-btn {
-  background: var(--portal-surface-control);
+  background-color: var(--portal-raw-ink-7);
+  box-shadow: inset 0 0 0 1px var(--portal-stroke-control);
 }
 
-:root[data-shell='portal'] .msg-row-btn:hover {
-  background: var(--portal-surface-control-hover);
+:root[data-shell='portal'] .msg-row-btn:hover:not(:disabled) {
+  background-color: var(--portal-raw-ink-14);
+}
+
+:root[data-shell='portal']:not(.dark) .msg-row-btn:hover:not(:disabled) {
+  background-color: var(--portal-raw-ink-10);
 }
 
 :root[data-shell='portal'] .msg-row-btn:disabled {
@@ -704,13 +742,9 @@
 }
 
 :root[data-shell='portal'] .msg-sheet-save:disabled {
-  background: color-mix(in srgb, var(--portal-raw-pure-white) 5%, transparent);
-  color: color-mix(in srgb, var(--portal-text-primary) 40%, transparent);
+  background: var(--portal-surface-brand);
   cursor: default;
-}
-
-:root[data-shell='portal']:not(.dark) .msg-sheet-save:disabled {
-  background: var(--portal-surface-control);
+  opacity: var(--portal-opacity-disabled);
 }
 
 :root[data-shell='portal'] .msg-sheet-cancel {

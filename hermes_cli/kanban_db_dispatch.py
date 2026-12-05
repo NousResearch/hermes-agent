@@ -1735,6 +1735,66 @@ def configured_max_in_progress() -> Optional[int]:
     return ival if ival >= 1 else None
 
 
+def resolve_respawn_guard_windows(
+    success_window: Optional[int] = None,
+    pr_window: Optional[int] = None,
+    *,
+    kanban_cfg: Optional[Mapping[str, Any]] = None,
+) -> tuple[int, int]:
+    """``(success_window, pr_window)`` seconds for the respawn guard.
+
+    Resolved at the dispatch BOUNDARY (gateway boot / daemon tick / CLI
+    dispatch), never inside :func:`check_respawn_guard`, which runs per ready
+    row: a config read there would be unbound and silently leak the launch
+    profile's values on a multiplex gateway (root AGENTS.md § Code Shape
+    Rules). ``None`` means "not passed" and reads
+    ``kanban.respawn_guard_success_window_seconds`` /
+    ``kanban.respawn_guard_pr_window_seconds`` from config, falling back to the
+    module defaults on unset, unparseable, or non-positive values — a window of
+    0 or less would guard every card forever, so it is not a legal value here.
+    Pass ``kanban_cfg`` when the caller already holds this profile's
+    ``kanban`` section (the gateway reads it once at boot).
+    """
+    if success_window is not None and pr_window is not None:
+        return success_window, pr_window
+    cfg: Mapping[str, Any] = kanban_cfg if kanban_cfg is not None else _read_kanban_cfg()
+    if not isinstance(cfg, Mapping):
+        # A non-mapping ``kanban`` section claims no cards (see
+        # ``_resolve_dispatch_profiles``); windows fall back to the defaults.
+        cfg = {}
+    if success_window is None:
+        success_window = _positive_window(
+            cfg.get("respawn_guard_success_window_seconds"),
+            RESPAWN_GUARD_SUCCESS_WINDOW_DEFAULT,
+        )
+    if pr_window is None:
+        pr_window = _positive_window(
+            cfg.get("respawn_guard_pr_window_seconds"),
+            RESPAWN_GUARD_PR_WINDOW_DEFAULT,
+        )
+    return success_window, pr_window
+
+
+def _read_kanban_cfg() -> Mapping[str, Any]:
+    """This process's ``kanban`` config section, or ``{}`` when unreadable."""
+    from hermes_cli.config import load_config_readonly
+
+    try:
+        section = (load_config_readonly() or {}).get("kanban")
+    except Exception:
+        return {}
+    return section if isinstance(section, Mapping) else {}
+
+
+def _positive_window(value: Any, default: int) -> int:
+    """``kanban.<key>`` seconds when a positive int, else *default*."""
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed > 0 else default
+
+
 def count_running_tasks(conn: sqlite3.Connection) -> int:
     """Number of tasks in ``status='running'``.
 
@@ -1822,6 +1882,8 @@ def dispatch_once(
     default_assignee: Optional[str] = None,
     max_in_progress_per_profile: Optional[int] = None,
     reconcile_orphans: bool = True,
+    respawn_guard_success_window_seconds: Optional[int] = None,
+    respawn_guard_pr_window_seconds: Optional[int] = None,
 ) -> DispatchResult:
     """Run one dispatcher tick under the board's single-writer lock.
 
@@ -1831,6 +1893,10 @@ def dispatch_once(
     ``skipped_locked=True`` and writes nothing; the lock is keyed on the
     resolved DB path so unrelated boards tick in parallel.
     """
+    respawn_guard_windows = resolve_respawn_guard_windows(
+        respawn_guard_success_window_seconds, respawn_guard_pr_window_seconds,
+    )
+
     def _locked_tick() -> DispatchResult:
         return _dispatch_once_locked(
             conn,
@@ -1845,6 +1911,7 @@ def dispatch_once(
             default_assignee=default_assignee,
             max_in_progress_per_profile=max_in_progress_per_profile,
             reconcile_orphans=reconcile_orphans,
+            respawn_guard_windows=respawn_guard_windows,
         )
 
     try:
@@ -1894,6 +1961,7 @@ def _dispatch_lane_task(
     spawn_fn,
     per_profile_cap: Optional[int],
     per_profile_running: dict[str, int],
+    respawn_guard_windows: Optional[tuple[int, int]] = None,
 ) -> bool:
     """Guard, claim, resolve the workspace and spawn one ready/review row.
     Returns True when a spawn slot was consumed (real or ``dry_run``); every
@@ -1928,7 +1996,11 @@ def _dispatch_lane_task(
         if current >= per_profile_cap:
             result.skipped_per_profile_capped.append((task_id, assignee, current))
             return False
-    guard_reason = check_respawn_guard(conn, task_id, lane=lane)
+    success_window, pr_window = respawn_guard_windows or (None, None)
+    guard_reason = check_respawn_guard(
+        conn, task_id, lane=lane,
+        success_window=success_window, pr_window=pr_window,
+    )
     if guard_reason is not None:
         result.respawn_guarded.append((task_id, guard_reason))
         # Event so ``hermes kanban tail`` shows why the task looks stuck.
@@ -2109,6 +2181,7 @@ def _any_spawnable_review(
     *,
     per_profile_cap: Optional[int] = None,
     per_profile_running: Optional[dict[str, int]] = None,
+    respawn_guard_windows: Optional[tuple[int, int]] = None,
 ) -> bool:
     """Mirror review dispatch gates before reserving ready-lane capacity.
 
@@ -2122,6 +2195,7 @@ def _any_spawnable_review(
         return False
     profile_exists = _profile_exists_fn()
     running = per_profile_running or {}
+    success_window, pr_window = respawn_guard_windows or (None, None)
     for row in review_rows:
         assignee = row["assignee"]
         if not assignee:
@@ -2130,7 +2204,10 @@ def _any_spawnable_review(
             continue
         if per_profile_cap is not None and running.get(assignee, 0) >= per_profile_cap:
             continue
-        if check_respawn_guard(conn, row["id"], lane="review") is None:
+        if check_respawn_guard(
+            conn, row["id"], lane="review",
+            success_window=success_window, pr_window=pr_window,
+        ) is None:
             return True
     return False
 
@@ -2167,6 +2244,7 @@ def _dispatch_once_locked(
     default_assignee: Optional[str] = None,
     max_in_progress_per_profile: Optional[int] = None,
     reconcile_orphans: bool = True,
+    respawn_guard_windows: Optional[tuple[int, int]] = None,
 ) -> DispatchResult:
     """One dispatcher tick: reclaim stale/crashed running tasks, promote
     todo -> ready, then atomically claim each spawnable ready/review row and
@@ -2216,12 +2294,14 @@ def _dispatch_once_locked(
     if spawn_budget is not None and spawn_budget > 0 and _any_spawnable_review(
         conn, review_rows,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
+        respawn_guard_windows=respawn_guard_windows,
     ):
         ready_budget = max(spawn_budget - 1, 0)
     lane_kwargs: dict[str, Any] = dict(
         dry_run=dry_run, ttl_seconds=ttl_seconds, board=board,
         failure_limit=failure_limit, spawn_fn=spawn_fn,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
+        respawn_guard_windows=respawn_guard_windows,
     )
     default_assignee = _resolve_default_assignee(default_assignee)
     spawned = 0
@@ -2676,9 +2756,10 @@ def run_daemon(
 
     Calls :func:`dispatch_once` every ``interval`` seconds; exits cleanly on
     SIGINT / SIGTERM so it is systemd-friendly. ``stop_event`` and ``on_tick``
-    are test hooks. Each tick resolves ``kanban.max_in_progress`` exactly like
-    the gateway dispatcher and ``hermes kanban dispatch`` — the standalone
-    daemon must not be the one uncapped entry point.
+    are test hooks. Each tick resolves ``kanban.max_in_progress`` and the
+    ``kanban.respawn_guard_*_window_seconds`` windows exactly like the gateway
+    dispatcher and ``hermes kanban dispatch`` — the standalone daemon must not
+    be the one uncapped entry point.
     """
     import threading
 
@@ -2702,12 +2783,15 @@ def run_daemon(
             # Re-resolved every tick (config load is mtime-cached) so operator
             # edits apply without a restart.
             max_in_progress = resolve_max_in_progress(configured_max_in_progress())
+            guard_success_window, guard_pr_window = resolve_respawn_guard_windows()
             with contextlib.closing(_kbc.connect()) as conn:
                 res = dispatch_once(
                     conn,
                     max_spawn=max_spawn,
                     max_in_progress=max_in_progress,
                     failure_limit=failure_limit,
+                    respawn_guard_success_window_seconds=guard_success_window,
+                    respawn_guard_pr_window_seconds=guard_pr_window,
                 )
             if on_tick is not None:
                 with contextlib.suppress(Exception):
@@ -2728,4 +2812,8 @@ from hermes_cli import kanban_db_workspace as _kbw
 # Sibling import is last too: ``kanban_db_respawn_guard`` defers its own
 # ``_kb`` import, so this binds even while ``kanban_db`` is mid-import, and it
 # keeps ``kanban_db_dispatch.check_respawn_guard`` patchable for tests.
-from hermes_cli.kanban_db_respawn_guard import check_respawn_guard
+# The ``*_DEFAULT`` windows come along: ``resolve_respawn_guard_windows`` (this
+# module) falls back to them when the config leaves a window unset.
+from hermes_cli.kanban_db_respawn_guard import check_respawn_guard  # noqa: E402
+from hermes_cli.kanban_db_respawn_guard import RESPAWN_GUARD_PR_WINDOW_DEFAULT  # noqa: E402
+from hermes_cli.kanban_db_respawn_guard import RESPAWN_GUARD_SUCCESS_WINDOW_DEFAULT  # noqa: E402

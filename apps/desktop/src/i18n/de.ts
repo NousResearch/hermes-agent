@@ -4326,6 +4326,8 @@ export const deOverrides = {
     openDownloadPage: 'Download-Seite öffnen',
     latestBody: 'Sie verwenden die neueste Version.',
     latestBodyBackend: 'Das Backend läuft mit der neuesten Version.',
+    latestBodyBackendTrack: track => `Das Backend läuft mit der neuesten Version (${track}).`,
+    latestBodyBackendAhead: track => `Das Backend ist dem neuesten Release voraus (${track}).`,
     allSetTitle: 'Alles bereit',
     availableTitle: 'Neues Update verfügbar',
     availableBody: 'Eine neue Hermes-Version ist bereit zur Installation.',

@@ -3289,6 +3289,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     openDownloadPage: string
     latestBody: string
     latestBodyBackend: string
+    latestBodyBackendTrack: (track: string) => string
+    latestBodyBackendAhead: (track: string) => string
     allSetTitle: string
     availableTitle: string
     availableBody: string

@@ -291,7 +291,11 @@ def rich_normalize_linebreaks(text: str) -> str:
     out: list[str] = []
     pos = 0
     for m in _RICH_PROTECTED_REGION_RE.finditer(text):
-        out.append(re.sub(r'(?<!\n)\n(?!\n)', '  \n', _rich_separate_ordered_lists(text[pos:m.start()])))
+        before = _rich_separate_ordered_lists(text[pos:m.start()])
+        # A table after a hard break parses as text of the line above it, so it opens its own block.
+        if not m.group(0).startswith('```') and before.endswith('\n') and not before.endswith('\n\n') and before.strip():
+            before += '\n'
+        out.append(re.sub(r'(?<!\n)\n(?!\n)', '  \n', before))
         out.append(m.group(0))  # protected region kept verbatim
         pos = m.end()
     out.append(re.sub(r'(?<!\n)\n(?!\n)', '  \n', _rich_separate_ordered_lists(text[pos:])))

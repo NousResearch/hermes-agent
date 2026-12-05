@@ -577,6 +577,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 wire_api_observers(agent, self._approval_owner, want_interim_messages)
         # A platform send can't be retracted; a local viewer withdraws the keyed notice.
         agent.notice_clear_callback = self._local_notice_clear_callback_sync if local_viewer_turn(self) else None
+        # Fallback route health is persisted independently of turn boundaries. The callback is
+        # optional and receives an already-sanitized snapshot; persistence itself runs on the
+        # callback's daemon thread so a slow filesystem cannot delay completion.
+        agent.fallback_status_callback = lambda _snapshot: runner._persist_active_agents()
         agent.event_callback = ctx._event_callback_sync
         from gateway.session_usage import idle_usage_publisher  # kept past the turn: keep-alives fire between turns
         agent.prompt_cache_callback = idle_usage_publisher(self._approval_owner, agent) if local_viewer_turn(self) else None

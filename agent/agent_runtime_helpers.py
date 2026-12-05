@@ -1000,6 +1000,10 @@ def restore_primary_runtime(agent) -> bool:
         if provider_fallback_active:
             from agent.fallback_notice import announce_primary_restored
             announce_primary_restored(agent, previous_model, previous_provider)
+        # Route health is a best-effort side channel; never let its callback affect recovery.
+        with contextlib.suppress(Exception):
+            from agent.chat_completion_helpers import _notify_fallback_status
+            _notify_fallback_status(agent)
         return True
     except Exception as e:
         logger.warning("Failed to restore primary runtime: %s", e)

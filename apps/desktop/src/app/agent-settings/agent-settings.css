@@ -108,10 +108,13 @@
 }
 
 /* Another machine's agent before it is opened: its name, then its machine; a long machine name
- * wraps to its own line and truncates rather than leaving the card. */
+ * wraps to its own line and truncates rather than leaving the card. The name breaks anywhere: an
+ * unbroken display name is otherwise the card's min-content width and pushes "Open agent" out. */
 .agent-management-gated-title {
   display: inline-flex;
+  min-width: 0;
   max-width: 100%;
+  overflow-wrap: anywhere;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;

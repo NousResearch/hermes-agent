@@ -8,7 +8,7 @@ For PPTX: see the `microsoft-office` skill (full create/read/edit support).
 For PDF manipulation (merge, split, forms, watermarks, creation): see the `pdf` skill.
 This skill covers **text extraction from PDFs and scanned documents**.
 
-> **Coming from a `read_file` EXTRACTION COVERAGE WARNING?** `read_file` auto-converts local PDFs but reads the text layer only; the warning footer lists the pages that yielded no text (scanned images). For a handful of pages, render + vision is fastest: `pdftoppm -jpeg -r 150 -f N -l N file.pdf $TMPDIR/page` then `vision_analyze` each image. For bulk OCR of many pages, use marker-pdf below (Step 2).
+> **Coming from a `read_file` EXTRACTION COVERAGE WARNING?** `read_file` auto-converts local PDFs but reads the text layer only; the warning footer lists the pages that yielded no text (scanned images). For a handful of pages, render + vision is fastest: `pdftoppm -jpeg -r 150 -f N -l N file.pdf $TMPDIR/page` then `vision_analyze` each image. For bulk OCR of many pages, use liteparse `--ocr` below (~31 MB, CPU), and marker-pdf only for equations or scans liteparse misreads.
 
 ## Step 1: Remote URL Available?
 
@@ -25,24 +25,24 @@ Only use local extraction when: the file is local, web_extract fails, or you nee
 
 ## Step 2: Choose Local Extractor
 
-| Feature | pymupdf (~25MB) | marker-pdf (~3-5GB) |
-|---------|-----------------|---------------------|
-| **Text-based PDF** | ✅ | ✅ |
-| **Scanned PDF (OCR)** | ❌ | ✅ (90+ languages) |
-| **Tables** | ✅ (basic) | ✅ (high accuracy) |
-| **Equations / LaTeX** | ❌ | ✅ |
-| **Code blocks** | ❌ | ✅ |
-| **Forms** | ❌ | ✅ |
-| **Headers/footers removal** | ❌ | ✅ |
-| **Reading order detection** | ❌ | ✅ |
-| **Images extraction** | ✅ (embedded) | ✅ (with context) |
-| **Images → text (OCR)** | ❌ | ✅ |
-| **EPUB** | ✅ | ✅ |
-| **Markdown output** | ✅ (via pymupdf4llm) | ✅ (native, higher quality) |
-| **Install size** | ~25MB | ~3-5GB (PyTorch + models) |
-| **Speed** | Instant | ~1-14s/page (CPU), ~0.2s/page (GPU) |
+| Feature | pymupdf (~25MB) | liteparse (~31MB) | marker-pdf (~3-5GB) |
+|---------|-----------------|----------------------|---------------------|
+| **Text-based PDF** | ✅ | ✅ | ✅ |
+| **Scanned PDF (OCR)** | ❌ | ✅ `--ocr` (built-in Tesseract, CPU) | ✅ (90+ languages) |
+| **Tables** | ✅ (basic) | ✅ reconstructed; quality varies with layout | ✅ (high accuracy) |
+| **Equations / LaTeX** | ❌ | ❌ | ✅ |
+| **Code blocks** | ❌ | ❌ | ✅ |
+| **Forms** | ❌ | ⚠️ optional structured AcroForm extraction | ✅ |
+| **Headers/footers removal** | ❌ | ✅ for repeated page bands in Markdown | ✅ |
+| **Reading order detection** | ❌ | ✅ useful fast check | ✅ |
+| **Images extraction** | ✅ (embedded) | ✅ optional bytes and metadata | ✅ (with context) |
+| **Images → text (OCR)** | ❌ | ✅ optional OCR | ✅ |
+| **EPUB** | ✅ | ❌ | ✅ |
+| **Markdown output** | ✅ (via pymupdf4llm) | ✅ headings, tables, lists, images, and links; quality varies | ✅ (native, higher quality) |
+| **Install size** | ~25MB | ~31MB native wheel | ~3-5GB (PyTorch + models) |
+| **Speed** | Instant | ~0.03s/page text, ~1-4s/page OCR (CPU) | ~1-14s/page (CPU), ~0.2s/page (GPU) |
 
-**Decision**: Use pymupdf unless you need OCR, equations, forms, or complex layout analysis.
+**Decision**: Use pymupdf/pymupdf4llm as the safe default for text PDFs. Use `liteparse --ocr` for scanned PDFs (OCR without a 5 GB ML stack) or when pymupdf's tables/reading order come out scrambled. Prefer marker-pdf when equations, code blocks, difficult OCR, or complex layout fidelity matter most.
 
 If the user needs marker capabilities but the system lacks ~5GB free disk:
 > "This document needs OCR/advanced extraction (marker-pdf), which requires ~5GB for PyTorch and models. Your system has [X]GB free. Options: free up space, provide a URL so I can use web_extract, or I can try pymupdf which works for text-based PDFs but not scanned documents or equations."
@@ -99,6 +99,54 @@ for page in doc:
     print(page.get_text())
 "
 ```
+
+---
+
+## liteparse (light OCR + Markdown, ~31 MB)
+
+LiteParse 2.19.0 is a native wheel (pdfium + Tesseract built in, no system
+`tesseract` binary, no PyTorch). With `output_format="markdown"` it rebuilds
+headings, tables and lists; with `--ocr` it reads scanned/image-only pages on
+CPU (1-4 s per page; ~92% word match on a 150-dpi grayscale scan of a
+paper page). Use it for scanned PDFs before
+reaching for marker-pdf; inspect the output, since reconstruction quality
+varies with layout. Equations, code blocks and hard scans still go to
+marker-pdf.
+
+Side environment (never `pip install` into Hermes's own interpreter):
+
+```bash
+if command -v hermes >/dev/null 2>&1; then
+  LP="$(hermes pm environment pdf-liteparse --requirement 'liteparse==2.19.0')"
+else
+  LP="$HOME/.cache/hermes-pdf-liteparse-venv/bin/python"
+  "$LP" -c "import liteparse" 2>/dev/null || (
+    # build in a staging dir, publish only a working venv
+    mkdir -p "$HOME/.cache" && cd "$HOME/.cache" &&
+      stage="$(mktemp -d hermes-pdf-liteparse-venv.XXXXXX)" &&
+      python3 -m venv "$stage" &&
+      "$stage/bin/python" -m pip install -q --disable-pip-version-check 'liteparse==2.19.0' &&
+      "$stage/bin/python" -c "import liteparse" &&
+      rm -rf hermes-pdf-liteparse-venv && mv "$stage" hermes-pdf-liteparse-venv ||
+      rm -rf "$stage"
+  )
+fi
+export LP
+```
+
+**Via helper script** (prints Markdown to stdout; run from this skill's
+directory, or give `scripts/extract_liteparse.py` its absolute path):
+```bash
+"$LP" scripts/extract_liteparse.py document.pdf                 # text layer only (fast)
+"$LP" scripts/extract_liteparse.py document.pdf --ocr           # scanned / image-only pages
+"$LP" scripts/extract_liteparse.py document.pdf --pages 1-3     # 1-based page selector
+"$LP" scripts/extract_liteparse.py document.pdf --max-pages 5
+```
+
+Keep `--ocr` off for text PDFs (it only adds time). Without `--ocr`, a scan
+makes the helper exit 1 with `liteparse returned no text (image-only pages?
+rerun with --ocr)`: rerun with `--ocr`. If `liteparse` is missing the helper
+exits 1 and prints the install line above.
 
 ---
 
@@ -202,9 +250,10 @@ No extra dependencies needed — pymupdf covers split, merge, search, and text e
 ## Notes
 
 - `web_extract` is always first choice for URLs
-- pymupdf is the safe default — instant, no models, works everywhere
+- pymupdf/pymupdf4llm is the safe default — instant, no models, works everywhere, and gives better markdown for text PDFs
+- LiteParse 2.19.0 is the light OCR path (~31 MB, CPU, no system Tesseract); keep `--ocr` off for text PDFs
 - marker-pdf is for OCR, scanned docs, equations, complex layouts — install only when needed
-- Both helper scripts accept `--help` for full usage
+- Helper scripts accept `--help` for full usage
 - marker-pdf downloads ~2.5GB of models to `~/.cache/huggingface/` on first use
 - For Word docs: python-docx via the microsoft-office skill's `"$PY"` setup block (better than OCR — parses actual structure)
 - For PowerPoint: see the `microsoft-office` skill (uses python-pptx)

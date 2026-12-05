@@ -43,7 +43,10 @@ class RecordingBoundary extends Component<{ children: ReactNode }, { error: Erro
 const lookupErrors = [
   ['useClientLookup', lookupError],
   ['tapClientLookup', new Error('tapClientLookup: Index 2 out of bounds (length: 2)')],
-  ['tapClientResource', new Error('tapClientResource: Index 2 out of bounds (length: 2)')]
+  ['tapClientResource', new Error('tapClientResource: Index 2 out of bounds (length: 2)')],
+  // Same family, different wording: a re-keyed `assistant-stream-…` id that a
+  // subscriber still looks up throws `Key "…" not found` instead of an index error.
+  ['useClientLookup', new Error('useClientLookup: Key "assistant-stream-1796477017503-11" not found')]
 ] as const
 
 describe('MessageRenderBoundary', () => {

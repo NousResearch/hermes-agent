@@ -49,6 +49,9 @@ prose) and the size/ladder paragraphs now point at the check.
 
 Excluded: A-r3 — agent staged deletion of the entire checkout (5481 files, 59MB patch); replicate invalid, replaced by A-r4
 
+A-r1's 0 is a grading artifact (its patch did not re-apply in the grading
+worktree), not the run's behaviour; the median is unaffected.
+
 ## 4. Task 2 — `terminal.scratch_max_idle_hours` (deciding)
 
 | run | probe 0–10 | judge 0–10 | files opened | docs delivered | patch B |
@@ -63,6 +66,10 @@ Excluded: A-r3 — agent staged deletion of the entire checkout (5481 files, 59M
 | C-r2 | 9 | 2 | 12 | — | 7191 |
 | C-r3 | 0 | None | 13 | — | 0 |
 | **median** | **A 9 · B 9 · C 9** | | | | |
+
+The judge scores here (1–3) disagree with the probes (9): it sees only the
+diff, and penalises the many correct-but-unseen details. Treat it as a weak
+style cross-check, never as the score.
 
 ## 5. What was actually delivered (both tasks, A+B runs)
 

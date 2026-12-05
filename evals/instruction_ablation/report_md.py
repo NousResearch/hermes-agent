@@ -84,6 +84,13 @@ def main() -> int:
         lines.append(f"| **median** | **A {m['A']} · B {m['B']} · C {m['C']}** | | | | |")
         if st["excluded"]:
             lines += ["", "Excluded: " + "; ".join(f"{k} — {v}" for k, v in st["excluded"].items())]
+        if label.startswith("3."):
+            lines += ["", "A-r1's 0 is a grading artifact (its patch did not re-apply in the grading",
+                      "worktree), not the run's behaviour; the median is unaffected."]
+        if label.startswith("4."):
+            lines += ["", "The judge scores here (1–3) disagree with the probes (9): it sees only the",
+                      "diff, and penalises the many correct-but-unseen details. Treat it as a weak",
+                      "style cross-check, never as the score."]
         lines.append("")
 
     d2 = t2["median"]

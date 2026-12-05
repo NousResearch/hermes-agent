@@ -160,8 +160,10 @@ def _terminal_empty(agent: Any, assistant_message: Any, finish_reason: str, mess
     keeps the sentinel so later "continue" turns don't replay it and loop on empties."""
     _streak_cost = _empty_guard.streak_cost_usd(agent)
     if _streak_cost is not None:
+        from agent.usage_pricing import format_cost_label
+
         agent._buffer_diagnostic_status(
-            f"ℹ️ Estimated cost of these empty attempts: ~${_streak_cost:.2f} (input tokens are billed "
+            f"ℹ️ Estimated cost of these empty attempts: {format_cost_label(_streak_cost)} (input tokens are billed "
             f"per attempt even when no answer is produced)"
         )
     agent._flush_status_buffer()

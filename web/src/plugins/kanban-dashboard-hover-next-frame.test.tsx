@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * Contract (dashboard): hover edges on the next animation frame, isolated render, live data.
+ * Dashboard: hover edges on the next animation frame, isolated render, live data.
  *
  * On the real plugin bundle (`plugins/kanban/dashboard/dist/index.js`,
  * through the shared harness). The performance budget is measured separately, not here.

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * Contract (dashboard): a hover changes only the dimming, the pin button is always mounted, plus the non-regression
+ * Dashboard: a hover changes only the dimming, the pin button is always mounted, plus the non-regression
  * of edges on the next frame and no computed style during a hover.
  *
  * Runs the REAL `plugins/kanban/dashboard/dist/index.js` through the shared harness, on a board of 21 cards.

@@ -1,4 +1,4 @@
-"""Contract: ``GET /api/plugins/kanban/config`` exposes ``dependency_lines``.
+"""Behaviour: ``GET /api/plugins/kanban/config`` exposes ``dependency_lines``.
 
 ``dashboard.kanban.dependency_lines`` accepts ``off``, ``hover`` or ``always``; the default is
 ``hover``; any absent or invalid value is normalised to ``hover`` with a 200 response. Fixtures

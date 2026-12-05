@@ -381,8 +381,10 @@ interface LiveTurnBackend {
    *  owner, so this only answers for sessions it provably owns. */
   request: AmbientGatewayRequest
   /** Pull the stored transcript for an on-screen session whose turn the
-   *  backend reported ended, so a reply that finished there shows up here. */
-  refreshTranscript?: (runtimeId: string, storedSessionId: string) => Promise<unknown> | unknown
+   *  backend reported ended, so a reply that finished there shows up here.
+   *  `true` only when the stored transcript was fetched and merged into the
+   *  session state; an unconfirmed read must never be read as "no reply". */
+  refreshTranscript?: (runtimeId: string, storedSessionId: string) => Promise<boolean>
 }
 
 let liveTurnBackend: LiveTurnBackend | null = null
@@ -517,21 +519,121 @@ function markTurnWithoutReply(runtimeId: string) {
   )
 }
 
+// An unconfirmed stored transcript is retried a bounded number of times before
+// the turn is left to the stall hint: immediate, +3 s, +7 s. The reply may be
+// persisted while the window's read fails, so the notice is never stamped on
+// an attempt that did not merge the stored transcript.
+const LIVE_TURN_TRANSCRIPT_RETRY_DELAYS_MS = [3_000, 4_000] as const
+
+/** Background sessions whose ended turn still awaits a reply check (runtime id
+ *  → stored session id). The user opening one loads its transcript; that
+ *  applied load, never a guess, decides whether the retry notice is earned. */
+const pendingTurnReplyChecks = new Map<string, string>()
+
+/** A stored transcript was just merged into a runtime. Resolve any pending
+ *  background reply check — by runtime id, or by stored id when a reconnect
+ *  re-minted the runtime — and stamp only what the loaded transcript shows. */
+export function confirmTranscriptLoaded(runtimeId: string, storedSessionId?: null | string) {
+  const endedStoredSessionId = pendingTurnReplyChecks.get(runtimeId)
+
+  if (endedStoredSessionId !== undefined) {
+    pendingTurnReplyChecks.delete(runtimeId)
+
+    // A reconnect can re-mint the runtime under another stored session: the
+    // pending check belonged to the one that ended, so a load of a different
+    // stored session can neither answer it nor inherit its notice.
+    if (storedSessionId && storedSessionId !== endedStoredSessionId) {
+      return
+    }
+
+    markTurnWithoutReply(runtimeId)
+
+    return
+  }
+
+  const pendingId = storedSessionId
+    ? [...pendingTurnReplyChecks].find(([, stored]) => stored === storedSessionId)?.[0]
+    : undefined
+
+  if (!pendingId) {
+    return
+  }
+
+  pendingTurnReplyChecks.delete(pendingId)
+  markTurnWithoutReply(runtimeId)
+}
+
+type EndedTurnReload = 'applied' | 'moved-on' | 'unconfirmed'
+
+/** The turn moved past this check: a newer live turn, another stored session
+ *  on the runtime, or a reply that arrived meanwhile. */
+function endedTurnCheckMovedOn(runtimeId: string, storedSessionId: string): boolean {
+  const current = $sessionStates.get()[runtimeId]
+
+  return (
+    !current ||
+    (current.storedSessionId !== null && current.storedSessionId !== storedSessionId) ||
+    isLiveTurnAwaitingEvents(current) ||
+    turnHasReply(current.messages)
+  )
+}
+
+async function reloadEndedTurnTranscript(
+  runtimeId: string,
+  storedSessionId: string,
+  refreshTranscript: NonNullable<LiveTurnBackend['refreshTranscript']>
+): Promise<EndedTurnReload> {
+  for (let attempt = 0; attempt <= LIVE_TURN_TRANSCRIPT_RETRY_DELAYS_MS.length; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise<void>(resolve => setTimeout(resolve, LIVE_TURN_TRANSCRIPT_RETRY_DELAYS_MS[attempt - 1]))
+    }
+
+    if (endedTurnCheckMovedOn(runtimeId, storedSessionId)) {
+      return 'moved-on'
+    }
+
+    try {
+      if ((await refreshTranscript(runtimeId, storedSessionId)) === true) {
+        return 'applied'
+      }
+    } catch {
+      // Same as false: the stored transcript was not merged.
+    }
+
+    if (endedTurnCheckMovedOn(runtimeId, storedSessionId)) {
+      return 'moved-on'
+    }
+  }
+
+  return 'unconfirmed'
+}
+
 async function recoverEndedLiveTurn(runtimeId: string) {
   const storedSessionId = $sessionStates.get()[runtimeId]?.storedSessionId ?? null
   const refreshTranscript = liveTurnBackend?.refreshTranscript
 
-  // Only a session on screen reads its history now; a background session
-  // reads it when the user opens it, like the running=false edge.
-  if (refreshTranscript && storedSessionId && runtimeReferenced(runtimeId, storedSessionId)) {
-    try {
-      await refreshTranscript(runtimeId, storedSessionId)
-    } catch {
-      // The local transcript still decides whether a reply arrived.
-    }
+  // With nothing to reload, nothing can confirm a reply: never stamp on a guess.
+  if (!storedSessionId || !refreshTranscript) {
+    return
   }
 
-  markTurnWithoutReply(runtimeId)
+  // Only a session on screen reads its history now; a background session is
+  // checked when the user opens it and its transcript loads.
+  if (!runtimeReferenced(runtimeId, storedSessionId)) {
+    pendingTurnReplyChecks.set(runtimeId, storedSessionId)
+
+    return
+  }
+
+  const outcome = await reloadEndedTurnTranscript(runtimeId, storedSessionId, refreshTranscript)
+
+  if (outcome === 'applied') {
+    // The reload carried stored truth; no reply there means the notice is real.
+    markTurnWithoutReply(runtimeId)
+  } else if (outcome === 'unconfirmed') {
+    // The reply may exist and just not be here yet: a stall hint, never the card.
+    setSessionStalled(storedSessionId, true)
+  }
 }
 
 /** The silence window ran out: ask the backend. Running keeps the turn and
@@ -805,6 +907,8 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
 
   if (next.busy && !wasWorking) {
     clearSettled(storedId)
+    // A NEW turn is starting: any reply check parked for the previous one is stale.
+    pendingTurnReplyChecks.delete(runtimeId)
     // The turn is live (or a new one starts): a reconnect downgrade that was
     // waiting for the snapshot's verdict was a socket blip, not a completion.
     unconfirmedReconnectSettles.delete(storedId)
@@ -987,6 +1091,7 @@ export function dropSessionState(runtimeId: string) {
   // cached runtime is dropped in the meantime.
   clearWatchdog(runtimeId)
   clearEventSilence(runtimeId)
+  pendingTurnReplyChecks.delete(runtimeId)
   clearSessionProviderWait(runtimeId)
   sessionScopeByRuntimeId.delete(runtimeId)
   sessionOwnerByRuntimeId.delete(runtimeId)
@@ -1024,6 +1129,7 @@ export function clearAllSessionStates() {
   silentTurnChecks.clear()
   settledExpiry.clear()
   unconfirmedReconnectSettles.clear()
+  pendingTurnReplyChecks.clear()
   clearAllProviderWaits()
   sessionScopeByRuntimeId.clear()
   sessionOwnerByRuntimeId.clear()

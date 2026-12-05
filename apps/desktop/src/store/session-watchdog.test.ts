@@ -13,6 +13,7 @@ import {
   $stalledSessionIds,
   $workingSessionIds,
   clearAllSessionStates,
+  confirmTranscriptLoaded,
   LIVE_TURN_EVENT_SILENCE_MS,
   LIVE_TURN_PROBE_TIMEOUT_MS,
   liveTurnVerdict,
@@ -187,7 +188,7 @@ describe('live turn event silence', () => {
 
   function backend(
     answer: (method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>,
-    refreshTranscript?: (runtimeId: string, storedSessionId: string) => Promise<unknown> | unknown
+    refreshTranscript?: (runtimeId: string, storedSessionId: string) => Promise<boolean>
   ) {
     const request = vi.fn(answer)
     releaseBackend = setLiveTurnBackend({ request: request as never, refreshTranscript })
@@ -323,13 +324,15 @@ describe('live turn event silence', () => {
       'rt-empty',
       state({ awaitingResponse: true, busy: true, storedSessionId: 's-empty', turnLive: true })
     )
-    // A reaped runtime is absent from the list.
-    backend(async () => ({ sessions: [] }))
+    // A reaped runtime is absent from the list; the stored transcript loads and holds no reply.
+    const refreshTranscript = vi.fn(async () => true)
+    backend(async () => ({ sessions: [] }), refreshTranscript)
     noteSessionEvent('rt-empty')
 
     await vi.advanceTimersByTimeAsync(SILENCE_MS)
 
     const failed = card('rt-empty')
+    expect(refreshTranscript).toHaveBeenCalledTimes(1)
     expect($workingSessionIds.get()).not.toContain('s-empty')
     expect(failed?.errorSurface?.code).toBe('no_reply')
     expect(errorCardOffers(failed?.errorSurface, 'retry')).toBe(true)
@@ -350,6 +353,8 @@ describe('live turn event silence', () => {
         ...current,
         messages: [{ id: 'stored-reply', parts: [textPart('finished on the backend')], role: 'assistant' }]
       })
+
+      return true
     })
 
     backend(async () => ({ sessions: [] }), refreshTranscript)
@@ -359,6 +364,70 @@ describe('live turn event silence', () => {
 
     expect(refreshTranscript).toHaveBeenCalledWith('rt-screen', 's-screen')
     expect(card('rt-screen')).toBeUndefined()
+  })
+
+  it('never offers a retry while the stored transcript could not be reloaded', async () => {
+    $activeSessionId.set('rt-offline')
+    publishSessionState(
+      'rt-offline',
+      state({ awaitingResponse: true, busy: true, storedSessionId: 's-offline', turnLive: true })
+    )
+    let calls = 0
+
+    const refreshTranscript = vi.fn(async () => {
+      calls += 1
+
+      if (calls === 1) {
+        throw new Error('gateway unreachable')
+      }
+
+      return false
+    })
+
+    backend(async () => ({ sessions: [] }), refreshTranscript)
+    noteSessionEvent('rt-offline')
+
+    await vi.advanceTimersByTimeAsync(SILENCE_MS + 15_000)
+
+    expect(refreshTranscript).toHaveBeenCalledTimes(3)
+    expect(card('rt-offline')).toBeUndefined()
+    // The turn reads as stalled, not failed, until a reload or a late completion lands.
+    expect($stalledSessionIds.get()).toContain('s-offline')
+  })
+
+  it('shows the stored reply once a retried reload succeeds', async () => {
+    $activeSessionId.set('rt-retry')
+    publishSessionState(
+      'rt-retry',
+      state({ awaitingResponse: true, busy: true, storedSessionId: 's-retry', turnLive: true })
+    )
+    let calls = 0
+
+    const refreshTranscript = vi.fn(async (runtimeId: string) => {
+      calls += 1
+
+      if (calls < 2) {
+        return false
+      }
+
+      const current = $sessionStates.get()[runtimeId]!
+      publishSessionState(runtimeId, {
+        ...current,
+        messages: [{ id: 'stored-reply', parts: [textPart('arrived after compaction')], role: 'assistant' }]
+      })
+
+      return true
+    })
+
+    backend(async () => ({ sessions: [] }), refreshTranscript)
+    noteSessionEvent('rt-retry')
+
+    await vi.advanceTimersByTimeAsync(SILENCE_MS + 15_000)
+
+    expect(refreshTranscript).toHaveBeenCalledTimes(2)
+    expect(card('rt-retry')).toBeUndefined()
+    expect(chatMessageText($sessionStates.get()['rt-retry']!.messages[0])).toBe('arrived after compaction')
+    expect($stalledSessionIds.get()).not.toContain('s-retry')
   })
 
   it('leaves a background session to read its history when opened', async () => {
@@ -371,6 +440,86 @@ describe('live turn event silence', () => {
 
     expect(refreshTranscript).not.toHaveBeenCalled()
     expect($workingSessionIds.get()).not.toContain('s-bg')
+    // Nothing is stamped on a session nobody is looking at.
+    expect(card('rt-bg')).toBeUndefined()
+
+    // The user opens it and its transcript loads without a reply: now the notice is earned.
+    $activeSessionId.set('rt-bg')
+    confirmTranscriptLoaded('rt-bg')
+
+    expect(card('rt-bg')?.errorSurface?.code).toBe('no_reply')
+  })
+
+  it('does not stamp a background turn whose loaded history carries the reply', async () => {
+    publishSessionState(
+      'rt-bg-reply',
+      state({ awaitingResponse: true, busy: true, storedSessionId: 's-bg-reply', turnLive: true })
+    )
+    const refreshTranscript = vi.fn()
+    backend(async () => ({ sessions: [] }), refreshTranscript)
+    noteSessionEvent('rt-bg-reply')
+
+    await vi.advanceTimersByTimeAsync(SILENCE_MS)
+
+    expect(card('rt-bg-reply')).toBeUndefined()
+
+    // Opening it loads the reply the silent stream never delivered.
+    $activeSessionId.set('rt-bg-reply')
+    publishSessionState('rt-bg-reply', {
+      ...$sessionStates.get()['rt-bg-reply']!,
+      messages: [{ id: 'stored-reply', parts: [textPart('the stored answer')], role: 'assistant' }]
+    })
+    confirmTranscriptLoaded('rt-bg-reply')
+
+    expect(card('rt-bg-reply')).toBeUndefined()
+    expect(chatMessageText($sessionStates.get()['rt-bg-reply']!.messages[0])).toBe('the stored answer')
+  })
+
+  it('stamps the pending check on the runtime a reconnect re-minted', async () => {
+    publishSessionState(
+      'rt-mint-old',
+      state({ awaitingResponse: true, busy: true, storedSessionId: 's-mint', turnLive: true })
+    )
+    const refreshTranscript = vi.fn()
+    backend(async () => ({ sessions: [] }), refreshTranscript)
+    noteSessionEvent('rt-mint-old')
+
+    await vi.advanceTimersByTimeAsync(SILENCE_MS)
+
+    expect(refreshTranscript).not.toHaveBeenCalled()
+    expect(card('rt-mint-old')).toBeUndefined()
+
+    // The reconnect re-minted the runtime under a new id, same stored session.
+    // The load is confirmed by the stored id, and the notice lands on the
+    // runtime the window actually shows now.
+    $activeSessionId.set('rt-mint-new')
+    publishSessionState('rt-mint-new', state({ messages: [], storedSessionId: 's-mint' }))
+    confirmTranscriptLoaded('rt-mint-new', 's-mint')
+
+    expect(card('rt-mint-new')?.errorSurface?.code).toBe('no_reply')
+  })
+
+  it('does not stamp a load that belongs to another stored session', async () => {
+    publishSessionState(
+      'rt-swap',
+      state({ awaitingResponse: true, busy: true, storedSessionId: 's-ended', turnLive: true })
+    )
+    const refreshTranscript = vi.fn()
+    backend(async () => ({ sessions: [] }), refreshTranscript)
+    noteSessionEvent('rt-swap')
+
+    await vi.advanceTimersByTimeAsync(SILENCE_MS)
+
+    expect(refreshTranscript).not.toHaveBeenCalled()
+    expect(card('rt-swap')).toBeUndefined()
+
+    // The runtime now hosts a different stored session: the transcript that
+    // loaded there says nothing about the turn that ended under the old one.
+    $activeSessionId.set('rt-swap')
+    publishSessionState('rt-swap', state({ messages: [], storedSessionId: 's-other' }))
+    confirmTranscriptLoaded('rt-swap', 's-other')
+
+    expect(card('rt-swap')).toBeUndefined()
   })
 
   it('asks the backend that owns the turn, not the window gateway', async () => {

@@ -93,7 +93,11 @@ describe('settling a deliberately interrupted live turn', () => {
   it('still offers the retry card when an uninterrupted turn ends with no reply', async () => {
     $activeSessionId.set('rt-gone')
     publishSessionState('rt-gone', liveTurn({ storedSessionId: 's-gone', messages: [] }))
-    releaseBackend = setLiveTurnBackend({ request: vi.fn(async () => ({ sessions: [] })) as never })
+    releaseBackend = setLiveTurnBackend({
+      request: vi.fn(async () => ({ sessions: [] })) as never,
+      // A transcript that loads and holds no reply is what earns the card.
+      refreshTranscript: async () => true
+    })
     noteSessionEvent('rt-gone')
 
     await vi.advanceTimersByTimeAsync(SILENCE_MS)

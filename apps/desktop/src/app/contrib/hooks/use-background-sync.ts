@@ -50,6 +50,7 @@ import {
   $sessionStates,
   $sessionTiles,
   confirmReconnectSettlesExcept,
+  confirmTranscriptLoaded,
   noteSessionEvent,
   publishSessionState,
   SESSION_WATCHDOG_TIMEOUT_MS,
@@ -448,7 +449,9 @@ export async function reconcileTileTranscripts({
   }
 }
 
-/** Best-effort post-turn fallback when the live stream did not carry an answer. */
+/** Best-effort post-turn fallback when the live stream did not carry an answer.
+ *  Resolves `true` only when a stored page was fetched and merged, so a caller
+ *  can treat it as confirmation instead of reading silence as "no reply". */
 export async function hydrateStoredSessionTranscript({
   attempts,
   storedSessionId,
@@ -461,11 +464,11 @@ export async function hydrateStoredSessionTranscript({
   runtimeSessionId: string
   storedProfile: ProfileScope
   updateSessionState: ActiveTranscriptRefreshDeps['updateSessionState']
-}): Promise<void> {
+}): Promise<boolean> {
   const replay = pendingSessionReplay(runtimeSessionId)
 
   if (replay && !(await replay)) {
-    return
+    return false
   }
 
   const messagesAtRequest = $sessionStates.get()[runtimeSessionId]?.messages
@@ -480,7 +483,7 @@ export async function hydrateStoredSessionTranscript({
     }
 
     if (superseded()) {
-      return
+      return false
     }
 
     try {
@@ -488,13 +491,13 @@ export async function hydrateStoredSessionTranscript({
       const replayAtReturn = pendingSessionReplay(runtimeSessionId)
 
       if (replayAtReturn && !(await replayAtReturn)) {
-        return
+        return false
       }
 
       // This fallback belongs to the completed turn, not any subsequent turn
       // that ran during the read or retry delay. Its todo restore is stale too.
       if (superseded()) {
-        return
+        return false
       }
 
       // A zero-row page over the populated turn is a transient read, not the
@@ -510,7 +513,7 @@ export async function hydrateStoredSessionTranscript({
       )
 
       if (superseded()) {
-        return
+        return false
       }
 
       updateSessionState(
@@ -555,11 +558,17 @@ export async function hydrateStoredSessionTranscript({
         clearActiveSessionTodos(runtimeSessionId)
       }
 
-      return
+      // The merge landed: a pending background reply check may now be decided.
+      // The stored id lets a reconnect-re-minted runtime match its check.
+      confirmTranscriptLoaded(runtimeSessionId, storedSessionId)
+
+      return true
     } catch {
       // Best-effort fallback when live stream payloads are empty.
     }
   }
+
+  return false
 }
 
 /** Reconcile one persisted transcript snapshot into the currently viewed session. */

@@ -594,4 +594,101 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
       { connectionId: 'homelab', profile: 'default' }
     ])
   })
+
+  it('does not let a scoped tile refresh cancel another tile whose transcript fetch is still in flight', async () => {
+    $sessionTiles.set([
+      { runtimeId: 'rt-tile-a', storedSessionId: 's-tile-a' },
+      { runtimeId: 'rt-tile-b', storedSessionId: 's-tile-b' }
+    ])
+
+    let resolveTileA!: (payload: { messages: Array<{ content: string; role: string; timestamp: number }> }) => void
+    mockState.getLatestSessionMessages.mockReset()
+    mockState.getLatestSessionMessages.mockImplementation((sid: string) => {
+      if (sid === 's-tile-a') {
+        return new Promise(resolve => {
+          resolveTileA = resolve
+        })
+      }
+
+      return Promise.resolve({
+        messages: [{ content: 'Reply for B', role: 'assistant', timestamp: 2000 }]
+      })
+    })
+    mockState.getSession.mockResolvedValue(
+      makeSession({ id: 's-tile-a', last_active: 2000, message_count: 3, title: 'Tile A' })
+    )
+
+    const updateSessionState = vi.fn()
+    const { unmount } = renderHook(() =>
+      useBackgroundSync({
+        activeConnectionId: 'local',
+        activeGatewayProfile: 'default',
+        activeIsMessaging: false,
+        activeSessionId: 'rt-main',
+        activeStoredSessionId: 's-def-1',
+        freshDraftReady: false,
+        gatewayState: 'open',
+        refreshActiveTranscript: noop,
+        refreshCronJobs: noop,
+        refreshCurrentModel: noop,
+        refreshHermesConfig: noop,
+        refreshMessagingSessions: noop,
+        refreshSessions: noop,
+        requestGateway: vi.fn().mockResolvedValue({ sessions: [] }),
+        updateSessionState
+      })
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    updateSessionState.mockClear()
+
+    // 1. Trigger scoped refresh for tile A; its transcript fetch stays pending.
+    await act(async () => {
+      notifySessionsChanged(
+        {
+          broadcast_id: 'tile-a-1',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s-tile-a'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // 2. While tile A is still awaiting its transcript, trigger scoped refresh for tile B.
+    mockState.getSession.mockResolvedValue(
+      makeSession({ id: 's-tile-b', last_active: 2100, message_count: 3, title: 'Tile B' })
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(10_100)
+      notifySessionsChanged(
+        {
+          broadcast_id: 'tile-b-2',
+          changes: [{ profile: 'default', seq: 2, session_ids: ['s-tile-b'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // 3. Now tile A's original fetch resolves — it must NOT be discarded by tile B's batch.
+    await act(async () => {
+      resolveTileA({
+        messages: [{ content: 'Reply for A', role: 'assistant', timestamp: 2050 }]
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const updatedIds = updateSessionState.mock.calls.map(call => call[0])
+    expect(updatedIds).toContain('rt-tile-b')
+    expect(updatedIds).toContain('rt-tile-a')
+
+    unmount()
+  })
 })

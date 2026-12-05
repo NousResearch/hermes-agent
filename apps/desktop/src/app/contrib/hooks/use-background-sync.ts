@@ -303,12 +303,16 @@ export async function reconcileTileTranscripts({
   preserveOtherSignatures = false,
   requestSequenceRef,
   signatureRef,
+  tileRequestSequencesRef,
   updateSessionState,
   tiles: tilesOverride
 }: {
   preserveOtherSignatures?: boolean
   requestSequenceRef: MutableRefObject<number>
   signatureRef: MutableRefObject<Map<string, string>>
+  /** Per-tile request sequence map so a scoped refresh for one tile never
+   *  cancels an in-flight transcript read for a different tile. */
+  tileRequestSequencesRef?: MutableRefObject<Map<string, number>>
   tiles?: TileTranscriptTarget[]
   updateSessionState: (
     sessionId: string,
@@ -320,6 +324,16 @@ export async function reconcileTileTranscripts({
 
   if (!preserveOtherSignatures) {
     pruneClosedTileSignatures(signatureRef, tiles)
+
+    if (tileRequestSequencesRef) {
+      const openKeys = new Set(tiles.map(tileTranscriptSignatureKey))
+
+      for (const key of tileRequestSequencesRef.current.keys()) {
+        if (!openKeys.has(key)) {
+          tileRequestSequencesRef.current.delete(key)
+        }
+      }
+    }
   }
 
   for (const tile of tiles) {
@@ -340,8 +354,6 @@ export async function reconcileTileTranscripts({
       continue
     }
 
-    const requestId = ++requestSequenceRef.current
-
     // With a tiles override (test path), the live $sessionTiles check can't
     // see the synthetic tile — treat override tiles as present.
     const tileStillPresent = () =>
@@ -359,15 +371,30 @@ export async function reconcileTileTranscripts({
     // Pre-fetch gate (#95767): when the session's sidebar row is listed and its
     // message_count / last_active / preview fingerprint is unchanged, the
     // 120-row transcript fetch is skipped entirely — a no-change tick costs
-    // nothing. Tiles with no row (hidden bot chats) keep fetching every tick.
+    // nothing. Tiles with no row (hidden bot chats) or explicitly named in a
+    // scoped change notice (`preserveOtherSignatures`) bypass the gate so a
+    // concurrent delta row patch cannot mask a known transcript update.
     const listRow = tileListRow(storedSessionId)
     const rowFingerprintKey = tileRowFingerprintKey(storedSessionId)
 
-    if (listRow) {
+    if (!preserveOtherSignatures && listRow) {
       if (signatureRef.current.get(rowFingerprintKey) === sessionListFingerprint(listRow)) {
         continue
       }
     }
+
+    const requestId = tileRequestSequencesRef
+      ? (tileRequestSequencesRef.current.get(signatureKey) ?? 0) + 1
+      : ++requestSequenceRef.current
+
+    if (tileRequestSequencesRef) {
+      tileRequestSequencesRef.current.set(signatureKey, requestId)
+    }
+
+    const requestSuperseded = () =>
+      tileRequestSequencesRef
+        ? tileRequestSequencesRef.current.get(signatureKey) !== requestId
+        : requestId !== requestSequenceRef.current
 
     try {
       const replay = pendingSessionReplay(runtimeSessionId)
@@ -376,11 +403,7 @@ export async function reconcileTileTranscripts({
         continue
       }
 
-      if (
-        requestId !== requestSequenceRef.current ||
-        !tileStillPresent() ||
-        tileRuntimeOwnsLiveState(runtimeSessionId)
-      ) {
+      if (requestSuperseded() || !tileStillPresent() || tileRuntimeOwnsLiveState(runtimeSessionId)) {
         continue
       }
 
@@ -404,7 +427,7 @@ export async function reconcileTileTranscripts({
 
       // Re-checked after every await: reads the fresh store each time.
       const stale = () =>
-        requestId !== requestSequenceRef.current ||
+        requestSuperseded() ||
         tileRuntimeOwnsLiveState(runtimeSessionId) ||
         transcriptChangedDuringRead(messagesAtRequest, $sessionStates.get()[runtimeSessionId]?.messages) ||
         !tileStillPresent()
@@ -1166,6 +1189,7 @@ function executeScopedSessionsChangeBatch(
     refreshSessions: () => Promise<unknown> | unknown
     requestActiveTranscriptRefresh: (preservePending: boolean) => void
     tileRequestSequenceRef: MutableRefObject<number>
+    tileRequestSequencesRef: MutableRefObject<Map<string, number>>
     tileSignatureRef: MutableRefObject<Map<string, string>>
     updateSessionState: BackgroundSyncParams['updateSessionState']
   }
@@ -1186,6 +1210,7 @@ function executeScopedSessionsChangeBatch(
     void reconcileTileTranscripts({
       requestSequenceRef: ctx.tileRequestSequenceRef,
       signatureRef: ctx.tileSignatureRef,
+      tileRequestSequencesRef: ctx.tileRequestSequencesRef,
       updateSessionState: ctx.updateSessionState
     })
 
@@ -1244,6 +1269,7 @@ function executeScopedSessionsChangeBatch(
       preserveOtherSignatures: true,
       requestSequenceRef: ctx.tileRequestSequenceRef,
       signatureRef: ctx.tileSignatureRef,
+      tileRequestSequencesRef: ctx.tileRequestSequencesRef,
       tiles: matchedTiles,
       updateSessionState: ctx.updateSessionState
     })
@@ -1352,9 +1378,10 @@ export function useBackgroundSync({
   const cronChangeTick = useStore($cronChangeTick)
   const activeTranscriptRefreshPendingRef = useRef<string | null>(null)
   const activeTranscriptReadRef = useRef<{ sessionKey: string; preservePending: boolean } | null>(null)
-  // Tile reconcile state (#93942 slice 1): shared sequence guard + per-tile
-  // transcript signatures, so no-change ticks and closed tiles cost nothing.
+  // Tile reconcile state (#93942 slice 1): per-tile sequence guards + transcript
+  // signatures, so no-change ticks, closed tiles, and parallel scoped updates stay isolated.
   const tileRequestSequenceRef = useRef(0)
+  const tileRequestSequencesRef = useRef(new Map<string, number>())
   const tileSignatureRef = useRef(new Map<string, string>())
   // Tile reconciliation reads each runtime's live state directly from
   // $sessionStates; the primary chat's $busy atom has no authority over tiles.
@@ -1594,6 +1621,7 @@ export function useBackgroundSync({
       void reconcileTileTranscripts({
         requestSequenceRef: tileRequestSequenceRef,
         signatureRef: tileSignatureRef,
+        tileRequestSequencesRef,
         updateSessionState
       })
     }
@@ -1722,6 +1750,7 @@ export function useBackgroundSync({
         refreshSessions,
         requestActiveTranscriptRefresh,
         tileRequestSequenceRef,
+        tileRequestSequencesRef,
         tileSignatureRef,
         updateSessionState
       })

@@ -14,6 +14,20 @@ def _resolved_key(path: Path) -> str:
         return str(path)
 
 
+def same_dir(left: Path, right: Path) -> bool:
+    """Whether two directory paths lead, now, to one directory.
+
+    Compared by device and inode of two ``os.stat()`` calls: the answer resolving both paths
+    gives, without ``Path.resolve()``'s lstat of every path component. Every credential read in a
+    profile asks it (``auth._global_auth_file_path``: is the active home the root?), dozens of
+    times per turn. While either path cannot be stat'ed (a home not created yet) the resolved
+    paths are compared, as before. Nothing is remembered: a re-pointed link answers at once."""
+    try:
+        return os.path.samestat(os.stat(left), os.stat(right))
+    except OSError:
+        return _resolved_key(left) == _resolved_key(right)
+
+
 def store_lock_path(auth_path: Path) -> Path:
     """The lock file for *auth_path*, beside the file ``utils.files.atomic_replace`` writes into (a symlink's
     target), so every home whose ``auth.json`` links one shared store takes one lock. Only when no lock exists there

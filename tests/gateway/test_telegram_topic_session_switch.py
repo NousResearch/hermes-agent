@@ -265,3 +265,25 @@ async def test_handoff_suspended_after_its_switch_does_not_undo_a_newer_resume(t
     key = build_session_key(_make_source(thread_id=THREAD))
     assert runner.session_store.peek_session_id(key) == _bound_session(db) == "newer"
     runner._handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_compaction_finishing_after_a_resume_keeps_the_resumed_session(tmp_path):
+    """A rotating /compress (or cache-edge compaction) of the old session commits after a /resume moved
+    the topic: its child must neither take the route nor the topic binding, or the next message's
+    binding heal switches the topic back to the old conversation."""
+    db, runner = _bound_topic(tmp_path, "newer", "parent-child")
+    db.sessions.set_title("newer", "Newer Work")
+    key = build_session_key(_make_source(thread_id=THREAD))
+    compacting = _entry(key, "parent")  # the entry the compaction resolved before its summary ran
+    await runner._handle_resume_command(_make_event("/resume Newer Work", thread_id=THREAD))
+    runner._async_session_store.persist_rotated_compression_child = AsyncMock(return_value=True)
+    runner._async_session_store._save = AsyncMock()
+    runner._async_session_store.update_session = AsyncMock()
+    runner._async_session_store._entries = {key: _entry(key, "newer")}  # the route /resume left
+
+    await runner._persist_manual_compression(SimpleNamespace(session_id="parent-child"), compacting,
+                                             _make_source(thread_id=THREAD), [])
+
+    assert runner.session_store.peek_session_id(key) == _bound_session(db) == "newer"
+    runner._async_session_store.update_session.assert_not_awaited()  # the resumed session's meter stays

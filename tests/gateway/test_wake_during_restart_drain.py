@@ -89,7 +89,8 @@ async def test_kanban_wake_during_restart_drain_runs_after_restart(
     assert turns == []
     assert undelivered(), "the completion must stay claimable for the restarted gateway"
     pings = list(adapter.sent)
-    assert len(pings) == 1 and tid in pings[0]  # the passive ping still lands once
+    # The passive ping still lands once — as the human digest, without the card id.
+    assert len(pings) == 1 and "long task" in pings[0] and tid not in pings[0]
 
     runner._draining = False  # the restarted gateway's notifier retries the wake
     await notifier_tick()

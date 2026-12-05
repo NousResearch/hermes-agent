@@ -4456,6 +4456,16 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
     kill an existing instance first (avoids systemd restart loops); force: skip the supervised guard;
     idle_exit: a client auto-started this unsupervised gateway, so it exits once idle
     (``gateway.unmanaged_idle_exit_seconds``)."""
+    # A gateway is a shared daemon, never a delegate_task child. A worker or terminal shell that
+    # launches it exports the delegated-child fence marker (``HERMES_DELEGATED_CHILD_CONTEXT``),
+    # and an inherited fence fails EVERY Kanban write this daemon performs on workers' behalf:
+    # ``kanban_path_is_fenced`` matches, ``admit_claim`` raises PermissionError before touching
+    # the board, the ``kanban.run`` ws dispatch crashes and the worker client reports the opaque
+    # "Kanban owner refused: request_failed". Drop the launcher's lineage here so no spawn path
+    # (foreground run, Popen start, watcher respawn, service unit) can fence the daemon.
+    from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
+
+    os.environ.pop(DELEGATED_CHILD_ENV_MARKER, None)
     _guard_official_docker_root_gateway()
     _attach_to_host_gateway_or_guard(force=force, replace=replace)
     _guard_supervised_gateway_conflict(force=force)

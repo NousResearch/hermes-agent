@@ -50,7 +50,7 @@ from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_r
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
-    ConfigWriteError, config_cache_version, config_destination, config_exists, config_version,
+    ConfigWriteError, config_cache_version, config_destination, config_exists, config_version, copy_config_tree,
     get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
     supports_file_tooling, user_config_ignored, write_config_document)
 from hermes_cli.config_read_errors import (
@@ -1662,7 +1662,7 @@ def _read_raw_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
         cache_key = config_cache_version(config_path)
         hit = _raw_config_cache_hit(str(config_path), cache_key)
         if hit is not None:
-            return copy.deepcopy(hit) if want_deepcopy else hit
+            return copy_config_tree(hit) if want_deepcopy else hit
     except Exception:
         pass
 
@@ -1678,7 +1678,7 @@ def _read_raw_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
         path_key = str(config_path)
         hit = _raw_config_cache_hit(path_key, cache_key)
         if hit is not None:
-            return copy.deepcopy(hit) if want_deepcopy else hit
+            return copy_config_tree(hit) if want_deepcopy else hit
 
         try:
             data = read_config_doc(config_path) or {}
@@ -2096,7 +2096,7 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
             _, fast_sig = _load_config_cache_sig(config_path, ignore_user=ignored)
             hit = _load_config_cache_hit(path_key, fast_sig)
             if hit is not None:
-                return copy.deepcopy(hit) if want_deepcopy else hit
+                return copy_config_tree(hit) if want_deepcopy else hit
     except Exception:
         # Any surprise here falls through to the locked path, which is the
         # original fully-defensive implementation.
@@ -2111,7 +2111,7 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
 
         hit = _load_config_cache_hit(path_key, cache_sig)
         if hit is not None:
-            return copy.deepcopy(hit) if want_deepcopy else hit
+            return copy_config_tree(hit) if want_deepcopy else hit
 
         config = copy.deepcopy(DEFAULT_CONFIG)
 

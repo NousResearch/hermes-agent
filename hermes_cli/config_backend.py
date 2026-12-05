@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import copy
 import importlib
 import os
 import re
@@ -458,6 +459,28 @@ def read_config_doc_readonly(config_path: PathLike) -> Any:
     """Signature-cached :func:`read_config_doc`; the result is shared — never mutate it."""
     backend, home = _route(config_path)
     return backend.read_user_doc_readonly(home)
+
+
+# Leaf types a parsed config tree shares between copies: immutable, so a copy may alias them.
+_IMMUTABLE_CONFIG_LEAVES = frozenset({str, int, float, bool, type(None), bytes})
+
+
+def copy_config_tree(value: Any) -> Any:
+    """A caller-owned copy of a cached config tree, for the mutable ``load_config()`` /
+    ``read_raw_config()`` hand-outs. Parsed config is plain dicts, lists and scalars, which this
+    copies several times faster than ``copy.deepcopy`` (it skips the memo and the per-leaf
+    dispatch), a cost every mutable cache hit pays, dozens per gateway turn. Any other type
+    (``FailedConfigRead``, a YAML timestamp, a set) goes through ``copy.deepcopy``. Unlike
+    ``copy.deepcopy`` a YAML alias yields independent copies, so editing one place in the copy never
+    edits another."""
+    kind = type(value)
+    if kind is dict:
+        return {k: v if type(v) in _IMMUTABLE_CONFIG_LEAVES else copy_config_tree(v) for k, v in value.items()}
+    if kind is list:
+        return [v if type(v) in _IMMUTABLE_CONFIG_LEAVES else copy_config_tree(v) for v in value]
+    if kind in _IMMUTABLE_CONFIG_LEAVES:
+        return value
+    return copy.deepcopy(value)
 
 
 def config_version(config_path: PathLike) -> tuple[Any, ...]:

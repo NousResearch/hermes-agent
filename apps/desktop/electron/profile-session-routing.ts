@@ -741,11 +741,15 @@ export function withUncoveredConnections(
   saved: readonly { id: string; kind?: string }[] | undefined,
   pinned: null | string | undefined
 ): unknown {
-  const uncovered = uncoveredRegistryConnections(saved, new Set(pinned ? [pinned] : []))
+  const others = uncoveredRegistryConnections(saved, new Set())
 
-  if (!uncovered.length || !isAllProfilesSessionListRequest(request?.method, request?.path) || !response || typeof response !== 'object') {
+  if (!others.length || !isAllProfilesSessionListRequest(request?.method, request?.path) || !response || typeof response !== 'object') {
     return response
   }
+
+  // A pinned gateway that is the only one saved still names its coverage (an empty list), so the
+  // renderer records the rows it just answered with.
+  const uncovered = others.filter(id => id !== pinned)
 
   const answer = response as Record<string, { uncovered_connections?: string[] } | undefined>
   const slices = 'recents' in answer ? [answer.recents, answer.cron, answer.messaging] : [answer]

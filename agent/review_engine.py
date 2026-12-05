@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +181,39 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
     return result
 
 
+def _extract_review_text(result: dict[str, Any]) -> str:
+    """Unwrap a ``delegate_task`` result to human-readable text.
+
+    ``results`` is a list of ``{task_index, status, summary, ...}`` entries.
+    ``json.dumps`` on it leaks the transport envelope (``[{"task_index": ...}]``)
+    and leaves every newline as a literal ``\\n`` escape, so chat surfaces that
+    render markdown receive one unreadable line: fenced code, headings and lists
+    never render. Prefer the ``summary`` text, which is already markdown prose.
+    """
+    res = result.get("results", result)
+    if res is None:
+        res = result
+    if isinstance(res, list):
+        parts: list[str] = []
+        for entry in res:
+            if not isinstance(entry, dict):
+                continue
+            summary = entry.get("summary")
+            if isinstance(summary, str) and summary.strip():
+                parts.append(summary.strip())
+            elif entry.get("error"):
+                parts.append(f"Error: {entry.get('error')}")
+        return "\n\n".join(parts) if parts else "(no reviewer output)"
+    if isinstance(res, dict):
+        summary = res.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            return summary.strip()
+        return json.dumps(res, ensure_ascii=False)[:4000]
+    if isinstance(res, str):
+        return res
+    return json.dumps(res, ensure_ascii=False)[:4000]
+
+
 def format_dispatch_note(result: dict[str, Any], user_prompt: str = "") -> str:
     """Human-facing one-liner for a successful dispatch. Shared by surfaces."""
     if result.get("status") == "dispatched":
@@ -191,5 +224,5 @@ def format_dispatch_note(result: dict[str, Any], user_prompt: str = "") -> str:
     # Synchronous fallback (channels that cannot route async completions).
     return (
         f"⚖ Review completed synchronously{model_note}{focus_note} — "
-        f"results:\n{json.dumps(result.get('results', result), ensure_ascii=False)[:4000]}"
+        f"results:\n{_extract_review_text(result)[:4000]}"
     )

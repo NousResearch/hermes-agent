@@ -50,5 +50,3 @@ export function flushSettledTranscriptTail(
 
   saveTranscriptTail(retained.storedSessionId, retained.messages, scope)
 }
-
-export { resetDurableStatusCaches } from './status-durable-reset'

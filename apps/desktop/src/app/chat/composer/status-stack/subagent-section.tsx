@@ -42,7 +42,7 @@ function seedRowModels(sessionId: null | string, seedCount: number, seedTasks: r
 
   for (let index = models.length; index < seedCount; index += 1) {
     models.push({
-      goal: 'Subagent',
+      goal: '',
       id: `roster-subagent:${sessionId ?? 'stored'}:${index}`,
       startedAt: 0,
       status: 'running'
@@ -131,36 +131,40 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
 
   // No onActivate: a seed has no live control surface or transcript to open,
   // and opening one would query a runtime id this stack does not own yet.
-  const seedRow = (seed: SeedRowModel) => (
-    <StatusRow
-      key={seed.id}
-      leading={
-        <GlyphSpinner
-          ariaLabel={seed.status === 'queued' ? t.agents.queued : t.agents.running}
-          className="text-(--ui-purple)"
-          spinner="braille"
-        />
-      }
-      trailing={
-        seed.startedAt > 0 ? (
-          <ActivityTimerText
-            className="shrink-0 text-[0.65rem]"
-            seconds={Math.max(0, Math.floor((nowMs - seed.startedAt) / 1000))}
+  const seedRow = (seed: SeedRowModel) => {
+    const label = seed.goal || t.statusStack.subagent
+
+    return (
+      <StatusRow
+        key={seed.id}
+        leading={
+          <GlyphSpinner
+            ariaLabel={seed.status === 'queued' ? t.agents.queued : t.agents.running}
+            className="text-(--ui-purple)"
+            spinner="braille"
           />
-        ) : undefined
-      }
-      trailingVisible
-    >
-      <span className="min-w-0 flex-1">
-        <OverflowTip label={seed.goal}>
-          <span className="block truncate text-xs text-(--ui-text-primary)">{seed.goal}</span>
-        </OverflowTip>
-        <span className="block truncate text-[0.68rem] text-(--ui-text-tertiary)">
-          {seed.status === 'queued' ? t.agents.queued : t.agents.waitingActivity}
+        }
+        trailing={
+          seed.startedAt > 0 ? (
+            <ActivityTimerText
+              className="shrink-0 text-[0.65rem]"
+              seconds={Math.max(0, Math.floor((nowMs - seed.startedAt) / 1000))}
+            />
+          ) : undefined
+        }
+        trailingVisible
+      >
+        <span className="min-w-0 flex-1">
+          <OverflowTip label={label}>
+            <span className="block truncate text-xs text-(--ui-text-primary)">{label}</span>
+          </OverflowTip>
+          <span className="block truncate text-[0.68rem] text-(--ui-text-tertiary)">
+            {seed.status === 'queued' ? t.agents.queued : t.agents.waitingActivity}
+          </span>
         </span>
-      </span>
-    </StatusRow>
-  )
+      </StatusRow>
+    )
+  }
 
   const detail = live.find(item => item.id === selected)
 

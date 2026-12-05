@@ -733,9 +733,8 @@ export const LATEST_SESSION_MESSAGES_LIMIT = 120
 // Keyed by the EXACT resolved request route (connection, profile), the stored
 // id, and passive-ness: a cross-profile probe at the same time must never
 // receive another backend's page, and a passive background read must never
-// satisfy a foreground read. `fresh` and `tailCapture` callers bypass the cache
-// entirely — a post-barrier reread must observe a just-committed turn, and a
-// tail capture must run for its own caller.
+// satisfy a foreground read. `tailCapture` callers bypass the cache entirely —
+// a tail capture must run for its own caller.
 const LATEST_MESSAGES_HANDOFF_TTL_MS = 2_000
 const LATEST_MESSAGES_PREFETCH_MAX = 8
 
@@ -785,7 +784,6 @@ export function getLatestSessionMessages(
   id: string,
   profile?: ProfileScope,
   options: {
-    fresh?: boolean
     /** Click-time producer (`seed`) or resume consumer (`consume`). A settled
      *  seed is adopted ONCE; consumer-started reads never settle into a cache. */
     handoff?: 'consume' | 'seed'
@@ -801,8 +799,8 @@ export function getLatestSessionMessages(
   // Only the lookup key is normalized — backfill replays `route` verbatim.
   const ambientConnectionId = route.connectionId || ambientOwnerConnectionId()
   const ambientProfile = getApiRequestProfile() || 'default'
-  const { fresh, tailCapture, ...requestOptions } = options
-  const coalesce = !fresh && !tailCapture
+  const { tailCapture, ...requestOptions } = options
+  const coalesce = !tailCapture
   const effectiveConnectionId = route.connectionId || ambientConnectionId || ''
   const effectiveProfile = route.profile || getApiRequestProfile() || 'default'
   const handoff = options.handoff

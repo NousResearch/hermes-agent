@@ -45,6 +45,7 @@ import { dropQueuedLaunchPicksForProfile, migrateQueuedLaunchPicksForProfile } f
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
+import { clearDurableStatusState } from './durable-status-holds'
 import { dialedGatewayModeFor } from './gateway'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
@@ -113,7 +114,6 @@ import { nextWorkspaceSession, orderTilesByTree } from './session-tile-order'
 import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
 import { ackStoredSessionId, isMessagingCompletion, markSessionUnreadFinished } from './session-unread'
 import { $sessionListSpansProfiles } from './shell-policy'
-import { resetDurableStatusCaches } from './status-durable-reset'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
 
@@ -975,7 +975,7 @@ export function releaseSessionTranscript(runtimeId: string, state?: ClientSessio
   if (!retained) {
     return
   }
-  flushSettledTranscriptTail(retained, runtimeId, runtimeSessionOwner(runtimeId) ?? (retained.storedSessionId ? knownOwnerForSession(retained.storedSessionId) : undefined), sessionNeedsInput(retained, runtimeId))
+  flushSettledTranscriptTail(retained, runtimeId, runtimeSessionOwner(runtimeId), sessionNeedsInput(retained, runtimeId))
   const lightweight = Array.isArray(retained.messages) && retained.messages.length === 0 ? retained : { ...retained, messages: [] }
 
   $sessionStates.set({ ...current, [runtimeId]: lightweight })
@@ -1029,7 +1029,7 @@ export function clearAllSessionStates() {
   forgetPendingRuntimeTabs()
   $stalledSessionIds.set([])
   $sessionStates.set({})
-  resetDurableStatusCaches()
+  clearDurableStatusState()
 }
 
 /** Downgrade cached busy/awaiting states after a gateway reconnect.

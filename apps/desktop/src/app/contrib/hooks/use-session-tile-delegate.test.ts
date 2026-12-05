@@ -109,7 +109,7 @@ describe('useSessionTileDelegate resumeTile', () => {
     const runtimeId = await sessionTileDelegate()!.resumeTile('stored-x')
 
     expect(runtimeId).toBe('runtime-1')
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-x', 'ai-engineer', { fresh: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-x', 'ai-engineer')
     expect(requestGatewayForProfile).toHaveBeenCalledWith(
       'ai-engineer',
       'session.resume',
@@ -188,14 +188,10 @@ describe('useSessionTileDelegate resumeTile', () => {
     const runtimeId = await sessionTileDelegate()!.resumeTile('stored-remote')
 
     expect(runtimeId).toBe('runtime-remote')
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(
-      'stored-remote',
-      {
-        connectionId: 'barry',
-        profile: 'backend-oxcoder'
-      },
-      { fresh: true }
-    )
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-remote', {
+      connectionId: 'barry',
+      profile: 'backend-oxcoder'
+    })
     expect(requestGatewayForAgent).toHaveBeenCalledWith('barry', 'oxcoder', 'session.resume', {
       session_id: 'stored-remote',
       cols: 96,

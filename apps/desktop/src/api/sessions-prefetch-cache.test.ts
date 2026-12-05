@@ -114,13 +114,6 @@ describe('getLatestSessionMessages coalescing (HADESK-427)', () => {
     expect(hermesApi).toHaveBeenCalledTimes(2)
   })
 
-  it('bypasses the cache for fresh reads', async () => {
-    hermesApi.mockResolvedValue(response())
-    await getLatestSessionMessages('sess-cache')
-    await getLatestSessionMessages('sess-cache', undefined, { fresh: true })
-    expect(hermesApi).toHaveBeenCalledTimes(2)
-  })
-
   it('bypasses the cache for tail-capture reads', async () => {
     const capture = { capture: vi.fn() }
     hermesApi.mockResolvedValue(response())

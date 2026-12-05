@@ -3581,6 +3581,8 @@ export const zhOverrides = {
     showStack: '显示状态面板',
     agents: '代理',
     background: count => `${count} 个后台任务`,
+    backgroundTask: '后台任务',
+    subagent: '子代理',
     goalActive: '目标进行中',
     goalBlocked: '目标受阻',
     goalDone: '目标已完成',

@@ -1,12 +1,18 @@
 import { computed } from 'nanostores'
 
 import {
-  $backgroundSettledAtByRuntime,
   $backgroundStatusBySession,
   backgroundSnapshotWrittenAt,
   type ComposerStatusItem,
   type StatusItemType
 } from './composer-status'
+import {
+  $backgroundSettledAtByRuntime,
+  $heldBackgroundByStoredId,
+  clearDurableStatusState,
+  type HeldBackgroundRows,
+  releaseBackgroundHold
+} from './durable-status-holds'
 import {
   $liveWorkRoster,
   $liveWorkRosterRoutes,
@@ -21,23 +27,6 @@ import {
 import { $portalProjectSessions } from './portal-projects'
 import { $sessions, lineageAliases } from './session'
 import { $sessionStates } from './session-states'
-import { registerDurableStatusReset } from './status-durable-reset'
-
-/** How long a live background row survives WITHOUT a runtime (rebind window).
- *  Long enough to bridge resume/reconnect, short enough that a crashed relay
- *  cannot leave a ghost status forever. */
-const HOLD_TTL_MS = 60_000
-
-/** Hard cap so a pathological session list cannot pin unbounded rows. */
-const MAX_HELD_STORED_IDS = 64
-
-interface HeldBackgroundRows {
-  /** When the backend last proved these rows live (event publish time). */
-  heardAt: number
-  items: ComposerStatusItem[]
-  /** Last time this hold was refreshed, for TTL capping. */
-  touchedAt: number
-}
 
 interface AliasRows {
   aliases: string[]
@@ -46,47 +35,13 @@ interface AliasRows {
 
 type LineageRows = Parameters<typeof lineageAliases>[1]
 
-let heldBackground = new Map<string, HeldBackgroundRows>()
-let previousDurable: Record<string, ComposerStatusItem[]> = {}
-
-/** Tests/teardown: drop every held row and the stabilized reference cache. */
+/** Tests/teardown: drop every held row and settled stamp. */
 export function resetDurableStatusCache(): void {
-  heldBackground = new Map()
-  previousDurable = {}
-  $backgroundSettledAtByRuntime.set({})
+  clearDurableStatusState()
 }
-
-const sameDurableItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
-  a.id === b.id &&
-  a.type === b.type &&
-  a.state === b.state &&
-  a.title === b.title &&
-  a.output === b.output &&
-  a.exitCode === b.exitCode &&
-  a.currentTool === b.currentTool &&
-  a.goalStatus === b.goalStatus &&
-  a.todoStatus === b.todoStatus &&
-  a.depth === b.depth &&
-  a.sessionId === b.sessionId &&
-  a.placeholder === b.placeholder
 
 function mergedRowsEqual(a: readonly ComposerStatusItem[], b: readonly ComposerStatusItem[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index])
-}
-
-function stabilizeDurable(
-  previous: ComposerStatusItem[] | undefined,
-  next: ComposerStatusItem[]
-): ComposerStatusItem[] {
-  if (!previous) {
-    return next
-  }
-
-  const stabilized = next.map((item, index) =>
-    previous[index] && sameDurableItem(previous[index]!, item) ? previous[index]! : item
-  )
-
-  return mergedRowsEqual(stabilized, previous) ? previous : stabilized
 }
 
 function claimRows(
@@ -112,15 +67,16 @@ function claimRows(
   }
 }
 
-/** Live runtime background rows → stored id, refreshing the rebind hold. */
+/** Live runtime background rows → stored id. A row without a backend snapshot
+ *  stamp is locally owned and outranks any roster read, so it is treated as
+ *  infinitely fresh rather than reading the clock here. */
 function collectLiveBackground(
   statusItems: Record<string, ComposerStatusItem[] | undefined>,
   states: Record<string, { storedSessionId?: null | string } | undefined>,
   lineageRows: LineageRows,
   roster: LiveWorkRoster,
   routes: LiveWorkRosterRoutes,
-  eventFedAt: Map<string, number>,
-  now: number
+  eventFedAt: Map<string, number>
 ): AliasRows[] {
   const live: AliasRows[] = []
 
@@ -144,7 +100,7 @@ function collectLiveBackground(
       continue
     }
 
-    const observedAt = backgroundSnapshotWrittenAt(items) ?? now
+    const observedAt = backgroundSnapshotWrittenAt(items) ?? Infinity
 
     noteEventFed(eventFedAt, aliases, observedAt)
 
@@ -155,11 +111,6 @@ function collectLiveBackground(
       continue
     }
 
-    heldBackground.set(storedId, {
-      heardAt: Math.max(observedAt, heldBackground.get(storedId)?.heardAt ?? -Infinity),
-      items: running,
-      touchedAt: now
-    })
     live.push({ aliases, items: running })
   }
 
@@ -187,52 +138,28 @@ function latestSettledFor(
 
 /** Retain rows across a runtime rebind; release only on proof of idle. */
 function collectSurvivingHolds(
+  heldByStoredId: Record<string, HeldBackgroundRows>,
   states: Record<string, { storedSessionId?: null | string } | undefined>,
   lineageRows: LineageRows,
   settledAt: Record<string, number>,
   roster: LiveWorkRoster,
-  routes: LiveWorkRosterRoutes,
-  now: number
+  routes: LiveWorkRosterRoutes
 ): AliasRows[] {
   const survivors: AliasRows[] = []
 
-  for (const [storedId, held] of [...heldBackground]) {
+  for (const [storedId, held] of Object.entries(heldByStoredId)) {
     const aliases = lineageAliases(storedId, lineageRows)
 
     const released =
-      now - held.touchedAt > HOLD_TTL_MS ||
       hasAmbiguousRosterRoute(aliases, routes) ||
       latestSettledFor(aliases, states, lineageRows, settledAt) >= held.heardAt ||
       rosterSaysIdle(roster, 'background', aliases, held.heardAt, routes)
 
     if (released) {
-      heldBackground.delete(storedId)
-
       continue
     }
 
-    // `touchedAt` only moves when live rows are observed, so the TTL bounds a
-    // hold that never regains a runtime feed (do not refresh it on unrelated
-    // store churn).
     survivors.push({ aliases, items: held.items })
-  }
-
-  while (heldBackground.size > MAX_HELD_STORED_IDS) {
-    let oldestKey: null | string = null
-    let oldestAt = Infinity
-
-    for (const [storedId, held] of heldBackground) {
-      if (held.touchedAt < oldestAt) {
-        oldestAt = held.touchedAt
-        oldestKey = storedId
-      }
-    }
-
-    if (!oldestKey) {
-      break
-    }
-
-    heldBackground.delete(oldestKey)
   }
 
   return survivors
@@ -269,7 +196,7 @@ function addRosterPlaceholders(
           id: `roster-bg:${anchor}:${index}`,
           placeholder: true,
           state: 'running',
-          title: 'Background task',
+          title: '',
           type: 'background'
         }
       ])
@@ -277,23 +204,30 @@ function addRosterPlaceholders(
   }
 }
 
-function stabilizeProjection(
-  rowsByAlias: Map<string, Map<string, ComposerStatusItem>>,
-  previous: Record<string, ComposerStatusItem[]>
-): Record<string, ComposerStatusItem[]> {
-  const next: Record<string, ComposerStatusItem[]> = {}
+/** Release holds that a roster read has now proven idle (or ambiguous). The
+ *  projection filters them anyway; deleting them keeps the atom bounded. */
+function pruneIdleHolds() {
+  const held = $heldBackgroundByStoredId.get()
 
-  for (const [alias, rows] of rowsByAlias) {
-    if (rows.size > 0) {
-      next[alias] = stabilizeDurable(previous[alias], [...rows.values()])
-    }
+  if (Object.keys(held).length === 0) {
+    return
   }
 
-  return Object.keys(next).length === Object.keys(previous).length &&
-    Object.keys(next).every(key => next[key] === previous[key])
-    ? previous
-    : next
+  const lineageRows = sessionsWithHydratedProjects($sessions.get(), $portalProjectSessions.get())
+  const roster = $liveWorkRoster.get()
+  const routes = $liveWorkRosterRoutes.get()
+
+  for (const [storedId, rows] of Object.entries(held)) {
+    const aliases = lineageAliases(storedId, lineageRows)
+
+    if (hasAmbiguousRosterRoute(aliases, routes) || rosterSaysIdle(roster, 'background', aliases, rows.heardAt, routes)) {
+      releaseBackgroundHold(storedId)
+    }
+  }
 }
+
+$liveWorkRoster.listen(pruneIdleHolds)
+$liveWorkRosterRoutes.listen(pruneIdleHolds)
 
 /**
  * Stored-session-keyed projection of live background work (HADESK-427).
@@ -307,12 +241,16 @@ function stabilizeProjection(
  * This projection answers "what work does this STORED conversation have?"
  * using the exact same ownership rules as `$backgroundRunningSessionIds`:
  * lineage aliases, the live-work roster's route ownership, ambiguity guards,
- * and route-covering idle reads. It additionally holds a row across a runtime
- * rebind (`sessionId = null → newId`) until a route-covering roster read says
- * the conversation is idle or a live `process.list` snapshot settles with no
- * running process. Placeholder rows cover roster-reported counts that no live
- * runtime row represents yet; `mergeStatusItems` drops them as soon as live
- * rows of the same type arrive, so a count can never double.
+ * and route-covering idle reads. It additionally paints rows retained in
+ * `$heldBackgroundByStoredId` across a runtime rebind (`sessionId = null →
+ * newId`) until a route-covering roster read says the conversation is idle or
+ * a live `process.list` snapshot settles with no running process. Placeholder
+ * rows cover roster-reported counts that no live runtime row represents yet;
+ * `mergeStatusItems` drops them as soon as live rows of the same type arrive,
+ * so a count can never double.
+ *
+ * Pure by construction: the hold atom's TTL timer owns expiry, so this never
+ * reads the clock or mutates module state while computing.
  */
 export const $durableStatusItemsByStoredSession = computed(
   [
@@ -322,26 +260,33 @@ export const $durableStatusItemsByStoredSession = computed(
     $portalProjectSessions,
     $liveWorkRoster,
     $liveWorkRosterRoutes,
-    $backgroundSettledAtByRuntime
+    $backgroundSettledAtByRuntime,
+    $heldBackgroundByStoredId
   ],
-  (statusItems, states, sessions, projectSessions, roster, routes, settledAt) => {
-    const now = Date.now()
+  (statusItems, states, sessions, projectSessions, roster, routes, settledAt, heldByStoredId) => {
     const lineageRows = sessionsWithHydratedProjects(sessions, projectSessions)
     const eventFedAt = new Map<string, number>()
     const rowsByAlias = new Map<string, Map<string, ComposerStatusItem>>()
 
-    for (const live of collectLiveBackground(statusItems, states, lineageRows, roster, routes, eventFedAt, now)) {
+    for (const live of collectLiveBackground(statusItems, states, lineageRows, roster, routes, eventFedAt)) {
       claimRows(rowsByAlias, live.aliases, live.items)
     }
 
-    for (const held of collectSurvivingHolds(states, lineageRows, settledAt, roster, routes, now)) {
+    for (const held of collectSurvivingHolds(heldByStoredId, states, lineageRows, settledAt, roster, routes)) {
       claimRows(rowsByAlias, held.aliases, held.items)
     }
 
     addRosterPlaceholders(rowsByAlias, roster, eventFedAt, lineageRows, routes)
-    previousDurable = stabilizeProjection(rowsByAlias, previousDurable)
 
-    return previousDurable
+    const projected: Record<string, ComposerStatusItem[]> = {}
+
+    for (const [alias, rows] of rowsByAlias) {
+      if (rows.size > 0) {
+        projected[alias] = [...rows.values()]
+      }
+    }
+
+    return projected
   }
 )
 
@@ -392,6 +337,3 @@ export function mergeStatusItems(
 
   return mergedRowsEqual(merged, runtime) ? (runtime as ComposerStatusItem[]) : merged
 }
-
-
-registerDurableStatusReset(resetDurableStatusCache)

@@ -29,6 +29,6 @@ describe('hoisted cold transcript prefetch', () => {
 
     expect(page).toMatchObject({ session_id: 's' })
     expect(getLatestSessionMessages).toHaveBeenCalledTimes(2)
-    expect(vi.mocked(getLatestSessionMessages).mock.calls[1]).toEqual(['s', scope, { fresh: true }])
+    expect(vi.mocked(getLatestSessionMessages).mock.calls[1]).toEqual(['s', scope])
   })
 })

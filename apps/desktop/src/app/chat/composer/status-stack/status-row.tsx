@@ -140,6 +140,7 @@ export const StatusItemRow = memo(function StatusItemRow({
   const s = t.statusStack
   const failed = item.state === 'failed'
   const { action, canOpen, onActivate } = rowAffordances(item, s, { onDismiss, onOpen, onStop }, interactive)
+  const label = item.title || (item.type === 'background' ? s.backgroundTask : s.subagent)
 
   return (
     <Fragment>
@@ -154,7 +155,7 @@ export const StatusItemRow = memo(function StatusItemRow({
           ) : undefined
         }
       >
-        <OverflowTip label={item.title}>
+        <OverflowTip label={label}>
           <span
             className={cn(
               'min-w-0 flex-1 truncate text-[0.73rem] leading-4',
@@ -165,7 +166,7 @@ export const StatusItemRow = memo(function StatusItemRow({
                   : 'text-foreground/92'
             )}
           >
-            {item.title}
+            {label}
           </span>
         </OverflowTip>
         {item.type === 'subagent' && item.currentTool && (

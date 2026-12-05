@@ -91,7 +91,7 @@ export async function rereadPageAfterResumeBarrier(
     return { page: null, owner }
   }
 
-  const page = await getLatestSessionMessages(storedSessionId, scope, { fresh: true }).catch(() => null)
+  const page = await getLatestSessionMessages(storedSessionId, scope).catch(() => null)
 
   if (!page || (early.page.session_id && page.session_id && page.session_id !== early.page.session_id)) {
     return { page: null, owner: owner && { ...owner, replyUnread: true } }

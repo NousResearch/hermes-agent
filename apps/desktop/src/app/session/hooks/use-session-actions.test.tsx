@@ -4332,7 +4332,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
     const restScope = { connectionId: 'source-a', profile: 'backend-default' }
     expect(getSession).toHaveBeenCalledWith('stored-warm', restScope)
     expect(getSession).toHaveBeenCalledWith('stored-cold', restScope)
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-warm', restScope, { fresh: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-warm', restScope)
     expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-cold', restScope, { handoff: 'consume' })
     expect(getSession).toHaveBeenCalledWith('stored-cold', {
       connectionId: 'source-b',
@@ -4559,7 +4559,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
     const methods = requestGateway.mock.calls.map(([method]) => method)
     expect(methods).toContain('session.activate')
     expect(methods).not.toContain('session.resume')
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined, { fresh: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined)
     expect(requestGateway).toHaveBeenCalledWith(
       'session.activate',
       expect.objectContaining({ omit_messages: true, session_id: 'rt-A' })
@@ -4837,7 +4837,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
     await waitFor(() => expect(resume).not.toBeNull())
     const resumePromise = resume!('stored-A', true)
     await waitFor(() => expect(viewSyncs.some(syncedState => syncedState.needsInput)).toBe(true))
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined, { fresh: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined)
 
     return { persistedTranscript, resumePromise, sessionStateByRuntimeIdRef, viewSyncs }
   }
@@ -5134,7 +5134,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
         />
       )
       const pending = resume('stored-A', true)
-      await waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined, { fresh: true }))
+      await waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined))
 
       if (invalidated === 'route') {
         route = 'B'
@@ -5455,7 +5455,7 @@ describe('resumeSession warm-cache mapping integrity', () => {
     await resume!('stored-A', true)
 
     expect(requestGateway.mock.calls.map(([method]) => method)).toContain('session.activate')
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined, { fresh: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-A', undefined)
     expect(resumedState?.messages[0]?.attachmentRefs).toEqual(['@image:/tmp/photo.png'])
   })
 

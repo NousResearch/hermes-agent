@@ -202,17 +202,67 @@ describe('$durableStatusItemsByStoredSession', () => {
     expect($backgroundSettledAtByRuntime.get()).toEqual({})
   })
 
-  it('expires a hold after the bounded TTL', () => {
+  it('expires a hold after the bounded TTL via the single expiry timer', () => {
     $sessionStates.set({ rt: boundState('stored-a') })
     $backgroundStatusBySession.set({ rt: [running('p1')] })
     expect(durableRows()).toHaveLength(1)
 
     $backgroundStatusBySession.set({})
-    vi.setSystemTime(61_001)
-    // Any store write forces the computed to observe the new clock.
-    $sessionStates.set({ rt: boundState('stored-a') })
+    vi.advanceTimersByTime(61_000)
 
     expect(durableRows()).toEqual([])
+  })
+
+  it('expires an evicted runtime hold after five minutes with zero other store writes', () => {
+    $sessionStates.set({ rt: boundState('stored-a') })
+    $backgroundStatusBySession.set({ rt: [running('p1')] })
+    expect(durableRows()).toHaveLength(1)
+
+    // Eviction drops the runtime binding; the rebind hold must outlive it.
+    dropSessionState('rt')
+    $backgroundStatusBySession.set({})
+    expect(durableRows()).toHaveLength(1)
+
+    // Only the expiry timer may touch a store from here on.
+    vi.advanceTimersByTime(5 * 60_000)
+
+    expect($durableStatusItemsByStoredSession.get()).toEqual({})
+  })
+
+  it('records a hold for a running row that appears before its runtime binds', () => {
+    $backgroundStatusBySession.set({ rt: [running('p1')] })
+    $sessionStates.set({ rt: boundState('stored-a') })
+
+    expect(durableRows().map(row => row.id)).toEqual(['p1'])
+  })
+
+  it('writes settled stamps only on a genuine running → settled transition', () => {
+    const writes: Record<string, number>[] = []
+    const unsubscribe = $backgroundSettledAtByRuntime.subscribe(value => writes.push(value))
+    writes.length = 0
+
+    for (let poll = 0; poll < 5; poll += 1) {
+      reconcileBackgroundProcesses('rt-idle', [])
+    }
+
+    for (let runtime = 0; runtime < 200; runtime += 1) {
+      reconcileBackgroundProcesses(`rt-${runtime}`, [])
+    }
+
+    expect(writes).toEqual([])
+    expect($backgroundSettledAtByRuntime.get()).toEqual({})
+    unsubscribe()
+  })
+
+  it('caps settled runtime keys at 64 after many real transitions', () => {
+    for (let runtime = 0; runtime < 80; runtime += 1) {
+      reconcileBackgroundProcesses(`rt-${runtime}`, [
+        { command: 'task', session_id: `p-${runtime}`, status: 'running' }
+      ])
+      reconcileBackgroundProcesses(`rt-${runtime}`, [])
+    }
+
+    expect(Object.keys($backgroundSettledAtByRuntime.get()).length).toBeLessThanOrEqual(64)
   })
 })
 

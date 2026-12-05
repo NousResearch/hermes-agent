@@ -1098,6 +1098,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # gateway.api_server.max_concurrent_runs; 0 disables the cap.
         # Bounds CPU / memory / upstream-LLM-quota exhaustion from a request flood (#7483).
         self._inflight_agent_runs: int = 0
+        # Executor threads whose handler was cancelled mid-turn: the thread keeps running, so it stays counted.
+        self._orphaned_api_workers: int = 0
         # Every agent inside _run_agent() for shutdown interrupt, keyed by id() (the strong ref
         # keeps the id() from recycling); distinct from the run_id-keyed _active_run_agents.
         self._shutdown_interruptible_agents: dict[int, Any] = {}
@@ -1121,6 +1123,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         try:
             return (int(getattr(self, "_pending_agent_requests", 0))
                     + int(self._inflight_agent_runs)
+                    + int(getattr(self, "_orphaned_api_workers", 0))
                     + sum(not task.done() for task in self._active_run_tasks.values()))
         except Exception:
             return 0
@@ -3758,11 +3761,28 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         self._inflight_agent_runs += 1
         started_at = time.perf_counter()
         usage: Optional[dict[str, Any]] = None
+        worker_finished = False
+        orphaned = False
+
+        def _worker_finished() -> None:  # on the loop
+            nonlocal worker_finished, orphaned
+            worker_finished = True
+            if orphaned:
+                orphaned = False
+                self._orphaned_api_workers = max(0, self._orphaned_api_workers - 1)
+
         try:
 # Worker-scoped count rides along so the shutdown close gate still sees the thread
             # after this handler task is cancelled (#116535); released in the worker's finally.
-            result, usage = await _api_runs._submit_api_worker(loop, _run)
+            result, usage = await _api_runs._submit_api_worker(loop, _run, on_finished=_worker_finished)
             return result, usage
+        except asyncio.CancelledError:
+            # A cancelled handler cannot stop its executor thread. Keep the thread counted until it
+            # is over, or active work reads idle (and a restart proceeds) while it still runs.
+            if not worker_finished:
+                orphaned = True
+                self._orphaned_api_workers += 1
+            raise
         finally:
             self._inflight_agent_runs -= 1
             if usage is not None:

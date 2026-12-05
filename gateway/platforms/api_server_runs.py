@@ -108,8 +108,12 @@ class _ReleaseUnlessRun(concurrent.futures.Executor):
         return future
 
 
-def _submit_api_worker(loop, fn):
+def _submit_api_worker(loop, fn, *, on_finished=None):
     """``loop.run_in_executor(api_turn_executor(), fn)`` with the worker-lifetime count held for the submission.
+
+    ``on_finished`` is called on ``loop`` once the worker is over: it returned, or it will never run
+    (cancelled while queued, submission failed). It lets a cancelled handler keep counting the thread
+    it cannot cancel until the thread is really done.
 
     Increment on the submitting (handler) thread so the count is live before the worker can
     exit; decrement in the worker thread's own ``finally`` so handler cancellation cannot drop
@@ -128,6 +132,11 @@ def _submit_api_worker(loop, fn):
         global _API_WORKER_LIVE
         with _API_WORKER_LOCK:
             _API_WORKER_LIVE -= 1
+        if on_finished is not None:
+            try:
+                loop.call_soon_threadsafe(on_finished)
+            except RuntimeError:
+                pass  # the loop is closed (shutdown): nothing is left to notify
 
     def _counted():
         ran.append(True)

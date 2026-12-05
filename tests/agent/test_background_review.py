@@ -430,6 +430,63 @@ def test_background_review_registers_before_start_runs_and_cleans_up(monkeypatch
     assert agent._active_children == []
 
 
+def test_live_review_is_counted_until_its_request_finishes():
+    from agent import background_review
+
+    agent = _bare_agent()
+    changes = []
+    background_review.set_background_review_listener(lambda: changes.append(
+        background_review.active_background_review_count()))
+    try:
+        assert background_review.active_background_review_count() == 0
+        run = background_review.prepare_background_review_run(agent)
+        assert run is not None
+        assert background_review.active_background_review_count() == 1
+        background_review.finish_background_review_run(agent, run)
+        background_review.finish_background_review_run(agent, run)  # idempotent
+        assert background_review.active_background_review_count() == 0
+        assert changes == [1, 0]  # one notification per real change
+    finally:
+        background_review.set_background_review_listener(None)
+
+
+def test_review_that_returns_before_finishing_does_not_stay_counted(monkeypatch):
+    """A provider that cannot emit tool calls makes the worker return early, without finishing the run."""
+    from agent import background_review
+
+    monkeypatch.setattr(run_agent_module.threading, "Thread", ImmediateThread)
+    monkeypatch.setattr(background_review, "_parent_can_emit_tool_calls", lambda _agent: False)
+    monkeypatch.setattr(background_review, "_resolve_review_runtime", lambda *_a, **_k: {})
+    agent = _bare_agent()
+
+    agent._spawn_background_review_now([{"role": "user", "content": "hello"}], review_memory=True)
+
+    assert agent._background_review_run is None  # the next review of this agent is not blocked
+    assert background_review.active_background_review_count() == 0
+
+
+def test_review_worker_error_does_not_stay_counted(monkeypatch):
+    import pytest
+    from agent import background_review
+
+    monkeypatch.setattr(run_agent_module.threading, "Thread", ImmediateThread)
+
+    def failing_worker(*_args, **_kwargs):
+        def fail():
+            raise RuntimeError("review worker failed")
+        return fail, "prompt"
+
+    monkeypatch.setattr(background_review, "spawn_background_review_thread", failing_worker)
+    agent = _bare_agent()
+
+    with pytest.raises(RuntimeError, match="review worker failed"):
+        agent._spawn_background_review_now([], review_skills=True)
+
+    assert background_review.active_background_review_count() == 0
+    assert agent._background_review_run is None
+    assert agent._active_children == []
+
+
 def test_background_review_snapshot_isolated_from_live_nested_messages():
     """A review must not mutate the persisted/live transcript through aliases."""
     original = [{

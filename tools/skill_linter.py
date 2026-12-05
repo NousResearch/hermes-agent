@@ -56,6 +56,27 @@ _EXPECTED_SECTIONS = ("When to Use", "When to use")
 # incident-log-shape: at least this many PR/issue refs AND this density (per 1k chars of prose).
 _INCIDENT_REF_MIN = 4
 _INCIDENT_REF_PER_KCHAR = 0.5  # the 100k incident-log SKILL.md this targets sat at ~0.7
+# dated-narration: the mirror of incident-log-shape for as-of dates. A body dense in
+# "APPLIED <date>" / "retired <date>" / "verified <date>" lines narrates a history, and the rule that
+# survives should keep the value and drop the day. Two shapes are removed before counting because
+# there the date IS the content: dated artifact filenames (``flags-ab-2026-02-02.md``) and
+# bibliographic citations (``published`` / ``accessed``). Same gate as incident-log-shape — at least
+# this many dated prose lines AND this density (per 1k chars of prose).
+_DATED_LINE_MIN = 4
+_DATED_LINES_PER_KCHAR = 0.5
+_ISO_DATE_RE = re.compile(r"\b(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])\b")
+_MONTH_DATE_RE = re.compile(
+    r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+"
+    r"\d{1,2}(?:st|nd|rd|th)?,?\s+(?:19|20)\d{2}\b")
+_DATED_ARTIFACT_RE = re.compile(
+    r"[\w./-]*(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])[\w.-]*\."
+    r"(?:md|txt|json|log|csv|ya?ml|py|sh|png|jpg|jpeg|pdf|pem|crt|conf|ini|toml|html)\b")
+_CITATION_RE = re.compile(
+    r"\([^()]{0,120}?(?:published|released|accessed|retrieved|printed|updated|deprecated)"
+    r"[^()]{0,120}?\)", re.IGNORECASE)
+_DATED_STATE_VERB_RE = re.compile(
+    r"\b(?:applied|retired|verified|confirmed|installed|upgraded|migrated|patched|replaced|"
+    r"decommissioned|enabled|disabled|switched|moved|since|as of)\b", re.IGNORECASE)
 # references-sprawl: a skill carrying more reference files than this is hoarding per-session notes.
 # Calibration: a deliberately curated large workflow skill sits near 50 topical files; the hoarding
 # shape this catches was 443 one-per-session files.
@@ -89,6 +110,29 @@ def _warn(rule: str, message: str) -> LintFinding:
 def _strip_code_blocks(body: str) -> str:
     """Remove fenced code blocks so prose-only checks don't fire on examples."""
     return re.sub(r"```.*?```", "", body, flags=re.DOTALL)
+
+
+def _dated_narration(prose: str) -> tuple[int, float]:
+    """Count prose lines that narrate an as-of date, plus marker density per 1k chars.
+
+    A dated line counts when the date carries state ("applied", "retired", "verified", ...) or when
+    it leads the line (a dated heading or bullet) — the two shapes dated narration takes. Dated
+    artifact filenames and bibliographic citations are removed first: there the date *is* the
+    content, so counting them would fire hardest on a skill whose subject is artifacts or sources.
+    """
+    text = _DATED_ARTIFACT_RE.sub(" ", _CITATION_RE.sub(" ", prose))
+    dated_lines = 0
+    markers = 0
+    for line in text.splitlines():
+        found = len(_ISO_DATE_RE.findall(line)) + len(_MONTH_DATE_RE.findall(line))
+        if not found:
+            continue
+        markers += found
+        stripped = line.strip()
+        if (_DATED_STATE_VERB_RE.search(line) or _ISO_DATE_RE.match(stripped)
+                or _MONTH_DATE_RE.match(stripped)):
+            dated_lines += 1
+    return dated_lines, markers / max(len(text), 1) * 1000
 
 
 def _check_frontmatter(frontmatter: dict[str, Any], skill_dir: Optional[Path]) -> Iterator[LintFinding]:
@@ -158,6 +202,13 @@ def _check_body(body: str, skill_dir: Optional[Path]) -> Iterator[LintFinding]:
     if refs >= _INCIDENT_REF_MIN and refs / max(len(prose), 1) * 1000 >= _INCIDENT_REF_PER_KCHAR:
         yield _warn("incident-log-shape", f"{refs} PR/issue references in prose; write the generalizable "
                     "rule + why and drop the incident numbers — the rule must stand without the story.")
+    # Dated narration: the same failure one level down. A body that records when each value was
+    # applied, retired, or verified has a short shelf life — the values rot and the dates stay.
+    dated_lines, dated_density = _dated_narration(prose)
+    if dated_lines >= _DATED_LINE_MIN and dated_density >= _DATED_LINES_PER_KCHAR:
+        yield _warn("dated-narration", f"{dated_lines} prose lines narrate an as-of date; keep the "
+                    "current value and drop the day, or move the chronology to "
+                    "references/<topic>-history.md — the rule has to stand without the date.")
     if skill_dir is None:
         return
     # Dangling links. Only references/, templates/, assets/ are reliably skill-owned;

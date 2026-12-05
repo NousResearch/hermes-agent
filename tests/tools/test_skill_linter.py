@@ -193,6 +193,53 @@ def test_incident_log_shape_flagged_and_rule_shape_not():
     assert "incident-log-shape" not in _rules(lint_content(rule))
 
 
+def test_dated_narration_flagged_and_rule_shape_not():
+    # The mirror of incident-log-shape for as-of dates: a body that records when each value was
+    # applied, retired, or verified is a log; the same rules with the days dropped pass.
+    log = CLEAN.replace(
+        "1. Use `read_file` to load it.",
+        "- APPLIED 2026-03-14: parallel = 1, so the pool serialised.\n"
+        "- RETIRED 2026-03-15: the old cron entry, replaced by systemd.\n"
+        "- verified 2026-03-16: the counter moved, so the timer is live.\n"
+        "- patched 2026-03-18: the env file lost its trailing newline.\n",
+    )
+    rule = CLEAN.replace(
+        "1. Use `read_file` to load it.",
+        "- One parallel slot is deliberate; the pool serialises by design.\n"
+        "- The timer is live when its counter moves.\n"
+        "- Env files need a trailing newline.\n",
+    )
+    assert "dated-narration" in _rules(lint_content(log))
+    assert "dated-narration" not in _rules(lint_content(rule))
+
+
+def test_dated_citations_and_artifacts_not_flagged():
+    # The two legitimate shapes: a bibliographic citation and a dated artifact filename. In both
+    # the date IS the content, so a naive date-density rule would fire hardest on a skill whose
+    # subject is sources or files.
+    content = CLEAN.replace(
+        "1. Use `read_file` to load it.",
+        "Cite the spec (published 2019-06-01, accessed 2026-02-02) and the kernel doc "
+        "(published 2021-11-30, accessed 2026-02-02).\n"
+        "Results land in flags-ab-2026-02-02.md, flags-ba-2026-02-03.md, summary-2026-02-04.csv "
+        "and verify-2026-01-15.log.\n"
+        "Re-check the vendor table (published 2022-04-05, accessed 2026-01-19) before quoting.\n",
+    )
+    assert "dated-narration" not in _rules(lint_content(content))
+
+
+def test_dated_narration_gated_by_count_and_code_blocks():
+    # Same gate as incident-log-shape: one dated example in a teaching rule is fine, and dates
+    # inside a fenced block are examples, not prose.
+    one = CLEAN.replace(
+        "1. Use `read_file` to load it.",
+        "Strip the as-of date and keep the value: `parallel = 1` was applied 2026-03-14.",
+    )
+    in_code = CLEAN + "\n```bash\n# APPLIED 2026-03-14 retired 2026-03-15 verified 2026-03-16\n```\n"
+    assert "dated-narration" not in _rules(lint_content(one))
+    assert "dated-narration" not in _rules(lint_content(in_code))
+
+
 def test_references_sprawl_flagged_above_cap(tmp_path):
     from tools.skill_linter import _MAX_REFERENCE_FILES
     skill_dir = tmp_path / "my-skill"

@@ -63,6 +63,7 @@ gateway:
     current_label: "目前：`{model}`（{provider}）"
     current_tag: "（目前）"
     more_models_suffix: "（還有 {count} 個）"
+    picker_unavailable: "此平台無法使用互動式模型選擇器。請使用指令切換模型："
     usage_switch_model: "`/model <name>` — 切換模型"
     usage_switch_provider: "`/model <name> --provider <slug>` — 切換提供方"
     usage_persist: "`/model <name> --global` — 永久儲存"

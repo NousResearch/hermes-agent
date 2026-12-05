@@ -533,6 +533,8 @@ class GatewayModelCommandsMixin:
             non_blocking_catalogs=True, probe_custom_providers=False, probe_current_custom_provider=True,
         )
         adapter = self._delivery_adapter_for(ctx.source)
+        # A relay-hosted adapter has no native picker. Say so, or the text list reads as "can't pick a model".
+        picker_unsupported = adapter is not None and getattr(type(adapter), "send_model_picker", None) is None
         if adapter is not None and getattr(type(adapter), "send_model_picker", None) is not None:
             async def _picker_switch(model_id: str, provider_slug: str) -> str:
                 # The picker callback binds the raw event source (pre-normalization).
@@ -558,6 +560,8 @@ class GatewayModelCommandsMixin:
             lines.extend(_model_provider_listing_lines(providers))
         except Exception:
             pass
+        if picker_unsupported:
+            lines.extend(["", t("gateway.model.picker_unavailable")])
         lines.append(t("gateway.model.usage_switch_model"))
         lines.append(t("gateway.model.usage_switch_provider"))
         lines.append(t("gateway.model.usage_persist"))

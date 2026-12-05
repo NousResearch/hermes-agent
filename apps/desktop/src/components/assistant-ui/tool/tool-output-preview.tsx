@@ -82,16 +82,14 @@ export function useToolOutputPreview(
       return fallbackText
     }
 
+    // A failed fetch rejects into CopyButton's "Copy failed" state; copying the
+    // clipped preview instead would report success for incomplete output.
     return async () => {
-      try {
-        const fullResult = await loadFullToolOutput(storedSessionId!, resultRowId!, previewScope)
-        const fullPart: ToolPart = { ...stablePart, result: fullResult, resultTruncated: undefined }
-        const fullView = buildToolView(fullPart, inlineDiffFromResult(toolResultRecord(fullPart)))
+      const fullResult = await loadFullToolOutput(storedSessionId!, resultRowId!, previewScope)
+      const fullPart: ToolPart = { ...stablePart, result: fullResult, resultTruncated: undefined }
+      const fullView = buildToolView(fullPart, inlineDiffFromResult(toolResultRecord(fullPart)))
 
-        return toolCopyPayload(fullPart, fullView).text || fallbackText
-      } catch {
-        return fallbackText
-      }
+      return toolCopyPayload(fullPart, fullView).text || fallbackText
     }
   }
 

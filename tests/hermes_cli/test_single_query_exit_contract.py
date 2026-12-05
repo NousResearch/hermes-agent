@@ -13,7 +13,9 @@ from types import SimpleNamespace
 import pytest
 
 import cli
-from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE, KANBAN_TERMINAL_PROVIDER_EXIT_CODE
+from hermes_cli.kanban_db import (
+    KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE, KANBAN_RATE_LIMIT_EXIT_CODE, KANBAN_TERMINAL_PROVIDER_EXIT_CODE,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -44,13 +46,14 @@ def _run_non_quiet(monkeypatch, turn_result):
     return None
 
 
-@pytest.mark.parametrize(
-    "reason", ["rate_limit", "upstream_rate_limit", "billing", "overloaded", "server_error", "timeout"]
-)
-def test_dispatcher_spawned_worker_signals_a_provider_outage_not_a_protocol_violation(monkeypatch, reason):
+@pytest.mark.parametrize("reason, expected", [
+    *[(reason, KANBAN_RATE_LIMIT_EXIT_CODE) for reason in ("rate_limit", "upstream_rate_limit", "billing")],
+    *[(reason, KANBAN_PROVIDER_UNAVAILABLE_EXIT_CODE) for reason in ("overloaded", "server_error", "timeout")],
+])
+def test_dispatcher_spawned_worker_signals_a_provider_outage_not_a_protocol_violation(monkeypatch, reason, expected):
     monkeypatch.setenv("HERMES_KANBAN_TASK", "t_abc123")
     code = _run_non_quiet(monkeypatch, {"failed": True, "failure_reason": reason})
-    assert code == KANBAN_RATE_LIMIT_EXIT_CODE
+    assert code == expected
 
 
 @pytest.mark.parametrize(

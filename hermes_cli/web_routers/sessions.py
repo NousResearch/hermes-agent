@@ -745,7 +745,10 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
     from agent.compaction_display import project_compaction_message_for_display
-    from session_rules.turns import is_compaction_summary_message, restates_inflight_request, withheld_prompt_text
+    from session_rules.turns import (
+        is_compaction_summary_message, is_compression_continuation_marker, restates_inflight_request,
+        withheld_prompt_text,
+    )
     from agent.conversation_compression import _extract_steer_text_from_message
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
@@ -773,7 +776,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             message.get("role"), message.get("content"))
         if failed_turn:
             message = {**message, "display_kind": failed_turn}
-        if _is_untyped_scaffold_notice(message):
+        if _is_untyped_scaffold_notice(message) or is_compression_continuation_marker(message):
             projected = message.copy()
             projected["display_kind"] = "hidden"
             projected_messages.append(projected)

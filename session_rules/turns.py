@@ -946,15 +946,26 @@ def shown_without_replay_frame(message: Any, shown: dict[str, Any]) -> dict[str,
     return shown
 
 
+def is_compression_continuation_marker(message: Any) -> bool:
+    """A user row that is only the compactor's continuation marker, in either wording: written for the
+    model and typed by nobody, so no transcript shows it."""
+    return (
+        isinstance(message, Mapping) and message.get("role") == "user"
+        and _content_text_for_contains(message.get("content")).strip()
+        in (COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT)
+    )
+
+
 def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Return authentic transcript content, or ``None`` for a pure handoff.
+    """Return authentic transcript content, or ``None`` for a row only the model reads (a pure
+    handoff, the continuation marker).
 
     Model-facing recovery history retains the complete carrier. Display
     projections instead remove the handoff, inherited tool state, and internal
     reasoning while preserving any real prior-tail content or live user ask
     embedded in the carrier.
     """
-    if not isinstance(message, dict):
+    if not isinstance(message, dict) or is_compression_continuation_marker(message):
         return None
     if not is_compaction_summary_message(message):
         return shown_without_replay_frame(message, message.copy())

@@ -78,7 +78,7 @@ hermes teams-pipeline subscriptions         # current Graph webhook subscription
 
 ```bash
 hermes teams-pipeline run <job-id>          # re-fetch + re-summarize a stored job (delivers nowhere)
-hermes teams-pipeline fetch --meeting-id <id>   # dry-run: resolve meeting + transcript without persisting
+hermes teams-pipeline fetch --meeting-id <id>   # dry-run: inspect artifacts and preview the transcript
 hermes teams-pipeline fetch --join-web-url "<url>"   # dry-run by join URL
 hermes teams-pipeline fetch --join-web-url "<url>" --organizer-user-id <id>   # organizer-scoped lookup (required for /meet/ short URLs)
 ```
@@ -102,7 +102,7 @@ hermes teams-pipeline maintain-subscriptions --dry-run  # show what would be ren
 - User asks "why didn't I get a summary for today's meeting?" → start with `list --status failed`, then `show <job-id>` on the relevant row. If the job doesn't exist at all, check `subscriptions` — the webhook may have expired (see pitfall below).
 - User asks "is setup working?" → `validate`, then `token-health`, then `subscriptions`. If all three pass, request a test meeting and check `list` for a fresh row.
 - User asks "re-run summary for meeting X" → `list` to find the job ID, `run <job-id>` to re-summarize (it does not re-send the summary: read it with `show <job-id>` and deliver it yourself). If it fails again, `show <job-id>` to inspect the error and `fetch --meeting-id` to dry-run the artifact resolution.
-- User asks "add meeting X to the pipeline" → usually you don't — the pipeline is subscription-driven, not per-meeting. If they want a specific past meeting summarized, use `fetch` to pull transcript + `run` after a job is created.
+- User asks "add meeting X to the pipeline" → the pipeline creates jobs from subscription notifications; the CLI cannot create a job for a past meeting. If a job already exists, use `run <job-id>` to re-summarize it. Otherwise, ask the user for the transcript and summarize it outside the pipeline. `fetch` is a dry run: it creates no job and previews at most 240 characters of transcript text.
 
 ## Critical pitfall: Graph subscriptions expire in 72 hours
 

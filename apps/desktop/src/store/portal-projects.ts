@@ -425,11 +425,42 @@ export interface PortalProjectBackendSessions {
   nextCursor?: null | string
   /** True while an explicit "Load older" page request is in flight. */
   loadingMore?: boolean
+  /** True once this entry was populated via S4 paged responses (keeps authoritative backend total
+   *  with exclusions even on the final page when `hasMore` flips false). */
+  paged?: boolean
   /** Pinned or currently running sessions belonging to this project that fell outside page 1. */
   shelfSessions?: SessionInfo[]
   /** Tombstone generation snapshot when older pages were cached, so removals stay pruned even after
    *  `applyProjectTreePayload` clears `$removedSessionIds`. */
   tailRemovalSnapshot?: SessionTombstoneGenerationSnapshot
+}
+
+/** Shelf rows (deep pinned/running sessions) returned on non-explicit tree nodes (Home / auto-projects)
+ *  so Portal's Running/Pinned views retain them while keeping the Portal project list explicit-only. */
+export const $portalNonExplicitShelfSessions = atom<Record<string, SessionInfo[]>>({})
+
+export function setPortalNonExplicitShelfSessions(owner: AgentSidebarOwner, rows: SessionInfo[]): void {
+  const key = agentSidebarKey(owner)
+  const tagged = dedupeSessionsById(rows.map(row => tagOwnedSession(row, owner)))
+  const current = $portalNonExplicitShelfSessions.get()
+
+  if (tagged.length === 0 && !(key in current)) {
+    return
+  }
+
+  $portalNonExplicitShelfSessions.set({ ...current, [key]: tagged })
+}
+
+function dropPortalNonExplicitShelfSessions(owner: AgentSidebarOwner): void {
+  const key = agentSidebarKey(owner)
+  const current = $portalNonExplicitShelfSessions.get()
+
+  if (!Object.hasOwn(current, key)) {
+    return
+  }
+
+  const { [key]: _dropped, ...rest } = current
+  $portalNonExplicitShelfSessions.set(rest)
 }
 
 export interface BackendProjectTreeSummary {
@@ -586,6 +617,7 @@ function mergePagedPortalProjectHead(
     loading: false,
     loadingMore: input.loadingMore,
     nextCursor,
+    paged: true,
     sessionCount: Math.max(mergedSessions.length, input.freshSessionCount),
     sessionIds: combinedIds,
     sessions: mergedSessions,
@@ -779,6 +811,7 @@ export function setPortalProjectSessionsLoaded(
       loading: false,
       loadingMore: false,
       nextCursor: null,
+      paged: false,
       sessionCount,
       sessionIds,
       sessions
@@ -786,22 +819,34 @@ export function setPortalProjectSessionsLoaded(
   })
 }
 
-/** Append one cursor-fetched page onto an already-loaded project entry, deduplicating by session id. */
+/** Append one cursor-fetched page onto an already-loaded project entry, deduplicating by session id.
+ *  When `expectedCursor` is supplied, ignores stale replies whose cursor no longer matches `prev.nextCursor`
+ *  so a concurrent head refresh never loses rows between pages; returns whether the page was applied. */
 export function appendPortalProjectSessionsPage(
   owner: AgentSidebarOwner,
   projectId: string,
   pageRows: SessionInfo[],
   meta: {
+    expectedCursor?: string
     hasMore: boolean
     nextCursor: null | string
     removalSnapshot?: SessionTombstoneGenerationSnapshot
     sessionCount: number
     sessionIds: string[]
   }
-): void {
+): boolean {
   const key = portalProjectCacheKey(owner, projectId)
   const current = $portalProjectSessions.get()
   const prev = current[key]
+
+  if (meta.expectedCursor !== undefined && (!prev || prev.nextCursor !== meta.expectedCursor)) {
+    if (prev?.loadingMore) {
+      $portalProjectSessions.set({ ...current, [key]: { ...prev, loadingMore: false } })
+    }
+
+    return false
+  }
+
   const removedNow = $removedSessionIds.get()
   const prevSnapshot = prev?.tailRemovalSnapshot
   const survivingPrev = (prev?.sessions ?? []).filter(row => !isCachedPortalRowRemoved(row, removedNow, prevSnapshot))
@@ -827,6 +872,7 @@ export function appendPortalProjectSessionsPage(
       loading: false,
       loadingMore: false,
       nextCursor: meta.nextCursor,
+      paged: true,
       sessionCount: Math.max(merged.length, meta.sessionCount),
       sessionIds: combinedIds,
       sessions: merged,
@@ -834,6 +880,8 @@ export function appendPortalProjectSessionsPage(
       tailRemovalSnapshot: prevSnapshot ?? meta.removalSnapshot ?? captureSessionTombstoneGenerations()
     }
   })
+
+  return true
 }
 
 /** Forget a project's fetched rows after its members changed while it was collapsed, so opening it
@@ -945,6 +993,14 @@ function computePagedPortalProjectCount(params: {
     if (ownedHere && excludedByState(id, liveRow)) {
       excludedBackendIds.add(id)
     }
+  }
+
+  // On the final page (`hasMore === false`), the backend's `sessionCount` can already include
+  // mid-scroll live arrivals that weren't walked in earlier pages — adding `liveAddedCount`
+  // would double-count them. Use the greater of authoritative backend total minus exclusions
+  // and `visibleCount` instead.
+  if (!backendEntry.hasMore) {
+    return Math.max(visibleCount, backendEntry.sessionCount - excludedBackendIds.size)
   }
 
   let liveAddedCount = 0
@@ -1077,7 +1133,7 @@ function buildHydratedPortalProjectView(params: {
   const sessions = [...loadedProjectSessions.filter(row => mergedById.has(row.id)), ...extra]
   const hasMore = Boolean(backendEntry.hasMore)
   const count =
-    hasMore && !filtering
+    (hasMore || Boolean(backendEntry.paged)) && !filtering
       ? computePagedPortalProjectCount({
           allAgentSessionsById,
           backendEntry,
@@ -1711,6 +1767,7 @@ export function rekeyPortalAgentProjects(from: AgentSidebarOwner, to?: AgentSide
   // Dropped, not moved: each read row is tagged with the old profile, so opening it would target a
   // profile that no longer exists. The renamed owner's projects read their chats again.
   rekeyProjectCache($portalLocalProjectSessions, fromKey)
+  dropPortalNonExplicitShelfSessions(from)
 
   const support = $portalProjectBackendSupport.get()
 
@@ -1745,6 +1802,7 @@ export function rekeyPortalAgentProjects(from: AgentSidebarOwner, to?: AgentSide
  *  same name starts with a clean sidebar instead of inheriting orphaned rows. */
 export function dropPortalAgentProjects(owner: AgentSidebarOwner): void {
   dropPortalCarriedSessions(owner)
+  dropPortalNonExplicitShelfSessions(owner)
   const key = agentSidebarKey(owner)
   const entry = $portalAgentProjects.get()[key]
 

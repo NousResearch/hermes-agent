@@ -1,6 +1,7 @@
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { atom, computed } from 'nanostores'
 
+import { ambientOwnerConnectionId } from '@/api/client'
 import { setSessionProjectMembershipRemote } from '@/api/sessions'
 import type { NewSessionPlacement } from '@/app/chat/new-session-drag'
 import {
@@ -41,6 +42,7 @@ import {
 } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import {
+  $connection,
   $currentCwd,
   $selectedStoredSessionId,
   $sessions,
@@ -480,7 +482,24 @@ async function gatewaySupportsProjectSessionsPaging(gateway: HermesGateway): Pro
   return gateway.projectSessionsPaging === true
 }
 
-function currentPinnedIds(): string[] {
+function currentPinnedIds(connectionId: null | string): string[] {
+  const normalize = (id: null | string | undefined) => (!id || id === 'local' ? 'local' : id.trim())
+  const descriptor = $connection.get()
+
+  if (!descriptor) {
+    return []
+  }
+
+  const activeSocket = normalize(activeGatewayConnectionId())
+  const descriptorOwner = normalize(
+    descriptor.connectionId?.trim() ||
+      (descriptor.mode === 'remote' ? descriptor.baseUrl : ambientOwnerConnectionId())
+  )
+
+  if (descriptorOwner !== activeSocket || normalize(connectionId) !== descriptorOwner) {
+    return []
+  }
+
   const raw = $pinnedSessionIds.get()
 
   return Array.isArray(raw) ? Array.from(new Set(raw.filter(id => typeof id === 'string' && id.trim()))) : []
@@ -557,7 +576,7 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
 
   try {
     const paged = await gatewaySupportsProjectSessionsPaging(gateway)
-    const pinnedIds = paged ? currentPinnedIds() : []
+    const pinnedIds = paged ? currentPinnedIds(context.connectionId) : []
     const requestParams = paged
       ? projectParams(
           {
@@ -707,7 +726,7 @@ export async function fetchProjectSessions(
   try {
     context = await activeProjectsContext()
     const paged = await gatewaySupportsProjectSessionsPaging(context.gateway)
-    const pinnedIds = paged && !cursor ? currentPinnedIds() : []
+    const pinnedIds = paged && !cursor ? currentPinnedIds(context.connectionId) : []
     const rpcParams = paged
       ? projectParams(
           {

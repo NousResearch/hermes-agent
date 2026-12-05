@@ -114,6 +114,7 @@ describe('PortalAgentProjects S4 Load older flow', () => {
 
   it('EnteredProjectContent preserves the 25-row page boundary even when liveSessions holds 50 rows', () => {
     const page1 = makeRows(80, 25)
+    const deepRunning = { ...makeRows(5, 1)[0], is_active: true }
     const flat50 = makeRows(80, 50)
     const tree: SidebarProjectTree = {
       hasMore: true,
@@ -121,10 +122,20 @@ describe('PortalAgentProjects S4 Load older flow', () => {
       isAuto: false,
       label: 'Big Project',
       nextCursor: 'cur-1',
+      // Captured pre-shelf page tail (Chat #56) stays intact even when deepRunning (#5) is already in repos.
+      pageTail: { id: 's-56', ts: 1_700_000_000 + 56 * 10 },
       path: '/repo',
       repos: [
         {
-          groups: [{ id: '/repo::branch::main', isMain: true, label: 'main', path: '/repo', sessions: page1 }],
+          groups: [
+            {
+              id: '/repo::branch::main',
+              isMain: true,
+              label: 'main',
+              path: '/repo',
+              sessions: [...page1, deepRunning]
+            }
+          ],
           id: '/repo',
           label: 'repo',
           path: '/repo',
@@ -132,7 +143,8 @@ describe('PortalAgentProjects S4 Load older flow', () => {
         }
       ],
       sessionCount: 80,
-      sessionIds: page1.map(r => r.id)
+      sessionIds: page1.map(r => r.id),
+      shelfSessions: [deepRunning]
     }
 
     render(
@@ -151,10 +163,11 @@ describe('PortalAgentProjects S4 Load older flow', () => {
     )
 
     expect(screen.getByText('Chat #80')).toBeTruthy()
-    // 5 initial visible rows + 20 remaining = 25 (NOT 45 remaining / 50 rows from liveSessions).
-    const showMore = screen.getByRole('button', { name: /show 20 more in main/i })
+    // 5 initial visible rows + 21 remaining = 26 (25 page-1 rows + 1 deepRunning shelf row; NOT widened to 50).
+    const showMore = screen.getByRole('button', { name: /show 21 more in main/i })
     fireEvent.click(showMore)
     expect(screen.getByText('Chat #56')).toBeTruthy()
+    expect(screen.getByText('Chat #5')).toBeTruthy()
     expect(screen.queryByText('Chat #55')).toBeNull()
   })
 

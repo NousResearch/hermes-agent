@@ -103,7 +103,11 @@ export function useEnteredProjectSessions(
     const job = fetchProjectSessions(projectId, { cursor, supersedable: false })
       .then(page => {
         if (page) {
-          setProject(current => (current && current.id === page.id ? mergePagedProjectTreePage(current, page) : current))
+          setProject(current =>
+            current && current.id === page.id && current.nextCursor === cursor
+              ? mergePagedProjectTreePage(current, page)
+              : current
+          )
         }
 
         return page

@@ -3,7 +3,9 @@ import { JsonRpcRequestChannel, type JsonRpcTransport } from '@hermes/shared/jso
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { filterPortalSessions } from '@/app/chat/sidebar/portal/portal-session-filter'
 import {
+  computeProjectPageTail,
   excludeProjectSessions,
   liveSessionProjectId,
   mergePagedProjectHead,
@@ -12,7 +14,7 @@ import {
   type SidebarProjectTree
 } from '@/app/chat/sidebar/projects/workspace-groups'
 import { $pinnedSessionIds, $sidebarShowAllSessions } from '@/store/layout'
-import { $sessions } from '@/store/session'
+import { $connection, $sessions } from '@/store/session'
 import { $removedSessionIds, tombstoneSessions } from '@/store/session-removal'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -50,15 +52,20 @@ vi.mock('@/store/profile', async importOriginal => {
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import {
   $portalAgentProjects,
+  $portalNonExplicitShelfSessions,
   $portalProjectSessions,
   appendPortalProjectSessionsPage,
   applyBackendProjectTreeCounts,
+  dropPortalAgentProjects,
   mergePortalProjectView,
   type PortalProject,
   portalProjectCacheKey,
+  rekeyPortalAgentProjects,
+  setPortalNonExplicitShelfSessions,
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
 import {
+  fetchPortalProjectSessions,
   loadMorePortalProjectSessions,
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
@@ -154,6 +161,7 @@ describe('JsonRpcRequestChannel project_sessions_paging capability', () => {
 
 describe('store/projects S4 capability gate and count preservation', () => {
   beforeEach(() => {
+    $connection.set({ mode: 'local' } as never)
     $projectTree.set([])
     $sessions.set([])
     $pinnedSessionIds.set([])
@@ -403,6 +411,7 @@ describe('store/portal-projects S4 paged count and shelf preservation', () => {
 
   it('syncPortalAgentProjects + loadMorePortalProjectSessions walks pages without duplicates even when a new chat arrives mid-scroll', async () => {
     vi.clearAllMocks()
+    $connection.set({ mode: 'local' } as never)
     $pinnedSessionIds.set(['pin-portal-old'])
     gatewayMock.gatewayRouteState.mockReturnValue({
       gateway: { projectSessionsPaging: true, waitForCapabilities: async () => {} },
@@ -856,5 +865,311 @@ describe('store/portal-projects S4 paged count and shelf preservation', () => {
 
     expect(view.sessions.map(r => r.id)).toEqual(['s-20'])
     expect(view.hasMore).toBe(true)
+  })
+
+  it('ignores stale Load older replies when nextCursor rotated during a concurrent head refresh (A2)', () => {
+    const owner = { connectionId: 'local', profile: 'default' }
+    const page1 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${60 - i}`, 1_700_000_000 + (60 - i) * 10))
+    const refreshedPage1 = Array.from({ length: 25 }, (_, i) =>
+      makeSession(`s-${61 - i}`, 1_700_000_000 + (61 - i) * 10)
+    )
+    const stalePage2 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${35 - i}`, 1_700_000_000 + (35 - i) * 10))
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_race',
+        nextCursor: 'cur-60-36',
+        previewSessions: page1,
+        sessionCount: 60,
+        sessionIds: page1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+
+    // Head refresh arrives mid-flight and rotates cursor to cur-61-37 (chat #36 is now off page 1).
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_race',
+        nextCursor: 'cur-61-37',
+        previewSessions: refreshedPage1,
+        sessionCount: 61,
+        sessionIds: refreshedPage1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+
+    // Late reply for old cur-60-36 must be rejected so chat #36 is not skipped.
+    const applied = appendPortalProjectSessionsPage(owner, 'p_race', stalePage2, {
+      expectedCursor: 'cur-60-36',
+      hasMore: true,
+      nextCursor: 'cur-35-11',
+      sessionCount: 60,
+      sessionIds: stalePage2.map(r => r.id)
+    })
+
+    const key = portalProjectCacheKey(owner, 'p_race')
+    const cached = $portalProjectSessions.get()[key]
+    expect(applied).toBe(false)
+    expect(cached?.nextCursor).toBe('cur-61-37')
+    expect(cached?.sessions).toHaveLength(25)
+    expect(cached?.loadingMore).toBe(false)
+  })
+
+  it('uses project-wide pre-shelf (ts, id) pageTail across repos and equal-timestamp rows (A3)', () => {
+    const tailRow = makeSession('s-m', 1_700_001_000, { cwd: '/repo-a' })
+    const newerRow = makeSession('s-z', 1_700_002_000, { cwd: '/repo-a' })
+    const deepRunning = makeSession('s-deep-run', 1_700_000_100, { cwd: '/repo-a', is_active: true })
+    const sameTsOlder = makeSession('s-a', 1_700_001_000, { cwd: '/repo-a' })
+    const repoBOlder = makeSession('s-b-old', 1_700_000_500, { cwd: '/repo-b' })
+
+    const project: SidebarProjectTree = {
+      hasMore: true,
+      id: 'p_multi',
+      isAuto: false,
+      label: 'Multi',
+      nextCursor: 'cur-1',
+      path: '/repo-a',
+      repos: [
+        {
+          groups: [{ id: '/repo-a::branch::main', isMain: true, label: 'main', path: '/repo-a', sessions: [newerRow, tailRow] }],
+          id: '/repo-a',
+          label: 'repo-a',
+          path: '/repo-a',
+          sessionCount: 40
+        },
+        {
+          groups: [],
+          id: '/repo-b',
+          label: 'repo-b',
+          path: '/repo-b',
+          sessionCount: 10
+        }
+      ],
+      sessionCount: 50,
+      sessionIds: [newerRow.id, tailRow.id, deepRunning.id],
+      shelfSessions: [deepRunning]
+    }
+
+    const overlaid = overlayLiveLanes(project, [sameTsOlder, repoBOlder])
+    const repoAIds = overlaid.repos[0].groups.flatMap(g => g.sessions.map(s => s.id))
+    const repoBIds = overlaid.repos[1].groups.flatMap(g => g.sessions.map(s => s.id))
+
+    expect(repoAIds).toContain('s-deep-run')
+    expect(repoAIds).not.toContain('s-a')
+    expect(repoBIds).toEqual([])
+    expect(overlaid.pageTail).toEqual({ id: 's-m', ts: 1_700_001_000 })
+
+    // Overview node (empty lanes while drill-in is pending) derives pageTail from previewSessions.
+    const overviewNode: SidebarProjectTree = {
+      hasMore: true,
+      id: 'p_overview',
+      isAuto: false,
+      label: 'Overview',
+      nextCursor: 'cur-1',
+      path: '/repo-a',
+      previewSessions: [newerRow, tailRow],
+      repos: [{ groups: [], id: '/repo-a', label: 'repo-a', path: '/repo-a', sessionCount: 40 }],
+      sessionCount: 40,
+      sessionIds: [newerRow.id, tailRow.id]
+    }
+    expect(computeProjectPageTail(overviewNode)).toEqual({ id: 's-m', ts: 1_700_001_000 })
+    const overviewOverlaid = overlayLiveLanes(overviewNode, [sameTsOlder])
+    expect(overviewOverlaid.repos[0].groups.flatMap(g => g.sessions.map(s => s.id))).not.toContain('s-a')
+  })
+
+  it('retains authoritative backend total minus exclusions on the final paged response without double-counting mid-scroll live rows (A4)', () => {
+    const project: PortalProject = {
+      archived: false,
+      backend: true,
+      createdAt: 1,
+      id: 'p_final',
+      name: 'Final',
+      path: '/repo'
+    }
+    const owner = { connectionId: 'local', profile: 'default' }
+    const walked85 = Array.from({ length: 85 }, (_, i) => makeSession(`s-${85 - i}`, 1_700_000_000 + (85 - i) * 10))
+    const midScroll1 = makeSession('s-86', 1_700_000_000 + 86 * 10)
+    const midScroll2 = makeSession('s-87', 1_700_000_000 + 87 * 10)
+    const key = portalProjectCacheKey(owner, 'p_final')
+
+    // Walked 85 rows; final cursor read rebuilt snapshot reporting 87 total (including midScroll1 & midScroll2)
+    // and 1 chat (`s-1`) is pinned. Even with midScroll1 & midScroll2 present in loadedProjectSessions,
+    // count must be 86 (87 - 1), NOT 88.
+    setPortalProjectSessionsLoaded(owner, 'p_final', walked85, walked85.map(r => r.id), 87, {
+      hasMore: false,
+      nextCursor: null,
+      shelfSessions: []
+    })
+
+    const allLive = [midScroll2, midScroll1, ...walked85]
+    const view = mergePortalProjectView({
+      agentProjects: { projects: [project], sessionProject: {} },
+      allAgentSessionsById: new Map(allLive.map(r => [r.id, r])),
+      archivedIds: new Set(),
+      backendEntry: $portalProjectSessions.get()[key],
+      isPinned: id => id === 's-1',
+      loadedProjectSessions: allLive.filter(r => r.id !== 's-1'),
+      owner,
+      project,
+      removedIds: new Set(),
+      searching: false
+    })
+
+    expect(view.hasMore).toBe(false)
+    expect(view.count).toBe(86)
+  })
+
+  it('retains Home/auto-project shelf rows for Portal Working filter, cleans them on profile rename/delete, and blocks pin-hint bleed across mismatched scopes (A5, A6, A9)', async () => {
+    gatewayMock.requestGatewayForAgent.mockReset()
+    gatewayMock.activeGatewayConnectionId.mockReturnValue('local')
+    gatewayMock.gatewayRouteState.mockReturnValue({
+      gateway: { projectSessionsPaging: true, waitForCapabilities: async () => undefined },
+      open: true
+    })
+    $connection.set({ mode: 'local' } as never)
+    $pinnedSessionIds.set(['local-pin-secret'])
+    $portalNonExplicitShelfSessions.set({})
+
+    const remoteOwner = { connectionId: 'remote-b', profile: 'default' }
+    const homeRunning = makeSession('home-run-1', 1_700_000_010, { is_active: true })
+    const autoRunning = makeSession('auto-run-1', 1_700_000_020, { is_active: true })
+
+    gatewayMock.requestGatewayForAgent.mockImplementation(async (_conn: unknown, _prof: unknown, method: string) => {
+      if (method === 'projects.list') {
+        return { projects: [{ folders: ['/repo'], id: 'p_exp', name: 'Explicit' }] }
+      }
+
+      if (method === 'projects.tree') {
+        return {
+          projects: [
+            {
+              hasMore: true,
+              id: '__no_project__',
+              isNoProject: true,
+              label: 'Home',
+              nextCursor: 'c-h',
+              previewSessions: [],
+              repos: [],
+              sessionCount: 30,
+              sessionIds: ['home-run-1'],
+              shelfSessions: [homeRunning]
+            },
+            {
+              hasMore: true,
+              id: '/auto/repo',
+              isAuto: true,
+              label: 'auto',
+              nextCursor: 'c-a',
+              previewSessions: [],
+              repos: [],
+              sessionCount: 30,
+              sessionIds: ['auto-run-1'],
+              shelfSessions: [autoRunning]
+            },
+            {
+              hasMore: true,
+              id: 'p_exp',
+              isAuto: false,
+              label: 'Explicit',
+              nextCursor: 'c-e',
+              previewSessions: [],
+              repos: [],
+              sessionCount: 30,
+              sessionIds: [],
+              shelfSessions: []
+            }
+          ]
+        }
+      }
+
+      if (method === 'projects.project_sessions') {
+        return {
+          project: {
+            hasMore: false,
+            id: 'p_exp',
+            isAuto: false,
+            label: 'Explicit',
+            nextCursor: null,
+            repos: [],
+            sessionCount: 0,
+            sessionIds: [],
+            shelfSessions: []
+          }
+        }
+      }
+
+      return {}
+    })
+
+    await syncPortalAgentProjects(remoteOwner)
+    await fetchPortalProjectSessions(remoteOwner, 'p_exp', { force: true })
+
+    // A5: Home + auto-project shelf rows are retained, tagged, AND match the Working status filter
+    // even when dotStates has no local entry for those deep leased chats.
+    const extraShelf = Object.values($portalNonExplicitShelfSessions.get()).flat()
+    expect(extraShelf.map(r => r.id).sort()).toEqual(['auto-run-1', 'home-run-1'])
+    expect(extraShelf.every(r => r.connection_id === 'remote-b')).toBe(true)
+    const filteredWorking = filterPortalSessions(extraShelf, ['working'], {})
+    expect(filteredWorking.map(r => r.id).sort()).toEqual(['auto-run-1', 'home-run-1'])
+
+    // A6: Non-foreground connection 'remote-b' never received local foreground pinned_ids.
+    const treeCall = gatewayMock.requestGatewayForAgent.mock.calls.find(
+      call => call[0] === 'remote-b' && call[2] === 'projects.tree'
+    )
+    const drillCall = gatewayMock.requestGatewayForAgent.mock.calls.find(
+      call => call[0] === 'remote-b' && call[2] === 'projects.project_sessions'
+    )
+    expect(treeCall?.[3]).not.toHaveProperty('pinned_ids')
+    expect(drillCall?.[3]).not.toHaveProperty('pinned_ids')
+
+    // Null descriptor (e.g. reconnect retaining prior pin storage scope) must omit pinned_ids on both paths.
+    $connection.set(null)
+    gatewayMock.requestGatewayForAgent.mockClear()
+    await syncPortalAgentProjects({ connectionId: 'local', profile: 'default' })
+    const nullPortalTreeCall = gatewayMock.requestGatewayForAgent.mock.calls.find(call => call[2] === 'projects.tree')
+    expect(nullPortalTreeCall?.[3]).not.toHaveProperty('pinned_ids')
+
+    const localGw = {
+      projectSessionsPaging: true,
+      request: vi.fn().mockResolvedValue({ active_id: null, projects: [], scoped_session_ids: [] }),
+      waitForCapabilities: async () => undefined
+    }
+    gatewayMock.activeGateway.mockReturnValue(localGw)
+    gatewayMock.ensureActiveGatewayOpen.mockResolvedValue(localGw)
+    await refreshProjectTree()
+    const nullWorkspaceTreeCall = localGw.request.mock.calls.find(call => call[0] === 'projects.tree')
+    expect(nullWorkspaceTreeCall?.[1]).not.toHaveProperty('pinned_ids')
+
+    // Retained-primary socket mismatch: $connection says remote-a while activeSocket is local -> omit hints.
+    $connection.set({ baseUrl: 'https://remote-a', connectionId: 'remote-a', mode: 'remote' } as never)
+    gatewayMock.requestGatewayForAgent.mockClear()
+    await syncPortalAgentProjects({ connectionId: 'local', profile: 'default' })
+    const mismatchedCall = gatewayMock.requestGatewayForAgent.mock.calls.find(call => call[2] === 'projects.tree')
+    expect(mismatchedCall?.[3]).not.toHaveProperty('pinned_ids')
+
+    // Aligned local foreground descriptor + socket sends local pin hints.
+    $connection.set({ mode: 'local' } as never)
+    gatewayMock.requestGatewayForAgent.mockClear()
+    await syncPortalAgentProjects({ connectionId: 'local', profile: 'default' })
+    const localTreeCall = gatewayMock.requestGatewayForAgent.mock.calls.find(
+      call => call[0] === 'local' && call[2] === 'projects.tree'
+    )
+    expect(localTreeCall?.[3]).toMatchObject({ pinned_ids: ['local-pin-secret'] })
+
+    // A9: Deleting or renaming a profile with ONLY non-explicit shelf rows (no explicit projects) drops its cache.
+    const orphanOwner = { connectionId: 'local', profile: 'ephemeral' }
+    setPortalNonExplicitShelfSessions(orphanOwner, [homeRunning])
+    expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(orphanOwner)]).toHaveLength(1)
+    dropPortalAgentProjects(orphanOwner)
+    expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(orphanOwner)]).toBeUndefined()
+
+    const renamedFrom = { connectionId: 'local', profile: 'old-name' }
+    const renamedTo = { connectionId: 'local', profile: 'new-name' }
+    setPortalNonExplicitShelfSessions(renamedFrom, [autoRunning])
+    rekeyPortalAgentProjects(renamedFrom, renamedTo)
+    expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(renamedFrom)]).toBeUndefined()
+    $connection.set(null)
   })
 })

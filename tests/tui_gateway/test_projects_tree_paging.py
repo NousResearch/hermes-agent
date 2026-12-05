@@ -453,3 +453,62 @@ def test_invalid_or_mismatched_cursor_returns_5063(monkeypatch, tmp_path):
         cursor_a = _ok_rpc("projects.project_sessions", {"project_id": pid_a, "limit": 25})["project"]["nextCursor"]
         wrong_project = _rpc("projects.project_sessions", {"project_id": pid_b, "limit": 25, "cursor": cursor_a})
         assert wrong_project["error"]["code"] == 5063
+
+
+def test_truncated_tree_omits_has_more_so_older_project_chats_stay_reachable(monkeypatch, tmp_path):
+    """When projects.tree hits its global session_limit cap, a project with <=limit rows in the
+    truncated window must not report hasMore=False (which would skip projects.project_sessions)."""
+    home = tmp_path / "launch"
+    home.mkdir()
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    (dir_a / ".git").mkdir(parents=True)
+    (dir_b / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid_a = _ok_rpc("projects.create", {"name": "Busy", "folders": [str(dir_a)]})["project"]["id"]
+        pid_b = _ok_rpc("projects.create", {"name": "Older", "folders": [str(dir_b)]})["project"]["id"]
+        # Seed 30 older chats in B (base_ts=1_600_000_000) and 45 newer chats in A (base_ts=1_700_000_000).
+        b_ids = _seed_chats(
+            home,
+            30,
+            cwd=str(dir_b),
+            prefix="oldb",
+            base_ts=1_600_000_000.0,
+            project_id=pid_b,
+            git_repo_root=str(dir_b),
+        )
+        _seed_chats(
+            home,
+            45,
+            cwd=str(dir_a),
+            prefix="newa",
+            base_ts=1_700_000_000.0,
+            project_id=pid_a,
+            git_repo_root=str(dir_a),
+        )
+
+        # Truncated global scan (session_limit=40 < 75 total sessions): all 30 of B fall outside the cap.
+        tree = _ok_rpc("projects.tree", {"per_project_limit": 25, "session_limit": 40})
+        node_a = next(p for p in tree["projects"] if p["id"] == pid_a)
+        node_b = next(p for p in tree["projects"] if p["id"] == pid_b)
+        assert node_a["hasMore"] is True
+        # B must NOT claim hasMore=False while the global tree scan was truncated.
+        assert node_b.get("hasMore") is None
+        assert node_b.get("nextCursor") is None
+
+        # Drilling into B uses the larger session_limit window and recovers all 30 chats across 2 pages.
+        p1 = _ok_rpc("projects.project_sessions", {"project_id": pid_b, "limit": 25, "session_limit": 100})["project"]
+        assert p1["sessionCount"] == 30
+        assert p1["hasMore"] is True
+        p1_ids = [s["id"] for r in p1["repos"] for g in r["groups"] for s in g["sessions"]]
+        assert p1_ids == b_ids[:25]
+
+        p2 = _ok_rpc(
+            "projects.project_sessions",
+            {"project_id": pid_b, "limit": 25, "cursor": p1["nextCursor"], "session_limit": 100},
+        )["project"]
+        p2_ids = [s["id"] for r in p2["repos"] for g in r["groups"] for s in g["sessions"]]
+        assert p2_ids == b_ids[25:]
+        assert p2["hasMore"] is False

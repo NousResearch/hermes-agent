@@ -375,6 +375,13 @@ def build_paged_tree(
             running_ids=running_set,
             hydrate_lanes=False,
         )
+        # When the global projects.tree scan hit session_limit, a project with <=limit rows
+        # inside that window may still have older chats past the global cap. Omit hasMore so
+        # Desktop leaves the project unhydrated and falls through to projects.project_sessions
+        # (which queries the wider 5000-row window) on expand instead of locking hasMore=False.
+        if snapshot.truncated and not sliced["hasMore"]:
+            sliced["hasMore"] = None
+            sliced["nextCursor"] = None
         paged_projects.append(sliced)
         for sid in sliced["sessionIds"]:
             if sid not in seen_scoped:

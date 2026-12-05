@@ -150,6 +150,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
           enqueue: composerActions.enqueue,
           expand,
           gw,
+          recoverStaleAttach: opts.recoverStaleAttach,
           setLastUserMsg,
           sys
         },
@@ -624,6 +625,9 @@ export interface UseSubmissionOptions {
   composerRefs: ComposerRefs
   composerState: ComposerState
   gw: GatewayClient
+  // Stale-viewer-attach recovery hook, passed through to submitPrompt (see
+  // SubmitPromptDeps.recoverStaleAttach).
+  recoverStaleAttach?: (sid: string) => Promise<null | string>
   setLastUserMsg: (value: string) => void
   slashRef: MutableRefObject<SlashHandler>
   submitRef: MutableRefObject<(value: string) => void>

@@ -969,12 +969,37 @@ export function useMainApp(gw: GatewayClient) {
 
   sysRef.current = sys
 
+  // Stale-viewer-attach recovery (tac_agent-tcr): a prompt.submit refused
+  // permission_denied on a healthy socket means this connection lost its
+  // subscription and the post-drop resume was never re-armed. Re-run the
+  // attach lightweight — omit_messages, no transcript reset, the Ink app
+  // already holds the history — and report the canonical sid; submissionCore
+  // auto-readmits the retained input only when it is unchanged.
+  const recoverStaleAttach = useCallback(
+    async (sid: string): Promise<null | string> => {
+      const stored = getUiState().storedSid ?? sid
+
+      try {
+        const raw = await gw.request<{ session_id?: string }>('session.resume', {
+          session_id: stored,
+          omit_messages: true
+        })
+
+        return asRpcResult<{ session_id?: string }>(raw)?.session_id ?? null
+      } catch {
+        return null
+      }
+    },
+    [gw]
+  )
+
   const { dispatchSubmission, send, sendQueued, submit, submitLiteral } = useSubmission({
     appendMessage,
     composerActions,
     composerRefs,
     composerState,
     gw,
+    recoverStaleAttach,
     setLastUserMsg,
     slashRef,
     submitRef,

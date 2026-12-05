@@ -138,6 +138,8 @@
   "canonical.submit.legacyDelivery",
   "canonical.submit.legacyUnconfirmed",
   "canonical.submit.legacyUnconfirmedWith",
+  "canonical.submit.staleAttachRecovered",
+  "canonical.submit.staleAttachSwitched",
   "canonical.submit.startupQuerySwitched",
   "canonical.submit.statusAdmissionUnconfirmed",
   "canonical.submit.statusDeliveryUnconfirmed",

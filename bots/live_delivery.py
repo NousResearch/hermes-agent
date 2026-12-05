@@ -14,6 +14,7 @@ import time
 import uuid
 from contextlib import ExitStack, contextmanager
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
+from hermes_constants import mkdir_under_hermes_home
 
 from utils import atomic_json_write, fsync_directory
 from pathlib import Path
@@ -193,7 +194,7 @@ def _unusable(root: Path, exc: PermissionError) -> MailboxUnusable:
 def _prepare(root: Path) -> Path:
     """Create/harden the mailbox dir and its ``.lock`` file; returns the lock path."""
     created = not root.is_dir()
-    make_user_dir(root.parent, parents=True, exist_ok=True)
+    mkdir_under_hermes_home(root.parent)
     make_user_dir(root, mode=0o700, exist_ok=True)
     try:
         root.chmod(0o700)

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Union
 
 from cron.jobs import effective_job_state
+from hermes_constants import mkdir_under_hermes_home
 
 import hermes_time
 
@@ -464,7 +465,10 @@ def _validate_cron_script_path(script: Optional[str]) -> Optional[str]:
             f"Place scripts in {scripts_dir}/ and use just the filename.")
 
     from utils.path_safety import validate_within_dir
-    scripts_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        mkdir_under_hermes_home(scripts_dir)
+    except FileNotFoundError as exc:  # a deleted profile: refuse like any other bad path
+        return str(exc)
     resolved_script = scripts_dir / raw
     if validate_within_dir(resolved_script, scripts_dir):
         return f"Script path escapes the scripts directory via traversal: {raw!r}"

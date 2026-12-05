@@ -50,6 +50,7 @@ def test_live_delivery_retry_keeps_receipt_across_owner_loss(tmp_path, monkeypat
     authority = _FakeAuthority()
     monkeypatch.setattr(mailbox, "authority_delivery", authority)
     for profile, home in [("", source), ("research", get_profile_dir("research"))]:
+        home.mkdir(parents=True, exist_ok=True)  # a live owner's profile exists; a missing one is never created
         discovery = Mock(return_value=_owner(home))
         monkeypatch.setattr(mailbox, "find_canonical_live_owner", discovery)
         job = dict(id="digest", name="Digest", execution_id="first-run")

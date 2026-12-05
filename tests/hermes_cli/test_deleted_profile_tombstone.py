@@ -8,11 +8,14 @@ lock the tombstone + no-mkdir contract without depending on Desktop.
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from cron.cancellation import request_cancel
+from cron.job_args import _validate_cron_script_path
 from cron.scheduler_delivery import BOT_CHAT_PLATFORM, cron_delivery_targets
 from hermes_cli.config import ensure_hermes_home
 from hermes_cli.profiles import (
@@ -107,6 +110,60 @@ class TestDeletedProfileTombstone:
 
         assert not profile_dir.exists()
         assert "worker" not in _named_homes(profile_env)
+
+    def test_lease_writers_after_a_real_delete_do_not_recreate_home(self, profile_env):
+        """A session lease and a Bot Chat wait pin the home before ``profile delete`` and touch it after (#97347)."""
+        from bots.live_delivery import cancel_queued_delivery
+        from hermes_cli.active_sessions import active_session_registry_snapshot, try_acquire_active_session
+
+        profile_dir = create_profile("worker", no_alias=True, no_skills=True)
+        lease, refusal = try_acquire_active_session(
+            session_id="s1", surface="cli", config={}, registry_home=profile_dir)
+        assert refusal is None
+        _delete("worker")
+
+        lease.release()  # the registry went with the profile, so the lease is released, not retried forever
+        assert lease.released
+        for late_write in (
+            lambda: active_session_registry_snapshot(profile_dir),
+            lambda: cancel_queued_delivery(profile_dir, "a" * 32, error="gone", reason="gone"),
+        ):
+            with contextlib.suppress(FileNotFoundError):  # a refusal is fine; recreating the home is not
+                late_write()
+            assert not profile_dir.exists()
+        assert "worker" not in _named_homes(profile_env)
+
+    def test_cron_writes_after_a_real_delete_stay_out_of_a_leftover_shell(self, profile_env):
+        """A shell left under the tombstone (a failed rmtree, an older writer) is not ticked or written into."""
+        from cron import jobs
+        from cron.scheduler_provider import _existing_profile_homes
+
+        profile_dir = create_profile("worker", no_alias=True, no_skills=True)
+        _delete("worker")
+        profile_dir.mkdir()
+
+        assert _existing_profile_homes([("worker", profile_dir)]) == []
+        with jobs.use_cron_store(profile_dir):
+            jobs.record_ticker_heartbeat()  # best-effort: swallows its write failure
+        assert list(profile_dir.iterdir()) == []
+
+    # A cancel request raises; the script validator answers with an error string, as for any bad path.
+    @pytest.mark.parametrize("late_write", [
+        pytest.param(lambda: str(pytest.raises(FileNotFoundError, request_cancel, "e" * 32).value), id="cancel-marker"),
+        pytest.param(lambda: _validate_cron_script_path("probe.sh"), id="scripts-dir"),
+    ])
+    def test_cron_writers_refuse_a_leftover_shell(self, profile_env, late_write):
+        profile_dir = create_profile("worker", no_alias=True, no_skills=True)
+        _delete("worker")
+        profile_dir.mkdir()
+
+        token = set_hermes_home_override(profile_dir)
+        try:
+            refusal = late_write()
+        finally:
+            reset_hermes_home_override(token)
+        assert "Named profile home does not exist" in refusal
+        assert list(profile_dir.iterdir()) == []
 
     def test_atomic_cache_write_allows_live_profile_home(self, profile_env):
         from hermes_cli.models import _write_json_cache

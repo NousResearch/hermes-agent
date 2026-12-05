@@ -52,6 +52,8 @@ describe('the coding row of a conversation working in several checkouts', () => 
   it('counts the live checkouts in an "N branches" chip that lists each lane, its PR and its +/-', async () => {
     backendReports([
       { branch: 'main', goal: null, path: '/repo', repo: '/repo', subagent_id: null },
+      // Every lane starts in the parent's folder; it is listed under the checkout it moved on to.
+      { branch: 'main', goal: 'Fix the parser', path: '/repo', repo: '/repo', subagent_id: 'sub-1' },
       lane('lane-1', 'feat/parser', 'sub-1', 'Fix the parser'),
       lane('lane-2', 'feat/docs', 'sub-2', 'Write the docs'),
       lane('lane-3', 'feat/old', 'sub-3', 'Already landed')
@@ -89,6 +91,7 @@ describe('the coding row of a conversation working in several checkouts', () => 
     })
 
     expect(items[0]).toContain('This chat')
+    expect(items[0]).not.toContain('Fix the parser')
     expect(items[1]).toMatch(/lane-1.*101.*feat\/parser.*40.*7.*Fix the parser/)
     expect(items[2]).toMatch(/lane-2.*feat\/docs.*Write the docs/)
     expect(items.join('\n')).not.toContain('lane-3')

@@ -184,6 +184,100 @@ def _tool_completed_preview(result: Any, redact_sensitive_text: Callable[..., st
     return preview if len(preview) <= limit else preview[: limit - 3] + "..."
 
 
+# Full tool result for clients rendering the whole output; bounded so one tool cannot flood the stream.
+_TOOL_COMPLETED_RESULT_MAX_CHARS = 100_000
+
+
+def _tool_completed_result(result: Any, redact_sensitive_text: Callable[..., str]) -> str | None:
+    if result is None:
+        return None
+    # Parse JSON strings so redaction runs per leaf and cannot eat a closing quote.
+    if isinstance(result, str):
+        with suppress(ValueError):
+            parsed = json.loads(result)
+            if isinstance(parsed, (dict, list)):
+                result = parsed
+    limit = _TOOL_COMPLETED_RESULT_MAX_CHARS
+    if isinstance(result, str):
+        text = redact_sensitive_text(result, force=True)
+    else:
+        # Budgeted walk: a huge dict/list stops at the cap instead of redacting every entry first.
+        text = json.dumps(_bounded_tool_args(result, redact_sensitive_text, [limit - 64]), ensure_ascii=False)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _dedup_key(out: dict[str, Any], seen: dict[str, int], base: str) -> str:
+    """Suffix ``base`` with #2, #3, ... until unused; ``seen`` resumes the count so N collisions cost O(N)."""
+    n = seen.get(base, 1)
+    key = base if n == 1 else f"{base}#{n}"
+    while key in out:
+        n += 1
+        key = f"{base}#{n}"
+    seen[base] = n
+    return key
+
+
+# tool.started args share the result bound: the serialized args never exceed this many chars.
+_TOOL_STARTED_ARGS_MAX_CHARS = _TOOL_COMPLETED_RESULT_MAX_CHARS
+
+
+def _bounded_tool_args(value: Any, redact_sensitive_text: Callable[..., str], budget: list[int]) -> Any:
+    """Redact every key and leaf, spending at most ``budget[0]`` serialized chars.
+
+    Strings are redacted in full BEFORE the cut (a terminator-anchored secret such as a PEM
+    block only matches whole), then cut and suffixed with "..."; dict entries / list items
+    past the budget are replaced by one omission marker.
+    """
+    if isinstance(value, str) or not (value is None or isinstance(value, (bool, int, float, dict, list, tuple))):
+        text = value if isinstance(value, str) else str(value)
+        room = max(budget[0] - 2, 0)
+        red = redact_sensitive_text(text, force=True)
+        if len(json.dumps(red, ensure_ascii=False)) - 2 > room:
+            red = red[: max(room - 3, 0)]
+            while red and len(json.dumps(red, ensure_ascii=False)) - 2 > max(room - 3, 0):
+                red = red[: len(red) * 3 // 4]
+            red += "..."
+        budget[0] -= len(json.dumps(red, ensure_ascii=False))
+        return red
+    if isinstance(value, dict):
+        # Keys can hold secrets too; keys that redact to the same text are suffixed, never dropped.
+        out: dict[str, Any] = {}
+        seen: dict[str, int] = {}
+        for i, (k, v) in enumerate(value.items()):
+            key = _dedup_key(out, seen, _bounded_tool_args(str(k), redact_sensitive_text, [64]))
+            cost = len(json.dumps(key, ensure_ascii=False)) + 4  # quoted key + ": " + ", "
+            if budget[0] - cost < 64:
+                out["..."] = f"{len(value) - i} more entries omitted"
+                budget[0] -= 40
+                break
+            budget[0] -= cost
+            out[key] = _bounded_tool_args(v, redact_sensitive_text, budget)
+        budget[0] -= 2
+        return out
+    if isinstance(value, (list, tuple)):
+        seq: list[Any] = []
+        for i, v in enumerate(value):
+            if budget[0] < 64:
+                seq.append(f"... {len(value) - i} more items omitted")
+                budget[0] -= 40
+                break
+            budget[0] -= 2
+            seq.append(_bounded_tool_args(v, redact_sensitive_text, budget))
+        budget[0] -= 2
+        return seq
+    budget[0] -= len(json.dumps(value))
+    return value
+
+
+def _tool_started_args(args: dict, redact_sensitive_text: Callable[..., str]) -> dict:
+    limit = _TOOL_STARTED_ARGS_MAX_CHARS
+    bounded = _bounded_tool_args(args, redact_sensitive_text, [limit - 64])
+    # Hard stop: accounting is per leaf, so an exotic payload that still overruns is dropped.
+    if len(json.dumps(bounded, ensure_ascii=False)) > limit:
+        return {"...": "args omitted: too large"}
+    return bounded
+
+
 _RUN_STREAM_SUBSCRIBER_OVERFLOW = object()
 _RUN_STREAM_WRITE_TIMEOUT = 5.0
 
@@ -192,6 +286,9 @@ class _RunStream:
     """Sequence and retain one run's events while fanning out to SSE clients."""
 
     BACKLOG_LIMIT = 1000
+    # Retained serialized chars across the backlog: full tool args/results (~100k each) would
+    # otherwise let 1000 events pin ~100MB per run; the newest event is always kept.
+    BACKLOG_CHAR_LIMIT = 4_000_000
     SUBSCRIBER_QUEUE_LIMIT = 256
 
     def __init__(self) -> None:
@@ -199,15 +296,28 @@ class _RunStream:
         self.backlog: deque[tuple[int, Optional[dict[str, Any]]]] = deque(
             maxlen=self.BACKLOG_LIMIT
         )
+        self._sizes: deque[int] = deque(maxlen=self.BACKLOG_LIMIT)  # lockstep with backlog
+        self.backlog_chars = 0
         self.next_seq = 0
         self.terminal = False
+
+    def _retain(self, seq: int, event: Optional[dict[str, Any]]) -> None:
+        size = 0 if event is None else len(json.dumps(event, ensure_ascii=False, default=str))
+        if len(self._sizes) == self._sizes.maxlen:
+            self.backlog_chars -= self._sizes[0]  # evicted by maxlen on append
+        self.backlog.append((seq, event))
+        self._sizes.append(size)
+        self.backlog_chars += size
+        while self.backlog_chars > self.BACKLOG_CHAR_LIMIT and len(self.backlog) > 1:
+            self.backlog.popleft()
+            self.backlog_chars -= self._sizes.popleft()
 
     def put_nowait(self, event: Optional[dict[str, Any]]) -> None:
         if self.terminal:
             return
         seq = self.next_seq
         self.next_seq += 1
-        self.backlog.append((seq, event))
+        self._retain(seq, event)
         if event is None:
             self.terminal = True
         for queue in list(self.subscribers):
@@ -410,9 +520,14 @@ def _make_run_event_callback(self, run_id: str, loop: asyncio.AbstractEventLoop,
         fields = _FIXED_EVENT_FIELDS.get(event_type)
         if fields is not None:
             event_fields = fields(tool_name, preview, kwargs)
+            if event_type == "tool.started" and isinstance(args, dict):
+                event_fields["args"] = _tool_started_args(args, redact_sensitive_text)
             if event_type == "tool.completed":
                 event_fields["preview"] = _tool_completed_preview(
                     kwargs.get("result"), redact_sensitive_text)
+                result = _tool_completed_result(kwargs.get("result"), redact_sensitive_text)
+                if result is not None:
+                    event_fields["result"] = result
             _push(_run_event(run_id, event_type, **event_fields))
         elif event_type in {"subagent.start", "subagent.complete"}:
             event = _run_event(run_id, event_type)
@@ -1152,7 +1267,8 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
             def _tool_complete(call_id, name, args, result):
                 from agent.display import _detect_tool_failure
                 is_error, _ = _detect_tool_failure(name, result)
-                tool_cb("tool.completed", name, None, args, tool_call_id=call_id, is_error=bool(is_error))
+                tool_cb("tool.completed", name, None, args, tool_call_id=call_id, is_error=bool(is_error),
+                        result=result)
 
             with observe_api_controls(run.admission, _control_cb):
                 result, usage = await observe_api_turn(
@@ -1300,6 +1416,9 @@ async def _handle_run_events(self, request: web.Request, *, _api_server) -> web.
     else:
         return _run_not_found(_api_server._openai_error, run_id)
     stream = self._run_streams[run_id]
+    # Full tool i/o (``args``/``result``) is dispatch-tier data; a status-only grant keeps previews.
+    tool_io_hidden = bool(self._room_grant_token(request)) and "dispatch" not in (
+        room_run_claims(self, request, permission="status").get("permissions") or ())
     raw_last_seq = request.headers.get("Last-Event-ID") or request.query.get("last_seq")
     try:
         last_seq = max(-1, int(str(raw_last_seq).strip())) if raw_last_seq is not None else -1
@@ -1318,7 +1437,10 @@ async def _handle_run_events(self, request: web.Request, *, _api_server) -> web.
             raise
 
     async def _write_event(seq: int, event: dict[str, Any]) -> None:
-        payload = dict(event)
+        payload = dict(event)  # copy: the event dict is shared with every subscriber and the backlog
+        if tool_io_hidden and str(event.get("event", "")).startswith("tool."):
+            payload.pop("args", None)
+            payload.pop("result", None)
         payload["seq"] = seq
         await _write(_api_server._sse_frame(payload, id=seq))
 

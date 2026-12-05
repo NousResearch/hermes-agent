@@ -2316,6 +2316,7 @@ def _extend_run_claim(conn: sqlite3.Connection, task_id: str, expires: int) -> O
 
 def release_stale_claims(
     conn: sqlite3.Connection, *, signal_fn=None, failure_limit: Optional[int] = None,
+    board: Optional[str] = None,
 ) -> int:
     """Reclaim ``running`` tasks whose claim expired; returns the count reclaimed.
 
@@ -2373,17 +2374,20 @@ def release_stale_claims(
         # A worker that already exited 75 met a quota wall, not a failure: settle it as
         # ``detect_crashed_workers`` would have had the claim not expired first (#145820).
         rate_limited = False
-        if host_local and row["worker_pid"] and not worker_alive:
+        if row["worker_pid"] and not worker_alive:
             from hermes_cli.kanban_db_dispatch import _classify_dead_worker_exit
             from hermes_cli.kanban_owner_recovery import managed_run_exit_code
 
-            board = get_current_board()
-            dead = _classify_dead_worker_exit(
-                int(row["worker_pid"]), row["claim_lock"],
-                managed_run_exit_code(conn, row["id"], int(row["worker_pid"]), row["claim_lock"]),
-                task_id=row["id"], board=board,
-            )
-            rate_limited = dead.rate_limited
+            # The run's own ``worker_result`` is board-visible from any host, so it is read even
+            # when the lock prefix does not match (a drifting hostname); the pid reap registry and
+            # the log trailer only speak for a worker that ran on this host.
+            managed_code = managed_run_exit_code(conn, row["id"], int(row["worker_pid"]), row["claim_lock"])
+            if host_local or managed_code is not None:
+                dead = _classify_dead_worker_exit(
+                    int(row["worker_pid"]), row["claim_lock"], managed_code,
+                    task_id=row["id"], board=board or get_current_board(),
+                )
+                rate_limited = dead.rate_limited
 
         termination = _terminate_reclaimed_worker(
             row["worker_pid"], row["claim_lock"], signal_fn=signal_fn, started_at=started_at,

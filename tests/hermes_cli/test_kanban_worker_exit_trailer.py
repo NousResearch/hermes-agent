@@ -9,6 +9,7 @@ unblocks it.
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -183,3 +184,46 @@ def test_expired_claim_of_crashed_worker_still_counts_a_failure(kanban_home):
         assert kb.release_stale_claims(conn, signal_fn=lambda _p, _s: None, failure_limit=2) == 1
         row = conn.execute("SELECT consecutive_failures FROM tasks WHERE id = ?", (tid,)).fetchone()
         assert row["consecutive_failures"] == 1
+
+
+def test_expired_claim_reads_the_exit_trailer_from_the_dispatched_board(kanban_home):
+    """The trailer lives on the board being dispatched, not on whichever board is current."""
+    kb.create_board("named")
+    assert kb.get_current_board() == "default"
+    with kbc.connect(board="named") as conn:
+        tid = kb.create_task(conn, title="t", assignee="a", board="named")
+        host = kb._claimer_id().split(":", 1)[0]
+        kb.claim_task(conn, tid, claimer=f"{host}:w4244")
+        conn.execute("UPDATE tasks SET worker_pid=4244, worker_started_at=NULL WHERE id=?", (tid,))
+        conn.commit()
+        log = kb.worker_log_path(tid, board="named")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(f"{KANBAN_WORKER_EXIT_TRAILER}{kb.KANBAN_RATE_LIMIT_EXIT_CODE}\n", encoding="utf-8")
+        _expire_claim(conn, tid)
+        assert kb.release_stale_claims(
+            conn, signal_fn=lambda _p, _s: None, failure_limit=2, board="named",
+        ) == 1
+        row = conn.execute("SELECT consecutive_failures FROM tasks WHERE id = ?", (tid,)).fetchone()
+        assert row["consecutive_failures"] == 0
+
+
+def test_expired_claim_with_a_drifted_host_prefix_still_uses_the_managed_result(kanban_home):
+    """A lock minted under another hostname spelling is not host-local, but the run's own
+    ``worker_result`` is board-visible, so an exit 75 there is still not a failure."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="t", assignee="a")
+        lock = "old-name.local:w4245"
+        kb.claim_task(conn, tid, claimer=lock)
+        conn.execute("UPDATE tasks SET worker_pid=4245, worker_started_at=NULL WHERE id=?", (tid,))
+        run_id = conn.execute("SELECT current_run_id FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+        payload = json.dumps({"claim_lock": lock, "pid": 4245, "exit_code": kb.KANBAN_RATE_LIMIT_EXIT_CODE})
+        conn.execute(
+            "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, 'worker_result', ?, ?)",
+            (tid, run_id, payload, int(time.time())),
+        )
+        conn.commit()
+        _expire_claim(conn, tid)
+        assert kb.release_stale_claims(conn, signal_fn=lambda _p, _s: None, failure_limit=2) == 1
+        row = conn.execute("SELECT consecutive_failures FROM tasks WHERE id = ?", (tid,)).fetchone()
+        assert row["consecutive_failures"] == 0
+        assert conn.execute("SELECT outcome FROM task_runs WHERE id=?", (run_id,)).fetchone()[0] == "rate_limited"

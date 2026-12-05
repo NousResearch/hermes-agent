@@ -46,6 +46,17 @@ const DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS = 30_000
 // agent-turn ceiling (agent.gateway_timeout = 1800s) so the ack timeout only
 // ever fires when the turn itself would have been abandoned server-side.
 export const PROMPT_SUBMIT_REQUEST_TIMEOUT_MS = 1_800_000
+// Matches the CLI client's wait for the same RPC (CREATE_RPC_TIMEOUT, hermes_cli/profile_provision_gateway.py):
+// fresh profile creation seeds bundled skills (up to 60s) and runs the bounded default-plugins preflight (120s).
+export const PROFILE_CREATE_TIMEOUT_MS = 300_000
+
+// Methods that can legitimately outlast the generic default on any call. A caller that sets no
+// timeout of its own (Bot Mode, plugins, a new call site) still waits the method's budget, so a
+// slow create or turn ACK is never reported as timed out while the backend is still working.
+const METHOD_REQUEST_TIMEOUT_MS = new Map([
+  ['profiles.create', PROFILE_CREATE_TIMEOUT_MS],
+  ['prompt.submit', PROMPT_SUBMIT_REQUEST_TIMEOUT_MS]
+])
 
 export { GATEWAY_NOT_CONNECTED_MESSAGE }
 
@@ -112,11 +123,13 @@ function legacyParams(method: string, params: Record<string, unknown>): Record<s
   return Object.fromEntries(Object.entries(params).filter(([key]) => !strip.includes(key)))
 }
 
+function requestBudget(method: string, timeoutMs: number | undefined): number {
+  return timeoutMs ?? METHOD_REQUEST_TIMEOUT_MS.get(method) ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS
+}
+
 // A caller timeout of 0 (or less) means no deadline, as in the shared channel, which arms no timer
 // The onboarding due check can pass 0 while its boot-overlay way out remains available.
-function requestDeadline(timeoutMs: number | undefined): number {
-  const budget = timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS
-
+function requestDeadline(budget: number): number {
   return budget > 0 ? Date.now() + budget : Number.POSITIVE_INFINITY
 }
 
@@ -546,12 +559,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
     signal?: AbortSignal
   ): Promise<T> {
     const generation = this.connectionGeneration
-    const deadline = requestDeadline(timeoutMs)
+    const budget = requestBudget(method, timeoutMs)
+    const deadline = requestDeadline(budget)
 
     // Once readiness has settled (always, on a native dial) a request sends at once, as on main.
     if (!this.readiness.ready) {
       // The channel's own timeout text, which callers match (`plugins.manage`'s timedOut).
-      const seconds = Math.round((timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS) / 1000)
+      const seconds = Math.round(budget / 1000)
       await this.readiness.wait(deadline, signal, () => new Error(`request timed out after ${seconds}s: ${method}`))
       this.requireConnectionGeneration(generation)
     }

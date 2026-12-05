@@ -1,8 +1,8 @@
 name: ronda
 title: ronda
 repo: https://github.com/antoinedc/ronda-hermes-plugin
-sha: c83daaa679c8247e73fc43797afdc2cdc515c106
-version: "1.0.1"
+sha: a5d3f3f71a2b986eafb1b381c93413de875cc073
+version: "1.0.2"
 description: >-
   Change an existing web app from a GitHub repository, with a live preview, then open a pull request.
   ronda's hosted MCP server (remote streamable-http at https://mcp.useronda.com, OAuth 2.1 with PKCE and
@@ -14,8 +14,8 @@ description: >-
   ronda never merges or deploys. Every tool call goes to mcp.useronda.com: your requests, repository
   file contents the tools read and sandbox command output are sent to and stored by ronda (sessions,
   diffs, logs), and ronda records tool-call usage (tool name, outcome, duration) per its privacy policy
-  (https://useronda.com/privacy). The package does not mark its server untrusted, so Hermes does not
-  prompt before write-capable calls; the skills tell the agent to open a pull request only when you ask.
+  (https://useronda.com/privacy). The package marks its server untrusted, so Hermes asks before each
+  ronda tool call; the skills also tell the agent to open a pull request only when you ask.
   The tool set is served by the remote server at runtime and is not covered by the pinned sha.
 maintainer: ronda
 tier: community

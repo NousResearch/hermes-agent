@@ -9,12 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from scripts.code_health import gitio, replay
+from scripts.code_health import gitio, replay, ruff_runner
 from scripts.code_health.cli import run
 from scripts.code_health.compare import compare
 from scripts.code_health.measure import Measurer
 from scripts.code_health.report import apply_allows
-from scripts.code_health.ruff_runner import resolve_ruff
+from scripts.code_health.ruff_runner import pinned_version, resolve_ruff
 
 REPO = Path(__file__).resolve().parents[2]
 _LEGACY = "def legacy(x):\n" + "".join(f"    if x == {i}:\n        return {i}\n" for i in range(21))
@@ -268,3 +268,35 @@ def test_crlf_blob_measures_like_lf(tmp_path, monkeypatch):
         results[name] = sorted((f.rule, f.scope, f.line, f.allowed_reason) for f in findings)
     assert results["lf"] == [("BLE001", "other", 4, "boundary"), ("S110", "other", 4, "boundary")]
     assert results["crlf"] == results["lf"]
+
+
+# --- o ruff do PATH entra na resolucao, e versao diferente nunca e usada em silencio ---
+
+
+def test_resolve_ruff_takes_the_pinned_ruff_from_path(tmp_path, monkeypatch):
+    pin = pinned_version(REPO)
+    where = tmp_path / "ruff-pinned"
+    where.touch()  # resolve_ruff so aceita candidato que existe
+    probed = []
+
+    def fake_which(name):
+        probed.append(name)
+        return str(where) if name == "ruff" else None
+
+    monkeypatch.setattr(ruff_runner.shutil, "which", fake_which)
+    monkeypatch.setattr(
+        ruff_runner, "_version_of", lambda cmd: pin if cmd[0] == str(where) else "0.0.1")
+
+    assert ruff_runner.resolve_ruff(REPO) == [str(where)]
+    assert probed == ["ruff"]  # PATH vem ANTES do bin/ do ambiente (licao #2319)
+
+
+def test_resolve_ruff_fails_loud_on_a_mismatched_path_ruff(tmp_path, monkeypatch):
+    other = tmp_path / "ruff-other"
+    other.touch()
+    monkeypatch.setattr(
+        ruff_runner.shutil, "which", lambda name: str(other) if name == "ruff" else None)
+    monkeypatch.setattr(ruff_runner, "_version_of", lambda cmd: "9.9.9")
+
+    with pytest.raises(RuntimeError, match=r"code health needs ruff"):
+        ruff_runner.resolve_ruff(REPO)

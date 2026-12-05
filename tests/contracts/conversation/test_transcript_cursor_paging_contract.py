@@ -416,7 +416,13 @@ def test_cursor_validation_and_cross_session_rejection(backend, scope_a):
         TranscriptRead(view=TranscriptView.ACTIVE, limit=3, latest=True, before_cursor=cursor)
     with pytest.raises(ValueError):
         TranscriptRead(view=TranscriptView.ACTIVE, limit=3, latest=True, after_id=MessageId(1), before_cursor=cursor)
-    for bad in ("", "!!!", "e30", "WyJtMiIsMSwxLCJkaXNwbGF5IiwibnVsbCJd", "x" * 600):
+    import base64
+    import json
+
+    forged_null_tag = base64.urlsafe_b64encode(
+        json.dumps(["m1", 5, 5, "display", None], separators=(",", ":")).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    for bad in ("", "!!!", "e30", "WyJtMiIsMSwxLCJkaXNwbGF5IiwibnVsbCJd", forged_null_tag, "x" * 600):
         with pytest.raises(ValueError):
             TranscriptCursor.decode(bad)
 

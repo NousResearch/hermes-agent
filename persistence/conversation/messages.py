@@ -894,8 +894,8 @@ class TranscriptCursor:
 
     position: int
     durable_id: MessageId
+    lineage_tag: str
     view: TranscriptView = TranscriptView.DISPLAY
-    lineage_tag: Optional[str] = None
 
     @staticmethod
     def lineage_tag_for(session_id: str | SessionId) -> str:
@@ -918,8 +918,6 @@ class TranscriptCursor:
         )
 
     def matches_lineage(self, session_ids: Sequence[str | SessionId]) -> bool:
-        if self.lineage_tag is None:
-            return True
         return any(self.lineage_tag == self.lineage_tag_for(sid) for sid in session_ids)
 
     def __post_init__(self) -> None:
@@ -929,12 +927,12 @@ class TranscriptCursor:
             raise ValueError("TranscriptCursor.durable_id must be a positive int")
         if not isinstance(self.view, TranscriptView):
             raise ValueError("TranscriptCursor.view must be a TranscriptView")
-        if self.lineage_tag is not None and (
+        if (
             not isinstance(self.lineage_tag, str)
             or len(self.lineage_tag) != _CURSOR_LINEAGE_TAG_LEN
             or any(ch not in _HEX_LOWER for ch in self.lineage_tag)
         ):
-            raise ValueError("TranscriptCursor.lineage_tag must be a 32-char lowercase hex tag or None")
+            raise ValueError("TranscriptCursor.lineage_tag must be a 32-char lowercase hex tag")
 
     def encode(self) -> str:
         payload = [
@@ -967,7 +965,7 @@ class TranscriptCursor:
             view = TranscriptView(view_raw)
         except ValueError:
             raise ValueError("invalid transcript cursor") from None
-        if tag_raw is not None and (
+        if (
             not isinstance(tag_raw, str)
             or len(tag_raw) != _CURSOR_LINEAGE_TAG_LEN
             or any(ch not in _HEX_LOWER for ch in tag_raw)

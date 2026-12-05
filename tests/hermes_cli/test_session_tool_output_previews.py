@@ -542,3 +542,54 @@ def test_full_only_tool_results_are_found_by_their_turn_not_row_id_distance(prev
         assert by_call["c-plug"]["content"] == plugin_json, backend
         assert "content_truncated" not in by_call["c-deliver"] and "content_truncated" not in by_call["c-plug"], backend
         assert by_call["c-late"]["content_truncated"] is True, backend
+
+
+def test_reference_backend_previews_every_tool_envelope_like_sqlite(preview_client):
+    """The in-memory reference is the storage contract's oracle, so its preview of a row must equal the
+    SQLite one: the same envelope families sliced in place, every other tool cut as raw text."""
+    from persistence.sqlite.conversation._store.tool_preview import apply_tool_preview_python
+
+    db, client, _ = preview_client
+    long = "L" * 6000
+    cases = {
+        "c-term-extra": ("terminal", json.dumps({"output": long, "exit_code": 0, "command": "ls -R", "path": "/r"})),
+        "c-term-std": ("terminal", json.dumps({"stdout": long, "stderr": long, "exit_code": 1})),
+        "c-term-short-body": ("terminal", json.dumps({"output": "ok", "data": long, "exit_code": 0})),
+        "c-term-newline": ("terminal", "\n" + json.dumps({"output": long, "exit_code": 0})),
+        "c-term-text": ("execute_code", long),
+        "c-read": ("read_file", json.dumps({"content": long, "total_lines": 9, "path": "a.py", "url": "u"})),
+        "c-read-no-text": ("read_file", json.dumps({"content": ["line"] * 1500, "path": "b.py"})),
+        "c-search": ("search_files", json.dumps({"matches_text": long, "total_count": 3, "path": "src"})),
+        "c-snap": ("browser_snapshot", json.dumps({"snapshot": long, "url": "https://x", "title": "T"})),
+        "c-web": ("web_extract", json.dumps({"url": "https://x", "title": "T", "content": long})),
+        "c-generic": ("skill_view", json.dumps({"text": long, "success": True})),
+    }
+    _append_batch(db, "preview-sess", [
+        {"role": "user", "content": "envelopes"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": cid, "type": "function", "function": {"name": name, "arguments": "{}"}}
+            for cid, (name, _) in cases.items()
+        ]},
+        *[{"role": "tool", "content": body, "tool_call_id": cid, "tool_name": name} for cid, (name, body) in cases.items()],
+    ])
+
+    def comparable(row):
+        try:
+            content = json.loads(row["content"])
+        except ValueError:
+            content = row["content"]
+        return content, row.get("content_truncated"), row.get("content_bytes"), row.get("content_chars")
+
+    resp = client.get("/api/sessions/preview-sess/messages?limit=120&order=latest&tool_preview_chars=2048")
+    assert resp.status_code == 200
+    sqlite_rows = {m["tool_call_id"]: comparable(m) for m in resp.json()["messages"] if m["role"] == "tool"}
+    reference_rows = {
+        m["tool_call_id"]: comparable(m)
+        for m in apply_tool_preview_python(transcript_rows(db, "preview-sess"), limit=2048)
+        if m["role"] == "tool"
+    }
+
+    assert set(sqlite_rows) == set(cases)
+    for cid in cases:
+        assert sqlite_rows[cid][1] is True, cid
+        assert reference_rows[cid] == sqlite_rows[cid], cid

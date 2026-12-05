@@ -22,7 +22,7 @@ import {
   patchMainComposerAttachmentOccurrence,
   revokeDiscardedAttachmentPreviews
 } from '@/store/composer'
-import { serverOwnsComposerQueue } from '@/store/composer-queue'
+import { markQueuedPromptDeliveryUncertain, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { noteMessageSent } from '@/store/desktop-metrics'
 import { $hudMode } from '@/store/hud'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
@@ -1307,6 +1307,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                     if (isSessionNotFoundError(legacyError)) {
                       prepared.legacyAttempted = false
                       await writePreparedSubmission(retryKey, prepared)
+                    } else if (!isPreAdmissionRefusal(legacyError) && options?.fromQueue) {
+                      // The identityless legacy send carries no dedupe: the ack is undecidable and
+                      // the turn may already be running. Never replay it (the prepared-submission
+                      // guard is right); retire the drained card from the transcript echo instead.
+                      markQueuedPromptDeliveryUncertain(submissionId)
                     }
 
                     throw legacyError

@@ -58,6 +58,7 @@ select = [
   "ASYNC115",
   "ASYNC116",
   "ASYNC210",
+  "ASYNC212",
   "ASYNC220",
   "ASYNC221",
   "ASYNC222",

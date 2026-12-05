@@ -13,6 +13,8 @@ export interface DesktopLaunchConfig {
   rendererMaxOldSpaceMb: number
   /** `desktop.renderer_accessibility`; unset when the key is absent or unreadable. */
   rendererAccessibility?: boolean
+  /** `desktop.disable_gpu` as a resolved boolean; unset (= "auto") when absent or unreadable. */
+  disableGpu?: boolean
   /** `desktop.ssh_path`: explicit Windows ssh client (#103288); unset when absent. */
   sshPath?: string
 }
@@ -82,6 +84,15 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
         out.rendererAccessibility = false
       } else if (['1', 'true', 'yes', 'on', 'enabled'].includes(word)) {
         out.rendererAccessibility = true
+      }
+    } else if (key === 'disable_gpu') {
+      const word = unquote(value).toLowerCase()
+
+      // "auto" (the registered default) reads as unset: detection decides.
+      if (['0', 'false', 'no', 'off', 'disabled'].includes(word)) {
+        out.disableGpu = false
+      } else if (['1', 'true', 'yes', 'on', 'enabled'].includes(word)) {
+        out.disableGpu = true
       }
     } else if (key === 'renderer_max_old_space_mb') {
       const mb = Number.parseInt(unquote(value), 10)

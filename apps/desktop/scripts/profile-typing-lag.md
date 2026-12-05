@@ -122,6 +122,30 @@ detached DOM, FiberNodes (unmounted), and listener growth.
 - `dump-state.mjs` — richer state dump (thread message count, sticky session, etc.)
 - `probe-console.mjs` — dump recent console errors / exceptions
 
+## RDP software-rendering typing cost (Dec 4, 2026)
+
+User report: severe input lag on a Windows 11 RDP session. `main.ts` disables
+hardware acceleration whenever `detectRemoteDisplay()` matches (RDP/VNC/X11) to
+prevent compositor flicker over the wire, assuming the CPU cost is negligible.
+Measured on the machine (prod renderer, isolated spawn, keystroke scenario):
+
+| | GPU off (RDP default) | GPU on (`HERMES_DESKTOP_DISABLE_GPU=0`) | committed baseline |
+|---|---|---|---|
+| p50 | 2276 ms | 432 ms | 2.1 ms |
+| p95 | 4494 ms | 960 ms | 8.7 ms |
+
+~5× from the override, still far from baseline — the probe's gateway never
+connected in either run (isolated scratch home + one-gateway-per-host:
+`gateway ensure` returns `endpoint: null` for a home that is not a registered
+profile), so reconnect churn likely inflates both columns; the committed
+baseline ran connected. Direction and magnitude are unambiguous: software
+compositing is NOT negligible on a heavy chat. Remediation:
+`desktop.disable_gpu: false` (or the env override) — the `hermes desktop`
+launcher already bridged the key, and the packaged Start-menu path now bridges
+it pre-ready too (`renderer-heap-flags.ts` `disableGpu` + `bootstrap-platform`
+`bridgeDisableGpuConfig`). Caveat: the flicker the heuristic prevents may
+return; that trade belongs to the user.
+
 ## Findings
 
 See commit message for `apps/desktop/src/app/chat/composer/index.tsx`

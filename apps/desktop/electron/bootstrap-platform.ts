@@ -103,6 +103,24 @@ function detectRemoteDisplay(options: { env?: NodeJS.ProcessEnv; platform?: Node
   return null
 }
 
+/**
+ * Bridge `desktop.disable_gpu` from config.yaml into the env override that
+ * {@link detectRemoteDisplay} consumes, so a packaged app opened from its
+ * Start-menu entry (no `hermes desktop` launcher to bridge it, #77311 class)
+ * can force or keep the GPU compositor. `true` → always software rendering,
+ * `false` → always keep the GPU on, unset → detection decides. An explicit
+ * `HERMES_DESKTOP_DISABLE_GPU` in the environment always wins (the launcher's
+ * own bridge at hermes_cli/main_desktop.py refuses to clobber it too).
+ * Pure + dependency-free.
+ */
+function bridgeDisableGpuConfig(disableGpu: boolean | undefined, env: NodeJS.ProcessEnv = process.env): void {
+  if (disableGpu === undefined || env.HERMES_DESKTOP_DISABLE_GPU !== undefined) {
+    return
+  }
+
+  env.HERMES_DESKTOP_DISABLE_GPU = disableGpu ? '1' : '0'
+}
+
 const LINUX_PASSWORD_STORES = new Set(['gnome-libsecret', 'kwallet', 'kwallet5', 'kwallet6', 'basic'])
 
 /**
@@ -137,4 +155,4 @@ function resolveLinuxPasswordStore(options: { env?: NodeJS.ProcessEnv; platform?
   return { store: requested, warning: null }
 }
 
-export { detectRemoteDisplay, isWindowsBinaryPathInWsl, isWslEnvironment, resolveLinuxPasswordStore }
+export { bridgeDisableGpuConfig, detectRemoteDisplay, isWindowsBinaryPathInWsl, isWslEnvironment, resolveLinuxPasswordStore }

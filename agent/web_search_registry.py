@@ -64,19 +64,17 @@ _LEGACY_PREFERENCE = ("firecrawl", "parallel", "tavily", "perplexity", "exa", "s
 
 # Anonymous public free tiers (see plugins/web/keyless_mcp.py); strictly last
 # resort, i.e. zero web credentials and no importable ddgs. Unpinned keyless
-# traffic round-robins across the ring per request; an explicit `hermes tools`
+# traffic selects a stable vendor per conversation; an explicit `hermes tools`
 # pick bypasses this walk. Disable with ``web.keyless_fallback: false``.
 _KEYLESS_PREFERENCE = ("exa", "parallel", "firecrawl", "keenable")
 
 
 def _keyless_preference() -> tuple:
-    """Keyless walk order, starting at the ring cursor in
-    :mod:`plugins.web.keyless_mcp` so resolution and dispatch agree on which
-    vendor a fresh install starts at; the rest follow in ring order."""
+    """Peek at the dispatch start without advancing unscoped callers' ring cursor."""
     try:
-        from plugins.web.keyless_mcp import _KEYLESS_RING, _ring_cursor
+        from plugins.web.keyless_mcp import _KEYLESS_RING, _ring_start
 
-        start = _ring_cursor % len(_KEYLESS_RING)
+        start = _ring_start()
         return tuple(_KEYLESS_RING[start:] + _KEYLESS_RING[:start])
     except Exception as exc:
         logger.debug("keyless ring order unavailable: %s", exc)

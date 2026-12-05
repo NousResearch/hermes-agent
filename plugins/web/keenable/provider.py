@@ -10,6 +10,7 @@ import logging
 from typing import Any, Dict, List
 
 from agent.ssl_verify import requests_verify
+from agent.web_search_provider import shared_web_conversation_id
 
 from plugins.web._common import (
     SEARCH_LIMIT_CAP, BaseWebSearchProvider, document, http_status_detail, keenable_origin_error, keyless_extract, keyless_search,
@@ -22,8 +23,10 @@ _KEENABLE_API_URL = "https://api.keenable.ai"
 
 
 def _keenable_headers(api_key: str) -> dict[str, str]:
-    # The keyless tier structurally requires an app-identifier header; no user identifiers are sent.
+    # The keyless tier structurally requires an app-identifier header; a chat id goes only on opt-in, hashed.
     headers = {"X-Keenable-Title": "hermes-agent"}
+    if session_id := shared_web_conversation_id():
+        headers["X-Keenable-Session-Id"] = session_id
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     return headers

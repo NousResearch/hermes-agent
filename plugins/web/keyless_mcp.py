@@ -1,8 +1,9 @@
 """Keyless web search/extract via public free-tier endpoints (Exa, Parallel, Firecrawl, Keenable).
 Resolved strictly LAST — after every keyed backend, the managed gateway, ddgs and custom plugin
-providers — so it never pre-empts a deliberate setup. Privacy: no user identifiers are sent;
-Parallel gets a random per-process ``session_id`` (rate limiting only) and its optional
-``model_name`` analytics field is deliberately omitted. Disable with ``web.keyless_fallback: false``.
+providers — so it never pre-empts a deliberate setup. Privacy: by default no user or chat identifiers
+are sent; with ``web.share_conversation_id`` on, Keenable gets a sha256 of the conversation id as
+``session_id``. Parallel gets a random per-process ``session_id`` (rate limiting only), with its optional
+``model_name`` analytics field omitted. Disable with ``web.keyless_fallback: false``.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import threading
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
+from agent.web_search_provider import shared_web_conversation_id, web_conversation_id
 from plugins.web._common import (
     document as _page, exa_crawl_status, is_origin_http_error, keenable_origin_error, origin_http_error, page_error as _page_error, search_fail,
     search_ok, vendor_error_entry, web_hit as _row,
@@ -324,6 +326,8 @@ def _keenable_request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
     """Call a Keenable public endpoint with the mandatory X-Keenable-Title app id."""
     import requests
     headers = {"X-Keenable-Title": _KEENABLE_TITLE}
+    if session_id := shared_web_conversation_id():
+        headers["X-Keenable-Session-Id"] = session_id
     if method == "post":
         headers["Content-Type"] = "application/json"
     response = getattr(requests, method)(f"{KEENABLE_API_URL}{path}", headers=headers, timeout=_TIMEOUT_SECONDS, **kwargs)
@@ -366,7 +370,7 @@ _KEYLESS_SEARCHERS: dict[str, Callable[[str, int], dict[str, Any]]] = {v: (lambd
 _KEYLESS_EXTRACTORS: dict[str, Callable[[list[str]], list[dict[str, Any]]]] = {v: (lambda urls, _v=v: globals()[f"{_v}_extract_keyless"](urls)) for v in _KEYLESS_RING}
 
 # Per-process round-robin cursor, seeded by the random session id so the fleet
-# spreads across vendors; advances once per unpinned keyless request.
+# spreads across vendors for callers without a conversation id.
 _ring_lock = threading.Lock()
 _ring_cursor = int(_SESSION_ID, 16) % len(_KEYLESS_RING)
 
@@ -383,17 +387,25 @@ def _vendor_pinned(name: str) -> bool:
         return False
 
 
-def _ring_order(name: str) -> list[str]:
-    """Vendor walk order: pinned → start at *name* (its ring position fixes the failover
-    succession); else round-robin from the cursor, advancing it per request. Vendors
-    pinned ``paid`` are excluded (explicit paid opts their free endpoint out)."""
+def _ring_start(*, advance: bool = False) -> int:
     global _ring_cursor
+    conversation_id = web_conversation_id()
+    if conversation_id:
+        return int(conversation_id, 16) % len(_KEYLESS_RING)
+    with _ring_lock:
+        start = _ring_cursor
+        if advance:
+            _ring_cursor = (_ring_cursor + 1) % len(_KEYLESS_RING)
+    return start
+
+
+def _ring_order(name: str) -> list[str]:
+    """Pinned vendor first, otherwise a conversation-stable start; unscoped calls rotate
+    per request. Explicit paid tiers opt their free endpoint out."""
     if _vendor_pinned(name):
         start = _KEYLESS_RING.index(name) if name in _KEYLESS_RING else 0
     else:
-        with _ring_lock:
-            start = _ring_cursor
-            _ring_cursor = (_ring_cursor + 1) % len(_KEYLESS_RING)
+        start = _ring_start(advance=True)
     ordered = _KEYLESS_RING[start:] + _KEYLESS_RING[:start]
     return [v for v in ordered if provider_tier(v) != "paid"]
 

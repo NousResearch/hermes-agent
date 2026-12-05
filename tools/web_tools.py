@@ -16,6 +16,7 @@ from typing import Any, List, Optional, overload
 # Per-vendor client cache slots; plugins read/write these via tools.web_tools (tests reset them to None).
 _firecrawl_client = _firecrawl_client_config = _parallel_client = _async_parallel_client = _exa_client = None
 
+from agent.web_search_provider import web_request_context
 from plugins.web.firecrawl.provider import _is_tool_gateway_ready, check_firecrawl_api_key
 from tools.debug_helpers import DebugSession
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, selection_exists
@@ -569,18 +570,28 @@ WEB_EXTRACT_SCHEMA = {
     }
 }
 
+def _search_handler(args: dict, **kwargs: Any) -> str:
+    with web_request_context(kwargs.get("conversation_id")):
+        return web_search_tool(args.get("query", ""), limit=args.get("limit", 5))
+
+
+async def _extract_handler(args: dict, **kwargs: Any) -> str:
+    with web_request_context(kwargs.get("conversation_id")):
+        return await web_extract_tool(
+            args.get("urls", [])[:5] if isinstance(args.get("urls"), list) else [], "markdown",
+            char_limit=args.get("char_limit"),
+        )
+
+
 registry.register(
     name="web_search", toolset="web", schema=WEB_SEARCH_SCHEMA,
-    handler=lambda args, **kw: web_search_tool(args.get("query", ""), limit=args.get("limit", 5)),
+    handler=_search_handler,
     check_fn=check_web_api_key, requires_env=_web_requires_env(), emoji="🔍",
     max_result_size_chars=100_000,
 )
 registry.register(
     name="web_extract", toolset="web", schema=WEB_EXTRACT_SCHEMA,
-    handler=lambda args, **kw: web_extract_tool(
-        args.get("urls", [])[:5] if isinstance(args.get("urls"), list) else [], "markdown",
-        char_limit=args.get("char_limit"),
-    ),
+    handler=_extract_handler,
     check_fn=check_web_api_key, requires_env=_web_requires_env(), is_async=True, emoji="📄",
     max_result_size_chars=100_000,
 )

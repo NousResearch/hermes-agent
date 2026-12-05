@@ -97,3 +97,24 @@ def test_footer_split_clips_from_the_top_when_minimums_overflow():
 
     # ``_all_children`` interleaves zero-height padding windows between the three children.
     assert sizes == [0, 0, 1, 0, 1], "composer-side rows keep their height; the late top row is clipped"
+
+
+def test_modern_composer_renders_activity_above_a_solid_rule(monkeypatch):
+    from cli import HermesCLI
+    from hermes_cli.cli_modern_layout import modern_input_rules
+
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._agent_running = True
+    cli._spinner_text = "Waiting for the provider"
+    monkeypatch.setattr(cli, "_get_status_bar_session_title", lambda: "Session title")
+    monkeypatch.setattr(cli, "_get_tui_terminal_width", lambda: 80)
+    kb = KeyBindings()
+    top, _ = modern_input_rules(cli, kb)
+    tty = _Tty()
+    _render_once(Layout(HSplit([top, Window(height=1)])), kb, None, tty, columns=80)
+
+    lines = tty.text.splitlines()
+    row, activity = next((i, line) for i, line in enumerate(lines) if "Waiting for the provider" in line)
+    assert "Session title" in activity
+    assert "─" not in activity
+    assert "─" * 79 in lines[row + 1]  # prompt_toolkit leaves the final column clear.

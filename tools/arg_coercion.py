@@ -11,12 +11,37 @@ import logging
 from typing import Any, Dict
 
 from tools.registry import registry
+from tools.arg_projection import project_tool_args_against_schema
 from tools.schema_sanitizer import resolve_local_schema_ref
 
 # Logger name kept as "model_tools": these messages were always emitted under
 # that name and log-based tooling filters on it.
 logger = logging.getLogger("model_tools")
 
+
+def project_tool_args(
+    tool_name: str, args: dict[str, Any], *, schema: dict | None = None,
+    compat_args: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """Strip arguments not declared in the tool's registered schema.
+
+    Prevents hidden control-plane parameters (e.g. ``force`` on the terminal
+    tool) from reaching handlers when the model includes them in the tool
+    call arguments.  Schemas that explicitly set ``additionalProperties: true``
+    on the top-level parameters object are respected — unknown arguments are
+    preserved for tools that intentionally accept them.
+
+    When *schema* is supplied (e.g. from a scope-resolved ``ToolEntry``) it is
+    used directly, avoiding a second bare-name registry lookup that could
+    resolve against a different profile/registration than the one that
+    selected the handler. Explicit compatibility arguments from that same
+    entry remain accepted, including legacy aliases and wrong-tool guards.
+    """
+    if schema is None:
+        schema = registry.get_schema(tool_name)
+    return project_tool_args_against_schema(
+        tool_name, args, schema=schema, compat_args=compat_args,
+    )
 
 def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Coerce string-typed args to their JSON-Schema types; originals kept on failure."""

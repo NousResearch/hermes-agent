@@ -32,11 +32,19 @@ interface ImageFrameMetric {
 }
 
 interface ViewportGeometry {
-  composerDockTop: number
+  bottomBound: number
   horizontalOverflow: boolean
   items: ImageFrameMetric[]
   promptBottom: number
   usableHeight: number
+}
+
+interface ScrolledFrameBounds {
+  bottom: number
+  bottomBound: number
+  label: string
+  promptBottom: number
+  top: number
 }
 
 const VIEWPORTS: readonly ViewportSpec[] = [
@@ -137,18 +145,47 @@ async function waitForDecodedImages(page: Page, expectedCount: number): Promise<
   )
 }
 
-async function measureViewportGeometry(page: Page, vp: ViewportSpec): Promise<ViewportGeometry> {
-  await page.setViewportSize({ height: vp.height, width: vp.width })
+async function scrollViewportToTop(page: Page): Promise<void> {
+  // Let ResizeObserver (use-stick-to-bottom) settle from any viewport change,
+  // then escape follow mode with an upward wheel before snapping to top so a
+  // delayed follow-bottom tick never pulls scrollTop back to the end.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+
+  const box = await page.locator('[data-slot="aui_thread-viewport"]').boundingBox()
+
+  if (box) {
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.wheel(0, -200)
+  }
 
   await page.evaluate(() => {
-    const viewport = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')
+    const viewport = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
 
-    if (viewport) {
-      viewport.scrollTop = 0
-    }
+    viewport.scrollTop = 0
   })
 
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect
+    .poll(async () => {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+
+      return page.evaluate(() => {
+        const viewport = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+
+        if (viewport.scrollTop > 0) {
+          viewport.scrollTop = 0
+
+          return -1
+        }
+
+        return viewport.scrollTop
+      })
+    })
+    .toBe(0)
+}
+
+async function measureViewportGeometry(page: Page, vp: ViewportSpec): Promise<ViewportGeometry> {
+  await page.setViewportSize({ height: vp.height, width: vp.width })
+  await scrollViewportToTop(page)
 
   return page.evaluate((labels: readonly string[]) => {
     const viewport = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
@@ -182,7 +219,7 @@ async function measureViewportGeometry(page: Page, vp: ViewportSpec): Promise<Vi
     })
 
     return {
-      composerDockTop: dockRect.top,
+      bottomBound,
       horizontalOverflow: viewport.scrollWidth > viewport.clientWidth + 1,
       items,
       promptBottom: promptRect.bottom,
@@ -191,7 +228,70 @@ async function measureViewportGeometry(page: Page, vp: ViewportSpec): Promise<Vi
   }, ITEM_LABELS)
 }
 
-function assertViewportContainment(vp: ViewportSpec, geometry: ViewportGeometry): void {
+async function scrollFrameIntoViewAndMeasure(page: Page, index: number, label: string): Promise<ScrolledFrameBounds> {
+  // Align twice across animation frames: moving off scrollTop=0 can engage the
+  // sticky prompt clamp and change prompt.bottom on the first scroll.
+  for (let pass = 0; pass < 2; pass++) {
+    await page.evaluate(idx => {
+      const viewport = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+      const prompt = document.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]')!
+      const frames = [
+        ...document.querySelectorAll<HTMLElement>('[data-slot="aui_generated-image"], [data-slot="aui_markdown-image"]')
+      ]
+      const target = frames[idx]!
+      const delta = target.getBoundingClientRect().top - prompt.getBoundingClientRect().bottom
+
+      viewport.scrollTop = Math.max(0, viewport.scrollTop + delta)
+    }, index)
+
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  }
+
+  return page.evaluate(
+    ({ idx, itemLabel }) => {
+      const viewport = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+      const prompt = document.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]')!
+      const dock = document.querySelector<HTMLElement>('[data-slot="composer-dock"]')!
+      const frames = [
+        ...document.querySelectorAll<HTMLElement>('[data-slot="aui_generated-image"], [data-slot="aui_markdown-image"]')
+      ]
+
+      const vRect = viewport.getBoundingClientRect()
+      const promptRect = prompt.getBoundingClientRect()
+      const dockRect = dock.getBoundingClientRect()
+      const rect = frames[idx]!.getBoundingClientRect()
+
+      return {
+        bottom: rect.bottom,
+        bottomBound: Math.min(vRect.bottom, dockRect.top),
+        label: itemLabel,
+        promptBottom: promptRect.bottom,
+        top: rect.top
+      }
+    },
+    { idx: index, itemLabel: label }
+  )
+}
+
+function assertFrameBetweenPromptAndComposer(
+  vpName: string,
+  label: string,
+  top: number,
+  bottom: number,
+  promptBottom: number,
+  bottomBound: number
+): void {
+  expect(
+    top,
+    `${vpName} ${label}: frame top (${Math.round(top)}px) starts below prompt (${Math.round(promptBottom)}px)`
+  ).toBeGreaterThanOrEqual(promptBottom - 1)
+  expect(
+    bottom,
+    `${vpName} ${label}: frame bottom (${Math.round(bottom)}px) clears composer dock (${Math.round(bottomBound)}px)`
+  ).toBeLessThanOrEqual(bottomBound + 1)
+}
+
+async function assertViewportContainment(page: Page, vp: ViewportSpec, geometry: ViewportGeometry): Promise<void> {
   expect(geometry.horizontalOverflow, `${vp.name}: thread viewport has no horizontal scroll overflow`).toBe(false)
   expect(geometry.items).toHaveLength(ITEM_LABELS.length)
 
@@ -202,15 +302,35 @@ function assertViewportContainment(vp: ViewportSpec, geometry: ViewportGeometry)
       `${vp.name} ${item.label}: frame height (${Math.round(item.height)}px) fits inside usable chat height (${Math.round(geometry.usableHeight)}px)`
     ).toBeLessThanOrEqual(geometry.usableHeight + 1)
   }
+
+  // First frame must sit wholly between prompt and composer at scrollTop=0 (including any top gap).
+  const first = geometry.items[0]!
+  assertFrameBetweenPromptAndComposer(
+    vp.name,
+    first.label,
+    first.top,
+    first.bottom,
+    geometry.promptBottom,
+    geometry.bottomBound
+  )
+
+  // Every later frame must fit wholly between the sticky prompt and composer when scrolled into place.
+  for (let idx = 1; idx < geometry.items.length; idx++) {
+    const scrolled = await scrollFrameIntoViewAndMeasure(page, idx, geometry.items[idx]!.label)
+    assertFrameBetweenPromptAndComposer(
+      vp.name,
+      scrolled.label,
+      scrolled.top,
+      scrolled.bottom,
+      scrolled.promptBottom,
+      scrolled.bottomBound
+    )
+  }
 }
 
 async function assertDesktopFitAndLightbox(page: Page, geometry: ViewportGeometry): Promise<void> {
   const square = geometry.items.find(item => item.label === 'gen-square')!
   const landscape = geometry.items.find(item => item.label === 'gen-landscape')!
-
-  // First generated 1:1 image is wholly visible between prompt and composer without scrolling.
-  expect(square.top, '1280x800 gen-square starts below prompt').toBeGreaterThanOrEqual(geometry.promptBottom - 1)
-  expect(square.bottom, '1280x800 gen-square clears composer dock').toBeLessThanOrEqual(geometry.composerDockTop + 1)
 
   // Preserves #74564 landscape preview width (40rem = 640px at 16px root font-size).
   expect(landscape.width, '1280x800 16:9 landscape spans full 40rem preview width').toBeGreaterThanOrEqual(638)
@@ -248,19 +368,13 @@ test('generated and inline images fit inside the chat viewport across viewports 
       await expect(page.getByText('Done comparing generated images.')).toBeVisible({ timeout: 30_000 })
       await waitForDecodedImages(page, ITEM_LABELS.length)
 
-      let desktopGeometry: ViewportGeometry | null = null
-
       for (const vp of VIEWPORTS) {
         const geometry = await measureViewportGeometry(page, vp)
-        assertViewportContainment(vp, geometry)
-
-        if (vp.name === '1280x800') {
-          desktopGeometry = geometry
-        }
+        await assertViewportContainment(page, vp, geometry)
       }
 
-      // Restore 1280x800 before verifying initial fit + click-to-expand lightbox.
-      desktopGeometry = await measureViewportGeometry(page, VIEWPORTS[0]!)
+      // Restore 1280x800 before verifying desktop landscape width + click-to-expand lightbox.
+      const desktopGeometry = await measureViewportGeometry(page, VIEWPORTS[0]!)
       await assertDesktopFitAndLightbox(page, desktopGeometry)
     } finally {
       await context.close()

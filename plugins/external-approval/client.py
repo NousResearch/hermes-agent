@@ -4,8 +4,12 @@ The transport is deliberately policy-free: it carries the host's immutable,
 redacted :class:`~hermes_cli.approval_transport.ApprovalRequest` to the
 operator's approval service and returns the service's correlated decision via
 ``request.respond(choice)``. The pending state lives in the service, so a
-decision may arrive minutes after the request; ``present`` long-polls inside
-the host-enforced deadline (``request.timeout_seconds``).
+decision may arrive minutes after the request; ``present`` long-polls until
+just short of the request deadline (``request.timeout_seconds``). Two
+different statements bound that wait, and they are not interchangeable: the
+plugin stops polling before its deadline, and the host rejects a decision
+that completes after the host's deadline — neither means the host kills
+the plugin's worker thread at the deadline.
 
 Anything that is not a valid correlated decision — HTTP error, malformed body,
 request-id/digest mismatch, a choice the host did not offer, expiry, deadline —
@@ -17,7 +21,10 @@ Protocol (the service is any HTTP service; Hermes is the client):
 
 - ``POST {endpoint}/v1/approval-requests`` with the request JSON → ``202``
   (stored as pending; the body may be empty or a bound ``pending`` payload)
-  or ``200`` with an immediate decision body.
+  or ``200`` with an immediate decision body. The pairing is enforced: a
+  decided body on a ``202``, or a pending or empty body on a ``200``, fails
+  the transport — the two halves of the answer disagree about whether a
+  decision exists, and the transport does not guess which to believe.
 - ``GET {endpoint}/v1/approval-requests/{request_id}`` → ``200`` with
   ``{request_id, request_digest, status: pending|decided|expired,
   choice (when decided), decided_by (when decided)}``.
@@ -232,13 +239,18 @@ def _log_safe(value) -> str:
     return "".join(ch for ch in text if ord(ch) >= 0x20 and ord(ch) != 0x7F)[:128]
 
 
-def _decision_from(payload: dict, request):
-    """A validated decision for *payload*, None while pending. Raises on any
-    binding failure: EVERY response body must echo the request id and digest
-    exactly — including a pending one — and a decision's choice must be one
-    the host offered."""
+def _check_binding(payload: dict, request) -> None:
+    """Every response body must echo the request id and digest exactly —
+    including a pending one: an unbound "pending" could park the gate on a
+    request the service never stored."""
     if payload.get("request_id") != request.request_id or payload.get("request_digest") != request.digest:
         raise TransportUnavailable("approval service response is not bound to this request")
+
+
+def _decision_from(payload: dict, request):
+    """A validated decision for *payload*, None while pending. Raises on any
+    binding failure, and a decision's choice must be one the host offered."""
+    _check_binding(payload, request)
     status = payload.get("status")
     if status == "pending":
         return None
@@ -253,6 +265,39 @@ def _decision_from(payload: dict, request):
         logger.info("External approval %s decided by %s: %s",
                     request.request_id, _log_safe(payload["decided_by"]), choice)
     return request.respond(choice)
+
+
+def _create_decision(status: int, payload: dict | None, request):
+    """The create call's answer: a validated decision, or None while pending.
+
+    The (HTTP status, body state) pair is the contract, not either half
+    alone: ``200`` carries an immediate decision; ``202`` means the service
+    stored the request as pending, and its body is empty or a bound
+    ``pending`` payload. A decided body on a ``202``, or a pending or
+    empty body on a ``200``, is a protocol violation and fails the
+    transport."""
+    if status == 202:
+        if payload is None:
+            return None
+        _check_binding(payload, request)
+        if payload.get("status") != "pending":
+            raise TransportUnavailable(
+                "approval service answered the create call with HTTP 202 "
+                "but a non-pending body")
+        return None
+    if status == 200:
+        if payload is None:
+            raise TransportUnavailable(
+                "approval service answered the create call with HTTP 200 "
+                "but no decision body")
+        decision = _decision_from(payload, request)
+        if decision is None:
+            raise TransportUnavailable(
+                "approval service answered the create call with HTTP 200 "
+                "but a pending body")
+        return decision
+    raise TransportUnavailable(
+        f"approval service answered the create call with HTTP {status}")
 
 
 def make_present(ctx):
@@ -274,13 +319,7 @@ def make_present(ctx):
         opener = _opener(endpoint)
         status, payload = _call(opener, "POST", f"{endpoint}/v1/approval-requests",
                                 token=token, body=_request_body(request), deadline=deadline)
-        if status == 202 and payload is None:
-            decision = None  # stored as pending; the decision arrives via polling
-        elif status in (200, 202) and payload is not None:
-            decision = _decision_from(payload, request)
-        else:
-            raise TransportUnavailable(
-                f"approval service answered the create call with HTTP {status}")
+        decision = _create_decision(status, payload, request)
         while decision is None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:

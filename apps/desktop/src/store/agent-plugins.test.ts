@@ -1,6 +1,8 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestProfile } from '@/api/client'
+
 import {
   $agentPluginsPendingRestart,
   agentPluginRestartTarget,
@@ -507,5 +509,58 @@ describe('toggleAgentPlugin restart-required outcome (HADESK-215)', () => {
     $gatewayState.set('closed')
     $gatewayState.set('open')
     expect($agentPluginsPendingRestart.get().size).toBe(0)
+  })
+})
+
+describe('a pending restart belongs to the gateway its toggle was sent to', () => {
+  const demo = row({ key: 'demo', status: 'enabled' })
+
+  // A toggle whose reply waits for `reply()`; lists answer at once with demo enabled.
+  const deferredToggle = () => {
+    let answer: (value: unknown) => void = () => undefined
+
+    const request = vi.fn((_method: string, params?: Record<string, unknown>) =>
+      params?.action === 'toggle'
+        ? new Promise(resolve => {
+            answer = resolve
+          })
+        : Promise.resolve({ plugins: [demo] })
+    )
+
+    return {
+      request: request as unknown as GatewayRequest,
+      reply: () => answer({ ok: true, restart_required: true, plugin: demo })
+    }
+  }
+
+  const pending = () => isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', null, undefined)
+
+  it('keeps the profile that was active when the toggle was sent', async () => {
+    const { request, reply } = deferredToggle()
+    const toggled = toggleAgentPlugin(request, 'demo', true, 'Failed', null)
+
+    setApiRequestProfile('research')
+
+    try {
+      reply()
+      await expect(toggled).resolves.toMatchObject({ ok: true, restartRequired: true })
+      clearAgentPluginRestartAfterGatewayRestart(agentPluginRestartTarget('research'))
+      expect(pending()).toBe(true)
+      clearAgentPluginRestartAfterGatewayRestart(agentPluginRestartTarget('default'))
+      expect(pending()).toBe(false)
+    } finally {
+      setApiRequestProfile(null)
+    }
+  })
+
+  it('records nothing for a reply that lands after the gateway connection was torn down', async () => {
+    const { request, reply } = deferredToggle()
+    const toggled = toggleAgentPlugin(request, 'demo', true, 'Failed', null)
+
+    clearAgentPluginRestartRequired()
+    reply()
+    await toggled
+
+    expect(pending()).toBe(false)
   })
 })

@@ -8,7 +8,11 @@ import { useI18n } from '@/i18n'
 import type { DelegationRoutingTranslations } from '@/i18n/types_delegation_routing'
 import { AlertTriangle, Check, GitFork, Plug, RefreshCw, SlidersHorizontal } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import { agentPluginRestartNotificationId } from '@/store/agent-plugin-restart'
+import {
+  $agentPluginsPendingRestart,
+  agentPluginRestartNotificationId,
+  isAgentPluginRestartRequired
+} from '@/store/agent-plugin-restart'
 import { notify } from '@/store/notifications'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { $gatewayRestarting, runGatewayRestart } from '@/store/system-actions'
@@ -286,7 +290,14 @@ function AdvancedDelegationStatus({ blocked, scope }: { blocked: boolean; scope:
         onClick={() =>
           void enableAdvancedDelegation(requestGateway, row.key!, owner, r.enableFailed).then(result => {
             if (result.ok) {
-              if (result.restartRequired) {
+              const pending = isAgentPluginRestartRequired(
+                $agentPluginsPendingRestart.get(),
+                row.key,
+                owner,
+                requestGateway.ownerKey
+              )
+
+              if (result.restartRequired && pending) {
                 notify({
                   id: agentPluginRestartNotificationId(row.key!, owner, requestGateway.ownerKey),
                   kind: 'warning',

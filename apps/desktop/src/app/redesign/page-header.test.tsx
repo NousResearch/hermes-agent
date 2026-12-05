@@ -1,15 +1,25 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { stubMenuDomApis } from '@/test/jsdom'
 
-import { PageHeader, PageStickyBar, type PageTab, PageTabs } from './page-header'
+import {
+  PageHeader,
+  PageHeaderSentinel,
+  PageStickyBar,
+  type PageTab,
+  PageTabs,
+  usePageStickyTitle
+} from './page-header'
 
 // A tapped tab scrolls itself into view; jsdom has no scrollIntoView.
 stubMenuDomApis()
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 const TABS: PageTab[] = [
   { id: 'skills', label: 'Skills', meta: 39 },
@@ -124,4 +134,60 @@ it('pins the tabs without repeating the page title in the sticky bar (HADESK-236
   rerender(<PageStickyBar showTitle tabs={tabs} title="Capabilities" />)
   expect(bar().getAttribute('data-pinned')).toBe('')
   expect(bar().querySelector('[data-slot="page-sticky-name"]')).toBeNull()
+})
+
+it('flags the bar as soon as it sticks under the scroller top padding, not a padding later (HADESK-393)', () => {
+  // The browser's contract: the root's box, shrunk by a negative top rootMargin, is what the sentinel
+  // has to stay inside. `sentinelTop` is the sentinel's offset from the scroller's top edge.
+  const observers: { emit: (sentinelTop: number) => void }[] = []
+
+  class Observer {
+    private readonly callback: IntersectionObserverCallback
+    private readonly marginTop: number
+
+    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      this.callback = callback
+      this.marginTop = parseFloat(options?.rootMargin ?? '0') || 0
+      observers.push(this)
+    }
+
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return []
+    }
+    emit(sentinelTop: number) {
+      const isIntersecting = sentinelTop >= -this.marginTop
+      this.callback([{ isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+    }
+  }
+
+  vi.stubGlobal('IntersectionObserver', Observer)
+
+  function Page() {
+    const [root, setRoot] = useState<HTMLDivElement | null>(null)
+    const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null)
+    const pinned = usePageStickyTitle(root, sentinel)
+
+    return (
+      <div ref={setRoot} style={{ paddingTop: '24px' }}>
+        <PageHeader title="Agent" />
+        <PageHeaderSentinel ref={setSentinel} />
+        <PageStickyBar showTitle={pinned} title="Agent" />
+      </div>
+    )
+  }
+
+  const { container } = render(<Page />)
+  const bar = () => container.querySelector<HTMLElement>('[data-slot="page-sticky-bar"]')!
+  const observer = observers.at(-1)!
+
+  // Below the padding the bar still scrolls with the page: unflagged, see-through over the hero.
+  act(() => observer.emit(40))
+  expect(bar().getAttribute('data-pinned')).toBeNull()
+
+  // Inside the 24px band the bar is already stuck (sticky stops at the padding): it must be opaque.
+  act(() => observer.emit(10))
+  expect(bar().getAttribute('data-pinned')).toBe('')
 })

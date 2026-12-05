@@ -209,9 +209,15 @@ export function PageHeaderSentinel({ className, ...props }: ComponentProps<'div'
   )
 }
 
-/** Whether the page header sentinel has scrolled out of its scroller's top edge. A browser without
- *  IntersectionObserver keeps the bar name hidden (the H1 is still the page's name). Both nodes are
- *  callback-ref state, so the observer is installed as soon as the scroller and sentinel exist. */
+/** Whether the page header sentinel has scrolled past the line the sticky bar sticks at. A browser
+ *  without IntersectionObserver keeps the bar name hidden (the H1 is still the page's name). Both
+ *  nodes are callback-ref state, so the observer is installed as soon as the scroller and sentinel
+ *  exist.
+ *
+ *  A sticky bar sticks below its scroller's top padding (the agent page's breadcrumb band, Library's
+ *  page top), not at the scroller's edge. The observer's top margin is that padding, so the bar is
+ *  flagged the moment it sticks: unflagged, a stuck bar stayed see-through for the padding's height
+ *  of scroll (HADESK-393). The padding is re-read when the scroller resizes (a breakpoint moves it). */
 export function usePageStickyTitle(root: HTMLElement | null, sentinel: HTMLElement | null): boolean {
   const [collapsed, setCollapsed] = useState(false)
 
@@ -222,15 +228,32 @@ export function usePageStickyTitle(root: HTMLElement | null, sentinel: HTMLEleme
       return
     }
 
-    const observer = new IntersectionObserver(
-      entries => setCollapsed(entries.some(entry => !entry.isIntersecting)),
-      { root }
-    )
+    let observer: IntersectionObserver | null = null
+    let inset: number | null = null
 
-    observer.observe(sentinel)
+    const observe = () => {
+      const next = parseFloat(getComputedStyle(root).paddingTop) || 0
+
+      if (next === inset) {
+        return
+      }
+
+      inset = next
+      observer?.disconnect()
+      observer = new IntersectionObserver(entries => setCollapsed(entries.some(entry => !entry.isIntersecting)), {
+        root,
+        rootMargin: `${-next}px 0px 0px 0px`
+      })
+      observer.observe(sentinel)
+    }
+
+    observe()
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(observe)
+    resize?.observe(root)
 
     return () => {
-      observer.disconnect()
+      resize?.disconnect()
+      observer?.disconnect()
       setCollapsed(false)
     }
   }, [root, sentinel])

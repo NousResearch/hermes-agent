@@ -10,12 +10,7 @@ import {
   normalizeSessionSource
 } from '@/lib/session-source'
 import { latestCoveredRows } from '@/store/covered-session-rows'
-import {
-  deltaSessionExclusionKey,
-  type DeltaWriteTarget,
-  nextDeltaFenceTick,
-  recordDeltaRefreshCommit
-} from '@/store/delta-refresh-watermarks'
+import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { gatewayActivationEpoch } from '@/store/gateway'
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { captureIaPinCounts } from '@/store/ia-pin-metrics'
@@ -29,7 +24,7 @@ import {
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
-import { ALL_PROFILES, messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
+import { messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
 import {
   $messagingSessions,
   $selectedStoredSessionId,
@@ -81,6 +76,7 @@ import {
   sidebarRetryProfiles,
   watchSidebarFetchProfile
 } from './bot-mode-fetch-scope'
+import { recordListSliceRefreshCommit } from './session-list-refresh-coverage'
 
 // The recents list is local-only: cron rows have their own section, kanban
 // dispatcher workers are read on the board, finite one-shot runs (`hermes -z`,
@@ -341,107 +337,6 @@ interface UseSessionListActionsArgs {
 /** Owns the sidebar's session-list fetching + paging: recents, cron runs/jobs,
  *  and the per-platform messaging slices. Returns the callbacks the controller
  *  wires into the sidebar and refresh effects. */
-function failedProfileNames(errors: unknown): string[] | undefined {
-  if (!errors) {
-    return undefined
-  }
-
-  if (Array.isArray(errors)) {
-    const names: string[] = []
-
-    for (const item of errors) {
-      if (typeof item === 'string' && item) {
-        names.push(item)
-      } else if (item && typeof item === 'object' && typeof (item as { profile?: unknown }).profile === 'string') {
-        const profile = (item as { profile: string }).profile
-
-        if (profile) {
-          names.push(profile)
-        }
-      }
-    }
-
-    return names.length > 0 ? names : undefined
-  }
-
-  return typeof errors === 'object' ? Object.keys(errors as Record<string, unknown>) : undefined
-}
-
-function collectOwnerSessionKeys(
-  row: SessionInfo,
-  fallbackConnectionId: null | string,
-  target: Set<string>
-): void {
-  const owner = { connectionId: row.connection_id ?? fallbackConnectionId, profile: row.profile }
-
-  if (row.id) {
-    target.add(deltaSessionExclusionKey(owner, row.id))
-  }
-
-  if (row._lineage_root_id) {
-    target.add(deltaSessionExclusionKey(owner, row._lineage_root_id))
-  }
-
-  for (const id of row._lineage_ids ?? []) {
-    if (id) {
-      target.add(deltaSessionExclusionKey(owner, id))
-    }
-  }
-}
-
-/** Build owner-qualified exclusion keys for exact survivor rows preserved from
- *  `previous` during reconciliation (e.g. open-tile rows kept by `mergeSessionPage`
- *  or Load-more messaging rows kept by `reconcileMessagingRefresh`). */
-function sessionKeysForRows(
-  rows: readonly SessionInfo[] | undefined,
-  fallbackConnectionId: null | string
-): string[] | undefined {
-  if (!rows?.length) {
-    return undefined
-  }
-
-  const keys = new Set<string>()
-
-  for (const row of rows) {
-    collectOwnerSessionKeys(row, fallbackConnectionId, keys)
-  }
-
-  return keys.size > 0 ? [...keys] : undefined
-}
-
-function recordListSliceRefreshCommit(
-  target: DeltaWriteTarget,
-  params: {
-    carriedRows?: readonly SessionInfo[]
-    connectionId: null | string
-    errors?: unknown
-    fetchedRows?: readonly SessionInfo[]
-    sessionProfile: string
-    startedAt: number
-    uncoveredConnections?: readonly string[]
-  }
-): void {
-  const isAll = params.sessionProfile === 'all' || params.sessionProfile === ALL_PROFILES
-  const excludedProfiles = failedProfileNames(params.errors)
-  // On a primary `profile: 'all'` scan error, per-profile remote overrides can still
-  // return fresh untagged rows in the same unified response; pass their exact keys
-  // so those returned rows stay fenced while carried primary rows stay eligible.
-  const coveredSessionKeys = excludedProfiles?.includes('all')
-    ? sessionKeysForRows(params.fetchedRows, params.connectionId)
-    : undefined
-  recordDeltaRefreshCommit({
-    connectionId: params.connectionId,
-    coveredSessionKeys,
-    excludedConnections: params.uncoveredConnections,
-    excludedProfiles,
-    excludedSessionKeys: sessionKeysForRows(params.carriedRows, params.connectionId),
-    kind: isAll ? 'all' : 'owner',
-    profile: params.sessionProfile,
-    startedAt: params.startedAt,
-    target
-  })
-}
-
 export function useSessionListActions({ profileScope }: UseSessionListActionsArgs) {
   const profileScopeRef = useRef(profileScope)
   const loadMoreMessagingRequestRef = useRef<Record<string, number>>({})

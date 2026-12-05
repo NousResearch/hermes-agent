@@ -436,6 +436,13 @@ function computeTopHeaderHeight(opts: {
   return opts.titlebarHeight + (opts.tabsBelowControls && opts.headerVisible ? opts.tabStripHeight : 0)
 }
 
+/** The redesign's zone header is its window-drag band; classic's band is only
+ *  the tab strip plus the trailing handle, so its header must not claim a
+ *  region. styles.css carves the controls of a marked header out. */
+function portalDragRegion(portal: boolean) {
+  return portal ? ({ 'data-window-drag': '' } as const) : undefined
+}
+
 function shouldRenderPanelHeader(opts: {
   headerVisible: boolean
   portal: boolean
@@ -885,7 +892,7 @@ export function TreeGroup({
             'relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)',
             portal && '[-webkit-app-region:drag]'
           )}
-          data-panel-header=""
+          data-panel-header="" {...portalDragRegion(portal)}
           data-window-drag-handle={topEdge && portal ? '' : undefined}
           style={topEdge ? { height: topHeaderHeight } : undefined}
         >

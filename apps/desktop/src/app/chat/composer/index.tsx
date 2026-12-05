@@ -1375,8 +1375,8 @@ export function ChatBar({
           stacked && !redesigned && 'pl-3',
           inputWidthClass,
           // Inside the native Wayland HUD drag region: a drag region swallows
-          // the page's mouse input whole, so the input must opt back out or it
-          // becomes unclickable. Buttons use the global no-drag rule.
+          // the page's mouse input whole, so the input must opt back out (the
+          // styles.css carve-out covers the bar's other controls).
           hudNativeDrag && '[-webkit-app-region:no-drag]'
         )}
         contentEditable={!inputDisabled}

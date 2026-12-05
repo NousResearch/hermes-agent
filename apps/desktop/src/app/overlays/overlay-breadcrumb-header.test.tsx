@@ -34,6 +34,13 @@ it('shares the V2 destination title while retaining breadcrumb and toolbar actio
   act(() => $shellChoice.set(false))
   expect(screen.queryByRole('heading')).toBeNull()
   expect(container.querySelector('[aria-current="page"]')?.textContent).toBe('Board')
+  // The classic row rides under the overlay's titlebar drag band and never
+  // scrolls, so every link and trailing control carves the band out.
+  let carved: Element | null = screen.getByRole('button', { name: 'Refresh' })
+  while (carved && !carved.className.includes('[-webkit-app-region:no-drag]')) {
+    carved = carved.parentElement
+  }
+  expect(carved).not.toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Plugins' }))
   fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
   expect(openGroup).toHaveBeenCalledOnce()

@@ -134,11 +134,11 @@ it.each([
   expect(screen.getByRole('button', { current: 'page' }).getAttribute('aria-label')).toBe(label)
 })
 
-it('opens the 240px Settings popover menu with sections, Agent settings, System status, and Documentation (HADESK-265)', () => {
+it('opens the Settings popover menu with sections, Agent settings and Documentation (HADESK-265)', () => {
   render(
     <MemoryRouter initialEntries={['/']}>
       <RootTooltipProvider>
-        <SimplifiedGlobalNav onNavigate={vi.fn()} renderStatus={() => <div>System status body</div>} />
+        <SimplifiedGlobalNav onNavigate={vi.fn()} />
       </RootTooltipProvider>
     </MemoryRouter>
   )
@@ -149,8 +149,9 @@ it('opens the 240px Settings popover menu with sections, Agent settings, System 
   expect(within(menu).getByRole('menuitem', { name: /System/i })).toBeTruthy()
   expect(within(menu).getByRole('menuitem', { name: /Documentation/i })).toBeTruthy()
 
+  // HADESK-388: System is a Settings page now — the menu no longer swaps in a status popover.
   fireEvent.click(within(menu).getByRole('menuitem', { name: /System/i }))
-  expect(screen.getByText('System status body')).toBeTruthy()
+  expect(screen.queryByText('System status body')).toBeNull()
 })
 
 it('collapses to 80px and expands back to remembered width via `[` shortcut (HADESK-265)', () => {

@@ -410,6 +410,8 @@ export const jaOverrides = {
       mcp: 'MCP',
       archivedChats: 'アーカイブ済みチャット',
       sessions: 'セッション',
+      usage: '使用状況',
+      system: 'システム',
       backup: 'バックアップと移行',
       backupOnly: 'バックアップ',
       about: '情報',
@@ -1157,7 +1159,14 @@ export const jaOverrides = {
     },
     search: {
       placeholder: 'すべての設定を検索...',
-      pill: '検索'
+      pill: '検索',
+      menuPlaceholder: '設定を検索...',
+      menuLabel: '設定を検索',
+      appearancePlaceholder: '外観を検索...',
+      advancedPlaceholder: '詳細設定を検索...',
+      noResults: query => `「${query}」に一致する設定がありません。`,
+      searchAll: 'すべての設定を検索',
+      agentPrefix: 'エージェント'
     },
     profileScope: {
       appliesTo: '適用対象',
@@ -1528,6 +1537,15 @@ export const jaOverrides = {
     commandCenter: 'コマンドセンター',
     appearance: '外観',
     settings: '設定',
+    allAgents: 'すべてのエージェント',
+    agentLabel: 'エージェント',
+    portalBilling: '請求とクレジットはポータルで管理されます',
+    status: 'ステータス',
+    troubleshooting: 'トラブルシューティング',
+    logs: 'ログ',
+    thisDevice: 'このデバイス',
+    activeChats: 'アクティブなチャット',
+    versionLabel: 'バージョン',
     changeTheme: 'テーマを変更',
     changeColorMode: 'カラーモードを変更…',
     pets: {
@@ -1599,7 +1617,7 @@ export const jaOverrides = {
     },
     sectionEntries: {
       sessions: { title: 'セッションパネル', detail: 'セッションの検索、ピン留め、管理' },
-      system: { title: 'システムパネル', detail: 'ゲートウェイのステータス、ログ、再起動/更新' },
+      system: { title: 'システムパネル', detail: 'ゲートウェイのステータス、ログ、診断' },
       usage: { title: '使用状況パネル', detail: 'トークン、コスト、スキルの活動' }
     },
     providerNavigate: 'ナビゲート',

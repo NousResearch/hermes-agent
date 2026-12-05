@@ -788,6 +788,8 @@ export const esOverrides = {
       mcp: 'MCP',
       archivedChats: 'Chats archivados',
       sessions: 'Sesiones',
+      usage: 'Uso',
+      system: 'Sistema',
       backup: 'Copia de seguridad y transferencia',
       backupOnly: 'Copia de seguridad',
       about: 'Acerca de',
@@ -1890,7 +1892,14 @@ export const esOverrides = {
     },
     search: {
       placeholder: 'Buscar en todos los ajustes…',
-      pill: 'Buscar'
+      pill: 'Buscar',
+      menuPlaceholder: 'Buscar en los ajustes…',
+      menuLabel: 'Buscar ajustes',
+      appearancePlaceholder: 'Buscar en apariencia…',
+      advancedPlaceholder: 'Buscar en avanzado…',
+      noResults: query => `Ningún ajuste coincide con “${query}”.`,
+      searchAll: 'Buscar en todos los ajustes',
+      agentPrefix: 'Agente'
     },
     profileScope: {
       appliesTo: 'Se aplica a',
@@ -2004,10 +2013,10 @@ export const esOverrides = {
         invoices: 'Facturas',
         plan: 'Plan',
         paymentAndCredits: 'Pago y créditos',
-        usage: 'Uso'
+        usage: 'Límites del plan'
       },
       usage: {
-        title: 'Uso'
+        title: 'Límites del plan'
       },
       buyCredits: {
         customAmount: 'Importe de créditos personalizado',
@@ -2742,6 +2751,15 @@ export const esOverrides = {
     commandCenter: 'Centro de comandos',
     appearance: 'Apariencia',
     settings: 'Configuración',
+    allAgents: 'Todos los agentes',
+    agentLabel: 'Agente',
+    portalBilling: 'La facturación y los créditos se gestionan en el portal',
+    status: 'Estado',
+    troubleshooting: 'Solución de problemas',
+    logs: 'Registros',
+    thisDevice: 'Este dispositivo',
+    activeChats: 'Chats activos',
+    versionLabel: 'Versión',
     changeTheme: 'Cambiar tema...',
     changeColorMode: 'Cambiar modo de color...',
     pets: {

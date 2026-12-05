@@ -785,6 +785,8 @@ export const frOverrides = {
       mcp: 'MCP',
       archivedChats: 'Conversations archivées',
       sessions: 'Sessions',
+      usage: 'Utilisation',
+      system: 'Système',
       backup: 'Sauvegarde et transfert',
       backupOnly: 'Sauvegarde',
       about: 'À propos',
@@ -1901,7 +1903,14 @@ export const frOverrides = {
     },
     search: {
       placeholder: 'Rechercher dans tous les paramètres…',
-      pill: 'Rechercher'
+      pill: 'Rechercher',
+      menuPlaceholder: 'Rechercher dans les paramètres…',
+      menuLabel: 'Rechercher des paramètres',
+      appearancePlaceholder: "Rechercher dans l'apparence…",
+      advancedPlaceholder: 'Rechercher dans les paramètres avancés…',
+      noResults: query => `Aucun paramètre ne correspond à « ${query} ».`,
+      searchAll: 'Rechercher dans tous les paramètres',
+      agentPrefix: 'Agent'
     },
     profileScope: {
       appliesTo: "S'applique à",
@@ -2015,10 +2024,10 @@ export const frOverrides = {
         invoices: 'Factures',
         plan: 'Forfait',
         paymentAndCredits: 'Paiement et crédits',
-        usage: 'Utilisation'
+        usage: 'Limites du forfait'
       },
       usage: {
-        title: 'Utilisation'
+        title: 'Limites du forfait'
       },
       buyCredits: {
         customAmount: 'Montant de crédits personnalisé',
@@ -2759,6 +2768,15 @@ export const frOverrides = {
     commandCenter: 'Centre de commandes',
     appearance: 'Apparence',
     settings: 'Paramètres',
+    allAgents: 'Tous les agents',
+    agentLabel: 'Agent',
+    portalBilling: 'La facturation et les crédits sont gérés dans le portail',
+    status: 'État',
+    troubleshooting: 'Dépannage',
+    logs: 'Journaux',
+    thisDevice: 'Cet appareil',
+    activeChats: 'Discussions actives',
+    versionLabel: 'Version',
     changeTheme: 'Changer le thème',
     changeColorMode: 'Changer le mode couleur…',
     pets: {

@@ -404,6 +404,9 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
         titlebar ? 'h-full flex-1 [-webkit-app-region:drag]' : 'h-7 [-webkit-app-region:no-drag]',
         className
       )}
+      // Marks the strip as a real drag container so styles.css carves its
+      // tabs/`+`/tools out of the region (and nothing in content gets the rule).
+      data-window-drag={titlebar ? '' : undefined}
       ref={ref}
       {...props}
     >

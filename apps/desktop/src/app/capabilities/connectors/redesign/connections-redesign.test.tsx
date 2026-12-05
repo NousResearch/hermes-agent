@@ -14,6 +14,7 @@ import { stubMenuDomApis } from '@/test/jsdom'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { type WriteOutcome } from '../data/mutations'
 import type { HostedConnectorsView } from '../data/queries'
+import type * as ConnectorRpcModule from '../data/rpc'
 import { asConnectorError } from '../data/rpc'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
@@ -61,6 +62,19 @@ const { TOOLS } = vi.hoisted(() => ({
     }
   ]
 }))
+
+const { SAVE_POLICY } = vi.hoisted(() => ({
+  SAVE_POLICY: vi.fn(async (..._args: unknown[]) => ({ revision: 'rev-2' }))
+}))
+
+vi.mock('../data/rpc', async importOriginal => {
+  const actual = await importOriginal<typeof ConnectorRpcModule>()
+
+  return {
+    ...actual,
+    setConnectorPolicy: (scope: unknown, change: unknown, expected: unknown) => SAVE_POLICY(scope, change, expected)
+  }
+})
 
 vi.mock('../data/queries', () => ({
   useConnectorTools: () => ({
@@ -218,6 +232,8 @@ function sectionFor(title: string): HTMLElement {
 beforeEach(() => {
   stubMenuDomApis()
   previewInterfaceMode('simple')
+  SAVE_POLICY.mockClear()
+  SAVE_POLICY.mockResolvedValue({ revision: 'rev-2' })
 })
 
 afterEach(() => {
@@ -662,17 +678,21 @@ describe('ConnectionToolsPage', () => {
     expect(screen.getByText('Create issue')).toBeTruthy()
   })
 
-  it('raises the dirty Save/Discard bar and discards cleanly', () => {
+  it('saves a flipped switch immediately and renders no save bar', async () => {
     renderTools()
 
     fireEvent.click(screen.getByRole('switch', { name: 'Turn list_issues off' }))
 
-    const bar = screen.getByRole('region', { name: '1 unsaved changes' })
-    expect(within(bar).getByRole('button', { name: 'Save' })).toBeTruthy()
-
-    fireEvent.click(within(bar).getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(SAVE_POLICY).toHaveBeenCalledTimes(1))
+    expect(SAVE_POLICY.mock.calls[0]?.[1]).toMatchObject({
+      connector: 'gmail',
+      disabled_tools: ['old_tool', 'list_issues'],
+      type: 'tools'
+    })
 
     expect(screen.queryByRole('region', { name: '1 unsaved changes' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Discard' })).toBeNull()
   })
 
   it('keeps a paused connected app editable on the tools page', () => {

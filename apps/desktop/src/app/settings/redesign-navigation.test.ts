@@ -68,11 +68,13 @@ it('keeps primary settings compact and exposes every advanced route within the t
   const result = redesignSettingsNavigation([
     group('providers', [group('pview:accounts'), group('pview:keys')]),
     group('billing', [group('billing:plans')]),
+    group('usage'),
     group('config:appearance'),
     group('notifications'),
     group('keybinds'),
     group('gateway'),
     group('sessions'),
+    group('system'),
     group('about'),
     group('config:advanced', [group('advanced:runtime')]),
     group('config:voice', [group('voice:speaking')], true),
@@ -81,11 +83,13 @@ it('keeps primary settings compact and exposes every advanced route within the t
 
   expect(result.map(item => item.id)).toEqual([
     'billing',
+    'usage',
     'config:appearance',
     'notifications',
     'keybinds',
     'gateway',
     'sessions',
+    'system',
     'about',
     'config:advanced'
   ])

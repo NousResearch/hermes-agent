@@ -12,7 +12,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
-import { SheetTitle } from '@/components/ui/sheet'
+import { SheetCloseButton, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import type { McpToolAnnotations, ProfileScope } from '@/hermes'
@@ -230,19 +230,15 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
   return (
     <header className="conn-sheet-header shrink-0 px-6 pt-4 pb-5">
       <div className="flex items-center justify-between">
-        <Button
+        <SheetCloseButton
           aria-label={copy.sheet.close}
           className="conn-sheet-close size-[1.875rem]"
           onClick={onClose}
-          size="icon-xs"
-          variant="ghost"
-        >
-          <Codicon name="close" size="1rem" />
-        </Button>
+        />
         {menu}
       </div>
 
-      <div className="mt-2 flex items-center gap-4">
+      <div className="mt-2 flex items-center gap-4" data-sheet-reveal="line">
         <span className="conn-sheet-logo">
           <ConnectorLogo
             className="conn-logo-mark"

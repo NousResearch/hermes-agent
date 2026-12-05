@@ -488,7 +488,7 @@ export const frRedesign: RedesignOverlay = {
   commandCenter: {
     sectionEntries: {
       system: {
-        detail: 'État de la machine, journaux, redémarrage/mise à jour'
+        detail: 'État de la machine, journaux et diagnostics'
       },
       sessions: {
         title: 'Panneau des discussions',

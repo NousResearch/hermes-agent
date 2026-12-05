@@ -631,6 +631,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       mcp: string
       archivedChats: string
       sessions: string
+      usage: string
+      system: string
       backup: string
       backupOnly: string
       about: string
@@ -1302,6 +1304,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     search: {
       placeholder: string
       pill: string
+      menuPlaceholder: string
+      menuLabel: string
+      appearancePlaceholder: string
+      advancedPlaceholder: string
+      noResults: (query: string) => string
+      searchAll: string
+      agentPrefix: string
     }
     profileScope: {
       appliesTo: string
@@ -2153,6 +2162,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     commandCenter: string
     appearance: string
     settings: string
+    allAgents: string
+    agentLabel: string
+    portalBilling: string
+    status: string
+    troubleshooting: string
+    logs: string
+    thisDevice: string
+    activeChats: string
+    versionLabel: string
     changeTheme: string
     changeColorMode: string
     pets: {

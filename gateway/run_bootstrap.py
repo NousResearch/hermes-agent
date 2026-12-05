@@ -284,8 +284,7 @@ def _start_gateway_claim_pid_file(force: bool = False) -> bool:
     from gateway.run import (_claim_host_gateway_role, logger, os)
     import atexit
     from gateway.status import (
-        acquire_gateway_runtime_lock, get_running_pid, release_gateway_runtime_lock,
-        remove_pid_file, write_pid_file)
+        acquire_gateway_runtime_lock, get_running_pid, release_gateway_runtime_lock, write_pid_file)
     _current_pid = get_running_pid()
     if _current_pid is not None and _current_pid != os.getpid():
         logger.error("Another gateway instance (PID %d) started during our startup. "
@@ -300,7 +299,6 @@ def _start_gateway_claim_pid_file(force: bool = False) -> bool:
         release_gateway_runtime_lock()
         logger.error("PID file race lost to another gateway instance. Exiting.")
         return False
-    atexit.register(remove_pid_file)
     atexit.register(release_gateway_runtime_lock)
     from hermes_cli.gateway_multiplex_mode import publish_pending_multiplex_decision
     publish_pending_multiplex_decision()
@@ -604,12 +602,29 @@ def _launch_home_may_multiplex(config=None) -> bool:
         log_multiplex_decision(decision)
         return True
     from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
-    from gateway.run import _write_runtime_status_quiet
+    from contextlib import suppress
+    from gateway.runtime_ownership import OwnershipConflict, process_ownership
+    from gateway.status import (
+        gateway_runtime_is_retiring, publish_multiplex_startup_failure, release_gateway_runtime_lock,
+    )
     logger.error(
         "gateway.multiplex_profiles is set on profile %r, but only the default profile can run the "
         "multiplexer. Unset the flag in this profile's config.yaml, or start the gateway from the "
         "default profile (`hermes gateway run`), which serves this profile too.", name)
-    _write_runtime_status_quiet(gateway_state="startup_failed", exit_reason="multiplex_requires_default_profile")
+    # This verdict precedes normal startup. Reserve only long enough to publish it,
+    # without reopening ordinary status writes from a previously retired gateway.
+    home = get_hermes_home()
+    if not gateway_runtime_is_retiring() and not process_ownership.owns(home):
+        try:
+            process_ownership.reserve([home])
+        except (OwnershipConflict, OSError):
+            pass  # Do not replace the status of a live owner.
+        else:
+            try:
+                with suppress(Exception):
+                    publish_multiplex_startup_failure()
+            finally:
+                release_gateway_runtime_lock()
     raise SystemExit(GATEWAY_FATAL_CONFIG_EXIT_CODE)
 
 
@@ -692,6 +707,10 @@ def _start_gateway_reserve_profiles(profile_homes) -> bool:
     """Reserve the launch home plus every served profile home; False when startup must abort."""
     from gateway.run import get_hermes_home
     from gateway.runtime_ownership import process_ownership, OwnershipConflict
+    from gateway.status import gateway_runtime_is_retiring
+    if gateway_runtime_is_retiring():
+        logger.error("Cannot reserve gateway profiles: previous runtime status writer is retiring")
+        return False
     homes = [get_hermes_home(), *(home for _, home in profile_homes)]
     try:
         _reserve_waiting_out_browse_reconcile(process_ownership, homes)
@@ -926,7 +945,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
             and not await _start_gateway_replace_existing_instance(existing_pid, replace)):
         return False
 
-    from gateway.status import remove_pid_file, release_gateway_runtime_lock
+    from gateway.status import release_gateway_runtime_lock
     if not _start_gateway_reserve_profiles(profile_homes):
         return False
     # Freeze discovery: later profile additions must restart and reserve before opening stores.
@@ -1079,5 +1098,4 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
                 _planned_stop_watcher_stop.set()
             if _control_server is not None:
                 await _control_server.stop()
-            remove_pid_file()
             release_gateway_runtime_lock()

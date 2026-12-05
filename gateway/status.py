@@ -68,6 +68,7 @@ class _RuntimeStatusWriter:
         self._condition = threading.Condition()
         self._pending: Optional[tuple[int, Path, dict[str, Any]]] = None
         self._writing_generation = 0
+        self._on_idle: Optional[Callable[[], None]] = None
         self._submitted_generation = 0
         self._completed_generation = 0
         self._successful_generation = 0
@@ -120,6 +121,13 @@ class _RuntimeStatusWriter:
             )
             return False if no_more_work else None
 
+    def when_idle(self, callback: Callable[[], None]) -> None:
+        with self._condition:
+            if self._writing_generation or self._pending is not None:
+                self._on_idle = callback
+                return
+        callback()
+
     def _run(self) -> None:
         while True:
             with self._condition:
@@ -134,7 +142,14 @@ class _RuntimeStatusWriter:
             except BaseException as exc:
                 error = exc
             with self._condition:
+                on_idle = None
+                if self._pending is None:
+                    on_idle, self._on_idle = self._on_idle, None
                 self._writing_generation = 0
+            if on_idle is not None:
+                # PID cleanup can do I/O. Never run it under the writer condition.
+                on_idle()
+            with self._condition:
                 self._completed_generation = max(self._completed_generation, generation)
                 if error is None:
                     self._successful_generation = max(self._successful_generation, generation)
@@ -155,6 +170,13 @@ class _RuntimeStatusWriter:
 
 
 _runtime_status_state_lock = threading.RLock()
+# Admission is separate from snapshot preparation, which may hold its lock across disk I/O.
+_runtime_status_admission = threading.Lock()
+_runtime_status_epoch = object()
+_runtime_status_snapshot_epoch: Optional[object] = None
+_runtime_status_sealed_path: Optional[Path] = None
+_runtime_status_retiring = False
+_runtime_status_retired = False
 _runtime_status_state_path: Optional[Path] = None
 _runtime_status_state: Optional[dict[str, Any]] = None
 
@@ -977,18 +999,59 @@ def _release_file_lock(handle) -> None:
 def acquire_gateway_runtime_lock() -> bool:
     """Reserve the launch profile without unlinking inaccessible lock inodes."""
     from gateway.runtime_ownership import process_ownership, OwnershipConflict
+    global _runtime_status_epoch, _runtime_status_sealed_path, _runtime_status_retired
+    if gateway_runtime_is_retiring():
+        return False
     try:
         process_ownership.reserve([_get_process_hermes_home()])
     except (OwnershipConflict, OSError):
         return False
+    with _runtime_status_admission:
+        if _runtime_status_retiring:
+            return False
+        if _runtime_status_retired:
+            _runtime_status_epoch = object()
+            _runtime_status_sealed_path = None
+            _runtime_status_retired = False
     _clear_running_pid_cache()
     return True
 
+
+def gateway_runtime_is_retiring() -> bool:
+    with _runtime_status_admission:
+        return _runtime_status_retiring
+
+
 def release_gateway_runtime_lock() -> None:
-    """Release only this process's profile reservations, never their lock files."""
+    """Fence status writes, then remove the PID and release reservations once the writer is idle."""
     from gateway.runtime_ownership import process_ownership
-    process_ownership.close()
-    _clear_running_pid_cache()
+    global _runtime_status_epoch, _runtime_status_sealed_path, _runtime_status_retiring, _runtime_status_retired
+    path = _get_runtime_status_path()
+    with _runtime_status_admission:
+        if _runtime_status_retiring:
+            return
+        _runtime_status_retiring = _runtime_status_retired = True
+        _runtime_status_sealed_path = path
+        _runtime_status_epoch = object()
+        writer = _runtime_status_writer
+
+    def finish() -> None:
+        global _runtime_status_retiring
+        try:
+            if process_ownership.owns(path.parent):
+                remove_pid_file(path.with_name("gateway.pid"))
+            process_ownership.close()
+            _clear_running_pid_cache()
+        except OSError:
+            logger.warning("Failed to release gateway runtime ownership", exc_info=True)
+        finally:
+            with _runtime_status_admission:
+                _runtime_status_retiring = False
+
+    if writer is None:
+        finish()
+    else:
+        writer.when_idle(finish)
 
 def owns_gateway_runtime_lock() -> bool:
     from gateway.runtime_ownership import process_ownership
@@ -1157,8 +1220,47 @@ def _emit_runtime_status_transition(
         from agent.monitoring.gateway_health import emit_runtime_status_transition
         emit_runtime_status_transition(previous_payload, payload)
 
+def _submit_runtime_status(
+    *, final: bool, load_existing: bool, reload_existing: bool, startup_preflight: bool, **fields: Any,
+) -> Optional[tuple[_RuntimeStatusWriter, int]]:
+    global _runtime_status_sealed_path, _runtime_status_snapshot_epoch, _runtime_status_state
+    path = _get_runtime_status_path()
+    with _runtime_status_admission:
+        epoch = _runtime_status_epoch
+        if _runtime_status_retiring:
+            return None
+        if startup_preflight and not owns_gateway_runtime_lock():
+            return None
+        if _runtime_status_sealed_path == path and (
+            not final or (_runtime_status_retired and not startup_preflight)
+        ):
+            return None
+    with _runtime_status_state_lock:
+        if _runtime_status_snapshot_epoch is not epoch:
+            _runtime_status_state = None
+            _runtime_status_snapshot_epoch = epoch
+        # Recheck after waiting for snapshot preparation, and again before enqueueing:
+        # a reload doing I/O must not be able to enqueue across handoff.
+        with _runtime_status_admission:
+            if epoch is not _runtime_status_epoch or (_runtime_status_sealed_path == path and not final):
+                return None
+        prepared_path, payload, previous = _prepare_runtime_status_update(
+            load_existing=load_existing, reload_existing=reload_existing, **fields)
+        with _runtime_status_admission:
+            if epoch is not _runtime_status_epoch or prepared_path != path:
+                _runtime_status_state = None
+                return None
+            writer = _get_runtime_status_writer()
+            generation = writer.submit(path, payload)
+            if final:
+                _runtime_status_sealed_path = path
+    _emit_runtime_status_transition(previous, payload)
+    return writer, generation
+
+
 def write_runtime_status(
-    *, reload_existing: bool = False, wait_timeout: Optional[float] = None, **fields: Any,
+    *, reload_existing: bool = False, wait_timeout: Optional[float] = None, final: bool = False,
+    **fields: Any,
 ) -> bool:
     """Synchronously persist status for CLI callers and off-loop startup.
 
@@ -1166,28 +1268,27 @@ def write_runtime_status(
     A timed-out update remains queued for the single background writer.
     Keyword ``fields`` are those of ``_prepare_runtime_status_update``.
     """
-    with _runtime_status_state_lock:
-        path, payload, previous_payload = _prepare_runtime_status_update(
-            reload_existing=reload_existing, **fields)
-        writer = _get_runtime_status_writer()
-        generation = writer.submit(path, payload)
-    # Report the transition once it is queued (matching ``publish_runtime_status``): a
-    # timed-out update is still written by the background writer, so its transition happened.
-    _emit_runtime_status_transition(previous_payload, payload)
+    submission = _submit_runtime_status(
+        final=final, load_existing=True, reload_existing=reload_existing, startup_preflight=False, **fields)
+    if submission is None:
+        return False
+    writer, generation = submission
     return writer.wait(generation, timeout=wait_timeout)
 
 
-def publish_runtime_status(**fields: Any) -> int:
-    """Merge and enqueue status without waiting for filesystem persistence.
+def publish_runtime_status(*, final: bool = False, **fields: Any) -> int:
+    """Enqueue status, or return 0 if sealed. A final snapshot seals ordinary admission."""
+    submission = _submit_runtime_status(
+        final=final, load_existing=False, reload_existing=False, startup_preflight=False, **fields)
+    return 0 if submission is None else submission[1]
 
-    Keyword ``fields`` are those of ``_prepare_runtime_status_update``.
-    """
-    with _runtime_status_state_lock:
-        path, payload, previous_payload = _prepare_runtime_status_update(
-            load_existing=False, **fields)
-        generation = _get_runtime_status_writer().submit(path, payload)
-    _emit_runtime_status_transition(previous_payload, payload)
-    return generation
+
+def publish_multiplex_startup_failure() -> None:
+    """Publish only the fatal preflight verdict under its temporary reservation."""
+    _submit_runtime_status(
+        final=True, load_existing=False, reload_existing=False, startup_preflight=True,
+        gateway_state="startup_failed", exit_reason="multiplex_requires_default_profile",
+    )
 
 
 def read_runtime_status(path: Optional[Path] = None) -> Optional[dict[str, Any]]:
@@ -1469,11 +1570,11 @@ def live_gateway_pid_for_home(home: Path) -> Optional[int]:
     return get_runtime_status_running_pid(read_runtime_status(home / "gateway_state.json"), expected_home=home)
 
 
-def remove_pid_file() -> None:
+def remove_pid_file(path: Optional[Path] = None) -> None:
     """Remove the PID file only if it belongs to this process: during --replace the old process's
     atexit can fire AFTER the new process wrote its own record."""
     with contextlib.suppress(Exception):
-        path = _get_pid_path()
+        path = path or _get_pid_path()
         file_pid = _pid_from_record(_read_json_file(path))
         if file_pid is not None and file_pid != os.getpid():
             return  # Belongs to a different process — leave it alone.
@@ -1686,67 +1787,6 @@ def clear_takeover_marker(target_home: Optional[Path] = None) -> None:
     _unlink_quietly(_get_takeover_marker_path(target_home))
 
 
-def _validated_scoped_lock_gateway_owner(record: dict[str, Any]) -> Optional[tuple[int, int, Path]]:
-    """Resolve a live scoped-lock owner to a verified ``(pid, start_time, home)``. A lock file is
-    only a claim: the record, the target home's PID record, and the live process must agree on
-    PID, start-time, gateway identity, and home. Missing legacy metadata fails closed."""
-    if not isinstance(record, dict) or not _record_looks_like_gateway(record):
-        return None
-    owner_pid = _pid_from_record(record)
-    owner_start_time = record.get("start_time")
-    raw_home = record.get("hermes_home")
-    if (
-        owner_pid is None or owner_pid <= 0 or owner_pid == os.getpid()
-        or not isinstance(owner_start_time, int) or isinstance(owner_start_time, bool)
-        or not isinstance(raw_home, str) or not raw_home.strip()
-        or not Path(raw_home).expanduser().is_absolute()
-    ):
-        return None
-    target_home = _canonical_hermes_home(raw_home)
-    if _scoped_lock_owner_state(owner_pid, owner_start_time) != "same":
-        return None
-    live_cmdline = _read_process_cmdline(owner_pid)
-    if live_cmdline is not None and not looks_like_gateway_runtime_command_line(live_cmdline):
-        return None
-    # The target home's own PID record must corroborate the claim.
-    pid_record = _read_json_file(target_home / "gateway.pid") or {}
-    pid_record_home = pid_record.get("hermes_home")
-    if (
-        not _record_looks_like_gateway(pid_record)
-        or _pid_from_record(pid_record) != owner_pid
-        or pid_record.get("start_time") != owner_start_time
-        or not isinstance(pid_record_home, str)
-        or not _same_hermes_home(pid_record_home, target_home)
-    ):
-        return None
-    return owner_pid, owner_start_time, target_home
-
-
-def _scoped_lock_owner_state(owner_pid: int, owner_start_time: int) -> str:
-    """Return ``same``, ``exited``, or ``unknown`` for a validated owner."""
-    if not _pid_exists(owner_pid):
-        return "exited"
-    live_start_time = _get_process_start_time(owner_pid)
-    # A different start time means the PID was recycled; never signal the replacement.
-    if live_start_time is None:
-        return "unknown"
-    return "same" if live_start_time == owner_start_time else "exited"
-
-
-def _wait_for_scoped_lock_owner_exit(
-    owner_pid: int, owner_start_time: int, *, attempts: int, delay: float
-) -> tuple[bool, bool]:
-    """Return ``(exited, safe_to_force)`` after bounded identity-aware waits."""
-    for _ in range(max(0, attempts)):
-        state = _scoped_lock_owner_state(owner_pid, owner_start_time)
-        if state == "exited":
-            return True, False
-        if state == "unknown":
-            return False, False
-        time.sleep(max(0.0, delay))
-    return False, _scoped_lock_owner_state(owner_pid, owner_start_time) == "same"
-
-
 def _snapshot_gateway_children(pid: int) -> list:
     """Best-effort snapshot of ``pid``'s live descendants (POSIX only; never raises). Take it while
     the parent is alive -- once it exits the children are reparented and undiscoverable. ``[]`` on
@@ -1806,66 +1846,6 @@ def reap_gateway_children(children: list, *, parent_pid: int, timeout: float = 5
     except Exception:
         logger.debug("Child reap for replaced gateway PID %d failed", parent_pid, exc_info=True)
     return reaped
-
-
-def take_over_scoped_lock_holder(
-    record: dict[str, Any], *, graceful_attempts: int = 20, force_attempts: int = 20
-) -> Optional[int]:
-    """Terminate one verified scoped-lock holder for explicit ``--replace``. Returns the owner PID
-    only after that exact PID/start-time identity exited; validation or marker-write failure returns
-    None without signalling (a cross-home handoff must place a consumable marker in the target's
-    home or its supervisor revives it: flap loop). On POSIX the snapshotted children are reaped."""
-    owner = _validated_scoped_lock_gateway_owner(record)
-    if owner is None:
-        return None
-    owner_pid, owner_start_time, target_home = owner
-    # Snapshot while the owner is alive; afterwards children are reparented.
-    owner_children = _snapshot_gateway_children(owner_pid)
-    if not write_takeover_marker(
-        owner_pid, target_home=target_home, target_start_time=owner_start_time
-    ):
-        return None
-    try:
-        replaced = _terminate_verified_owner(
-            owner_pid, owner_start_time, graceful_attempts=graceful_attempts,
-            force_attempts=force_attempts,
-        )
-    finally:
-        # The target normally consumes the marker; clean up any remainder.
-        clear_takeover_marker(target_home)
-    if replaced is not None:
-        reap_gateway_children(owner_children, parent_pid=owner_pid)
-    return replaced
-
-
-def _terminate_verified_owner(
-    owner_pid: int, owner_start_time: int, *, graceful_attempts: int, force_attempts: int
-) -> Optional[int]:
-    """Bounded identity-aware SIGTERM-then-SIGKILL of a verified owner; the PID once it exited, else
-    None. Per signal step: ``ProcessLookupError`` => already gone; other ``OSError`` => refuse."""
-    state = _scoped_lock_owner_state(owner_pid, owner_start_time)
-    if state == "exited":
-        return owner_pid
-    if state != "same":
-        return None
-    for attempts, delay, kwargs in (
-        (graceful_attempts, 0.5, {"force": False}),
-        (force_attempts, 0.25, {"force": True, "expected_start_time": owner_start_time}),
-    ):
-        try:
-            terminate_pid(owner_pid, **kwargs)
-        except ProcessLookupError:
-            return owner_pid
-        except OSError:
-            return None
-        exited, safe_to_force = _wait_for_scoped_lock_owner_exit(
-            owner_pid, owner_start_time, attempts=attempts, delay=delay
-        )
-        if exited:
-            return owner_pid
-        if not safe_to_force:
-            return None
-    return None
 
 
 def write_planned_stop_marker(target_pid: int) -> bool:

@@ -2103,9 +2103,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Acquire a scoped lock for this adapter; True on success. A live cross-HERMES_HOME
         holder is replaced only when the runner armed this adapter for its initial
         ``--replace`` connect (the status module validates ownership and terminates)."""
-        from gateway.status import acquire_scoped_lock, take_over_scoped_lock_holder
+        from gateway.status import acquire_scoped_lock
         from gateway.status_lock_dir import ScopedLockDirUnusable
-        from gateway.status_scoped_locks import scoped_lock_conflict
+        from gateway.status_scoped_locks import scoped_lock_conflict, take_over_scoped_lock_holder
         self._platform_lock_scope, self._platform_lock_identity = scope, identity
         lock_meta = {"platform": self.platform.value}
         try:

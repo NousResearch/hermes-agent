@@ -2049,9 +2049,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 "Gateway stopped by an unexpected signal — persisting "
                 "gateway_state=running so container_boot auto-starts on the next boot (issue #42675)"
             )
-            self._update_runtime_status("running", self._exit_reason)
+            self._update_runtime_status("running", self._exit_reason, final=True)
         else:
-            self._update_runtime_status("stopped", self._exit_reason)
+            self._update_runtime_status("stopped", self._exit_reason, final=True)
         try:
             from gateway.status import flush_runtime_status_async
             # Never outlive the launchd exit budget (``_launchd_exit_timeout_s`` is set by the

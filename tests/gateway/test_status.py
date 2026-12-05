@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from gateway import status
-from gateway.status_scoped_locks import release_all_scoped_locks, release_scoped_lock
+from gateway.status_scoped_locks import release_all_scoped_locks, release_scoped_lock, take_over_scoped_lock_holder
 from datetime import UTC
 
 
@@ -1299,7 +1299,7 @@ class TestScopedLockTakeover:
 
         monkeypatch.setattr(status, "terminate_pid", terminate)
 
-        owner_pid = status.take_over_scoped_lock_holder(
+        owner_pid = take_over_scoped_lock_holder(
             record, graceful_attempts=1
         )
 
@@ -1328,7 +1328,7 @@ class TestScopedLockTakeover:
             status, "terminate_pid", lambda *args, **kwargs: calls.append(args)
         )
 
-        assert status.take_over_scoped_lock_holder(record) is None
+        assert take_over_scoped_lock_holder(record) is None
         assert calls == []
         assert not (target_home / ".gateway-takeover.json").exists()
 

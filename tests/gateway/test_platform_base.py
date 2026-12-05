@@ -1800,7 +1800,7 @@ class TestPlatformLockTakeoverGovernance:
         return adapter
 
     def test_no_takeover_without_replace_authority(self, tmp_path, monkeypatch):
-        from gateway import status
+        from gateway import status, status_scoped_locks
 
         existing = {
             "pid": 4242,
@@ -1814,7 +1814,7 @@ class TestPlatformLockTakeoverGovernance:
         )
         takeover_calls = []
         monkeypatch.setattr(
-            status,
+            status_scoped_locks,
             "take_over_scoped_lock_holder",
             lambda existing: takeover_calls.append(existing) or 4242,
         )
@@ -1829,7 +1829,7 @@ class TestPlatformLockTakeoverGovernance:
         assert adapter._fatal_error_code == "discord-token_lock"
 
     def test_takeover_authority_consumed_once(self, tmp_path, monkeypatch):
-        from gateway import status
+        from gateway import status, status_scoped_locks
 
         existing = {
             "pid": 4242,
@@ -1843,7 +1843,7 @@ class TestPlatformLockTakeoverGovernance:
         )
         takeover_calls = []
         monkeypatch.setattr(
-            status,
+            status_scoped_locks,
             "take_over_scoped_lock_holder",
             lambda existing: takeover_calls.append(existing) or 4242,
         )

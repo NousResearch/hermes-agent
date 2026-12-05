@@ -20,6 +20,7 @@ import pytest
 
 from gateway import status
 from gateway.config import GatewayConfig
+from gateway.status_scoped_locks import take_over_scoped_lock_holder
 
 
 class _FakeChild:
@@ -157,7 +158,7 @@ class TestScopedLockTakeoverReapsChildren:
             lambda pid, *, force=False: events.append(("terminate", pid, force)),
         )
 
-        assert status.take_over_scoped_lock_holder(record, graceful_attempts=1) == 4242
+        assert take_over_scoped_lock_holder(record, graceful_attempts=1) == 4242
         # Snapshot taken while owner alive, BEFORE terminate; reap after exit.
         assert events == [
             ("snapshot", 4242),
@@ -204,7 +205,7 @@ async def test_start_gateway_replace_reaps_old_gateway_children_posix(
     )
     monkeypatch.setattr(
         "gateway.status.remove_pid_file",
-        lambda: _pid_state.update(alive=False),
+        lambda path=None: _pid_state.update(alive=False),
     )
     # Ownership guard (#89315): legitimate same-home replace fixture —
     # bound record for target pid 42 in this home.

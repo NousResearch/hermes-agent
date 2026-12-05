@@ -289,7 +289,7 @@ def _mark_exited_quietly(exit_code: int, reason: str, *, host_memory_pressure: O
         # operator intent (a restart-drain that wedged is still a requested restart) untouched.
         restart = {"restart_requested": True} if exit_code == GATEWAY_SERVICE_RESTART_EXIT_CODE else {}
         write_runtime_status(
-            gateway_state="degraded", exit_reason=reason, wait_timeout=0.25, **restart)
+            gateway_state="degraded", exit_reason=reason, wait_timeout=0.25, final=True, **restart)
 
 
 def _process_hermes_home() -> Path:
@@ -476,17 +476,18 @@ def arm_shutdown_watchdog(
         for stream in (sys.stdout, sys.stderr):
             with contextlib.suppress(Exception):
                 stream.flush()
-        # Mirror _exit_after_graceful_shutdown: release PID file + runtime lock BEFORE the log drain
-        # (never strand locks), then drain the log queue so logger.critical lands before os._exit.
-        with contextlib.suppress(Exception):
-            # Mirror _exit_after_graceful_shutdown: release PID file + runtime lock BEFORE the log drain
-            # (locks must never be stranded), then drain the async log queue so the logger.critical above
-            # actually reaches the file before os._exit bypasses atexit. (#66892)
-            from gateway.status import remove_pid_file, release_gateway_runtime_lock
-            remove_pid_file()
-            release_gateway_runtime_lock()
         _drain_log_queue_quietly()
-        _mark_exited_quietly(exit_code, "shutdown_watchdog")
+
+        def stamp_and_release() -> None:
+            from gateway.status import release_gateway_runtime_lock
+
+            _mark_exited_quietly(exit_code, "shutdown_watchdog")
+            with contextlib.suppress(Exception):
+                release_gateway_runtime_lock()
+
+        # A wedged status reload or filesystem must not hold up hard exit. If userspace
+        # cleanup cannot finish, os._exit kills the writer and the OS releases the lock.
+        _run_bounded_worker(stamp_and_release, "gateway-shutdown-status", 0.5)
         _hard_exit(exit_code)
     try:
         threading.Thread(target=_watchdog, daemon=True, name=name).start()

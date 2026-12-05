@@ -347,3 +347,61 @@ def test_rate_limited_auth_error_resolution_failure_stays_retryable_rate_limit(m
     assert 'auth_kind' not in surface and 'api_key_env' not in surface
 
 
+@pytest.mark.parametrize('code,expected_code', [
+    ('temporarily_unavailable', 'overloaded'),
+    ('upstream_blocked', 'upstream_blocked'),
+])
+def test_transient_nous_refresh_auth_error_stays_retryable_provider_surface(monkeypatch, code, expected_code):
+    """Nous 503 outage / edge challenge during token refresh keeps credentials valid and never
+    tells Desktop to sign in again; non-local messaging platforms get the user-safe provider reply."""
+    from hermes_cli.auth import AuthError
+
+    policy = _stub_policy('nous', 'google/gemini-4-neon')
+
+    def _raise_transient(**_kwargs):
+        try:
+            raise AuthError(
+                f'Nous Portal edge challenge ({code}, x-vercel-mitigated=challenge).',
+                provider='nous', code=code, retryable=True,
+            )
+        except AuthError as exc:
+            raise RuntimeError(str(exc)) from exc
+
+    complete = _complete(*_resolution_failed_turn(Platform.LOCAL, _raise_transient, monkeypatch=monkeypatch, policy=policy))
+    surface = complete['error_surface']
+    assert (surface['layer'], surface['code'], surface['retryable']) == ('provider', expected_code, True)
+    assert surface['provider'] == 'nous'
+    assert 'auth_kind' not in surface and 'api_key_env' not in surface
+
+    # Non-local messaging platform: keep the retryable code, sanitize diagnostics from the chat reply.
+    reply_text, slack_reason, slack_retryable = _resolution_failure_reply_for(
+        Platform.SLACK, _raise_transient
+    )
+    assert (slack_reason, slack_retryable) == (expected_code, True)
+    assert 'x-vercel-mitigated' not in reply_text
+
+
+def _resolution_failure_reply_for(platform, resolve_fn):
+    from gateway.run_turn_runner import _resolution_failure_reply
+
+    try:
+        resolve_fn()
+    except Exception as exc:
+        return _resolution_failure_reply(exc, platform)
+    raise AssertionError('expected resolve_fn to raise')
+
+
+def test_no_policy_resolution_failure_does_not_misattribute_to_stored_override():
+    """Without a session policy, a provider-less failure on the default route must not be blamed
+    on a retained /model override, while an AuthError carrying provider still identifies itself."""
+    from gateway.run_turn_runner import _resolution_failure_identity
+    from hermes_cli.auth import AuthError
+
+    runner = SimpleNamespace(_session_model_override=lambda _key: {'provider': 'nous', 'model': 'google/gemini-4-neon'})
+    assert _resolution_failure_identity(AuthError('Missing Azure API key'), None, runner) == {}
+    assert _resolution_failure_identity(AuthError('Not logged in', provider='nous'), None, runner) == {
+        'provider': 'nous',
+    }
+
+
+

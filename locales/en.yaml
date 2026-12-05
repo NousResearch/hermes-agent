@@ -245,6 +245,23 @@ gateway:
       handoff: "Result: {summary}"
       review_detail: "Review feedback: {reason}\nInspect the existing card and its current review run; return work to the same implementation task. Do not treat this BLOCK as approval and do not create a duplicate task."
       guidance: "This is an automatic task-status notification, not a request to decompose the task again. Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist."
+      batch_header: "[kanban] {count} cards updated:"
+      batch_line: "{status} — {task_id} {title}"
+    detail:
+      header: "Details ({count}):"
+    digest:
+      header: "Kanban update ({count}):"
+      line: "{status} — {title}"
+      line_essence: "{status} — {title}: {essence}"
+      status: "• status: {status}"
+      completed: "✔ done"
+      review_requested: "👀 ready for review"
+      changes_requested: "🛑 review requested changes"
+      blocked: "⏸ blocked"
+      gave_up: "⛔ failed"
+      crashed: "✖ worker crashed"
+      timed_out: "⏱ timed out"
+      block_loop_detected: "🛑 routed to TRIAGE"
     ping:
       completed: "✔ {head} done — {title}{handoff}"
       review_requested: "👀 {head} ready for review — {title}{handoff}"

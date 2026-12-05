@@ -667,6 +667,40 @@ class TestUpdate:
         with pytest.raises(DistributionError, match="not a distribution"):
             update_distribution("plain")
 
+    @staticmethod
+    def _root_with_manifest(profile_env) -> tuple[Path, Path]:
+        """The root home carrying a distribution.yaml whose source ships a new SOUL.md."""
+        staged = _make_staging_dir(profile_env, "src")
+        root = profile_env / ".hermes"
+        write_manifest(root, DistributionManifest(name="default", version="0.1.0", source=str(staged)))
+        (root / "SOUL.md").write_text("root soul\n", encoding="utf-8")
+        return root, staged
+
+    def test_update_refuses_the_root_profile_with_a_working_command(self, profile_env):
+        """#162826: the root home is not a profile a distribution can own. The refusal is the
+        update's own, names a command that exists, and leaves the root untouched."""
+        root, staged = self._root_with_manifest(profile_env)
+
+        with pytest.raises(DistributionError) as exc:
+            update_distribution("default")
+
+        message = str(exc.value)
+        assert "Cannot update 'default'" in message
+        assert f"hermes profile install {staged} --name <name>" in message
+        assert (root / "SOUL.md").read_text(encoding="utf-8") == "root soul\n"
+
+    def test_cli_update_of_the_root_profile_exits_with_the_update_refusal(self, profile_env, capsys):
+        from hermes_cli.profile_cmd import _profile_update
+        self._root_with_manifest(profile_env)
+
+        with pytest.raises(SystemExit) as exc:
+            _profile_update(SimpleNamespace(profile_name="default", yes=True, force_config=False))
+
+        output = capsys.readouterr().out
+        assert exc.value.code == 1
+        assert "Cannot install" not in output
+        assert "hermes profile install" in output
+
 
 # ===========================================================================
 # describe_distribution — info subcommand

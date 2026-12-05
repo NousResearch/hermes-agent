@@ -746,8 +746,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     """
     from agent.compaction_display import project_compaction_message_for_display
     from session_rules.turns import (
-        is_compaction_summary_message, is_compression_continuation_marker, restates_inflight_request,
-        withheld_prompt_text,
+        is_compaction_summary_message, is_compression_continuation_marker, withheld_prompt_text,
     )
     from agent.conversation_compression import _extract_steer_text_from_message
     from agent.history_commentary import project_history_commentary
@@ -781,11 +780,11 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             projected["display_kind"] = "hidden"
             projected_messages.append(projected)
             continue
-        # A compaction re-statement shows the request as typed, never its model-only frame; the steer and
-        # withheld-prompt overrides below still win.
-        if not is_compaction_summary_message(message) and restates_inflight_request(message):
+        # A compaction re-statement, or a row a continuation marker was merged into, shows what was sent,
+        # never the model-only text in front of it; the steer and withheld-prompt overrides below still win.
+        if message.get("role") == "user" and not is_compaction_summary_message(message):
             projected_compaction = project_compaction_message_for_display(message)
-            if projected_compaction is not None:
+            if projected_compaction is not None and projected_compaction["content"] != message.get("content"):
                 message = {**message, "display_content": projected_compaction["content"]}
         # Mid-turn steer: the user's own words, not the model-facing marker (same as session.resume).
         if message.get("role") == "user" and message.get("display_kind") == STEER_DISPLAY_KIND and (

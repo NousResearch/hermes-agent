@@ -132,6 +132,10 @@ test('waitForComposerIdle accepts Portal idle composer controls and settles afte
     '<form data-slot="composer-root"><button class="portal-composer-talk" aria-label="Hermes に話す" type="button"></button></form>',
     '<form data-slot="composer-root"><button aria-label="Talk to Hermes" type="button"></button></form>',
     '<form data-slot="composer-root"><button class="portal-composer-stop" aria-label="Stop" style="display: none" type="button"></button><button class="portal-composer-talk" aria-label="Talk to Hermes" type="button"></button></form>',
+    // A Stop elsewhere on the page does not hold the composer open.
+    '<div class="sidebar"><button aria-label="Stop" type="button"></button></div><form data-slot="composer-root"><button class="portal-composer-talk" aria-label="Talk to Hermes" type="button"></button></form>',
+    // A hidden idle control ahead of the visible one is skipped, not picked as first().
+    '<form data-slot="composer-root"><button class="portal-composer-talk" aria-label="Talk to Hermes" hidden type="button"></button><button class="portal-composer-talk" aria-label="Talk to Hermes" type="button"></button></form>',
   ]
 
   for (const html of cases) {

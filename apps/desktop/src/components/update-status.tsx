@@ -200,6 +200,51 @@ function ordinaryUpdateStatus({
   }
 }
 
+function channelDisplayLabel(channel: string, u: Translations['updates']): string {
+  return Object.entries(u.channels).find(([name]: [string, string]): boolean => name === channel)?.[1] ?? channel
+}
+
+function backendTrackLabel(
+  status: DesktopUpdateStatus,
+  u: Translations['updates'],
+  includeVersion: boolean
+): string | null {
+  const channel = status.channel?.trim()
+  const branch = status.branch?.trim()
+  const rawVersion = includeVersion ? status.sourceVersion?.trim().replace(/^v/, '') : ''
+  const version = rawVersion ? `v${rawVersion}` : null
+
+  if (channel) {
+    const label = channelDisplayLabel(channel, u)
+
+    if (version) {
+      return `${label} ${version}`
+    }
+
+    return branch && branch !== channel ? `${label}, ${branch}` : label
+  }
+
+  if (branch) {
+    return branch
+  }
+
+  return version
+}
+
+function backendCurrentLine(status: DesktopUpdateStatus, u: Translations['updates']): string {
+  if (status.aheadOfRelease === true) {
+    const track = backendTrackLabel(status, u, true)
+
+    if (track) {
+      return u.latestBodyBackendAhead(track)
+    }
+  }
+
+  const track = backendTrackLabel(status, u, status.aheadOfRelease === false)
+
+  return track ? u.latestBodyBackendTrack(track) : u.latestBodyBackend
+}
+
 /** The line for an install with nothing to apply: a held release, the pinned stable release, or "latest". */
 function currentLine(
   status: DesktopUpdateStatus,
@@ -213,7 +258,7 @@ function currentLine(
   }
 
   if (target === 'backend') {
-    return u.latestBodyBackend
+    return backendCurrentLine(status, u)
   }
 
   // Stable pins to a release; name it. A checkout ahead of it (forward-only) is newer
@@ -279,9 +324,7 @@ export function VersionHero({
         )}
         <p className="mt-1 text-xs text-muted-foreground">
           {version?.appVersion ? u.version(shortVersion(version.appVersion)) : u.versionUnavailable}
-          {version?.channel
-            ? ` · ${Object.entries(u.channels).find(([name]: [string, string]): boolean => name === version.channel)?.[1] ?? version.channel}`
-            : ''}
+          {version?.channel ? ` · ${channelDisplayLabel(version.channel, u)}` : ''}
         </p>
       </div>
       <VersionBundleNotice version={version} />

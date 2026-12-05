@@ -498,6 +498,18 @@
   font-size: var(--portal-type-body-size);
 }
 
+/* The page-level Settings search (settings-page-search.tsx) fills that box's full width, and its
+   glyph inherits the shared field's muted-foreground/70 — a second veil over the hint ink that
+   lands at 4.1:1 on the dark field and 3.4:1 on the light one, under AA. Take the hint ink whole
+   (the same rung the placeholder uses) so the glyph clears AA in both modes: 7.0:1 dark, 6.9:1
+   light. */
+:root[data-shell='portal']
+  [data-slot='settings-page-search']
+  [data-slot='search-field'][data-variant='box']
+  > svg {
+  color: var(--portal-text-tertiary);
+}
+
 /* Keep classic Badges on the portal micro scale instead of fractional 9.6px / 10.4px sizes. */
 :root[data-shell='portal'] [data-slot='badge'] {
   font-size: var(--portal-type-micro-size);

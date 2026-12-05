@@ -12,6 +12,7 @@ import { useI18n } from '@/i18n'
 import { ChevronDown, Plus } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $botMeta } from '@/plugins/hermes-bots/data'
+import { useBots } from '@/plugins/hermes-bots/i18n'
 import { $hiddenSidebarAgents, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
 import { recordAction } from '@/store/desktop-metrics'
@@ -26,13 +27,19 @@ import {
   reorderAgentList,
   reorderMachineList
 } from '@/store/portal-agent-order'
-import { $portalAgentProjects, agentPortalProjectsFor, clearPendingPortalProjectNewChat } from '@/store/portal-projects'
+import {
+  $portalAgentProjects,
+  activePortalProjects,
+  agentPortalProjectsFor,
+  clearPendingPortalProjectNewChat
+} from '@/store/portal-projects'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $sessionProfilesTruncated, $sessionProfilesUsage, knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 
 import { tileOwnerRoute } from '../../session-tile-owner'
+import { useAgentSections } from '../agent-sections'
 import { ProfileGroupHeaderSlot } from '../gateway-groups'
 import { useHiddenAgentCopy } from '../hidden-agent-copy'
 import { SimplifiedBotChatRow, useBotModeLoaded } from '../simplified-bot-chat-row'
@@ -45,8 +52,10 @@ import { type AgentChatCount, agentChatCount } from './agent-chat-cap'
 import type { NewAgentOffer } from './new-agent-offers'
 import { PortalAgentContextMenu, PortalAgentMenu, PortalMachineContextMenu } from './portal-agent-menu'
 import { AgentScreenRow } from './portal-agent-screen'
+import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
 import { PortalHiddenAgents } from './portal-hidden-agents'
-import { PortalCollapsedLiveMark, PortalCollapsedRunningArc, useCollapsedLiveState } from './portal-live-mark'
+import { useCollapsedLiveSummary } from './portal-live-mark'
+import { PortalSectionHeader } from './portal-section-header'
 
 interface PortalAgentGroupsProps {
   agents: ReturnType<typeof useSimplifiedAgents>
@@ -56,6 +65,9 @@ interface PortalAgentGroupsProps {
   pinnedKeys?: ReadonlySet<string>
   onToggle: (id: string, open: boolean) => void
   renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
+  /** Whether the backend holds older chats of the agent's that its list pages in: content to fold
+   *  even while none of its chats is loaded unpinned (HADESK-268). */
+  hasMore?: (agent: SimplifiedAgent) => boolean
   query: string
   pending: string | null
   onOpenAgent: (agent: SimplifiedAgent) => void
@@ -82,7 +94,8 @@ interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onToggle' | 'onOp
   collapsedSessions: readonly SessionInfo[]
   /** Reorder state/handlers for this card within its machine (HADESK-226). */
   order: AgentCardOrder
-  children: ReactNode
+  /** Called only while the card is open: a collapsed card must not build its chats for React to drop. */
+  children?: (() => ReactNode) | ReactNode
 }
 
 interface AgentCardOrder {
@@ -110,6 +123,11 @@ const DROP_TARGET = [
   'data-[drop-hover=true]:outline-sidebar-ring'
 ].join(' ')
 
+/** A card body is either rendered already or deferred until the card is open. */
+function cardBody(children: AgentCardProps['children']): ReactNode {
+  return typeof children === 'function' ? children() : children
+}
+
 /** The dragged element's dimmed state, so the source card/group reads as lifted. */
 const DRAGGING = 'opacity-60'
 /** An agent block inside its machine (1250:37611): colour tile, name over a second line, then the
@@ -135,7 +153,16 @@ function AgentCard({
   const hydratingConnections = useStore($hydratingSecondaryConnections)
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
   const hydrating = chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
-  const collapsedLive = useCollapsedLiveState(open, collapsedSessions)
+  const collapsedLive = useCollapsedLiveSummary(open, collapsedSessions)
+  const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
+  const collapsedRollup = collapsedLive.summary.dominant ? (
+    <PortalCollapsedRollup
+      align="start"
+      className="portal-collapsed-rollup--agent"
+      slotKey={`agent:${agentKey(agent)}`}
+      summary={collapsedLive.summary}
+    />
+  ) : undefined
 
   const chatSummary = chats.more
     ? t.simplifiedAgents.chatCountAtLeast(chats.value)
@@ -180,8 +207,12 @@ function AgentCard({
           onDragStart={order.onDragStart}
           onDrop={order.onDrop}
         >
-          <PortalCollapsedRunningArc state={collapsedLive.state} />
-          <SimplifiedBotChatRow agent={agent} fallbackSummary={summary} />
+          <SimplifiedBotChatRow
+            agent={agent}
+            ariaLabel={rollupSpoken ? `${agent.label}, ${rollupSpoken}` : undefined}
+            fallbackSummary={summary}
+            summary={collapsedRollup}
+          />
           <PortalAgentMenu
             agent={agent}
             hidden={hidden}
@@ -207,7 +238,6 @@ function AgentCard({
               <Plus aria-hidden />
             </Button>
           </Tip>
-          <PortalCollapsedLiveMark state={collapsedLive.state} />
           {foldable && (
             <Tip label={toggleLabel}>
               <Button
@@ -235,7 +265,7 @@ function AgentCard({
           profile={agent.profile}
         />
       )}
-      {open && children}
+      {open && cardBody(children)}
     </div>
   )
 }
@@ -261,17 +291,18 @@ function moveAgentInMachine(machineKey: string, visibleKeys: string[], agent: Si
 }
 
 /** Drop/move wiring for one agent card; only the visible siblings of its own
- *  machine are reordered, and a chat row's own drag type never matches. */
+ *  machine (and Bot Mode section, `scope`) are reordered, and a chat row's own drag type never matches. */
 function agentOrderFor(
   state: AgentDragState,
   machineKey: string,
   group: SimplifiedAgent[],
-  agent: SimplifiedAgent
+  agent: SimplifiedAgent,
+  scope: string
 ): AgentCardOrder {
   const keys = group.map(agentKey)
   const key = agentKey(agent)
   const index = keys.indexOf(key)
-  const sameMachine = state.dragging?.machineKey === machineKey
+  const sameMachine = state.dragging?.machineKey === scope
   const dragging = state.dragging?.key === key
 
   return {
@@ -310,7 +341,7 @@ function agentOrderFor(
       event.stopPropagation()
       event.dataTransfer.effectAllowed = 'move'
       event.dataTransfer.setData(AGENT_DRAG_TYPE, key)
-      state.setDragging({ key, machineKey })
+      state.setDragging({ key, machineKey: scope })
     },
     onDrop: event => {
       if (!event.dataTransfer.types.includes(AGENT_DRAG_TYPE) || !sameMachine || !state.dragging) {
@@ -335,6 +366,8 @@ function agentOrderFor(
 
 export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const botMode = useBotModeLoaded()
+  const b = useBots()
+  const sectionsOf = useAgentSections()
   const botMeta = useStore($botMeta)
   const hidden = new Set(useStore($hiddenSidebarAgents))
   const allProjects = useStore($portalAgentProjects)
@@ -444,6 +477,81 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     setDropTarget: setDragOverAgent
   }
 
+  const renderCard = (agent: SimplifiedAgent, machineKey: string, siblings: SimplifiedAgent[], scope: string) => {
+    const collapsedSessions = query
+      ? chatsOf(agent)
+      : chatsOf(agent).filter(row => !props.pinnedKeys?.has(sessionRowKey(row)))
+
+    return (
+      <AgentCard
+        agent={agent}
+        chats={chatCountOf(agent)}
+        children={() => (
+          <>
+            {/* Each row reads its agent's screen once: only for the machine the list was read from. */}
+            {botMode && agent.connectionId === owner && <AgentScreenRow agent={agent} />}
+            {props.renderSessions(chatsOf(agent), agent)}
+          </>
+        )}
+        collapsedSessions={collapsedSessions}
+        forcedOpen={Boolean(query) || Boolean(props.filtering)}
+        hidden={isHidden(agent)}
+        key={agent.id}
+        listed={
+          collapsedSessions.length > 0 ||
+          Boolean(props.hasMore?.(agent)) ||
+          (!props.filtering &&
+            activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length > 0)
+        }
+        onOpenAgent={props.onOpenAgent}
+        onToggle={props.onToggle}
+        open={Boolean(query) || Boolean(props.filtering) || (props.expanded[agentKey(agent)] ?? true)}
+        order={agentOrderFor(agentDragState, machineKey, siblings, agent, scope)}
+        pending={props.pending}
+        projectCount={
+          props.filtering
+            ? 0
+            : activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length
+        }
+        selected={agentKey(agent) === activeAgentKey}
+      />
+    )
+  }
+
+  // Bot Mode sections group the cards INSIDE each machine, as the classic Bots pane nests them under
+  // its gateway headings. A machine none of whose agents is filed stays a plain list: one lone
+  // "Unassigned" heading there would say nothing.
+  const renderMachineAgents = (connectionId: null | string, machineKey: string, group: SimplifiedAgent[]) => {
+    const blocks = sectionsOf?.(group).filter(block => block.rows.length > 0)
+
+    if (!blocks?.some(block => block.id)) {
+      return group.map(agent => renderCard(agent, machineKey, group, machineKey))
+    }
+
+    return blocks.map(block => {
+      const id = JSON.stringify(['section', connectionId, block.id])
+      const open = Boolean(query) || Boolean(props.filtering) || (props.expanded[id] ?? true)
+
+      return (
+        <div
+          aria-label={block.name || b.sections.unassigned}
+          className="portal-agent-section"
+          data-open={open}
+          key={block.key}
+          role="group"
+        >
+          <PortalSectionHeader
+            count={block.rows.length}
+            label={block.name || b.sections.unassigned}
+            onToggle={query || props.filtering ? undefined : () => props.onToggle(id, open)}
+            open={open}
+          />
+          {open && block.rows.map(agent => renderCard(agent, machineKey, block.rows, `${machineKey}:${block.key}`))}
+        </div>
+      )
+    })
+  }
+
   return (
     <>
       <FadeScroll className="portal-section-scroll" maxHeight="none" ref={props.scrollRef}>
@@ -532,42 +640,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                   open={open}
                 />
                 {open && group.length > 0 && (
-                  <div className="portal-machine-agents">
-                    {group.map(agent => {
-                      const collapsedSessions = query
-                        ? chatsOf(agent)
-                        : chatsOf(agent).filter(row => !props.pinnedKeys?.has(sessionRowKey(row)))
-
-                      return (
-                        <AgentCard
-                          agent={agent}
-                          chats={chatCountOf(agent)}
-                          collapsedSessions={collapsedSessions}
-                          forcedOpen={Boolean(query) || Boolean(props.filtering)}
-                          hidden={isHidden(agent)}
-                          key={agent.id}
-                          listed={
-                            collapsedSessions.length > 0 ||
-                            (!props.filtering &&
-                              agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length > 0)
-                          }
-                          onOpenAgent={props.onOpenAgent}
-                          onToggle={props.onToggle}
-                          open={Boolean(query) || Boolean(props.filtering) || (props.expanded[agentKey(agent)] ?? true)}
-                          order={agentOrderFor(agentDragState, machineKey, group, agent)}
-                          pending={props.pending}
-                          projectCount={
-                            props.filtering ? 0 : agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length
-                          }
-                          selected={agentKey(agent) === activeAgentKey}
-                        >
-                          {/* Each row reads its agent's screen once: only for the machine the list was read from. */}
-                          {botMode && agent.connectionId === owner && <AgentScreenRow agent={agent} />}
-                          {props.renderSessions(chatsOf(agent), agent)}
-                        </AgentCard>
-                      )
-                    })}
-                  </div>
+                  <div className="portal-machine-agents">{renderMachineAgents(connectionId, machineKey, group)}</div>
                 )}
               </div>
             </PortalMachineContextMenu>

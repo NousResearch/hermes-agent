@@ -16,7 +16,6 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { CHAT_ITEMS_PANE_ID, openChatItems } from '@/store/chat-items'
 import { $rightRailActiveTabId, setFileBrowserOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $visiblePreviewTabs, browserTabFor, openBrowserTab } from '@/store/preview'
@@ -24,6 +23,7 @@ import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { openReview } from '@/store/review'
 import { $focusedWorkspaceCwd } from '@/store/session-states'
 
+import { $widthClass } from './breakpoints'
 import { prepareDeveloperToolPanel, toggleDeveloperToolPanel } from './developer-tool-panel'
 export interface OverflowTabEntry {
   active: boolean
@@ -201,7 +201,6 @@ export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
   const filesOpen = useStore($paneVisible('files'))
   const reviewOpen = useStore($paneVisible('review'))
   const terminalOpen = useStore($paneVisible('terminal'))
-  const itemsOpen = useStore($paneVisible(CHAT_ITEMS_PANE_ID))
   const previewTabs = useStore($visiblePreviewTabs)
   const activeTabId = useStore($rightRailActiveTabId)
   const browserTab = browserTabFor(previewTabs, activeTabId)
@@ -263,13 +262,6 @@ export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
       label: t.sidebar.review,
       open: reviewOpen,
       onSelect: () => openOrFocus('review', reviewOpen, () => openReview($focusedWorkspaceCwd.get() ?? undefined))
-    },
-    {
-      icon: 'library',
-      id: CHAT_ITEMS_PANE_ID,
-      label: 'Items',
-      open: itemsOpen,
-      onSelect: () => openOrFocus(CHAT_ITEMS_PANE_ID, itemsOpen, () => openChatItems())
     }
   ]
 
@@ -307,6 +299,7 @@ export function PortalPanelAddToolMenu({ groupId }: { groupId: string }) {
 /** Engineer-mode `⋮` More menu right next to `+` in the side panel tab row (Figma 2366:20758). */
 export function PortalPanelMoreMenu({ shownPanes }: { shownPanes: readonly string[] }) {
   const { t } = useI18n()
+  const compact = useStore($widthClass) === 'compact'
   const closeable = shownPanes.filter(id => id !== OVERVIEW_PANE_ID)
 
   return (
@@ -337,11 +330,15 @@ export function PortalPanelMoreMenu({ shownPanes }: { shownPanes: readonly strin
             <span>Close tool tabs</span>
           </DropdownMenuItem>
         )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>
-          <Codicon name="layout" size="0.875rem" />
-          <span>{t.titlebar.layoutEditor}</span>
-        </DropdownMenuItem>
+        {!compact && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => toggleLayoutEditMode()}>
+              <Codicon name="layout" size="0.875rem" />
+              <span>{t.titlebar.layoutEditor}</span>
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

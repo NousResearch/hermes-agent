@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Generator
 
 from persistence import PermanentStoreError
 
@@ -29,7 +29,7 @@ class AdminFile:
             raise PermanentStoreError(f"{operation} needs a writable store admin for {self.db_path}")
 
     @contextmanager
-    def _writer(self, operation: str) -> Iterator[StoreHolder]:
+    def _writer(self, operation: str) -> Generator[StoreHolder, None, None]:
         """The registry's writer for the file, with store failures raised as the contract's errors."""
         self._require_writable(operation)
         with translated():
@@ -40,7 +40,7 @@ class AdminFile:
                 _registry.release_or_close(holder)
 
     @contextmanager
-    def _reader(self) -> Iterator[StoreHolder]:
+    def _reader(self) -> Generator[StoreHolder, None, None]:
         """The writer on a writable handle, else an owned ``mode=ro`` holder closed on exit."""
         if not self.read_only:
             with self._writer("read") as holder:

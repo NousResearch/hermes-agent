@@ -64,7 +64,7 @@
 
 /* Vanilla (16292:11290): the engraved wing's hatch in white at .10 × .98, a 1113.51px square at
    (78.25, -121.76). The ghost carries it at full strength; a canvas veil sets its .098. */
-:root.dark[data-shell='portal'][data-artwork-dark='vanilla'] {
+:root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='vanilla'] {
   --portal-surface-canvas: var(--portal-artwork-ground-vanilla);
   --artwork-image: url('../../assets/artwork-wing-ghost.avif');
   --artwork-over: linear-gradient(color-mix(in srgb, var(--portal-surface-canvas) 90.2%, transparent));
@@ -76,8 +76,12 @@
 
 /* None (Settings › Appearance, the artwork switched off): each theme's Vanilla ground with no image
    on it. The panels keep their grain (--artwork-panel-noise), so the window is its colour and that
-   texture. */
-:root[data-shell='portal']:is(.dark[data-artwork-dark='none'], :not(.dark)[data-artwork-light='none']) {
+   texture. A custom skin paints no artwork at all: its theme's surfaces are the canvas. */
+:root[data-shell='portal']:is(
+  [data-custom-skin],
+  .dark[data-artwork-dark='none'],
+  :not(.dark)[data-artwork-light='none']
+) {
   --artwork-image: linear-gradient(transparent);
   --artwork-x: 0;
   --artwork-y: 0;
@@ -85,13 +89,13 @@
   --artwork-h: 880;
 }
 
-:root.dark[data-shell='portal'][data-artwork-dark='none'] {
+:root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='none'] {
   --portal-surface-canvas: var(--portal-artwork-ground-vanilla);
 }
 
 /* Wing (Group 2 16292:14353): pre-rasterized RGB wing (blue .8 and its color-dodge fringes),
    its 1209-unit square drawn 1548.18px at (-169.09, -307.08). */
-:root.dark[data-shell='portal'][data-artwork-dark='wing'] {
+:root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='wing'] {
   --portal-surface-canvas: var(--portal-artwork-ground-wing);
   --artwork-image: url('../../assets/artwork-wing.avif');
   --artwork-x: -169.09;
@@ -103,7 +107,7 @@
 /* Angel (09_angel-machine_s4 16292:17621): a 1832.72px square at (-281.36, -477.55), opacity .7
    (a canvas veil at .3); docked it moves to x -114.93. The file is Figma's original cropped to the
    frame in both placements plus 60px of bleed on every side, so no window ever reaches its edge. */
-:root.dark[data-shell='portal'][data-artwork-dark='angel'] {
+:root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='angel'] {
   --portal-surface-canvas: var(--portal-artwork-ground-photo);
   --artwork-image: url('../../assets/artwork-angel.avif');
   --artwork-over: linear-gradient(color-mix(in srgb, var(--portal-surface-canvas) 30%, transparent));
@@ -119,7 +123,7 @@
    docked it moves to x 151.73. Figma's square then leaves the frame's first 152px bare; the
    photo's two sides are the same dark grain (both average 10,10,21 with an sd of 10), so it repeats
    across instead and the window never shows an edge. */
-:root.dark[data-shell='portal'][data-artwork-dark='ascend'] {
+:root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='ascend'] {
   --portal-surface-canvas: var(--portal-artwork-ground-photo);
   --artwork-image: url('../../assets/artwork-ascend.avif');
   --artwork-x: 10.21;
@@ -135,7 +139,7 @@
    Figma renders only the frame's height of it, and the window reaches 5px past the frame, so it
    overscans by 6px top and bottom (a 1.4% stretch of a faint engraving) rather than ever leave a
    band of bare ground; its sides are black and meet the ground unseen. */
-:root.dark[data-shell='portal'][data-artwork-dark='karborn'] {
+:root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='karborn'] {
   --portal-surface-canvas: var(--portal-artwork-ground-karborn);
   --artwork-image: url('../../assets/artwork-karborn.avif');
   --artwork-image-blend: screen;
@@ -150,7 +154,7 @@
    lays one (Throne at y -160, 18695:18577; the others at y -200, as its hidden layers sit), on the
    photo ground. The square meets the Background's sides exactly, so it is drawn 5px larger each way
    to reach the window past the bezel; they stay put beside a docked sidebar. */
-:root.dark[data-shell='portal'][data-artwork-dark='cathedral'] {
+:root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='cathedral'] {
   --portal-surface-canvas: var(--portal-artwork-ground-photo);
   --artwork-image: url('../../assets/artwork-cathedral.avif');
   /* token-exempt: Figma's placement, grown 5px each way past the bezel */
@@ -160,7 +164,7 @@
   --artwork-h: 1280;
 }
 
-:root.dark[data-shell='portal'][data-artwork-dark='forest'] {
+:root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='forest'] {
   --portal-surface-canvas: var(--portal-artwork-ground-photo);
   --artwork-image: url('../../assets/artwork-forest.avif');
   /* token-exempt: Figma's placement, grown 5px each way past the bezel */
@@ -170,7 +174,7 @@
   --artwork-h: 1280;
 }
 
-:root.dark[data-shell='portal'][data-artwork-dark='sword'] {
+:root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='sword'] {
   --portal-surface-canvas: var(--portal-artwork-ground-photo);
   --artwork-image: url('../../assets/artwork-sword.avif');
   /* token-exempt: Figma's placement, grown 5px each way past the bezel */
@@ -180,7 +184,7 @@
   --artwork-h: 1280;
 }
 
-:root.dark[data-shell='portal'][data-artwork-dark='throne'] {
+:root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='throne'] {
   --portal-surface-canvas: var(--portal-artwork-ground-photo);
   --artwork-image: url('../../assets/artwork-throne.avif');
   /* token-exempt: Figma's placement, grown 5px each way past the bezel */
@@ -190,7 +194,7 @@
   --artwork-h: 1280;
 }
 
-:root.dark[data-shell='portal'][data-artwork-dark='lattice'] {
+:root.dark[data-shell='portal']:not([data-custom-skin])[data-artwork-dark='lattice'] {
   --portal-surface-canvas: var(--portal-artwork-ground-photo);
   --artwork-image: url('../../assets/artwork-lattice.avif');
   /* token-exempt: Figma's placement, grown 5px each way past the bezel */
@@ -203,7 +207,7 @@
 /* Light Vanilla (Light/Wing 16292:23804): the same hatch in black .98 at .05 on #f2f2f2 (the
    02–06 screens; 01 draws it at half that). The white ghost differenced from the ground draws it
    near-black; a canvas veil sets its .049. */
-:root[data-shell='portal']:not(.dark)[data-artwork-light='vanilla'] {
+:root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='vanilla'] {
   --portal-surface-canvas: var(--portal-artwork-ground-light);
   --artwork-image: url('../../assets/artwork-wing-ghost.avif');
   --artwork-image-blend: difference;
@@ -214,7 +218,7 @@
   --artwork-h: 1113.51;
 }
 
-:root[data-shell='portal']:not(.dark)[data-artwork-light='none'] {
+:root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='none'] {
   --portal-surface-canvas: var(--portal-artwork-ground-light);
 }
 
@@ -222,7 +226,7 @@
    from #f2f2f2 and lightened with the brand blue (filter 16292:26685): a blue figure on white. A
    grey layer in saturation mode desaturates what lies under it, so dark and light share one image;
    8% of mid grey over the difference is the same as 8% less contrast before it. */
-:root[data-shell='portal']:not(.dark)[data-artwork-light='ascend'] {
+:root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='ascend'] {
   --portal-surface-canvas: var(--portal-artwork-ground-light);
   --artwork-image: url('../../assets/artwork-ascend.avif');
   --artwork-image-blend: difference;
@@ -325,12 +329,11 @@
   --artwork-veil: var(--portal-surface-stage-veil);
 }
 
-/* Side tool panes (Files, Review, Items, Preview) use the sidebar's translucent veil over [data-contrib-shell]'s art. */
+/* Side tool panes (Files, Review, Preview) use the sidebar's translucent veil over [data-contrib-shell]'s art. */
 :root[data-shell='portal']
   [data-tree-group][data-window-top]:is(
-    [data-zone-pane='files'],
+    [data-zoned-pane='files'],
     [data-zone-pane='review'],
-    [data-zone-pane='chat-items'],
     [data-zone-pane^='preview-tile']
   ) {
   background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));

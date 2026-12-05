@@ -13,6 +13,7 @@ import sys
 before = set(sys.modules)
 import hermes_platform.host.facts
 import hermes_platform.host.gpu_adapters
+import hermes_platform.host.cuda_driver
 import hermes_platform.host.runtime
 import hermes_platform.host.products
 import hermes_platform.host.summary

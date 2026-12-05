@@ -409,7 +409,7 @@ class CLIModalMixin:
 
         def _teardown_modal() -> None:
             self._slash_confirm_state = None
-            self._slash_confirm_deadline = 0
+            self._slash_confirm_deadline = 0.0
             self._restore_modal_input_snapshot()
             self._sync_program_status()
             self._invalidate()
@@ -451,7 +451,7 @@ class CLIModalMixin:
             return
         state["response_queue"].put(value)
         self._slash_confirm_state = None
-        self._slash_confirm_deadline = 0
+        self._slash_confirm_deadline = 0.0
         self._invalidate()
 
     def _normalize_slash_confirm_choice(
@@ -553,7 +553,8 @@ class CLIModalMixin:
         if not state:
             return
         rows = self._command_palette_visible_entries()
-        selected = state.get("selected", 0)
+        raw_selected = state.get("selected", 0)
+        selected = raw_selected if isinstance(raw_selected, int) else 0
         if not (0 <= selected < len(rows)):
             self._close_command_palette()
             return
@@ -1211,7 +1212,8 @@ class CLIModalMixin:
         state = self._approval_state
         if not state:
             return
-        selected = state.get("selected", 0)
+        raw_selected = state.get("selected", 0)
+        selected = raw_selected if isinstance(raw_selected, int) else 0
         choices = state.get("choices")
         if not isinstance(choices, list):
             choices = []
@@ -1220,9 +1222,10 @@ class CLIModalMixin:
         chosen = choices[selected]
         if chosen == "view":
             state["show_full"] = True
-            state["choices"] = [choice for choice in choices if choice != "view"]
-            if state["selected"] >= len(state["choices"]):
-                state["selected"] = max(0, len(state["choices"]) - 1)
+            new_choices = [choice for choice in choices if choice != "view"]
+            state["choices"] = new_choices
+            if selected >= len(new_choices):
+                state["selected"] = max(0, len(new_choices) - 1)
             self._invalidate()
             return
         state["response_queue"].put(chosen)

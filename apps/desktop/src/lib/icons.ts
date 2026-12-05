@@ -80,6 +80,7 @@ import {
   IconMaximize,
   IconMessage,
   IconMessage2,
+  IconMessage2Plus,
   IconMessageCircle,
   IconMessageCode,
   IconMessageQuestion,
@@ -109,7 +110,9 @@ import {
   IconSend,
   IconSettings,
   IconSettings2,
+  IconShield,
   IconShieldLock,
+  IconShieldOff,
   IconSnowflake,
   IconSquare,
   IconSteeringWheel,
@@ -219,6 +222,7 @@ export const Message = shellIcon(IconMessage, 'Message')
 export const MessageCircle = shellIcon(IconMessageCircle, 'MessageCircle')
 export const MessageCode = shellIcon(IconMessageCode, 'MessageCode')
 export const MessageQuestion = shellIcon(IconMessageQuestion, 'MessageQuestion')
+export const MessageSquarePlus = shellIcon(IconMessage2Plus, 'MessageSquarePlus')
 export const MessageSquareText = shellIcon(IconMessage2, 'MessageSquareText')
 export const Mic = shellIcon(IconMicrophone, 'Mic')
 export const MicOff = shellIcon(IconMicrophoneOff, 'MicOff')
@@ -256,7 +260,9 @@ export const SearchIcon = shellIcon(IconSearch, 'SearchIcon')
 export const Send = shellIcon(IconSend, 'Send')
 export const Settings = shellIcon(IconSettings, 'Settings')
 export const Settings2 = shellIcon(IconSettings2, 'Settings2')
+export const Shield = shellIcon(IconShield, 'Shield')
 export const ShieldLock = shellIcon(IconShieldLock, 'ShieldLock')
+export const ShieldOff = shellIcon(IconShieldOff, 'ShieldOff')
 export const SlidersHorizontal = shellIcon(IconAdjustmentsHorizontal, 'SlidersHorizontal')
 export const SmilePlusIcon = shellIcon(IconMoodPlus, 'SmilePlusIcon')
 export const Snowflake = shellIcon(IconSnowflake, 'Snowflake')

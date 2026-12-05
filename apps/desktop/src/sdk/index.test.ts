@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ackComposerInsert } from '@/app/chat/composer/focus'
@@ -12,14 +13,22 @@ import { clearAllSessionStates, publishSessionState } from '@/store/session-stat
 // dialers lets the tests observe the ONLY side effect that matters — whether
 // openGatewayForProfile was dialed.
 const warmMocks = vi.hoisted(() => ({
+  completeMcpDesktopOAuth: vi.fn(async () => ({ ok: true, tools: [] })),
   openGatewayForAgent: vi.fn(async (_connectionId: null | string, _profile: string) => undefined),
-  openGatewayForProfile: vi.fn(async (_profile: string) => undefined)
+  openGatewayForProfile: vi.fn(async (_profile: string) => undefined),
+  requestGatewayForAgent: vi.fn(async () => ({ ok: true }))
+}))
+
+vi.mock('@/lib/mcp-dashboard-oauth', async importOriginal => ({
+  ...((await importOriginal()) as Record<string, unknown>),
+  completeMcpDesktopOAuth: warmMocks.completeMcpDesktopOAuth
 }))
 
 vi.mock('@/store/gateway', async importOriginal => ({
   ...((await importOriginal()) as Record<string, unknown>),
   openGatewayForAgent: warmMocks.openGatewayForAgent,
-  openGatewayForProfile: warmMocks.openGatewayForProfile
+  openGatewayForProfile: warmMocks.openGatewayForProfile,
+  requestGatewayForAgent: warmMocks.requestGatewayForAgent
 }))
 
 describe('host.warmProfile routing contract', () => {
@@ -38,6 +47,98 @@ describe('host.warmProfile routing contract', () => {
     host.warmProfile('   ')
 
     expect(warmMocks.openGatewayForProfile).not.toHaveBeenCalled()
+  })
+})
+
+describe('host.completeMcpOAuth', () => {
+  it('ignores a catalog preset instead of adding the server from the retired MCP catalog', async () => {
+    warmMocks.completeMcpDesktopOAuth.mockClear()
+    warmMocks.requestGatewayForAgent.mockClear()
+
+    await expect(
+      host.completeMcpOAuth({
+        catalogPreset: 'linear',
+        profile: { connectionId: 'studio', profile: 'p' },
+        serverName: 'linear'
+      })
+    ).resolves.toEqual({ ok: true, tools: [] })
+
+    expect(warmMocks.completeMcpDesktopOAuth).toHaveBeenCalledWith(
+      expect.objectContaining({
+        profile: expect.objectContaining({ connectionId: 'studio', profile: 'p' }),
+        serverName: 'linear'
+      })
+    )
+    expect(warmMocks.requestGatewayForAgent).not.toHaveBeenCalled()
+  })
+
+  it('routes browser-hosted calls through the gateway REST flow with connectionId and profile intact', async () => {
+    const originalDesktop = (window as unknown as { hermesDesktop?: Window['hermesDesktop'] }).hermesDesktop
+    const callbackUrl = 'https://studio.example/api/mcp/oauth/callback/linear'
+    const authUrl = `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent(callbackUrl)}`
+    const popup = { closed: false, close: vi.fn(), location: { href: '' }, opener: {} as unknown }
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window)
+    const api = vi.fn(async (request: { method?: string; path: string }) => {
+      if (request.method === 'POST') {
+        return {
+          authorization_url: authUrl,
+          error: null,
+          flow_id: 'sdk-f1',
+          server_name: 'linear',
+          status: 'authorization_required'
+        }
+      }
+
+      return {
+        authorization_url: authUrl,
+        error: null,
+        flow_id: 'sdk-f1',
+        server_name: 'linear',
+        status: 'approved',
+        tools: []
+      }
+    })
+
+    warmMocks.completeMcpDesktopOAuth.mockClear()
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+      api,
+      connections: {
+        list: vi.fn(async () => ({
+          connections: [{ id: 'studio', kind: 'remote', label: 'Studio', url: 'https://studio.example' }],
+          primary: 'local',
+          secureTokenStorage: true,
+          version: 2
+        }))
+      },
+      openExternal: vi.fn(async () => {})
+    }
+
+    try {
+      await expect(
+        host.completeMcpOAuth({
+          profile: { connectionId: 'studio', profile: 'p' },
+          serverName: 'linear',
+          sleep: async () => {}
+        })
+      ).resolves.toMatchObject({ flow_id: 'sdk-f1', status: 'approved' })
+
+      expect(warmMocks.completeMcpDesktopOAuth).not.toHaveBeenCalled()
+      expect(api).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          connectionId: 'studio',
+          method: 'POST',
+          path: '/api/mcp/servers/linear/auth',
+          profile: 'p'
+        })
+      )
+      expect(popup.location.href).toBe(authUrl)
+    } finally {
+      delete document.documentElement.dataset.hermesDesktopHost
+      ;(window as unknown as { hermesDesktop?: Window['hermesDesktop'] }).hermesDesktop = originalDesktop
+      open.mockRestore()
+    }
   })
 })
 
@@ -426,7 +527,8 @@ describe('host.sessions session-list mutations', () => {
 describe('host.openWorkspace approval scope', () => {
   const paneData = (id: string) =>
     registry.getArea('panes').find(pane => pane.id === `plugin-workspace:${id}`)?.data as
-      undefined | { approvalScope?: string }
+      | undefined
+      | { approvalScope?: string }
 
   it('records a declared per-profile scope and drops it when the same id reopens without one', () => {
     const render = () => null

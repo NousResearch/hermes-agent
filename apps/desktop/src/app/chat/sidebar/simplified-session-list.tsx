@@ -1,9 +1,10 @@
 import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
-import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useState } from 'react'
+import { Fragment, type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
+import { sessionDotLabel } from '@/app/chat/session-status-dot'
 import { openSession } from '@/app/open-session'
 import { useStableNavigate } from '@/app/stable-navigate'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
@@ -12,22 +13,24 @@ import { Button } from '@/components/ui/button'
 import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip, Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
+import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
-import { $sessionDotStateById, hasLiveTurn, type SessionDotState, showsRunningArc } from '@/store/session-dot-state'
+import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
+import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
 
@@ -39,6 +42,17 @@ import {
   MAX_FOLDED_VISITED_KEEP
 } from './portal/agent-chat-cap'
 import { PortalRowMark } from './portal/portal-live-mark'
+import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
+import {
+  $subagentPopoverTarget,
+  isSubagentPopoverEligible,
+  noteSubagentPopoverPointer,
+  releaseSubagentPopoverAnchor,
+  scheduleSubagentPopoverHide,
+  scheduleSubagentPopoverOpen,
+  subagentPopoverIdFor
+} from './portal/portal-subagent-popover'
+import { PortalTypeLabel } from './portal/portal-type-label'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { SessionRowSlot } from './session-row-slots'
@@ -53,11 +67,17 @@ export interface SessionListCap {
   extra?: number
   onShowMore?: () => void
   onShowLess?: () => void
+  /** Older chats the backend has not sent yet: the agent pages them in once its loaded ones are all
+   *  shown, so paging lives inside the expanded agent that owns it (HADESK-268). */
+  loadMore?: { loading: boolean; onLoad: () => void }
 }
 interface SessionFoldState {
   shown: SessionInfo[]
   hiddenCount: number
   isExpanded: boolean
+  /** Show less is offered only when folding back would hide a chat: a page that brought in no
+   *  more of this list leaves it expanded with nothing to fold. */
+  collapsible: boolean
   foldable: boolean
 }
 
@@ -70,7 +90,7 @@ function resolveSessionFold(
   now: number
 ): SessionFoldState {
   if (!cap || searching) {
-    return { foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
+    return { collapsible: false, foldable: false, hiddenCount: 0, isExpanded: false, shown: ordered }
   }
 
   const softKeep = (row: SessionInfo) =>
@@ -87,9 +107,10 @@ function resolveSessionFold(
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
   const isExpanded = cap.showAll || extra > 0
-  const foldable = hiddenCount > 0 || (isExpanded && baseFolded.length < ordered.length)
+  const collapsible = isExpanded && baseFolded.length < ordered.length
+  const foldable = hiddenCount > 0 || Boolean(cap.loadMore) || collapsible
 
-  return { foldable, hiddenCount, isExpanded, shown }
+  return { collapsible, foldable, hiddenCount, isExpanded, shown }
 }
 
 function SessionFoldBar({
@@ -109,7 +130,7 @@ function SessionFoldBar({
       data-expanded={fold.isExpanded ? 'true' : undefined}
       data-slot="portal-session-more-row"
     >
-      {fold.hiddenCount > 0 && (
+      {fold.hiddenCount > 0 ? (
         <RowButton
           aria-expanded={fold.isExpanded}
           className="portal-session-more"
@@ -117,8 +138,20 @@ function SessionFoldBar({
         >
           {t.simplifiedAgents.showMoreChats}
         </RowButton>
+      ) : (
+        cap.loadMore && (
+          <RowButton
+            aria-busy={cap.loadMore.loading || undefined}
+            className="portal-session-more"
+            data-load-more=""
+            disabled={cap.loadMore.loading}
+            onClick={cap.loadMore.onLoad}
+          >
+            {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
+          </RowButton>
+        )
       )}
-      {fold.isExpanded && (
+      {fold.collapsible && (
         <RowButton
           aria-expanded={true}
           className="portal-session-more portal-session-less"
@@ -140,6 +173,8 @@ interface SimplifiedSessionListProps {
   cap?: SessionListCap
   searching?: boolean
   showAgent?: boolean
+  /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
+  agentLabel?: (row: SessionInfo) => null | string
   sessions: SessionInfo[]
   activeSessionId: string | null
   pinnedIds: ReadonlySet<string>
@@ -187,18 +222,80 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   return <PortalRowMark color={color} slot="session-status" state={state} />
 }
 
-function SessionAge({ row, now }: { row: SessionInfo; now: number }) {
-  const { t } = useI18n()
+function formatRowAge(
+  row: SessionInfo,
+  now: number,
+  t: Translations
+): { absolute: string; age: string; iso: string } {
   const timestamp = new Date((row.last_active || row.started_at) * 1000)
   const { unit, value } = coarseElapsed(now - timestamp.getTime())
   const units = { day: t.sidebar.row.ageDay, hour: t.sidebar.row.ageHour, minute: t.sidebar.row.ageMin }
   const age = unit === 'second' ? t.sidebar.row.ageNow : `${value}${units[unit]}`
-  const absoluteAge = formatMessageTimestamp(timestamp, t.assistant.thread)
+
+  return { absolute: formatMessageTimestamp(timestamp, t.assistant.thread), age, iso: timestamp.toISOString() }
+}
+
+interface SessionRowTrailingMetaProps {
+  activeSubagents: number
+  dotState: SessionDotState
+  mode: InterfaceMode
+  now: number
+  onTransitionStart: (revealAtMs: number) => void
+  pinned: boolean
+  row: SessionInfo
+  showAgent?: boolean
+  agentLabel?: (row: SessionInfo) => null | string
+}
+
+function SessionRowTrailingMeta({
+  activeSubagents,
+  agentLabel,
+  dotState,
+  mode,
+  now,
+  onTransitionStart,
+  pinned,
+  row,
+  showAgent
+}: SessionRowTrailingMetaProps) {
+  const { t } = useI18n()
+  const { absolute, age, iso } = formatRowAge(row, now, t)
+  const live = hasLiveTurn(dotState)
+  const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
+  const profile = showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
+  const label = (
+    <PortalTypeLabel
+      align="end"
+      live={live}
+      onTransitionStart={onTransitionStart}
+      segments={segments}
+      slotKey={`row:${sessionRowKey(row)}`}
+    />
+  )
 
   return (
-    <time aria-label={`${age}, ${absoluteAge}`} dateTime={timestamp.toISOString()} title={absoluteAge}>
-      {age}
-    </time>
+    <span className="portal-session-meta" data-slot="session-meta">
+      {profile && (
+        <>
+          <OverflowTip label={profile} placement="row">
+            <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`} className="portal-session-meta-agent">
+              {profile}
+            </span>
+          </OverflowTip>
+          <span aria-hidden="true" className="portal-session-meta-sep">
+            ·
+          </span>
+        </>
+      )}
+      {!showAgent && pinned && <span aria-label={t.sidebar.pinned} className="sr-only" role="img" />}
+      {live ? (
+        label
+      ) : (
+        <time aria-label={`${age}, ${absolute}`} dateTime={iso} title={absolute}>
+          {label}
+        </time>
+      )}
+    </span>
   )
 }
 
@@ -209,7 +306,7 @@ interface SessionRowProps extends Omit<
   row: SessionInfo
   selected: boolean
   surface: ListSurface
-  meta: ReactNode
+  now: number
   /** Drag bindings and the keyboard move, when the list can be reordered. */
   sortable?: ReturnType<typeof useSortableBindings>
   onMove?: (step: -1 | 1) => void
@@ -264,12 +361,37 @@ function handEscapeToListDrag() {
   window.addEventListener('blur', off, { once: true })
 }
 
-function SessionRow({ row, selected, surface, meta, sortable, onMove, ...props }: SessionRowProps) {
+function SessionRow({ row, selected, surface, now, sortable, onMove, ...props }: SessionRowProps) {
   const { t } = useI18n()
   const navigate = useStableNavigate()
+  const rowRef = useRef<HTMLDivElement | null>(null)
   const title = sessionTitle(row)
   const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? 'idle')
+  const activeSubagents = useStoreSelector($sessionSubagentSummaryById, map => map[row.id]?.activeCount ?? 0)
+  const mode = useStore($interfaceMode)
+  const popoverOpenHere = useStoreSelector($subagentPopoverTarget, target => target?.sessionId === row.id)
+  const { onTransitionStart, revealing, titleRef, titleStyle } = useTitleRevealMask()
   const liveTurn = hasLiveTurn(dotState)
+  const popoverEligible = isSubagentPopoverEligible(dotState, activeSubagents)
+  const popoverId = subagentPopoverIdFor(row.id)
+  const stateLabel =
+    rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
+  const rowAccessibleName = stateLabel ? `${title}, ${stateLabel}` : title
+
+  // The row element can be replaced while this row stays mounted (a twin drops its context-menu
+  // wrapper), so the release follows the element, not the component.
+  const attachRow = useCallback((rowEl: HTMLDivElement | null) => {
+    rowRef.current = rowEl
+
+    return () => {
+      rowRef.current = null
+
+      if (rowEl) {
+        releaseSubagentPopoverAnchor(rowEl)
+      }
+    }
+  }, [])
+
   const pinned = props.pinnedIds.has(sessionRowKey(row))
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
@@ -300,6 +422,17 @@ function SessionRow({ row, selected, surface, meta, sortable, onMove, ...props }
   // focusable button, as in the classic sidebar: plugin decorations (`sessionRow.*`) sit in the row
   // beside that button, never inside it, so an interactive one stays a control of its own.
   // Both wear aria-current: the row for the selection rule, the button so Tab announces the page.
+  const titleSpan = (
+    <span
+      className={revealing ? 'portal-session-title portal-title-reveal' : 'portal-session-title'}
+      data-slot="session-title"
+      ref={titleRef}
+      style={titleStyle}
+    >
+      {title}
+    </span>
+  )
+
   const button = (
     <div
       aria-current={selected ? 'page' : undefined}
@@ -334,6 +467,20 @@ function SessionRow({ row, selected, surface, meta, sortable, onMove, ...props }
           }
         })
       }
+      onMouseEnter={event => {
+        noteSubagentPopoverPointer(event.currentTarget)
+
+        if (popoverEligible) {
+          scheduleSubagentPopoverOpen({ anchorEl: event.currentTarget, popoverId, sessionId: row.id }, false)
+        }
+      }}
+      onMouseLeave={event => {
+        noteSubagentPopoverPointer(null)
+
+        if (popoverEligible) {
+          scheduleSubagentPopoverHide()
+        }
+      }}
       // The row is the drag handle for both gestures at once, as the classic row is
       // (session-row.tsx): the list's own reorder (dnd-kit), and the shared session drag that
       // carries a chat into a pane — or, the other way, lands it back in a list as a pin · unpin.
@@ -372,26 +519,45 @@ function SessionRow({ row, selected, surface, meta, sortable, onMove, ...props }
 
         sortable?.dragHandleProps.onPointerDown?.(event)
       }}
+      ref={attachRow}
     >
-      {showsRunningArc(dotState) && <span aria-hidden="true" className="arc-border arc-row" />}
       <SessionRowMark row={row} state={dotState} />
       {/* Wrappers with no box: a row no plugin decorates (or one it declines) keeps its geometry. */}
       <span className="contents" data-slot="session-row-leading">
         <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
       </span>
-      <RowButton aria-current={selected ? 'page' : undefined} className="portal-session-open">
-        <OverflowTip label={title}>
-          <span className="portal-session-title" data-slot="session-title">
-            {title}
-          </span>
-        </OverflowTip>
+      <RowButton
+        aria-current={selected ? 'page' : undefined}
+        aria-describedby={popoverOpenHere ? popoverId : undefined}
+        aria-label={rowAccessibleName}
+        className="portal-session-open"
+        onBlur={() => {
+          if (popoverOpenHere) {
+            scheduleSubagentPopoverHide()
+          }
+        }}
+        onFocus={() => {
+          if (popoverEligible && rowRef.current) {
+            scheduleSubagentPopoverOpen({ anchorEl: rowRef.current, popoverId, sessionId: row.id }, true)
+          }
+        }}
+      >
+        {popoverEligible ? titleSpan : <OverflowTip label={title}>{titleSpan}</OverflowTip>}
       </RowButton>
       <span className="contents" data-slot="session-row-trailing">
         <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(row)} />
       </span>
-      <span className="portal-session-meta" data-slot="session-meta">
-        {meta}
-      </span>
+      <SessionRowTrailingMeta
+        activeSubagents={activeSubagents}
+        agentLabel={props.agentLabel}
+        dotState={dotState}
+        mode={mode}
+        now={now}
+        onTransitionStart={onTransitionStart}
+        pinned={pinned}
+        row={row}
+        showAgent={props.showAgent}
+      />
     </div>
   )
 
@@ -501,32 +667,6 @@ export function SimplifiedSessionList({
 
   const ordered = partition(sessions).flat()
 
-  const metaFor = (row: SessionInfo) => {
-    if (props.showAgent) {
-      const profile = defaultAgentDisplayName(row.profile || 'default')
-
-      return (
-        <>
-          <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`} className="portal-session-meta-agent">
-            {profile}
-          </span>
-          <span aria-hidden className="portal-session-meta-sep">
-            ·
-          </span>
-          <SessionAge now={now} row={row} />
-        </>
-      )
-    }
-    // Figma 147:7470 draws no pin glyph in an agent's list; the pinned-first order is still named
-    // for assistive tech.
-    return (
-      <>
-        {isPinned(row) && <span aria-label={t.sidebar.pinned} className="sr-only" role="img" />}
-        <SessionAge now={now} row={row} />
-      </>
-    )
-  }
-
   // A search lists every match; otherwise the cap keeps the selected chats and chats with a live
   // turn unconditionally, and bounds extra unread rows (backend or client dot) so unread bursts
   // never swallow sibling agents.
@@ -626,7 +766,7 @@ export function SimplifiedSessionList({
       <Row
         {...props}
         key={keys[index]}
-        meta={metaFor(row)}
+        now={now}
         onMove={sortable ? step => move(keys, index, step, document.activeElement as HTMLElement) : undefined}
         row={row}
         selected={isSelected(row)}

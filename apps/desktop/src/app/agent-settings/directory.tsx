@@ -2,7 +2,7 @@ import './agent-settings.css'
 
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { AgentOrb } from '@/components/ui/agent-orb'
@@ -10,31 +10,32 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ErrorState } from '@/components/ui/error-state'
 import { SearchField } from '@/components/ui/search-field'
-import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
+import { ChevronDown } from '@/lib/icons'
+import { useBots } from '@/plugins/hermes-bots/i18n'
+import { createBotSection } from '@/plugins/hermes-bots/user-sections'
+import { SectionNameDialog } from '@/plugins/hermes-bots/user-sections-ui'
+import { $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { $profiles, refreshProfiles } from '@/store/profile'
 
+import { type AgentSectionBlock, useAgentSections } from '../chat/sidebar/agent-sections'
+import { useBotModeLoaded } from '../chat/sidebar/simplified-bot-chat-row'
 import { useFleetRoster } from '../chat/sidebar/use-fleet-roster'
 import { type SimplifiedAgent, useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
 import { usePageFrameCopy } from '../overlays/page-frame-copy'
 import { AgentsFrameFallback } from '../overlays/page-frame-fallback'
-import {
-  PAGE_SIDEBAR_NARROW,
-  PageSidebarCaption,
-  PageSidebarList,
-  PageSidebarPanel,
-  PageSidebarRow
-} from '../overlays/page-sidebar'
-import { Panel, PanelEmpty, PanelHeader } from '../overlays/panel'
+import { PageSidebarCaption, PageSidebarList, PageSidebarPanel, PageSidebarRow } from '../overlays/page-sidebar'
+import { Panel, PanelEmpty } from '../overlays/panel'
+import { PageHeader } from '../redesign/page-header'
+import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 import { SETTINGS_ROUTE } from '../routes'
 
 import { isDefaultAgent } from './default-agent'
-import { $lastViewedAgent, agentMachine, agentPageHref, pickLandingAgent } from './landing'
+import { agentMachine } from './landing'
 import { NewAgentButton } from './new-agent-button'
-
 /** A short roster is scanned, not searched; the field appears once the list outgrows a glance. */
 const SEARCH_FROM = 9
 
@@ -69,9 +70,7 @@ function useAgentRoster() {
   const fallbackMachine = registry?.primary ?? owner
 
   const fallbackProfile =
-    agentMachine(fallbackMachine) === agentMachine(owner)
-      ? profiles.find(item => item.is_default)?.name
-      : 'default'
+    agentMachine(fallbackMachine) === agentMachine(owner) ? profiles.find(item => item.is_default)?.name : 'default'
 
   const load = useEmptyRosterLoad(agents.length === 0)
 
@@ -172,47 +171,150 @@ export function AgentNavigation({ profile, connectionId }: AgentNavigationProps)
   )
 }
 
-/** The Agents destination. A normal window opens an agent's page (its column lists the others);
- *  a narrow one, where that column folds away, lands on the list itself and a row opens the page. */
+/** Full-page Agents card grid (Figma 2663:15013): 2-column surface with 50px orbs, machine subtitle,
+ *  plain "Default · " prefix, and trailing chevron. */
+function AgentDirectoryGrid({ agents, isDefault }: Omit<AgentRowsProps, 'selected'>) {
+  const { t } = useI18n()
+  const navigate = useNavigate()
+  const { search } = useLocation()
+
+  return (
+    <PageCard>
+      <div className="agent-directory-grid">
+        {agents.map(agent => {
+          const defaultAgent = isDefault(agent)
+          const subtitle = defaultAgent ? `${t.profiles.defaultBadge} · ${agent.gateway}` : agent.gateway
+
+          return (
+            <button
+              aria-label={`${agent.label} · ${agent.gateway}`}
+              className="agent-directory-card"
+              key={agent.id}
+              onClick={() => navigate(agentTabHref(agent, search))}
+              type="button"
+            >
+              <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={50} />
+              <span className="agent-directory-card-copy">
+                <span className="agent-directory-card-name">{agent.label}</span>
+                <span className="agent-directory-card-meta">{subtitle}</span>
+              </span>
+              <Codicon aria-hidden className="agent-directory-card-chevron" name="chevron-right" />
+            </button>
+          )
+        })}
+      </div>
+    </PageCard>
+  )
+}
+
+interface AgentDirectorySectionsProps extends Omit<AgentRowsProps, 'agents' | 'selected'> {
+  blocks: AgentSectionBlock[]
+  /** A search holds every section open and drops the ones it emptied. */
+  searching: boolean
+}
+
+/** The grid split into Bot Mode's roster sections, in their stored order with unfiled agents last,
+ *  each a disclosure whose state persists with the sidebar's own. An empty section keeps its heading
+ *  (it is somewhere the user made); an empty Unassigned does not. */
+function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectorySectionsProps) {
+  const b = useBots()
+  const { t } = useI18n()
+  const expanded = useStore($sidebarAgentExpanded)
+
+  return blocks
+    .filter(block => block.rows.length > 0 || (block.id && !searching))
+    .map(block => {
+      const id = JSON.stringify(['agents-page-section', block.id])
+      const open = searching || (expanded[id] ?? true)
+      const name = block.name || b.sections.unassigned
+
+      return (
+        <div aria-label={name} className="agent-directory-group" key={block.key} role="group">
+          <PageSectionHeader
+            heading="h3"
+            meta={block.rows.length}
+            title={
+              <button
+                aria-expanded={open}
+                aria-label={`${open ? t.common.collapse : t.common.expand}: ${name}`}
+                className="agent-directory-group-toggle"
+                disabled={searching}
+                onClick={() => $sidebarAgentExpanded.set({ ...$sidebarAgentExpanded.get(), [id]: !open })}
+                type="button"
+              >
+                <span className="agent-directory-group-name">{name}</span>
+                <ChevronDown aria-hidden className="agent-directory-group-chevron" />
+              </button>
+            }
+          />
+          {open && block.rows.length > 0 && <AgentDirectoryGrid agents={block.rows} isDefault={isDefault} />}
+        </div>
+      )
+    })
+}
+
+/** Bot Mode's New section, from the Bots pane's own dialog and action: an empty section the agents'
+ *  menus then file into. Offered only while Bot Mode is loaded. */
+function NewSectionButton() {
+  const b = useBots()
+  const botMode = useBotModeLoaded()
+  const [open, setOpen] = useState(false)
+
+  if (!botMode) {
+    return null
+  }
+
+  return (
+    <>
+      <Button onClick={() => setOpen(true)} variant="secondary">
+        <Codicon name="new-folder" />
+        {b.sections.newSection}
+      </Button>
+      <SectionNameDialog
+        initialName=""
+        mode="create"
+        onOpenChange={setOpen}
+        onSubmit={name => createBotSection(name)}
+        open={open}
+      />
+    </>
+  )
+}
+
+/** The Agents destination (HADESK-265 §6 / Figma 2663:15013): lands directly on the full-page
+ *  2-column Agents surface; selecting an agent opens its full-page view with an Agents / breadcrumb. */
 export function AgentDirectory({ onClose }: { onClose: () => void }) {
   const { t } = useI18n()
   const frame = usePageFrameCopy()
-  const narrow = useMediaQuery(PAGE_SIDEBAR_NARROW)
-  const lastViewed = useStore($lastViewedAgent)
+  const navigate = useNavigate()
   const [query, setQuery] = useState('')
   const { agents, isDefault, failed, retry } = useAgentRoster()
-  const landing = pickLandingAgent(agents, lastViewed, isDefault)
-  const navigate = useNavigate()
-  const target = landing && !narrow ? agentPageHref(landing) : null
+  const sectionsOf = useAgentSections()
 
-  useEffect(() => {
-    if (target) {
-      navigate(target, { replace: true })
-    }
-  }, [navigate, target])
+  const headerActions = (
+    <div className="flex items-center gap-3">
+      <NewSectionButton />
+      <Button
+        onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())}
+        variant="secondary"
+      >
+        <Codicon name="cloud-download" />
+        {t.profiles.importProfile}
+      </Button>
+      <NewAgentButton />
+    </div>
+  )
 
   if (failed) {
     return (
-      <Panel hideClose onClose={onClose}>
-        <PanelHeader
-          actions={
-            <div className="flex items-center gap-2">
-              <Button onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())} variant="outline">
-                <Codicon name="cloud-download" />
-                {t.profiles.importProfile}
-              </Button>
-              <NewAgentButton />
-            </div>
-          }
-          subtitle={frame.agentsDescription}
-          title={t.profiles.title}
-        />
+      <Panel contentClassName="agent-directory page-stage" hideClose onClose={onClose}>
+        <PageHeader actions={headerActions} description={frame.agentsDescription} title={t.profiles.title} />
         <RosterFailure error={failed.error} onRetry={retry} />
       </Panel>
     )
   }
 
-  if (!landing || target) {
+  if (agents.length === 0) {
     return <AgentsFrameFallback onClose={onClose} />
   }
 
@@ -220,37 +322,48 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
   const visible = agents.filter(agent => `${agent.label} ${agent.gateway}`.toLocaleLowerCase().includes(needle))
 
   return (
-    <Panel hideClose onClose={onClose}>
-      <PanelHeader
-        actions={
-          <div className="flex items-center gap-2">
-            <Button onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())} variant="outline">
-              <Codicon name="cloud-download" />
-              {t.profiles.importProfile}
-            </Button>
-            <NewAgentButton />
-          </div>
-        }
-        subtitle={frame.agentsDescription}
-        title={t.profiles.title}
-      />
-      {agents.length >= SEARCH_FROM && (
-        <SearchField
-          aria-label={t.profiles.title}
-          containerClassName="mb-6"
-          escapeClears
-          onChange={setQuery}
-          placeholder={t.titlebar.search}
-          value={query}
-          variant="box"
-        />
-      )}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {visible.length === 0 ? (
-          <PanelEmpty title={t.commandCenter.noResults} />
-        ) : (
-          <AgentRows agents={visible} isDefault={isDefault} />
+    <Panel contentClassName="agent-directory page-stage" hideClose onClose={onClose}>
+      <div className="agent-directory-scroll" data-scrolls="">
+        <PageHeader actions={headerActions} description={frame.agentsDescription} title={t.profiles.title} />
+        {agents.length >= SEARCH_FROM && (
+          <SearchField
+            aria-label={t.profiles.title}
+            containerClassName="mb-6"
+            escapeClears
+            onChange={setQuery}
+            placeholder={t.titlebar.search}
+            value={query}
+            variant="box"
+          />
         )}
+        <div className="agent-directory-sections">
+          <PageSection meta={visible.length} title="Your agents">
+            {visible.length === 0 ? (
+              <PanelEmpty title={t.commandCenter.noResults} />
+            ) : sectionsOf ? (
+              <AgentDirectorySections blocks={sectionsOf(visible)} isDefault={isDefault} searching={Boolean(needle)} />
+            ) : (
+              <AgentDirectoryGrid agents={visible} isDefault={isDefault} />
+            )}
+          </PageSection>
+          <PageSection title="All agents">
+            <PageCard>
+              <div className="agent-directory-shared-row">
+                <div className="agent-directory-card-copy">
+                  <span className="agent-directory-card-name">AI accounts &amp; keys</span>
+                  <span className="agent-directory-card-meta">Shared by all your agents. Managed in Settings.</span>
+                </div>
+                <button
+                  className="agent-directory-settings-link"
+                  onClick={() => navigate(`${SETTINGS_ROUTE}?tab=billing`)}
+                  type="button"
+                >
+                  Open in Settings
+                </button>
+              </div>
+            </PageCard>
+          </PageSection>
+        </div>
       </div>
     </Panel>
   )

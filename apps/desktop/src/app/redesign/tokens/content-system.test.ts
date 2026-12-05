@@ -52,13 +52,37 @@ describe('the content system (LB-08)', () => {
     }
   })
 
+  it('lets a chosen font lead every face but raw data, and keeps the mono look without one (HADESK-254)', () => {
+    const faces = [...type.matchAll(/(--portal-font-[\w-]+):\s*([^;]+);/g)].map(([, name, value]) => ({
+      name: name!,
+      value: value!.trim()
+    }))
+
+    expect(faces.map(face => face.name)).toEqual(expect.arrayContaining(['--portal-font-mono', '--portal-font-signal']))
+
+    for (const { name, value } of faces.filter(face => face.name !== '--portal-font-mono')) {
+      expect(value, name).toMatch(/^var\(--dt-font-chosen,/)
+    }
+
+    // Without a chosen font, signal text keeps the mono face Figma draws.
+    expect(declarations(type, '--portal-font-signal')[0]).toContain('var(--dt-font-mono)')
+
+    // Sidebar tags, ages, statuses, captions and keycaps are signal text, not raw data.
+    for (const name of ['--portal-sidebar-meta-font', '--portal-sidebar-label-font', '--portal-sidebar-key-font']) {
+      expect(declarations(read('sidebar.css'), name), name).toEqual(['var(--portal-font-signal)'])
+    }
+  })
+
   it('sets descriptions and metadata in Mona Sans, never the mono face', () => {
     expect(declarations(type, '--portal-settings-meta-font')).toEqual(['var(--portal-font-body)'])
   })
 
-  it('draws page titles at Oswald ExtraLight with -3px tracking', () => {
-    expect(declarations(type, '--portal-weight-extralight')).toEqual(['200'])
-    expect(declarations(type, '--portal-tracking-title')).toEqual(['-3px'])
+  it('draws page titles at Oswald Regular (400) with -1px tracking and bumps Mona Sans baseline to 500/600 (HADESK-332)', () => {
+    expect(declarations(type, '--portal-weight-display')).toEqual(['400'])
+    expect(declarations(type, '--portal-weight-regular')).toEqual(['500'])
+    expect(declarations(type, '--portal-weight-medium')).toEqual(['600'])
+    expect(declarations(type, '--portal-weight-semibold')).toEqual(['600'])
+    expect(declarations(type, '--portal-tracking-title')).toEqual(['-1px'])
     expect(declarations(type, '--portal-settings-h1-tracking')).toEqual(['var(--portal-tracking-title)'])
   })
 
@@ -99,7 +123,12 @@ describe('the content system (LB-08)', () => {
   it('keeps popovers, menus and drawers on a solid floating fill', () => {
     const elevated = [...declarations(color, '--portal-surface-elevated')]
 
-    expect(elevated).toEqual(['var(--portal-raw-elevated-dark)', 'var(--portal-raw-elevated-light)'])
+    // Base (Portal dark), Portal light, then a custom skin's own elevated seed.
+    expect(elevated).toEqual([
+      'var(--portal-raw-elevated-dark)',
+      'var(--portal-raw-elevated-light)',
+      'var(--ui-bg-elevated)'
+    ])
 
     for (const name of ['--portal-raw-elevated-dark', '--portal-raw-elevated-light']) {
       for (const value of declarations(raw, name)) {

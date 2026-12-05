@@ -14,6 +14,11 @@ import {
   $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
+import {
+  $portalCarriedSessions,
+  sidebarPortalCarriedRows,
+  withPortalCarriedMembership
+} from '@/store/portal-projects-carried'
 import { $sessionListProfileScope, messagingTotalsKey, sidebarProfileForScope } from '@/store/profile'
 import {
   $cronSessions,
@@ -32,15 +37,26 @@ import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
 
+import { messagingPageOwners } from './portal/agent-paging'
 import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
 import { sessionRowKey } from './simplified-session-identity'
 import { ambiguousSessionIds, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
-import { sessionAgentKey, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
+import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
 import type { ChatSidebar } from './index'
+
+// A loaded row owns the rich metadata, but must not make a session look older than its search hit.
+function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<string, number>): SessionInfo {
+  const reported = reportedActivity.get(sessionRowKey(row))
+
+  return reported !== undefined && reported > (row.last_active || row.started_at)
+    ? { ...row, last_active: reported }
+    : row
+}
+
 /** Session ownership and writes for the normal agent sidebar. */
 export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const { t } = useI18n()
@@ -50,6 +66,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const messaging = useStore($messagingSessions)
   const cron = useStore($cronSessions)
   const removed = useStore($removedSessionIds)
+  const carried = useStore($portalCarriedSessions)
   const pinIds = useStore($pinnedSessionIds)
   const unconfirmed = useStore($unconfirmedPinWrites)
   const activeSessionId = useStore($focusedStoredSessionId)
@@ -99,20 +116,20 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [revealSession, setRevealSession] = useState<{ key: string } | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
 
-  const allCandidates = useMemo(
-    () =>
-      [
-        ...new Map(
-          [...pinWrites.rows, ...cron, ...messaging, ...sessions].map(row => [
-            sessionRowKey(row, sessionPinId(row)),
-            row
-          ])
-        ).values()
-      ]
-        .filter(row => !row.hidden && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
-        .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
-    [sessions, messaging, cron, removed, pinWrites.rows]
-  )
+  const allCandidates = useMemo(() => {
+    const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
+    const carriedRows = sidebarPortalCarriedRows(carried, owner)
+    // Older chats this window moved come first, so a loaded row for the same chat replaces them.
+    const pinned = withPortalCarriedMembership(pinWrites.rows, carriedRows, keyFor)
+
+    return [
+      ...new Map(
+        [...carriedRows, ...pinned, ...cron, ...messaging, ...sessions].map(row => [keyFor(row), row])
+      ).values()
+    ]
+      .filter(row => !row.hidden && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
+      .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at))
+  }, [carried, owner, sessions, messaging, cron, removed, pinWrites.rows])
 
   const all = useMemo(() => allCandidates.filter(row => !row.archived), [allCandidates])
 
@@ -142,14 +159,25 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       isSearching
         ? [
             ...new Map(
-              [...search.rows, ...(showArchived ? archivedCandidates : allCandidates).filter(matches)].map(row => [
-                sessionRowKey(row),
-                row
-              ])
+              [
+                ...search.rows,
+                ...(showArchived ? archivedCandidates : allCandidates)
+                  .filter(matches)
+                  .map(row => withReportedActivity(row, search.reportedActivity))
+              ].map(row => [sessionRowKey(row), row])
             ).values()
           ]
         : restingPool,
-    [allCandidates, archivedCandidates, isSearching, matches, restingPool, search.rows, showArchived]
+    [
+      allCandidates,
+      archivedCandidates,
+      isSearching,
+      matches,
+      restingPool,
+      search.reportedActivity,
+      search.rows,
+      showArchived
+    ]
   )
 
   // Archived chats stay out of the resting list unless the Archived filter or search is active;
@@ -171,10 +199,18 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   }, [dotStates, isSearching, removed, searchRows, showArchived, statusFilter])
   useIaSearchMetrics(trimmedQuery, search.pending, search.failed, rows.length)
   const agents = useSimplifiedAgents(rows)
-  const pinnedBase = showArchived
-    ? []
-    : filterPortalSessions(simplifiedPins(all, pinIds, unconfirmed, pinWrites.value), statusFilter, dotStates)
-  const pinnedIds = new Set(pinnedBase.map(row => sessionRowKey(row)))
+
+  // Search keystrokes re-render this hook; the pin bucket, its key set and owner collisions only move
+  // when the sessions, pins or filters they read from do.
+  const pinnedBase = useMemo(
+    () =>
+      showArchived
+        ? []
+        : filterPortalSessions(simplifiedPins(all, pinIds, unconfirmed, pinWrites.value), statusFilter, dotStates),
+    [all, dotStates, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
+  )
+  const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
+  const ambiguousIds = useMemo(() => ambiguousSessionIds([...all, ...rows]), [all, rows])
   const shared = {
     searching: Boolean(query.trim()),
     activeSessionId,
@@ -184,7 +220,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     onDeleteSession: props.onDeleteSession,
     onArchiveSession: props.onArchiveSession,
     onBranchSession: props.onBranchSession,
-    ambiguousIds: ambiguousSessionIds([...all, ...rows]),
+    ambiguousIds,
     onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
       void updateRow(row, field, value)
     }
@@ -236,6 +272,55 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     props.onResumeSession(id, row)
   }
 
+  // Older chats are paged in from inside the agent that owns them (HADESK-268), so each agent answers
+  // for its own profile's page flag. The flags are keyed by profile alone and come from the machine
+  // the list was read from (portal-agent-groups' chat counts read them the same way).
+  const messagingPages = useMemo(
+    () =>
+      messagingPageOwners({
+        messaging,
+        platforms: props.onLoadMoreMessaging ? pageableMessaging : [],
+        scope: messagingProfile,
+        totals: messagingTotals
+      }),
+    [messaging, messagingProfile, messagingTotals, pageableMessaging, props.onLoadMoreMessaging]
+  )
+
+  const agentHasMore = useCallback(
+    (agent: SimplifiedAgent) => {
+      const profile = agent.targetProfile || agent.profile
+      const open = (other: SimplifiedAgent) =>
+        !hiddenAgents.includes(agentKey(other)) && (expanded[agentKey(other)] ?? true)
+
+      // Until a page says whose they are, unloaded messaging chats stay reachable: from the agents
+      // they were loaded from, or from every open agent once all of those are folded.
+      const unowned =
+        messagingPages.maybe.has(profile) ||
+        (messagingPages.unknown &&
+          !agents.agents.some(
+            other =>
+              other.connectionId === agents.owner &&
+              messagingPages.maybe.has(other.targetProfile || other.profile) &&
+              open(other)
+          ))
+
+      return (
+        !showArchived &&
+        agent.connectionId === agents.owner &&
+        (Boolean(truncated[profile]) || messagingPages.owners.has(profile) || unowned)
+      )
+    },
+    [agents, expanded, hiddenAgents, messagingPages, showArchived, truncated]
+  )
+
+  const pinned = useMemo(
+    () =>
+      pinnedBase
+        .filter(row => matches(row) && (query.trim() || !hiddenAgents.includes(sessionAgentKey(row, owner))))
+        .map(row => (isSearching ? withReportedActivity(row, search.reportedActivity) : row)),
+    [hiddenAgents, isSearching, matches, owner, pinnedBase, query, search.reportedActivity]
+  )
+
   return {
     t,
     all,
@@ -258,9 +343,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     showArchived,
     dotStates,
     filtering,
-    pinned: pinnedBase.filter(row => matches(row) && (query.trim() || !hiddenAgents.includes(sessionAgentKey(row, owner)))),
-    hasMore:
-      !showArchived &&
-      (Object.values(truncated).some(Boolean) || Boolean(pageableMessaging.length && props.onLoadMoreMessaging))
+    pinned,
+    agentHasMore
   }
 }

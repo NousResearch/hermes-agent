@@ -48,8 +48,7 @@ def test_pyright_uses_the_project_interpreter_before_hermes(tmp_path, monkeypatc
         workspace_root=str(project), install_strategy="off",
         binary_overrides={"pyright": [sys.executable]}, trusted=True,
     )
-    server = servers.find_server_for_file(str(project / "app.py"))
-    assert server is not None
+    server = next(s for s in servers.SERVERS if s.server_id == "pyright")
     spec = server.build_spawn(str(project), context)
     assert spec is not None
     assert spec.initialization_options["python"]["pythonPath"] == str(pm_python)

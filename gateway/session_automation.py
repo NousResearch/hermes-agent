@@ -579,11 +579,11 @@ def snapshot_automation(authority, adapter, event, identity):
     return {'text': event.text, 'native_text_v1': envelope}, entry
 
 
-# The process-registry producers whose admission identity (``producer_identity``: a JSON list
-# ``[type, producer id, incarnation]``) names the turn's ``turn_origin()``.
+# The producers whose admission identity (a JSON list ``[type, producer id, incarnation]``: a
+# process-registry ``producer_identity``, or a Kanban ``route_wake_identity``) names the turn's ``turn_origin()``.
 _IDENTITY_ORIGINS = {'async_delegation': 'delegation_result', 'completion': 'process_notification',
                      'watch_match': 'process_notification', 'watch_disabled': 'process_notification',
-                     'heartbeat': 'process_notification'}
+                     'heartbeat': 'process_notification', 'kanban-wake': 'kanban_wake'}
 
 
 def _identity_origin(descriptor):
@@ -685,7 +685,7 @@ def check_local_automation(authority, ref, row, *, route=None):
     from gateway.session_detached import own_detached_key, route_entry
     # Admitted while its chat was elsewhere: the conversation's own key, whichever route it is on now.
     admitted = descriptor.get('route') if own_detached_key(descriptor.get('route'), ref.session_id) else route
-    if (not route or set(payload) != {'text', 'local_automation_v1'}
+    if (not route or not admitted or set(payload) != {'text', 'local_automation_v1'}
             or row['principal_id'] != 'automation:' + admitted
             or descriptor['owner'] != ref.session_id or descriptor['route'] != admitted
             or descriptor['identity'] != row['request_id']):
@@ -987,6 +987,7 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
                                                             'gateway_session_id': entry.session_id,
                                                             **(metadata or {})})
         event._heartbeat_session_id = heartbeat_session_id
+        restore_origin(event, {'identity': identity})
         await authority.admit_automation(adapter, event, identity, replay=replay)
         return True
     from gateway.session_envelope import restore_native
@@ -1002,5 +1003,6 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
                                                         **(metadata or {})})
     # A heartbeat-form wake (``/loop … --later --forever``) delivers as quietly as a heartbeat did.
     event._heartbeat_session_id = heartbeat_session_id
+    restore_origin(event, {'identity': identity})
     await authority.admit_automation(adapter, event, identity, replay=replay)
     return True

@@ -528,7 +528,7 @@ def create_custom_toolset(name: str, description: str, tools: list[str] | None =
     TOOLSETS[name] = _ts(description, tools or [], includes or [])
 
 
-def get_toolset_info(name: str) -> dict[str, Any]:
+def get_toolset_info(name: str) -> Optional[dict[str, Any]]:
     """Toolset definition plus its resolved tools, or None if unknown."""
     toolset = get_toolset(name)
     if not toolset:
@@ -758,7 +758,7 @@ def enabled_mcp_server_names(config: dict) -> set[str]:
     """MCP servers globally enabled in config.yaml or by a plugin (shared by platform + cron resolvers). Enabled
     unless ``enabled`` is explicitly falsey; portable-plugin servers (in-memory) count — enabling the plugin is
     the opt-in."""
-    from tools.mcp.common import mcp_server_enabled
+    from tools.mcp.models import mcp_server_enabled
 
     mcp_servers = (config or {}).get("mcp_servers") or {}
     names = {
@@ -1052,7 +1052,8 @@ def _merge_mcp_servers(
     """Explicit passthrough entries plus this platform's MCP servers: listed names form an allowlist, else every
     globally enabled server (when ``include_default_mcp_servers``); the ``no_mcp`` sentinel disables all."""
     enabled_mcp_servers = enabled_mcp_server_names(config)
-    configured = config.get("mcp_servers") if isinstance(config.get("mcp_servers"), dict) else {}
+    raw_mcp = config.get("mcp_servers")
+    configured: dict[str, Any] = raw_mcp if isinstance(raw_mcp, dict) else {}
     known = enabled_mcp_servers | {str(name) for name in configured}
     # ``mcp-<server>`` names the same server as its bare alias: either spelling selects only that server
     # (unless a server is literally named ``mcp-<server>``).

@@ -14,9 +14,11 @@ import {
 } from '@/app/shell/statusbar-controls'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
+import { $browserShortViewport, $virtualKeyboardOpen } from '@/lib/browser-viewport'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { syncApprovalModeForProfile } from '@/store/approval-mode'
 import { $gateway } from '@/store/gateway'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
@@ -25,17 +27,24 @@ import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
 
 import { usePortalStatusBarCopy } from './portal-status-bar-copy'
 
-/** The classic statusbar's items that describe the chat being worked in, in the bar's order: where
- *  it runs first, then what the turn is doing, then what it may do unasked. */
+/** The classic statusbar's live readouts that belong on the redesign's bar, in bar order:
+ *  workspace first, then turn/cache/usage/resource readouts, then approval mode. */
 const CHAT_STATUS_IDS: readonly string[] = [
   'workspace-cwd',
   'running-timer',
   'context-usage',
   'cache-hit-rate',
+  'prompt-cache',
   'tokens-per-second',
   'session-timer',
+  'plan-usage',
+  'system-resources',
   'approval-mode'
 ]
+
+/** The update pills close the bar, after plugin chips, as on the classic bar: a waiting update has
+ *  to be in sight, not two clicks into the Settings menu. */
+const TRAILING_STATUS_IDS: readonly string[] = ['version-client', 'version-backend']
 
 /** Items the redesign's own chrome already carries: the popover's header opens the Command Center,
  *  the tool rail the terminal, and the popover's first card is the gateway's health. */
@@ -47,9 +56,13 @@ const OPEN_ATTRIBUTE = 'data-portal-status-bar'
 /** Must match the phone breakpoint in portal-status-bar.css, which takes the whole bar off screen. */
 const BAR_HIDDEN_QUERY = '(max-width: 639.98px), (max-height: 30rem)'
 
-/** Whether the responsive CSS has taken the bar off screen. The bar's preference can still say
- *  "open" there, so the System popover has to take over everything the bar would have carried. */
+/** Whether the responsive CSS has taken the bar off screen: the phone breakpoint, or a browser's
+ *  short-viewport or raised-keyboard signal (lib/browser-viewport.ts). The bar's preference can still
+ *  say "open" there, so the System popover has to take over everything the bar would have carried. */
 function useBarHiddenByViewport(): boolean {
+  const short = useStore($browserShortViewport)
+  const keyboard = useStore($virtualKeyboardOpen)
+
   const [hidden, setHidden] = useState(
     () => typeof window.matchMedia === 'function' && window.matchMedia(BAR_HIDDEN_QUERY).matches
   )
@@ -68,7 +81,7 @@ function useBarHiddenByViewport(): boolean {
     return () => query.removeEventListener('change', sync)
   }, [])
 
-  return hidden
+  return hidden || short || keyboard
 }
 
 /** The classic approval pill fetches its mode from the statusbar surface, which the redesign only
@@ -93,7 +106,7 @@ function useCollapsedApprovalModeSync(portal: boolean, barOpen: boolean): void {
 }
 
 const onBar = (item: StatusbarItem, contributed: ReadonlySet<string>) =>
-  CHAT_STATUS_IDS.includes(item.id) || contributed.has(item.id)
+  CHAT_STATUS_IDS.includes(item.id) || TRAILING_STATUS_IDS.includes(item.id) || contributed.has(item.id)
 
 /** The classic bar's hide rule: a readout the user switched off stays off. An item without a
  *  toggle is never listed there and always shows; locked ones (the update pills) cannot be hidden. */
@@ -111,7 +124,8 @@ export function statusBarItems(
 
   return [
     ...CHAT_STATUS_IDS.flatMap(id => shown.filter(item => item.id === id)),
-    ...shown.filter(item => contributed.has(item.id) && !CHAT_STATUS_IDS.includes(item.id))
+    ...shown.filter(item => contributed.has(item.id) && !CHAT_STATUS_IDS.includes(item.id)),
+    ...TRAILING_STATUS_IDS.flatMap(id => shown.filter(item => item.id === id))
   ]
 }
 
@@ -135,24 +149,26 @@ const PortalStatusBarMenuContext = createContext(false)
  *  Portalled to the body so it stands in the canvas under the workspace frame on every page. */
 export function PortalStatusBar({ children }: { children?: ReactNode }) {
   const portal = useStore($portalShell)
+  const advanced = useStore($showsAdvancedChrome)
   const open = useStore($portalStatusBarOpen)
+  const shown = portal && advanced
+  const effectiveOpen = shown && open
   const copy = usePortalStatusBarCopy()
   const label = open ? copy.collapse : copy.open
 
-  useCollapsedApprovalModeSync(portal, open)
+  useCollapsedApprovalModeSync(portal, effectiveOpen)
 
   useEffect(() => {
     const root = document.documentElement
 
-    root.toggleAttribute(OPEN_ATTRIBUTE, open)
+    root.toggleAttribute(OPEN_ATTRIBUTE, effectiveOpen)
 
     return () => root.removeAttribute(OPEN_ATTRIBUTE)
-  }, [open])
+  }, [effectiveOpen])
 
-  if (!portal) {
+  if (!shown) {
     return null
   }
-
   const frame = (
     <div data-open={open || undefined} data-slot="portal-status-bar">
       <PortalStatusBarMenuContext.Provider value={open}>{children}</PortalStatusBarMenuContext.Provider>
@@ -193,9 +209,7 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
   // `statusBarItems` has already dropped hidden readouts, so the menu lists the raw candidates
   // instead: a hidden one has to be there to be switched back on. Waiting readouts stay listed
   // too — their toggle does not depend on a value having arrived.
-  const toggleItems = props.items.filter(
-    item => !item.hidden && item.toggleLabel && onBar(item, props.contributed)
-  )
+  const toggleItems = props.items.filter(item => !item.hidden && item.toggleLabel && onBar(item, props.contributed))
 
   const menu = (
     <ContextMenuContent className="w-52">
@@ -228,12 +242,16 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
  *  bar does not show. While the preference is open but the responsive CSS has taken the bar off
  *  screen, the bar's own items join them: there is no other pointer path to that readout. */
 export function PortalSystemStatus(props: { contributed: ReadonlySet<string>; items: readonly StatusbarItem[] }) {
+  const advanced = useStore($showsAdvancedChrome)
   const open = useStore($portalStatusBarOpen)
   const hiddenByViewport = useBarHiddenByViewport()
 
   return (
     <div data-slot="portal-system-status">
-      <StatusbarControls items={systemStatusItems(props.items, props.contributed, open && !hiddenByViewport)} sidebar />
+      <StatusbarControls
+        items={systemStatusItems(props.items, props.contributed, advanced && open && !hiddenByViewport)}
+        sidebar
+      />
     </div>
   )
 }

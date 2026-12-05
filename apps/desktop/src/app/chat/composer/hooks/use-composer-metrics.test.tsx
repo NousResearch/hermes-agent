@@ -443,6 +443,45 @@ describe('useComposerMetrics', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(1)
   })
 
+  it('uses one layout snapshot per element when zoom boxes change within a sync', () => {
+    mockComposerRects()
+    const view = renderHarness(true)
+    const surface = surfaceOf(view.container)
+
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '2')
+
+    // WebKit can still report the previous zoom's box in the task that sets
+    // the new scale. Conversion must use that box, not a second layout read.
+    for (const [slot, height, width] of [
+      ['composer-dock', 320, 480],
+      ['composer-root', 80, 480],
+      ['composer-surface', 72, 480]
+    ] as const) {
+      const element = view.container.querySelector<HTMLElement>(`[data-slot="${slot}"]`)!
+      Object.defineProperties(element, {
+        offsetHeight: { configurable: true, value: height },
+        offsetWidth: { configurable: true, value: width }
+      })
+      Object.defineProperty(element, 'getBoundingClientRect', {
+        configurable: true,
+        value: vi
+          .fn()
+          .mockReturnValueOnce(rect(height * 1.5, width * 1.5))
+          .mockReturnValue(rect(height * 2, width * 2))
+      })
+    }
+
+    act(syncMetrics)
+    expect(surface.style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('320px')
+    expect(surface.style.getPropertyValue(COMPOSER_SURFACE_HEIGHT_VAR)).toBe('72px')
+    expect(
+      JSON.parse(view.container.querySelector<HTMLElement>('[data-slot="composer-root"]')!.dataset.fit!)
+    ).toMatchObject({
+      compactPill: true,
+      stacked: false
+    })
+  })
+
   it('retains CSS-pixel clearance through scaled status cleanup and settlement, then releases it for the next run', () => {
     window.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
     dockHeight = 480

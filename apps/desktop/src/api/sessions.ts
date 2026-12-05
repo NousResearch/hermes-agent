@@ -4,8 +4,10 @@ import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { pageHonorsLatestOrder, recordTranscriptTail } from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
+  ProjectMembershipEdit,
   SessionInfo,
   SessionMessage,
+  SessionMessageResponse,
   SessionMessagesResponse,
   SessionSearchResponse
 } from '@/types/hermes'
@@ -207,6 +209,8 @@ export interface SidebarSessionSlice {
    *  stamp only the slice that actually failed, so a cron I/O error cannot
    *  carry-forward recents. */
   errors?: Array<{ profile: string; error: string }>
+  /** Saved gateways this slice holds no rows from (see `PaginatedSessions.uncovered_connections`). */
+  uncovered_connections?: string[]
 }
 
 /** Which profiles filled their per-profile window in a returned page. The
@@ -494,8 +498,95 @@ export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: st
   return mutateSessionHttp(id, 'PATCH', { pinned }, sessionWriteProfile(profile))
 }
 
-export function setSessionUnreadRemote(id: string, unread: boolean, profile?: string | null): Promise<{ ok: boolean }> {
-  return mutateSessionHttp(id, 'PATCH', { unread }, sessionWriteProfile(profile))
+export function setSessionUnreadRemote(id: string, unread: boolean, profile?: ProfileScope): Promise<{ ok: boolean }> {
+  return mutateSessionHttp(
+    id,
+    'PATCH',
+    { unread },
+    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+  )
+}
+
+export class UnsupportedProjectMembershipError extends Error {
+  constructor(message = 'Backend does not support project membership persistence') {
+    super(message)
+    this.name = 'UnsupportedProjectMembershipError'
+  }
+}
+
+export function isInvalidProjectError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error ?? '')
+
+  return /\binvalid_project\b/.test(text)
+}
+
+export function isUnsupportedProjectMembershipError(error: unknown): boolean {
+  if (error instanceof UnsupportedProjectMembershipError) {
+    return true
+  }
+
+  if (isInvalidProjectError(error)) {
+    return false
+  }
+
+  const text = error instanceof Error ? error.message : String(error ?? '')
+
+  return isMissingRestEndpoint(error) || /\binvalid_params\b/.test(text)
+}
+
+export interface SessionProjectMembershipResult {
+  ok: boolean
+  project_id?: null | string
+  project_membership?: ProjectMembershipEdit
+  revision?: number
+}
+
+export function getSessionMutationSnapshot(id: string, profile?: ProfileScope): Promise<SessionMutationSnapshot> {
+  const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(profile) }
+  const query = new URLSearchParams(scope.profile ? { profile: scope.profile } : {})
+  const suffix = query.size ? `?${query}` : ''
+
+  return hermesApi<SessionMutationSnapshot>({
+    ...scope,
+    path: `/api/sessions/${encodeURIComponent(id)}/mutation-snapshot${suffix}`
+  })
+}
+
+export async function setSessionProjectMembershipRemote(
+  id: string,
+  membership: ProjectMembershipEdit,
+  profile?: ProfileScope,
+  options?: { identity?: SessionMutationIdentity }
+): Promise<SessionProjectMembershipResult> {
+  const resolvedProfile = profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+  let response: SessionProjectMembershipResult
+
+  if (options?.identity) {
+    const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(resolvedProfile) }
+    response = await hermesApi<SessionProjectMembershipResult>({
+      ...scope,
+      path: `/api/sessions/${encodeURIComponent(id)}`,
+      method: 'PATCH',
+      body: {
+        project_membership: membership,
+        ...options.identity,
+        ...(scope.profile ? { profile: scope.profile } : {})
+      }
+    })
+  } else {
+    response = await mutateSessionHttp<SessionProjectMembershipResult>(
+      id,
+      'PATCH',
+      { project_membership: membership },
+      resolvedProfile
+    )
+  }
+
+  if (!response || !('project_id' in response || 'project_membership' in response)) {
+    throw new UnsupportedProjectMembershipError()
+  }
+
+  return response
 }
 
 // Full-text search over one profile's sessions. Pass the profile the caller is
@@ -536,7 +627,13 @@ export function getSession(id: string, profile?: ProfileScope): Promise<SessionI
 export function getSessionMessages(
   id: string,
   profile?: ProfileScope,
-  page: { limit?: number; offset?: number; order?: 'latest' | 'oldest'; includeCompacted?: boolean } = {},
+  page: {
+    limit?: number
+    offset?: number
+    order?: 'latest' | 'oldest'
+    includeCompacted?: boolean
+    toolPreviewChars?: number
+  } = {},
   options: { passive?: boolean } = {}
 ): Promise<SessionMessagesResponse> {
   const query = new URLSearchParams()
@@ -564,6 +661,10 @@ export function getSessionMessages(
     query.set('include_compacted', String(page.includeCompacted))
   }
 
+  if (page.toolPreviewChars !== undefined && page.toolPreviewChars > 0) {
+    query.set('tool_preview_chars', String(page.toolPreviewChars))
+  }
+
   const suffix = query.size ? `?${query.toString()}` : ''
 
   return hermesApi<SessionMessagesResponse>({
@@ -572,6 +673,37 @@ export function getSessionMessages(
     ...(options.passive ? { passive: true } : {})
   })
 }
+
+/**
+ * Fetch one display-visible message row with its full, untruncated body.
+ * Used when the user expands or copies a tool output that arrived as a 2 KB preview.
+ */
+export function getSessionMessage(
+  id: string,
+  messageId: number,
+  profile?: ProfileScope
+): Promise<SessionMessageResponse> {
+  const query = new URLSearchParams()
+  const sessionScope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
+
+  if (sessionScope.profile) {
+    query.set('profile', sessionScope.profile)
+  }
+
+  const suffix = query.size ? `?${query.toString()}` : ''
+
+  return hermesApi<SessionMessageResponse>({
+    ...sessionScope,
+    path: `/api/sessions/${encodeURIComponent(id)}/messages/${messageId}${suffix}`
+  })
+}
+
+/**
+ * Opt-in preview size (chars) for long generic tool outputs on paged transcript
+ * loads. Structured card tool results stay whole; truncated rows carry their
+ * full size and expand on demand via `getSessionMessage`.
+ */
+export const TOOL_OUTPUT_PREVIEW_CHARS = 2048
 
 /**
  * The initial hydration page: enough tail to fill the transcript window a few
@@ -605,7 +737,8 @@ export function getLatestSessionMessages(
     {
       limit: LATEST_SESSION_MESSAGES_LIMIT,
       order: 'latest',
-      includeCompacted: true
+      includeCompacted: true,
+      toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
     },
     options
   ).then(async page => {
@@ -728,7 +861,13 @@ export function getOlderSessionMessages(
   offset: number,
   limit: number = LATEST_SESSION_MESSAGES_LIMIT
 ): Promise<SessionMessagesResponse> {
-  return getSessionMessages(id, profile, { includeCompacted: true, limit, offset, order: 'latest' })
+  return getSessionMessages(id, profile, {
+    includeCompacted: true,
+    limit,
+    offset,
+    order: 'latest',
+    toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
+  })
 }
 
 export async function getAllSessionMessages(

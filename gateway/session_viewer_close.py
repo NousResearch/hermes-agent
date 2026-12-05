@@ -78,7 +78,7 @@ async def close_viewer_session(authority, session_id, reason):
         return  # a viewer attached while the detach was off the loop: nothing closes or ends
     if is_history_mount(live):
         return  # stored history: no route, agent or delegation of its own
-    from tools.async_delegation import interrupt_for_session, refuse_for_session
+    from agent.subagents.background import interrupt_for_session, refuse_for_session
     route = live.route
     parents = tuple(dict.fromkeys((session_id, _physical_target(authority, session_id))))
     refuse_for_session((authority.profile_id, session_id), session_key=route, parent_session_ids=parents)
@@ -148,6 +148,22 @@ def rearm_persisted_closes(authority):
         authority.pending_closes.setdefault(session_id, _PendingClose.from_record(record))
         armed.append(session_id)
     return armed
+
+
+def forget_finished_closes(authority):
+    """Blocking, at boot before the receipts are read: drop in one write every stored close with
+    nothing left to finish (its row already ended, no input or worker pending). Settling one only
+    forgets it (``_requeue_if_busy``), yet boot restores every session that has a stored close
+    before anything settles: tens of thousands of skipped cron fires never booted. Returns how
+    many went."""
+    try:
+        forgotten = authority_persistence(authority).runtime.forget_finished_viewer_closes(authority.epoch)
+    except AuthorityRefusal as exc:
+        logger.info('Finished stored closes left in place: %s', exc)
+        return 0
+    if forgotten:
+        logger.info('Dropped %d stored close(s) whose session had already ended', forgotten)
+    return forgotten
 
 
 def _seconds(raw, default):

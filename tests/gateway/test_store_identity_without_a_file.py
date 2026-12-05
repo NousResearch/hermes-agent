@@ -29,7 +29,7 @@ def test_the_delivery_ledger_records_and_reads_without_a_store_file(no_store_fil
 
 
 def test_the_delegation_ledger_records_and_reads_without_a_store_file(no_store_file):
-    from tools import async_delegation as ad
+    from agent.subagents import background as ad
     assert ad.restore_undelivered_completions(None) == 0
     ad._persist_dispatch({"delegation_id": "d-1", "session_key": "agent:main:cli", "dispatched_at": time.time(),
                           "goal": "look"})

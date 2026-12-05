@@ -14,6 +14,15 @@ export const arCommandCenter = {
     commandCenter: 'مركز الأوامر',
     appearance: 'المظهر',
     settings: 'الإعدادات',
+    allAgents: 'كل الوكلاء',
+    agentLabel: 'الوكيل',
+    portalBilling: 'تُدار الفوترة والأرصدة في البوابة',
+    status: 'الحالة',
+    troubleshooting: 'استكشاف الأخطاء',
+    logs: 'السجلات',
+    thisDevice: 'هذا الجهاز',
+    activeChats: 'المحادثات النشطة',
+    versionLabel: 'الإصدار',
     changeTheme: 'تغيير الثيم',
     changeColorMode: 'تغيير نمط الألوان',
     pets: {
@@ -172,6 +181,20 @@ export const arCommandCenter = {
     }
   },
   messaging: {
+    catalog: {
+      sectionTitle: 'متاح للتثبيت',
+      badges: { official: 'رسمي', verified: 'موثّق' },
+      notInstalled: 'غير مثبّت',
+      intro: (name: string) => `${name} إضافة من كتالوج Hermes. يفعّلها التثبيت، ثم يمكنك إدخال بيانات اعتمادها هنا.`,
+      disclosure: 'إفصاح:',
+      install: 'تثبيت',
+      installing: 'جارٍ التثبيت…',
+      installed: (name: string) => `تم تثبيت ${name}`,
+      installedDetail: 'أدخل بيانات الاعتماد لربطها.',
+      installFailed: (name: string) => `تعذّر تثبيت ${name}`,
+      lazyOff: 'التثبيت التلقائي للإضافات متوقف (security.allow_lazy_installs)، لذا لا يثبّتها Hermes من هنا.',
+      runCommand: 'ثبّتها من الطرفية:',
+    },
     search: 'بحث',
     statusFilter: {
       all: 'الكل',

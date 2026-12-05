@@ -315,7 +315,7 @@ async def test_run_agent_binds_api_session_context_for_tool_env(adapter, monkeyp
 
         def run_conversation(self, user_message, conversation_history, task_id):
             from gateway.session_context import get_session_env
-            from tools.environments.local import _make_run_env
+            from terminal_backends.local import _make_run_env
 
             observed["task_id"] = task_id
             observed["context_session_id"] = get_session_env("HERMES_SESSION_ID")
@@ -730,7 +730,7 @@ def _patch_api_server_runtime(monkeypatch):
         staticmethod(lambda: None),
     )
     monkeypatch.setattr("gateway.run._current_max_iterations", lambda: 90)
-    monkeypatch.setattr("hermes_cli.tools_config._get_platform_tools", lambda *_: set())
+    monkeypatch.setattr("tools.toolsets._get_platform_tools", lambda *_: set())
     monkeypatch.setattr(
         "gateway.run._resolve_runtime_agent_kwargs_for_provider",
         lambda provider, target_model=None: {

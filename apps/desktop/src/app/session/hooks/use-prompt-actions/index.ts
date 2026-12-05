@@ -10,6 +10,7 @@ import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText, pathLabel } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
+import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { setMutableRef } from '@/lib/mutable-ref'
 import { normalize } from '@/lib/text'
@@ -26,6 +27,7 @@ import {
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import { resetSessionBackground } from '@/store/composer-status'
 import { confirm } from '@/store/confirm'
+import { holdPrompt } from '@/store/held-prompt'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { clearPreviewArtifacts } from '@/store/preview-status'
 import { clearAllPrompts } from '@/store/prompts'
@@ -46,6 +48,7 @@ import { pruneFinishedSessionSubagents } from '@/store/subagents'
 import { runGatewayRestart } from '@/store/system-actions'
 import { clearSessionTodos } from '@/store/todos'
 import { setSessionDraftingTool } from '@/store/tool-drafting'
+import { $signUpRequired } from '@/store/visitor-access'
 
 import type {
   ClientSessionState,
@@ -697,14 +700,30 @@ export function usePromptActions({
   const submitText = useCallback(
     async (rawText: string, options?: SubmitTextOptions) => {
       const visibleText = sanitizeComposerInput(rawText).trim()
+
       const attachments = options?.attachments ?? $composerAttachments.get()
+
+      // Nothing runs for a visitor who must sign up: the composer, a starter idea and a queue drain all
+      // send through here, so the message is held for after sign up and never reaches the gateway.
+      // Attachments are memory-only and cannot survive that navigation (or a checkout), so an
+      // attachment send is refused instead: the draft stays intact rather than losing its files
+      // behind a "sent" that never happened.
+      if ($signUpRequired.get()) {
+        if (attachments.length) {
+          return false
+        }
+
+        holdPrompt(visibleText)
+
+        return true
+      }
 
       if (isSlashCommandText(visibleText)) {
         if (attachments.length) {
           notify({
             kind: 'warning',
             title: copy.slashCommandIgnoredTitle,
-            message: copy.slashCommandIgnoredBody
+            message: slashWithAttachmentsRefusal(visibleText, copy)
           })
 
           return false
@@ -719,7 +738,7 @@ export function usePromptActions({
 
       return await submitPromptText(rawText, options)
     },
-    [executeSlashCommand, submitPromptText]
+    [copy, executeSlashCommand, submitPromptText]
   )
 
   const transcribeVoiceAudio = useCallback(
@@ -1065,7 +1084,8 @@ export function usePromptActions({
       truncateRowId?: number,
       sourceText?: string,
       rebindRowIds?: readonly number[],
-      confirmDeepTruncate?: boolean
+      confirmDeepTruncate?: boolean,
+      submissionId?: string
     ) =>
       runRewindSubmit(
         requestGateway,
@@ -1084,7 +1104,8 @@ export function usePromptActions({
         truncateRowId,
         sourceText,
         rebindRowIds,
-        confirmDeepTruncate
+        confirmDeepTruncate,
+        submissionId
       ),
     [activeSessionIdRef, requestGateway, selectedStoredSessionIdRef]
   )
@@ -1135,7 +1156,8 @@ export function usePromptActions({
           plan.truncateRowId,
           plan.sourceText,
           durableRowIdsForRebind(messages),
-          plan.confirmDeepTruncate
+          plan.confirmDeepTruncate,
+          plan.submissionId
         )
 
         applySurvivorRowIds(sessionId, survivorRowIds)

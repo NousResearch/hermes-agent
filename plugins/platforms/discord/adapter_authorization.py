@@ -43,12 +43,19 @@ class DiscordAuthorizationMixin:
             member = await asyncio.wait_for(guild.fetch_member(uid), timeout=10)
         except (HTTPException, TimeoutError, OSError):
             return False
-        # The entry-time ContextVar contains a secret snapshot. Reload the same
-        # transport home after SDK I/O so an intervening .env edit is visible too.
+        # The entry-time ContextVar contains a secret snapshot, and an enclosing
+        # admission prefetch caches it on the event loop (#153063). Reload the
+        # transport home in a worker thread after SDK I/O so an intervening .env
+        # edit is observed without reading profile files on the loop.
         from gateway.run import _profile_runtime_scope
         from hermes_constants import get_hermes_home
-        with _profile_runtime_scope(get_hermes_home()):
-            current_policy = policy()
+        transport_home = get_hermes_home()
+
+        def _reload_policy():
+            with _profile_runtime_scope(transport_home):
+                return policy()
+
+        current_policy = await asyncio.to_thread(_reload_policy)
         if self._client is not client or current_policy != (roles, guild_id):
             return False
         return (member.id == uid and member.guild.id == int(guild_id)

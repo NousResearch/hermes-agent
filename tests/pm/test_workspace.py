@@ -492,3 +492,99 @@ def test_selected_plugin_extra_naming_core_installs_the_workspace_core(layout):
                      environment=environment)
     installed = {p.name.split("-")[0] for p in site_packages(environment.destination).glob("*.dist-info")}
     assert {"member_dep", "other_dep"} <= installed
+
+
+def test_runtime_artifacts_do_not_change_member_stamp(tmp_path):
+    """A tree-bound plugin persisting runtime state in its checkout must not rebuild the
+    generation on every write.
+
+    Memory plugins keep SQLite databases, JSONL traces and cursor files inside their own
+    directory; those are runtime data, not dependency inputs. Hashing them invalidated the
+    member stamp on every memory write and rebuilt the whole environment. The stamp must
+    ignore them, yet still react to a real build input changing.
+    """
+    plugin = tmp_path / "plugins" / "example-memory-plugin"
+    plugin.mkdir(parents=True)
+    (plugin / "pyproject.toml").write_text(
+        '[project]\nname="example-memory-plugin"\nversion="1.0.0"\nrequires-python=">=3.11"\n'
+        'dependencies=["member-dep==1.0"]\n'
+        '[build-system]\nrequires=["setuptools"]\nbuild-backend="setuptools.build_meta"\n',
+        encoding="utf-8")
+    (plugin / "example_plugin.py").write_text("TRACE = 1\n", encoding="utf-8")
+    state = plugin / "state"
+    state.mkdir()
+    for name in ("memory.db", "memory.db-wal", "memory.db-shm", "cache.sqlite", "cache.sqlite3",
+                 "cache.sqlite-journal", "cache.sqlite3-journal",
+                 "trace.jsonl", "forgotten.jsonl", "recovery_cursor.json", "import_cursor.json"):
+        (state / name).write_bytes(b"initial\x00")
+
+    before = ws.members_stamp([plugin])
+
+    for name in ("memory.db", "trace.jsonl", "recovery_cursor.json"):
+        with (state / name).open("ab") as handle:
+            handle.write(b"more runtime data\x00")
+    assert ws.members_stamp([plugin]) == before, "runtime artifacts must not re-stamp the member"
+
+    (plugin / "example_plugin.py").write_text("TRACE = 2\n", encoding="utf-8")
+    assert ws.members_stamp([plugin]) != before, "a real build input must re-stamp the member"
+
+
+def test_runtime_state_does_not_change_build_inputs_digest(tmp_path):
+    """The digest that folds identical copies must ignore runtime state too.
+
+    ``_build_inputs_digest`` walks the member's copied tree; if it counted the same
+    SQLite/JSONL/cursor artifacts as build inputs, two copies differing only in runtime
+    writes would never fold. It must still react to a real build input changing.
+    """
+    import tomllib
+
+    plugin = tmp_path / "plugins" / "example-memory-plugin"
+    plugin.mkdir(parents=True)
+    (plugin / "pyproject.toml").write_text(
+        '[project]\nname="example-memory-plugin"\nversion="1.0.0"\nrequires-python=">=3.11"\n'
+        'dependencies=["member-dep==1.0"]\n'
+        '[build-system]\nrequires=["setuptools"]\nbuild-backend="setuptools.build_meta"\n',
+        encoding="utf-8")
+    (plugin / "example_plugin.py").write_text("TRACE = 1\n", encoding="utf-8")
+    state = plugin / "state"
+    state.mkdir()
+    for name in ("memory.db", "cache.sqlite-journal", "cache.sqlite3-journal", "trace.jsonl"):
+        (state / name).write_bytes(b"initial\x00")
+
+    declaration = ws.read_python_declaration(plugin)
+    document = tomllib.loads((plugin / "pyproject.toml").read_text(encoding="utf-8"))
+    before = ws._build_inputs_digest(plugin, plugin, declaration, document, (), None)
+
+    for name in ("memory.db", "cache.sqlite-journal", "cache.sqlite3-journal", "trace.jsonl"):
+        with (state / name).open("ab") as handle:
+            handle.write(b"more runtime data\x00")
+    assert ws._build_inputs_digest(plugin, plugin, declaration, document, (), None) == before, \
+        "runtime artifacts must not re-digest the member"
+
+    (plugin / "example_plugin.py").write_text("TRACE = 2\n", encoding="utf-8")
+    assert ws._build_inputs_digest(plugin, plugin, declaration, document, (), None) != before, \
+        "a real build input must re-digest the member"
+
+
+def test_shipped_data_files_are_copied_into_workspace_member(tmp_path):
+    """Runtime-artifact exclusion applies to the hash walks only, never to copying.
+
+    A plugin may ship data files (``*.jsonl``, ``*.db``) as package content — a catalog
+    database, a seed corpus. The member copy must still carry them; dropping them broke
+    plugins that read their own shipped data ("unable to open database file").
+    """
+    plugin = tmp_path / "plugins" / "example-data-plugin"
+    (plugin / "data").mkdir(parents=True)
+    (plugin / "assets").mkdir()
+    (plugin / "pyproject.toml").write_text(
+        '[project]\nname="example-data-plugin"\nversion="1.0.0"\nrequires-python=">=3.11"\n'
+        'dependencies=["member-dep==1.0"]\n'
+        '[build-system]\nrequires=["setuptools"]\nbuild-backend="setuptools.build_meta"\n',
+        encoding="utf-8")
+    (plugin / "data" / "seed.jsonl").write_text('{"q": "hello"}\n', encoding="utf-8")
+    (plugin / "assets" / "catalog.db").write_bytes(b"SQLite format 3\x00shipped\x00")
+
+    member = ws._workspace_member(plugin, tmp_path / "workspace", identity=plugin)
+
+    assert (member / "data" / "seed.jsonl").read_text(encoding="utf-8") == '{"q": "hello"}\n'
+    assert (member / "assets" / "catalog.db").read_bytes() == b"SQLite format 3\x00shipped\x00"

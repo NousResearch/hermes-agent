@@ -33,10 +33,30 @@ from pm.plugin_declarations import (
 )
 
 _MEMBER_EXCLUDE = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__"})
+# Runtime data is not part of a Python plugin's dependency declaration.
+# Memory plugins persist SQLite/cursors within their plugin checkout.
+# Hashing these files makes every memory write invalidate Hermes's venv and
+# re-create 1-2 GiB installer environments, even though dependencies are
+# unchanged. The hash walks (``members_stamp``, ``_build_inputs_digest``) skip
+# them via ``_runtime_state_ignored``; copies keep shipping them, because a
+# plugin may also ship data files (``*.jsonl``, ``*.db``) as package content.
+_RUNTIME_STATE_NAMES = frozenset({"recovery_cursor.json", "forgotten.jsonl",
+                                  "import_cursor.json", "trace.jsonl"})
+_RUNTIME_STATE_SUFFIXES = (".db", ".db-wal", ".db-shm", ".db-journal",
+                          ".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal",
+                          ".sqlite3", ".sqlite3-wal", ".sqlite3-shm", ".sqlite3-journal",
+                          ".jsonl", ".jsonl-wal", ".jsonl-shm")
 
 
 def _member_ignored(directory, names):
     return [name for name in names if name in _MEMBER_EXCLUDE or name.endswith(".egg-info")]
+
+
+def _runtime_state_ignored(directory, names):
+    """Mutable runtime artifacts the hash walks must not count (copies still ship them)."""
+    return [name for name in names
+            if name in _RUNTIME_STATE_NAMES
+            or name.endswith(_RUNTIME_STATE_SUFFIXES)]
 
 
 # The uv failure classifier lives beside the uv runner (stdlib-only imports): the bootstrap
@@ -74,8 +94,10 @@ def members_stamp(plugin_dirs) -> str:
         if (entry / "pyproject.toml").is_file():
             walk_root = long_root(entry)
             for directory, dirs, files in os.walk(walk_root):
-                dirs[:] = sorted(set(dirs) - set(_member_ignored(directory, dirs)))
-                for name in sorted(set(files) - set(_member_ignored(directory, files))):
+                dirs[:] = sorted(set(dirs) - set(_member_ignored(directory, dirs))
+                                 - set(_runtime_state_ignored(directory, dirs)))
+                for name in sorted(set(files) - set(_member_ignored(directory, files))
+                                   - set(_runtime_state_ignored(directory, files))):
                     path = Path(directory) / name
                     h.update(path.relative_to(walk_root).as_posix().encode())
                     h.update(b"\0")
@@ -886,7 +908,8 @@ def _build_inputs_digest(identity: Path, entry: Path, declaration, document: dic
     h = hashlib.sha256()
     walk_root = long_root(entry)
     for directory, dirs, files in os.walk(walk_root):
-        skipped = set(_member_ignored(directory, dirs + files))
+        skipped = (set(_member_ignored(directory, dirs + files))
+                   | set(_runtime_state_ignored(directory, dirs + files)))
         if Path(directory) == Path(walk_root):
             skipped |= _INSTALL_RECORDS
         dirs[:] = sorted(set(dirs) - skipped)

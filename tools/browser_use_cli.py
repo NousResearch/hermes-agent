@@ -20,16 +20,23 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
-from hermes_constants import get_hermes_home, hermes_home_key
+from hermes_constants import get_hermes_dir, get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
 from browser.lightpanda import merge_sane_path
+from terminal_backends.credential_files import agent_visible_cache_artifact
+from terminal_backends.lifecycle import get_active_env
+from terminal_backends.terminal_scope import TerminalPolicyUnavailable
+from tools.browser_use_shot import ACTIVATE_NEVER, SHOT_NAME, harness_command
+from tools.vision_tools import _secure_cache_dir
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -98,10 +105,20 @@ _DEFAULT_TIMEOUT_S = 300
 _MIN_TIMEOUT_S = 5
 _MAX_TIMEOUT_S = 1800
 _STDERR_CAP_CHARS = 4000
+_MAX_SHOT_FILES = 20  # no-path captures kept in the image cache, oldest dropped first (as computer_use)
+# A capture past the cap waits until no call that could still return it is running.
+_SHOT_GRACE_S = _MAX_TIMEOUT_S + 600
+_SHOT_STAGING_MAX_AGE_S = 3600  # a staged file or list this old was left by a killed harness
+_SHOT_SUBDIR = "browser_exec"
+_SHOT_STAGING = ".browser_exec_staging"
+_SHOT_LIST_NAME = re.compile(r"[0-9a-f]{32}\.log")
 
 _TASK_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")  # filesystem-safe task ids
 # Screenshot paths printed by capture_screenshot(): POSIX or Windows drive-letter absolute.
-_IMAGE_PATH_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))", re.IGNORECASE)
+# A printed path ends where its token ends, so "a.png-annotated.png" is one path, not "a.png".
+_PATH_END = "\"'),]};:."
+_IMAGE_PATH_RE = re.compile(rf"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))(?=$|[\s{re.escape(_PATH_END)}])",
+                            re.IGNORECASE)
 # http(s) URL literals in exec code, checked against the browser URL policy
 _URL_RE = re.compile(r"https?://[^\s'\"\\)]+", re.IGNORECASE)
 
@@ -297,10 +314,119 @@ def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
         return None
 
 
-def _find_screenshot(stdout: str, since: float) -> Optional[str]:
-    """Last screenshot path printed during this exec that exists and was written after
-    the exec started, or None."""
-    for path in reversed(_IMAGE_PATH_RE.findall(stdout or "")):
+@dataclass(frozen=True)
+class _ShotPlaces:
+    """Where one call's no-path captures go: ``folder`` (``cache/images/browser_exec``, which browser_exec
+    owns and trims), ``staging`` (``cache/.browser_exec_staging``; nothing mounts or syncs it) and ``log``, where
+    the screenshot helper lists their names. All None when the cache can't be made."""
+    folder: Optional[str] = None
+    staging: Optional[str] = None
+    log: Optional[str] = None
+
+
+def _shot_places() -> _ShotPlaces:
+    folder = get_hermes_dir("cache/images", "image_cache") / _SHOT_SUBDIR
+    # Outside the cache dirs a sandbox mounts or syncs; normally on the image cache's filesystem.
+    staging = get_hermes_dir(f"cache/{_SHOT_STAGING}", _SHOT_STAGING)
+    if any(_is_link(str(path)) for path in (folder, staging)):  # before the dir policy chmods a link's target
+        logger.warning("browser_exec: %s or %s is a link; screenshots stay in the harness temp dir", folder, staging)
+        return _ShotPlaces()
+    try:
+        _secure_cache_dir("cache/images", "image_cache", child=_SHOT_SUBDIR)
+        _secure_cache_dir(f"cache/{_SHOT_STAGING}", _SHOT_STAGING)
+    except OSError as e:
+        logger.debug("browser_exec: image cache unavailable: %s", e)
+        return _ShotPlaces()
+    return _ShotPlaces(str(folder), str(staging), str(staging / f"{uuid.uuid4().hex}.log"))
+
+
+def _is_link(path: str) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def _own_dirs(*paths: str) -> bool:
+    """True when every path is a real directory, not a symlink or junction that would send captures and the
+    trim's deletions somewhere else."""
+    return all(os.path.isdir(p) and not _is_link(p) for p in paths)
+
+
+def _collect_shots(places: _ShotPlaces) -> list[str]:
+    """The captures this call made, from its list, which then goes; the cache is trimmed too."""
+    if not (places.folder and places.staging and places.log):
+        return []
+    names: list[str] = []
+    with contextlib.suppress(OSError):
+        with open(places.log, encoding="utf-8-sig") as f:
+            names = [line.strip() for line in f]
+    with contextlib.suppress(OSError):
+        os.remove(places.log)
+    if _own_dirs(places.folder, places.staging):  # checked again: a link put there since must not be followed
+        _trim_shot_cache(places.folder, places.staging)
+    return [os.path.join(places.folder, name) for name in names if SHOT_NAME.fullmatch(name)]
+
+
+def _old_entries(folder: str, name: re.Pattern, before: float) -> list[tuple[float, str]]:
+    """Regular files in *folder* whose names match *name*, as (mtime, path), oldest first; with a nonzero
+    *before*, only those last modified earlier."""
+    found = []
+    with contextlib.suppress(OSError):
+        for entry in os.scandir(folder):
+            if name.fullmatch(entry.name) and entry.is_file(follow_symlinks=False):
+                with contextlib.suppress(OSError):
+                    found.append((entry.stat(follow_symlinks=False).st_mtime, entry.path))
+    return sorted(item for item in found if not before or item[0] < before)
+
+
+def _trim_shot_cache(folder: str, staging: str) -> None:
+    """Keep the newest ``_MAX_SHOT_FILES`` captures in the browser_exec folder; an older one goes only once
+    it is ``_SHOT_GRACE_S`` old. Staged captures and lists a killed harness left go after
+    ``_SHOT_STAGING_MAX_AGE_S``. Nothing else in either folder is touched."""
+    now = time.time()
+    shots = _old_entries(folder, SHOT_NAME, 0)
+    doomed = [path for mtime, path in shots[:-_MAX_SHOT_FILES] if mtime < now - _SHOT_GRACE_S]
+    for name in (SHOT_NAME, _SHOT_LIST_NAME):
+        doomed += [path for _, path in _old_entries(staging, name, now - _SHOT_STAGING_MAX_AGE_S)]
+    for path in doomed:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def _agent_visible_shot_field(path: str, published: list[str], task_id: Optional[str]) -> dict[str, str]:
+    """``agent_visible_screenshot_path``: where the agent's terminal sees a capture this call made, when
+    that is not *path*; no terminal is started for it."""
+    if path not in published:
+        return {}
+    try:
+        agent_path = agent_visible_cache_artifact(path, get_active_env(task_id or "default", exact=True))
+    except TerminalPolicyUnavailable:  # never fall back to the launch profile's terminal: just no hint
+        return {}
+    return {"agent_visible_screenshot_path": agent_path} if agent_path else {}
+
+
+def _printed_at(text: str, path: str) -> int:
+    """Where *path* was last printed in *text* as a whole token, plainly, quoted, repr'd or in JSON; -1 if not."""
+    forms = {path, repr(path)[1:-1], json.dumps(path)[1:-1], json.dumps(path, ensure_ascii=False)[1:-1]}
+    best = -1
+    for form in forms:
+        at = text.rfind(form)
+        while at > best:
+            before, after = text[at - 1:at], text[at + len(form):at + len(form) + 1]
+            starts = not before or not (before.isalnum() or before in "/\\._-~")
+            if starts and (not after or after.isspace() or after in _PATH_END):
+                best = at
+                break
+            at = text.rfind(form, 0, at)
+    return best
+
+
+def _find_screenshot(stdout: str, since: float, published: Optional[list[str]] = None) -> Optional[str]:
+    """Last screenshot path printed during this exec that exists and was written after the exec started,
+    or None. This call's own captures are matched by their whole path in any printed form, so a folder with
+    spaces or non-ASCII letters still matches."""
+    text = stdout or ""
+    printed = [(m.start(), m.group(1)) for m in _IMAGE_PATH_RE.finditer(text)]
+    printed += [(at, path) for path in published or () if (at := _printed_at(text, path)) >= 0]
+    for _, path in sorted(printed, reverse=True):
         try:
             if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
                 return path
@@ -846,8 +972,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         code = _OWN_TAB_PREAMBLE + code
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
     # renders; only on a cloud browser does it (and new_tab) bring the tab to the front (tools/browser_use_shot.py).
-    from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
-    cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER)
+    places = _shot_places()
+    cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER,
+                          shot_dir=places.folder, shot_log=places.log)
 
     workspace = _workspace_dir(task_id)
     if workspace:
@@ -891,6 +1018,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         dispatched = dispatch()
     _reload_if_republished(env, generation)
     _own_harness_daemon(env)
+    published = _collect_shots(places)
     if "proc" not in dispatched:
         if "error_result" in dispatched:
             return dispatched["error_result"]
@@ -914,9 +1042,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
     if stderr:
         result["stderr"] = stderr
-    screenshot = _find_screenshot(proc.stdout, started)
+    screenshot = _find_screenshot(proc.stdout, started, published)
     if screenshot:
         result["screenshot_path"] = screenshot
+        result.update(_agent_visible_shot_field(screenshot, published, task_id))
         native = _native_screenshot_result(result, screenshot)
         if native is not None:
             return native

@@ -990,7 +990,7 @@
   padding: 7px 4px;
   font-size: calc(var(--portal-type-composer-size) * var(--chat-text-scale-relative, 1));
   line-height: calc(var(--portal-type-composer-line) * var(--chat-text-scale-relative, 1));
-  overflow-y: hidden;
+  overflow-y: auto;
   scrollbar-width: thin;
 }
 

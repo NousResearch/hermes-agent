@@ -162,18 +162,17 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
 
   const zoomIn = useCallback(() => {
     fittedRef.current = false
-
-    const node = ref.current
-    const rect = node?.getBoundingClientRect()
-    zoomAt(BUTTON_STEP, rect ? rect.width / 2 : 0, rect ? rect.height / 2 : 0)
+    // `zoomAt` measures its focal point from the surface centre (see the wheel
+    // handler), so the centre itself is 0,0 - passing rect.width/2 here zoomed
+    // about the bottom-right of the transform box instead, which threw the
+    // image up and to the left on every button press.
+    zoomAt(BUTTON_STEP)
   }, [zoomAt])
 
   const zoomOut = useCallback(() => {
     fittedRef.current = false
 
-    const node = ref.current
-    const rect = node?.getBoundingClientRect()
-    zoomAt(1 / BUTTON_STEP, rect ? rect.width / 2 : 0, rect ? rect.height / 2 : 0)
+    zoomAt(1 / BUTTON_STEP)
   }, [zoomAt])
 
   // Native, non-passive wheel so we can preventDefault page scroll. Attached to

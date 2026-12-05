@@ -22,6 +22,7 @@ import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-w
 import { LazyShiki as ShikiHighlighter } from '@/components/chat/shiki-highlighter'
 import { PageLoader } from '@/components/page-loader'
 import { Tip } from '@/components/ui/tooltip'
+import { useZoomPan } from '@/components/ui/use-zoom-pan'
 import { translateNow, useI18n } from '@/i18n'
 import {
   desktopFileDiff,
@@ -34,7 +35,7 @@ import {
   writeDesktopFileText
 } from '@/lib/desktop-fs'
 import { ExternalLink } from '@/lib/external-link'
-import { Check, Pencil, X } from '@/lib/icons'
+import { Check, Pencil, X, ZoomIn, ZoomOut } from '@/lib/icons'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { isComposerChord } from '@/lib/keybinds/chords'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
@@ -740,6 +741,85 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
+/**
+ * The pane's image view, with the transcript lightbox's gesture set: wheel
+ * zooms toward the cursor, drag pans, pinch zooms, and the pill zooms by
+ * button. A map or handout page is delivered as a card that opens here, so
+ * the fitted image used to be the only size a player ever saw - the one view
+ * that needs detail had no zoom.
+ *
+ * The surface (ref + pointer/wheel handlers) is the whole stage, not the
+ * `<img>`: with a portrait or letterboxed map the pointer is usually over
+ * empty pane, and a wheel there must still zoom.
+ */
+export function PreviewImageStage({ alt, src }: { alt: string; src: string }) {
+  const { t } = useI18n()
+  const copy = t.desktop
+  const { panning, ref, reset, scale, stageProps, style, zoomIn, zoomOut } = useZoomPan<HTMLDivElement>()
+
+  // Another file in the same tab starts fitted, not at the previous image's
+  // zoom and offset.
+  useEffect(() => {
+    reset()
+  }, [reset, src])
+
+  const cursor = scale > 1 ? (panning ? 'grabbing' : 'grab') : 'zoom-in'
+
+  return (
+    <div
+      className="relative h-full w-full overflow-hidden bg-transparent"
+      data-slot="preview-image-stage"
+      ref={ref}
+      {...stageProps}
+    >
+      <div className="flex h-full w-full items-center justify-center p-4">
+        <img
+          alt={alt}
+          className="block max-h-full max-w-full select-none rounded-lg object-contain shadow-sm"
+          draggable={false}
+          src={src}
+          style={{ ...style, cursor, touchAction: 'none' }}
+        />
+      </div>
+      {/* The stage is the pan surface, so a press on the pill must not start a
+          drag underneath the button the user is aiming at. */}
+      <div
+        className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border/70 bg-background/85 p-1 shadow-lg backdrop-blur"
+        data-slot="preview-image-zoom"
+        onClick={event => event.stopPropagation()}
+        onPointerDown={event => event.stopPropagation()}
+      >
+        <button
+          aria-label={copy.zoomOut}
+          className="grid size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+          disabled={scale <= 0.25}
+          onClick={zoomOut}
+          type="button"
+        >
+          <ZoomOut className="size-4" />
+        </button>
+        <button
+          aria-label={copy.resetZoom}
+          className="min-w-14 rounded-full px-2 text-center text-xs font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          onClick={reset}
+          type="button"
+        >
+          {Math.round(scale * 100)}%
+        </button>
+        <button
+          aria-label={copy.zoomIn}
+          className="grid size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+          disabled={scale >= 8}
+          onClick={zoomIn}
+          type="button"
+        >
+          <ZoomIn className="size-4" />
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export function LocalFilePreview({
   onClose,
   onSelectRendered,
@@ -1180,16 +1260,7 @@ export function LocalFilePreview({
   }
 
   if (isImage && state.dataUrl) {
-    return (
-      <div className="flex h-full w-full items-center justify-center overflow-auto bg-transparent p-4">
-        <img
-          alt={target.label}
-          className="max-h-full max-w-full rounded-lg object-contain shadow-sm"
-          draggable={false}
-          src={state.dataUrl}
-        />
-      </div>
-    )
+    return <PreviewImageStage alt={target.label} src={state.dataUrl} />
   }
 
   if (isPdf && state.dataUrl && pdfUrl) {

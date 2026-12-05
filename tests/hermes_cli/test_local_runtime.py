@@ -83,6 +83,7 @@ class _StubHandler(BaseHTTPRequestHandler):
             else:
                 self._send(
                     200, f"llamacpp:requests_processing {self.requests_processing}\n"
+                    "llamacpp:requests_deferred 0\n"
                 )
         elif path == "/slots":
             if self.slots_error:
@@ -518,7 +519,7 @@ def test_idle_sweep_unloads_idle_models(tmp_path, monkeypatch, stub_server):
         {"id": "model-a", "status": {"value": "loaded"}},
         {"id": "model-b", "status": {"value": "loaded"}},
     ]}
-    handler.slots = []          # everyone idle per C5
+    handler.slots = [{"is_processing": False}]          # everyone idle per C5
     handler.requests_processing = 0
     handler.unloaded = []
 
@@ -549,11 +550,11 @@ def test_idle_sweep_busy_model_resets_clock(tmp_path, monkeypatch, stub_server):
     sup = LlamaServerSupervisor(tmp_path / "i", tmp_path / "m", port=port)
 
     t0 = 1000.0
-    handler.slots = []                 # idle: clock starts
+    handler.slots = [{"is_processing": False}]                 # idle: clock starts
     assert sup.sweep_idle(now=t0) == []
     handler.slots = [{"is_processing": True}]   # busy mid-window
     assert sup.sweep_idle(now=t0 + sup.IDLE_UNLOAD_S) == []
-    handler.slots = []                 # idle again: clock restarts, not expired
+    handler.slots = [{"is_processing": False}]                 # idle again: clock restarts, not expired
     assert sup.sweep_idle(now=t0 + sup.IDLE_UNLOAD_S + 10) == []
     assert handler.unloaded == []
 
@@ -564,7 +565,7 @@ def test_idle_sweep_probe_failure_keeps_clock(tmp_path, monkeypatch, stub_server
     model (and its VRAM) for hours."""
     port, handler = stub_server
     handler.models = {"data": [{"id": "stuck-m", "status": {"value": "loaded"}}]}
-    handler.slots = []
+    handler.slots = [{"is_processing": False}]
     handler.unloaded = []
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     from hermes_cli.local_runtime.supervisor import LlamaServerSupervisor
@@ -601,7 +602,7 @@ def test_idle_sweep_busy_after_probe_failure_still_resets_clock(
     handler.slots_error = 0
     handler.slots = [{"is_processing": True}]  # confirmed busy: clock resets
     assert sup.sweep_idle(now=t0 + sup.IDLE_UNLOAD_S + 5) == []
-    handler.slots = []
+    handler.slots = [{"is_processing": False}]
     # Fresh clock since the busy sighting — not the original t0 one.
     assert sup.sweep_idle(now=t0 + sup.IDLE_UNLOAD_S + 6) == []
     assert handler.unloaded == []

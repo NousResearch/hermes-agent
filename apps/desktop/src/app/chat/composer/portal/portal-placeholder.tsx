@@ -1,0 +1,162 @@
+import { useEffect, useRef, useState } from 'react'
+
+import { useI18n } from '@/i18n'
+import { usePortalShell } from '@/store/shell-variant'
+
+/** True when motion is off for this window: the OS preference OR the renderer's own pause switch. */
+export function animationsDisabled(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.hasAttribute('data-renderer-animations-paused')) {
+    return true
+  }
+
+  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+export function useAnimationsDisabled(): boolean {
+  const [disabled, setDisabled] = useState(animationsDisabled)
+
+  useEffect(() => {
+    const read = () => setDisabled(animationsDisabled())
+    const query = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
+
+    query?.addEventListener?.('change', read)
+
+    const observer =
+      typeof MutationObserver === 'undefined'
+        ? null
+        : new MutationObserver(read)
+
+    observer?.observe(document.documentElement, {
+      attributeFilter: ['data-renderer-animations-paused'],
+      attributes: true
+    })
+
+    return () => {
+      query?.removeEventListener?.('change', read)
+      observer?.disconnect()
+    }
+  }, [])
+
+  return disabled
+}
+
+interface CyclingPlaceholderOptions {
+  /** A new chat / another session restarts the rotation. */
+  scopeKey: string
+  /** The composer has been touched: settle on the first line, stop all motion. */
+  stopped: boolean
+}
+
+export interface CyclingPlaceholderState {
+  /** The phrase fading out; drawn until its 300ms exit ends. */
+  leaving: null | string
+  /** The phrase entering word by word. */
+  phrase: string
+  animated: boolean
+}
+
+const HOLD_MS = 9_600
+const EXIT_MS = 300
+
+/**
+ * The composer's resting headline. Three phrases hold 9.6s each; the outgoing line fades as a
+ * whole while the incoming one rises word by word (260ms first-word delay, 45ms stagger), so the
+ * crossfade never shows an empty composer. Any interaction pins the first phrase forever.
+ */
+export function useCyclingPlaceholder({ scopeKey, stopped }: CyclingPlaceholderOptions): CyclingPlaceholderState {
+  const { t } = useI18n()
+  const redesign = usePortalShell()
+  const motionDisabled = useAnimationsDisabled()
+  const phrases = t.composer.portalPlaceholders
+  const [index, setIndex] = useState(0)
+  const [leaving, setLeaving] = useState<null | string>(null)
+  // Enter animations belong to an actual cycle, never the first static paint.
+  const [cycled, setCycled] = useState(false)
+  const indexRef = useRef(0)
+  const exitTimer = useRef<number | undefined>(undefined)
+
+  // A fresh draft starts at the first line again.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- local, non-atom bookkeeping (waveform smoothing / rotation cursor / metric edge)
+  useEffect(() => {
+    indexRef.current = 0
+    setIndex(0)
+    setLeaving(null)
+    setCycled(false)
+  }, [scopeKey])
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- local, non-atom bookkeeping (waveform smoothing / rotation cursor / metric edge)
+  useEffect(() => {
+    if (!redesign || stopped || motionDisabled) {
+      indexRef.current = 0
+      setIndex(0)
+      setLeaving(null)
+      setCycled(false)
+
+      return
+    }
+
+    const tick = () => {
+      const current = phrases[indexRef.current] ?? phrases[0] ?? ''
+      const next = (indexRef.current + 1) % phrases.length
+
+      indexRef.current = next
+      setLeaving(current)
+      setIndex(next)
+      setCycled(true)
+
+      if (exitTimer.current !== undefined) {
+        window.clearTimeout(exitTimer.current)
+      }
+
+      exitTimer.current = window.setTimeout(() => {
+        exitTimer.current = undefined
+        setLeaving(null)
+      }, EXIT_MS)
+    }
+
+    const interval = window.setInterval(tick, HOLD_MS)
+
+    return () => {
+      window.clearInterval(interval)
+
+      if (exitTimer.current !== undefined) {
+        window.clearTimeout(exitTimer.current)
+        exitTimer.current = undefined
+      }
+    }
+  }, [motionDisabled, phrases, redesign, stopped])
+
+  return {
+    animated: !stopped && !motionDisabled && cycled,
+    leaving,
+    phrase: phrases[index] ?? phrases[0] ?? ''
+  }
+}
+
+interface PortalPlaceholderProps {
+  leaving: null | string
+  phrase: string
+  animated: boolean
+}
+
+/** Visual only. The editor keeps `aria-label="Message Hermes"` and its own aria placeholder. */
+export function PortalPlaceholder({ animated, leaving, phrase }: PortalPlaceholderProps) {
+  return (
+    <div
+      aria-hidden="true"
+      className="portal-composer-placeholder"
+      data-animated={animated ? '' : undefined}
+      data-slot="portal-composer-placeholder"
+    >
+      {leaving && <span className="portal-composer-placeholder-phrase is-leaving">{leaving}</span>}
+      <span className="portal-composer-placeholder-phrase is-entering" key={phrase}>
+        {phrase.split(' ').map((word, index, words) => (
+          <span className="portal-composer-placeholder-word" key={`${word}-${index}`} style={{ ['--word-index' as string]: index }}>
+            {word}
+            {index < words.length - 1 ? ' ' : ''}
+          </span>
+        ))}
+      </span>
+    </div>
+  )
+}

@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ def _surviving_pre_update_serve_runtimes(plan) -> list[dict]:
         return []
     try:
         from hermes_cli.process_identity import ledger_entries
-        live: dict[int, float | None] = {
+        live: dict[int, float | None] | None = {
             entry["pid"]: _numeric(entry.get("create_time"))
             for entry in ledger_entries()
             if entry.get("purpose") in ("serve", "dashboard") and isinstance(entry.get("pid"), int)}
@@ -171,7 +172,7 @@ def _recover_gateway_restart_after_abort(
     profiles = sorted(candidates)
     recover_serve = _serve_unit_recovery_available()
 
-    def _result(requested, verified, relaunch_attempted, failed, serve_units=None) -> dict[str, list]:
+    def _result(requested, verified, relaunch_attempted, failed, serve_units=None) -> dict[str, Any]:
         return {
             "requested": requested, "verified": verified, "relaunch_attempted": relaunch_attempted,
             "failed": failed, "skipped": skipped,

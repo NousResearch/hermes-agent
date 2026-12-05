@@ -1029,6 +1029,8 @@ class MatrixAdapter(BasePlatformAdapter):
             from mautrix.crypto import OlmMachine
             from mautrix.crypto.store.asyncpg import PgCryptoStore
             from mautrix.util.async_db import Database
+            if self._store_dir is None:
+                raise RuntimeError("Matrix E2EE store directory is not configured")
             mkdir_under_hermes_home(self._store_dir)
             phase = "create"
             if (self._store_dir / "crypto_store.pickle").exists():  # pre-SQLite era

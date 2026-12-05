@@ -29,6 +29,7 @@ import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
 import { introEs } from './intro-es'
+import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const esOverrides = {
@@ -449,6 +450,10 @@ export const esOverrides = {
       methodNotAllowed:
         'El servicio en segundo plano de Hermes no está sincronizado con la app, probablemente tras una actualización. Reinícialo para solucionarlo.',
       microphonePermission: 'Se denegó el permiso del micrófono.',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'El servidor devolvió un error. Inténtalo de nuevo.'
+          : `El servidor devolvió un error (${status}). Inténtalo de nuevo.`,
       openaiRejectedApiKey:
         'OpenAI no aceptó tu clave API. Actualízala en Configuración → Claves e inténtalo de nuevo.',
       openaiTtsNeedsKey: 'La voz necesita una clave de OpenAI. Añade una en Configuración → Claves.',
@@ -783,6 +788,8 @@ export const esOverrides = {
       mcp: 'MCP',
       archivedChats: 'Chats archivados',
       sessions: 'Sesiones',
+      usage: 'Uso',
+      system: 'Sistema',
       backup: 'Copia de seguridad y transferencia',
       backupOnly: 'Copia de seguridad',
       about: 'Acerca de',
@@ -802,6 +809,7 @@ export const esOverrides = {
         runtime: 'en ejecución'
       },
       installModal: {
+        runInBackground: 'Ejecutar en segundo plano',
         installFromGit: 'Instalar desde Git',
         reviewRepository: 'Revisar repositorio',
         repoPlaceholder: 'https://github.com/propietario/repo',
@@ -1885,7 +1893,14 @@ export const esOverrides = {
     },
     search: {
       placeholder: 'Buscar en todos los ajustes…',
-      pill: 'Buscar'
+      pill: 'Buscar',
+      menuPlaceholder: 'Buscar en los ajustes…',
+      menuLabel: 'Buscar ajustes',
+      appearancePlaceholder: 'Buscar en apariencia…',
+      advancedPlaceholder: 'Buscar en avanzado…',
+      noResults: query => `Ningún ajuste coincide con “${query}”.`,
+      searchAll: 'Buscar en todos los ajustes',
+      agentPrefix: 'Agente'
     },
     profileScope: {
       appliesTo: 'Se aplica a',
@@ -1938,7 +1953,7 @@ export const esOverrides = {
       perMonth: (amount: string) => `${amount}/mes`,
       creditsPerMonth: (amount: string) => `${amount} créditos/mes`,
       usageLabel: (label: string) => `Uso de ${label}`,
-      freeTier: {
+  freeTier: {
         signIn: 'Iniciar sesión',
         title: 'Estás en el plan gratuito de Nous',
         message: 'Inicia sesión con una cuenta de Nous para desbloquear más modelos y herramientas.',
@@ -1999,10 +2014,10 @@ export const esOverrides = {
         invoices: 'Facturas',
         plan: 'Plan',
         paymentAndCredits: 'Pago y créditos',
-        usage: 'Uso'
+        usage: 'Límites del plan'
       },
       usage: {
-        title: 'Uso'
+        title: 'Límites del plan'
       },
       buyCredits: {
         customAmount: 'Importe de créditos personalizado',
@@ -2538,6 +2553,13 @@ export const esOverrides = {
       emptyHint: 'Explora el catálogo de abajo e instala un plugin revisado con un clic.',
       loadFailed: 'No se pudieron cargar los plugins del agente',
       toggleFailed: (name: string) => `No se pudo cambiar ${name}`,
+      restartRequired: 'Reinicio necesario',
+      restartRequiredTip: 'Reinicia Hermes para que este plugin surta efecto.',
+      restartRequiredToast: (name: string) => `${name} está activado. Reinicia Hermes para que surta efecto.`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} necesita reiniciar Hermes para surtir efecto.`
+          : `${count} plugins necesitan reiniciar Hermes para surtir efecto: ${names}.`,
       toolsetOn: (name: string, profile: string) => `Herramientas de agente de ${name} activadas para ${profile}`,
       toolsetOff: (name: string, profile: string) => `Herramientas de agente de ${name} desactivadas para ${profile}`,
       toolsetToggleFailed: (name: string) =>
@@ -2737,6 +2759,15 @@ export const esOverrides = {
     commandCenter: 'Centro de comandos',
     appearance: 'Apariencia',
     settings: 'Configuración',
+    allAgents: 'Todos los agentes',
+    agentLabel: 'Agente',
+    portalBilling: 'La facturación y los créditos se gestionan en el portal',
+    status: 'Estado',
+    troubleshooting: 'Solución de problemas',
+    logs: 'Registros',
+    thisDevice: 'Este dispositivo',
+    activeChats: 'Chats activos',
+    versionLabel: 'Versión',
     changeTheme: 'Cambiar tema...',
     changeColorMode: 'Cambiar modo de color...',
     pets: {
@@ -3836,6 +3867,7 @@ export const esOverrides = {
     markAllRead: 'Marcar todo como leído'
   },
   composer: {
+    ...portalComposerCopy.es,
     message: 'Mensaje',
     switchingProfile: profile => `Cambiando a ${profile}…`,
     switchingProfileSlow: 'Aún conectando. Los mensajes que envíes ahora esperarán y llegarán a este agente.',
@@ -3884,6 +3916,7 @@ export const esOverrides = {
     stopDictation: 'Detener dictado',
     transcribingDictation: 'Transcribiendo dictado',
     voiceControls: 'Voz',
+    sessionControls: 'Controles de sesión',
     voiceEngine: 'Motor del chat de voz',
     voiceEngineChained: 'Voz a texto + voz de Hermes',
     voiceEngineLive: 'GPT-Live (full-duplex, delega en Hermes)',
@@ -4312,6 +4345,8 @@ export const esOverrides = {
     openDownloadPage: 'Abrir la página de descarga',
     latestBody: 'Estás usando la versión más reciente.',
     latestBodyBackend: 'El backend está ejecutando la versión más reciente.',
+    latestBodyBackendTrack: track => `El backend está ejecutando la versión más reciente (${track}).`,
+    latestBodyBackendAhead: track => `El backend está por delante de la última versión (${track}).`,
     allSetTitle: 'Todo listo',
     availableTitle: 'Nueva actualización disponible',
     availableBody: 'Hay una nueva versión de Hermes lista para instalar.',
@@ -4465,6 +4500,16 @@ export const esOverrides = {
     openLogs: 'Abrir registros'
   },
   onboarding: esOnboarding,
+  pageDescriptions: {
+    library: 'Imágenes, archivos y enlaces que tus agentes crearon o guardaron, todo en un solo lugar.',
+    agent: 'Lo que este agente puede hacer, lo que sabe y cuándo trabaja por su cuenta.',
+    providers: 'Los servicios de IA en los que se ejecutan tus agentes. Inicia sesión con una cuenta o añade una clave.',
+    toolsKeys: 'Claves que permiten a tus agentes usar herramientas externas, como la búsqueda web o la voz.',
+    mainModel: 'El modelo con el que empiezan los chats nuevos y cuánto piensa antes de responder.',
+    behavior: 'Cómo te hablan tus agentes y qué muestran en un chat.',
+    projectsDiscovery:
+      'Dónde trabajan tus agentes en este ordenador y qué carpetas revisa Hermes en busca de proyectos.'
+  },
   freeTier: {
     providerRowTitle: 'Nous · plan gratuito',
     providerRowPitch: 'Inicia sesión con una cuenta de Nous para desbloquear más modelos y herramientas.',
@@ -4619,7 +4664,8 @@ export const esOverrides = {
       updateFailed: 'No se pudo actualizar la opción del modelo',
       fastFailed: 'No se pudo actualizar el modo rápido',
       daybreak: 'Daybreak',
-      daybreakFailed: 'No se pudo actualizar Daybreak'
+      daybreakFailed: 'No se pudo actualizar Daybreak',
+      extendedContext: (size: string) => `Contexto de ${size}`
     },
     gatewayMenu: {
       connectionLabel: 'Conexión',
@@ -5218,6 +5264,8 @@ export const esOverrides = {
       contentRefusedNotice: 'El filtro de seguridad del modelo rechazó este mensaje: prueba con otra consulta.',
       editMessage: 'Editar mensaje',
       expandMessage: 'Expandir mensaje',
+      pinPrompts: 'Fijar mensajes',
+      unpinPrompts: 'Desfijar mensajes',
       scrollToBottom: 'Desplazarse hacia abajo',
       stop: 'Detener',
       restorePrevious: 'Restaurar checkpoint anterior',
@@ -5299,6 +5347,7 @@ export const esOverrides = {
       copyPath: 'Copiar ruta',
       failedCalls: (count: number) =>
         `${count} ${count === 1 ? 'llamada a herramienta falló' : 'llamadas a herramientas fallaron'}`,
+      notRecordedCalls: (count: number) => `${count} ${count === 1 ? 'llamada a herramienta más no registrada' : 'llamadas a herramientas más no registradas'}`,
       skillActivity: {
         loading: 'Cargando skill',
         loaded: 'Skill cargada',
@@ -5325,6 +5374,12 @@ export const esOverrides = {
       resultUnavailable: 'Resultado no disponible',
       resultInterrupted: 'Interrumpido',
       memoryWriteNoted: 'Escritura de memoria anotada',
+      previewSummary: size => `Mostrando vista previa (${size} en total)`,
+      previewSummaryUnknown: 'Mostrando vista previa',
+      showAllOutput: 'Mostrar todo',
+      loadingFullOutput: 'Cargando…',
+      loadFullOutputFailed: 'No se pudo cargar la salida completa',
+      retryLoadFullOutput: 'Reintentar',
       actions: {
         read: 'Leyó',
         reading: 'Leyendo',
@@ -5523,6 +5578,8 @@ export const esOverrides = {
     promptFailed: 'Falló el prompt',
     providerCredentialRequired: 'Añade una credencial de proveedor antes de enviar tu primer mensaje.',
     emptySlashCommand: 'comando slash vacío',
+    steerAttachmentsIgnoredBody:
+      'Steer no puede llevar archivos adjuntos; usa /queue o envíalo cuando termine el turno.',
     desktopCommands: 'Comandos de escritorio',
     skillCommandsAvailable: count => `${count} comandos de skill disponibles.`,
     warningLine: message => `advertencia: ${message}`,

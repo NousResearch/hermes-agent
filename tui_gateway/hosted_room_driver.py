@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, ContextManager, Protocol, cast
 
 from gateway import hosted_room_driver as state
+from gateway.hosted_room_discussion import turn_tool_records
 from tui_gateway.hosted_room_lease_keeper import LeaseKeeper
 from persistence.gateway.hosted_rooms import (
     TERMINAL_STATUSES, DriverLease, DriverStateError, HostedPlacement, HostedTaskIdentity, InvalidTaskTransitionError,
@@ -1311,10 +1312,14 @@ def discarded_receipt(result: Mapping[str, Any], task: Mapping[str, Any]) -> _Te
 def _bounded_terminal_result(receipt: Mapping[str, Any]) -> dict[str, Any]:
     text, truncated = _truncate_utf8(receipt.get("text", ""), max_bytes=MAX_TERMINAL_TEXT_BYTES)
     error, error_truncated = _truncate_utf8(receipt.get("error", ""), max_bytes=4096)
+    tools = turn_tool_records(receipt.get("tools"))
+    omitted = receipt.get("tools_omitted")
     return {
         "message_id": receipt.get("message_id"), "text": text,
         **({"error": error} if error else {}),
-        **({"truncated": True} if truncated or error_truncated else {})}
+        **({"truncated": True} if truncated or error_truncated else {}),
+        **({"tools": tools} if tools else {}),
+        **({"tools_omitted": omitted} if tools and type(omitted) is int and omitted > 0 else {})}
 
 
 def _find_terminal_receipt(
@@ -1333,7 +1338,8 @@ def _find_terminal_receipt(
         return _TerminalReceipt(
             status=cast(TerminalStatus, status), settlement_id=receipt_id,
             result=_bounded_terminal_result(
-                {"message_id": receipt_id, "text": message.get("content", "")}))
+                {"message_id": receipt_id, "text": message.get("content", ""), "tools": message.get("tools"),
+                 "tools_omitted": message.get("tools_omitted")}))
     return None
 
 

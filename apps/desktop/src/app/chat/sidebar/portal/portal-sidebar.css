@@ -1033,6 +1033,17 @@ button.portal-section-title:hover {
   padding-inline: var(--portal-sidebar-agent-inset);
 }
 
+/* A Bot Mode section inside a machine: the sidebar's own caption row, on the machine's inset. */
+.portal-agent-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.portal-agent-section > .portal-section-header {
+  padding-block: 0.375rem 0.25rem;
+  padding-inline: var(--portal-sidebar-machine-pad) 0.25rem;
+}
+
 /* ── Agent cards (item 16292:15592): the colour tile, name over a mono second line, the caret ──── */
 
 .portal-sidebar [data-slot='agent-heading'] {

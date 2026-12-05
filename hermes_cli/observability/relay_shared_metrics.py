@@ -38,6 +38,10 @@ _ABORTED = {"failed": True, "turn_exit_reason": "system_aborted"}
 # The store latch allows one snapshot per 24h; re-reading it hourly keeps task starts cheap.
 _SNAPSHOT_RECHECK_NS = 3_600 * 1_000_000_000
 
+# How long a caller waits for its own marks to reach the store: past a cold store's 5s schema busy
+# timeout, well inside the Desktop backend's 30s request timeout.
+_SAVED_WAIT_TIMEOUT = 10.0
+
 
 def _text(event: dict[str, Any], key: str) -> str:
     return str(event.get(key) or "")
@@ -668,6 +672,8 @@ class _Runtime:
         self._safe(self.relay.subscribers.deregister, self._subscriber_name)
         self.host.release_managed_execution(self._subscriber_name)
         self._registered = False
+        # Shutdown deregisters without going through deactivate(); wake waiters and stop late waits.
+        self.subscriber.deactivate()
 
     def deactivate(self) -> None:
         """Stop collection without exporting locally aggregated metrics."""
@@ -1249,13 +1255,19 @@ class _Runtime:
         self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=self._event_metadata())
 
     def record_process_marks_saved(self, marks: list[tuple[str, dict[str, Any]]]) -> int:
-        """Emit ``marks`` and wait for the store; how many settled without a store error."""
+        """Emit ``marks`` and wait for the store; how many settled without a store error.
+
+        Waits for these marks only: ``subscribers.flush()`` would also wait for every managed
+        tool/LLM call in flight in ANY session, stalling an OAuth start behind someone's long tool."""
+        if not marks:
+            return 0
         ticket = uuid.uuid4().hex
         metadata = {**self._event_metadata(), contract.COMMIT_TICKET_KEY: ticket}
-        for mark, data in marks:
-            self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=metadata)
-        self.relay.subscribers.flush()
-        return self.subscriber.take_saved(ticket)
+        # Tracked before the first emit: delivery may land on Relay's thread before emit returns.
+        with self.subscriber.awaiting(ticket, len(marks)) as wait:
+            for mark, data in marks:
+                self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=metadata)
+            return wait(_SAVED_WAIT_TIMEOUT)
 
     def record_auxiliary_tokens(self, event: dict[str, Any]) -> None:
         tokens = fields_.model_token_fields(

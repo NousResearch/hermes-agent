@@ -127,7 +127,7 @@ def room_grant_hard_expiry(grant: str, *, now: float | None = None) -> float:
         return (time.time() if now is None else now) + MAX_OWED_REVOKE_SECONDS
 
 
-class _OneMessage:
+class _OneMessage(Exception):
     """A one-message constructor for an error whose core base takes structured arguments (``NotFound``, ``Conflict``)."""
 
     def __init__(self, message: str = "") -> None:

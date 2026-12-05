@@ -81,7 +81,8 @@ def _tier_in_effect(child: Any) -> Any:
         return child.service_tier
     overrides = getattr(child, "request_overrides", None)
     overrides = overrides if isinstance(overrides, dict) else {}
-    extra = overrides.get("extra_body") if isinstance(overrides.get("extra_body"), dict) else {}
+    raw_extra = overrides.get("extra_body")
+    extra: dict[str, Any] = raw_extra if isinstance(raw_extra, dict) else {}
     for scope in (overrides, extra):
         if scope.get("service_tier"):
             return scope["service_tier"]
@@ -353,7 +354,7 @@ class _Heartbeat:
         self.child, self.parent_agent, self.task_index = child, parent_agent, task_index
         # Stale detection: a cycle counts as stale when (tool, iteration,
         # activity_ts) all froze; thresholds differ idle vs in-tool.
-        self.last_seen = {"iter": 0, "tool": None, "ts": None, "stale": 0}
+        self.last_seen: dict[str, Any] = {"iter": 0, "tool": None, "ts": None, "stale": 0}
         self.handle = None
         # Set on the stale verdict; ``await_child`` waits on it (its worker's done-callback
         # sets it too) so a wedged child ends the wait instead of only ending the heartbeat.

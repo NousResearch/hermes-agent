@@ -21,7 +21,7 @@ from hermes_cli.commands import COMMANDS, SUBCOMMANDS
 
 # (config-file signature, personalities) memo for /personality completion.
 _personalities_memo: Optional[
-    tuple[tuple[Optional[str], Optional[int], Optional[int]], dict[str, Any]]
+    tuple[tuple[Any, ...], dict[str, Any]]
 ] = None
 
 
@@ -39,9 +39,11 @@ def _personalities_from_cli_config() -> dict[str, Any]:
         sig = (str(cfg_path), *config_cache_version(cfg_path))
     except Exception:
         sig = (None, None, None, None, None)
-    if _personalities_memo is None or _personalities_memo[0] != sig:
-        _personalities_memo = (sig, available_personalities(load_cli_config()))
-    return _personalities_memo[1]
+    memo = _personalities_memo
+    if memo is None or memo[0] != sig:
+        memo = (sig, available_personalities(load_cli_config()))
+        _personalities_memo = memo
+    return memo[1]
 
 
 def _file_size_label(path: str) -> str:
@@ -499,7 +501,7 @@ class SlashCommandAutoSuggest(AutoSuggest):
         if len(parts) == 1 and not text.endswith(" "):
             # Still typing the name: prefer the SHORTEST match so /he ghosts "lp", not "artbeat".
             word = text[1:].lower()
-            for cmd in sorted(COMMANDS, key=len):
+            for cmd in sorted(COMMANDS.keys(), key=lambda c: len(c)):
                 cmd_name = cmd[1:]
                 if self._allowed(cmd) and cmd_name.startswith(word) and cmd_name != word:
                     return Suggestion(cmd_name[len(word):])

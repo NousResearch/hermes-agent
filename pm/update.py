@@ -356,7 +356,8 @@ def github_release_tags(repo: str, *, strip_prefix: str = "", include_prerelease
 def npm_dist_tags(name: str) -> dict:
     from pm.index_config import npm_registry
 
-    return _get_json(f"{npm_registry(os.environ)}-/package/{name}/dist-tags")
+    data = _get_json(f"{npm_registry(os.environ)}-/package/{name}/dist-tags")
+    return data if isinstance(data, dict) else {}
 
 
 def node_latest_versions() -> list[str]:

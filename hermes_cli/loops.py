@@ -14,7 +14,7 @@ import logging
 import re
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from hermes_cli.heartbeat import interval_seconds as heartbeat_interval_seconds
 from session_rules.automation import LoopState as _StoredLoopState
@@ -236,7 +236,7 @@ def _db_op(label: str, fn, default=None):
 def _parse_state(raw: str, session_id: str = "") -> Optional[LoopState]:
     """``LoopState`` from stored JSON; None (warning when *session_id* given) on corrupt data."""
     try:
-        return LoopState.from_json(raw)
+        return cast(LoopState, LoopState.from_json(raw))
     except Exception as exc:
         if session_id:
             logger.warning("LoopManager: could not parse stored loop for %s: %s", session_id, exc)
@@ -385,9 +385,11 @@ class LoopManager:
         return self._state is not None and self._state.status in {"active", "paused"}
 
     def _save(self) -> LoopState:
-        save_loop(self.session_id, self._state)
-        self._raw = self._state.to_json()
-        return self._state
+        state = self._state
+        assert state is not None
+        save_loop(self.session_id, state)
+        self._raw = state.to_json()
+        return state
 
     def _save_claimed(self) -> bool:
         """Compare-and-set write for the tick lifecycle (fire, complete, abandon): it lands only while the
@@ -544,6 +546,8 @@ class LoopManager:
     def _stop(self, status: str, reason: str, message: str) -> dict[str, Any]:
         """Persist a terminal (``done``) or recoverable (``paused``) stop and build the result."""
         s = self._state
+        if s is None:
+            return self._claim_lost()
         s.status = status
         if status == "done":
             s.last_stop_reason = reason

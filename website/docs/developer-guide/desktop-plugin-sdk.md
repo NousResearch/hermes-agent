@@ -1628,7 +1628,7 @@ not dismissed or hidden, its zone un-minimized, and holding its zone's active
 tab slot (a lone pane in its own zone counts). The id is the
 contribution-scoped pane id, `<pluginId>:<paneId>`. Atoms are memoized per id,
 so calling it in render is safe. Use it to register companion UI only while
-your pane is visible — Bot Mode's Cronjobs pane is the reference consumer: it
+your pane is visible — in the classic shell, Bot Mode's Cronjobs pane is the reference consumer: it
 registers while the Bots pane holds the sidebar tab and unregisters when the
 user tabs back to Sessions. Feature-detect on older desktops
 (`typeof host.paneVisibility === 'function'`) and fall back to

@@ -38,6 +38,7 @@ _SKILL_HUB_SOURCE_LABELS = {
     "clawhub": "ClawHub",
     "lobehub": "LobeHub",
     "browse-sh": "browse.sh",
+    "ss33": "Skill Store 33",
 }
 
 

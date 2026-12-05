@@ -498,7 +498,7 @@ EXTENSION_FAILURE_CLASSES = (
 # (bundled restores, plugin and MCP rows), ``unresolved`` = a hub lookup no adapter answered,
 # ``other`` = an adapter id this list does not name.
 EXTENSION_REGISTRY_IDS = frozenset({
-    "browse-sh", "clawhub", "github", "hermes-index", "lobehub", "official", "skills-sh", "url", "well-known",
+    "browse-sh", "clawhub", "github", "hermes-index", "lobehub", "official", "skills-sh", "ss33", "url", "well-known",
 })
 EXTENSION_REGISTRIES = EXTENSION_REGISTRY_IDS | frozenset({"none", "other", "unresolved"})
 # Why a `hermes update` run failed or was refused, derived from the FINAL receipt only

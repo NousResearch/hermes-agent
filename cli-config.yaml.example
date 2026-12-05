@@ -1231,6 +1231,11 @@ skills:
   #   - ~/.agents/skills
   #   - /home/shared/team-skills
 
+  # Include Skill Store 33 (ss33.ai) in general Skills Hub searches. Off by
+  # default: `--source ss33` always searches it, and either way the search
+  # query is sent to SS33. SS33_API_KEY in .env raises its free search limit.
+  # ss33_search: false
+
 # =============================================================================
 # Agent Behavior
 # =============================================================================

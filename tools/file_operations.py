@@ -238,7 +238,12 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
     def _exec(self, command: str, cwd: str | None = None, timeout: int | None = None,
               stdin_data: str | None = None) -> ExecuteResult:
         """Run ``command`` on the backend. cwd: explicit arg → live ``env.cwd`` →
-        init-time ``self.cwd``. ``stdin_data`` is piped (bypasses ARG_MAX)."""
+        init-time ``self.cwd``. ``stdin_data`` is piped (bypasses ARG_MAX).
+
+        A lookup whose answer does not depend on the session directory (``echo $HOME``,
+        ``command -v rg``, ``rg --version``) passes ``cwd="/"``: once that directory is deleted
+        the wrapper's ``cd`` fails before the lookup runs, and the caller reads the failure as
+        "no such home", "ripgrep missing" or "ripgrep too old". ``/`` never moves the session."""
         kwargs = {}
         if timeout:
             kwargs['timeout'] = timeout
@@ -537,7 +542,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return translated
         if not path or not path.startswith('~'):
             return path
-        result = self._exec("echo $HOME")
+        result = self._exec("echo $HOME", cwd="/")
         if result.exit_code == 0 and result.stdout.strip():
             home = result.stdout.strip()
             if path == '~':
@@ -550,7 +555,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             slash_idx = rest.find('/')
             username = rest[:slash_idx] if slash_idx >= 0 else rest
             if username and re.fullmatch(r'[a-zA-Z0-9._-]+', username):
-                expand_result = self._exec(f"echo ~{username}")
+                expand_result = self._exec(f"echo ~{username}", cwd="/")
                 if expand_result.exit_code == 0 and expand_result.stdout.strip():
                     return expand_result.stdout.strip() + path[1 + len(username):]
         return path

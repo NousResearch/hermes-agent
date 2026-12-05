@@ -237,3 +237,38 @@ def test_custom_catalog_mints_a_key_cmd_entrys_token_before_probing(tmp_path, mo
 
     assert models_mod.provider_model_ids("custom", force_refresh=True) == ["proxy-small-mini"]
     assert seen == ["Bearer cmd-token"]
+
+
+def test_custom_switch_validates_with_key_cmd(tmp_path, monkeypatch, catalog_server):
+    import sys
+
+    from hermes_cli.model_switch import switch_model
+
+    url, seen = catalog_server
+    helper = tmp_path / "mint.py"
+    helper.write_text("print('cmd-token')\n", encoding="utf-8")
+    providers = {"local-mlx": {"api": url, "key_cmd": f'"{sys.executable}" "{helper}"',
+                               "transport": "chat_completions"}}
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({"providers": providers}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    result = switch_model("proxy-small-mini", "custom", "previous", explicit_provider="local-mlx",
+                          user_providers=providers)
+    assert result.success
+    assert seen and set(seen) == {"Bearer cmd-token"}
+    assert callable(result.api_key)
+
+
+@pytest.mark.parametrize("provider", ["custom:local-mlx", "custom"])
+def test_custom_session_reuses_explicit_token_source_without_minting(tmp_path, monkeypatch, catalog_server, provider):
+    from agent.command_token_source import CommandTokenSource
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    url, _ = catalog_server
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({"providers": {"local-mlx": {"api": url}}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    source = CommandTokenSource("must-not-run")
+    with patch("agent.command_token_source._mint", side_effect=AssertionError("early mint")) as mint:
+        runtime = resolve_runtime_provider(requested=provider, explicit_base_url=url, explicit_api_key=source,
+                                           target_model="proxy-small-mini")
+    assert runtime["api_key"] is source
+    mint.assert_not_called()

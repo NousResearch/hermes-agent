@@ -140,6 +140,7 @@ import {
   detectBundleSwap,
   relaunchIntoSwappedBundle
 } from './bundle-swap'
+import { buildBundleSwapRelaunchArgs, SANDBOX_DROP_NOTICE } from './bundle-swap-relaunch'
 import { CHALLENGE_PARTITION } from './challenge-window'
 import { registerChallengeWindowIpc } from './challenge-window-ipc'
 import { readClipboardImagePng } from './clipboard-image'
@@ -813,6 +814,18 @@ const { isPrimaryInstance, secondaryBundleHandoff } = acquirePrimaryOrSecondaryL
   installStamp: INSTALL_STAMP
 })
 const relauncher = createAppRelauncher(app)
+
+// A bundle swap re-executes the same app after an update, so it keeps the sandbox the app was
+// launched with (bundle-swap-relaunch.ts) instead of forcing --no-sandbox the way the crash legs do.
+function bundleSwapRelaunchArgs(): string[] {
+  const decision = buildBundleSwapRelaunchArgs(process.argv.slice(1))
+
+  if (decision.droppedSandbox) {
+    rememberLog(`[updates] ${SANDBOX_DROP_NOTICE}`)
+  }
+
+  return decision.args
+}
 
 // `hermes desktop` shortens TMPDIR only so the lock above can bind its socket (#124688). The
 // backend and every other child get the real one (the profile scratch dir) back.
@@ -2800,8 +2813,7 @@ async function waitForUpdateToFinish() {
       argv: process.argv,
       running: INSTALL_STAMP,
       resourcesPath: process.resourcesPath,
-      relaunch: extraArgs =>
-        relaunchApp(relauncher, { args: [...buildNoSandboxRelaunchArgs(process.argv.slice(1)), ...extraArgs] }),
+      relaunch: extraArgs => relaunchApp(relauncher, { args: [...bundleSwapRelaunchArgs(), ...extraArgs] }),
       exit: () => void exitAfterBackendShutdown(0),
       log: rememberLog
     })
@@ -15890,7 +15902,7 @@ ipcMain.handle('hermes:app:relaunch', async () => {
   }
 
   rememberLog('[updates] renderer requested an app relaunch (swapped bundle pending)')
-  relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
+  relaunchApp(relauncher, { args: bundleSwapRelaunchArgs() })
   void exitAfterBackendShutdown(0)
 })
 

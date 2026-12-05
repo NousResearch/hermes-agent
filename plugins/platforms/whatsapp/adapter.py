@@ -1275,7 +1275,6 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         except Exception as e:
             return SendResult(success=False, error=str(e))
 
-    @_needs_bridge
     async def _extract_response_content(self, response, event, session_key, *, is_ephemeral_response):
         extracted = await super()._extract_response_content(
             response, event, session_key, is_ephemeral_response=is_ephemeral_response)

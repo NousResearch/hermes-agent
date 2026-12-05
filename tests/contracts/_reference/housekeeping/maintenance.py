@@ -439,6 +439,58 @@ class InMemoryMaintenance:
     def _owned_by_live_backend(self, started_at: float, live_after: float, grace: float) -> bool:
         return any(hb["last_heartbeat"] >= live_after and hb["started_at"] <= started_at + grace for hb in self._heartbeats().values())
 
+    def reap_stale_open_tui_drafts(self, *, max_idle_seconds: float, exclude_ids: tuple[str, ...] = (), exclude_pinned: bool = True, respect_gateway_heartbeats: bool = True, heartbeat_staleness_seconds: Optional[float] = None, heartbeat_ownership_grace_seconds: Optional[float] = None) -> tuple[SessionId, ...]:
+        """Close and hide the abandoned open, untitled, message-less ``tui`` rows; see the protocol.
+
+        The row is CLOSED with ``ORPHAN_REAP_END_REASON`` and AUTO-ARCHIVED, never deleted: the id
+        stays resumable, and a later resume reopens the row and drops the auto-archive
+        provenance, so the conversation returns to the listing.
+        """
+        if max_idle_seconds <= 0:
+            return ()
+        staleness = heartbeat_staleness_seconds if heartbeat_staleness_seconds and heartbeat_staleness_seconds > 0 else max_idle_seconds * 2
+        grace = heartbeat_ownership_grace_seconds if heartbeat_ownership_grace_seconds is not None and heartbeat_ownership_grace_seconds >= 0 else staleness
+        now = time.time()
+        cutoff = now - max_idle_seconds
+        sessions = self._backend.sessions
+        transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
+        tail = self._pinned_tail() if exclude_pinned else set()
+        excluded = {str(sid) for sid in exclude_ids if sid}
+        victims = [
+            row for sid, row in self._rows().items()
+            if row["ended_at"] is None and row["source"] == "tui" and not row.get("archived")
+            and not (row.get("title") or "") and not (exclude_pinned and (row.get("pinned") or sid in tail))
+            and row["started_at"].timestamp() < cutoff and self._recency(row) < cutoff
+            and not (sid in transcripts and transcripts[sid].rows)
+            and not (respect_gateway_heartbeats and self._owned_by_live_backend(row["started_at"].timestamp(), now - staleness, grace))
+            and sid not in excluded and not self._guarded(sid)
+        ]
+        if not victims:
+            return ()
+        stamp = datetime.fromtimestamp(time.time(), UTC)
+        closed = []
+        with authority_state(self._backend, self._scope).transaction() as staged:
+            for row in victims:
+                sid = str(row["session_id"])
+                # A queued admission or a running worker owns the row: the ledger is busy.
+                if not sessions._ledger_idle(staged.authority, sid):
+                    continue
+                # The transaction stages deep copies: the write lands on the staged table, which
+                # the context manager publishes as one atomic swap.
+                target = staged.scope.get("sessions", {}).get(sid)
+                if target is None:
+                    continue
+                target.update(ended_at=stamp, end_reason=ORPHAN_REAP_END_REASON)
+                closed.append(sid)
+            # The idle sweep's archive provenance: a resume reopens the row and un-archives the
+            # lineage again, so the conversation returns to the listing with its transcript.
+            for sid in closed:
+                for lineage_sid in sessions._lineage_ids(staged.scope.get("sessions", {}), sid):
+                    lineage_row = staged.scope.get("sessions", {}).get(lineage_sid)
+                    if lineage_row is not None and not lineage_row.get("archived"):
+                        lineage_row.update(archived=True, auto_archived=True)
+        return tuple(SessionId(sid) for sid in closed)
+
     def sweep_orphaned_sessions(self, *, max_idle_seconds: float, sources: tuple[str, ...] = ('tui', 'desktop', 'subagent'), exclude_ids: tuple[str, ...] = (), exclude_pinned: bool = False, heartbeat_staleness_seconds: Optional[float] = None, heartbeat_ownership_grace_seconds: Optional[float] = None, respect_gateway_heartbeats: bool = True) -> tuple[SessionId, ...]:
         wanted = {source for source in sources if source}
         if max_idle_seconds <= 0 or not wanted:

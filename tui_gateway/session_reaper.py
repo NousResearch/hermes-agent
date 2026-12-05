@@ -263,6 +263,43 @@ def _session_is_evictable(sid: str, session: dict, now: float) -> bool:
     return _session_is_reapable(sid, session)
 
 
+def _reap_stale_open_tui_drafts() -> list[str]:
+    """Close and hide the abandoned OPEN, untitled, message-less ``tui`` rows.
+
+    A TUI tab that crashed, was closed while its process died, or was simply abandoned leaves
+    its row open and untitled forever: the row weighs on every live-session iteration and stays
+    in the session listing, and no client will ever resume it. The startup orphan sweep
+    (``_sweep_orphaned_session_rows``) closes such rows, but it runs ONCE per process, so a
+    long-lived gateway never collects the drafts abandoned after its startup.
+
+    The row is CLOSED (``startup_orphan_reap``, a recoverable reason) and AUTO-ARCHIVED, never
+    deleted: the id stays resumable, and a later resume reopens the row and drops the
+    auto-archive provenance, so the conversation returns to the listing with its transcript.
+
+    Spared: the ids this process holds in memory (a live tab), pinned rows, rows under a live
+    turn lease or compression lock, rows whose ledger holds work (a queued admission or a
+    running worker execution), and rows a live backend could own (a fresh heartbeat).
+    """
+    db = _get_db()
+    if db is None or _SESSION_TTL_S <= 0:
+        return []
+    live_ids: set[str] = set()  # every id this process holds in memory: live sid, agent session_id, session_key
+    with _sessions_lock:
+        for sid, session in _sessions.items():
+            candidates = [sid]
+            if isinstance(session, dict):
+                candidates += [getattr(session.get("agent"), "session_id", None), session.get("session_key")]
+            live_ids.update(str(c) for c in candidates if c)
+    with _persistence_for(db) as persistence:
+        reaped = list(persistence.maintenance.reap_stale_open_tui_drafts(
+            max_idle_seconds=_SESSION_TTL_S, exclude_ids=tuple(sorted(live_ids)), exclude_pinned=True))
+    if reaped:
+        logger.info(
+            "Closed %d abandoned open TUI draft row(s) (startup_orphan_reap): %s",
+            len(reaped), ", ".join(reaped))
+    return reaped
+
+
 def _reap_idle_sessions() -> None:
     now = time.time()
     try:  # piggyback the incremental flush on the reaper tick — no new timer subsystem
@@ -281,6 +318,10 @@ def _reap_idle_sessions() -> None:
             predicate=lambda session, vs=sid: _session_is_evictable(vs, session, time.time()))
     _repair_missing_ws_orphan_reaps()
     _enforce_session_cap()
+    try:
+        _reap_stale_open_tui_drafts()
+    except Exception:
+        logger.debug("stale open TUI draft reap failed", exc_info=True)
     try:
         if released := _release_idle_session_leases(now):
             logger.info("Released %d idle Desktop active-session lease(s)", released)

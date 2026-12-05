@@ -94,6 +94,7 @@
  "tests/contracts/conversation/test_reference_message_parity.py": 8,
  "tests/contracts/conversation/test_sessions.py": 8,
  "tests/contracts/conversation/test_sessions_contract.py": 8,
+ "tests/contracts/housekeeping/test_stale_open_tui_draft_reap.py": 64,
  "tests/contracts/test_replace_transcript_contract.py": 16,
  "tests/contracts/test_seam_verbs.py": 8,
  "tests/cron/test_cron_inactivity_timeout.py": 8,
@@ -492,5 +493,6 @@
  "tests/tui_gateway/test_multi_client_fanout.py": 32,
  "tests/tui_gateway/test_protocol.py": 32,
  "tests/tui_gateway/test_session_control.py": 16,
+ "tests/tui_gateway/test_stale_open_tui_draft_reap.py": 128,
  "tests/tui_gateway/test_tui_gateway_server.py": 64
 }

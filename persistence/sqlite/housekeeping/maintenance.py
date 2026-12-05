@@ -18,6 +18,7 @@ from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
 from persistence.core.errors import ExportTooLarge
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import (
+    ORPHAN_REAP_END_REASON,
     SESSION_PROJECTION_FIELDS,
     STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
     PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, TreeServeFacts,
@@ -26,7 +27,7 @@ from persistence.housekeeping.maintenance import (
 from .._backend import SQLiteStore, register_repository, translated
 from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS
 from ..conversation._store.core import _delete_unreferenced_system_prompts
-from ..conversation._store.retirement import retire_prunable
+from ..conversation._store.retirement import _LIVE_LEDGER_SQL, retire_prunable
 from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
 from .._schema_ddl import _non_continuation_child_sql
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
@@ -328,6 +329,74 @@ class SQLiteSessionMaintenance(SessionPortability):
             holder = self._store.holder()
             removed_ids = holder._execute_write(_do) or []
         return tuple(SessionId(sid) for sid in removed_ids)
+
+    def reap_stale_open_tui_drafts(self, *, max_idle_seconds: float, exclude_ids: tuple[str, ...] = (),
+                                   exclude_pinned: bool = True, respect_gateway_heartbeats: bool = True,
+                                   heartbeat_staleness_seconds: Optional[float] = None,
+                                   heartbeat_ownership_grace_seconds: Optional[float] = None) -> tuple[SessionId, ...]:
+        """Close and hide the abandoned open, untitled, message-less ``tui`` rows; see the protocol.
+
+        The row is CLOSED with ``ORPHAN_REAP_END_REASON`` and AUTO-ARCHIVED in one write, never
+        deleted: the id stays resumable, and a later resume reopens the row (clearing the end
+        stamp) and drops the auto-archive provenance, so the conversation returns to the listing.
+        """
+        if max_idle_seconds <= 0:
+            return ()
+        hb_staleness, hb_grace = heartbeat_staleness_seconds, heartbeat_ownership_grace_seconds
+        if not (hb_staleness and hb_staleness > 0):
+            hb_staleness = max_idle_seconds * 2
+        if not (hb_grace is not None and hb_grace >= 0):
+            hb_grace = hb_staleness
+        cutoff = (now := time.time()) - max_idle_seconds
+        pin_scope = f" AND {_not_pinned_sql('sessions')}" if exclude_pinned else ""
+        orphan_predicate = f"started_at < ? AND {_sql_session_last_active('sessions')} < ?"
+        heartbeat_params: tuple[float, ...] = ()
+        if respect_gateway_heartbeats:
+            orphan_predicate += (" AND NOT EXISTS (SELECT 1 FROM gateway_heartbeats h WHERE"
+                                 " h.last_heartbeat >= ? AND h.started_at <= sessions.started_at + ?)")
+            heartbeat_params = (now - hb_staleness, hb_grace)
+        scope_sql = (f" AND source = 'tui' AND COALESCE(title, '') = '' AND archived = 0{pin_scope}"
+                     f" AND {orphan_predicate}"
+                     " AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)")
+        scope_params = (cutoff, cutoff, *heartbeat_params)
+        excluded = {str(x) for x in exclude_ids if x}
+
+        def _do(conn):
+            rows = conn.execute(f"SELECT id FROM sessions WHERE ended_at IS NULL{scope_sql}",
+                                scope_params).fetchall()
+            victims = []
+            for row in rows:
+                sid = str(row["id"])
+                if sid in excluded:
+                    continue
+                # A live turn lease / compression lock means a process is acting in the row right
+                # now; the ledger check spares a row a queued admission or a running worker owns.
+                if _write_guards_reject(holder, conn, sid):
+                    continue
+                if conn.execute(_LIVE_LEDGER_SQL, (sid, sid)).fetchone():
+                    continue
+                victims.append(sid)
+            if not victims:
+                return []
+            # Re-apply every predicate under the write lock, so a row that became live
+            # between the read and the write is not closed.
+            closed = [
+                str(r["id"]) for r in conn.execute(
+                    f"UPDATE sessions SET ended_at = ?, end_reason = ?"
+                    f" WHERE id IN ({_placeholders(victims)}) AND ended_at IS NULL{scope_sql}"
+                    " RETURNING id",
+                    (time.time(), ORPHAN_REAP_END_REASON, *victims, *scope_params)).fetchall()
+            ]
+            for sid in closed:
+                # The idle sweep's archive provenance: a resume reopens the row and un-archives
+                # the lineage again, so the conversation returns to the listing with its transcript.
+                _set_lineage_column_in_transaction(
+                    holder, conn, "archived", sid, 1,
+                    extra_set_sql=", auto_archived = CASE WHEN archived = 0 THEN 1 ELSE auto_archived END")
+            return closed
+        with translated():
+            holder = self._store.holder()
+            return tuple(SessionId(sid) for sid in holder._execute_write(_do) or [])
 
     def sweep_orphaned_sessions(
         self, *, max_idle_seconds: float, sources: tuple[str, ...] = ("tui", "desktop", "subagent"),

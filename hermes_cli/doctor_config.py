@@ -221,10 +221,12 @@ def _known_provider_ids(cfg: dict) -> tuple[set, list, Optional[Callable[..., An
 
 
 # Vendor/model slugs are valid on aggregators and any custom provider; Fireworks' native IDs are slash-form
-# (accounts/fireworks/models/...) and DeepInfra's catalog is exclusively vendor/model.
+# (accounts/fireworks/models/...) and DeepInfra's catalog is exclusively vendor/model. A plugin-declared
+# gateway (``providers.get_provider_profile``) owns its own namespace too: CommandCode serves 106 ids from
+# 22 vendors and only ever answers the vendor-prefixed form, so the prefix is required, not a mistake.
 _VENDOR_SLUG_PROVIDERS = {
     "openrouter", "auto", "ai-gateway", "kilocode", "opencode-zen", "huggingface", "lmstudio", "nous", "nvidia",
-    "fireworks", "deepinfra",
+    "fireworks", "deepinfra", "commandcode", "commandcode-anthropic",
 }
 
 

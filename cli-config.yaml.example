@@ -953,16 +953,10 @@ compression:
 #     reasoning_effort: ""   # Per-task thinking level: none, minimal, low, medium,
 #                            # high, xhigh, max, ultra. Empty = provider default.
 #                            # Works on every auxiliary task block (vision,
-#                            # web_extract, compression, title_generation, curator,
+#                            # compression, title_generation, curator,
 #                            # background_review, moa_reference, ...). Example: run
 #                            # compression at "low" and vision at "none" to cut
 #                            # side-task latency/cost on reasoning models.
-#
-#   # Web page scraping / summarization + browser page text extraction
-#   web_extract:
-#     provider: "auto"
-#     model: ""
-#     reasoning_effort: "low"
 #
 #   # Gemini 3.1 TTS hidden audio-tag insertion
 #   tts_audio_tags:
@@ -978,22 +972,6 @@ compression:
 #     model: ""
 #     timeout: 30
 #     language: ""           # empty = match the user's language; or e.g. "English"
-#
-#   # Session search — summarizes matching past sessions
-#   session_search:
-#     provider: "auto"
-#     model: ""
-#     timeout: 30
-#     max_concurrency: 3    # Limit parallel summaries to reduce request-burst 429s
-#     extra_body: {}        # Provider-specific OpenAI-compatible request fields
-#                           # Example for providers that support request-body
-#                           # reasoning controls:
-#                           # extra_body:
-#                           #   enable_thinking: false
-#                           # Some vLLM/Qwen deployments expect this nested:
-#                           # extra_body:
-#                           #   chat_template_kwargs:
-#                           #     enable_thinking: false
 #
 #   # Auto-generated short session titles after the first exchange.
 #   # Each active Discord/Telegram channel can spawn a background title
@@ -1624,7 +1602,7 @@ platform_toolsets:
 #   skills       - Load skill documents (skills_list, skill_view)
 #   todo         - Task planning and tracking for multi-step work
 #   memory       - Persistent memory across sessions (personal notes + user profile)
-#   session_search - Search and recall past conversations (FTS5 + Gemini Flash summarization)
+#   session_search - Search and read past conversations (local full-text search)
 #   tts          - Text-to-speech (Edge TTS free, ElevenLabs, OpenAI, MiniMax, Mistral)
 #   cronjob      - Schedule and manage automated tasks (CLI-only)
 #

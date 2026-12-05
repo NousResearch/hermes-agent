@@ -577,6 +577,8 @@ discord:
   history_backfill_limit: 50
 ```
 
+**Per serving profile.** When a [profile route](../multi-profile-gateways.md) sends a message to a profile other than the one that owns the bot, that profile can narrow both settings for its own turns: `discord.history_backfill: false` in its `config.yaml` gives its turns no channel history, and a lower `history_backfill_limit` there caps the scan. The bot's own values still apply (a profile can only narrow them); only the serving profile's `config.yaml` counts, not its `.env`, and if that file does not parse the turn gets no backfill. This keeps other people's channel messages out of the turns of the profile that serves, say, a server's members, while the bot's own profile keeps its backfill.
+
 #### `discord.missed_message_backfill`
 
 **Type:** object — **Default:** disabled

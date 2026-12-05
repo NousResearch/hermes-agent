@@ -4947,27 +4947,27 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         """Return whether history backfill is enabled for shared sessions."""
         return self._extra_or_env_flag("history_backfill", "DISCORD_HISTORY_BACKFILL", "true", truthy=True)
 
-    def _discord_history_backfill_limit(self) -> int:
-        """Max messages scanned backwards; a safety cap since scans usually stop at the bot's last message."""
-        configured = self.config.extra.get("history_backfill_limit")
-        if configured is not None:
-            try:
-                return int(configured)
-            except (ValueError, TypeError):
-                pass
-        raw = _scoped_gate_env("DISCORD_HISTORY_BACKFILL_LIMIT", "50")
-        try:
-            return int(raw)
-        except (ValueError, TypeError):
-            return 50
+    def _discord_history_backfill_limit(self, source: Any = None) -> int:
+        """Max messages scanned backwards; a safety cap since scans usually stop at the bot's last message.
+        The profile serving *source* can lower it, to 0 = none (``GatewayRunner._serving_history_backfill``)."""
+        serving = getattr(self.gateway_runner, "_serving_history_backfill", None)
+        cap = serving(source) if callable(serving) and source is not None else None
+        limit = 50
+        for raw in (self.config.extra.get("history_backfill_limit"), _scoped_gate_env("DISCORD_HISTORY_BACKFILL_LIMIT", "50")):
+            if raw is None:
+                continue
+            with suppress(ValueError, TypeError):
+                limit = int(raw)
+                break
+        return limit if cap is None else min(limit, cap if isinstance(cap, int) else 0)
 
     async def _fetch_channel_context(
-        self, channel: Any, before: DiscordMessage, reply_target: Optional[Any] = None,
+        self, channel: Any, before: DiscordMessage, reply_target: Optional[Any] = None, source: Any = None,
     ) -> str:
         """Fetch recent channel messages; returns a ``[Recent channel messages]`` block or "".
         Scans back from *before* to the bot's own message or ``history_backfill_limit``; with
         ``reply_target`` a second scan ending at the target is merged chronologically, deduped by ID."""
-        limit = self._discord_history_backfill_limit()
+        limit = self._discord_history_backfill_limit(source)
         if limit <= 0:
             return ""
         allow_bots_raw = self._get_allow_bots()
@@ -6044,7 +6044,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             _is_reply = message.reference is not None
             if (_has_mention_gap or is_thread or _is_reply) and auto_threaded_channel is None:
                 _backfill_text = await self._fetch_channel_context(
-                    message.channel, before=message,
+                    message.channel, before=message, source=source,
                     reply_target=self._reply_target(message.reference) if _is_reply else None,
                 )
                 if _backfill_text:

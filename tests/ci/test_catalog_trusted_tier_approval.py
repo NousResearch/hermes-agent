@@ -17,16 +17,17 @@ TEKNIUM, MARK, OTHER = {"id": 127238744}, {"id": 274530371}, {"id": 1}
 
 
 def _pr(number: int, files: list[dict], reviews: list[dict], changed_files: int | None = None,
-        into: str = "main", fork: bool | str = False) -> dict:
+        into: str = "main", fork: bool | str = False, indexed: bool = True) -> dict:
     """An open PR on head ``h``; a fork PR (``fork`` = its owner, or True) is invisible to the
     commit lookup, as on GitHub."""
     return {"number": number, "state": "open", "base": {"sha": "b", "ref": into},
             "head": {"sha": "h", "ref": "topic", "repo": {"owner": {"login": (fork if isinstance(fork, str) else "fork") if fork else "o"}}},
             "changed_files": len(files) if changed_files is None else changed_files,
-            "_files": files, "_reviews": reviews, "_fork": fork}
+            "_files": files, "_reviews": reviews, "_fork": fork,
+            "_indexed": indexed}
 
 
-def _github(base: dict[str, str], head: dict[str, str], prs: list[dict]):
+def _github(base: dict[str, str], head: dict[str, str], prs: list[dict], search_status: int = 200):
     """A canned GitHub API: file trees at the merge base and the head, open PRs on head ``h``."""
     posted: list[dict] = []
     trees = {"mb": base, "h": head}
@@ -45,8 +46,10 @@ def _github(base: dict[str, str], head: dict[str, str], prs: list[dict]):
         page_one = urllib.parse.parse_qs(query).get("page", ["1"]) == ["1"]
         if route == "/repos/o/r/commits/h/pulls":
             return 200, [pr for pr in prs if not pr["_fork"]] if page_one else []
-        if route == "/search/issues":  # the index holds every open PR
-            return 200, {"items": [{"number": pr["number"]} for pr in prs]}
+        if route == "/search/issues":  # a just-opened PR may not be indexed yet
+            if search_status != 200:
+                return search_status, None
+            return 200, {"items": [{"number": pr["number"]} for pr in prs if pr["_indexed"]]}
         if route == "/repos/o/r/pulls":
             head_ref = urllib.parse.parse_qs(query)["head"][0]
             same_branch = [pr for pr in prs
@@ -63,13 +66,11 @@ def _github(base: dict[str, str], head: dict[str, str], prs: list[dict]):
     return fetch, posted
 
 
-def _status(monkeypatch, fetch, posted, relayed: int = 7) -> str | None:
+def _status(monkeypatch, fetch, posted, relayed: int = 7) -> str:
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.delenv("RUN_URL", raising=False)
     argv = ["--sha", "h", "--base", "main", "--relay-title", f"Relay PR {relayed}"]
     assert gate.main(argv, fetch=fetch) == 0
-    if not posted:
-        return None
     # Pending goes up before judging, so a run that dies leaves the head blocked.
     assert posted[0]["state"] == "pending" and posted[-1]["context"] == gate.CONTEXT
     return posted[-1]["state"]
@@ -135,11 +136,11 @@ def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch)
     base = {"plugin-catalog/x.yaml": ENTRY.format(name="x", sha="a" * 40)}
     head = {"plugin-catalog/x.yaml": base["plugin-catalog/x.yaml"] + "tier: verified\n"}
     promotion = [{"filename": "plugin-catalog/x.yaml", "status": "modified"}]
-    side = _pr(8, [], [], into="side", fork=True)
+    side = _pr(8, [], [], into="side", fork=True, indexed=False)
     fetch, posted = _github(base, head, [side])
-    assert _status(monkeypatch, fetch, posted, relayed=8) is None
+    assert _status(monkeypatch, fetch, posted, relayed=8) == "pending"  # no verdict to give
     for reviewer, expected in ((OTHER, "failure"), (MARK, "success")):
-        gated = _pr(7, promotion, [review(reviewer, "APPROVED")], fork=True)
+        gated = _pr(7, promotion, [review(reviewer, "APPROVED")], fork=True, indexed=False)
         fetch, posted = _github(base, head, [side, gated])
         assert _status(monkeypatch, fetch, posted, relayed=8) == expected
         fetch, posted = _github(base, head, [side, gated])
@@ -151,3 +152,10 @@ def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch)
     duplicate = _pr(9, promotion, [], fork="mallory")  # another fork: found only through search
     fetch, posted = _github(base, head, [approved, duplicate])
     assert _status(monkeypatch, fetch, posted, relayed=9) == "success"
+    # Search down (its rate limit is low): the relayed PR is still judged, and a run that loses
+    # the PR it would need fails closed rather than keeping the head's old status.
+    monkeypatch.setattr(gate, "SEARCH_BACKOFF_S", 0)
+    fetch, posted = _github(base, head, [approved, duplicate], search_status=403)
+    assert _status(monkeypatch, fetch, posted, relayed=7) == "success"
+    fetch, posted = _github(base, head, [approved, duplicate], search_status=403)
+    assert _status(monkeypatch, fetch, posted, relayed=9) == "failure"

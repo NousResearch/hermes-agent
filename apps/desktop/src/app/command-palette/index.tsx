@@ -110,6 +110,7 @@ import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings/settings-search'
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
+import { useAgentSettingsItems } from './agent-settings-items'
 import { usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
 import { MarketplaceThemePage } from './marketplace-theme-page'
@@ -775,6 +776,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   const go = useCallback((path: string) => () => navigateToWorkspacePage(navigate, path), [navigate])
 
+  // The active agent's own settings pages: ⌘K is the settings search everywhere.
+  const agentSettingsItems = useAgentSettingsItems(go, locale, t, portal)
+
   // Sessions: plain select = open beside what's already loaded (focus existing
   // tile/main, else a new tab — main only when it's a blank draft);
   // ⌘/⌃-select / ⌘-Enter = force a new tab; ⇧⌘ = own window. Same door as the
@@ -1319,6 +1323,10 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
       result.push({ heading: t.commandCenter.settingsFields, items: fieldItems })
     }
 
+    if (portal && agentSettingsItems.length > 0) {
+      result.push({ heading: t.settings.pluginPages.agentSettings, items: agentSettingsItems })
+    }
+
     if (settingsCatalog.pluginEntries.length > 0) {
       result.push({
         heading: t.skills.tabPlugins,
@@ -1368,6 +1376,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
     return result
   }, [
+    agentSettingsItems,
     archivedSessions,
     availableThemes,
     connections,
@@ -1448,10 +1457,14 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           items: settingsCatalog.credentialEntries.map(settingsEntryItem)
         })
       }
+
+      if (portal && agentSettingsItems.length > 0) {
+        result.push({ heading: t.settings.pluginPages.agentSettings, items: agentSettingsItems })
+      }
     }
 
     return result
-  }, [connections, go, locale, portal, search, settingsCatalog, settingsEntryItem, t])
+  }, [agentSettingsItems, connections, go, locale, portal, search, settingsCatalog, settingsEntryItem, t])
 
   // Nested palette pages (VS Code-style submenus). Reusable: add an entry here
   // and point a root item at it via `to`.

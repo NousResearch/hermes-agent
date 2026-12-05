@@ -5,6 +5,7 @@ turn: each request carries its own context (and, when shared, its own environmen
 it would in a worker of its own.
 """
 from __future__ import annotations
+from typing import Any
 
 import json
 import os
@@ -52,8 +53,9 @@ def _serve(request, receive, wire, pause):
         os.environ.clear()
         os.environ.update(request["environment"])
     context = request["context"]
-    paths.repo_root = lambda: Path(context["repo"])
-    paths.lockfile_path = lambda: Path(context["lockfile"])
+    paths_mod: Any = paths
+    paths_mod.repo_root = lambda: Path(context["repo"])
+    paths_mod.lockfile_path = lambda: Path(context["lockfile"])
 
     call = 0
     callback_lock = threading.Lock()
@@ -96,7 +98,7 @@ def _serve(request, receive, wire, pause):
                 result = None  # Runner is reconstructed from the caller's base env.
             if isinstance(result, Path):
                 result = str(result)
-            response = {"result": result}
+            response: dict[str, Any] = {"result": result}
         except BaseException as exc:  # health: allow BLE001 -- every failure is this request's answer on the wire; the client re-raises it
             error = {"type": type(exc).__name__, "message": str(exc)}
             if isinstance(exc, InstallError):

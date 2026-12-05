@@ -87,7 +87,6 @@ export function canReauthenticate(server: McpServerEntry | undefined): boolean {
   const hasHeaderAuth = server.headers instanceof Object
 
   return (
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: `server` is a hand-editable mcp.json entry; this is where its `url` becomes a string.
     typeof server.url === 'string' && (server.auth === 'oauth' || (!server.auth && !hasHeaderAuth))
   )
 }
@@ -98,7 +97,6 @@ export function canAuthenticate(server: McpServerEntry, status: ServerStatus): b
   const hasHeaderAuth = server.headers instanceof Object
 
   return (
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: `server` is a hand-editable mcp.json entry; this is where its `url` becomes a string.
     typeof server.url === 'string' &&
     (server.auth === 'oauth'
       ? status === 'needs-auth' || status === 'error'

@@ -10,6 +10,7 @@ import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText, pathLabel } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
+import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { setMutableRef } from '@/lib/mutable-ref'
 import { normalize } from '@/lib/text'
@@ -722,7 +723,7 @@ export function usePromptActions({
           notify({
             kind: 'warning',
             title: copy.slashCommandIgnoredTitle,
-            message: copy.slashCommandIgnoredBody
+            message: slashWithAttachmentsRefusal(visibleText, copy)
           })
 
           return false
@@ -737,7 +738,7 @@ export function usePromptActions({
 
       return await submitPromptText(rawText, options)
     },
-    [executeSlashCommand, submitPromptText]
+    [copy, executeSlashCommand, submitPromptText]
   )
 
   const transcribeVoiceAudio = useCallback(

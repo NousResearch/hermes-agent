@@ -821,6 +821,17 @@ export const arSettings = {
       failedLoad: 'فشل تحميل مفاتيح API',
       empty: 'لا يوجد شيء مضبوط في هذه الفئة بعد.'
     },
+    search: {
+      placeholder: 'ابحث في جميع الإعدادات...',
+      pill: 'بحث',
+      menuPlaceholder: 'ابحث في الإعدادات...',
+      menuLabel: 'البحث في الإعدادات',
+      appearancePlaceholder: 'ابحث في المظهر...',
+      advancedPlaceholder: 'ابحث في الإعدادات المتقدمة...',
+      noResults: query => `لا توجد إعدادات مطابقة لـ "${query}"`,
+      searchAll: 'البحث في جميع الإعدادات',
+      agentPrefix: 'الوكيل'
+    },
     profileScope: {
       appliesTo: 'ينطبق على',
       editsProfile: profile => `تنطبق التغييرات في هذه الصفحة على الملف الشخصي «${profile}».`

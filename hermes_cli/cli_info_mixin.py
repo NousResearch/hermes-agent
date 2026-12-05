@@ -210,8 +210,9 @@ class CLIInfoMixin:
         # Tool discovery is deferred on the Termux bare prompt path (warnings show once tools
         # init). On the snapshot fast path the check walks every check_fn (~180ms) — run it in
         # the background and let its output land above the prompt (patch_stdout-safe).
-        if isinstance((gateway_inventory or {}).get("tool_availability_warnings"), list):
-            self._print_gateway_tool_warnings(gateway_inventory["tool_availability_warnings"])
+        tool_warnings = (gateway_inventory or {}).get("tool_availability_warnings")
+        if isinstance(tool_warnings, list):
+            self._print_gateway_tool_warnings(tool_warnings)
         elif not on_gateway and os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
             if getattr(self, "_defer_tool_warnings", False):
                 threading.Thread(
@@ -1058,23 +1059,19 @@ class CLIInfoMixin:
         if (connection := connection_for(self)) is not None:
             return self._reload_gateway_mcp(connection)
         try:
-            from tools.mcp.runtime import (
-                connected_mcp_server_names,
-                reconcile_mcp_servers_with_config,
-                refresh_live_mcp_server_tools,
-                wake_disconnected_mcp_servers,
-            )
-            from tools.mcp.discovery import retry_mcp_connections_now
+            from tools.mcp.manager import get_mcp_manager
+            from tools.mcp.runtime import connected_mcp_server_names
             from agent.tool_snapshot import reprobe_tool_availability
             from tools.registry import registry
+            mgr = get_mcp_manager()
             old_servers = connected_mcp_server_names()
             if not self._command_running:
                 print(t("cli.reload_mcp.reloading"))
 
-            retry_mcp_connections_now()
-            reconciled = reconcile_mcp_servers_with_config() or {}
-            woken = wake_disconnected_mcp_servers()
-            refresh_live_mcp_server_tools()
+            mgr.retry_connections_now()
+            reconciled = mgr.reconcile() or {}
+            woken = mgr.wake_disconnected()
+            mgr.refresh_tools()
             reprobe_tool_availability()
             connected_servers = connected_mcp_server_names()
             new_tools = [

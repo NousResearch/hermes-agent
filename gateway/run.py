@@ -1732,7 +1732,7 @@ async def _discover_gateway_mcp_tools(config: object) -> None:
     progress lease and logging start/end per profile (#160479)."""
     from hermes_startup_watchdog import report_startup_progress
     from tools.mcp.auth import suppress_interactive_oauth
-    from tools.mcp.discovery import discover_mcp_tools
+    from tools.mcp.manager import discover_mcp_tools
     from tools.mcp.runtime import discovery_pass_lease_seconds
     loop = asyncio.get_running_loop()
     with suppress_interactive_oauth():
@@ -2896,7 +2896,7 @@ def _drain_gateway_watch_events(completion_queue) -> list[dict]:
 
 # Weak ref to the active GatewayRunner; tools like send_message route through its live adapters.
 import weakref as _weakref
-_gateway_runner_ref: _weakref.ref = lambda: None
+_gateway_runner_ref: Callable[[], Optional[Any]] = lambda: None
 
 
 def _normalize_empty_agent_response(
@@ -4372,7 +4372,7 @@ async def _shutdown_mcp_servers_nonblocking(timeout: float = 5.0, config: Any = 
 
     def _do() -> None:
         from tools.mcp.runtime import shutdown_mcp_servers
-        from tools.mcp.state import current_registry_scope
+        from tools.mcp.models import current_registry_scope
         for profile_name, profile_home in profile_homes:
             try:
                 with _profile_runtime_scope(Path(profile_home), hydrate_secrets=False):

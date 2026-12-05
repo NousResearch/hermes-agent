@@ -20,14 +20,15 @@ def handoff_process(session_id: str, args: dict, task_id: Optional[str]) -> dict
     child = record.get("agent") if record else None
     parent_ref = getattr(child, "_delegate_parent_ref", None)
     parent = parent_ref() if callable(parent_ref) else None
-    if parent is None:
+    if child is None or parent is None:
         return {"error": "handoff is only available to a running subagent with a live parent; you are not one."}
     parent_owner = str(getattr(parent, "_current_task_id", "") or getattr(parent, "session_id", "") or "")
     if not parent_owner:
         return {"error": "parent has no process owner id yet; retry after the parent's turn has started."}
     handed = getattr(child, "_handed_off_processes", None)
     if handed is None:
-        handed = child._handed_off_processes = []
+        handed = []
+        child._handed_off_processes = handed
     if len(handed) >= _MAX_HANDOFFS_PER_CHILD:
         return {"error": f"handoff cap reached ({_MAX_HANDOFFS_PER_CHILD} per subagent); wait on or kill the rest yourself."}
     note = str(args.get("data") or "").strip()

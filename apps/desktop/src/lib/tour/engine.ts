@@ -396,5 +396,5 @@ export function runTourEngine(
     return { action: kind, success: true }
   }
 
-  return { error: 'Unknown tour action: ' + kind, success: false }
+  return { error: `Unknown tour action: ${String(kind)}`, success: false }
 }

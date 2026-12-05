@@ -137,8 +137,8 @@ def _resolve_module(name: str) -> tuple[str, Path | None] | None:
     roots = tuple(d.resolve() for d in dirs) or ((source.resolve().parent,) if source else ())
     kept = [segments[0]]
     for seg in segments[1:]:
-        hit = seg and next(
-            (d / seg for d in dirs if (d / seg).is_dir() or (d / f"{seg}.py").is_file()), None)
+        hit = next(
+            (d / seg for d in dirs if (d / seg).is_dir() or (d / f"{seg}.py").is_file()), None) if seg else None
         if not hit:
             return ".".join(kept) + ".*", None
         kept.append(seg)

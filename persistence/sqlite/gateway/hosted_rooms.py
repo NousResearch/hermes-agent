@@ -681,7 +681,10 @@ class SQLiteHostedRoomRepository:
             conn.execute(_INSERT_EVENT, (
                 room_id, seq, event_id, "room.renamed", actor_json, int(room["authority_epoch"]), payload_json, now))
             updated = conn.execute(_SELECT_ROOM, (room_id,)).fetchone()
-            return {**_room_from_row(updated), "event": _event_from_row(_load_event(conn, room_id, event_id))}
+            renamed_event = _load_event(conn, room_id, event_id)
+            if renamed_event is None:
+                raise RuntimeError(f"renamed event {event_id} missing right after insert")
+            return {**_room_from_row(updated), "event": _event_from_row(renamed_event)}
         with translated():
             return self._files._hosted_write(placement, write, immediate=True)
 

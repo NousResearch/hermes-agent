@@ -496,7 +496,7 @@ def _resolve_dotenv_assignments(
             continue
         if live_env is not None:
             live[name] = expand(value, {**live_env, **live})
-        if live_env is not None and live_names(name):
+        if live_env is not None and live_names is not None and live_names(name):
             resolved[name] = live[name]
         else:
             resolved[name] = expand(value, {**lookup_env, **resolved} if override else {**resolved, **lookup_env})

@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from tools import context as tool_interrupt
@@ -539,6 +539,20 @@ class SearchMixin:
     ``_escape_native_tool_arg``, ``env``, ``cwd``, ``_command_cache``,
     ``_rg_resolution_cache`` and ``_rg_modified_capability`` from the host class."""
 
+    if TYPE_CHECKING:
+        env: Any
+        cwd: str
+        _rg_resolution_cache: dict[str, str]
+        _rg_modified_capability: dict[str, Optional[str]]
+
+        def _exec(self, command: str, cwd: Optional[str] = None, timeout: Optional[int] = None,
+                  stdin_data: Optional[str] = None) -> ExecuteResult: ...
+        def _has_command(self, cmd: str) -> bool: ...
+        def _expand_path(self, path: str) -> str: ...
+        def _escape_shell_arg(self, arg: str, translate_path: bool = True) -> str: ...
+        def _escape_native_tool_arg(self, arg: str) -> str: ...
+        def _native_read_enabled(self) -> bool: ...
+
     # --- rg resolution --------------------------------------------------------
 
     def _resolve_command(self, cmd: str) -> Optional[str]:
@@ -641,16 +655,21 @@ class SearchMixin:
         # poll and the kill below, and on macOS a not-yet-reaped child has no pgid any more. It is
         # rg's pid by construction (start_new_session), never a getpgid read-back that same race loses.
         from gateway.status import get_process_start_time
-        proc._hermes_pgid = proc.pid
-        proc._hermes_pgid_start = get_process_start_time(proc.pid)
+        proc._hermes_pgid = proc.pid  # ty: ignore[missing-attribute]  # dynamic pgid metadata read by _kill_process_group_posix
+        proc._hermes_pgid_start = get_process_start_time(proc.pid)  # ty: ignore[missing-attribute]  # dynamic pgid start time read by _kill_process_group_posix
 
         # Drain on a thread so a silent rg (huge tree, no hits yet) cannot pin the
         # caller past the deadline or past a /stop; the waiter below owns both.
+        stdout_pipe = proc.stdout
+        if stdout_pipe is None:
+            _kill_process_group_posix(proc)
+            proc.wait(timeout=5)
+            return ExecuteResult(stdout="rg: stdout pipe unavailable", exit_code=2)
         lines: list[bytes] = []
         bounded = threading.Event()
 
         def _drain() -> None:
-            for raw in proc.stdout:
+            for raw in stdout_pipe:
                 lines.append(raw)
                 if len(lines) >= fetch_limit:
                     bounded.set()
@@ -682,7 +701,7 @@ class SearchMixin:
             _kill_process_group_posix(proc)  # native lane is POSIX-only (gate above)
         proc.wait()
         drainer.join()
-        proc.stdout.close()
+        stdout_pipe.close()
         stdout = "".join(row_mark + raw.decode("utf-8", errors="replace") for raw in lines)
         if err_drainer is not None:
             err_drainer.join()

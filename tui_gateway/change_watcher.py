@@ -378,7 +378,7 @@ def _bot_relay_outbox_sig():
     return _bot_relay_outbox_seen or None
 
 
-def _room_rows_sig(target, placement, _path, _mtime) -> dict:
+def _room_rows_sig(target, placement, _path, _mtime) -> tuple[dict, bool]:
     """Per live room in one store: what ``groups.log`` and ``groups.state`` read from it. ``target`` is a live
     store handle, or the ``state.db`` a read-only handle opens."""
     from gateway.hosted_room_driver import room_change_rows

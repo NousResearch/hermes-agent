@@ -131,34 +131,17 @@
   line-height: 1.4;
 }
 
-.agent-capability-rows {
-  overflow: hidden;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
-  background: var(--portal-surface-card);
-}
 .agent-capability-rows > * + * {
-  border-top: 1px solid var(--ui-stroke-tertiary);
+  border-top: 1px solid var(--portal-stroke-divider);
 }
 
-/* The redesign's card role (1036:7576) and its row divider. */
-:root[data-shell='portal'] .agent-capability-rows {
-  border-color: var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
-  background: var(--portal-surface-card);
-}
-
-:root[data-shell='portal'] .agent-capability-rows > * + * {
-  border-top-color: var(--portal-stroke-divider);
-}
-
-/* Row (895:14754): 64px, 12/16 padding, text column then controls. */
+/* Row (HADESK-379): 12px vertical padding, zero side padding (PageCard supplies inset). */
 .agent-capability-row {
   display: flex;
-  min-height: 64px;
+  min-height: 0;
   align-items: center;
   gap: 20px;
-  padding: 12px 16px;
+  padding: var(--portal-settings-row-pad) 0;
 }
 
 .agent-capability-row[data-expanded] {
@@ -297,7 +280,7 @@
 .agent-capability-show-all {
   display: block;
   width: 100%;
-  padding: 12px 16px;
+  padding: var(--portal-settings-row-pad) 0;
   font-size: var(--portal-type-ui-size);
   font-weight: var(--portal-weight-medium);
   line-height: 1.4;
@@ -319,8 +302,9 @@
 
 /* Connector cards keep their content (logo, state, verb, switch) but sit as rows of the card. */
 .agent-capability-rows > [data-slot='connector-row-card'] {
-  min-height: 64px;
-  padding: 12px 16px;
+  min-height: 0;
+  padding-block: var(--portal-settings-row-pad);
+  padding-inline: 0;
   border-width: 0;
   border-radius: 0;
   background: transparent;

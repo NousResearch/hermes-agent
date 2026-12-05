@@ -323,6 +323,16 @@
   align-self: flex-end;
 }
 
+/* The prompt's attachments render as a strip in normal flow BELOW the sticky
+   bubble (thread.tsx), as a sibling of the bubble with no alignment of its
+   own: it stretched the full column while its thumbnails packed from the left,
+   so a sent image sat at the far left edge while the prompt sat at the far
+   right. Position is deliberate (the strip scrolls away behind the pinned
+   prompt); only the horizontal edge moves, onto the prompt's own. */
+:root[data-shell='portal'] [data-slot='aui_user-attachments'] {
+  justify-content: flex-end;
+}
+
 :root[data-shell='portal'] [data-slot='aui_edit-composer-root'] .composer-human-message-container {
   max-width: 100%;
   align-self: flex-end;

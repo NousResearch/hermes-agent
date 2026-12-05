@@ -699,7 +699,8 @@ def _gateway_notify_cb(session_key: str):
 
 def _pending_result(spec, session_key: str, *, command: str, description: str,
                     pattern_key: str, pattern_keys: list[str], body: str | None,
-                    smart_denied: bool, gateway: bool = False, one_shot: bool = False) -> dict:
+                    smart_denied: bool, gateway: bool = False, one_shot: bool = False,
+                    allow_session: Optional[bool] = None, allow_permanent: Optional[bool] = None) -> dict:
     """Return the result for an approval nobody can answer right now (no gateway notifier, no
     CLI panel): a refusal when the scanners could not read the command to the end (only a human
     may approve it), a fail-closed denial for a gateway background child no chat can prompt for
@@ -732,6 +733,11 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
         result.update(smart_denied=True, allow_permanent=False)
     if one_shot:
         result.update(allow_session=False, allow_permanent=False)
+    else:
+        if allow_session is False:
+            result["allow_session"] = False
+        if allow_permanent is False:
+            result["allow_permanent"] = False
     return result
 
 
@@ -1064,7 +1070,9 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
-               is_ask: bool, smart: bool = False, pending_body=None) -> dict:
+               is_ask: bool, smart: bool = False, pending_body=None,
+               one_shot: bool = False, allow_session: Optional[bool] = None,
+               allow_permanent: Optional[bool] = None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY
@@ -1088,8 +1096,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # A command the scanners could not read to the end is approved one run at a time: a session or
     # always grant on its key would wave through every later command that trips the scan budget.
     # A manual-only class (an osascript program that can discard unsaved work) is one run too.
-    one_shot = smart_denied or manual_only or _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys
-    allow_permanent = not one_shot
+    one_shot = one_shot or smart_denied or manual_only or _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys
+    allow_session = (not one_shot) if allow_session is None else (allow_session and not one_shot)
+    allow_permanent = (not one_shot) if allow_permanent is None else (allow_permanent and not one_shot)
 
     def deny(template: str, outcome: str, **fmt) -> dict:
         breaker = ""
@@ -1112,9 +1121,15 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 choice, pattern_key, session_key, "/".join(sorted(CONSENT_ANSWERS)))
             return _denied(_UNRECOGNIZED_ANSWER, pattern_key=pattern_key,
                            description=description, outcome="unrecognized_answer", noun=spec.noun)
+        if not one_shot and choice == "session" and not allow_session:
+            return _denied("Session approval is not available for this action.", pattern_key=pattern_key,
+                           description=description, outcome="unavailable_scope", noun=spec.noun)
+        if not one_shot and choice == "always" and not allow_permanent:
+            return _denied("Permanent approval is not available for this action.", pattern_key=pattern_key,
+                           description=description, outcome="unavailable_scope", noun=spec.noun)
         # A smart-DENY owner override or a manual-only class is always one operation, even if an older
         # client returns "session" or "always".
-        if not one_shot:
+        if choice in ("session", "always") and not one_shot:
             _persist_choice(session_key, choice, pattern_keys)
         if spec.user_approved:
             return _user_approved(session_key, description)
@@ -1123,7 +1138,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     if spec.transport:
         attempt = _present_with_selected_transport(
             command=command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
-            session_key=session_key, allow_session=not one_shot, allow_permanent=allow_permanent,
+            session_key=session_key, allow_session=allow_session, allow_permanent=allow_permanent,
             surface=approval_context.gateway_approval_surface() if (is_gateway or is_ask) else "cli",
         )
         choice, denied = _transport_choice(attempt, pattern_key=pattern_key, description=description)
@@ -1149,8 +1164,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             data = {
                 "command": display_command, "pattern_key": pattern_key,
                 "pattern_keys": pattern_keys, "description": display_description,
-                "allow_permanent": not one_shot,
-                "allow_session": not one_shot,
+                "allow_permanent": allow_permanent,
+                "allow_session": allow_session,
             }
             if smart_denied:
                 data["smart_denied"] = True
@@ -1189,7 +1204,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             return _pending_result(
                 spec, session_key, command=display_command, description=display_description, pattern_key=pattern_key,
                 pattern_keys=pattern_keys, body=pending_body, smart_denied=smart_denied, gateway=is_gateway,
-                one_shot=one_shot,
+                one_shot=one_shot, allow_session=allow_session, allow_permanent=allow_permanent,
             )
 
     # CLI interactive: single combined prompt, wrapped in the pre/post plugin hooks.
@@ -1201,7 +1216,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                        pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
-                                       allow_session=not one_shot, smart_denied=smart_denied,
+                                       allow_session=allow_session, smart_denied=smart_denied,
                                        approval_callback=approval_callback)
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
@@ -1261,7 +1276,8 @@ def _run_approval_gate(
     advice: str = "Find an alternative approach that avoids this action.",
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
-    pattern_keys: list[str] | None = None,
+    pattern_keys: list[str] | None = None, one_shot: bool = False,
+    allow_session: Optional[bool] = None, allow_permanent: Optional[bool] = None,
 ) -> dict:
     """Shared human-approval gate for a flagged action (tool call or write): decision core for
     :func:`request_tool_approval` and the file-tool write gates.
@@ -1282,8 +1298,15 @@ def _run_approval_gate(
     if _yolo_active() or approval_context._get_approval_mode() == "off":
         return _approved()
     session_key = get_current_session_key()
-    if is_approved(session_key, pattern_key):
-        return _approved()
+    allow_session = (not one_shot) if allow_session is None else (allow_session and not one_shot)
+    allow_permanent = (not one_shot) if allow_permanent is None else (allow_permanent and not one_shot)
+    if not one_shot:
+        if allow_session and allow_permanent and is_approved(session_key, pattern_key):
+            return _approved()
+        if not (allow_session and allow_permanent):
+            scope = _approval_scope(session_key, pattern_key)
+            if (scope == "session" and allow_session) or (scope == "permanent" and allow_permanent):
+                return _approved()
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
     if not is_cli and not is_gateway and not is_ask:
@@ -1327,6 +1350,7 @@ def _run_approval_gate(
         _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
         pattern_keys=pattern_keys or [pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
+        one_shot=one_shot, allow_session=allow_session, allow_permanent=allow_permanent,
     )
 
 
@@ -1420,7 +1444,10 @@ def check_dangerous_command(command: str, env_type: str,
     )
 
 
-def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None) -> dict:
+def request_tool_approval(
+    tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
+    allow_permanent: bool = True, allow_session: bool = True, one_shot: bool = False,
+) -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
@@ -1456,6 +1483,7 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         fail_closed_when_no_human=True,
         no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "
                                 "to approve it. A plugin flagged this action for human confirmation."),
+        one_shot=one_shot, allow_session=allow_session, allow_permanent=allow_permanent,
     )
 
 

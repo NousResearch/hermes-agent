@@ -2110,3 +2110,57 @@ class TestCliApprovalTimeoutClassifiedSeparately:
         assert result.get("user_consent") is False
         assert "timed out without user response" in result["message"]
         assert "Silence is not consent" in result["message"]
+
+    def test_plugin_approval_can_require_one_shot(self, monkeypatch):
+        from approval import gate as mod
+
+        captured = {}
+
+        def run_gate(**kwargs):
+            captured.update(kwargs)
+            return {"approved": True}
+
+        monkeypatch.setattr(mod, "_run_approval_gate", run_gate)
+        mod.request_tool_approval("write_file", "approved write", allow_permanent=False, one_shot=True)
+
+        assert captured["one_shot"] is True
+
+    def test_plugin_one_shot_does_not_reuse_cached_grant(self, monkeypatch):
+        from approval import gate as mod
+
+        seen = {}
+        monkeypatch.setattr(mod, "_yolo_active", lambda: False)
+        monkeypatch.setattr(mod.approval_context, "_get_approval_mode", lambda: "manual")
+        monkeypatch.setattr(mod, "get_current_session_key", lambda: "session")
+        monkeypatch.setattr(mod, "is_approved", lambda *_: True)
+        monkeypatch.setattr(mod, "_presence", lambda callback: (callback, True, False, False))
+
+        def ask_human(_spec, **kwargs):
+            seen.update(kwargs)
+            return {"approved": True}
+
+        monkeypatch.setattr(mod, "_human_decision", ask_human)
+        mod.request_tool_approval("write_file", "approved write", allow_permanent=False, one_shot=True)
+
+        assert seen["one_shot"] is True
+
+
+@pytest.mark.parametrize("legacy_choice", ["session", "always"])
+def test_one_shot_legacy_grant_choice_is_approved_without_persisting(monkeypatch, legacy_choice):
+    from approval import gate as mod
+
+    monkeypatch.setattr(mod, "_yolo_active", lambda: False)
+    monkeypatch.setattr(mod.approval_context, "_get_approval_mode", lambda: "manual")
+    monkeypatch.setattr(mod, "get_current_session_key", lambda: "one-shot-session")
+    monkeypatch.setattr(mod, "is_approved", lambda *_: False)
+    monkeypatch.setattr(mod, "_presence", lambda callback: (callback, True, False, False))
+    monkeypatch.setattr(mod, "prompt_dangerous_approval", lambda *a, **kw: legacy_choice)
+    persisted = []
+    monkeypatch.setattr(mod, "_persist_choice", lambda *a: persisted.append(a))
+
+    result = mod.request_tool_approval(
+        "write_file", "one-shot plugin action", allow_session=False, allow_permanent=False, one_shot=True,
+    )
+
+    assert result["approved"] is True
+    assert persisted == []

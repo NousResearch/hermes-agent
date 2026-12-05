@@ -969,3 +969,215 @@ def test_anthropic_fast_response_without_a_fast_rate_is_unknown():
     result = estimate_usage_cost("claude-sonnet-4-6", _anthropic_usage("fast"), provider="anthropic")
     assert result.amount_usd is None
     assert result.status == "unknown"
+
+
+# --- LiteLLM proxy routes: the rate card is on GET <root>/model/info, not on /v1/models -----
+#
+# LiteLLM's /v1/models is OpenAI-shaped (id/object/created/owned_by + limits, no pricing
+# object, no config knob — BerriAI/litellm#21855), so a proxy route priced through it
+# resolves to None and prompt-cache warming refuses with "cache economics unavailable".
+# The proxy's own /model/info does publish per-token money fields for every model_name.
+
+_LITELLM_ROOT = "http://proxy.example:4000"
+_LITELLM_MODEL = "proxy-small"
+_LITELLM_MODEL_INFO_ROWS = [{
+    "model_name": _LITELLM_MODEL,
+    "litellm_params": {"model": "openai/private-upstream-model"},
+    "model_info": {
+        # The proxy's declared billing: 2x deepseek.com's list price, and what the caller pays.
+        "input_cost_per_token": 3e-07,
+        "output_cost_per_token": 1.2e-06,
+        "cache_read_input_token_cost": 6e-09,
+        "max_input_tokens": 1_000_000,
+    },
+}]
+
+
+def _litellm_pricing(monkeypatch, rows, *, models_payload=None, model=_LITELLM_MODEL):
+    """Route the /models probe at a LiteLLM-shaped answer (ids only) and serve ``rows`` from
+    /model/info, recording every management request."""
+    monkeypatch.setattr(
+        "agent.usage_pricing.fetch_endpoint_model_metadata",
+        lambda *_a, **_k: {model: {"name": model}} if models_payload is None else models_payload,
+    )
+    monkeypatch.setattr("agent.usage_pricing._MODEL_INFO_CACHE", {})
+    seen: list[tuple[str, dict]] = []
+
+    def _get(url, **kwargs):
+        seen.append((url, kwargs))
+        return SimpleNamespace(status_code=200, json=lambda: {"data": rows})
+
+    monkeypatch.setattr("agent.usage_pricing.model_metadata_http.get", _get)
+    monkeypatch.setattr("agent.usage_pricing.model_metadata_http.resolve_verify", lambda *_a, **_k: True)
+    return seen
+
+
+def test_litellm_model_info_prices_a_route_whose_models_carry_no_pricing(monkeypatch):
+    _litellm_pricing(monkeypatch, _LITELLM_MODEL_INFO_ROWS)
+
+    entry = get_pricing_entry(
+        _LITELLM_MODEL, provider="litellm", base_url=f"{_LITELLM_ROOT}/v1", api_key="test-key",
+    )
+
+    assert entry is not None
+    assert entry.input_cost_per_million == Decimal("0.30")
+    assert entry.output_cost_per_million == Decimal("1.20")
+    assert entry.cache_read_cost_per_million == Decimal("0.006")
+    assert entry.source == "provider_models_api"
+    assert entry.pricing_version == "litellm-model-info"
+    assert entry.source_url == f"{_LITELLM_ROOT}/model/info"
+
+
+def test_litellm_model_info_probe_asks_the_proxy_root_with_the_bound_timeout(monkeypatch):
+    """The management API lives at the root (/v1/models' sibling is not /v1/model/info), the
+    virtual key must be forwarded, and the probe must be short: it sits in the per-response
+    cost path."""
+    seen = _litellm_pricing(monkeypatch, _LITELLM_MODEL_INFO_ROWS)
+
+    get_pricing_entry(_LITELLM_MODEL, provider="litellm", base_url=f"{_LITELLM_ROOT}/v1", api_key="test-key")
+
+    from agent.usage_pricing import _MODEL_INFO_TIMEOUT_SECONDS
+
+    assert [url for url, _ in seen] == [f"{_LITELLM_ROOT}/model/info"]
+    assert seen[0][1]["headers"] == {"Authorization": "Bearer test-key"}
+    assert seen[0][1]["timeout"] == _MODEL_INFO_TIMEOUT_SECONDS <= 2.0
+
+
+def test_litellm_model_info_probes_without_a_key_too(monkeypatch):
+    """A no-auth proxy (common on a LAN) must still price; the probe sends no Authorization."""
+    seen = _litellm_pricing(monkeypatch, _LITELLM_MODEL_INFO_ROWS)
+
+    assert get_pricing_entry(_LITELLM_MODEL, provider="custom", base_url=f"{_LITELLM_ROOT}/v1") is not None
+    assert seen[0][1]["headers"] is None
+
+
+def test_litellm_model_info_positive_result_is_cached_per_proxy_root(monkeypatch):
+    seen = _litellm_pricing(monkeypatch, _LITELLM_MODEL_INFO_ROWS)
+
+    for _ in range(3):
+        assert get_pricing_entry(
+            _LITELLM_MODEL, provider="litellm", base_url=f"{_LITELLM_ROOT}/v1",
+        ) is not None
+
+    assert len(seen) == 1
+
+
+def test_litellm_model_info_negative_result_is_cached(monkeypatch):
+    """A proxy with no management API (or a dead one) must cost one probe per TTL, not one per
+    turn: the failure is cached like a hit."""
+    seen = _litellm_pricing(monkeypatch, _LITELLM_MODEL_INFO_ROWS)
+
+    def _boom(*_a, **_k):
+        seen.append(("boom", {}))
+        raise TimeoutError("proxy did not answer")
+
+    monkeypatch.setattr("agent.usage_pricing.model_metadata_http.get", _boom)
+
+    for _ in range(3):
+        assert get_pricing_entry(_LITELLM_MODEL, provider="litellm", base_url=f"{_LITELLM_ROOT}/v1") is None
+
+    assert len(seen) == 1
+
+
+def test_litellm_model_info_probe_is_skipped_when_model_info_api_is_absent(monkeypatch):
+    """A 404 keeps the route unpriced rather than raising, and the answer is still cached."""
+    calls = []
+
+    def _get(url, **kwargs):
+        calls.append(url)
+        return SimpleNamespace(status_code=404, json=dict)
+
+    monkeypatch.setattr(
+        "agent.usage_pricing.fetch_endpoint_model_metadata", lambda *_a, **_k: {_LITELLM_MODEL: {"name": _LITELLM_MODEL}},
+    )
+    monkeypatch.setattr("agent.usage_pricing._MODEL_INFO_CACHE", {})
+    monkeypatch.setattr("agent.usage_pricing.model_metadata_http.get", _get)
+    monkeypatch.setattr("agent.usage_pricing.model_metadata_http.resolve_verify", lambda *_a, **_k: True)
+
+    for _ in range(2):
+        assert get_pricing_entry(_LITELLM_MODEL, provider="litellm", base_url=f"{_LITELLM_ROOT}/v1") is None
+
+    assert len(calls) == 1
+
+
+def test_litellm_model_info_is_not_probed_when_the_endpoint_answered_nothing(monkeypatch):
+    """An endpoint that did not even answer /models (dead, non-OpenAI, blackholed) gets no
+    second request in the same cost estimate."""
+    monkeypatch.setattr("agent.usage_pricing.fetch_endpoint_model_metadata", lambda *_a, **_k: {})
+    monkeypatch.setattr(
+        "agent.usage_pricing._fetch_model_info",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("/model/info must not be probed")),
+    )
+
+    assert get_pricing_entry(_LITELLM_MODEL, provider="litellm", base_url=f"{_LITELLM_ROOT}/v1") is None
+
+
+def test_first_party_direct_route_is_not_probed_for_a_proxy_rate_card(monkeypatch):
+    """api.deepseek.com at HTTPS:443 is priced by models.dev from the vendor's own list price;
+    its OpenAI-shaped /models carries no rates and there is no proxy card to look for."""
+    monkeypatch.setattr(
+        "agent.usage_pricing.fetch_endpoint_model_metadata",
+        lambda *_a, **_k: {"deepseek-v9": {"name": "deepseek-v9"}},
+    )
+    monkeypatch.setattr(
+        "agent.usage_pricing._fetch_model_info",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("/model/info must not be probed")),
+    )
+
+    assert get_pricing_entry("deepseek-v9", provider="deepseek", base_url="https://api.deepseek.com/v1") is None
+
+
+def test_litellm_model_info_does_not_reprice_the_upstream_id(monkeypatch):
+    """``litellm_params.model`` is ``openai/private-upstream-model`` — a provider-prefixed upstream
+    id that prices to nothing in the catalog. A row without money fields must stay unpriced
+    instead of recursing into it."""
+    _litellm_pricing(monkeypatch, [{
+        "model_name": _LITELLM_MODEL,
+        "litellm_params": {"model": "openai/private-upstream-model"},
+        "model_info": {"max_input_tokens": 1_000_000},
+    }])
+
+    assert get_pricing_entry(_LITELLM_MODEL, provider="litellm", base_url=f"{_LITELLM_ROOT}/v1") is None
+
+
+def test_litellm_model_info_zero_rates_are_not_a_price(monkeypatch):
+    """LiteLLM publishes 0.0 for what it cannot price; booking that as "$0.00" would hide real
+    spend, so the route stays unknown."""
+    _litellm_pricing(monkeypatch, [{
+        "model_name": _LITELLM_MODEL,
+        "model_info": {"input_cost_per_token": 0.0, "output_cost_per_token": 0.0},
+    }])
+
+    assert get_pricing_entry(_LITELLM_MODEL, provider="litellm", base_url=f"{_LITELLM_ROOT}/v1") is None
+
+
+def test_litellm_model_info_matches_a_slashed_proxy_alias(monkeypatch):
+    """A proxy alias is opaque: ``team/cheap`` is the key /model/info is matched on, so the
+    route must keep it whole instead of reducing it to the last path segment."""
+    route = resolve_billing_route("team/cheap", provider="litellm", base_url=f"{_LITELLM_ROOT}/v1")
+    assert (route.provider, route.model) == ("litellm", "team/cheap")
+
+    _litellm_pricing(
+        monkeypatch,
+        [{"model_name": "team/cheap", "model_info": {"input_cost_per_token": 1e-06, "output_cost_per_token": 2e-06}}],
+        model="team/cheap",
+    )
+    entry = get_pricing_entry("team/cheap", provider="litellm", base_url=f"{_LITELLM_ROOT}/v1")
+    assert entry is not None and entry.input_cost_per_million == Decimal(1)
+
+
+def test_litellm_route_books_cost_end_to_end(monkeypatch):
+    """The point of the whole exercise: a proxy route's per-response cost is booked, which is
+    what lets prompt-cache warming evaluate economics instead of refusing."""
+    _litellm_pricing(monkeypatch, _LITELLM_MODEL_INFO_ROWS)
+
+    result = estimate_usage_cost(
+        _LITELLM_MODEL,
+        CanonicalUsage(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_tokens=1_000_000),
+        provider="custom", base_url=f"{_LITELLM_ROOT}/v1", api_key="test-key",
+    )
+
+    assert result.amount_usd == Decimal("0.30") + Decimal("1.20") + Decimal("0.006")
+    assert result.status == "estimated"
+    assert result.source == "provider_models_api"
+    assert result.pricing_version == "litellm-model-info"

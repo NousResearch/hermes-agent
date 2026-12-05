@@ -969,6 +969,14 @@ class GatewaySessionCommandsMixin:
             if not await self.async_session_store.persist_rotated_compression_child(
                     session_entry.session_id, new_session_id, compressed):
                 raise RuntimeError(f"failed to persist compressed transcript for session {new_session_id}")
+            route = self.async_session_store._entries.get(session_entry.session_key)
+            if getattr(route, "session_id", None) != session_entry.session_id:
+                # A /resume or /new moved the route while the summary ran: the child stays a durable
+                # continuation of the old session, but repointing the route or the topic binding to
+                # it would undo that switch (the next message's binding heal follows the binding).
+                logger.info("Manual /compress: route %s moved off %s during compaction; child %s not adopted",
+                            session_entry.session_key, session_entry.session_id, new_session_id)
+                return
             session_entry.session_id = new_session_id
             await self.async_session_store._save()
             await asyncio.to_thread(self._sync_telegram_topic_binding, source, session_entry,

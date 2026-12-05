@@ -68,6 +68,7 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
     from .adapter_image_batch import collect_image_uploads
+    from .thread_wake import channel_gate_allows
     from .adapter_forwarded import (
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
@@ -82,6 +83,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
+    from thread_wake import channel_gate_allows  # type: ignore
 
 
 logger = logging.getLogger(__name__)
@@ -4239,43 +4241,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     async def _channel_gate_allows(
         self, *, channel_id: str, routing_text: str, bot_uid: str, is_mentioned: bool,
         is_thread_reply: bool, event_thread_ts, user_id: str, team_id: str, is_dm: bool,
-        force_process: bool) -> bool:
-        """Channel/MPIM gate: respond in a free-response channel (still gated by
-        ``thread_require_mention``), when @mentioned, or when a wake check passes. Always silent
-        outside ``allowed_channels`` or when addressed to another user; ``force_process`` skips only
-        the mention rule."""
-        allowed_channels = self._slack_allowed_channels()
-        if allowed_channels and channel_id not in allowed_channels:
-            logger.debug("[Slack] Ignoring message in non-allowed channel: %s", channel_id)
-            return False
-        self_uids = {u for u in (bot_uid, self._bot_user_id) if u}
-        if (
-            self._slack_ignore_other_user_mentions() and not is_mentioned
-            and not self._slack_message_mentions_self(routing_text, self_uids)
-            and self._slack_message_addressed_to_other_user(routing_text, self_uids)):
-            logger.debug(
-                "[Slack] Ignoring message addressed to another user in channel %s", channel_id)
-            return False
-        thread_gated = self._slack_thread_require_mention() and is_thread_reply and not is_mentioned
-        if force_process:
-            return True
-        free_channel = self._slack_is_free_channel(channel_id)
-        if not free_channel and self._slack_strict_mention() and not is_mentioned:
-            return False  # Strict mode: ignore until @-mentioned again
-        if thread_gated:
-            logger.debug(
-                "[Slack] Ignoring thread reply without mention "
-                "(thread_require_mention=true): channel=%s thread_ts=%s", channel_id,
-                event_thread_ts)
-            return False
-        if free_channel:
-            return True
-        if not is_mentioned:
-            return await self._should_wake_on_unmentioned_message(
-                event_thread_ts=event_thread_ts, channel_id=channel_id, user_id=user_id,
-                team_id=team_id, is_thread_reply=is_thread_reply,
-                chat_type="dm" if is_dm else "group")
-        return True
+        force_process: bool, message_ts: str = "", sender_is_bot: bool = True) -> bool:
+        return await channel_gate_allows(
+            self, channel_id=channel_id, routing_text=routing_text, bot_uid=bot_uid,
+            is_mentioned=is_mentioned, is_thread_reply=is_thread_reply, event_thread_ts=event_thread_ts,
+            user_id=user_id, team_id=team_id, is_dm=is_dm, force_process=force_process,
+            message_ts=message_ts, sender_is_bot=sender_is_bot)
 
     def _normalize_changed_message(self, event: dict) -> Optional[dict]:
         """Turn a ``message_changed`` envelope into a plain message event.
@@ -4740,7 +4711,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             channel_id=channel_id, routing_text=routing_text, bot_uid=bot_uid,
             is_mentioned=is_mentioned, is_thread_reply=is_thread_reply,
             event_thread_ts=event_thread_ts, user_id=user_id, team_id=team_id, is_dm=is_dm,
-            force_process=force_process)):
+            force_process=force_process, message_ts=ts, sender_is_bot=sender_is_bot)):
             return
         # Claim the message ts HERE: a link unfurl emits `message_changed` with a different event
         # ts, so only the `_processed_message_ts` guard stops a duplicate turn, and it must be set

@@ -483,6 +483,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `on_skill_lifecycle` | Observer | After an authoritative skill-usage state change; return ignored. | `action`, `skill_name`, `provenance`, `task_id`, `session_id`, `use_count`, `reused`, `reuse_after_patch` | Exposes the local skill name and provenance. |
 | `subagent_start` | Observer | Child constructed and about to run; return ignored. | `parent_session_id`, `parent_turn_id`, `parent_subagent_id`, `child_session_id`, `child_subagent_id`, `child_role`, `child_goal` | Child goal may contain user/project content. |
 | `subagent_stop` | Observer | Child exit; return ignored. | `parent_session_id`, `parent_turn_id`, `child_session_id`, `child_role`, `child_summary`, `child_status`, `tool_call_history`, `duration_ms` | Summary and redacted tool-history metadata may reveal project structure. |
+| `slack_thread_wake` | Directive/control (optional, fail-closed) | Unmentioned Slack channel-thread reply after normal adapter gates and existing wake checks decline; routed profile scope; explicit `wake` permits ordinary intake, not authorization. | `source`, `message_id`, `bot_user_id` | Incoming coordinates are untrusted; proof must be exact and read-only. No runner/store/adapter handle is passed. |
 | `pre_gateway_dispatch` | Directive/control | Once per incoming non-internal message, at ingress: platform-adapter messages before auth/pairing/dispatch; webhook and relay deliveries after their authorization, before the admission commits; never for local CLI/TUI/Desktop or API turns, a retry of a committed delivery, or a queued admission when it executes. First valid `skip`, `rewrite`, or `allow` controls flow. | `event`, `gateway`, `session_store` | Extremely privileged in-process objects expose inbound user/routing data and host handles. |
 | `post_gateway_admission` | Directive/control (fail-open) | Admitted non-internal message after auth, pause/drain, pending-reply, running-session and slash-command lanes, inside the claimed session slot and the routed profile's scope; first `handled` result skips the agent turn, anything else (including a raise or timeout) runs it. | `session_key`, `platform`, `source` (dict snapshot), `message_id`, `text` | Inbound text is untrusted user data; no runner or session-store handles are passed. |
 | `gateway_platform_event` | Observer | After the gateway's profile-scoped authorization succeeds, when a supported platform-native event is normalized at the gateway boundary (Telegram: reactions, message edits; Discord: message edits/deletes, thread created/renamed); return ignored. | `platform`, `event_type`, `payload` (event-type-specific dict — see the per-event contracts below) | Normalized plain-dict envelope only; raw SDK objects, adapter handles, and bot clients are never exposed. |
@@ -1376,6 +1377,38 @@ With heavy delegation (e.g. orchestrator roles × 5 leaves × nested depth), `su
 :::
 
 ---
+
+### `slack_thread_wake`
+
+An optional Python plugin proof for an unmentioned Slack **channel thread reply** which
+ordinary root/mention/session wake checks would otherwise drop. No plugin callback means
+no extra wake path. Channel allowlists, strict mentions, thread-required mentions, other-user
+addressing and early sender rejection still take precedence. DMs and bot senders cannot use it.
+
+```python
+async def prove_participation(source, message_id, bot_user_id, **kwargs):
+    # Read trusted, bounded evidence for this exact workspace/channel/thread/sender.
+    # Prove this bot participated before message_id. Never send or create a session here.
+    return {"action": "wake"} if await exact_thread_proof(source, message_id, bot_user_id) else None
+
+def register(ctx):
+    ctx.register_hook("slack_thread_wake", prove_participation)
+```
+
+`source` is a prospective `SessionSource`, not an admitted turn. `message_id` is the
+incoming Slack timestamp. `bot_user_id` identifies the receiving bot in that workspace.
+Hermes resolves canonical routing before invoking the **routed profile's** callbacks in
+that profile's runtime scope. A missing or rejected identity never falls back to the launch
+profile's callbacks. Only `{"action": "wake"}` permits normal intake; malformed results,
+proof failures and the 30-second outer timeout leave the message unhandled by this path.
+The callback must keep synchronous reads off the event loop and bound every source request.
+
+A wake is not authorization or a promise to answer. Normal runner authorization and
+`pre_gateway_dispatch` still run. Reply expectation and intentional silence are unchanged.
+No markers, receipts, sessions or source messages are written by this hook. A plugin can
+recover participation from native platform history, so an external sender or restart need
+not leave in-memory session state behind. Registering this hook on an older Hermes may be
+retained with a warning but has no fire site; a registration receipt alone is not proof.
 
 ### `pre_gateway_dispatch`
 

@@ -35,6 +35,7 @@ export const zhHantAssistant = {
     thread: {
       loadingSession: '正在載入工作階段',
       showEarlier: '顯示較早的訊息',
+      showNewer: '顯示較新的訊息',
       loadingResponse: 'Hermes 正在載入回覆',
       resumeWhenBackgroundDone: count =>
         count === 1 ? '背景工作完成後將自動繼續' : `${count} 個背景工作完成後將自動繼續`,
@@ -223,7 +224,7 @@ export const zhHantAssistant = {
         },
         usage_window: {
           title: '包含用量已用完',
-          body: '你的方案包含的用量已用完，將在重設後恢復。在 /topup 中新增額度即可繼續。'
+          body: '你的方案包含的用量已用完，將在重設後恢復。在 /billing topup 中新增額度即可繼續。'
         },
         workspace_unavailable: {
           title: '此聊天的資料夾已不存在',

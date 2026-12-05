@@ -464,7 +464,7 @@ def _normalise_theme_definition(data: dict[str, Any]) -> Optional[dict[str, Any]
         assets_out["custom"] = custom_assets
 
     custom_css_val = data.get("customCSS")
-    custom_css = custom_css_val[:_THEME_CUSTOM_CSS_MAX] if _nonempty_str(custom_css_val) else None
+    custom_css = custom_css_val[:_THEME_CUSTOM_CSS_MAX] if isinstance(custom_css_val, str) and _nonempty_str(custom_css_val) else None
 
     component_styles: dict[str, dict[str, str]] = {}
     for bucket, props in _dict_field(data, "componentStyles").items():
@@ -638,7 +638,7 @@ def _dashboard_plugin_entry(data: dict[str, Any], name: str, dashboard_dir: Path
 def _installed_plugin_dirs(root: Path, prefix: str = "") -> list[tuple[Path, str]]:
     """``(directory, key)`` of every plugin installed under one plugins root, keyed as the plugin
     loader keys it: flat ``<name>``, or ``<category>/<name>`` one level into a manifest-less dir."""
-    from hermes_cli.plugins_discovery import is_skipped_plugin_dir
+    from hermes_cli.plugin_identity import is_skipped_plugin_dir
     found: list[tuple[Path, str]] = []
     try:
         children = sorted(p for p in root.iterdir() if p.is_dir() and not is_skipped_plugin_dir(p.name))
@@ -1211,7 +1211,7 @@ def _hosted_plugin_for_request(name: str) -> Optional[tuple]:
     rescanned once when it has no user copy of ``name`` or that copy's manifest files changed since
     the scan (installed again or updated); the enable check reads the requesting profile's lists on
     every request."""
-    from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugin_isolation import refuse_moved_plugin_dir, requested_plugin_host
     from hermes_cli.plugins_cmd import _get_disabled_set, _get_enabled_set
     from hermes_cli.web_server import _get_dashboard_plugins
 
@@ -1225,7 +1225,11 @@ def _hosted_plugin_for_request(name: str) -> Optional[tuple]:
             plugin = hosted_copy(_get_dashboard_plugins(force_rescan=True))
     if plugin is None or _plugin_api_mount_skip_reason(plugin, _get_enabled_set(), _get_disabled_set()):
         return None
-    return get_plugin_manager()._plugin_host(), str(plugin["_dir"]), str(plugin["_api_file"])
+    # A profile-local copy was read through the process's own home name. Once that name leads elsewhere (the launch
+    # profile renamed and its old name reused, or repointed while this lookup read through it), it is another
+    # directory's plugin, whichever name the request came through: checked after the lookup's last read.
+    refuse_moved_plugin_dir(plugin["_dir"])
+    return requested_plugin_host(), str(plugin["_dir"]), str(plugin["_api_file"])
 
 
 def _mount_plugin_api_routes():

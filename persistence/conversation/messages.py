@@ -267,13 +267,22 @@ class RowOutcome:
 
     def as_row_annotation(self) -> dict[str, JsonValue]:
         """The keys the store stamps on a written batch dict, ``None`` meaning the key is absent."""
+        tool_call_uids: dict[str, JsonValue] | None = None
+        if self.tool_call_uids is not None:
+            tool_call_uids = {}
+            for key, value in self.tool_call_uids.items():
+                if isinstance(value, list):
+                    uids_list: list[JsonValue] = list(value)
+                    tool_call_uids[key] = uids_list
+                else:
+                    tool_call_uids[key] = value
         return {
             "_row_id": int(self.id),
             "timestamp": self.timestamp,
             "_db_row_snapshot": self.db_row_snapshot,
             "_canonical_row": self.canonical_row,
             "message_uid": self.message_uid,
-            "_tool_call_uids": None if self.tool_call_uids is None else dict(self.tool_call_uids),
+            "_tool_call_uids": tool_call_uids,
             "_tool_call_uid": self.tool_call_uid,
         }
 
@@ -487,10 +496,13 @@ class MessageRecord:
 
 @dataclass(frozen=True, slots=True)
 class MessageStorageState:
-    """The owning session and visibility of one stored row."""
+    """The owning session and visibility of one stored row. ``superseded`` marks a rewound row that compaction replaced
+    with a rewritten copy (same ``message_uid``, different content; a demoted tool result's stub), so its text left the
+    live transcript rather than being undone."""
 
     session_id: SessionId
     visibility: RowVisibility
+    superseded: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1140,7 +1152,7 @@ class MessageRepository(Protocol):
         ...
 
     def message_storage_state(self, message_id: MessageId) -> Optional[MessageStorageState]:
-        """The owning session and visibility of the row ``message_id`` names in the scope, or ``None``."""
+        """The owning session, visibility and ``superseded`` flag of the row ``message_id`` names in the scope, or ``None``."""
         ...
 
     def latest_row_id(self, session_id: SessionId, *, role: str = "user", offset: int = 0, require_text: bool = True) -> Optional[MessageId]:
@@ -1169,6 +1181,10 @@ class MessageRepository(Protocol):
 
     def has_gateway_input_owner(self, session_id: SessionId, owner: str) -> bool:
         """Whether an unobserved active or compaction-archived ``user`` row of the session carries ``display_metadata.gateway_input_owner == owner``."""
+        ...
+
+    def gateway_input_owner_row(self, session_id: SessionId, owner: str) -> Optional[MessageId]:
+        """The id of the newest unobserved active ``user`` row of the session carrying ``display_metadata.gateway_input_owner == owner``, or ``None``."""
         ...
 
     def latest_conversation_boundary(self, peer: ConversationPeer) -> Optional[int]:

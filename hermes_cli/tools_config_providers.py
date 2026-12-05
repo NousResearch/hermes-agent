@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 import logging
 from functools import partial
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from hermes_cli.cli_output import (
     print_info as _print_info, print_success as _print_success, print_warning as _print_warning, prompt as _prompt,
@@ -16,7 +16,7 @@ from hermes_cli.config import (
 from hermes_cli.nous_account import format_nous_portal_entitlement_message
 from hermes_cli.nous_subscription import MANAGED_FEATURE_COVERAGE_CATEGORY, NousSubscriptionFeatures
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, fal_key_is_configured
-from tools.transcription_common import STT_MODEL_CATALOG, STT_MODEL_CONFIG_KEY
+from speech.transcription.settings import STT_MODEL_CATALOG, STT_MODEL_CONFIG_KEY
 from utils import base_url_hostname, is_truthy_value
 
 logger = logging.getLogger("hermes_cli.tools_config")
@@ -529,7 +529,7 @@ def _managed_image_catalog(config: dict):
 # Per-backend model catalog (config_key = top-level config.yaml section, catalog_fn(config) -> ({model_id:
 # metadata}, default_model)); a TOOL_CATEGORIES row tagged `imagegen_backend: "<name>"` selects the catalog at
 # picker time. "nous" is the single managed row: one catalog spanning the FAL, Krea and Portal gateways.
-IMAGEGEN_BACKENDS = {
+IMAGEGEN_BACKENDS: dict[str, dict[str, Any]] = {
     "fal": {"display": "FAL.ai", "config_key": "image_gen", "catalog_fn": _fal_model_catalog},
     "nous": {"display": "Nous Subscription", "config_key": "image_gen", "catalog_fn": _managed_image_catalog}}
 

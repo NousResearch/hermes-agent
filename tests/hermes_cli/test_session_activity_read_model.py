@@ -311,6 +311,26 @@ def test_legacy_untyped_synthetic_rows_never_project(activity_store):
         ("user", "public question"), ("assistant", "public answer")]
 
 
+@pytest.mark.parametrize("structured", [False, True])
+def test_upstream_inflight_restatement_never_projects_as_an_authored_turn(activity_store, structured):
+    """The new compaction replay frame is model scaffolding, not another human message."""
+    from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER
+
+    store, path = activity_store
+    replay = _INFLIGHT_TASK_REPLAY_HEADER + "\nPRIVATE-REPLAY-REQUEST"
+    content = [{"type": "text", "text": replay}] if structured else replay
+    store.messages.append("session-root", NewMessage("user", "public question"))
+    store.messages.append("session-root", NewMessage("user", content))
+    store.messages.append("session-root", NewMessage("assistant", "public answer"))
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE messages SET display_kind = NULL, _compressed_summary = 0")
+    response = client().get("/api/sessions/session-root/activity")
+    assert response.status_code == 200
+    assert "PRIVATE-REPLAY" not in response.text
+    assert [(m["role"], m["content"]) for m in response.json()["messages"]] == [
+        ("user", "public question"), ("assistant", "public answer")]
+
+
 def test_store_activity_read_excludes_legacy_untyped_synthetic_rows(activity_store):
     store, path = activity_store
     _append_legacy_untyped(store, path, (*_LEGACY_SYNTHETIC_ROWS, ("user", "public question")))

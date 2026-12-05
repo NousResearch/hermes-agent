@@ -25,6 +25,14 @@ from tests.waiting import wait_until
 AUTHOR, OTHER, CODE = "4242", "7777", "954145"
 
 
+def _ask_code(prompt):
+    """The code the card returned, or None when nobody answered (the card has no decline)."""
+    try:
+        return prompt("login.example.com", "")
+    except unlock.VaultPromptUnavailable:
+        return None
+
+
 @pytest.fixture(autouse=True)
 def _no_callbacks():
     for setter in (unlock.set_unlock_prompt_callback, unlock.set_save_login_prompt_callback,
@@ -77,13 +85,13 @@ def _run(loop, coro):
 def _ask_in_background(turn, agent=None):
     """Run the turn's code prompt on a worker (the agent thread blocks there); returns (thread, out)."""
     from gateway.session_vault_prompt import vault_prompt_scope
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     out, ready, release = {}, threading.Event(), threading.Event()
 
     def run():
         with vault_prompt_scope(turn, agent or SimpleNamespace()):
             worker = threading.Thread(target=propagate_context_to_thread(
-                lambda: out.update(code=unlock.get_code_prompt_callback()("login.example.com", ""))), daemon=True)
+                lambda: out.update(code=_ask_code(unlock.get_code_prompt_callback()))), daemon=True)
             worker.start()
             ready.set()
             worker.join(10)
@@ -172,7 +180,7 @@ def test_another_allowlisted_user_cannot_open_or_submit_the_modal(loop):
     assert out["code"] == CODE
 
 
-def test_interrupt_releases_the_wait_and_the_tool_reports_code_declined(loop, monkeypatch):
+def test_interrupt_releases_the_wait_and_the_tool_reports_prompt_unavailable(loop, monkeypatch):
     from gateway.session_vault_prompt import vault_prompt_scope
     from tools import browser_vault_tool
     monkeypatch.setattr("gateway.session_vault_prompt.CODE_TIMEOUT_S", 30)
@@ -183,7 +191,7 @@ def test_interrupt_releases_the_wait_and_the_tool_reports_code_declined(loop, mo
         out = json.loads(browser_vault_tool.browser_vault_enter_code(task_id="t"))
     assert time.monotonic() - started < 10  # released by /stop, not by the 30 s card timeout
     assert channel.send.await_count == 1
-    assert out["error_type"] == "code_declined"
+    assert out["error_type"] == "prompt_unavailable"  # stopped before anyone answered: not a decline
 
 
 def test_unanswered_card_times_out_and_a_late_submit_enters_nothing(loop, monkeypatch):
@@ -192,10 +200,10 @@ def test_unanswered_card_times_out_and_a_late_submit_enters_nothing(loop, monkey
     thread, out, release = _ask_in_background(_turn(loop, adapter))
     view = _sent_view(channel)
     wait_until(lambda: "code" in out, what="timeout")
-    assert out["code"] == ""
+    assert out["code"] is None
     late = _interaction(AUTHOR)
     _run(loop, view.submit_code(late, CODE))
-    assert out["code"] == ""
+    assert out["code"] is None
     # The author is told the request ended, not that a code is being entered.
     assert late.response.send_message.call_args.args[0] == _t_discord("platform.shared.vault_code.ended", 2000)
     assert CODE not in repr(late.response.send_message.call_args)
@@ -206,17 +214,17 @@ def test_unanswered_card_times_out_and_a_late_submit_enters_nothing(loop, monkey
 def test_turn_end_releases_a_tool_thread_still_waiting_on_the_card(loop):
     """A tool worker abandoned by its batch deadline can outlive the turn: the scope's exit wakes it."""
     from gateway.session_vault_prompt import vault_prompt_scope
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     adapter, channel = _adapter()
     out = {}
     with vault_prompt_scope(_turn(loop, adapter), SimpleNamespace()):
         worker = threading.Thread(target=propagate_context_to_thread(
-            lambda: out.update(code=unlock.get_code_prompt_callback()("login.example.com", ""))), daemon=True)
+            lambda: out.update(code=_ask_code(unlock.get_code_prompt_callback()))), daemon=True)
         worker.start()
         _sent_view(channel)
         assert "code" not in out
     worker.join(5)
-    assert not worker.is_alive() and out["code"] == ""
+    assert not worker.is_alive() and out["code"] is None
 
 
 def test_card_that_cannot_be_sent_answers_at_once(loop):
@@ -224,7 +232,7 @@ def test_card_that_cannot_be_sent_answers_at_once(loop):
     adapter, channel = _adapter()
     channel.send.side_effect = RuntimeError("Missing Access")
     with vault_prompt_scope(_turn(loop, adapter), SimpleNamespace()):
-        assert unlock.get_code_prompt_callback()("login.example.com", "") == ""
+        assert _ask_code(unlock.get_code_prompt_callback()) is None
 
 
 @pytest.mark.parametrize("case", ["adapter_without_code_card", "turn_without_author", "cron"])

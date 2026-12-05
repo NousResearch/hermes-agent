@@ -35,6 +35,7 @@ export const arAssistant = {
     thread: {
       loadingSession: 'جار تحميل الجلسة...',
       showEarlier: 'عرض الرسائل الأقدم',
+      showNewer: 'عرض الرسائل الأحدث',
       loadingResponse: 'جار تحميل الرد...',
       resumeWhenBackgroundDone: count =>
         count === 1 ? 'سيُستأنف عند انتهاء المهمة الخلفية' : `سيُستأنف عند انتهاء ${count} مهام خلفية`,
@@ -204,7 +205,7 @@ export const arAssistant = {
         },
         usage_window: {
           title: 'نفد الاستخدام المضمّن',
-          body: 'نفد الاستخدام المضمّن في خطتك حتى إعادة التعيين. أضف رصيدًا عبر /topup للمتابعة.'
+          body: 'نفد الاستخدام المضمّن في خطتك حتى إعادة التعيين. أضف رصيدًا عبر /billing topup للمتابعة.'
         },
         workspace_unavailable: {
           title: 'مجلد هذه المحادثة غير موجود',

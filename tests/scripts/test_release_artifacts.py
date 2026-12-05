@@ -44,6 +44,9 @@ def test_windows_metadata_is_read_from_package_and_stale_stamp_is_rejected(tmp_p
             }))
 
     write_package(commit)
+    # The native executable's version comes from the sidecar when present;
+    # without it a Windows host probes the unpacked executable instead.
+    (root / 'version-info-x64.json').write_text(json.dumps({'productVersion': '1.2.3.0'}), encoding='utf-8')
     out = root / 'metadata-windows-x64.json'
     original = package.read_bytes()
     record('windows', 'x64', root, tag, commit, out)
@@ -52,6 +55,7 @@ def test_windows_metadata_is_read_from_package_and_stale_stamp_is_rejected(tmp_p
     assert metadata['version'] == '1.2.3.0'
     assert metadata['publisher'] == 'CN=Test'
     assert metadata['applicationId'] == 'App'
+    assert metadata['executableVersion'] == '1.2.3.0'
     assert package.read_bytes() == original
     assert 'receiverProtocol' not in metadata
     write_package(commit, receiver=1)
@@ -396,6 +400,23 @@ def test_promote_writes_the_stable_mac_feed_from_the_attempt_archive(tmp_path, m
                     '/hermes-releases/releases/win32/stable/stable.appinstaller']
     feed = hermes_yaml.safe_load(r2_server.store['releases/darwin/stable/stable-mac.yml'][0].decode())
     assert [entry['url'].rsplit('/', 1)[1] for entry in feed['files']] == ['HermesBundled-1.2.3-mac-arm64.zip']
+
+
+def test_embedded_descriptor_is_the_stable_feed_promotion_publishes(tmp_path, monkeypatch, r2_server, https_origin,
+                                                                    staged_candidate):
+    """A sideload MSIX embeds (uap13:AutoUpdate) the descriptor its stable promotion publishes."""
+    import urllib.request
+
+    manifest, _, base = staged_candidate
+    monkeypatch.setattr(urllib.request, 'urlopen', https_origin.opener)
+    artifacts.promote(manifest, tmp_path / 'promote', base)
+    windows = next(row for row in manifest['packages'] if row['platform'] == 'windows')
+    bundle = next(item['path'] for item in manifest['files'] if item['url'] == windows['artifact']['url'])
+    embedded = tmp_path / 'Update.appinstaller'
+    artifacts.write_embedded_appinstaller(embedded, tag=manifest['tag'], archive=manifest['archive'], bundle=bundle,
+                                          identity=windows['identity'], publisher=windows['publisher'],
+                                          version=windows['version'], public_base=base + '/')
+    assert embedded.read_bytes() == r2_server.store['releases/win32/stable/stable.appinstaller'][0]
 
 
 def test_promote_refuses_when_the_macos_feed_is_missing(tmp_path, monkeypatch, r2_server, https_origin, staged_candidate):

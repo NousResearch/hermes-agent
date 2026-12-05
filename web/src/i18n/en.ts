@@ -112,6 +112,8 @@ export const en: Translations = {
       "Your agent's disk is filling up. Consider clearing old sessions or expanding its storage.",
     multiplexStandaloneBanner:
       "Your gateway serves only one profile. Not served: {profiles}. Why: {reason}. Fix: hermes gateway migrate --multiplex",
+    dashboardDeprecatedBanner:
+      "The Web Dashboard is deprecated: the gateway's Webapp (`hermes webapp`) and Hermes Desktop replace it. See what a move would do with `hermes gateway migrate --backends --apply --dry-run`.",
     dismiss: "Dismiss",
     sharedMetricsTitle: "Help improve Hermes?",
     sharedMetricsBody:
@@ -500,8 +502,7 @@ export const en: Translations = {
     catalogUpdateBtn: "Update available",
     catalogRemovedBadge: "Removed",
     catalogConfirmTitle: "Install this plugin?",
-    catalogConfirmInstallNote:
-      "Plugins install disabled; enable it after install to activate.",
+    catalogConfirmInstallNote: "The plugin turns on right away after install.",
     catalogRequiresEnv: "Requires env",
     removedFromCatalog: "Removed from catalog",
   },
@@ -965,5 +966,18 @@ export const en: Translations = {
       confirmTitle: "Delete task?",
       confirmManyTitle: "Delete {n} tasks?",
     },
+  },
+  channelsCatalog: {
+    title: "Available to install",
+    hint: "Messaging platforms from the Hermes plugin catalog. Installing one adds and enables its plugin, then opens its setup.",
+    badgeOfficial: "Official",
+    badgeVerified: "Verified",
+    disclosure: "Disclosure:",
+    lazyInstallsOff: "Automatic plugin installs are off (security.allow_lazy_installs).",
+    run: "Run:",
+    install: "Install",
+    installing: "Installing…",
+    installed: (title: string) => `${title} installed. Enter its credentials to connect it.`,
+    installFailed: (title: string) => `Could not install ${title}`,
   },
 };

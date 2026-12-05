@@ -43,6 +43,8 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
+from agent.deadline import poll_until
+
 #: This run's token: armed in ``_cmd_update_impl``, filled at the commit point. Same dict object
 #: the completion request carries, so the paused set reaches the completion child.
 _RUN: dict | None = None
@@ -297,12 +299,11 @@ def _escape_cgroup(unit: dict) -> bool:
     with suppress(OSError, subprocess.SubprocessError):
         subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                    stdin=subprocess.DEVNULL, timeout=15, check=False)
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
-        if (now := _pid_cgroup()) is not None and not _inside(now, unit_cgroup):
-            return True
-        time.sleep(0.1)
-    return False
+
+    def _moved_out() -> bool:
+        return (now := _pid_cgroup()) is not None and not _inside(now, unit_cgroup)
+
+    return poll_until(_moved_out, 5.0, 0.1)
 
 
 def _left_running(units: list[dict], jobs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
@@ -579,7 +580,7 @@ def _replay_env(home: str) -> dict:
     if (prepared := _REPLAY_ENVS.get(home)) is not None:
         return dict(prepared)
     from hermes_constants import get_default_hermes_root, get_routing_process_hermes_home
-    from tools.environments.local import build_subprocess_env, gateway_child_env
+    from terminal_backends.local import build_subprocess_env, gateway_child_env
     target = Path(home).resolve()
     if target != get_default_hermes_root().resolve() and target == get_routing_process_hermes_home().resolve():
         return build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra={"HERMES_HOME": home})
@@ -713,7 +714,7 @@ def _pause(token: dict) -> str | None:
         pause_record.sync(token)
         return None
     pause_record.sync(token)
-    print(f"  ⏸ Paused for the update: {_describe(token)} (restarted once the dependencies are synced)")
+    print(f"  ⏸ Paused for the update: {_describe(token)} (restarted after the dependency step)")
     return None
 
 

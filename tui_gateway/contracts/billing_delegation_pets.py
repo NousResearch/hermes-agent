@@ -212,6 +212,7 @@ class SubscriptionStateResult(Result):
 
     ok: bool
     logged_in: bool
+    paid_plan: bool | None = None
     is_admin: bool | None = None
     can_change_plan: bool | None = None
     org_name: str | None = None
@@ -373,7 +374,7 @@ method("billing.step_up", params=BillingStepUpParams, result=BillingStepUpResult
 
 
 class ActiveSubagent(OpenModel):
-    """One live child from ``tools/delegate_tool_registry.py::list_active_subagents`` (the record
+    """One live child from ``agent/subagents/registry.py::list_active_subagents`` (the record
     is extended by the child runner — ``missed_steer`` etc. — so it stays open)."""
 
     subagent_id: str

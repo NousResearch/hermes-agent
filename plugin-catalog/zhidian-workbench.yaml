@@ -1,0 +1,26 @@
+name: zhidian-workbench
+title: ZhiDian Workbench
+repo: https://github.com/misakamikotoghr-5205/hermes-zhidian-workbench
+sha: 4cb9b573979d8fdc8a9f805c75e24c75f0498f65
+version: "1.0.0"
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+maintainer: misakamikotoghr-5205
+docs_url: https://github.com/misakamikotoghr-5205/hermes-zhidian-workbench/blob/4cb9b573979d8fdc8a9f805c75e24c75f0498f65/README.md
+image: https://raw.githubusercontent.com/misakamikotoghr-5205/hermes-zhidian-workbench/4cb9b573979d8fdc8a9f805c75e24c75f0498f65/assets/banner.png
+readme: true
+description: >-
+  Compare documents, inspect spreadsheets, and preview file organization in a configured workspace.
+  An optional bridge reads pinned references, window-layer information, and active file metadata
+  from ZhiDian Desktop through an operator-configured loopback port using a Hermes profile secret.
+  File tools are read-only. The plugin sends no telemetry and makes no external network requests.
+capabilities:
+  provides_tools:
+    - zhidian_diff_compare
+    - zhidian_sheet_inspect
+    - zhidian_organize_plan
+    - zhidian_desktop_bridge
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
